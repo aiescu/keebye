@@ -1,0 +1,12 @@
+[package]
+name = "keebye-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+# Contract types shared with the Factory (`tasks.rs`). Derive only; no I/O.
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
