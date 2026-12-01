@@ -40,7 +40,21 @@
   <img alt="SSH and tmux" src="https://img.shields.io/badge/SSH%20%2B%20tmux-4EAA25">
 </p>
 
-![Keebye terminal mode: say "git push dash dash force with lease" and it types git push --force-with-lease](docs/readme/terminal-mode.gif)
+## Watch the 2-minute demo
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=M7VKhFTTMXw">
+    <img alt="Watch Keebye in 4 parts: voice for coding agents, Claude Code and Codex, on YouTube" src="https://img.youtube.com/vi/M7VKhFTTMXw/maxresdefault.jpg" width="720">
+  </a>
+</p>
+
+## Features
+
+| Terminal mode: spoken commands become real syntax | Start Claude Code or Codex on a task you speak (beta) |
+|:---:|:---:|
+| ![Keebye terminal mode: say "git push dash dash force with lease" and it types git push --force-with-lease](docs/readme/terminal-mode-small.gif) | ![Keebye AI Factory: type or speak a task, check the draft, then start it on Claude Code or Codex](docs/readme/ai-factory.gif) |
+| **Works in the terminals and agents you already use** | **Text appears as soon as you release the key** |
+| ![Keebye integrations: terminal mode switched on for Terminal, iTerm2, Warp, WezTerm, kitty, Ghostty, Alacritty, Claude Code and Codex](docs/readme/works-with.gif) | ![Keebye speed: a one-minute dictation is typed 0.6 seconds after releasing the key on an M2 Mac](docs/readme/speed.gif) |
 
 ## What it does
 
