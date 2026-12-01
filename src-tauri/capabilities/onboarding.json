@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "onboarding-close",
+  "description": "Allow completed setup to close its own window",
+  "windows": ["onboarding"],
+  "permissions": ["core:window:allow-close"]
+}
