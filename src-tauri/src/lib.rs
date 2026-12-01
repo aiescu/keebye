@@ -1,0 +1,233 @@
+// The dictation pipeline is cross-platform: each native module (`hotkey_tap`,
+// `pasteboard`, `paste_key`, `focus`, `overlay`) carries a macOS arm and a
+// Windows arm behind `#[cfg]`, exposing the same public API so the orchestration
+// modules (`app_state`, `injector`) need no platform branches. See
+// `docs/WINDOWS.md` for what is implemented vs stubbed on Windows.
+pub mod app_state;
+pub mod ask;
+pub mod audio;
+pub mod auth;
+pub mod db;
+pub mod db_key;
+pub mod dispatch;
+pub mod entitlements;
+pub mod factory_tasks;
+pub mod focus;
+pub mod hotkey_tap;
+pub mod injector;
+pub mod insights;
+pub mod local_agents;
+pub mod mcp_stdio;
+pub mod model_fetch;
+pub mod model_progress;
+pub mod overlay;
+pub mod paste_key;
+pub mod pasteboard;
+pub mod polish;
+pub mod settings;
+pub mod speak;
+pub mod stt;
+pub mod terminal;
+pub mod transcriber;
+pub mod tray;
+pub mod updater;
+pub mod windows;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    use tauri::{Listener, Manager};
+
+    let builder = tauri::Builder::default()
+        // Single-instance guard MUST be the first plugin registered (per the
+        // plugin's docs). Keebye is a no-dock menu-bar app with no main window,
+        // so a second launch can't be redirected to an existing window — instead
+        // the plugin makes the second process exit immediately, and this callback
+        // (running in the already-live first instance) surfaces the app by opening
+        // the Settings window via the same `open-settings` event the tray emits.
+        // Signature is the plugin's v2 API: `|app, _argv, _cwd|`.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            use tauri::Emitter;
+            if let Err(e) = app.emit("open-settings", ()) {
+                eprintln!("keebye: single-instance open-settings emit failed: {e}");
+            }
+        }))
+        .plugin(tauri_plugin_opener::init())
+        // keebye://auth/callback carries the sign-in token back from the
+        // browser (auth.rs). The scheme itself is declared in tauri.conf.json.
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ));
+
+    // macOS-only plugins: the NSPanel pill overlay and the mic/AX permission
+    // plugin. On Windows the pill is a plain non-activating WebviewWindow and the
+    // OS grants mic access at capture time, so neither plugin is registered.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .plugin(tauri_nspanel::init())
+        .plugin(tauri_plugin_macos_permissions::init());
+
+    builder
+        .setup(|app| {
+            let handle = app.handle().clone();
+
+            // Sign-in is required for core dictation. Premium capabilities are
+            // checked independently at model selection and execution. Loaded from the Keychain synchronously
+            // (no network) so the gate is correct before the tap spawns.
+            let auth_state = auth::AuthState::new();
+            let auth_gate = auth_state.gate();
+            app.manage(auth_state);
+
+            app.manage(app_state::launch(&handle, auth_gate));
+            app.manage(factory_tasks::TasksState::default());
+
+            // No dock icon on macOS: Keebye lives in the menu bar. Set before the
+            // launch finishes so the app never briefly shows in the dock. Windows
+            // has no equivalent activation policy; the pill/tray handle visibility.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            tray::create(&handle)?;
+            overlay::create(&handle)?;
+
+            // Show the settings window whenever the tray (or anything else) emits
+            // `open-settings`. Creation is deferred off this emit callback rather
+            // than hopped to inline: we are already on the main thread here, so an
+            // inline `run_on_main_thread` would build the webview with the event
+            // loop blocked and can deadlock. See `windows::show_deferred`.
+            // Fully-qualified: on the Windows target the extern `windows` crate is
+            // in scope, so name the local module explicitly.
+            let settings_handle = handle.clone();
+            handle.listen("open-settings", move |_event| {
+                crate::windows::show_settings_deferred(&settings_handle);
+            });
+
+            // Open the dictation-history window on `open-history` (tray, or the
+            // button inside Settings). Deferred for the same reason.
+            let history_handle = handle.clone();
+            handle.listen("open-history", move |_event| {
+                crate::windows::show_history_deferred(&history_handle);
+            });
+
+            // A hotkey-tap (re)install that failed for lack of Accessibility
+            // trust emits `permissions-needed` (app_state). Surface it: reopen
+            // the onboarding window as a repair UI instead of leaving the
+            // hotkey silently dead. (The launch-time emission fires before
+            // this listener registers; auth::start covers that path with the
+            // same check.)
+            let perms_handle = handle.clone();
+            handle.listen("permissions-needed", move |_event| {
+                auth::repair_permissions_if_needed(&perms_handle);
+            });
+
+            // Show the login window on `open-login` (settings Account card
+            // after a sign-out). auth::show_login does the main-thread hop.
+            let login_handle = handle.clone();
+            handle.listen("open-login", move |_event| {
+                auth::show_login(&login_handle);
+            });
+
+            // Deliver keebye://auth/callback URLs (browser sign-in round-trip)
+            // to the auth module. On macOS these arrive as Apple events; on
+            // Windows/Linux the single-instance plugin's deep-link feature
+            // forwards them from a second launch.
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let dl_handle = handle.clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        auth::handle_deep_link(&dl_handle, url.as_str());
+                    }
+                });
+            }
+
+            // Sign-in is required: this decides the launch window (login when
+            // signed out, onboarding on an authenticated first run), validates
+            // any stored session, and starts the token-refresh loop.
+            auth::start(&handle);
+
+            app.manage(updater::UpdateState::default());
+            app_state::watch_availability(handle.clone());
+            let availability_handle = handle.clone();
+            handle.listen("auth-state-changed", move |_| {
+                app_state::emit_availability(&availability_handle);
+            });
+            if !cfg!(debug_assertions) {
+                let updater_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = updater::check_for_updates(updater_handle).await;
+                });
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            windows::open_onboarding,
+            app_state::dictation_availability,
+            app_state::pipeline_snapshot,
+            app_state::start_llm_download,
+            app_state::llm_model_status,
+            updater::update_status,
+            updater::check_for_updates,
+            updater::install_update,
+            app_state::get_settings,
+            app_state::validate_custom_hotkey,
+            app_state::hotkey_status,
+            app_state::set_hotkey_capture,
+            app_state::set_settings,
+            app_state::permissions_ok,
+            app_state::permissions_status,
+            app_state::request_microphone,
+            app_state::request_accessibility,
+            app_state::current_frontmost_bundle,
+            app_state::set_autostart,
+            app_state::get_autostart,
+            app_state::start_model_download,
+            app_state::start_effective_model_download,
+            app_state::effective_model_status,
+            app_state::model_status,
+            app_state::llm_polish_status,
+            app_state::factory_status,
+            insights::insights_stats,
+            insights::system_profile,
+            insights::referral_info,
+            model_progress::model_download_status,
+            ask::ask_pending,
+            ask::ask_dismiss,
+            factory_tasks::tasks_status,
+            factory_tasks::tasks_projects,
+            factory_tasks::tasks_compose,
+            factory_tasks::tasks_start,
+            factory_tasks::tasks_list,
+            factory_tasks::tasks_respond,
+            factory_tasks::tasks_cancel,
+            factory_tasks::tasks_pending_draft,
+            factory_tasks::tasks_activity,
+            factory_tasks::tasks_agents,
+            terminal::supported_targets,
+            app_state::history_list,
+            app_state::history_stats,
+            app_state::history_search,
+            app_state::history_delete,
+            app_state::history_clear,
+            app_state::history_recover_last,
+            auth::auth_get_state,
+            auth::auth_open_login,
+            auth::auth_open_site,
+            auth::auth_logout,
+            auth::auth_cancel_login,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // Quitting takes the Factory transcriber down with its discovery
+            // file, so Factory never points at a dead port.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app.try_state::<app_state::AppState>() {
+                    state.stop_factory_transcriber();
+                    state.stop_ask();
+                }
+            }
+        });
+}
