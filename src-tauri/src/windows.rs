@@ -1,0 +1,281 @@
+//! On-demand settings and onboarding windows.
+//!
+//! Keebye runs under the Accessory activation policy (no dock icon; see
+//! `lib.rs`), so its regular windows would neither activate nor reliably take
+//! keyboard focus. Both of these windows need focus — the settings window to be
+//! usable, the onboarding "try it" step so dictation injects into its own text
+//! field — so while either is open we flip the app to the Regular policy and
+//! revert to Accessory once the last one closes. The pill overlay is an
+//! `NSPanel` and is unaffected by the policy change.
+
+#[cfg(target_os = "macos")]
+use tauri::ActivationPolicy;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+/// Window label for the settings window.
+pub(crate) const SETTINGS: &str = "settings";
+/// Window label for the onboarding wizard window.
+pub(crate) const ONBOARDING: &str = "onboarding";
+/// Window label for the dictation-history window.
+const HISTORY: &str = "history";
+/// Window label for the sign-in window (pub: auth.rs closes it on success).
+pub const LOGIN: &str = "login";
+
+/// Window label of the pill overlay (created in `overlay`).
+pub(crate) const PILL: &str = "pill";
+
+/// Whether a command invoked from the webview labelled `caller` may run,
+/// when it is meant for the window labelled `window` alone. `Err` carries
+/// `refusal`, the sentence the command rejects with.
+///
+/// The app has no command ACL, so any of its webviews can invoke any
+/// command. A command that must not be reachable from the others (starting
+/// a task, dismissing an agent's question) asks this first.
+pub(crate) fn only_from(caller: &str, window: &str, refusal: &str) -> Result<(), String> {
+    if caller == window {
+        Ok(())
+    } else {
+        Err(refusal.to_string())
+    }
+}
+
+/// Queue a window open for a later event-loop turn instead of running it inline.
+///
+/// `AppHandle::run_on_main_thread` executes its closure *immediately* when the
+/// caller is already on the main thread — and every producer of `open-settings`
+/// / `open-history` is: the tray menu handler, the single-instance callback, and
+/// a webview `emit` (which arrives on the sync IPC path). Building a webview
+/// there runs `WebviewWindowBuilder::build` inside the emit callback with the
+/// event loop blocked, where it can deadlock against a concurrent
+/// `auth::emit_auth_state` from a tokio thread taking the same manager locks in
+/// the opposite order. Hopping through the async runtime first gives creation
+/// its own turn. `auth::show_login` documents the same hazard and dodges it the
+/// same way; settings and history never got the guard.
+fn show_deferred(app: &AppHandle, what: &'static str, open: fn(&AppHandle) -> tauri::Result<()>) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if let Err(e) = open(&h) {
+                eprintln!("keebye: failed to open {what} window: {e}");
+            }
+        });
+    });
+}
+
+/// Show the settings window from an event-emit context. See [`show_deferred`].
+pub fn show_settings_deferred(app: &AppHandle) {
+    show_deferred(app, "settings", show_settings);
+}
+
+/// Show the history window from an event-emit context. See [`show_deferred`].
+pub fn show_history_deferred(app: &AppHandle) {
+    show_deferred(app, "history", show_history);
+}
+
+/// Show (creating if needed) and focus the settings window.
+///
+/// Dashboard layout: sidebar navigation stays visible beside the active page.
+pub fn show_settings(app: &AppHandle) -> tauri::Result<()> {
+    show(app, SETTINGS, "settings.html", "Keebye", 1000.0, 740.0)
+}
+
+/// Show the onboarding window from an event-emit context. See [`show_deferred`].
+pub fn show_onboarding_deferred(app: &AppHandle) {
+    show_deferred(app, "onboarding", show_onboarding);
+}
+
+/// "Re-run setup" in the dashboard: open the onboarding wizard. Answers only
+/// the dashboard window; the step to resume at is the caller's to set first.
+#[tauri::command]
+pub fn open_onboarding(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    only_from(
+        webview.label(),
+        SETTINGS,
+        "Setup can only be reopened from the dashboard",
+    )?;
+    show_onboarding_deferred(&app);
+    Ok(())
+}
+
+/// Show (creating if needed) and focus the onboarding wizard window.
+pub fn show_onboarding(app: &AppHandle) -> tauri::Result<()> {
+    show(
+        app,
+        ONBOARDING,
+        "onboarding.html",
+        "Welcome to Keebye",
+        900.0,
+        720.0,
+    )
+}
+
+/// Show (creating if needed) and focus the dictation-history window.
+pub fn show_history(app: &AppHandle) -> tauri::Result<()> {
+    show(
+        app,
+        HISTORY,
+        "history.html",
+        "Keebye — Dictation History",
+        900.0,
+        720.0,
+    )
+}
+
+/// Show (creating if needed) and focus the sign-in window.
+pub fn show_login(app: &AppHandle) -> tauri::Result<()> {
+    show(app, LOGIN, "login.html", "Sign in to Keebye", 420.0, 520.0)
+}
+
+/// Create-or-focus a labelled window, activating the app so it takes focus.
+fn show(
+    app: &AppHandle,
+    label: &str,
+    url: &str,
+    title: &str,
+    width: f64,
+    height: f64,
+) -> tauri::Result<()> {
+    // macOS: become a regular app so the window activates and can receive
+    // keystrokes (the accessory policy would otherwise deny focus). Windows
+    // windows already activate normally, so this is macOS-only.
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(ActivationPolicy::Regular);
+
+    if let Some(win) = app.get_webview_window(label) {
+        win.show()?;
+        win.set_focus()?;
+        return Ok(());
+    }
+
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+        .theme(Some(tauri::Theme::Dark))
+        .title(title)
+        .inner_size(width, height)
+        // A floor, so the flex rows (the five hotkey radios, the dictionary
+        // From/To/Add row) cannot be squeezed into an unreadable stack.
+        .min_inner_size(460.0, 420.0)
+        .resizable(true);
+    // The dashboard draws its own rounded chrome and window controls.
+    // Other windows retain their native title bars.
+    let builder = if label == SETTINGS {
+        builder
+            .decorations(false)
+            .transparent(true)
+            .accept_first_mouse(true)
+    } else {
+        builder
+    };
+    let win = builder.build()?;
+
+    #[cfg(target_os = "macos")]
+    set_move_to_active_space(&win);
+
+    // When the last of these windows closes, drop back to the dock-less policy.
+    let app_for_close = app.clone();
+    let is_settings = label == SETTINGS;
+    win.on_window_event(move |event| {
+        if is_settings
+            && matches!(
+                event,
+                WindowEvent::Focused(false)
+                    | WindowEvent::Destroyed
+                    | WindowEvent::CloseRequested { .. }
+            )
+        {
+            if let Some(state) = app_for_close.try_state::<crate::app_state::AppState>() {
+                state.end_hotkey_capture();
+            }
+        }
+        if matches!(event, WindowEvent::Destroyed) {
+            revert_policy_if_idle(&app_for_close);
+        }
+    });
+
+    win.set_focus()?;
+    Ok(())
+}
+
+/// Pin a freshly built window to *whatever Space the user is on* instead of the
+/// Space it was created on.
+///
+/// Without an explicit collection behavior an `NSWindow` gets the default
+/// "managed, belongs to one Space" treatment. Re-showing such a window — the
+/// `get_webview_window(label)` branch of [`show`] — makes tao call
+/// `makeKeyAndOrderFront` + `activateIgnoringOtherApps:`, and since the window
+/// cannot come to the user, the WindowServer takes the user to the window: the
+/// display switches Spaces, yanking someone out of a fullscreen call just
+/// because they hit the settings hotkey.
+///
+/// `MoveToActiveSpace` inverts that — the window migrates to the active Space
+/// and no Space switch happens. Deliberately **not** `CanJoinAllSpaces`, which
+/// is what the pill overlay uses (`overlay/macos.rs`): the pill is an
+/// always-present status indicator that belongs on every Space, whereas
+/// settings / onboarding / history / login are ordinary windows that should
+/// exist in exactly one place — the place the user currently is.
+///
+/// Applied right after `build()` and before the first `set_focus()`, matching
+/// the sequencing constraint the pill panel documents: window styling that the
+/// WindowServer reads at order-in time is unreliable when toggled later.
+#[cfg(target_os = "macos")]
+fn set_move_to_active_space(win: &tauri::WebviewWindow) {
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+
+    let Ok(ptr) = win.ns_window() else {
+        return;
+    };
+    // SAFETY: `ns_window()` returns this window's live `NSWindow`, and `show`
+    // only runs on the main thread (every caller goes through
+    // `run_on_main_thread`; see `show_deferred`), which is where AppKit
+    // requires `NSWindow` to be touched.
+    let ns_window = unsafe { &*ptr.cast::<NSWindow>() };
+    // OR rather than assign, so we keep whatever tao already configured.
+    let behavior = ns_window.collectionBehavior() | NSWindowCollectionBehavior::MoveToActiveSpace;
+    ns_window.setCollectionBehavior(behavior);
+}
+
+/// Revert to the Accessory (dock-less) policy once no settings/onboarding window
+/// remains open. macOS-only; a no-op on Windows (no activation policy / dock).
+fn revert_policy_if_idle(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let still_open = app.get_webview_window(SETTINGS).is_some()
+            || app.get_webview_window(ONBOARDING).is_some()
+            || app.get_webview_window(HISTORY).is_some()
+            || app.get_webview_window(LOGIN).is_some();
+        if !still_open {
+            let _ = app.set_activation_policy(ActivationPolicy::Accessory);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_for_one_window_refuses_every_other_label() {
+        assert_eq!(only_from(SETTINGS, SETTINGS, "no"), Ok(()));
+        assert_eq!(only_from(PILL, PILL, "no"), Ok(()));
+        for caller in [
+            PILL,
+            ONBOARDING,
+            HISTORY,
+            LOGIN,
+            "",
+            "settings ",
+            "SETTINGS",
+        ] {
+            assert_eq!(
+                only_from(caller, SETTINGS, "Not from here"),
+                Err("Not from here".to_string()),
+                "{caller:?}"
+            );
+        }
+        for caller in [SETTINGS, ONBOARDING, HISTORY, LOGIN] {
+            assert!(only_from(caller, PILL, "no").is_err(), "{caller:?}");
+        }
+    }
+}
