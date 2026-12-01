@@ -1,0 +1,674 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Settings } from "../src/settings-types";
+
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen, emit: vi.fn() }));
+const html = readFileSync("settings.html", "utf8");
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+// Drain finite controller/IPC promise chains without wall-clock sleeps.
+async function settle() { for (let i = 0; i < 40; i++) await Promise.resolve(); }
+const el = (selector: string) => document.querySelector<HTMLInputElement>(selector)!;
+function change(selector: string, value: string | boolean) {
+  const control = el(selector);
+  if (typeof value === "boolean") control.checked = value;
+  else control.value = value;
+  control.dispatchEvent(new Event("change", { bubbles: true }));
+}
+let backend: Settings;
+let writes: Settings[];
+let saveGate: ReturnType<typeof deferred> | undefined;
+let readGate: ReturnType<typeof deferred<Settings>> | undefined;
+let models: ReturnType<typeof deferred<{ status: string }>>[] | undefined;
+let events: Record<string, () => void>;
+let factory: { found: boolean; name: string | null };
+beforeEach(async () => {
+  vi.resetModules();
+  ipc.invoke.mockClear();
+  ipc.listen.mockClear();
+  vi.useFakeTimers();
+  document.documentElement.innerHTML = html;
+  backend = {
+    hotkey: "RightCmd", engine: "auto", dictionary: [], voice_snippets: [], enhancement_default: true,
+    per_app_enhancement: { "app.test": true }, restore_clipboard: true,
+    onboarding_done: false, auto_gain: true, stt_engine: "parakeet_int8",
+    polish_mode: "rule_based", stt_language: "en", translate_to_english: false,
+    history_enabled: true, history_encrypted: true, insert_mode: "paste", terminal_mode: true,
+    factory_tasks: false, task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
+    dictation_mode: "hold", live_preview: true, recognition_hints: true,
+    factory_target: false, factory_modifier: "Option", factory_transcribe_history: false,
+  };
+  factory = { found: false, name: null };
+  writes = []; events = {}; saveGate = undefined; readGate = undefined; models = undefined;
+  ipc.listen.mockImplementation(async (name, callback) => { events[name] = callback; return () => {}; });
+  ipc.invoke.mockImplementation(async (command, args) => {
+    switch (command) {
+      case "get_settings": return readGate ? readGate.promise : structuredClone(backend);
+      case "set_settings": {
+        const next = structuredClone(args.new);
+        writes.push(next);
+        if (saveGate) await saveGate.promise;
+        backend = next;
+        return;
+      }
+      case "model_status": {
+        if (!models) return { status: "ready" };
+        const reply = deferred<{ status: string }>(); models.push(reply); return reply.promise;
+      }
+      case "auth_get_state": return { authenticated: true, user: null, entitlement: { status: "pro" }, capabilities: { canary: true, localLlm: true }, entitled: true };
+      case "get_autostart": return false;
+      case "factory_status": return factory;
+      case "llm_model_status": return {status:"error"};
+      case "permissions_status": return {microphone:true, accessibility:true};
+      case "update_status": return {status:"idle", version:null, body:null, error:null};
+      default: throw new Error(`Unexpected IPC: ${command}`);
+    }
+  });
+  await import("../src/settings");
+  await settle();
+});
+afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+const controls = [
+  ["#enh-default", false, "enhancement_default"],
+  ["#stt-engine", "canary", "stt_engine"],
+  ["#stt-language", "ro", "stt_language"],
+  ["#translate-english", true, "translate_to_english"],
+  ["#history-enabled", false, "history_enabled"],
+  ["#history-encrypted", false, "history_encrypted"],
+  ["#insert-mode", "type", "insert_mode"],
+  ["#restore-clipboard", false, "restore_clipboard"],
+  ["#terminal-mode", false, "terminal_mode"],
+  ["#factory-target", true, "factory_target"],
+  ["#factory-transcribe-history", true, "factory_transcribe_history"],
+  ["#factory-tasks", true, "factory_tasks"],
+  ["#task-autonomy-cap", "edit_pr", "task_autonomy_cap"],
+  ["#agents-can-ask", true, "agents_can_ask"],
+  ["#dictation-mode", "tap", "dictation_mode"],
+  ["#live-preview", false, "live_preview"],
+  ["#recognition-hints", false, "recognition_hints"],
+  ["#task-agent", "codex", "task_agent"],
+  ["#mic-idle-release", false, "mic_idle_release"],
+  ["#task-voice-alerts", false, "task_voice_alerts"],
+  ["#voice-commands", true, "voice_commands"],
+] as const;
+test.each(controls)("captures %s before an earlier save re-renders", async (selector, value, field) => {
+  saveGate = deferred();
+  change('input[value="LeftCmd"]', true);
+  await settle();
+  change(selector, value);
+  saveGate.resolve();
+  await settle();
+  expect(writes).toHaveLength(2);
+  expect(backend[field]).toBe(value);
+});
+test("captures per-app checkbox and hotkey primitives at dispatch", async () => {
+  readGate = deferred<Settings>();
+  change('#perapp-list input', false);
+  el('#perapp-list input').checked = true;
+  const radio = el('input[value="LeftCmd"]');
+  change('input[value="LeftCmd"]', true);
+  radio.value = "Fn";
+  const gate = readGate;
+  await settle();
+  readGate = undefined;
+  gate.resolve(structuredClone(backend));
+  await settle();
+  expect(backend.per_app_enhancement["app.test"]).toBe(false);
+  expect(backend.hotkey).toBe("LeftCmd");
+});
+async function showDictionary(entries: [string, string][]) {
+  backend.dictionary = entries;
+  change("#history-enabled", false);
+  await settle();
+  writes = [];
+}
+test("queued removes use tuples after earlier rows shift, including duplicates", async () => {
+  await showDictionary([["a", "A"], ["a", "B"], ["a", "A"], ["keep", "K"]]);
+  saveGate = deferred();
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>("#dict-body button")];
+  buttons[0].click(); buttons[1].click(); buttons[2].click();
+  await settle(); saveGate.resolve(); await settle();
+  expect(backend.dictionary).toEqual([["keep", "K"]]);
+});
+test("a repeated click on one duplicate row removes only one copy", async () => {
+  await showDictionary([["a", "A"], ["a", "A"], ["keep", "K"]]);
+  const button = el("#dict-body button");
+  button.click(); button.click();
+  await settle();
+  expect(backend.dictionary).toEqual([["a", "A"], ["keep", "K"]]);
+});
+test("remove skips a tuple absent from the fresh baseline", async () => {
+  await showDictionary([["a", "A"], ["keep", "K"]]);
+  backend.dictionary = [["keep", "K"]];
+  el("#dict-body button").click(); await settle();
+  expect(writes).toHaveLength(0);
+  expect(el("#dict-body").textContent).not.toContain("a");
+});
+function draft(from = " a ", to = " A ") { el("#dict-from").value = from; el("#dict-to").value = to; }
+test("add keeps draft until persistence succeeds, then clears it", async () => {
+  saveGate = deferred(); draft(); el("#dict-add").click(); await settle();
+  expect(el("#dict-from").value).toBe(" a ");
+  saveGate.resolve(); await settle();
+  expect(backend.dictionary).toEqual([["a", "A"]]);
+  expect(el("#dict-from").value).toBe(""); expect(el("#dict-to").value).toBe("");
+});
+test("add preserves newer typing while the save is pending", async () => {
+  saveGate = deferred(); draft(); el("#dict-add").click();
+  draft("next", "Next"); await settle(); saveGate.resolve(); await settle();
+  expect(el("#dict-from").value).toBe("next"); expect(el("#dict-to").value).toBe("Next");
+});
+test("failed add retains draft and allows retry without duplicate pending submits", async () => {
+  saveGate = deferred(); draft(); el("#dict-add").click();
+  el("#dict-from").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  await settle(); saveGate.reject("disk full"); await settle();
+  expect(writes).toHaveLength(1);
+  expect(el("#dict-from").value).toBe(" a ");
+  expect(el("#status").textContent).toContain("disk full");
+  saveGate = undefined; el("#dict-add").click(); await settle();
+  expect(backend.dictionary).toEqual([["a", "A"]]);
+  expect(el("#dict-from").value).toBe("");
+});
+test.each([false, true])("fresh baseline renders after no-op or rejected save (reject=%s)", async (reject) => {
+  backend.stt_language = "ro";
+  backend.dictionary = [["external", "change"]];
+  if (reject) { saveGate = deferred(); change("#history-enabled", false); }
+  else change("#history-enabled", true);
+  await settle();
+  if (reject) { saveGate!.reject("denied"); await settle(); }
+  expect(el("#stt-language").value).toBe("ro");
+  expect(el("#dict-body").textContent).toContain("external");
+  expect(el("#history-enabled").checked).toBe(true);
+  expect(writes).toHaveLength(reject ? 1 : 0);
+});
+test("old model response cannot overwrite native engine state", async () => {
+  models = []; events["model-download-done"](); await settle();
+  change("#stt-engine", "native"); await settle();
+  models[0].resolve({ status: "missing" }); await settle();
+  expect(el("#engine-download").hidden).toBe(true);
+  expect(el("#engine-hint").textContent).toContain("Apple Speech");
+});
+test("latest model generation wins even for the same engine", async () => {
+  models = []; events["model-download-done"](); events["model-download-done"](); await settle();
+  models[1].resolve({ status: "ready" }); await settle();
+  models[0].resolve({ status: "missing" }); await settle();
+  expect(el("#engine-download").hidden).toBe(true);
+  expect(el("#engine-hint").textContent).toBe("Model ready.");
+});
+
+test("removing the later duplicate preserves the earlier occurrence's position", async () => {
+  await showDictionary([["a", "A"], ["middle", "M"], ["a", "A"]]);
+  document.querySelectorAll<HTMLButtonElement>("#dict-body button")[2].click();
+  await settle();
+  expect(backend.dictionary).toEqual([["a", "A"], ["middle", "M"]]);
+});
+test("external duplicate count changes make removal a safe refresh", async () => {
+  await showDictionary([["a", "A"], ["middle", "M"], ["a", "A"]]);
+  backend.dictionary = [["middle", "M"], ["a", "A"]];
+  el("#dict-body button").click(); await settle();
+  expect(writes).toHaveLength(0);
+  expect(backend.dictionary).toEqual([["middle", "M"], ["a", "A"]]);
+  expect(document.querySelectorAll("#dict-body tr")).toHaveLength(2);
+});
+test("failed fresh read retains add draft and the queue supports retry", async () => {
+  readGate = deferred<Settings>(); draft(); el("#dict-add").click(); await settle();
+  readGate.reject("offline"); await settle();
+  expect(writes).toHaveLength(0);
+  expect(el("#dict-from").value).toBe(" a ");
+  readGate = undefined; el("#dict-add").click(); await settle();
+  expect(backend.dictionary).toEqual([["a", "A"]]);
+});
+test("engine identity invalidates replies while a fresh baseline save is pending", async () => {
+  models = []; events["model-download-done"](); await settle();
+  backend.stt_engine = "canary";
+  saveGate = deferred(); change("#history-enabled", false); await settle();
+  const hint = el("#engine-hint").textContent;
+  models[0].resolve({ status: "missing" }); await settle();
+  expect(el("#engine-hint").textContent).toBe(hint);
+  saveGate.resolve(); await settle();
+  models[1].resolve({ status: "missing" }); await settle();
+  expect(el("#engine-download").textContent).toContain("~1 GB");
+});
+
+test("Capability switches render what the backend holds, not what was clicked", async () => {
+  backend = { ...backend, task_autonomy_cap: "read", dictation_mode: "tap", live_preview: false, agents_can_ask: true };
+  saveGate = deferred(); change("#recognition-hints", false); await settle();
+  saveGate.reject("disk full"); await settle();
+  expect(el("#recognition-hints").checked).toBe(true);
+  expect(el("#status").textContent).toContain("disk full");
+  expect(el("#task-autonomy-cap").value).toBe("read");
+  expect(el("#dictation-mode").value).toBe("tap");
+  expect(el("#live-preview").checked).toBe(false);
+  expect(el("#agents-can-ask").checked).toBe(true);
+});
+test("voice tasks are locked with a reason until Send to AI Factory is on", async () => {
+  expect(el("#factory-tasks").disabled).toBe(true);
+  expect(el("#factory-tasks-blocked").hidden).toBe(false);
+  expect(el("#factory-tasks-blocked").textContent).toContain("Send to AI Factory");
+  expect(el("#factory-open-controls").hidden).toBe(false);
+  change("#factory-target", true); await settle();
+  expect(el("#factory-tasks").disabled).toBe(false);
+  expect(el("#factory-tasks-blocked").hidden).toBe(true);
+  expect(el("#factory-open-controls").hidden).toBe(true);
+});
+test("Start offers to turn voice tasks on instead of showing a button that does nothing", async () => {
+  expect(el("#start-workspace").hidden).toBe(true);
+  expect(el("#start-notice").hidden).toBe(false);
+  expect(el("#start-notice-text").textContent).toContain("Send to AI Factory is turned off");
+  const original = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation(async (command, args) => command === "tasks_status" ? { available: true, name: "AI Factory" }
+    : command === "tasks_projects" || command === "tasks_list" ? [] : original(command, args));
+  el("#start-notice-action").click(); await settle();
+  expect(backend.factory_target).toBe(true); expect(backend.factory_tasks).toBe(true);
+  expect(el("#factory-tasks").checked).toBe(true);
+  expect(el("#start-notice").hidden).toBe(true);
+  expect(el("#start-workspace").hidden).toBe(false);
+});
+
+test("Send to AI Factory is off by default and says no agent was found", async () => {
+  expect(el("#factory-target").checked).toBe(false);
+  expect(el("#factory-modifier").disabled).toBe(true);
+  expect(el("#factory-transcribe-history").disabled).toBe(true);
+  expect(el("#factory-shortcut").textContent).toContain("every press of the hotkey dictates");
+  expect(el("#factory-detect").textContent).toBe("Not found: install Claude Code or Codex, then check again.");
+});
+
+test("turning Send to AI Factory on saves it, shows the gesture and re-detects", async () => {
+  factory = { found: true, name: "AI Factory (Claude Code, Codex)" };
+  change("#factory-target", true);
+  await settle();
+  expect(backend.factory_target).toBe(true);
+  expect(el("#factory-modifier").disabled).toBe(false);
+  expect(el("#factory-transcribe-history").disabled).toBe(false);
+  expect(el("#factory-shortcut").textContent).toContain("⌥ Option + Right ⌘");
+  expect(el("#factory-detect").textContent).toBe("Found AI Factory (Claude Code, Codex) ✓");
+
+  change("#factory-modifier", "Shift");
+  await settle();
+  expect(backend.factory_modifier).toBe("Shift");
+  expect(el("#factory-shortcut").textContent).toContain("⇧ Shift + Right ⌘");
+});
+
+test("Send to AI Factory explains that a custom shortcut always dictates", async () => {
+  backend.hotkey = "Custom";
+  backend.custom_hotkey = { code: "KeyK", ctrl: true, alt: false, shift: true, meta: false };
+  change("#factory-target", true);
+  await settle();
+  expect(backend.factory_target).toBe(true);
+  expect(el("#factory-shortcut").textContent).toContain("custom shortcut always dictates");
+});
+
+test("tabs respond to arrows, Home and End with one focus target", () => {
+  el('#tab-dictionary').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+  expect(document.activeElement?.id).toBe('tab-integrations');
+  expect(el('#panel-dictionary').hidden).toBe(true);
+  expect(el('#panel-integrations').hidden).toBe(false);
+  el('#tab-integrations').dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }));
+  expect(document.activeElement?.id).toBe('tab-account');
+  el('#tab-account').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }));
+  expect(document.activeElement?.id).toBe('tab-home');
+  expect(document.querySelectorAll('[role="tab"][tabindex="0"]')).toHaveLength(1);
+});
+test.each(['free', 'trialing', 'trial_expired', 'unknown'])("%s never inherits a global Pro plan", async status => {
+  (events['auth-state-changed'] as Function)({ payload: { authenticated: true, user: {email: 'test@example.com', plan: 'pro'}, entitlement: {status}, capabilities: {canary:false, localLlm:false} } });
+  expect(el('#account-plan').textContent).toBe('Free');
+  expect(el('#stt-engine option[value="canary"]').disabled).toBe(true);
+  expect(el('#stt-engine option[value="parakeet_fp32"]').disabled).toBe(false);
+  change('#stt-engine', 'canary'); change('#polish-mode', 'local_llm'); await settle();
+  expect(writes).toHaveLength(0);
+  expect(document.body.textContent).not.toMatch(/trial ended|days left/i);
+});
+test("gain and polish autosaves preserve queued values", async () => {
+  saveGate = deferred(); change('#auto-gain', false); await settle();
+  change('#polish-mode', 'local_llm'); saveGate.resolve(); await settle();
+  expect(backend.auto_gain).toBe(false); expect(backend.polish_mode).toBe('local_llm');
+});
+test("account failure can be retried and a newer event wins the query", async () => {
+  ipc.invoke.mockRejectedValueOnce('offline'); el('#account-retry').click(); await settle();
+  expect(el('#account-error').hidden).toBe(false);
+  expect(el('#account-error-message').textContent).toContain('offline');
+  const reply = deferred(); ipc.invoke.mockReturnValueOnce(reply.promise);
+  el('#account-retry').click(); await settle();
+  (events['auth-state-changed'] as Function)({payload: {authenticated:false, user:null, entitlement:null}});
+  reply.resolve({authenticated:true, user:{email:'old'}, entitlement:{status:'pro'}} as never); await settle();
+  expect(el('#account-signed-in').hidden).toBe(true);
+  expect(el('#account-error').hidden).toBe(true);
+});
+test("unrelated model events requery and do not mark the selected model ready", async () => {
+  models = []; events['model-download-done'](); await settle();
+  models[0].resolve({status:'downloading'}); await settle();
+  expect(el('#engine-download').disabled).toBe(true);
+  expect(el('#engine-hint').textContent).toContain('Downloading');
+});
+test("updates only install after explicit click and recover from rejection", async () => {
+  (events['update-status'] as Function)({payload: {status:'available', version:'1.2', body:'Fixes', error:null}});
+  expect(el('#update-install').hidden).toBe(false);
+  expect(ipc.invoke.mock.calls.some(([name]) => name === 'install_update')).toBe(false);
+  ipc.invoke.mockRejectedValueOnce('busy'); el('#update-install').click(); await settle();
+  expect(el('#update-state').textContent).toContain('busy');
+  expect(el('#update-check').disabled).toBe(false);
+});
+test("bridge exceptions are actionable in account, permission and updater failures", async () => {
+  const failure = new TypeError("Cannot read properties of undefined (reading 'transformCallback')");
+  ipc.invoke.mockRejectedValue(failure);
+  el('#account-retry').click(); el('#permissions-retry').click(); el('#update-check').click();
+  await settle();
+  for (const selector of ['#account-error-message', '#permissions-status', '#update-state']) {
+    expect(el(selector).textContent).toContain('Reopen this window');
+    expect(el(selector).textContent).not.toMatch(/TypeError|transformCallback/);
+  }
+});
+test("permission query failure does not break settings edits", async () => {
+  ipc.invoke.mockRejectedValueOnce('Permission service unavailable'); el('#permissions-retry').click(); await settle();
+  expect(el('#permissions-status').textContent).toContain('Check again');
+  change('#auto-gain', false); await settle(); expect(backend.auto_gain).toBe(false);
+});
+test("downgrade preserves premium preferences and explains execution fallback", async () => {
+  change('#stt-engine','canary'); change('#polish-mode','local_llm'); await settle();
+  (events['auth-state-changed'] as Function)({payload:{authenticated:true,user:null,entitlement:{status:'free'},capabilities:{canary:false,localLlm:false}}});
+  await settle();
+  expect(backend.stt_engine).toBe('canary');expect(backend.polish_mode).toBe('local_llm');
+  expect(el('#premium-hint').textContent).toContain('preferences are kept');
+  expect(el('#engine-download').hidden).toBe(true);
+});
+test("polish download is explicit, Pro-only and errors are retryable", async () => {
+  change('#polish-mode','local_llm'); await settle();
+  expect(ipc.invoke.mock.calls.some(([name])=>name==='start_llm_download')).toBe(false);
+  expect(el('#polish-download').hidden).toBe(false);
+  ipc.invoke.mockRejectedValueOnce('Download unavailable'); el('#polish-download').click(); await settle();
+  expect(el('#polish-status').textContent).toContain('Download unavailable');
+  expect(el('#polish-download').disabled).toBe(false);
+  (events['auth-state-changed'] as Function)({payload:{authenticated:true,user:null,entitlement:{status:'free'},capabilities:{canary:false,localLlm:false}}});
+  expect(el('#polish-download').hidden).toBe(true);
+});
+test("polish readiness follows its own query and late replies cannot undo downgrade", async () => {
+  change('#polish-mode','local_llm'); await settle();
+  const original=ipc.invoke.getMockImplementation()!;
+  const reply=deferred<{status:string; pct?:number}>();
+  ipc.invoke.mockImplementation((command,args)=>command==='llm_model_status'?reply.promise:original(command,args));
+  events['model-progress'](); await settle();
+  (events['auth-state-changed'] as Function)({payload:{authenticated:true,user:null,entitlement:{status:'free'},capabilities:{canary:false,localLlm:false}}});
+  reply.resolve({status:'ready'});await settle();
+  expect(el('#polish-download').hidden).toBe(true);expect(el('#polish-status').textContent).toBe('Standard cleanup · Free');
+});
+test("speech progress uses authoritative query percentage", async () => {
+  const original=ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation((command,args)=>command==='model_status'?Promise.resolve({status:'downloading',pct:42}):original(command,args));
+  events['model-progress']();await settle();
+  expect(el('#engine-hint').textContent).toContain('42%');expect(el('#engine-download').disabled).toBe(true);
+});
+test("secure-storage failures remain visible after logout and expose retry", async () => {
+  (events['auth-state-changed'] as Function)({payload:{authenticated:false,user:null,entitlement:null,storage_error:'keychain clear failed'}});
+  expect(el('#account-storage-error').hidden).toBe(false);
+  expect(el('#account-storage-message').textContent).toContain('could not access secure sign-in storage');
+  expect(el('#storage-sign-out').textContent).toBe('Sign out');
+  ipc.invoke.mockResolvedValueOnce(undefined);
+  el('#storage-sign-out').click();await settle();
+  expect(ipc.invoke).toHaveBeenCalledWith('auth_logout');
+  expect(el('#account-storage-error').hidden).toBe(true);
+});
+test("secure-storage save failure does not falsely claim persistent sign-in", () => {
+  (events['auth-state-changed'] as Function)({payload:{authenticated:true,user:null,entitlement:null,storage_error:'keychain write failed'}});
+  expect(el('#account-storage-message').textContent).toContain('could not access secure sign-in storage');
+  expect(el('#account-storage-message').textContent).toContain('may not be retained correctly');
+});
+
+test("storage failures reveal Account without labeling an unknown operation", () => {
+  (events['auth-state-changed'] as Function)({payload:{authenticated:false,user:null,entitlement:null,storage_error:'storage unavailable'}});
+  expect(el('#panel-account').hidden).toBe(false);
+  expect(el('#account-storage-message').textContent).not.toContain('could not remove');
+  el('#tab-settings').click();
+  (events['auth-state-changed'] as Function)({payload:{authenticated:false,user:null,entitlement:null,storage_error:'storage unavailable'}});
+  expect(el('#panel-settings').hidden).toBe(false);
+});
+test("settings CAS sends fresh baseline and preserves draft after concurrent conflict", async () => {
+  const baseline=structuredClone(backend);
+  const original=ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation(async (command,args)=>{
+    if(command==='set_settings') {
+      expect(args.expected).toEqual(baseline);
+      expect(args.expected.dictionary).toEqual([]);
+      expect(args.new.dictionary).toEqual([['a','A']]);
+      backend={...backend,hotkey:'LeftOption',dictionary:[['external','External']]};
+      throw 'Settings conflict: settings changed in another window. Reload and retry your changes.';
+    }
+    return original(command,args);
+  });
+  draft();el('#dict-add').click();await settle();
+  expect(el('#dict-from').value).toBe(' a ');expect(el('#dict-to').value).toBe(' A ');
+  expect(el('#dict-body').textContent).toContain('external');
+  expect(document.querySelector<HTMLInputElement>('input[name="hotkey"]:checked')?.value).toBe('LeftOption');
+  expect(el('#status').textContent).toContain('Settings changed elsewhere. Try again.');
+  expect(ipc.invoke.mock.calls.filter(([command])=>command==='set_settings')).toHaveLength(1);
+});
+
+test("update status failures show recovery without native diagnostic paths", async () => {
+  (events['update-status'] as Function)({payload: {status:'error', version:null, body:null, error:'StartingBinary current_exe contains symlink /private/test/app'}});
+  expect(el('#update-state').textContent).toBe('Could not update Keebye. Check again to retry.');
+  expect(el('#update-check').disabled).toBe(false);
+  expect(el('#update-install').hidden).toBe(true);
+});
+
+test('sidebar supports vertical arrows and keeps context aligned with the active panel', () => {
+  expect(document.querySelector('[role="tablist"]')?.getAttribute('aria-orientation')).toBe('vertical');
+  el('#tab-integrations').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown'}));
+  expect(document.activeElement?.id).toBe('tab-settings');
+  expect(el('#context-title').textContent).toBe('Settings');
+  expect(el('#panel-settings').hidden).toBe(false);
+  el('#tab-settings').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowUp'}));
+  expect(document.activeElement?.id).toBe('tab-integrations');
+  expect(el('#context-title').textContent).toBe('Integrations');
+  expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
+});
+
+function snippetDraft(phrase: string, text: string) {
+  el('#snippet-trigger').value = phrase; el('#snippet-expansion').value = text;
+}
+function submitSnippet() { el('#snippet-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); }
+async function showSnippets(entries: [string, string][]) {
+  backend.voice_snippets = entries; change('#history-enabled', false); await settle(); writes = [];
+}
+test('snippets add literal multiline text, edit and delete independently of dictionary', async () => {
+  backend.dictionary = [['name', 'Name']];
+  snippetDraft('my sign off', '  Best wishes,\nName\n'); submitSnippet(); await settle();
+  expect(backend.voice_snippets).toEqual([['my sign off', '  Best wishes,\nName\n']]);
+  expect(el('#snippet-status').textContent).toBe('Saved'); expect(el('#snippet-expansion').value).toBe('');
+  el('#snippet-list button').click(); snippetDraft('my signature', '<b>Name</b>\n$(literal)'); submitSnippet(); await settle();
+  expect(backend.voice_snippets).toEqual([['my signature', '<b>Name</b>\n$(literal)']]);
+  expect(el('#snippet-list').querySelector('b')).toBeNull();
+  el('#snippet-list button:last-child').click(); await settle();
+  expect(backend.voice_snippets).toEqual([]); expect(backend.dictionary).toEqual([['name', 'Name']]);
+});
+test('snippet normalized duplicates fail while internal punctuation remains significant', async () => {
+  await showSnippets([['Hello world', 'original']]);
+  snippetDraft('  HELLO   world?!…  ', 'duplicate'); submitSnippet(); await settle();
+  expect(writes).toHaveLength(0); expect(el('#snippet-status').textContent).toContain('already exists');
+  expect(el('#snippet-expansion').value).toBe('duplicate');
+  snippetDraft('Hello, world', 'distinct'); submitSnippet(); await settle(); expect(backend.voice_snippets).toHaveLength(2);
+});
+test('snippet save failure retains editing draft and supports retry through the queue', async () => {
+  await showSnippets([['sign off', 'original']]); el('#snippet-list button').click();
+  saveGate = deferred(); snippetDraft('sign off', 'edited\ntext'); submitSnippet(); await settle();
+  expect(el('#snippet-status').textContent).toBe('Saving…'); expect(el('#snippet-save').disabled).toBe(true);
+  saveGate.reject(Error('disk full')); await settle(); saveGate = undefined;
+  expect(el('#snippet-expansion').value).toBe('edited\ntext'); expect(backend.voice_snippets[0][1]).toBe('original');
+  expect(el('#snippet-status').textContent).toContain('Could not save'); expect(el('#snippet-save').disabled).toBe(false);
+  submitSnippet(); await settle(); expect(backend.voice_snippets[0][1]).toBe('edited\ntext');
+});
+test('snippet conflicts retain drafts and do not overwrite a changed tuple on retry', async () => {
+  await showSnippets([['sign off', 'original']]); el('#snippet-list button').click();
+  saveGate = deferred(); snippetDraft('sign off', 'my draft'); submitSnippet(); await settle();
+  backend.voice_snippets = [['sign off', 'external']]; saveGate.reject(Error('Settings conflict')); await settle(); saveGate = undefined;
+  expect(el('#snippet-expansion').value).toBe('my draft');
+  submitSnippet(); await settle(); expect(backend.voice_snippets).toEqual([['sign off', 'external']]);
+  expect(el('#snippet-status').textContent).toContain('changed elsewhere');
+});
+test('snippet edits capture values while other settings are queued, and keep continued typing', async () => {
+  saveGate = deferred(); change('#auto-gain', false); await settle();
+  snippetDraft('phrase', 'captured'); submitSnippet(); snippetDraft('next phrase', 'new draft');
+  saveGate.resolve(); await settle();
+  expect(backend.voice_snippets).toEqual([['phrase', 'captured']]); expect(backend.auto_gain).toBe(false);
+  expect(el('#snippet-trigger').value).toBe('next phrase'); expect(el('#snippet-expansion').value).toBe('new draft');
+});
+test('legacy settings missing snippets remain editable without losing other fields', async () => {
+  delete (backend as Partial<Settings>).voice_snippets;
+  snippetDraft('phrase', 'text'); submitSnippet(); await settle();
+  expect(backend.voice_snippets).toEqual([['phrase', 'text']]); expect(backend.per_app_enhancement).toEqual({'app.test':true});
+});
+test('failed snippet fresh read retains draft and can retry', async () => {
+  readGate = deferred<Settings>(); snippetDraft('phrase', 'text'); submitSnippet(); await settle();
+  readGate.reject(Error('unavailable')); await settle(); readGate = undefined;
+  expect(writes).toHaveLength(0); expect(el('#snippet-trigger').value).toBe('phrase');
+  submitSnippet(); await settle(); expect(backend.voice_snippets).toEqual([['phrase', 'text']]);
+});
+
+test('saving an unchanged snippet is successful without a redundant settings write', async () => {
+  await showSnippets([['phrase','text']]); el('#snippet-list button').click(); submitSnippet(); await settle();
+  expect(writes).toHaveLength(0); expect(el('#snippet-status').textContent).toBe('Saved');
+});
+test('snippet deletion failure retains saved row and allows retry', async () => {
+  await showSnippets([['phrase','text']]); saveGate = deferred();
+  el('#snippet-list button:last-child').click(); await settle(); saveGate.reject(Error('disk full')); await settle(); saveGate = undefined;
+  expect(el('#snippet-list').textContent).toContain('phrase');
+  el('#snippet-list button:last-child').click(); await settle(); expect(backend.voice_snippets).toEqual([]);
+});
+
+test.each(['phrase', '  PHRASE?!… '])('pending add keeps continued snippet typing editable for %s', async continuedPhrase => {
+  saveGate = deferred(); snippetDraft('phrase', 'first version'); submitSnippet(); await settle();
+  snippetDraft(continuedPhrase, 'latest\nversion');
+  saveGate.resolve(); await settle(); saveGate = undefined;
+  expect(backend.voice_snippets).toEqual([['phrase', 'first version']]);
+  expect(el('#snippet-save').textContent).toBe('Save snippet');
+  expect(el('#snippet-expansion').value).toBe('latest\nversion');
+  submitSnippet(); await settle();
+  expect(backend.voice_snippets).toEqual([[continuedPhrase, 'latest\nversion']]);
+  expect(el('#snippet-status').textContent).toBe('Saved');
+});
+test('pending add with a different snippet trigger keeps the continued draft as an addition', async () => {
+  saveGate = deferred(); snippetDraft('phrase', 'first version'); submitSnippet(); await settle();
+  snippetDraft('new phrase', 'new text'); saveGate.resolve(); await settle(); saveGate = undefined;
+  expect(el('#snippet-save').textContent).toBe('Add snippet'); submitSnippet(); await settle();
+  expect(backend.voice_snippets).toEqual([['phrase','first version'], ['new phrase','new text']]);
+});
+
+
+test('Vocabulary navigation preserves both unsaved editor drafts', async () => {
+  el('#tab-dictionary').click(); el('#dict-from').value = 'heard'; el('#dict-to').value = 'written';
+  snippetDraft('phrase', 'draft text'); el('#tab-account').click(); el('#tab-dictionary').click();
+  expect(el('#dict-from').value).toBe('heard'); expect(el('#dict-to').value).toBe('written');
+  expect(el('#snippet-expansion').value).toBe('draft text'); expect(writes).toHaveLength(0);
+});
+test('Account distinguishes Free features and app-wide snippet limits', () => {
+  const text = el('.plan-features').textContent;
+  expect(text).toContain('Local dictation'); expect(text).toContain('No monthly word or minute quota');
+  expect(text).toContain('Native and both Parakeet'); expect(text).toContain('Pro adds');
+  expect(text).toContain('All plans'); expect(text).toContain('100 snippets');
+  expect(text).toContain('5-minute safety cap per recording'); expect(text).toContain('30-day history');
+});
+test('permission rows show granted states, needed actions and query recovery', async () => {
+  expect(el('#permission-mic-state').textContent).toBe('Granted'); expect(el('#permission-mic-state').dataset.state).toBe('granted'); expect(el('#permission-mic').hidden).toBe(true);
+  const previous = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation((cmd, args) => cmd === 'permissions_status' ? Promise.resolve({microphone:false,accessibility:true}) : previous(cmd,args));
+  el('#permissions-retry').click(); await settle();
+  expect(el('#permission-mic-state').textContent).toBe('Needed'); expect(el('#permission-mic-state').dataset.state).toBe('needed'); expect(el('#permission-mic').hidden).toBe(false);
+  expect(el('#permission-ax').hidden).toBe(true);
+  ipc.invoke.mockImplementation((cmd, args) => cmd === 'permissions_status' ? Promise.reject('offline') : previous(cmd,args));
+  el('#permissions-retry').click(); await settle();
+  expect(el('#permission-ax-state').textContent).toBe('Unknown'); expect(el('#permission-ax-state').dataset.state).toBe('unknown'); expect(el('#permissions-status').textContent).toContain('Check again');
+});
+
+
+test('custom hotkey controls are wired before the first settings render', () => {
+  expect(el('#custom-hotkey-record')).not.toBeNull();
+  expect(el('#custom-hotkey-value').textContent).toBe('No custom shortcut');
+  expect(el('#status').textContent).not.toContain('failed to load');
+});
+test('shared hotkey status ignores custom identifiers and stale presets', async () => {
+  const sharedListener = ipc.listen.mock.calls.find(([name]) => name === 'hotkey-armed')![1];
+  change('input[value="LeftCmd"]', true); await settle();
+  const previous = el('#status').textContent;
+  sharedListener({payload:{requested:'Custom:Ctrl+Shift+KeyK', armed:null}});
+  expect(el('#status').textContent).toBe(previous);
+  sharedListener({payload:{requested:'RightCmd', armed:null}});
+  expect(el('#status').textContent).toBe(previous);
+  sharedListener({payload:{requested:'LeftCmd', armed:null}});
+  expect(el('#status').textContent).toContain('Could not arm LeftCmd');
+});
+
+
+test('expired Pro verification has an online recovery action without an upgrade prompt', async () => {
+  const expired = {authenticated:true, user:null, entitlement:{status:'pro'}, capabilities:{canary:false,localLlm:false}, premium_verification_required:true, premium_valid_until_ms:1};
+  (events['auth-state-changed'] as Function)({payload:expired});
+  expect(el('#account-plan').textContent).toBe('Pro · verification needed');
+  expect(el('#sidebar-plan').textContent).toBe('Pro · verification needed');
+  expect(el('#account-verification').hidden).toBe(false); expect(el('#account-retry').hidden).toBe(false);
+  expect(el('#account-retry').textContent).toBe('Check Pro access online');
+  expect(el('#upgrade').hidden).toBe(true); expect(el('#speech-upgrade').hidden).toBe(true);
+  expect(el('#stt-engine option[value="canary"]').disabled).toBe(true);
+  const prior = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation((cmd,args) => cmd === 'auth_get_state' ? Promise.resolve(expired) : prior(cmd,args));
+  el('#account-retry').click(); await settle(); expect(ipc.invoke).toHaveBeenCalledWith('auth_get_state');
+  expect(el('#account-plan').textContent).toContain('verification needed');
+  (events['auth-state-changed'] as Function)({payload:{...expired, premium_verification_required:false, capabilities:{canary:true,localLlm:true}}});
+  expect(el('#account-plan').textContent).toBe('Pro'); expect(el('#sidebar-plan').textContent).toBe('Pro plan');
+  expect(el('#account-verification').hidden).toBe(true); expect(el('#account-retry').hidden).toBe(true);
+  expect(el('#stt-engine option[value="canary"]').disabled).toBe(false);
+});
+
+test("Run tasks on offers only installed agents and says what Automatic uses", async () => {
+  // An older backend without tasks_agents: every choice stays open, defaults apply.
+  expect(el("#task-agent").value).toBe("auto");
+  expect([...document.querySelectorAll<HTMLOptionElement>("#task-agent option")].map(option => option.disabled)).toEqual([false, false, false]);
+  expect(el("#mic-idle-release").checked).toBe(true);
+  expect(el("#mic-idle-release-hint").textContent).toContain("macOS no longer shows it as in use");
+
+  const original = ipc.invoke.getMockImplementation()!;
+  let agents = { claude: true, codex: false, chosen: "auto", using: "claude" as string | null };
+  ipc.invoke.mockImplementation(async (command, args) => command === "tasks_agents" ? agents : original(command, args));
+  window.dispatchEvent(new Event("focus")); await settle();
+  const options = [...document.querySelectorAll<HTMLOptionElement>("#task-agent option")];
+  expect(options.map(option => [option.value, option.disabled, option.textContent])).toEqual([
+    ["auto", false, "Automatic"], ["claude", false, "Claude Code"], ["codex", true, "Codex (not installed)"],
+  ]);
+  expect(el("#task-agent-hint").textContent).toContain("Automatic: uses Claude Code");
+
+  change("#task-agent", "claude"); await settle();
+  expect(backend.task_agent).toBe("claude");
+  expect(el("#task-agent-hint").textContent).toContain("every task on Claude Code");
+
+  agents = { claude: false, codex: false, chosen: "claude", using: null };
+  window.dispatchEvent(new Event("focus")); await settle();
+  expect(el("#task-agent-hint").textContent).toContain("Neither Claude Code nor Codex is installed");
+});
+
+test("spoken task alerts default on and voice commands default off for settings that predate them", async () => {
+  // `backend` has neither field, like a settings file written before them.
+  expect(el("#task-voice-alerts").checked).toBe(true);
+  expect(el("#voice-commands").checked).toBe(false);
+  expect(el("#task-voice-alerts").closest(".group")?.getAttribute("aria-labelledby")).toBe("settings-factory");
+  expect(el("#voice-commands").closest(".int-section")?.getAttribute("aria-labelledby")).toBe("int-agents-title");
+  expect(el("#task-voice-alerts-hint").textContent).toContain("built-in voice");
+  expect(el("#voice-commands-hint").textContent).toContain("never presses Return unless you turn this on");
+
+  change("#voice-commands", true); await settle();
+  expect(backend.voice_commands).toBe(true);
+  expect(backend.task_voice_alerts).not.toBe(false);
+  change("#task-voice-alerts", false); await settle();
+  expect(backend.task_voice_alerts).toBe(false);
+  expect(el("#voice-commands").checked).toBe(true);
+});
+
+test("both switches show what the backend saved", async () => {
+  backend = { ...backend, task_voice_alerts: false, voice_commands: true };
+  saveGate = deferred(); change("#recognition-hints", false); await settle();
+  saveGate.reject("disk full"); await settle();
+  expect(el("#task-voice-alerts").checked).toBe(false);
+  expect(el("#voice-commands").checked).toBe(true);
+});
