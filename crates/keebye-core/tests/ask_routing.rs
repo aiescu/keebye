@@ -1,0 +1,408 @@
+//! Where a recording's transcript goes while a local agent's question is
+//! waiting, driven through the real [`Session`] with fake ports.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use keebye_core::ask::{self, QuestionId};
+use keebye_core::devtext;
+use keebye_core::gesture::Gesture;
+use keebye_core::hotkey::Cmd;
+use keebye_core::metrics::DictationMetrics;
+use keebye_core::session::{
+    Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Recorder,
+    RuleBasedPolisher, Session, Stt, Ui,
+};
+
+/// Everything the fakes saw, shared with the test.
+#[derive(Default)]
+struct Seen {
+    /// The question waiting right now.
+    pending: Option<QuestionId>,
+    /// When it was shown, and the time now.
+    asked_ms: u64,
+    now_ms: u64,
+    /// Every hold and release the session asked for, in order.
+    holds: Vec<(&'static str, QuestionId)>,
+    /// Makes the next delivery fail with this reason.
+    refuse: Option<String>,
+    answers: Vec<(QuestionId, String, bool)>,
+    pasted: Vec<String>,
+    sent_to_factory: Vec<String>,
+    notices: Vec<String>,
+    errors: Vec<String>,
+    states: Vec<PillState>,
+    history_off: bool,
+    terminal: Option<devtext::Context>,
+}
+
+type Shared = Rc<RefCell<Seen>>;
+
+struct Mic(Shared);
+impl Recorder for Mic {
+    fn start(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn stop_and_take(&mut self) -> CapturedAudio {
+        CapturedAudio {
+            samples: vec![900; 16_000], // loud enough to count as speech
+            complete: true,
+            history_enabled_at_start: !self.0.borrow().history_off,
+            open_ms: 1_000,
+            chorded: false,
+        }
+    }
+}
+
+struct Engine(&'static str);
+impl Stt for Engine {
+    fn transcribe(&mut self, _samples: &[i16]) -> anyhow::Result<String> {
+        Ok(self.0.to_string())
+    }
+}
+
+struct Paste(Shared);
+impl Injector for Paste {
+    fn inject(&mut self, text: &str, _: Option<DictationMetrics>, _: bool) {
+        self.0.borrow_mut().pasted.push(text.to_string());
+    }
+}
+
+struct Pill(Shared);
+impl Ui for Pill {
+    fn set_state(&mut self, s: PillState) {
+        self.0.borrow_mut().states.push(s);
+    }
+    fn error(&mut self, msg: &str) {
+        self.0.borrow_mut().errors.push(msg.to_string());
+    }
+    fn notice(&mut self, msg: &str) {
+        self.0.borrow_mut().notices.push(msg.to_string());
+    }
+}
+
+struct Plain(Shared);
+impl Policy for Plain {
+    fn context(&mut self) -> PipelineContext {
+        PipelineContext {
+            enhancement_enabled: false,
+            dictionary: Vec::new(),
+            voice_snippets: Vec::new(),
+            terminal: self.0.borrow().terminal.clone(),
+            command_target: self.0.borrow().terminal.as_ref().map(|t| t.target),
+            names: Vec::new(),
+        }
+    }
+}
+
+struct Factory(Shared);
+impl Dispatcher for Factory {
+    fn dispatch(&mut self, text: &str) -> Result<String, String> {
+        self.0.borrow_mut().sent_to_factory.push(text.to_string());
+        Ok("Sent to Factory".to_string())
+    }
+}
+
+/// Like the app's answerer: a delivered answer ends the question.
+struct Desk(Shared);
+impl Answerer for Desk {
+    fn pending(&mut self) -> Option<ask::Pending> {
+        let seen = self.0.borrow();
+        seen.pending.map(|id| ask::Pending {
+            id,
+            since_ms: seen.asked_ms,
+        })
+    }
+    fn now_ms(&mut self) -> u64 {
+        self.0.borrow().now_ms
+    }
+    fn hold(&mut self, question: QuestionId) {
+        self.0.borrow_mut().holds.push(("hold", question));
+    }
+    fn release(&mut self, question: QuestionId) {
+        self.0.borrow_mut().holds.push(("release", question));
+    }
+    fn answer(
+        &mut self,
+        question: QuestionId,
+        text: &str,
+        history_enabled_at_start: bool,
+    ) -> Result<String, String> {
+        let mut seen = self.0.borrow_mut();
+        if let Some(reason) = seen.refuse.take() {
+            return Err(reason);
+        }
+        if seen.pending != Some(question) {
+            return Err("That question is no longer waiting".to_string());
+        }
+        seen.pending = None;
+        seen.answers
+            .push((question, text.to_string(), history_enabled_at_start));
+        Ok("Answer sent".to_string())
+    }
+}
+
+type TestSession = Session<Mic, Engine, Paste, Pill, Plain>;
+
+fn session(heard: &'static str) -> (TestSession, Shared) {
+    let seen = Shared::default();
+    // Any question in these tests has been showing for a minute.
+    seen.borrow_mut().now_ms = 60_000;
+    let session = Session::new(
+        Mic(Rc::clone(&seen)),
+        Engine(heard),
+        Paste(Rc::clone(&seen)),
+        Pill(Rc::clone(&seen)),
+        Plain(Rc::clone(&seen)),
+        RuleBasedPolisher,
+    )
+    .with_dispatcher(Factory(Rc::clone(&seen)))
+    .with_answerer(Desk(Rc::clone(&seen)));
+    (session, seen)
+}
+
+fn dictate(s: &mut TestSession) {
+    s.handle(Cmd::StartRecording);
+    s.handle(Cmd::StopAndInsert);
+}
+
+#[test]
+fn a_dictation_answers_the_waiting_question_and_is_not_pasted() {
+    let (mut s, seen) = session("use the staging branch");
+    seen.borrow_mut().pending = Some(QuestionId(4));
+
+    dictate(&mut s);
+
+    let seen = seen.borrow();
+    assert_eq!(
+        seen.answers,
+        vec![(QuestionId(4), "use the staging branch".to_string(), true)]
+    );
+    assert!(seen.pasted.is_empty(), "an answer is never pasted");
+    assert!(seen.sent_to_factory.is_empty());
+    assert_eq!(seen.notices, vec!["Answer sent"]);
+    assert!(seen.errors.is_empty());
+    assert_eq!(s.state(), PillState::Idle);
+    assert!(
+        !seen.states.contains(&PillState::Injecting),
+        "the injecting state is never shown for an answer"
+    );
+}
+
+#[test]
+fn with_no_question_waiting_a_dictation_is_pasted() {
+    let (mut s, seen) = session("hello world");
+
+    dictate(&mut s);
+
+    let seen = seen.borrow();
+    assert_eq!(seen.pasted, vec!["hello world"]);
+    assert!(seen.answers.is_empty());
+}
+
+#[test]
+fn only_the_next_dictation_answers_and_the_one_after_is_pasted() {
+    let (mut s, seen) = session("yes");
+    seen.borrow_mut().pending = Some(QuestionId(1));
+
+    dictate(&mut s);
+    dictate(&mut s);
+
+    let seen = seen.borrow();
+    assert_eq!(seen.answers.len(), 1);
+    assert_eq!(seen.pasted, vec!["yes"]);
+}
+
+#[test]
+fn send_to_factory_is_never_routed_into_an_answer() {
+    let (mut s, seen) = session("an idea for later");
+    seen.borrow_mut().pending = Some(QuestionId(2));
+
+    s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+    s.handle(Cmd::StopAndInsert);
+
+    let seen = seen.borrow();
+    assert_eq!(seen.sent_to_factory, vec!["an idea for later"]);
+    assert!(seen.answers.is_empty());
+    assert!(seen.pasted.is_empty());
+    assert_eq!(
+        seen.pending,
+        Some(QuestionId(2)),
+        "the question still waits"
+    );
+}
+
+#[test]
+fn cancelling_the_recording_leaves_the_question_waiting() {
+    let (mut s, seen) = session("never mind");
+    seen.borrow_mut().pending = Some(QuestionId(3));
+
+    s.handle(Cmd::StartRecording);
+    s.handle(Cmd::Cancel);
+
+    assert_eq!(s.state(), PillState::Idle);
+    {
+        let seen = seen.borrow();
+        assert_eq!(seen.pending, Some(QuestionId(3)));
+        assert!(seen.answers.is_empty());
+        assert!(seen.pasted.is_empty());
+        assert!(seen.errors.is_empty());
+    }
+
+    // The dictation after the cancelled one still answers it.
+    dictate(&mut s);
+    assert_eq!(seen.borrow().answers.len(), 1);
+    assert!(seen.borrow().pasted.is_empty());
+}
+
+#[test]
+fn the_destination_is_latched_when_the_recording_starts() {
+    // A question that arrives mid-recording waits for the next dictation.
+    let (mut s, seen) = session("typing a sentence");
+    s.handle(Cmd::StartRecording);
+    seen.borrow_mut().pending = Some(QuestionId(5));
+    s.handle(Cmd::StopAndInsert);
+    assert_eq!(seen.borrow().pasted, vec!["typing a sentence"]);
+    assert!(seen.borrow().answers.is_empty());
+    assert_eq!(seen.borrow().pending, Some(QuestionId(5)));
+}
+
+#[test]
+fn an_answer_to_a_question_that_ended_meanwhile_is_dropped_not_pasted() {
+    // Timed out (or dismissed) while the user was still speaking, and another
+    // question took its place: the late answer reaches neither.
+    let (mut s, seen) = session("too late");
+    seen.borrow_mut().pending = Some(QuestionId(6));
+    s.handle(Cmd::StartRecording);
+    seen.borrow_mut().pending = Some(QuestionId(7));
+    s.handle(Cmd::StopAndInsert);
+
+    let seen = seen.borrow();
+    assert!(seen.answers.is_empty());
+    assert!(seen.pasted.is_empty());
+    assert_eq!(seen.errors, vec!["That question is no longer waiting"]);
+    assert_eq!(seen.pending, Some(QuestionId(7)));
+    assert_eq!(s.state(), PillState::Idle);
+}
+
+#[test]
+fn a_refused_delivery_shows_the_reason_and_pastes_nothing() {
+    let (mut s, seen) = session("an answer");
+    seen.borrow_mut().pending = Some(QuestionId(8));
+    seen.borrow_mut().refuse = Some("Not answered: secure input is on".to_string());
+
+    dictate(&mut s);
+
+    let seen = seen.borrow();
+    assert_eq!(seen.errors, vec!["Not answered: secure input is on"]);
+    assert!(seen.pasted.is_empty());
+    assert_eq!(seen.pending, Some(QuestionId(8)));
+}
+
+#[test]
+fn the_answer_carries_whether_history_was_on_at_the_start() {
+    let (mut s, seen) = session("private");
+    seen.borrow_mut().pending = Some(QuestionId(9));
+    seen.borrow_mut().history_off = true;
+
+    dictate(&mut s);
+
+    assert_eq!(
+        seen.borrow().answers,
+        vec![(QuestionId(9), "private".to_string(), false)]
+    );
+}
+
+#[test]
+fn an_answer_spoken_over_a_terminal_is_not_shaped_into_a_command() {
+    let shell = devtext::Context {
+        target: devtext::Target::Shell,
+        files: Vec::new(),
+    };
+    let (mut s, seen) = session("git push dash dash force");
+    seen.borrow_mut().terminal = Some(shell.clone());
+    seen.borrow_mut().pending = Some(QuestionId(10));
+    dictate(&mut s);
+    assert_eq!(seen.borrow().answers[0].1, "git push dash dash force");
+
+    // The same words with no question waiting are typed as the command.
+    let (mut s, seen) = session("git push dash dash force");
+    seen.borrow_mut().terminal = Some(shell);
+    dictate(&mut s);
+    assert_eq!(seen.borrow().pasted, vec!["git push --force"]);
+}
+
+#[test]
+fn a_question_that_just_appeared_does_not_capture_the_dictation() {
+    // The key went down inside the time it takes to see the question.
+    let (mut s, seen) = session("meet at noon");
+    seen.borrow_mut().pending = Some(QuestionId(11));
+    seen.borrow_mut().asked_ms = 59_200;
+
+    dictate(&mut s);
+
+    {
+        let seen = seen.borrow();
+        assert_eq!(seen.pasted, vec!["meet at noon"]);
+        assert!(seen.answers.is_empty());
+        assert!(seen.holds.is_empty(), "a dictation holds no question");
+        assert_eq!(seen.pending, Some(QuestionId(11)), "it still waits");
+    }
+
+    // Once it has been showing long enough, the next one answers it.
+    seen.borrow_mut().now_ms = 59_200 + ask::MIN_SHOWN_MS;
+    dictate(&mut s);
+    assert_eq!(seen.borrow().answers.len(), 1);
+}
+
+#[test]
+fn the_question_is_held_for_as_long_as_its_answer_is_being_recorded() {
+    let id = QuestionId(12);
+    let (mut s, seen) = session("the second one");
+    seen.borrow_mut().pending = Some(id);
+
+    s.handle(Cmd::StartRecording);
+    assert_eq!(seen.borrow().holds, vec![("hold", id)]);
+    s.handle(Cmd::StopAndInsert);
+    assert_eq!(seen.borrow().holds, vec![("hold", id), ("release", id)]);
+    assert_eq!(seen.borrow().answers.len(), 1);
+}
+
+#[test]
+fn every_way_out_of_an_answer_recording_gives_the_hold_back() {
+    let id = QuestionId(13);
+    // Cancelled.
+    let (mut s, seen) = session("never mind");
+    seen.borrow_mut().pending = Some(id);
+    s.handle(Cmd::StartRecording);
+    s.handle(Cmd::Cancel);
+    assert_eq!(seen.borrow().holds, vec![("hold", id), ("release", id)]);
+
+    // Nothing recognised.
+    let (mut s, seen) = session("");
+    seen.borrow_mut().pending = Some(id);
+    dictate(&mut s);
+    assert_eq!(seen.borrow().holds, vec![("hold", id), ("release", id)]);
+    assert!(seen.borrow().answers.is_empty());
+
+    // Refused at delivery.
+    let (mut s, seen) = session("an answer");
+    seen.borrow_mut().pending = Some(id);
+    seen.borrow_mut().refuse = Some("Not answered".to_string());
+    dictate(&mut s);
+    assert_eq!(seen.borrow().holds, vec![("hold", id), ("release", id)]);
+
+    // The host reset the session after a panic.
+    let (mut s, seen) = session("an answer");
+    seen.borrow_mut().pending = Some(id);
+    s.handle(Cmd::StartRecording);
+    s.reset();
+    assert_eq!(seen.borrow().holds, vec![("hold", id), ("release", id)]);
+
+    // A Send to Factory recording never held it.
+    let (mut s, seen) = session("an idea");
+    seen.borrow_mut().pending = Some(id);
+    s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+    s.handle(Cmd::StopAndInsert);
+    assert!(seen.borrow().holds.is_empty());
+}
