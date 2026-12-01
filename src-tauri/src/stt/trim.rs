@@ -1,0 +1,100 @@
+//! Long silence cut off both ends of an utterance before Parakeet sees it.
+//!
+//! A dictation buffer holds the 500 ms pre-roll, the speech, and whatever
+//! silence followed until the key came up: in tap mode or a slow release,
+//! seconds of room noise. Parakeet decodes every frame of it, which costs
+//! time and, with gain normalisation lifting the room tone, produces stray
+//! words. On the evaluation set (`docs/stt-accuracy.md`) three seconds of
+//! trailing room tone raised Romanian WER from 12 % to 17 %; trimming
+//! brought it to 13 % and cut the time by a quarter (Romanian) to a half
+//! (English).
+//!
+//! "Voiced" is the definition the look-ahead and the microphone gate use
+//! ([`keebye_core::segment::voiced`]): a 20 ms frame at 8 % of the
+//! recording's speech level or more, the speech level being its 95th
+//! percentile frame. A [`MARGIN`] of the original audio is kept on each side,
+//! so soft onsets and word endings stay; audio without measurable speech is
+//! left whole.
+
+use std::ops::Range;
+
+use keebye_core::{segment, vad};
+
+/// Audio kept before the first and after the last voiced frame: 300 ms.
+pub const MARGIN: usize = 16_000 * 300 / 1000;
+
+/// Samples per analysis frame: 20 ms at 16 kHz.
+const FRAME: usize = 320;
+
+/// The part of `pcm` to transcribe: from [`MARGIN`] before its first voiced
+/// frame to [`MARGIN`] after its last, or all of it when nothing in it can
+/// be told apart from room noise.
+pub fn speech_range(pcm: &[i16]) -> Range<usize> {
+    let all = 0..pcm.len();
+    let levels: Vec<f32> = pcm.chunks(FRAME).map(vad::rms).collect();
+    let mut sorted = levels.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let Some(&speech) = sorted.get(sorted.len() * 95 / 100) else {
+        return all;
+    };
+    let voiced = |l: &f32| segment::voiced(*l, speech);
+    let (Some(first), Some(last)) = (
+        levels.iter().position(voiced),
+        levels.iter().rposition(voiced),
+    ) else {
+        return all;
+    };
+    let start = (first * FRAME).saturating_sub(MARGIN);
+    let end = ((last + 1) * FRAME + MARGIN).min(pcm.len());
+    start..end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: usize = 16;
+
+    fn tone(ms: usize, amp: f32) -> Vec<i16> {
+        (0..ms * MS)
+            .map(|i| ((i as f32 * 0.05).sin() * amp * 32767.0) as i16)
+            .collect()
+    }
+
+    #[test]
+    fn long_silence_is_cut_to_the_margin_on_both_sides() {
+        let mut pcm = tone(2_000, 0.0005); // room tone
+        pcm.extend(tone(1_000, 0.3)); // speech
+        pcm.extend(tone(3_000, 0.0005));
+        let r = speech_range(&pcm);
+        assert_eq!(r.start, 2_000 * MS - MARGIN);
+        assert_eq!(r.end, 3_000 * MS + MARGIN);
+    }
+
+    #[test]
+    fn audio_shorter_than_the_margin_is_kept_whole() {
+        let mut pcm = tone(100, 0.0);
+        pcm.extend(tone(800, 0.3));
+        pcm.extend(tone(100, 0.0));
+        assert_eq!(speech_range(&pcm), 0..pcm.len());
+    }
+
+    #[test]
+    fn audio_without_speech_is_left_alone() {
+        let pcm = tone(2_000, 0.0005);
+        assert_eq!(speech_range(&pcm), 0..pcm.len());
+        assert_eq!(speech_range(&[]), 0..0);
+    }
+
+    #[test]
+    fn a_quiet_word_between_loud_ones_does_not_split_the_range() {
+        let mut pcm = tone(1_000, 0.0);
+        pcm.extend(tone(500, 0.3));
+        pcm.extend(tone(1_000, 0.0));
+        pcm.extend(tone(300, 0.05)); // soft, but above 8 % of the speech level
+        pcm.extend(tone(1_000, 0.0));
+        let r = speech_range(&pcm);
+        assert_eq!(r.start, 1_000 * MS - MARGIN);
+        assert_eq!(r.end, 2_800 * MS + MARGIN);
+    }
+}
