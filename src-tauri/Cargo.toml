@@ -1,0 +1,187 @@
+[package]
+name = "keebye"
+version = "0.1.0"
+description = "A Tauri App"
+authors = ["Keebye"]
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "keebye_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Apple-Neural-Engine / CoreML-accelerated STT (build-time opt-in; macOS only).
+# Adds the CoreML ONNX Runtime execution provider via transcribe-rs. NOT a
+# default feature — the shipped build stays on the pure-CPU engine.
+accel = ["transcribe-rs/ort-coreml"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+# ---------------------------------------------------------------------------
+# Cross-platform dependencies (macOS + Windows).
+#
+# Keebye is macOS-first; the Windows layer (see docs/WINDOWS.md) mirrors the
+# native module interfaces behind `#[cfg(target_os = "windows")]`. Everything in
+# this block builds on both targets. Platform-specific native glue lives in the
+# `[target.'cfg(...)']` blocks below.
+# ---------------------------------------------------------------------------
+[dependencies]
+# Features:
+# - tray-icon: menu-bar / system-tray TrayIconBuilder (Task 17), cross-platform.
+# - image-png:  decode the embedded tray template PNG via Image::from_bytes
+# - macos-private-api: required for the transparent NSPanel pill overlay and by
+#   tauri-nspanel (Task 18). Pairs with `app.macOSPrivateApi: true` in
+#   tauri.conf.json. Inert on Windows (the pill is a plain WebviewWindow there).
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-opener = "2"
+# Single-instance guard: a second launch exits immediately instead of spawning a
+# duplicate. Two instances would otherwise fight over the same global hotkey
+# (macOS CGEventTap), killing one. Cross-platform; must be the FIRST plugin
+# registered in the builder (see lib.rs). The `deep-link` feature forwards
+# keebye:// URLs from a second launch to this instance (Windows/Linux; macOS
+# delivers them via Apple events without it).
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+# keebye://auth/callback deep link that carries the sign-in token back from the
+# browser (see auth.rs). Registers the scheme in Info.plist at bundle time.
+tauri-plugin-deep-link = "2"
+# Self-update via GitHub releases (Task 21). Verifies the downloaded bundle
+# against the minisign `pubkey` in tauri.conf.json before installing.
+tauri-plugin-updater = "2"
+# Launch-at-login. The `MacosLauncher` argument to `init` is inert off macOS.
+tauri-plugin-autostart = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+keebye-core = { path = "../crates/keebye-core" }
+# Local STT engine (ONNX Runtime CPU). Cross-platform; onnxruntime builds for
+# the host via transcribe-rs/ort on both macOS and Windows.
+transcribe-rs = { version = "=0.3.11", default-features = false, features = ["onnx"] }
+# Keebye's own Parakeet-TDT greedy decoder (stt::parakeet_tdt) drives the
+# same ONNX sessions directly. Both crates are already in the build through
+# transcribe-rs at these versions.
+ort = "=2.0.0-rc.12"
+ndarray = "0.17"
+# cpal 0.18 permits two incompatible windows-core generations when combined
+# with Tauri's windows 0.61 stack. The 0.17 WASAPI backend stays on one ABI.
+cpal = "0.17"
+rubato = "0.16"
+dirs = "5"
+reqwest = { version = "0.12", features = ["stream", "json"] }
+# Auth token at rest: macOS Keychain (Windows Credential Manager on the Windows
+# layer). The webview never sees the token; see auth.rs.
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
+sha2 = "0.10"
+futures-util = "0.3"
+# On-device SQLite backing the local dictation history. One connection behind a
+# Mutex, WAL mode. `bundled-sqlcipher-vendored-openssl` compiles SQLCipher +
+# a vendored, statically-linked OpenSSL in — no system libsqlite/libssl needed,
+# so the notarized macOS bundle and the Windows MSVC build both stay
+# self-contained. Opening WITHOUT a key still reads plaintext SQLite (used for
+# the encryption-off path and plaintext→encrypted migration); `PRAGMA key`
+# turns on whole-file AES. See db.rs / db_key.rs.
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
+# CSPRNG for the 32-byte database key (BCryptGenRandom on Windows, getentropy on
+# macOS) — cross-platform, no C build step of its own.
+getrandom = "0.2"
+# `v4`: pasteboard ownership tags (macOS). Harmless-but-unused on Windows, where
+# the simpler clipboard restore needs no per-write UUID.
+uuid = { version = "1", features = ["v4"] }
+# `time`: the model-download retry loop sleeps between backoff attempts.
+# `net`/`rt`/`sync`: the Factory transcriber listener (transcriber.rs). Tokio is
+# already in the tree through Tauri, so these add no crates.
+tokio = { version = "1", features = ["time", "net", "rt", "sync"] }
+# Loopback-only `POST /transcribe` for Factory (transcriber.rs). Already locked
+# as a test dependency; minimal features, no new crates.
+axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "json"] }
+# UTF-8 streaming detokenizer for llama-cpp-2's non-deprecated token_to_piece.
+encoding_rs = "0.8"
+
+[dev-dependencies]
+hound = "3"
+tokio = { version = "1", features = ["full"] }
+sha2 = "0.10"
+
+# ---------------------------------------------------------------------------
+# macOS-only native glue: CoreGraphics event tap, NSPasteboard, NSWorkspace,
+# Accessibility, the NSPanel pill overlay, and the mic/AX permission plugin.
+# ---------------------------------------------------------------------------
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.25"
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+accessibility-sys = "0.1"
+# Process table (`proc_pidinfo`) for the terminal reader — see terminal/macos.rs.
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+    "NSPasteboard",
+    "NSPasteboardItem",
+    "NSWorkspace",
+    "NSRunningApplication",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSData",
+    "NSString",
+    "NSError",
+    "NSLocale",
+] }
+# Apple Speech (Native) STT engine — free, on-device SFSpeechRecognizer.
+# `objc2-speech` binds the Speech framework and `objc2-avf-audio` gives the
+# `AVAudioPCMBuffer`/`AVAudioFormat` used to feed 16 kHz mono PCM into it.
+# `block2` provides the `RcBlock` result-handler closure bridged async→sync.
+block2 = "0.6"
+objc2-speech = { version = "0.3", features = [
+    "SFSpeechRecognizer",
+    "SFSpeechRecognitionRequest",
+    "SFSpeechRecognitionResult",
+    "SFSpeechRecognitionTask",
+    "SFTranscription",
+    "SFErrors",
+] }
+objc2-avf-audio = { version = "0.3", features = [
+    "AVAudioBuffer",
+    "AVAudioFormat",
+    "AVAudioTypes",
+] }
+# Pinned to v2.1 branch HEAD (a3122e8, 2026-07) — the v2.1 API is the one that
+# exposes PanelBuilder + no_activate()/nonactivating_panel(). Requires tauri >= 2.8.5.
+tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", rev = "a3122e894383aa068ec5365a42994e3ac94ba1b6" }
+tauri-plugin-macos-permissions = "2"
+# Local LLM "polish" stage (opt-in). Builds llama.cpp with the Metal backend;
+# default features (openmp) are off to avoid a libomp build dependency. Heavy
+# first build (compiles llama.cpp).
+llama-cpp-2 = { version = "0.1.151", default-features = false, features = ["metal"] }
+
+# ---------------------------------------------------------------------------
+# Non-macOS local LLM: CPU-only llama.cpp (no Metal). CUDA/Vulkan can be opted
+# into later on the VM by adding the matching llama-cpp-2 feature.
+# ---------------------------------------------------------------------------
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+llama-cpp-2 = { version = "0.1.151", default-features = false }
+
+# ---------------------------------------------------------------------------
+# Windows-only native glue: the low-level keyboard hook, foreground-window
+# lookup, synthetic Ctrl+V, and clipboard.
+# ---------------------------------------------------------------------------
+[target.'cfg(target_os = "windows")'.dependencies]
+# Keep the app's Windows bindings aligned with Tauri's windows 0.61 stack.
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_System_DataExchange",
+] }
+# Synthetic keystrokes (SendInput). Cross-platform, but only used on Windows here.
+enigo = "0.3"
+# Cross-platform clipboard used for the Windows snapshot/write/restore path.
+arboard = "3"
+
