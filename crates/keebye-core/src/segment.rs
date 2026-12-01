@@ -1,0 +1,389 @@
+//! When a recording that is still in progress is worth transcribing, and how
+//! much of the result can be kept.
+//!
+//! Dictation used to transcribe the whole utterance after key release, so the
+//! wait grew with how long the user spoke. Looking at the audio at each pause
+//! instead leaves little or nothing for release.
+//!
+//! Three decisions live here.
+//!
+//! [`pause_start`] says *when to look*: the speaker has been quiet for 500 ms
+//! with at least 2 s of audio in front.
+//!
+//! [`closed_sentences`] says *what to keep for good*. A pause is not a
+//! sentence end: people stop mid-sentence to think, and a model handed audio
+//! that stops there writes "day one and." with a full stop it would not
+//! otherwise write. So the look is transcribed with word timings, and only
+//! the sentences the model closed *and then kept going past* are kept. The
+//! recording is cut between such a sentence and the next word; what follows
+//! starts at a sentence start.
+//!
+//! [`quiet_after`] says whether a look is *already the answer*: if nothing
+//! but room noise was recorded after it, the speaker had finished, and the
+//! look's text is what a pass at release would produce.
+//!
+//! [`preview_tail`] cuts what has been heard so far down to the last few
+//! words, for showing in the pill while the recording goes on.
+//!
+//! Loudness is judged against the level of the speech itself (the 95th
+//! percentile frame of the audio in question), so a quiet microphone and a
+//! loud one behave the same and one cough or desk thump does not turn
+//! ordinary speech into "quiet".
+//!
+//! [`voiced`] is the one definition of "speech is going on at this level".
+//! The microphone gate uses it too ([`crate::tail`]), to decide whether the
+//! key came up mid-word. The two used to draw the line in different places,
+//! so a level between them earned a tail after release while the same audio
+//! still counted as quiet after the look.
+
+use crate::vad::rms;
+
+/// Samples per analysis frame: 20 ms at 16 kHz.
+const FRAME: usize = 320;
+/// Audio required in front of a pause before it is worth a look: 2 s.
+const MIN_AUDIO: usize = 16_000 * 2;
+/// How long the speaker must have been quiet: 500 ms.
+const MIN_PAUSE_FRAMES: usize = 25;
+/// A frame is quiet below this fraction of the speech level.
+const PAUSE_RATIO: f32 = 0.08;
+/// Below this speech level the audio is room noise: nothing to decide.
+const SPEECH_FLOOR: f32 = 0.003;
+
+/// Whether a stretch of audio at loudness `level` is speech, given the level
+/// `speech` sits at in the same recording. Nothing is voiced when `speech`
+/// itself is room noise. Both arguments are RMS on the 0..1 scale.
+pub fn voiced(level: f32, speech: f32) -> bool {
+    speech >= SPEECH_FLOOR && level >= speech * PAUSE_RATIO
+}
+
+/// Per-frame loudness of `audio` and the level its speech sits at, or `None`
+/// when there is no speech to measure against.
+fn levels(audio: &[i16]) -> Option<(Vec<f32>, f32)> {
+    let levels: Vec<f32> = audio.chunks_exact(FRAME).map(rms).collect();
+    let mut sorted = levels.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let speech = *sorted.get(sorted.len() * 95 / 100)?;
+    (speech >= SPEECH_FLOOR).then_some((levels, speech))
+}
+
+/// Where the latest pause in `pending` begins, in samples, when it has lasted
+/// at least 500 ms and has at least 2 s of audio in front of it. A pause still
+/// in progress at the end of `pending` counts.
+pub fn pause_start(pending: &[i16]) -> Option<usize> {
+    if pending.len() < MIN_AUDIO + MIN_PAUSE_FRAMES * FRAME {
+        return None;
+    }
+    let (levels, speech) = levels(pending)?;
+    // Walk backwards so the latest qualifying pause wins.
+    let mut end = levels.len();
+    while end > 0 {
+        if voiced(levels[end - 1], speech) {
+            end -= 1;
+            continue;
+        }
+        let mut start = end - 1;
+        while start > 0 && !voiced(levels[start - 1], speech) {
+            start -= 1;
+        }
+        if end - start >= MIN_PAUSE_FRAMES && start * FRAME >= MIN_AUDIO {
+            return Some(start * FRAME);
+        }
+        end = start;
+    }
+    None
+}
+
+/// Whether `audio` holds nothing but quiet from sample `from` to its end,
+/// judged against the speech in the whole of `audio`.
+pub fn quiet_after(audio: &[i16], from: usize) -> bool {
+    if from >= audio.len() {
+        return true;
+    }
+    match levels(audio) {
+        Some((levels, speech)) => levels[from / FRAME..].iter().all(|&l| !voiced(l, speech)),
+        None => false,
+    }
+}
+
+/// The longest audio worth transcribing ahead in one go: 30 s. Speech that
+/// runs longer without a closed sentence is left to the pass at release.
+pub const MAX_PART: usize = 16_000 * 30;
+
+/// One transcribed word and where it sits in the audio, in samples.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Word {
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// How many words at the front of `words` belong to sentences that are
+/// finished for good, and the sample position to cut the recording at.
+///
+/// A sentence counts when its last word ends in `.`, `?` or `!` and the word
+/// after it starts with a capital, i.e. the model, having heard what came
+/// next, still ended the sentence there and began a new one. The final
+/// sentence in `words` never counts: with nothing after it, its full stop may
+/// only mean the audio ended.
+pub fn closed_sentences(words: &[Word]) -> Option<(usize, usize)> {
+    let closes = |w: &Word| w.text.ends_with(['.', '?', '!']);
+    let opens = |w: &Word| {
+        w.text
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .is_some_and(char::is_uppercase)
+    };
+    let keep = (1..words.len())
+        .rev()
+        .find(|&n| closes(&words[n - 1]) && opens(&words[n]))?;
+    let (last, next) = (&words[keep - 1], &words[keep]);
+    (next.start >= last.end).then_some((keep, (last.end + next.start) / 2))
+}
+
+/// The text of a run of words, as the model would have written it.
+pub fn text(words: &[Word]) -> String {
+    words
+        .iter()
+        .map(|w| w.text.trim())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Join the transcripts of consecutive parts into one, skipping empty ones.
+pub fn stitch(parts: &[String]) -> String {
+    parts
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The end of `text`, at most `max_chars` characters, for a one-line preview
+/// of what has been heard so far. A cut never lands inside a word: the first,
+/// partial word is dropped and an ellipsis marks that more came before.
+pub fn preview_tail(text: &str, max_chars: usize) -> String {
+    let text = text.trim();
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    // One character of the budget goes to the ellipsis.
+    let keep = max_chars.saturating_sub(1);
+    let start = text
+        .char_indices()
+        .nth(count - keep)
+        .map_or(text.len(), |(at, _)| at);
+    let tail = &text[start..];
+    // Mid-word unless the character before the cut is a space.
+    let whole = text[..start].ends_with(char::is_whitespace);
+    let tail = match tail.find(char::is_whitespace) {
+        Some(space) if !whole => tail[space..].trim_start(),
+        _ => tail.trim_start(),
+    };
+    format!("…{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn speech(seconds: f32) -> Vec<i16> {
+        // A square wave is loud in every frame, which is all the detector reads.
+        (0..(16_000.0 * seconds) as usize)
+            .map(|n| if n % 40 < 20 { 6_000 } else { -6_000 })
+            .collect()
+    }
+
+    fn pause(ms: usize) -> Vec<i16> {
+        // Faint noise, not digital zero: a real room is never silent.
+        (0..16 * ms)
+            .map(|n| if n % 2 == 0 { 40 } else { -40 })
+            .collect()
+    }
+
+    fn audio(parts: &[Vec<i16>]) -> Vec<i16> {
+        parts.concat()
+    }
+
+    // -- when to look -------------------------------------------------------
+
+    #[test]
+    fn a_pause_after_enough_audio_is_reported_where_it_begins() {
+        let a = audio(&[speech(3.0), pause(800), speech(1.0)]);
+        assert_eq!(pause_start(&a), Some(16_000 * 3));
+    }
+
+    #[test]
+    fn a_pause_still_in_progress_counts_once_it_is_long_enough() {
+        assert_eq!(pause_start(&audio(&[speech(3.0), pause(400)])), None);
+        assert_eq!(
+            pause_start(&audio(&[speech(3.0), pause(600)])),
+            Some(16_000 * 3)
+        );
+    }
+
+    #[test]
+    fn a_brief_gap_between_words_is_not_a_pause() {
+        let a = audio(&[speech(3.0), pause(200), speech(3.0)]);
+        assert_eq!(pause_start(&a), None);
+    }
+
+    #[test]
+    fn a_pause_in_the_first_two_seconds_is_not_worth_a_look() {
+        let a = audio(&[speech(1.0), pause(800), speech(1.0)]);
+        assert_eq!(pause_start(&a), None);
+    }
+
+    #[test]
+    fn the_latest_pause_wins() {
+        let a = audio(&[
+            speech(3.0),
+            pause(600),
+            speech(4.0),
+            pause(600),
+            speech(1.0),
+        ]);
+        assert_eq!(pause_start(&a), Some(16_000 * 76 / 10));
+    }
+
+    #[test]
+    fn pauses_do_not_depend_on_microphone_level() {
+        let loud = audio(&[speech(3.0), pause(800), speech(1.0)]);
+        let quiet: Vec<i16> = loud.iter().map(|&s| s / 20).collect();
+        assert_eq!(pause_start(&quiet), pause_start(&loud));
+    }
+
+    #[test]
+    fn one_loud_thump_does_not_turn_speech_into_a_pause() {
+        let mut a = audio(&[speech(3.0), speech(1.0)]);
+        // 100 ms at full scale, far above the speech around it.
+        for s in &mut a[16_000..17_600] {
+            *s = if *s > 0 { 32_000 } else { -32_000 };
+        }
+        assert_eq!(pause_start(&a), None);
+    }
+
+    #[test]
+    fn room_noise_alone_is_never_a_pause_in_speech() {
+        assert_eq!(pause_start(&pause(9_000)), None);
+    }
+
+    // -- is the look already the answer -------------------------------------
+
+    #[test]
+    fn quiet_after_is_true_only_when_nothing_was_said_since() {
+        let done = audio(&[speech(3.0), pause(1_500)]);
+        assert!(quiet_after(&done, 16_000 * 3 + 9_600));
+        assert!(quiet_after(&done, done.len()));
+
+        let resumed = audio(&[speech(3.0), pause(800), speech(1.0)]);
+        assert!(!quiet_after(&resumed, 16_000 * 3 + 9_600));
+    }
+
+    #[test]
+    fn voiced_is_a_fraction_of_the_speech_level_and_never_room_noise() {
+        assert!(voiced(0.08, 0.08));
+        assert!(voiced(0.08 * PAUSE_RATIO, 0.08));
+        assert!(!voiced(0.08 * PAUSE_RATIO * 0.99, 0.08));
+        // No speech to compare with: nothing is voiced, however it compares.
+        assert!(!voiced(0.002, 0.002));
+        assert!(!voiced(1.0, SPEECH_FLOOR * 0.99));
+    }
+
+    #[test]
+    fn quiet_after_refuses_to_judge_audio_without_speech() {
+        assert!(!quiet_after(&pause(3_000), 16_000));
+    }
+
+    // -- what to keep -------------------------------------------------------
+
+    fn words(spec: &[(&str, usize, usize)]) -> Vec<Word> {
+        spec.iter()
+            .map(|&(text, start, end)| Word {
+                text: text.to_string(),
+                start,
+                end,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sentences_the_model_closed_and_went_past_are_kept() {
+        let w = words(&[
+            ("First", 0, 100),
+            ("one.", 100, 200),
+            ("Second", 400, 500),
+            ("one.", 500, 600),
+            ("Third", 900, 1000),
+            ("one.", 1000, 1100),
+        ]);
+        // The third sentence is last: its full stop may only be the audio ending.
+        assert_eq!(closed_sentences(&w), Some((4, 750)));
+        assert_eq!(text(&w[..4]), "First one. Second one.");
+        assert_eq!(text(&w[4..]), "Third one.");
+    }
+
+    #[test]
+    fn a_pause_in_the_middle_of_a_sentence_keeps_nothing() {
+        // What the model writes when audio stops after "and": a full stop that
+        // is not a sentence end. Nothing follows it, so nothing is kept.
+        let w = words(&[("day", 0, 100), ("one", 100, 200), ("and.", 200, 300)]);
+        assert_eq!(closed_sentences(&w), None);
+    }
+
+    #[test]
+    fn a_full_stop_followed_by_a_lowercase_word_is_not_a_sentence_end() {
+        let w = words(&[
+            ("see", 0, 100),
+            ("e.g.", 100, 200),
+            ("the", 200, 300),
+            ("docs.", 300, 400),
+        ]);
+        assert_eq!(closed_sentences(&w), None);
+    }
+
+    #[test]
+    fn questions_and_exclamations_close_sentences_too() {
+        let w = words(&[("Ready?", 0, 100), ("Go!", 300, 400), ("Now", 600, 700)]);
+        assert_eq!(closed_sentences(&w), Some((2, 500)));
+    }
+
+    #[test]
+    fn overlapping_word_timings_are_not_trusted() {
+        let w = words(&[("Done.", 0, 300), ("Next", 200, 400)]);
+        assert_eq!(closed_sentences(&w), None);
+        assert_eq!(closed_sentences(&[]), None);
+    }
+
+    #[test]
+    fn a_short_preview_is_shown_whole() {
+        assert_eq!(preview_tail("  Hello there. ", 80), "Hello there.");
+        assert_eq!(preview_tail("", 80), "");
+    }
+
+    #[test]
+    fn a_long_preview_keeps_its_last_whole_words() {
+        let tail = preview_tail("the release build has to go out on Monday morning", 20);
+        assert_eq!(tail, "…on Monday morning");
+        assert!(tail.chars().count() <= 20);
+        // A cut that lands exactly between two words drops nothing more.
+        assert_eq!(preview_tail("one two three", 10), "…two three");
+    }
+
+    #[test]
+    fn a_preview_is_cut_on_characters_not_bytes() {
+        let tail = preview_tail("în fiecare dimineață bem cafea și ceai", 12);
+        assert_eq!(tail, "…și ceai");
+        // One word longer than the budget is still shown, cut at its start.
+        assert_eq!(preview_tail("aaaaaaaaaaaaaaaaaaaa", 5), "…aaaa");
+    }
+
+    #[test]
+    fn stitch_joins_parts_and_drops_empty_ones() {
+        let parts = ["First part.".to_string(), "  ".into(), " Second.".into()];
+        assert_eq!(stitch(&parts), "First part. Second.");
+        assert_eq!(stitch(&[]), "");
+    }
+}
