@@ -1,0 +1,157 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { CustomHotkey, Settings } from "./settings-types";
+import { uiError } from "./ui-error";
+
+const isWindows = () => typeof navigator !== "undefined" && /Windows|Win32|Win64/.test(navigator.userAgent);
+const presets: Record<string, string> = { Fn: "Fn", LeftCmd: "Left ⌘", RightCmd: "Right ⌘", LeftOption: "Left ⌥", RightOption: "Right ⌥" };
+export function formatCustomHotkey(key: CustomHotkey): string {
+  const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.userAgent);
+  const code = key.code.replace(/^Key|^Digit/, "");
+  return [key.ctrl && (mac ? "⌃" : "Ctrl"), key.alt && (mac ? "⌥" : isWindows() ? "Left Alt" : "Alt"), key.shift && (mac ? "⇧" : "Shift"), key.meta && (mac ? "⌘" : "Win"), code].filter(Boolean).join(" + ");
+}
+export function formatHotkey(settings: Pick<Settings, "hotkey" | "custom_hotkey">): string {
+  return settings.hotkey === "Custom" ? (settings.custom_hotkey ? formatCustomHotkey(settings.custom_hotkey) : "Custom shortcut") : presets[settings.hotkey] ?? settings.hotkey;
+}
+const FACTORY_MODIFIER: Record<Settings["factory_modifier"], string> = { Option: "⌥ Option", Control: "⌃ Control", Shift: "⇧ Shift" };
+/** The keys of the AI Factory gesture, e.g. ["⌥ Option", "Right ⌘"]. */
+export function factoryKeys(settings: Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifier">): [string, string] {
+  return [FACTORY_MODIFIER[settings.factory_modifier] ?? settings.factory_modifier, formatHotkey(settings)];
+}
+/** The AI Factory gesture in words, e.g. "⌥ Option + Right ⌘". */
+export function factoryShortcut(settings: Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifier">): string {
+  return factoryKeys(settings).join(" + ");
+}
+export function chordFromEvent(event: Pick<KeyboardEvent, "code" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">): CustomHotkey | null {
+  if (!/^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Space)$/.test(event.code)) return null;
+  if (!event.ctrlKey && !event.altKey && !event.metaKey) return null;
+  return { code: event.code, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, meta: event.metaKey };
+}
+
+let saved: Settings | null = null;
+let savedIdentity = "";
+let candidate: CustomHotkey | null = null;
+let capturing = false;
+let starting = false;
+let rightAlt = false;
+let saving = false;
+let releases = 0;
+let busy = false;
+let generation = 0;
+let timer: ReturnType<typeof setTimeout> | undefined;
+const get = (id: string) => document.getElementById(id);
+const status = (text: string) => { const element = get("custom-hotkey-status"); if (element) element.textContent = text; };
+function controls(): void {
+  const record = get("custom-hotkey-record") as HTMLButtonElement | null;
+  if (!record) return;
+  record.textContent = capturing ? "Press your shortcut…" : "Record shortcut";
+  record.disabled = busy || releases > 0;
+  (get("custom-hotkey-save") as HTMLButtonElement).disabled = busy || capturing || !candidate;
+  get("custom-hotkey-cancel")!.hidden = !capturing && !starting && !candidate;
+  (get("custom-hotkey-cancel") as HTMLButtonElement).disabled = saving;
+  get("custom-hotkey-value")!.textContent = candidate ? formatCustomHotkey(candidate) : saved?.custom_hotkey ? formatCustomHotkey(saved.custom_hotkey) : "No custom shortcut";
+}
+export function renderCustomHotkey(settings: Settings): void {
+  const identity = JSON.stringify([settings.hotkey, settings.custom_hotkey]);
+  if (identity !== savedIdentity && !capturing && !candidate && !busy) status("");
+  savedIdentity = identity;
+  saved = settings;
+  controls();
+}
+
+export function wireCustomHotkey(apply: (mutate: (settings: Settings) => void) => Promise<boolean>): void {
+  const root = get("custom-hotkey-controls");
+  if (!root) return;
+  root.innerHTML = `<div class="custom-shortcut"><h3>Custom shortcut</h3><p id="custom-hotkey-value"></p><div class="row"><button type="button" id="custom-hotkey-record">Record shortcut</button><button type="button" id="custom-hotkey-save" disabled>Use shortcut</button><button type="button" id="custom-hotkey-cancel" hidden>Cancel</button></div><p class="hint">Combine Control, ${isWindows() ? "left Alt or Windows" : "Option/Alt or Command"} with a letter, number, function key or Space.</p><p id="custom-hotkey-status" class="hint" role="status"></p></div>`;
+  const release = async () => {
+    const request = generation;
+    ++releases;
+    capturing = false; rightAlt = false;
+    clearTimeout(timer);
+    controls();
+    try { await invoke("set_hotkey_capture", { active: false }); }
+    catch { if (request === generation) status("Shortcut recording ended. Dictation will resume shortly."); }
+    finally { --releases; controls(); }
+  };
+  const cancel = () => {
+    if (saving) return;
+    ++generation; candidate = null; rightAlt = false;
+    if (capturing || starting) void release();
+    status(""); controls();
+  };
+  const record = get("custom-hotkey-record") as HTMLButtonElement;
+  record.addEventListener("click", async () => {
+    if (busy || capturing || releases > 0) return;
+    const request = ++generation;
+    candidate = null; rightAlt = false; busy = true; starting = true; controls();
+    try {
+      await invoke("set_hotkey_capture", { active: true });
+      if (request !== generation || root.closest("[hidden]")) { await release(); return; }
+      capturing = true; status("Press a combination. Escape cancels.");
+      timer = setTimeout(() => { cancel(); status("Recording timed out. Try again."); }, 25000);
+    } catch (error) { if (request === generation) status(uiError(error)); }
+    finally { starting = false; busy = false; controls(); if (capturing) record.focus(); }
+  });
+  record.addEventListener("keydown", async event => {
+    if (!capturing) return;
+    event.preventDefault(); event.stopPropagation();
+    if (event.code === "Escape" || event.code === "Tab") { cancel(); return; }
+    if (isWindows() && (event.code === "AltRight" || rightAlt || event.getModifierState("AltGraph"))) {
+      if (event.code === "AltRight") rightAlt = true;
+      status("Use left Alt; right Alt is reserved for typing.");
+      return;
+    }
+    if (event.repeat || busy) return;
+    const key = chordFromEvent(event);
+    if (!key) { status("Add a modifier and a letter, number, function key or Space."); return; }
+    const request = generation;
+    busy = true;
+    try {
+      await invoke("validate_custom_hotkey", { hotkey: key });
+      if (request !== generation) return;
+      candidate = key;
+      await release();
+      if (request === generation) status("Ready to save. This replaces your active shortcut.");
+    } catch (error) { if (request === generation) status(uiError(error)); }
+    finally { busy = false; controls(); }
+  });
+  record.addEventListener("keyup", event => { if (event.code === "AltRight") rightAlt = false; });
+  record.addEventListener("blur", () => { if (capturing) cancel(); });
+  get("custom-hotkey-cancel")!.addEventListener("click", cancel);
+  get("custom-hotkey-save")!.addEventListener("click", async () => {
+    if (!candidate || capturing || busy) return;
+    const key = { ...candidate };
+    busy = true; saving = true; controls();
+    try {
+      const ok = await apply(settings => { settings.hotkey = "Custom"; settings.custom_hotkey = key; });
+      if (ok) { candidate = null; status("Shortcut saved."); }
+      else status("Could not save. Your shortcut is kept; try again.");
+    } catch (error) { status(`Could not save: ${uiError(error)}. Your shortcut is kept; try again.`); }
+    finally { saving = false; busy = false; controls(); void refreshArmed(); }
+  });
+  window.addEventListener("blur", () => { if (capturing || starting) cancel(); });
+  window.addEventListener("pagehide", () => { if (capturing || starting) cancel(); });
+  const panel = root.closest('[role="tabpanel"]');
+  if (panel) new MutationObserver(() => {
+    if (panel.hasAttribute("hidden") && (capturing || starting)) cancel();
+  }).observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+  let armedGeneration = 0;
+  const showArmed = (state: { requested: string; armed: string | null }) => {
+    if (capturing || starting || busy || candidate || saved?.hotkey !== "Custom" || !saved.custom_hotkey) return;
+    const key = saved.custom_hotkey;
+    const requested = `Custom:${[key.ctrl && "Ctrl", key.alt && "Alt", key.shift && "Shift", key.meta && "Meta", key.code].filter(Boolean).join("+")}`;
+    if (state.requested !== requested) return;
+    status(state.requested === state.armed ? "Shortcut active." : "Saved shortcut is not active. Check Accessibility access and try again.");
+  };
+  const refreshArmed = async () => {
+    const request = ++armedGeneration;
+    try {
+      const state = await invoke<{ requested: string; armed: string | null }>("hotkey_status");
+      if (request === armedGeneration) showArmed(state);
+    } catch { /* A save or capture error remains visible; events can recover status. */ }
+  };
+  void listen<{ requested: string; armed: string | null }>("hotkey-armed", event => {
+    ++armedGeneration; showArmed(event.payload);
+  }).catch(() => {}).then(() => void refreshArmed());
+  controls();
+}
