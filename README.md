@@ -41,7 +41,11 @@
   <img alt="SSH and tmux" src="https://img.shields.io/badge/SSH%20%2B%20tmux-4EAA25">
 </p>
 
+![Keebye presentation: terminal mode turns spoken commands into real syntax, then setup in a minute with languages, hotkey and on-device models](docs/readme/presentation.gif)
+
 ## Watch the 2-minute demo
+
+A walkthrough of setup, the dashboard, local AI cleanup and starting an agent by voice.
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=M7VKhFTTMXw">
