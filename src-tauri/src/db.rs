@@ -1,0 +1,824 @@
+//! On-device SQLite store for dictation history.
+//!
+//! One bundled-SQLite connection behind a `Mutex`, WAL mode, schema versioned via
+//! `PRAGMA user_version`. Successful eligible sessions retain sample and word
+//! counts alongside text, never audio. Rows are pruned to a bounded retention
+//! window on open and after every insert, so the store
+//! stays small and old dictations don't linger. This is a deliberate
+//! privacy-first contrast to cloud rivals that retain audio + transcripts
+//! server-side; everything here is local and the user can inspect or wipe it.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use keebye_core::metrics::DictationMetrics;
+use rusqlite::Connection;
+
+/// Retention window: rows older than this are pruned (30 days).
+const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Current schema version stored in `PRAGMA user_version`.
+const SCHEMA_VERSION: i64 = 2;
+
+/// A recorded dictation (text only — never audio).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Dictation {
+    pub id: i64,
+    /// Unix milliseconds.
+    pub created_at: i64,
+    pub text: String,
+    pub engine: String,
+    pub language: String,
+    pub translated: bool,
+    pub target_bundle: Option<String>,
+    pub char_count: i64,
+}
+
+/// A dictation to record; `id`/`created_at`/`char_count` are assigned on insert.
+pub struct NewDictation {
+    pub metrics: Option<DictationMetrics>,
+    pub text: String,
+    pub engine: String,
+    pub language: String,
+    pub translated: bool,
+    pub target_bundle: Option<String>,
+}
+
+/// Recent retained capture measurements; unavailable is distinct from empty.
+#[derive(Debug, serde::Serialize)]
+pub struct HistoryStats {
+    pub available: bool,
+    pub recording_enabled: bool,
+    pub period_days: u32,
+    pub measured_sessions: u64,
+    pub spoken_words: u64,
+    pub capture_duration_ms: f64,
+    pub wpm: Option<f64>,
+}
+impl HistoryStats {
+    pub fn unavailable(recording_enabled: bool) -> Self {
+        Self {
+            available: false,
+            recording_enabled,
+            period_days: 30,
+            measured_sessions: 0,
+            spoken_words: 0,
+            capture_duration_ms: 0.0,
+            wpm: None,
+        }
+    }
+}
+
+/// One dictation as the insights see it.
+#[derive(Debug, Clone)]
+pub struct ActivityRow {
+    /// Unix milliseconds.
+    pub created_at: i64,
+    pub text: String,
+    /// Measured words, on rows recorded with capture metrics.
+    pub spoken_word_count: Option<u64>,
+    /// 16 kHz samples heard, on the same rows.
+    pub capture_samples: Option<u64>,
+}
+
+/// The history store: a single connection behind a `Mutex` (the app is a single
+/// process; contention is negligible and this keeps `Db` `Send + Sync`).
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+impl Db {
+    /// Open the history DB unencrypted (plaintext SQLite). Used when the
+    /// `history_encrypted` setting is off, and by tests.
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::open_keyed(path, None)
+    }
+
+    /// Open (creating if needed) the history DB at `path`, applying pragmas +
+    /// migrations, and pruning expired rows.
+    ///
+    /// When `key` is `Some`, the connection is keyed for SQLCipher **before any
+    /// other statement** (`PRAGMA key`), so the whole file is encrypted at rest.
+    /// A wrong or absent key against an already-encrypted file makes `migrate`
+    /// fail ("file is not a database") rather than silently creating a new
+    /// plaintext DB — the caller must migrate a plaintext file to encrypted
+    /// (see [`encrypt_in_place`]) before opening it keyed.
+    pub fn open_keyed(path: &Path, key: Option<&str>) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create db dir {}", parent.display()))?;
+        }
+        let conn = Connection::open(path).with_context(|| format!("open db {}", path.display()))?;
+        if let Some(key) = key {
+            apply_key(&conn, key)?;
+        }
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        migrate(&conn).with_context(|| {
+            if key.is_some() {
+                "apply schema to encrypted db (wrong key or not an encrypted db?)"
+            } else {
+                "apply schema"
+            }
+        })?;
+        let db = Db {
+            conn: Mutex::new(conn),
+        };
+        db.prune()?;
+        Ok(db)
+    }
+
+    pub fn stats(&self, recording_enabled: bool) -> Result<HistoryStats> {
+        let conn = self.lock();
+        let (sessions, words, samples): (u64, u64, u64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(spoken_word_count), 0), COALESCE(SUM(capture_samples), 0)
+             FROM dictations WHERE created_at >= ?1 AND capture_samples > 0 AND spoken_word_count > 0",
+            [now_ms() - RETENTION_MS], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(HistoryStats {
+            available: true,
+            recording_enabled,
+            period_days: 30,
+            measured_sessions: sessions,
+            spoken_words: words,
+            capture_duration_ms: samples as f64 / 16.0,
+            wpm: (samples > 0).then(|| 960_000.0 * words as f64 / samples as f64),
+        })
+    }
+
+    /// Every retained dictation, oldest first, for the dashboard's insights.
+    pub fn activity(&self) -> Result<Vec<ActivityRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT created_at, text, spoken_word_count, capture_samples
+             FROM dictations WHERE created_at >= ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt
+            .query_map([now_ms() - RETENTION_MS], |row| {
+                Ok(ActivityRow {
+                    created_at: row.get(0)?,
+                    text: row.get(1)?,
+                    spoken_word_count: row.get::<_, Option<i64>>(2)?.map(|n| n.max(0) as u64),
+                    capture_samples: row.get::<_, Option<i64>>(3)?.map(|n| n.max(0) as u64),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Record a dictation, returning its new id. Prunes expired rows afterward.
+    pub fn record(&self, d: &NewDictation) -> Result<i64> {
+        let metrics = d
+            .metrics
+            .filter(|m| m.capture_samples > 0 && m.spoken_word_count > 0);
+        let now = now_ms();
+        let char_count = d.text.chars().count() as i64;
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO dictations
+               (created_at, text, engine, language, translated, target_bundle, char_count, capture_samples, spoken_word_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                now,
+                d.text,
+                d.engine,
+                d.language,
+                d.translated as i64,
+                d.target_bundle,
+                char_count,
+                metrics.map(|m| m.capture_samples),
+                metrics.map(|m| m.spoken_word_count),
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        prune_conn(&conn, now)?;
+        Ok(id)
+    }
+
+    /// Most-recent dictations first, up to `limit` starting at `offset`.
+    pub fn list(&self, limit: i64, offset: i64) -> Result<Vec<Dictation>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, created_at, text, engine, language, translated, target_bundle, char_count
+             FROM dictations WHERE created_at >= ?3 ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![limit, offset, now_ms() - RETENTION_MS],
+            row_to_dictation,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Substring (LIKE) search over the transcript text, newest first.
+    pub fn search(&self, query: &str, limit: i64) -> Result<Vec<Dictation>> {
+        let conn = self.lock();
+        let like = format!("%{}%", escape_like(query));
+        let mut stmt = conn.prepare(
+            "SELECT id, created_at, text, engine, language, translated, target_bundle, char_count
+             FROM dictations WHERE created_at >= ?3 AND text LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![like, limit, now_ms() - RETENTION_MS],
+            row_to_dictation,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The most recent dictation, if any (backs "recover last").
+    pub fn latest(&self) -> Result<Option<Dictation>> {
+        Ok(self.list(1, 0)?.into_iter().next())
+    }
+
+    /// Delete one dictation by id.
+    pub fn delete(&self, id: i64) -> Result<()> {
+        self.lock().execute(
+            "DELETE FROM dictations WHERE id = ?1",
+            rusqlite::params![id],
+        )?;
+        Ok(())
+    }
+
+    /// Delete all history.
+    pub fn clear(&self) -> Result<()> {
+        self.lock().execute("DELETE FROM dictations", [])?;
+        Ok(())
+    }
+
+    /// Prune rows older than the retention window.
+    pub fn prune(&self) -> Result<()> {
+        let conn = self.lock();
+        prune_conn(&conn, now_ms())
+    }
+}
+
+/// Delete history rows older than `now - RETENTION_MS`.
+fn prune_conn(conn: &Connection, now: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM dictations WHERE created_at < ?1",
+        rusqlite::params![now - RETENTION_MS],
+    )?;
+    Ok(())
+}
+
+fn row_to_dictation(row: &rusqlite::Row<'_>) -> rusqlite::Result<Dictation> {
+    Ok(Dictation {
+        id: row.get(0)?,
+        created_at: row.get(1)?,
+        text: row.get(2)?,
+        engine: row.get(3)?,
+        language: row.get(4)?,
+        translated: row.get::<_, i64>(5)? != 0,
+        target_bundle: row.get(6)?,
+        char_count: row.get(7)?,
+    })
+}
+
+/// Escape LIKE wildcards in a user query so `%`/`_`/`\` are matched literally.
+fn escape_like(query: &str) -> String {
+    query
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// Key a SQLCipher connection. The 64-hex key from [`crate::db_key`] is applied
+/// as a passphrase (`PRAGMA key`) — SQLCipher runs its KDF over it, which is a
+/// few ms and keeps the call free of raw-SQL quoting. Must run before any other
+/// statement on the connection.
+fn apply_key(conn: &Connection, key: &str) -> Result<()> {
+    conn.pragma_update(None, "key", key)
+        .context("apply sqlcipher key")
+}
+
+/// True if `path` exists and starts with the plaintext SQLite magic header. A
+/// SQLCipher-encrypted file has a random-looking header, so this distinguishes a
+/// legacy plaintext DB (needs migrating) from one that is already encrypted.
+pub fn is_plaintext_sqlite(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 16];
+    if f.read_exact(&mut head).is_err() {
+        return false;
+    }
+    &head == b"SQLite format 3\0"
+}
+
+/// Convert the plaintext DB at `path` into a SQLCipher-encrypted one keyed by
+/// `key`, atomically. Call only on a plaintext file (check
+/// [`is_plaintext_sqlite`] first). Schema + data are copied via
+/// `sqlcipher_export`; `user_version` is re-established by [`migrate`] on the
+/// next keyed open, so it need not be copied here.
+pub fn encrypt_in_place(path: &Path, key: &str) -> Result<()> {
+    let tmp = tmp_sibling(path, "enc");
+    let _ = std::fs::remove_file(&tmp);
+    {
+        let conn = Connection::open(path)
+            .with_context(|| format!("open plaintext db {}", path.display()))?;
+        conn.execute(
+            "ATTACH DATABASE ?1 AS target KEY ?2",
+            rusqlite::params![tmp.to_string_lossy(), key],
+        )
+        .context("attach encrypted target")?;
+        conn.query_row("SELECT sqlcipher_export('target')", [], |_| Ok(()))
+            .context("sqlcipher_export to encrypted target")?;
+        conn.execute("DETACH DATABASE target", [])
+            .context("detach encrypted target")?;
+    }
+    swap_into_place(&tmp, path)
+}
+
+/// Convert the SQLCipher-encrypted DB at `path` (opened with `key`) back into a
+/// plaintext DB, atomically. Used when the user turns the `history_encrypted`
+/// setting off. A wrong key fails here (before anything is clobbered).
+pub fn decrypt_in_place(path: &Path, key: &str) -> Result<()> {
+    let tmp = tmp_sibling(path, "dec");
+    let _ = std::fs::remove_file(&tmp);
+    {
+        let conn = Connection::open(path)
+            .with_context(|| format!("open encrypted db {}", path.display()))?;
+        apply_key(&conn, key)?;
+        // Force a read so a wrong key errors now, before we touch the file.
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .context("read encrypted source (wrong key?)")?;
+        conn.execute(
+            "ATTACH DATABASE ?1 AS target KEY ''",
+            rusqlite::params![tmp.to_string_lossy()],
+        )
+        .context("attach plaintext target")?;
+        conn.query_row("SELECT sqlcipher_export('target')", [], |_| Ok(()))
+            .context("sqlcipher_export to plaintext target")?;
+        conn.execute("DETACH DATABASE target", [])
+            .context("detach plaintext target")?;
+    }
+    swap_into_place(&tmp, path)
+}
+
+/// A sibling temp path `<name>.<tag>-tmp` next to `path`, for staging a migrated DB.
+fn tmp_sibling(path: &Path, tag: &str) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(format!(".{tag}-tmp"));
+    path.with_file_name(name)
+}
+
+/// Atomically replace `dest` with `tmp`, removing `dest`'s now-stale WAL
+/// sidecars (`-wal` / `-shm`) so they can't corrupt the freshly migrated file.
+fn swap_into_place(tmp: &Path, dest: &Path) -> Result<()> {
+    let _ = std::fs::remove_file(sidecar(dest, "-wal"));
+    let _ = std::fs::remove_file(sidecar(dest, "-shm"));
+    std::fs::rename(tmp, dest)
+        .with_context(|| format!("replace {} with migrated db", dest.display()))?;
+    Ok(())
+}
+
+/// Path of a WAL sidecar (`<name><suffix>`) next to a DB file.
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Apply migrations from the connection's current `PRAGMA user_version`.
+fn migrate(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version < 1 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS dictations (
+                 id            INTEGER PRIMARY KEY,
+                 created_at    INTEGER NOT NULL,
+                 text          TEXT NOT NULL,
+                 engine        TEXT NOT NULL,
+                 language      TEXT NOT NULL,
+                 translated    INTEGER NOT NULL DEFAULT 0,
+                 target_bundle TEXT,
+                 char_count    INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_dictations_created_at
+                 ON dictations(created_at DESC);",
+        )?;
+    }
+    // sqlcipher_export does not preserve user_version. Inspect columns too, so
+    // an exported v2 database at version zero can reopen without duplicate ALTERs.
+    if version < 2 {
+        let columns = conn
+            .prepare("PRAGMA table_info(dictations)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !columns.iter().any(|c| c == "capture_samples") {
+            conn.execute_batch("ALTER TABLE dictations ADD COLUMN capture_samples INTEGER;")?;
+        }
+        if !columns.iter().any(|c| c == "spoken_word_count") {
+            conn.execute_batch("ALTER TABLE dictations ADD COLUMN spoken_word_count INTEGER;")?;
+        }
+    }
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem_db() -> Db {
+        let conn = Connection::open_in_memory().expect("open in-memory");
+        migrate(&conn).expect("migrate");
+        Db {
+            conn: Mutex::new(conn),
+        }
+    }
+
+    fn sample(text: &str) -> NewDictation {
+        NewDictation {
+            metrics: None,
+            text: text.to_string(),
+            engine: "canary".to_string(),
+            language: "ro".to_string(),
+            translated: false,
+            target_bundle: Some("com.apple.dt.Xcode".to_string()),
+        }
+    }
+
+    #[test]
+    fn record_then_list_roundtrips_newest_first() {
+        let db = mem_db();
+        db.record(&sample("first")).unwrap();
+        db.record(&sample("second")).unwrap();
+        let all = db.list(10, 0).unwrap();
+        assert_eq!(all.len(), 2);
+        // Newest first (second inserted has the larger id / created_at).
+        assert_eq!(all[0].text, "second");
+        assert_eq!(all[1].text, "first");
+        assert_eq!(all[0].engine, "canary");
+        assert_eq!(all[0].language, "ro");
+        assert_eq!(all[0].char_count, 6);
+        assert_eq!(db.latest().unwrap().unwrap().text, "second");
+    }
+
+    #[test]
+    fn delete_and_clear_remove_rows() {
+        let db = mem_db();
+        let id = db.record(&sample("keep me")).unwrap();
+        db.record(&sample("delete me")).unwrap();
+        db.delete(id).unwrap();
+        let remaining = db.list(10, 0).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].text, "delete me");
+        db.clear().unwrap();
+        assert!(db.list(10, 0).unwrap().is_empty());
+        assert!(db.latest().unwrap().is_none());
+    }
+
+    #[test]
+    fn search_matches_substring_and_escapes_wildcards() {
+        let db = mem_db();
+        db.record(&sample("meeting notes")).unwrap();
+        db.record(&sample("grocery list")).unwrap();
+        db.record(&sample("100% done")).unwrap();
+        assert_eq!(db.search("notes", 10).unwrap().len(), 1);
+        assert_eq!(db.search("list", 10).unwrap().len(), 1);
+        // A literal '%' must not act as a wildcard matching everything.
+        assert_eq!(db.search("100%", 10).unwrap().len(), 1);
+        assert_eq!(db.search("nonexistent", 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn prune_drops_rows_older_than_retention() {
+        let db = mem_db();
+        // Insert a row with an artificially old created_at (older than 30 days).
+        {
+            let conn = db.lock();
+            let old = now_ms() - RETENTION_MS - 1;
+            conn.execute(
+                "INSERT INTO dictations (created_at, text, engine, language, translated, char_count)
+                 VALUES (?1, 'ancient', 'native', 'en', 0, 7)",
+                rusqlite::params![old],
+            )
+            .unwrap();
+        }
+        db.record(&sample("fresh")).unwrap(); // record() prunes as a side effect
+        let all = db.list(10, 0).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].text, "fresh");
+    }
+
+    #[test]
+    fn unavailable_and_empty_statistics_are_distinct_and_serialize_null_wpm() {
+        let unavailable = serde_json::to_value(HistoryStats::unavailable(false)).unwrap();
+        assert_eq!(unavailable["available"], false);
+        assert_eq!(unavailable["recording_enabled"], false);
+        assert!(unavailable["wpm"].is_null());
+        let empty = serde_json::to_value(mem_db().stats(true).unwrap()).unwrap();
+        assert_eq!(empty["available"], true);
+        assert_eq!(empty["period_days"], 30);
+        assert_eq!(empty["measured_sessions"], 0);
+        assert_eq!(empty["spoken_words"], 0);
+        assert_eq!(empty["capture_duration_ms"], 0.0);
+        assert!(empty["wpm"].is_null());
+    }
+
+    #[test]
+    fn stats_weight_duration_and_follow_deletion_and_privacy_state() {
+        let db = mem_db();
+        let mut first = sample("one two");
+        first.metrics = Some(DictationMetrics {
+            capture_samples: 16000,
+            spoken_word_count: 2,
+        });
+        let id = db.record(&first).unwrap();
+        let mut second = sample("three four");
+        second.metrics = Some(DictationMetrics {
+            capture_samples: 48000,
+            spoken_word_count: 2,
+        });
+        db.record(&second).unwrap();
+        db.record(&sample("legacy or fallback")).unwrap();
+        let stats = db.stats(false).unwrap();
+        assert!(stats.available);
+        assert!(!stats.recording_enabled);
+        assert_eq!(stats.measured_sessions, 2);
+        assert_eq!(stats.spoken_words, 4);
+        assert_eq!(stats.capture_duration_ms, 4000.0);
+        assert_eq!(stats.wpm, Some(60.0));
+        db.delete(id).unwrap();
+        assert_eq!(db.stats(true).unwrap().wpm, Some(40.0));
+        db.clear().unwrap();
+        assert_eq!(db.stats(true).unwrap().wpm, None);
+    }
+
+    #[test]
+    fn activity_lists_every_retained_dictation_with_its_measurement() {
+        let db = mem_db();
+        let mut measured = sample("one two");
+        measured.metrics = Some(DictationMetrics {
+            capture_samples: 16000,
+            spoken_word_count: 3,
+        });
+        db.record(&measured).unwrap();
+        db.record(&sample("legacy row with five words")).unwrap();
+        let rows = db.activity().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.created_at > 0));
+        assert_eq!(rows[0].spoken_word_count, Some(3));
+        assert_eq!(rows[0].capture_samples, Some(16000));
+        assert_eq!(rows[0].text, "one two");
+        assert_eq!(rows[1].spoken_word_count, None);
+        assert_eq!(rows[1].capture_samples, None);
+        db.clear().unwrap();
+        assert!(db.activity().unwrap().is_empty());
+    }
+
+    #[test]
+    fn stats_exclude_expired_rows_without_waiting_for_prune_and_zero_metrics() {
+        let db = mem_db();
+        let mut row = sample("measured");
+        row.metrics = Some(DictationMetrics {
+            capture_samples: 16000,
+            spoken_word_count: 1,
+        });
+        let id = db.record(&row).unwrap();
+        db.lock()
+            .execute(
+                "UPDATE dictations SET created_at = ?1 WHERE id = ?2",
+                rusqlite::params![now_ms() - RETENTION_MS - 1, id],
+            )
+            .unwrap();
+        assert_eq!(
+            db.lock()
+                .query_row("SELECT COUNT(*) FROM dictations", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert!(db.list(10, 0).unwrap().is_empty());
+        assert_eq!(db.stats(true).unwrap().measured_sessions, 0);
+        row.metrics = Some(DictationMetrics {
+            capture_samples: 0,
+            spoken_word_count: 1,
+        });
+        db.record(&row).unwrap();
+        assert_eq!(db.stats(true).unwrap().wpm, None);
+    }
+
+    #[test]
+    fn history_reads_hide_expired_rows_without_reopen_or_new_insert() {
+        let db = mem_db();
+        let old_id = db.record(&sample("old matching text")).unwrap();
+        db.record(&sample("fresh matching text")).unwrap();
+        db.lock()
+            .execute(
+                "UPDATE dictations SET created_at = ?1 WHERE id = ?2",
+                rusqlite::params![now_ms() - RETENTION_MS - 1000, old_id],
+            )
+            .unwrap();
+        assert_eq!(db.list(1, 0).unwrap()[0].text, "fresh matching text");
+        assert!(db.list(1, 1).unwrap().is_empty());
+        assert!(db.search("old", 10).unwrap().is_empty());
+        assert_eq!(db.search("matching", 10).unwrap().len(), 1);
+        assert_eq!(db.latest().unwrap().unwrap().text, "fresh matching text");
+        db.lock()
+            .execute(
+                "UPDATE dictations SET created_at = ?1",
+                [now_ms() - RETENTION_MS - 1000],
+            )
+            .unwrap();
+        assert!(db.list(10, 0).unwrap().is_empty());
+        assert!(db.search("matching", 10).unwrap().is_empty());
+        assert!(db.latest().unwrap().is_none());
+        assert_eq!(
+            db.lock()
+                .query_row("SELECT COUNT(*) FROM dictations", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn plaintext_and_encrypted_v1_upgrade_without_inventing_metrics() {
+        for encrypted in [false, true] {
+            let path = tmp_db(if encrypted {
+                "v1_encrypted"
+            } else {
+                "v1_plain"
+            });
+            {
+                let conn = Connection::open(&path).unwrap();
+                if encrypted {
+                    apply_key(&conn, KEY).unwrap();
+                }
+                conn.execute_batch("CREATE TABLE dictations (
+                    id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, text TEXT NOT NULL,
+                    engine TEXT NOT NULL, language TEXT NOT NULL, translated INTEGER NOT NULL DEFAULT 0,
+                    target_bundle TEXT, char_count INTEGER NOT NULL DEFAULT 0);
+                    PRAGMA user_version = 1;").unwrap();
+                conn.execute("INSERT INTO dictations (created_at, text, engine, language) VALUES (?1, 'old text', 'native', 'en')", [now_ms()]).unwrap();
+            }
+            let db = Db::open_keyed(&path, encrypted.then_some(KEY)).unwrap();
+            assert_eq!(db.latest().unwrap().unwrap().text, "old text");
+            assert_eq!(db.stats(true).unwrap().wpm, None);
+            assert_eq!(
+                db.lock()
+                    .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                2
+            );
+            let mut row = sample("new words");
+            row.metrics = Some(DictationMetrics {
+                capture_samples: 32000,
+                spoken_word_count: 2,
+            });
+            db.record(&row).unwrap();
+            assert_eq!(db.stats(true).unwrap().wpm, Some(60.0));
+        }
+    }
+
+    #[test]
+    fn v2_metrics_survive_encryption_exports_with_reset_schema_version() {
+        let path = tmp_db("v2_export_metrics");
+        {
+            let db = Db::open(&path).unwrap();
+            let mut row = sample("some words");
+            row.metrics = Some(DictationMetrics {
+                capture_samples: 32000,
+                spoken_word_count: 2,
+            });
+            db.record(&row).unwrap();
+        }
+        encrypt_in_place(&path, KEY).unwrap();
+        {
+            let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+            assert_eq!(db.stats(true).unwrap().wpm, Some(60.0));
+            assert_eq!(
+                db.lock()
+                    .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                2
+            );
+        }
+        decrypt_in_place(&path, KEY).unwrap();
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.stats(true).unwrap().measured_sessions, 1);
+        assert_eq!(db.stats(true).unwrap().capture_duration_ms, 2000.0);
+        assert_eq!(
+            db.lock()
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+
+    // --- Encryption (SQLCipher) ------------------------------------------
+
+    /// A unique temp DB path per test (name-scoped dir), cleaned before use.
+    fn tmp_db(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("keebye_db_test_{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("keebye.db")
+    }
+
+    const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    #[test]
+    fn keyed_db_roundtrips_and_is_ciphertext_on_disk() {
+        let path = tmp_db("keyed_roundtrip");
+        {
+            let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+            db.record(&sample("secret transcript")).unwrap();
+        }
+        // On-disk file must not be a plaintext SQLite DB, and must not leak text.
+        assert!(
+            !is_plaintext_sqlite(&path),
+            "encrypted file has no sqlite header"
+        );
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(17).any(|w| w == b"secret transcript"),
+            "plaintext transcript must not appear in the encrypted file"
+        );
+        // Reopening with the right key reads it back.
+        let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+        assert_eq!(db.latest().unwrap().unwrap().text, "secret transcript");
+        // Search still works over the encrypted DB (pages decrypt in memory).
+        assert_eq!(db.search("transcript", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn wrong_key_fails_to_open() {
+        let path = tmp_db("wrong_key");
+        {
+            let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+            db.record(&sample("private")).unwrap();
+        }
+        let wrong = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+        assert!(
+            Db::open_keyed(&path, Some(wrong)).is_err(),
+            "a wrong key must not open the encrypted DB"
+        );
+        // And an unkeyed open of an encrypted file must also fail (never silently
+        // replaces it with a fresh plaintext DB).
+        assert!(
+            Db::open(&path).is_err(),
+            "unkeyed open of encrypted DB must fail"
+        );
+    }
+
+    #[test]
+    fn encrypt_in_place_migrates_plaintext_preserving_rows() {
+        let path = tmp_db("encrypt_migrate");
+        // Seed a plaintext DB with rows.
+        {
+            let db = Db::open(&path).unwrap();
+            db.record(&sample("first note")).unwrap();
+            db.record(&sample("second note")).unwrap();
+        }
+        assert!(is_plaintext_sqlite(&path), "seeded DB is plaintext");
+
+        encrypt_in_place(&path, KEY).unwrap();
+
+        assert!(!is_plaintext_sqlite(&path), "migrated DB is encrypted");
+        let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+        let all = db.list(10, 0).unwrap();
+        assert_eq!(all.len(), 2, "all rows survive migration");
+        assert_eq!(all[0].text, "second note");
+        assert_eq!(db.search("first", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn decrypt_in_place_reverses_to_plaintext() {
+        let path = tmp_db("decrypt_migrate");
+        {
+            let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+            db.record(&sample("roundtrip me")).unwrap();
+        }
+        assert!(!is_plaintext_sqlite(&path));
+
+        decrypt_in_place(&path, KEY).unwrap();
+
+        assert!(
+            is_plaintext_sqlite(&path),
+            "decrypted DB is plaintext again"
+        );
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.latest().unwrap().unwrap().text, "roundtrip me");
+    }
+}
