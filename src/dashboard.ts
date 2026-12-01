@@ -1,0 +1,369 @@
+import { factoryKeys, formatHotkey } from "./custom-hotkey";
+import { readStats, refreshInsights, type InsightsStats } from "./insights";
+import { copyText } from "./copy";
+import { countUp } from "./motion";
+import { wireSpotlight } from "./spotlight";
+import { invoke } from "@tauri-apps/api/core";
+import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { Settings } from "./settings-types";
+
+const byId = (id: string) => document.getElementById(id)!;
+const COLLAPSE_KEY = "keebye.sidebar.collapsed";
+let readinessGeneration = 0;
+let historyGeneration = 0;
+let summaryGeneration = 0;
+
+export function renderHomeSettings(settings: Settings, failed: boolean): void {
+  ++summaryGeneration;
+  byId("home-hotkey").textContent = failed ? "—" : formatHotkey(settings);
+  byId("home-instruction").textContent = !failed && settings.dictation_mode === "tap"
+    ? "Tap your key in any text field, speak, then tap again." : "Hold your key in any text field and speak.";
+  byId("home-history-note").textContent = !failed && !settings.history_enabled
+    ? "History is paused. Dictations saved earlier stay here." : "Saved on this device. Audio is never stored.";
+  renderTalkHint(failed ? null : settings);
+}
+
+/** Home's AI Factory hint: the gesture as keycaps, or what to do instead. */
+// Held here: the fallback wording takes the keycaps out of the page.
+let homeKeys: HTMLElement | null = null;
+function renderTalkHint(settings: Settings | null): void {
+  const keys = homeKeys ??= byId("home-factory-keys");
+  const text = byId("home-talk-text");
+  const usable = !!settings && settings.factory_target && settings.hotkey !== "Custom";
+  if (usable) {
+    const [modifier, hotkey] = factoryKeys(settings);
+    const kbd = (label: string) => { const node = document.createElement("kbd"); node.textContent = label; return node; };
+    const plus = document.createElement("span"); plus.className = "plus"; plus.textContent = "+";
+    keys.replaceChildren(kbd(modifier), plus, kbd(hotkey));
+    keys.setAttribute("aria-label", `${modifier} plus ${hotkey}`);
+    text.replaceChildren("Hold ", keys, " and say a task. You check the draft; nothing runs until you press Start.");
+  } else {
+    text.replaceChildren(settings && !settings.factory_target
+      ? "Turn on Send to AI Factory in Integrations → AI Factory, then hold your keys and say a task."
+      : "Type or speak a task, check the draft, and AI Factory runs it on Claude Code or Codex.");
+  }
+}
+
+async function refreshSavedSummary(): Promise<void> {
+  const generation = ++summaryGeneration;
+  try {
+    const settings = await invoke<Settings>("get_settings");
+    if (generation === summaryGeneration) renderHomeSettings(settings, false);
+  } catch {
+    if (generation !== summaryGeneration) return;
+    byId("home-hotkey").textContent = "—";
+  }
+}
+
+export interface HomeAuth {
+  authenticated: boolean;
+  user: { name: string | null } | null;
+  entitlement: { status: string } | null;
+  premium_verification_required?: boolean;
+  premium_valid_until_ms?: number | null;
+  /** The backend's own wording for the plan, e.g. "Pro (dev)". */
+  plan_label?: string | null;
+}
+
+/** Whether the account has Pro, verified or not. The backend's plan label
+ * decides when it sends one ("Pro (dev)" has no Pro entitlement). */
+export const isPro = (auth: HomeAuth): boolean => {
+  if (!auth.authenticated) return false;
+  const label = auth.plan_label?.trim();
+  return label ? /^pro\b/i.test(label) : auth.entitlement?.status === "pro";
+};
+
+export function renderHomeAccount(auth: HomeAuth): void {
+  const name = auth.authenticated ? auth.user?.name?.trim() : null;
+  const first = name ? name.split(/\s+/)[0] : "";
+  byId("sidebar-name").textContent = name || (auth.authenticated ? "Your account" : "Sign in");
+  byId("sidebar-avatar").textContent = name ? Array.from(name)[0].toLocaleUpperCase() : "K";
+  byId("sidebar-plan").textContent = !auth.authenticated ? "Account"
+    : auth.premium_verification_required ? "Pro · verification needed"
+    : auth.plan_label?.trim() ? auth.plan_label.trim()
+    : auth.entitlement?.status === "pro" ? "Pro plan" : "Free plan";
+  const greeting = byId("home-greeting");
+  if (first) {
+    const em = document.createElement("em"); em.textContent = first;
+    greeting.replaceChildren("Welcome back, ", em);
+  } else greeting.replaceChildren("Welcome back");
+  const pro = isPro(auth);
+  byId("upgrade-card").hidden = !auth.authenticated || pro;
+  byId("sidebar-pro").hidden = !pro;
+  // "Pro · verification needed" keeps its full wording in the plan line only.
+  byId("sidebar-pro").textContent = auth.plan_label?.trim().replace(/ · .*$/, "") || "Pro";
+}
+
+async function refreshReadiness(): Promise<void> {
+  const generation = ++readinessGeneration;
+  const status = byId("home-status");
+  const action = byId("home-status-action");
+  try {
+    const [availability, model] = await Promise.all([
+      invoke<{ available: boolean; reason: string }>("dictation_availability"),
+      invoke<{ status: string }>("effective_model_status"),
+    ]);
+    if (generation !== readinessGeneration) return;
+    const ready = availability.available && model.status === "ready";
+    const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating", busy: "Dictation is in progress" };
+    status.textContent = ready ? "Ready to dictate" : !availability.available ? reasons[availability.reason] ?? "Dictation unavailable"
+      : model.status === "downloading" ? "Speech model is downloading" : "Set up your speech model";
+    status.dataset.ready = String(ready);
+    action.textContent = ready ? "Change hotkey" : availability.reason === "signed_out" ? "Open account" : availability.reason === "permissions" ? "Review permissions" : availability.reason === "disabled" ? "Open settings" : model.status !== "ready" ? "Open speech settings" : "Open settings";
+    action.dataset.navigate = ["signed_out", "permissions"].includes(availability.reason) ? "account" : "settings";
+    action.dataset.focus = !ready && model.status !== "ready" && availability.available ? "stt-engine" : ready ? "hotkey-group" : "";
+    byId("home-retry").hidden = true;
+  } catch {
+    if (generation !== readinessGeneration) return;
+    status.textContent = "Could not check dictation status";
+    status.dataset.ready = "false";
+    byId("home-retry").hidden = false;
+    action.textContent = "Open settings"; action.dataset.navigate = "account"; action.dataset.focus = "";
+  }
+}
+
+const KNOWN_APPS: Record<string, string> = {
+  "com.tinyspeck.slackmacgap": "Slack", "com.microsoft.vscode": "VS Code", "com.googlecode.iterm2": "iTerm2",
+  "com.apple.terminal": "Terminal", "com.google.chrome": "Chrome", "com.apple.mobilesms": "Messages",
+  "com.todesktop.230313mixjtzuk3": "Cursor", "dev.warp.warp-stable": "Warp", "com.mitchellh.ghostty": "Ghostty",
+  "com.anthropic.claudefordesktop": "Claude", "com.openai.chat": "ChatGPT", "notion.id": "Notion",
+};
+
+/** A short, readable app name for a macOS bundle id. */
+export function appName(bundle: string): string {
+  const id = bundle.trim();
+  if (!id) return "";
+  const known = KNOWN_APPS[id.toLowerCase()];
+  if (known) return known;
+  const last = (id.split(".").pop() ?? id).replace(/[-_]+/g, " ").trim();
+  return last ? last[0].toLocaleUpperCase() + last.slice(1) : id;
+}
+
+const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+/** The typing speed "time saved" is measured against. */
+export const TYPING_WPM = 40;
+
+export interface TodayStats { words: number; dictations: number; wpm: number | null; savedMinutes: number | null }
+
+/**
+ * Today's totals. The local insights count every dictation of the day; the
+ * recent list (at most 50 items) stands in when that command is missing.
+ */
+export function todayStats(stats: InsightsStats | null, todays: Array<{ text: string }>, now = new Date()): TodayStats {
+  const day = stats?.days.find(entry => entry.date === dayKey(now));
+  const words = day ? day.words : todays.reduce((sum, item) => sum + (item.text.match(/\S+/g)?.length ?? 0), 0);
+  const dictations = day ? day.dictations : todays.length;
+  const wpm = stats?.wpm != null && stats.wpm > 0 ? Math.round(stats.wpm) : null;
+  const savedMinutes = wpm === null ? null : Math.max(0, words / TYPING_WPM - words / wpm);
+  return { words, dictations, wpm, savedMinutes };
+}
+
+/** "22 min", "1 h 5 min", "<1 min". */
+export function formatSaved(minutes: number): string {
+  if (minutes <= 0) return "0 min";
+  if (minutes < 1) return "<1 min";
+  const whole = Math.round(minutes);
+  return whole < 60 ? `${whole} min` : `${Math.floor(whole / 60)} h${whole % 60 ? ` ${whole % 60} min` : ""}`;
+}
+
+function renderToday(today: TodayStats | null): void {
+  const plain = (n: number) => n.toLocaleString();
+  if (!today) { for (const id of ["home-words", "home-dictations", "home-wpm", "home-saved"]) byId(id).textContent = "—"; return; }
+  countUp(byId("home-words"), today.words, plain);
+  countUp(byId("home-dictations"), today.dictations, plain);
+  byId("home-wpm").textContent = today.wpm === null ? "—" : plain(today.wpm);
+  const saved = today.savedMinutes;
+  if (saved === null) byId("home-saved").textContent = "—";
+  else countUp(byId("home-saved"), Math.round(saved), n => formatSaved(n === Math.round(saved) ? saved : n));
+}
+
+const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.7a2.2 2.2 0 0 0-2.2-2.2H6.7a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8"/></svg>';
+
+/** The hover copy button of one Today row. A refused clipboard only relabels it. */
+function copyButton(text: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "recent-copy";
+  button.setAttribute("aria-label", "Copy dictation");
+  button.title = "Copy";
+  button.innerHTML = COPY_ICON;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  button.addEventListener("click", () => {
+    void copyText(text).then(ok => {
+      button.setAttribute("aria-label", ok ? "Copied" : "Could not copy");
+      button.title = ok ? "Copied" : "Could not copy. Select the text and press ⌘C.";
+      button.dataset.copied = String(ok);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { button.setAttribute("aria-label", "Copy dictation"); button.title = "Copy"; delete button.dataset.copied; }, 1600);
+    });
+  });
+  return button;
+}
+
+/** Today's dictations, newest first, from the local history, and today's totals. */
+async function refreshHistory(): Promise<void> {
+  const generation = ++historyGeneration;
+  const message = byId("home-history-message");
+  const list = byId("home-recent");
+  try {
+    const [items, stats] = await Promise.all([
+      invoke<Array<{ id: number; text: string; created_at: number; target_bundle?: string | null }>>("history_list", { limit: 50, offset: 0 }),
+      Promise.resolve().then(() => invoke<unknown>("insights_stats")).then(readStats, () => null),
+    ]);
+    if (generation !== historyGeneration) return;
+    const today = new Date();
+    const todays = (Array.isArray(items) ? items : []).filter(item => sameDay(new Date(item.created_at), today));
+    list.replaceChildren(...todays.map(item => {
+      const row = document.createElement("li");
+      row.className = "recent-card";
+      const head = document.createElement("div"); head.className = "recent-head";
+      const time = document.createElement("time");
+      const date = new Date(item.created_at);
+      time.dateTime = date.toISOString();
+      time.textContent = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+      head.append(time);
+      const app = typeof item.target_bundle === "string" ? appName(item.target_bundle) : "";
+      if (app) { const chip = document.createElement("span"); chip.className = "recent-app"; chip.textContent = app; head.append(chip); }
+      head.append(copyButton(item.text));
+      const text = document.createElement("p"); text.className = "recent-text"; text.textContent = item.text;
+      row.append(head, text);
+      return row;
+    }));
+    renderToday(todayStats(stats, todays, today));
+    message.hidden = todays.length > 0;
+    message.dataset.kind = "empty";
+    message.textContent = "Nothing dictated yet today. Hold your key in any text field and speak.";
+    byId("home-history-retry").hidden = true;
+  } catch {
+    if (generation !== historyGeneration) return;
+    list.replaceChildren(); message.hidden = false;
+    message.dataset.kind = "error";
+    message.textContent = "Could not load recent dictations.";
+    byId("home-history-retry").hidden = false;
+    renderToday(null);
+  }
+}
+
+/**
+ * The frameless window's own traffic lights. They act on click like macOS's:
+ * the drag region never covers them (Tauri only drags from an element that
+ * carries `data-tauri-drag-region` itself, never through a button), they dim
+ * while the window is inactive, and the frame drops its rounded corners while
+ * the window is maximized, so a zoomed window has no transparent corners.
+ */
+function wireWindowControls(reportError: (message: string) => void): void {
+  const maximize = byId("window-maximize");
+  const syncMaximized = async () => {
+    try {
+      const maximized = await getCurrentWindow().isMaximized();
+      document.body.dataset.maximized = String(maximized);
+      maximize.setAttribute("aria-label", maximized ? "Restore dashboard size" : "Maximize dashboard");
+    } catch { /* Older permissions: the frame simply keeps its corners. */ }
+  };
+  for (const [id, action] of [["window-close", "close"], ["window-minimize", "minimize"], ["window-maximize", "toggleMaximize"]] as const) {
+    const button = byId(id);
+    // A press on a light must not start a window drag or focus the button.
+    button.addEventListener("mousedown", event => event.preventDefault());
+    button.addEventListener("click", () => {
+      void Promise.resolve().then(() => getCurrentWindow()[action]()).then(() => { if (action === "toggleMaximize") void syncMaximized(); })
+        .catch(() => reportError("Could not change the window. Try again."));
+    });
+  }
+  const focused = (on: boolean) => { document.body.dataset.windowFocused = String(on); };
+  focused(document.hasFocus());
+  window.addEventListener("focus", () => focused(true));
+  window.addEventListener("blur", () => focused(false));
+  try { void getCurrentWindow().onResized(() => void syncMaximized()).catch(() => {}); } catch { /* Not in a Tauri window. */ }
+  void syncMaximized();
+}
+
+/**
+ * Slide the sidebar's one selection marker to the chosen page, so the change
+ * reads as a move. The Account entry sits outside the list and has none.
+ */
+function moveIndicator(tab: HTMLElement): void {
+  const nav = document.querySelector<HTMLElement>(".tabs");
+  if (!nav) return;
+  const inside = nav.contains(tab);
+  nav.dataset.indicator = inside ? "on" : "off";
+  if (!inside) return;
+  nav.style.setProperty("--indicator-y", `${tab.offsetTop}px`);
+  nav.style.setProperty("--indicator-h", `${tab.offsetHeight || 34}px`);
+}
+
+let navigate: (page: string, focusId?: string) => boolean = () => false;
+/**
+ * Open a page by its short name ("settings" for `tab-settings`) and, when
+ * given, scroll to and focus one control on it. False for an unknown page.
+ */
+export const openPage = (page: string, focusId?: string): boolean => navigate(page, focusId);
+
+/**
+ * Wire the window chrome, the sidebar views and the dictation summaries.
+ * `onView` is told which view was just opened so its owner can re-read what it
+ * shows (the AI Factory page lives in `tasks.ts`).
+ */
+export function wireDashboard(reportError: (message: string) => void, onView?: (tabId: string) => void): void {
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const select = (index: number) => {
+    tabs.forEach((tab, i) => {
+      tab.setAttribute("aria-selected", String(i === index)); tab.tabIndex = i === index ? 0 : -1;
+      byId(tab.getAttribute("aria-controls")!).hidden = i !== index;
+    });
+    byId("context-title").textContent = tabs[index].getAttribute("aria-label");
+    moveIndicator(tabs[index]);
+    const id = tabs[index].id;
+    if (id === "tab-home") { void refreshReadiness(); void refreshSavedSummary(); void refreshHistory(); }
+    if (id === "tab-insights") void refreshInsights();
+    onView?.(id);
+  };
+  navigate = (page, focusId) => {
+    const index = tabs.findIndex(tab => tab.id === `tab-${page}`);
+    if (index < 0) return false;
+    select(index);
+    const target = focusId ? document.getElementById(focusId) : null;
+    if (target) {
+      target.scrollIntoView?.({ block: "center" });
+      const control = target.matches("input, select, textarea, button") ? target : target.querySelector<HTMLElement>("input, select, textarea, button");
+      (control ?? target).focus({ preventScroll: true });
+    } else tabs[index].focus();
+    return true;
+  };
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("click", () => select(i));
+    tab.addEventListener("keydown", event => {
+      const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : ["ArrowRight", "ArrowDown"].includes(event.key) ? (i + 1) % tabs.length : ["ArrowLeft", "ArrowUp"].includes(event.key) ? (i + tabs.length - 1) % tabs.length : -1;
+      if (index < 0) return;
+      event.preventDefault(); select(index); tabs[index].focus();
+    });
+  });
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-navigate]")) {
+    button.addEventListener("click", () => { navigate(button.dataset.navigate ?? "", button.dataset.focus || undefined); });
+  }
+  wireSpotlight(document);
+  const toggle = byId("sidebar-toggle");
+  let collapsed = window.innerWidth < 720;
+  try { const saved = localStorage.getItem(COLLAPSE_KEY); if (saved !== null) collapsed = saved === "true"; } catch { /* UI remains usable without storage. */ }
+  const renderCollapse = () => {
+    document.body.dataset.collapsed = String(collapsed);
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    toggle.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
+    toggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  };
+  renderCollapse();
+  toggle.addEventListener("click", () => { collapsed = !collapsed; renderCollapse(); try { localStorage.setItem(COLLAPSE_KEY, String(collapsed)); } catch { /* Session preference still applies. */ } });
+  wireWindowControls(reportError);
+  byId("home-history").addEventListener("click", () => { void emit("open-history").catch(() => reportError("Could not open history. Try again.")); });
+  byId("home-retry").addEventListener("click", () => { void refreshReadiness(); void refreshSavedSummary(); });
+  byId("home-history-retry").addEventListener("click", () => void refreshHistory());
+  const insightsOpen = () => !byId("panel-insights").hidden;
+  // Attach before querying: the boot snapshot must not miss a transition.
+  void Promise.all(["dictation-availability", "model-status", "model-download-done", "model-download-error", "auth-state-changed", "settings-changed"].map(name =>
+    listen(name, () => { void refreshReadiness(); if (name === "settings-changed") void refreshSavedSummary(); }).catch(() => { byId("home-retry").hidden = false; })
+  )).then(() => void refreshReadiness());
+  void listen("history-updated", () => { void refreshHistory(); if (insightsOpen()) void refreshInsights(); }).catch(() => {}).then(() => { void refreshHistory(); });
+  // Regaining focus reconciles events missed while the window was inactive.
+  window.addEventListener("focus", () => { void refreshHistory(); void refreshSavedSummary(); void refreshReadiness(); if (insightsOpen()) void refreshInsights(); });
+}

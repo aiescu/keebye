@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { beforeEach, afterEach, expect, test, vi } from 'vitest';
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), emit: vi.fn(), close: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc.invoke }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: ipc.listen, emit: ipc.emit }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ipc }));
+// Node 22+ defines its own `localStorage` global, which is undefined without a
+// backing file and hides the jsdom one the dashboard uses.
+if (typeof localStorage === 'undefined') Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: (globalThis as any).jsdom.window.localStorage });
+const el = (id: string) => document.getElementById(id) as HTMLButtonElement;
+const settle = async () => { for (let i=0;i<40;i++) await Promise.resolve(); };
+function deferred<T>() { let resolve!: (value:T)=>void; const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve}; }
+let events: Record<string,()=>void>;
+let report: ReturnType<typeof vi.fn>;
+let removeWindowListeners: () => void;
+beforeEach(() => {
+  vi.resetModules(); vi.resetAllMocks(); events={}; report=vi.fn(); localStorage.clear();
+  const registrations = vi.spyOn(window, 'addEventListener');
+  removeWindowListeners = () => { for (const [name, handler, options] of registrations.mock.calls) window.removeEventListener(name, handler, options); };
+  document.documentElement.innerHTML=readFileSync('settings.html','utf8');
+  delete document.body.dataset.collapsed;
+  ipc.listen.mockImplementation(async(name,fn)=>{events[name]=fn;return ()=>{};});
+  ipc.invoke.mockImplementation(async cmd=>cmd==='dictation_availability'?{available:true,reason:'ready'}:cmd==='effective_model_status'?{status:'ready'}:cmd==='history_list'?[]:undefined);
+  for(const key of ['close','minimize','toggleMaximize','emit'] as const)ipc[key].mockResolvedValue(undefined);
+});
+afterEach(()=>{ removeWindowListeners(); vi.restoreAllMocks(); });
+let views: string[];
+async function boot() { views=[]; const module=await import('../src/dashboard'); module.wireDashboard(report, id=>views.push(id)); await settle(); return module; }
+
+test('Home opens first, its AI Factory hint navigates and keyboard Home returns there', async()=>{
+  await boot(); expect(el('panel-home').hidden).toBe(false); expect(el('panel-settings').hidden).toBe(true);
+  expect(el('tab-home').getAttribute('aria-selected')).toBe('true');
+  expect(el('home-status').textContent).toBe('Ready to dictate');
+  document.querySelector<HTMLButtonElement>('#panel-home [data-navigate="factory"]')!.click();
+  expect(el('panel-factory').hidden).toBe(false);expect(document.activeElement?.id).toBe('tab-factory');
+  el('tab-factory').dispatchEvent(new KeyboardEvent('keydown',{key:'Home'}));
+  expect(document.activeElement?.id).toBe('tab-home');expect(el('context-title').textContent).toBe('Home');
+  expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
+});
+test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
+  await boot();el('sidebar-toggle').click();
+  expect(document.body.dataset.collapsed).toBe('true');expect(localStorage.getItem('keebye.sidebar.collapsed')).toBe('true');
+  expect(el('sidebar-toggle').getAttribute('aria-expanded')).toBe('false');
+  expect(el('tab-settings').getAttribute('aria-label')).toBe('Settings');
+  expect(el('sidebar-toggle').getAttribute('aria-label')).toBe('Expand sidebar');
+  el('sidebar-toggle').click();expect(document.body.dataset.collapsed).toBe('false');
+});
+test('sidebar remains usable when storage rejects access', async()=>{
+  vi.spyOn(Storage.prototype,'getItem').mockImplementation(()=>{throw Error('blocked');});
+  vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw Error('blocked');});
+  await boot();el('sidebar-toggle').click();expect(document.body.dataset.collapsed).toBe('true');expect(report).not.toHaveBeenCalled();
+});
+test('model and permission gates never show ready from one successful prerequisite', async()=>{
+  ipc.invoke.mockImplementation(async cmd=>cmd==='dictation_availability'?{available:true,reason:'ready'}:cmd==='effective_model_status'?{status:'error'}:[]);
+  await boot();expect(el('home-status').textContent).toBe('Set up your speech model');expect(el('home-status-action').dataset.navigate).toBe('settings');
+  el('home-status-action').click();expect(el('panel-settings').hidden).toBe(false);expect(document.activeElement?.id).toBe('stt-engine');
+  ipc.invoke.mockImplementation(async cmd=>cmd==='dictation_availability'?{available:false,reason:'permissions'}:cmd==='effective_model_status'?{status:'ready'}:[]);
+  events['dictation-availability']();await settle();
+  expect(el('home-status').textContent).toBe('Allow access to start dictating');el('home-status-action').click();expect(el('panel-account').hidden).toBe(false);
+});
+test('later readiness invalidation rejects an older success and failures have retry', async()=>{
+  const old=deferred<{available:boolean;reason:string}>();let queries=0;
+  ipc.invoke.mockImplementation(async cmd=>cmd==='dictation_availability'?(++queries===1?old.promise:{available:false,reason:'signed_out'}):cmd==='effective_model_status'?{status:'ready'}:[]);
+  await boot();events['auth-state-changed']();await settle();old.resolve({available:true,reason:'ready'});await settle();
+  expect(el('home-status').textContent).toBe('Sign in to dictate');
+  ipc.invoke.mockRejectedValue(Error('offline'));el('home-retry').click();await settle();expect(el('home-retry').hidden).toBe(false);
+  expect(el('home-status').textContent).toBe('Could not check dictation status');
+});
+test('history uses bounded local reads, text content, and truthful error recovery', async()=>{
+  ipc.invoke.mockImplementation(async cmd=>cmd==='history_list'?[{id:1,text:'<img src=x onerror=bad()>',created_at:Date.now()}]:cmd==='dictation_availability'?{available:true,reason:'ready'}:{status:'ready'});
+  await boot();expect(ipc.invoke).toHaveBeenCalledWith('history_list',{limit:50,offset:0});
+  expect(el('home-recent').querySelector('img')).toBeNull();expect(el('home-recent').textContent).toContain('<img');
+  ipc.invoke.mockRejectedValue(Error('offline'));events['history-updated']();await settle();
+  expect(el('home-history-message').textContent).toBe('Could not load recent dictations.');expect(el('home-history-retry').hidden).toBe(false);
+  ipc.invoke.mockResolvedValue([]);el('home-history-retry').click();await settle();expect(el('home-history-message').textContent).toContain('Hold your key');
+});
+test('window buttons call only their intended actions and expose errors', async()=>{
+  await boot();el('window-minimize').click();el('window-maximize').click();el('window-close').click();await settle();
+  expect(ipc.minimize).toHaveBeenCalledOnce();expect(ipc.toggleMaximize).toHaveBeenCalledOnce();expect(ipc.close).toHaveBeenCalledOnce();
+  ipc.close.mockRejectedValue(Error('denied'));el('window-close').click();await settle();expect(report).toHaveBeenCalledWith('Could not change the window. Try again.');
+  el('home-history').click();await settle();expect(ipc.emit).toHaveBeenCalledWith('open-history');
+});
+test('failed listener registration still loads Home snapshots', async()=>{
+  ipc.listen.mockRejectedValue(Error('offline'));await boot();expect(el('home-status').textContent).toBe('Ready to dictate');expect(el('home-history-message').hidden).toBe(false);
+});
+
+test('external settings refresh the Home summary and reject older snapshots', async()=>{
+  const module=await boot(); const old=deferred<any>(); let queries=0;
+  const settings={hotkey:'RightCmd',dictionary:[],history_enabled:true} as any;
+  module.renderHomeSettings(settings,false);
+  ipc.invoke.mockImplementation(async cmd=>cmd==='get_settings'?(++queries===1?old.promise:{...settings,hotkey:'Fn'}):cmd==='dictation_availability'?{available:true,reason:'ready'}:cmd==='history_list'?[]:{status:'ready'});
+  events['settings-changed']();await settle();events['settings-changed']();await settle();
+  expect(el('home-hotkey').textContent).toBe('Fn');old.resolve(settings);await settle();expect(el('home-hotkey').textContent).toBe('Fn');
+});
+test('returning focus removes history deleted in the history window', async()=>{
+  ipc.invoke.mockImplementation(async cmd=>cmd==='history_list'?[{id:1,text:'Deleted elsewhere',created_at:Date.now()}]:cmd==='dictation_availability'?{available:true,reason:'ready'}:{status:'ready'});
+  await boot();expect(el('home-recent').textContent).toContain('Deleted elsewhere');
+  ipc.invoke.mockImplementation(async cmd=>cmd==='history_list'?[]:cmd==='dictation_availability'?{available:true,reason:'ready'}:cmd==='get_settings'?{hotkey:'Fn',dictionary:[],history_enabled:true}:{status:'ready'});
+  window.dispatchEvent(new Event('focus'));await settle();expect(el('home-recent').textContent).toBe('');expect(el('home-history-message').hidden).toBe(false);
+});
+
+test('the window bar owns the collapse control and the profile is the only Account tab', async () => {
+  await boot();
+  expect(el('sidebar-toggle').closest('.window-bar')).not.toBeNull();
+  expect(document.querySelector('.context-bar #sidebar-toggle')).toBeNull();
+  expect(document.querySelector('.tabs #tab-account')).toBeNull();
+  expect(document.querySelector('.tabs')?.getAttribute('aria-owns')).toBe('tab-account');
+  expect(el('tab-account').classList.contains('sidebar-account')).toBe(true);
+  expect(document.querySelectorAll('[aria-controls="panel-account"]')).toHaveLength(1);
+  el('tab-account').click();
+  expect(el('panel-account').hidden).toBe(false); expect(el('context-title').textContent).toBe('Account');
+  el('tab-account').dispatchEvent(new KeyboardEvent('keydown', {key:'Home'}));
+  expect(document.activeElement?.id).toBe('tab-home'); expect(el('panel-account').hidden).toBe(true);
+  el('tab-home').dispatchEvent(new KeyboardEvent('keydown', {key:'End'}));
+  expect(document.activeElement?.id).toBe('tab-account'); expect(el('panel-account').hidden).toBe(false);
+});
+test('Dictionary contains both editors and all tabs target one visible page', async () => {
+  await boot(); el('tab-dictionary').click();
+  expect(el('context-title').textContent).toBe('Dictionary');
+  expect(el('dict-from').closest('[role="tabpanel"]')?.id).toBe('panel-dictionary');
+  expect(el('snippet-form').closest('[role="tabpanel"]')?.id).toBe('panel-dictionary');
+  expect(el('panel-snippets').hidden).toBe(false);
+  for (const tab of document.querySelectorAll<HTMLButtonElement>('[role="tab"]')) {
+    tab.click(); expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
+  }
+  expect(el('custom-hotkey-controls').previousElementSibling?.id).toBe('hotkey-group');
+});
+test('traffic lights have decorative drawn glyphs and retain accessible names', async () => {
+  await boot();
+  for (const id of ['close','minimize','maximize']) {
+    const button = el(`window-${id}`);
+    expect(button.querySelector('svg[aria-hidden="true"] path')).not.toBeNull();
+    expect(button.textContent).toBe('');
+    expect(button.type).toBe('button');
+    expect(button.getAttribute('aria-label')).toContain('dashboard');
+    // The drag region must never sit on a light: Tauri drags only from an element carrying the attribute itself.
+    expect(button.closest('[data-tauri-drag-region]')).toBe(document.querySelector('.window-bar'));
+    expect(button.hasAttribute('data-tauri-drag-region')).toBe(false);
+    expect(button.parentElement!.hasAttribute('data-tauri-drag-region')).toBe(false);
+  }
+});
+test('a press on a light does not take focus, and the frame follows maximize and window focus', async () => {
+  let maximized = false;
+  const resized: Array<() => void> = [];
+  Object.assign(ipc, { isMaximized: vi.fn(async () => maximized), onResized: vi.fn(async (fn: () => void) => { resized.push(fn); return () => {}; }) });
+  ipc.toggleMaximize.mockImplementation(async () => { maximized = !maximized; });
+  await boot();
+  expect(document.body.dataset.maximized).toBe('false');
+  const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  el('window-maximize').dispatchEvent(press);
+  expect(press.defaultPrevented).toBe(true);
+  el('window-maximize').click(); await settle();
+  expect(document.body.dataset.maximized).toBe('true');
+  expect(el('window-maximize').getAttribute('aria-label')).toBe('Restore dashboard size');
+  maximized = false; resized[0](); await settle();
+  expect(document.body.dataset.maximized).toBe('false');
+  window.dispatchEvent(new Event('blur')); expect(document.body.dataset.windowFocused).toBe('false');
+  window.dispatchEvent(new Event('focus')); expect(document.body.dataset.windowFocused).toBe('true');
+  delete (ipc as any).isMaximized; delete (ipc as any).onResized;
+});
+
+test('each page tells its owner it was opened, in the order clicked', async () => {
+  await boot();
+  for (const id of ['factory','integrations','insights','home']) {
+    el(`tab-${id}`).click();
+    expect(el(`panel-${id}`).hidden).toBe(false);
+    expect(document.querySelectorAll('[role="tab"][aria-selected="true"]')).toHaveLength(1);
+  }
+  expect(views).toEqual(['tab-factory', 'tab-integrations', 'tab-insights', 'tab-home']);
+});
+test('every capability switch and select has a label and a one-sentence description', async () => {
+  await boot();
+  const ids = ['terminal-mode','factory-target','factory-tasks','task-agent','task-autonomy-cap','agents-can-ask','dictation-mode','live-preview','recognition-hints','history-enabled','history-encrypted','restore-clipboard'];
+  for (const id of ids) {
+    expect(document.querySelectorAll(`#${id}`)).toHaveLength(1);
+    expect(['panel-settings', 'panel-integrations']).toContain(el(id).closest('[role="tabpanel"]')?.id);
+    expect(document.querySelector(`label[for="${id}"]`)?.textContent).not.toBe('');
+    const hint = el(`${id}-hint`).textContent!.trim();
+    expect(el(id).getAttribute('aria-describedby')).toContain(`${id}-hint`);
+    expect(hint.endsWith('.')).toBe(true); expect(hint.slice(0, -1)).not.toMatch(/[.!?] /);
+  }
+});
+test('the AI Factory switches for spoken alerts and voice commands are labelled and described', async () => {
+  await boot();
+  for (const id of ['task-voice-alerts', 'voice-commands']) {
+    expect(document.querySelectorAll(`#${id}`)).toHaveLength(1);
+    expect(el(id).closest('section')?.getAttribute('aria-labelledby')).toBe(id === 'voice-commands' ? 'int-agents-title' : 'settings-factory');
+    expect(document.querySelector(`label[for="${id}"]`)?.textContent).not.toBe('');
+    expect(el(id).getAttribute('aria-describedby')).toContain(`${id}-hint`);
+    expect(el(`${id}-hint`).textContent!.trim().endsWith('.')).toBe(true);
+  }
+  expect(document.querySelector('label[for="task-voice-alerts"]')!.textContent).toBe('Speak when a task finishes');
+  expect(document.querySelector('label[for="voice-commands"]')!.textContent).toBe('Voice commands');
+});

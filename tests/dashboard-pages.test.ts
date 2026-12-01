@@ -1,0 +1,367 @@
+// @vitest-environment jsdom
+// The redesigned dashboard as a whole: settings.ts boots every page, so these
+// tests drive the real controller with a mocked backend.
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Settings } from "../src/settings-types";
+
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), emit: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen, emit: ipc.emit }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({}) }));
+if (typeof localStorage === "undefined") Object.defineProperty(globalThis, "localStorage", { configurable: true, value: (globalThis as any).jsdom.window.localStorage });
+
+const settle = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
+const el = <T extends HTMLElement = HTMLInputElement>(id: string) => document.getElementById(id) as T;
+const calls = (command: string) => ipc.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
+
+const FREE = { aiFactory: false, terminalMode: false, agentTools: false, canary: false, localLlm: false };
+const PRO = { aiFactory: true, terminalMode: true, agentTools: true, canary: true, localLlm: true };
+const auth = (status: "free" | "pro", capabilities: Record<string, boolean>, name = "Ada Lovelace") =>
+  ({ authenticated: true, user: { email: "ada@example.com", name }, entitlement: { status }, capabilities });
+
+let backend: Settings;
+let replies: Record<string, (args: any) => unknown>;
+let events: Record<string, (event: { payload: unknown }) => void>;
+let clipboard: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  vi.resetModules(); vi.resetAllMocks(); localStorage.clear();
+  document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
+  clipboard = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: clipboard } });
+  backend = {
+    hotkey: "RightCmd", engine: "auto", dictionary: [], voice_snippets: [], enhancement_default: true,
+    per_app_enhancement: {}, restore_clipboard: true, onboarding_done: true, auto_gain: true,
+    stt_engine: "parakeet_int8", polish_mode: "rule_based", stt_language: "en", translate_to_english: false,
+    history_enabled: true, history_encrypted: true, insert_mode: "paste", terminal_mode: true,
+    factory_tasks: true, task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
+    dictation_mode: "hold", live_preview: true, recognition_hints: true, factory_target: true,
+    factory_modifier: "Option", factory_transcribe_history: false, voice_commands: false,
+  } as Settings;
+  events = {};
+  replies = {
+    get_settings: () => structuredClone(backend),
+    set_settings: ({ new: next }) => { backend = structuredClone(next); },
+    auth_get_state: () => auth("free", FREE),
+    referral_info: () => ({ link: "https://keebye.com/r/ada42", invited: 3, poc: true }),
+    supported_targets: () => ({ terminals: ["Terminal", "iTerm2"], agents: ["claude", "codex"] }),
+    tasks_agents: () => ({ claude: true, codex: false, chosen: "auto", using: "claude" }),
+    dictation_availability: () => ({ available: true, reason: "ready" }),
+    effective_model_status: () => ({ status: "ready" }),
+    model_status: () => ({ status: "ready" }),
+    history_list: () => [],
+    tasks_status: () => ({ available: true, name: "AI Factory" }),
+    tasks_projects: () => [],
+    tasks_list: () => [],
+    auth_open_site: () => undefined,
+  };
+  ipc.listen.mockImplementation(async (name: string, callback: any) => { events[name] = callback; return () => {}; });
+  ipc.emit.mockResolvedValue(undefined);
+  ipc.invoke.mockImplementation(async (command: string, args: unknown) => {
+    if (!replies[command]) throw `Command ${command} not found`;
+    return replies[command](args);
+  });
+});
+afterEach(() => vi.restoreAllMocks());
+
+async function boot() { await import("../src/settings"); await settle(); }
+
+// --- Sidebar -----------------------------------------------------------------
+
+test("the sidebar lists the six pages in order and each opens alone", async () => {
+  await boot();
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>(".tabs [role='tab']")];
+  expect(tabs.map(tab => tab.id)).toEqual(["tab-home", "tab-insights", "tab-factory", "tab-dictionary", "tab-integrations", "tab-settings"]);
+  expect(tabs.map(tab => tab.querySelector(".nav-label")!.textContent)).toEqual(["Home", "Insights", "AI Factory", "Dictionary", "Integrations", "Settings"]);
+  expect(el("panel-home").hidden).toBe(false);
+  for (const tab of tabs) {
+    tab.click();
+    expect(el(tab.getAttribute("aria-controls")!).hidden).toBe(false);
+    expect(document.querySelectorAll("[role='tabpanel']:not([hidden])")).toHaveLength(1);
+    expect(el("context-title").textContent).toBe(tab.querySelector(".nav-label")!.textContent);
+  }
+});
+
+test("the brand block and the small window title are gone; the traffic lights stay on a draggable bar", async () => {
+  await boot();
+  expect(document.querySelector(".sidebar-brand, .brand-mark, .brand-name, .window-title")).toBeNull();
+  expect(document.body.textContent).not.toMatch(/(^|\s)k_/);
+  for (const id of ["window-close", "window-minimize", "window-maximize"]) {
+    expect(el(id).closest(".window-bar")?.hasAttribute("data-tauri-drag-region")).toBe(true);
+  }
+});
+
+test("Home greets the signed-in user by first name and lists only today's dictations", async () => {
+  const now = Date.now();
+  replies.history_list = () => [
+    { id: 1, text: "Ship the release notes", created_at: now },
+    { id: 2, text: "From the day before", created_at: now - 2 * 86400000 },
+  ];
+  await boot();
+  expect(el("home-greeting").textContent).toBe("Welcome back, Ada");
+  expect(el("home-greeting").querySelector("em")!.textContent).toBe("Ada");
+  expect(el("home-recent").textContent).toContain("Ship the release notes");
+  expect(el("home-recent").textContent).not.toContain("From the day before");
+  expect(el("panel-home").textContent).toContain("Talk to AI Factory");
+});
+
+test("Home's Today list shows each dictation as a card with its time, app and text", async () => {
+  const now = Date.now();
+  replies.history_list = () => [
+    { id: 1, text: "Ship the release notes", created_at: now, target_bundle: "com.tinyspeck.slackmacgap" },
+    { id: 2, text: "No app known", created_at: now, target_bundle: null },
+  ];
+  await boot();
+  const cards = [...el("home-recent").querySelectorAll<HTMLElement>("li.recent-card")];
+  expect(cards).toHaveLength(2);
+  expect(cards[0].querySelector("time")!.dateTime).toBe(new Date(now).toISOString());
+  expect(cards[0].querySelector(".recent-app")!.textContent).toBe("Slack");
+  expect(cards[0].querySelector(".recent-text")!.textContent).toBe("Ship the release notes");
+  expect(cards[1].querySelector(".recent-app")).toBeNull();
+});
+
+const todayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+test("Home shows today's words, dictations, pace and time saved from the local counts", async () => {
+  replies.insights_stats = () => ({ words_total: 9000, dictations_total: 300, wpm: 150, streak_current: 2, streak_longest: 5,
+    days: [{ date: "2020-01-01", words: 5, dictations: 1 }, { date: todayKey(), words: 1200, dictations: 24 }] });
+  replies.history_list = () => [{ id: 1, text: "only one in the recent list", created_at: Date.now() }];
+  await boot();
+  expect(el("home-words").textContent).toBe((1200).toLocaleString());
+  expect(el("home-dictations").textContent).toBe("24");
+  expect(el("home-wpm").textContent).toBe("150");
+  // 1,200 words typed at 40 wpm is 30 minutes; spoken at 150 wpm, 8.
+  expect(el("home-saved").textContent).toBe("22 min");
+});
+
+test("Home counts today from the recent list when the insights command is missing", async () => {
+  const now = Date.now();
+  replies.history_list = () => [
+    { id: 1, text: "three words here", created_at: now },
+    { id: 2, text: "and two", created_at: now },
+    { id: 3, text: "yesterday is not counted", created_at: now - 2 * 86400000 },
+  ];
+  await boot();
+  expect(el("home-words").textContent).toBe("5");
+  expect(el("home-dictations").textContent).toBe("2");
+  expect(el("home-wpm").textContent).toBe("—");
+  expect(el("home-saved").textContent).toBe("—");
+});
+
+test("each Today row copies its own text and says so, and a refused clipboard fails quietly", async () => {
+  replies.history_list = () => [{ id: 1, text: "Ship the release notes", created_at: Date.now() }];
+  await boot();
+  const copy = el("home-recent").querySelector<HTMLButtonElement>("li.recent-card button.recent-copy")!;
+  expect(copy.getAttribute("aria-label")).toBe("Copy dictation");
+  copy.click(); await settle();
+  expect(clipboard).toHaveBeenCalledWith("Ship the release notes");
+  expect(copy.getAttribute("aria-label")).toBe("Copied");
+  clipboard.mockRejectedValueOnce(Error("denied"));
+  copy.click(); await settle();
+  expect(copy.getAttribute("aria-label")).toBe("Could not copy");
+  expect(el("status").textContent).toBe("");
+});
+
+test("Home's list has a View all link to history and an empty state that says what to do", async () => {
+  await boot();
+  expect(el("home-history").textContent).toBe("View all");
+  expect(el("home-history-message").hidden).toBe(false);
+  expect(el("home-history-message").dataset.kind).toBe("empty");
+  expect(el("home-history-message").textContent).toContain("Hold your key");
+});
+
+test("appName turns a bundle id into a short app name", async () => {
+  const { appName } = await import("../src/dashboard");
+  expect(appName("com.apple.Safari")).toBe("Safari");
+  expect(appName("com.microsoft.VSCode")).toBe("VS Code");
+  expect(appName("com.googlecode.iterm2")).toBe("iTerm2");
+  expect(appName("com.example.notes-app")).toBe("Notes app");
+  expect(appName("")).toBe("");
+});
+
+test("Free users see the upgrade card; See plans opens pricing; Pro users see a badge instead", async () => {
+  await boot();
+  expect(el("upgrade-card").hidden).toBe(false); expect(el("sidebar-pro").hidden).toBe(true);
+  for (const item of ["AI Factory on Claude Code and Codex", "Terminal mode", "Agent voice tools", "Autonomous tasks"]) expect(el("upgrade-card").textContent).toContain(item);
+  el("upgrade-plans").click(); await settle();
+  expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
+  expect(el("sidebar-plan").textContent).toBe("Free plan");
+  // A developer override reports Pro by label while the entitlement still says free.
+  events["auth-state-changed"]({ payload: { ...auth("free", PRO), plan_label: "Pro (dev)" } }); await settle();
+  expect(el("upgrade-card").hidden).toBe(true); expect(el("sidebar-pro").hidden).toBe(false);
+  expect(el("sidebar-plan").textContent).toBe("Pro (dev)"); expect(el("sidebar-pro").textContent).toBe("Pro (dev)");
+  events["auth-state-changed"]({ payload: { ...auth("pro", FREE), plan_label: "Free" } }); await settle();
+  expect(el("upgrade-card").hidden).toBe(false); expect(el("sidebar-plan").textContent).toBe("Free");
+});
+
+// --- Refer -------------------------------------------------------------------
+
+test("the invite preview promises nothing: it says coming soon, keeps the link to copy and locks the page behind it", async () => {
+  await boot();
+  expect(el("refer-open").textContent).toBe("Invite friends · coming soon");
+  expect(el("refer-dialog").hidden).toBe(true);
+  el("refer-open").click(); await settle();
+  expect(el("refer-dialog").hidden).toBe(false);
+  expect(document.querySelector<HTMLElement>("main.page")!.inert).toBe(true);
+  expect(el("refer-title").textContent).toBe("Invite friends");
+  expect(el("refer-link").value).toBe("https://keebye.com/r/ada42");
+  expect(el("refer-terms").hidden).toBe(true);
+  expect(document.querySelector<HTMLElement>(".refer-steps")!.hidden).toBe(true);
+  expect(el("refer-dialog").hasAttribute("aria-describedby")).toBe(false);
+  expect(el("refer-preview").hidden).toBe(false);
+  el("refer-copy").click(); await settle();
+  expect(clipboard).toHaveBeenCalledWith("https://keebye.com/r/ada42");
+  expect(el("refer-copy").textContent).toBe("Copied");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  expect(el("refer-dialog").hidden).toBe(true);
+  expect(document.querySelector<HTMLElement>("main.page")!.inert).toBe(false);
+  expect(document.activeElement?.id).toBe("refer-open");
+});
+
+test("a live referral programme shows its terms and steps, and the entry hides quietly without the command", async () => {
+  replies.referral_info = () => ({ link: "https://keebye.com/r/x", invited: 0, poc: false });
+  await boot();
+  expect(el("refer-open").textContent).toBe("Get a free month");
+  el("refer-open").click(); await settle();
+  expect(el("refer-preview").hidden).toBe(true);
+  expect(el("refer-title").textContent).toBe("Refer and earn");
+  expect(el("refer-terms").hidden).toBe(false);
+  expect(el("refer-dialog").textContent).toContain("They get a free month of Pro, you get a free month when they dictate 2,000 words");
+  expect(el("refer-dialog").getAttribute("aria-describedby")).toBe("refer-terms");
+  vi.resetModules(); document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
+  delete replies.referral_info;
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  await boot();
+  expect(el("refer-open").hidden).toBe(true);
+  expect(error.mock.calls.flat().join(" ")).not.toContain("referral_info");
+});
+
+// --- Integrations --------------------------------------------------------------
+
+test("Integrations shows one category at a time from its own list", async () => {
+  await boot(); el("tab-integrations").click(); await settle();
+  const cats = [...document.querySelectorAll<HTMLButtonElement>(".int-cat")];
+  expect(cats.map(cat => cat.textContent!.trim())).toEqual(["AI Factory", "Terminal mode", "Agent tools", "Developer"]);
+  expect(el("int-factory").hidden).toBe(false); expect(el("int-terminal").hidden).toBe(true);
+  cats[1].click();
+  expect(el("int-terminal").hidden).toBe(false); expect(el("int-factory").hidden).toBe(true);
+  expect(cats[1].getAttribute("aria-current")).toBe("true");
+  expect([...document.querySelectorAll("#int-targets .int-row .int-title")].map(node => node.textContent)).toEqual(["Terminal", "iTerm2", "Claude Code", "Codex"]);
+});
+
+test("Free users see Pro badges and Unlock with Pro instead of the switches", async () => {
+  Object.assign(backend, { factory_target: false, factory_tasks: false, terminal_mode: false, voice_commands: false, agents_can_ask: false });
+  await boot(); el("tab-integrations").click(); await settle();
+  for (const id of ["factory-target", "terminal-mode", "voice-commands", "agents-can-ask"]) {
+    const row = el(id).closest<HTMLElement>(".int-row")!;
+    expect(row.dataset.locked).toBe("true");
+    expect(row.querySelector<HTMLElement>(".pro-badge")!.hidden).toBe(false);
+    expect(el(id).hidden).toBe(true);
+    const unlock = row.querySelector<HTMLButtonElement>(".int-unlock")!;
+    expect(unlock.hidden).toBe(false); expect(unlock.textContent).toBe("Unlock with Pro");
+  }
+  for (const unlock of document.querySelectorAll<HTMLButtonElement>(".int-unlock")) {
+    const title = document.getElementById(unlock.getAttribute("aria-describedby") ?? "");
+    expect(title?.classList.contains("int-title")).toBe(true);
+    expect(unlock.closest(".int-row")!.contains(title)).toBe(true);
+  }
+  document.querySelector<HTMLButtonElement>(".int-unlock")!.click(); await settle();
+  expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
+  expect(el("factory-locked").hidden).toBe(false);
+});
+
+test("a Free user whose Pro setting is still on keeps its switch to turn it off, beside Unlock with Pro", async () => {
+  Object.assign(backend, { terminal_mode: true, factory_target: false, factory_tasks: false });
+  await boot(); el("tab-integrations").click(); await settle();
+  const row = el("terminal-mode").closest<HTMLElement>(".int-row")!;
+  expect(row.dataset.locked).toBe("true");
+  expect(el("terminal-mode").hidden).toBe(false);
+  expect(row.querySelector<HTMLElement>(".int-unlock")!.hidden).toBe(false);
+  expect(el("factory-target").hidden).toBe(true);
+  el("terminal-mode").click(); await settle();
+  expect(backend.terminal_mode).toBe(false);
+  expect(el("terminal-mode").hidden).toBe(true);
+});
+
+test("Pro users get the switches, with On/Off and Installed statuses", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  await boot(); el("tab-integrations").click(); await settle();
+  const row = el("terminal-mode").closest<HTMLElement>(".int-row")!;
+  expect(row.dataset.locked).toBe("false");
+  expect(row.querySelector<HTMLElement>(".pro-badge")!.hidden).toBe(true);
+  expect(row.querySelector<HTMLElement>(".int-unlock")!.hidden).toBe(true);
+  expect(el("terminal-mode").hidden).toBe(false);
+  expect(row.querySelector(".int-status")!.textContent).toBe("On");
+  el("terminal-mode").checked = false; el("terminal-mode").dispatchEvent(new Event("change")); await settle();
+  expect(backend.terminal_mode).toBe(false);
+  expect(row.querySelector(".int-status")!.textContent).toBe("Off");
+  expect(document.querySelector('[data-agent="claude"] .int-status')!.textContent).toBe("Installed");
+  expect(document.querySelector('[data-agent="codex"] .int-status')!.textContent).toBe("Not installed");
+  expect(el("factory-locked").hidden).toBe(true);
+});
+
+test("an older backend without the Pro flags leaves every feature unlocked", async () => {
+  replies.auth_get_state = () => auth("pro", { canary: true, localLlm: true });
+  await boot();
+  expect(document.querySelectorAll('.int-row[data-locked="true"]')).toHaveLength(0);
+});
+
+test("Developer gives the exact keebye mcp setup commands to copy", async () => {
+  await boot(); el("tab-integrations").click();
+  document.querySelector<HTMLButtonElement>('.int-cat[data-cat="developer"]')!.click();
+  expect(el("mcp-command-claude").textContent).toBe('claude mcp add --transport stdio --scope user keebye -- "/Applications/Keebye.app/Contents/MacOS/keebye" mcp');
+  expect(el("mcp-command-codex").textContent).toBe('codex mcp add keebye -- "/Applications/Keebye.app/Contents/MacOS/keebye" mcp');
+  document.querySelector<HTMLButtonElement>('[data-copy="mcp-command-claude"]')!.click(); await settle();
+  expect(clipboard).toHaveBeenCalledWith(el("mcp-command-claude").textContent);
+});
+
+// --- Settings ------------------------------------------------------------------
+
+test("Settings keeps General, Speech and AI Factory as grouped lists", async () => {
+  await boot(); el("tab-settings").click();
+  const groups = [...document.querySelectorAll("#panel-settings .group-title")].map(node => node.textContent);
+  expect(groups).toEqual(["Dictation", "Speech", "AI Factory", "History", "Setup"]);
+  for (const id of ["dictation-mode", "insert-mode", "stt-engine", "polish-mode", "task-agent", "history-enabled", "autostart"]) {
+    expect(el(id).closest("[role='tabpanel']")?.id).toBe("panel-settings");
+  }
+});
+
+test("Languages are chips that save the codes the user speaks", async () => {
+  await boot(); el("tab-settings").click();
+  const chip = (code: string) => document.querySelector<HTMLButtonElement>(`#language-chips [data-lang="${code}"]`)!;
+  expect(chip("en").getAttribute("aria-pressed")).toBe("true");
+  chip("ro").click(); await settle();
+  expect(backend.languages).toEqual(["en", "ro"]);
+  expect(chip("ro").getAttribute("aria-pressed")).toBe("true");
+  chip("en").click(); await settle();
+  expect(backend.languages).toEqual(["ro"]);
+  chip("ro").click(); await settle();
+  expect(backend.languages).toEqual(["ro"]);
+});
+
+test("Re-run setup resets the onboarding step and opens onboarding", async () => {
+  backend.onboarding_step = 4;
+  replies.open_onboarding = () => undefined;
+  await boot(); el("tab-settings").click();
+  el("rerun-setup").click(); await settle();
+  expect(backend.onboarding_step).toBe(0);
+  expect(calls("open_onboarding")).toHaveLength(1);
+});
+
+test("Re-run setup falls back to the open-onboarding event on an older backend", async () => {
+  await boot();
+  el("rerun-setup").click(); await settle();
+  expect(ipc.emit).toHaveBeenCalledWith("open-onboarding");
+});
+
+test("Speech shows what this Mac is and the engine it suits, and nothing without the command", async () => {
+  replies.system_profile = () => ({ chip: "Apple M3 Pro", memory_gb: 36, cores: 12, recommended: { engine: "parakeet_fp32", label: "Parakeet Max", size_mb: 2400, reason: "Plenty of memory for the most accurate model." } });
+  await boot();
+  expect(el("system-profile").hidden).toBe(false);
+  expect(el("system-profile").textContent).toBe("This Mac: Apple M3 Pro, 36 GB. Suggested: Parakeet Max.");
+  vi.resetModules(); document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
+  delete replies.system_profile;
+  await boot();
+  expect(el("system-profile").hidden).toBe(true);
+});
