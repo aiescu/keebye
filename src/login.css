@@ -1,0 +1,12 @@
+@import './theme.css';
+body { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+.page { width: 100%; max-width: 380px; padding: 32px; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--shadow); }
+.brand { margin: 0 0 28px; font: 600 15px/1 var(--font-text); letter-spacing: 0; color: var(--muted); }
+h2 { margin: 0 0 8px; font: 450 32px/1.1 var(--font-display); }
+.tagline { margin: 0 0 24px; color: var(--muted); }
+#choices, #waiting { display: flex; flex-direction: column; gap: 10px; }
+#choices button, #retry { min-height: 42px; border-radius: 999px; }
+#waiting p { margin: 0; }
+.status { color: var(--error); margin-top: 16px; }
+.legal { margin: 22px 0 0; padding-top: 18px; border-top: 1px solid var(--hairline); color: var(--faint); font-size: 12px; }
+@media (max-width: 380px) { body { padding: 16px; } .page { padding: 24px; } }

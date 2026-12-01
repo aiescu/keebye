@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/src/login.css" />
+    <title>Sign in to Keebye</title>
+    <script type="module" src="/src/login.ts" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <h1 class="brand">Keebye</h1>
+      <h2>Your voice. <em>Your words.</em></h2><p class="tagline">Sign in to start dictating with Keebye.</p>
+
+      <div id="choices">
+        <button id="google" type="button" class="primary">
+          Continue with Google
+        </button>
+        <button id="email" type="button">Continue with Email</button>
+      </div>
+
+      <div id="waiting" hidden>
+        <p>Complete sign-in in your browser…</p>
+        <p class="hint">
+          We opened keebye.com in your browser. You'll be brought back here
+          automatically.
+        </p>
+        <button id="retry" type="button">Start over</button>
+      </div>
+
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+
+      <p class="legal">
+        By continuing you agree to the
+        <a href="#" id="terms">Terms</a> and
+        <a href="#" id="privacy">Privacy Policy</a>.
+      </p>
+    </main>
+  </body>
+</html>
