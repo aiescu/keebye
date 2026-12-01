@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Extra Info.plist keys merged into the macOS app bundle by the Tauri v2 bundler
+  (it merges any Info.plist found next to tauri.conf.json). These are the
+  privacy usage-description strings macOS shows in the permission prompts:
+
+    - NSMicrophoneUsageDescription — the mic grant used for audio capture. A
+      stable prompt on a signed .app needs this key declared here.
+    - NSSpeechRecognitionUsageDescription — required for the Apple Speech
+      (Native) STT engine's SFSpeechRecognizer authorization prompt to appear.
+-->
+<plist version="1.0">
+  <dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Keebye listens to your microphone only while you hold your dictation hotkey, to turn your speech into text.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Keebye uses on-device speech recognition to turn your dictation into text. Audio stays on your Mac.</string>
+  </dict>
+</plist>
