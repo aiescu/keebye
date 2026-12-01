@@ -1,0 +1,157 @@
+// Dictation-history window. Lists saved dictations (newest first) from the local
+// SQLite store via IPC, with search, per-row copy/delete, and a two-click
+// "Clear all". Refreshes live when the session records a new dictation
+// (`history-updated`). Text only — audio is never stored server-side or locally.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+/** Mirrors `db::Dictation` in src-tauri/src/db.rs (serde snake_case). */
+interface Dictation {
+  id: number;
+  created_at: number;
+  text: string;
+  engine: string;
+  language: string;
+  translated: boolean;
+  target_bundle: string | null;
+  char_count: number;
+}
+
+const listEl = document.getElementById("list") as HTMLUListElement;
+const emptyEl = document.getElementById("empty") as HTMLElement;
+const searchEl = document.getElementById("search") as HTMLInputElement;
+const clearEl = document.getElementById("clear") as HTMLButtonElement;
+const statusEl = document.getElementById("status") as HTMLElement;
+
+let statusTimer: number | undefined;
+function flash(text: string, error = false): void {
+  statusEl.textContent = text;
+  statusEl.dataset.tone = error ? "error" : "ok";
+  if (statusTimer !== undefined) clearTimeout(statusTimer);
+  statusTimer = window.setTimeout(() => (statusEl.textContent = ""), 1600);
+}
+
+function fmtTime(ms: number): string {
+  return new Date(ms).toLocaleString();
+}
+
+function engineLabel(engine: string, language: string, translated: boolean): string {
+  switch (engine) {
+    case "canary":
+      return `Canary · ${language}${translated ? " → en" : ""}`;
+    case "native":
+      return "Apple Speech";
+    case "cloud":
+      return "Cloud";
+    case "parakeet_fp32":
+      return "Parakeet FP32";
+    default:
+      return "Parakeet";
+  }
+}
+
+async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    flash("Copied");
+  } catch {
+    flash("Copy failed", true);
+  }
+}
+
+function render(items: Dictation[]): void {
+  listEl.replaceChildren();
+  emptyEl.hidden = items.length > 0;
+  for (const d of items) {
+    const li = document.createElement("li");
+    li.className = "card";
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const time = document.createElement("span");
+    time.className = "time";
+    time.textContent = fmtTime(d.created_at);
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = engineLabel(d.engine, d.language, d.translated);
+    meta.append(time, badge);
+    if (d.target_bundle) {
+      const app = document.createElement("span");
+      app.className = "app";
+      app.textContent = d.target_bundle;
+      meta.append(app);
+    }
+
+    const body = document.createElement("p");
+    body.className = "text";
+    body.textContent = d.text;
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "Copy";
+    copy.addEventListener("click", () => void copyText(d.text));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "danger";
+    del.textContent = "Delete";
+    del.addEventListener("click", async () => {
+      try {
+        await invoke("history_delete", { id: d.id });
+        await refresh();
+      } catch (e) {
+        flash(`Delete failed: ${e}`, true);
+      }
+    });
+    actions.append(copy, del);
+
+    li.append(meta, body, actions);
+    listEl.append(li);
+  }
+}
+
+async function refresh(): Promise<void> {
+  const q = searchEl.value.trim();
+  try {
+    const items = q
+      ? await invoke<Dictation[]>("history_search", { query: q })
+      : await invoke<Dictation[]>("history_list", { limit: 200, offset: 0 });
+    render(items);
+  } catch (e) {
+    flash(`Could not load history: ${e}`, true);
+  }
+}
+
+// Two-click confirm for the destructive clear (no dialog dependency).
+let clearArmed = false;
+let clearTimer: number | undefined;
+clearEl.addEventListener("click", async () => {
+  if (!clearArmed) {
+    clearArmed = true;
+    clearEl.textContent = "Click again to confirm";
+    if (clearTimer !== undefined) clearTimeout(clearTimer);
+    clearTimer = window.setTimeout(() => {
+      clearArmed = false;
+      clearEl.textContent = "Clear all";
+    }, 3000);
+    return;
+  }
+  clearArmed = false;
+  clearEl.textContent = "Clear all";
+  try {
+    await invoke("history_clear");
+    await refresh();
+    flash("History cleared");
+  } catch (e) {
+    flash(`Clear failed: ${e}`, true);
+  }
+});
+
+searchEl.addEventListener("input", () => void refresh());
+
+// Live-refresh when a new dictation is recorded while the window is open.
+void listen("history-updated", () => void refresh());
+
+void refresh();

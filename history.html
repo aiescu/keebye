@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/src/history.css" />
+    <title>Keebye — Dictation History</title>
+    <script type="module" src="/src/history.ts" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <header class="bar">
+        <h1>Dictation <em>history</em></h1>
+        <div class="bar-actions">
+          <input id="search" aria-label="Search dictation history" type="search" placeholder="Search dictations" />
+          <button id="clear" type="button" class="danger">Clear all</button>
+        </div>
+      </header>
+      <p class="hint">
+        Saved on this device only — text, never audio. Entries auto-delete after
+        30 days. Turn history off in Settings.
+      </p>
+      <ul id="list" class="cards"></ul>
+      <p id="empty" class="empty" hidden>No saved dictations yet. Your next dictation will appear here when history is enabled.</p>
+      <div id="status" class="status" aria-live="polite"></div>
+    </main>
+  </body>
+</html>
