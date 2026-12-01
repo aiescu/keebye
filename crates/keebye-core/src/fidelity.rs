@@ -1,0 +1,361 @@
+//! Fidelity guard for the LLM polish stage.
+//!
+//! A small local model can hallucinate: instead of cleaning up the spoken text
+//! it may regurgitate its own prompt's example, paraphrase into unrelated
+//! wording, or fall into a repetition loop. Those outputs are worse than doing
+//! nothing — they silently replace what the user actually said.
+//!
+//! [`passes`] is a pure, language-agnostic check that decides whether an LLM
+//! output is a *plausible cleaned-up version* of the input. The caller uses it
+//! as a safety net: if the polished text does not pass, it is discarded and the
+//! deterministic rule-based cleanup is used instead. The guard therefore
+//! guarantees the LLM can never emit unrelated/garbage text — worst case it
+//! silently degrades to the rule-based pass.
+//!
+//! The checks operate on lowercased word tokens (split on whitespace, stripping
+//! surrounding punctuation, keeping unicode letters/digits), so they work for
+//! any script (Latin, Cyrillic, …) and any of the user's languages.
+
+use std::collections::HashMap;
+
+/// Minimum fraction of the input's spoken words that must survive into the
+/// output. A faithful cleanup keeps most words (it only trims fillers and fixes
+/// punctuation); regurgitation/paraphrase shares almost none of them.
+const MIN_INPUT_RETAINED: f64 = 0.5;
+/// Ceiling on how much longer the output may be than the input, as a multiple
+/// of the input word count. Polish trims or lightly edits — it never doubles
+/// the length. Catches a short input expanded into a long invented sentence.
+const MAX_EXPANSION: f64 = 2.0;
+/// Additive slack on the expansion ceiling so very short faithful inputs
+/// ("hello" -> "Hello.") are not rejected by the multiplicative bound alone.
+const SLACK: usize = 4;
+/// A run repeated at least this many times is treated as a repetition loop
+/// (applies to both repeated sentences and repeated token 4-grams).
+const REPEAT_LIMIT: usize = 3;
+/// Token n-gram width used by the repetition guard.
+const NGRAM: usize = 4;
+/// Invented-words guard: a cleanup may add at most `1 + input_words / 6` words
+/// the speaker did not say (contractions expanded, a typo fixed). An answer to
+/// a dictated question ("what's the capital of france" -> "The capital of
+/// France is Paris.") keeps most input words, so the overlap guard alone lets
+/// it through; the words it adds ("is", "paris") are what give it away.
+const NOVEL_BASE: usize = 1;
+const NOVEL_PER_INPUT_WORDS: usize = 6;
+/// Dropped-content guard: apart from fillers and stutters, a cleanup may drop
+/// at most `6 + words / 10` spoken words (a self-correction, "slash", "dot").
+/// The 50% overlap floor alone let Qwen3-1.7B silently drop a whole clause of
+/// a 70-word dictation.
+const DROP_BASE: usize = 6;
+const DROP_PER_INPUT_WORDS: usize = 10;
+
+/// Returns true when `output` is a plausible cleaned-up version of `input`
+/// (retains most of the spoken words, no runaway expansion or repetition).
+/// Used to reject LLM hallucination/regurgitation and fall back to rule-based.
+pub fn passes(input: &str, output: &str) -> bool {
+    if output.trim().is_empty() {
+        return false;
+    }
+
+    let in_tokens = tokenize(input);
+    let out_tokens = tokenize(output);
+
+    // An all-punctuation / empty tokenization of the input can't meaningfully
+    // constrain the output; accept (the caller already handled empty output).
+    if in_tokens.is_empty() {
+        return true;
+    }
+
+    // Overlap guard: at least MIN_INPUT_RETAINED of the input's word
+    // occurrences must be matchable against the output's token multiset.
+    if input_overlap(&in_tokens, &out_tokens) < MIN_INPUT_RETAINED {
+        return false;
+    }
+
+    // Dropped-content guard, on the input without its fillers and stutters.
+    let content = tokenize(&crate::cleanup::strip_fillers(input));
+    let retained = input_overlap(&content, &out_tokens) * content.len() as f64;
+    let dropped = content.len() - retained.round() as usize;
+    if dropped > DROP_BASE + content.len() / DROP_PER_INPUT_WORDS {
+        return false;
+    }
+
+    // Expansion guard: the output must not balloon past the input length.
+    let max_out = (in_tokens.len() as f64 * MAX_EXPANSION) as usize + SLACK;
+    if out_tokens.len() > max_out {
+        return false;
+    }
+
+    // Repetition guard: reject an immediately-looping output.
+    if has_repetition(output, &out_tokens) {
+        return false;
+    }
+
+    // Invented-words guard: reject an answer or added content.
+    if novel_words(&in_tokens, &out_tokens) > NOVEL_BASE + in_tokens.len() / NOVEL_PER_INPUT_WORDS {
+        return false;
+    }
+
+    true
+}
+
+/// Output words the speaker did not say. A word counts as said when every
+/// alphanumeric piece of it was spoken ("src/config.rs" from "src slash config
+/// dot rs", "parse_config" from "parse config"); digits never count, since
+/// spoken numbers are written as figures ("five thirty" -> "5:30").
+fn novel_words(in_tokens: &[String], out_tokens: &[String]) -> usize {
+    let spoken: std::collections::HashSet<&str> = in_tokens
+        .iter()
+        .flat_map(|t| t.split(|c: char| !c.is_alphanumeric()))
+        .filter(|p| !p.is_empty())
+        .collect();
+    out_tokens
+        .iter()
+        .filter(|t| {
+            t.split(|c: char| !c.is_alphanumeric())
+                .filter(|p| !p.is_empty())
+                .any(|p| !spoken.contains(p) && !p.chars().all(|c| c.is_numeric()))
+        })
+        .count()
+}
+
+/// Fraction of input token occurrences that can be matched (consuming) against
+/// the output token multiset. Duplicates in the input are matched only as many
+/// times as they appear in the output, so a collapsed stutter ("the the" ->
+/// "the") only costs the surplus copy.
+fn input_overlap(in_tokens: &[String], out_tokens: &[String]) -> f64 {
+    let mut available: HashMap<&str, usize> = HashMap::new();
+    for t in out_tokens {
+        *available.entry(t.as_str()).or_insert(0) += 1;
+        // A joined word also accounts for its spoken parts: "parse_config"
+        // for "parse config", "src/config.rs" for "src slash config dot rs".
+        let pieces: Vec<&str> = t
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if pieces.len() > 1 {
+            for p in pieces {
+                *available.entry(p).or_insert(0) += 1;
+            }
+        }
+    }
+    // Spoken numbers become figures ("three hundred" -> "300").
+    let has_figures = out_tokens
+        .iter()
+        .any(|t| t.chars().any(|c| c.is_ascii_digit()));
+    let mut matched = 0usize;
+    for t in in_tokens {
+        if let Some(count) = available.get_mut(t.as_str()) {
+            if *count > 0 {
+                *count -= 1;
+                matched += 1;
+                continue;
+            }
+        }
+        if has_figures && NUMBER_WORDS.contains(&t.as_str()) {
+            matched += 1;
+        }
+    }
+    matched as f64 / in_tokens.len() as f64
+}
+
+/// English number words the cleanup prompt asks the model to write as figures.
+const NUMBER_WORDS: &[&str] = &[
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+    "hundred",
+    "thousand",
+    "million",
+    "billion",
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+    "tenth",
+    "fifteenth",
+    "twentieth",
+    "thirtieth",
+    "dollars",
+    "dollar",
+    "percent",
+    "oh",
+];
+
+/// Whether the output loops: the same normalized sentence/clause repeated
+/// `REPEAT_LIMIT`+ times, OR any token 4-gram occurring `REPEAT_LIMIT`+ times.
+fn has_repetition(output: &str, out_tokens: &[String]) -> bool {
+    // Sentence-level repetition (split on terminal punctuation, ASCII + common
+    // unicode variants), normalized to lowercased whitespace-collapsed form.
+    let mut sentences: HashMap<String, usize> = HashMap::new();
+    for chunk in output.split(['.', '!', '?', '。', '！', '？', '\n']) {
+        let norm = chunk.split_whitespace().collect::<Vec<_>>().join(" ");
+        let norm = norm.to_lowercase();
+        if norm.is_empty() {
+            continue;
+        }
+        let n = sentences.entry(norm).or_insert(0);
+        *n += 1;
+        if *n >= REPEAT_LIMIT {
+            return true;
+        }
+    }
+
+    // Token 4-gram repetition.
+    if out_tokens.len() >= NGRAM {
+        let mut grams: HashMap<&[String], usize> = HashMap::new();
+        for window in out_tokens.windows(NGRAM) {
+            let n = grams.entry(window).or_insert(0);
+            *n += 1;
+            if *n >= REPEAT_LIMIT {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Split into lowercased word tokens: whitespace-separated, with surrounding
+/// (leading/trailing) punctuation stripped and internal characters kept.
+/// Unicode letters and digits are preserved, so non-Latin scripts tokenize the
+/// same way as Latin ones.
+fn tokenize(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn faithful_cleanup_passes() {
+        assert!(passes(
+            "um so the the test starts now",
+            "So the test starts now."
+        ));
+    }
+
+    #[test]
+    fn regurgitation_fails() {
+        assert!(!passes(
+            "hello whats up",
+            "I want to refactor the login handler and return a result instead of crashing."
+        ));
+    }
+
+    #[test]
+    fn repetition_fails() {
+        assert!(!passes(
+            "hello",
+            "I want to refactor the login handler. I want to refactor the login handler. \
+             I want to refactor the login handler."
+        ));
+    }
+
+    #[test]
+    fn tiny_faithful_passes() {
+        assert!(passes("hello", "Hello."));
+    }
+
+    #[test]
+    fn empty_output_fails() {
+        assert!(!passes("hello", "   "));
+    }
+
+    #[test]
+    fn multilingual_faithful_passes() {
+        assert!(passes("bună dimineața soare", "Bună dimineața, soare."));
+    }
+
+    #[test]
+    fn answer_to_a_dictated_question_fails() {
+        assert!(!passes(
+            "what's the capital of france",
+            "The capital of France is Paris."
+        ));
+        assert!(passes(
+            "what's the capital of france",
+            "What's the capital of France?"
+        ));
+    }
+
+    #[test]
+    fn joined_paths_numbers_and_small_fixes_pass() {
+        assert!(passes(
+            "okay so i wanna uh add a function called parse config in the src slash config dot rs file",
+            "Okay, so I want to add a function called parse_config in the src/config.rs file."
+        ));
+        assert!(passes(
+            "send me three hundred dollars by five thirty pm",
+            "Send me $300 by 5:30 PM."
+        ));
+    }
+
+    #[test]
+    fn dropped_clause_fails() {
+        // Real Qwen3-1.7B output: the "onboarding screen" clause is gone.
+        let input = "um please review the release checklist and confirm that the download resumes correctly after a network interruption then check the account settings and verify that the selected model remains available after restarting the application and uh also make sure the onboarding screen shows the right shortcut for the push to talk key finally send the complete report to the team tomorrow morning before the stand up";
+        let dropped = "Please review the release checklist and confirm that the download resumes correctly after a network interruption. Then check the account settings and verify that the selected model remains available after restarting the application. Finally send the complete report to the team tomorrow morning before the stand up.";
+        assert!(!passes(input, dropped));
+        let kept = "Please review the release checklist and confirm that the download resumes correctly after a network interruption. Then check the account settings and verify that the selected model remains available after restarting the application. Also make sure the onboarding screen shows the right shortcut for the push-to-talk key. Finally, send the complete report to the team tomorrow morning before the stand-up.";
+        assert!(passes(input, kept));
+    }
+
+    #[test]
+    fn self_correction_passes() {
+        assert!(passes(
+            "send it by thursday no wait friday",
+            "Send it by Friday."
+        ));
+        assert!(passes(
+            "um so like the the test starts now",
+            "So the test starts now."
+        ));
+    }
+
+    #[test]
+    fn added_sentence_fails() {
+        assert!(!passes(
+            "send the report tomorrow",
+            "Send the report tomorrow. Let me know if you need anything else."
+        ));
+    }
+
+    #[test]
+    fn paraphrase_drift_fails() {
+        assert!(!passes(
+            "yeah lets refactor the login handler",
+            "I want to completely rewrite the entire authentication subsystem from scratch"
+        ));
+    }
+}
