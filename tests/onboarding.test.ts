@@ -1,0 +1,493 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Settings } from "../src/settings-types";
+
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), emit: vi.fn(), close: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen, emit: ipc.emit }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ close: ipc.close }) }));
+
+const html = readFileSync("onboarding.html", "utf8");
+const MB = 1_000_000;
+
+let backend: Settings & Record<string, unknown>;
+let writes: Array<Settings & Record<string, unknown>>;
+let perms: { microphone: boolean; accessibility: boolean };
+let events: Record<string, (event: { payload: unknown }) => void>;
+let calls: string[];
+let overrides: Record<string, (args?: unknown) => unknown>;
+
+async function settle() { for (let i = 0; i < 60; i++) await Promise.resolve(); }
+const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const visibleStep = () => document.querySelector<HTMLElement>(".ob-step:not([hidden])")!.dataset.step;
+const next = () => $<HTMLButtonElement>("#ob-next");
+async function clickNext() { next().click(); await settle(); }
+
+async function boot(): Promise<void> {
+  await import("../src/onboarding");
+  await settle();
+}
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  ipc.invoke.mockReset(); ipc.listen.mockReset(); ipc.emit.mockReset(); ipc.close.mockReset();
+  // Node's own (file-less) localStorage global shadows jsdom's; use a memory one.
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, String(value)); },
+    removeItem: (key: string) => { store.delete(key); },
+    clear: () => store.clear(),
+  });
+  document.documentElement.innerHTML = html;
+  backend = {
+    hotkey: "RightCmd", engine: "auto", dictionary: [], voice_snippets: [], enhancement_default: true,
+    per_app_enhancement: {}, restore_clipboard: true, onboarding_done: false, auto_gain: true,
+    stt_engine: "parakeet_int8", polish_mode: "rule_based", stt_language: "en", translate_to_english: false,
+    history_enabled: true, history_encrypted: true, insert_mode: "paste", terminal_mode: true,
+    factory_tasks: false, task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
+    dictation_mode: "hold", live_preview: true, recognition_hints: true, factory_target: false,
+    factory_modifier: "Option", factory_transcribe_history: false,
+  };
+  writes = []; events = {}; calls = []; overrides = {};
+  perms = { microphone: false, accessibility: false };
+  ipc.emit.mockResolvedValue(undefined);
+  ipc.close.mockResolvedValue(undefined);
+  ipc.listen.mockImplementation(async (name: string, callback: (event: { payload: unknown }) => void) => {
+    events[name] = callback; return () => {};
+  });
+  ipc.invoke.mockImplementation(async (command: string, args?: { new?: Settings }) => {
+    calls.push(command);
+    if (overrides[command]) return overrides[command](args);
+    switch (command) {
+      case "get_settings": return structuredClone(backend);
+      case "set_settings": { const value = structuredClone(args!.new!) as typeof backend; writes.push(value); backend = value; return; }
+      case "permissions_status": return { ...perms };
+      case "request_microphone": perms.microphone = true; return;
+      case "request_accessibility": perms.accessibility = true; return;
+      case "effective_model_status": return { status: "error" };
+      case "llm_model_status": return { status: "error" };
+      case "auth_get_state": return { authenticated: true, capabilities: { canary: false, localLlm: true } };
+      case "system_profile": return { chip: "Apple M3 Pro", memory_gb: 36, cores: 12, recommended: { engine: "parakeet_int8", label: "Parakeet", size_mb: 640, reason: "Fast and accurate on Apple silicon." } };
+      case "set_hotkey_capture": case "validate_custom_hotkey": case "start_effective_model_download": case "start_llm_download": return;
+      default: throw new Error(`unknown command ${command}`);
+    }
+  });
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+async function grantAndContinue() {
+  perms = { microphone: true, accessibility: true };
+  vi.advanceTimersByTime(1600); await settle();
+  await clickNext();
+}
+
+describe("step navigation", () => {
+  it("starts on permissions with eight progress dots and no Back", async () => {
+    await boot();
+    expect(visibleStep()).toBe("permissions");
+    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(8);
+    expect($("#ob-dots li:nth-child(1)").getAttribute("aria-current")).toBe("step");
+    expect($("#ob-back").hidden).toBe(true);
+  });
+
+  it("keeps Continue disabled and ignores Escape until both permissions are granted", async () => {
+    await boot();
+    expect(next().disabled).toBe(true);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+    next().click(); await settle();
+    expect(visibleStep()).toBe("permissions");
+  });
+
+  it("turns each Enable button into an Enabled pill", async () => {
+    await boot();
+    $<HTMLButtonElement>("#perm-mic-btn").click(); await settle();
+    expect($("#perm-mic-btn").hidden).toBe(true);
+    expect($("#perm-mic-ok").hidden).toBe(false);
+    expect(next().disabled).toBe(true);
+  });
+
+  it("goes forward and back, moving the current dot", async () => {
+    await boot();
+    await grantAndContinue();
+    expect(visibleStep()).toBe("languages");
+    expect($("#ob-dots li:nth-child(2)").getAttribute("aria-current")).toBe("step");
+    expect($("#ob-dots li:nth-child(1)").dataset.state).toBe("done");
+    expect($("#ob-back").hidden).toBe(false);
+    $<HTMLButtonElement>("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("permissions");
+  });
+
+  it("slides forward on Continue and back on Back, with the title split into rising words", async () => {
+    await boot();
+    expect($(".ob-top")).toBeNull();
+    const title = $("#t-languages");
+    expect(title.textContent).toBe("Which languages do you speak?");
+    expect(title.querySelectorAll(".w")).toHaveLength(5);
+    await grantAndContinue();
+    expect($(".ob-stage").dataset.dir).toBe("forward");
+    $<HTMLButtonElement>("#ob-back").click(); await settle();
+    expect($(".ob-stage").dataset.dir).toBe("back");
+  });
+
+  it("saves the step it moves to", async () => {
+    await boot();
+    await grantAndContinue();
+    expect(writes.at(-1)?.onboarding_step).toBe(1);
+    expect(localStorage.getItem("keebye.onboarding_step")).toBe("1");
+  });
+});
+
+describe("resume", () => {
+  it("resumes at the saved onboarding_step", async () => {
+    backend.onboarding_step = 3; perms = { microphone: true, accessibility: true };
+    await boot();
+    expect(visibleStep()).toBe("shortcut");
+    expect($("#ob-dots li:nth-child(4)").getAttribute("aria-current")).toBe("step");
+  });
+
+  it("falls back to the step kept locally when settings do not carry it", async () => {
+    localStorage.setItem("keebye.onboarding_step", "2"); perms = { microphone: true, accessibility: true };
+    await boot();
+    expect(visibleStep()).toBe("use");
+  });
+
+  it("returns to permissions when a resumed step finds them missing", async () => {
+    backend.onboarding_step = 4;
+    await boot();
+    expect(visibleStep()).toBe("permissions");
+  });
+
+  it("saves the step before asking for Accessibility, which may restart the app", async () => {
+    backend.onboarding_step = 5;
+    await boot();
+    $<HTMLButtonElement>("#perm-ax-btn").click(); await settle();
+    const save = calls.lastIndexOf("set_settings");
+    expect(save).toBeGreaterThanOrEqual(0);
+    expect(save).toBeLessThan(calls.indexOf("request_accessibility"));
+    expect(writes.at(-1)?.onboarding_step).toBe(0);
+  });
+});
+
+describe("permissions polling", () => {
+  const polls = () => calls.filter(name => name === "permissions_status").length;
+
+  it("stops checking once both permissions are granted", async () => {
+    await boot();
+    perms = { microphone: true, accessibility: true };
+    vi.advanceTimersByTime(1600); await settle();
+    const after = polls();
+    vi.advanceTimersByTime(15_000); await settle();
+    expect(polls()).toBe(after);
+    expect(next().disabled).toBe(false);
+  });
+
+  it("does not check while another step is showing", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    const after = polls();
+    vi.advanceTimersByTime(15_000); await settle();
+    expect(polls()).toBe(after);
+  });
+
+  it("checks again when the user comes back to a permission that is missing", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    await boot();
+    perms = { microphone: true, accessibility: false };
+    $<HTMLButtonElement>("#ob-back").click(); await settle();
+    const after = polls();
+    vi.advanceTimersByTime(1600); await settle();
+    expect(polls()).toBeGreaterThan(after);
+    expect(next().disabled).toBe(true);
+    $<HTMLButtonElement>("#ob-next").click(); await settle();
+    expect(visibleStep()).toBe("permissions");
+  });
+});
+
+describe("languages and use cases", () => {
+  it("lists English and Romanian first, filters by search and saves ISO codes", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    await boot();
+    const codes = [...document.querySelectorAll<HTMLInputElement>("#lang-list input")].map(input => input.value);
+    expect(codes.slice(0, 2)).toEqual(["en", "ro"]);
+    expect(codes.length).toBeGreaterThan(20);
+    expect($<HTMLInputElement>('#lang-list input[value="en"]').checked).toBe(true);
+    const search = $<HTMLInputElement>("#lang-search");
+    search.value = "fren"; search.dispatchEvent(new Event("input"));
+    const shown = [...document.querySelectorAll<HTMLElement>("#lang-list li")].filter(li => !li.hidden);
+    expect(shown.map(li => li.querySelector("input")!.value)).toEqual(["fr"]);
+    $<HTMLInputElement>('#lang-list input[value="fr"]').click();
+    await clickNext();
+    expect(writes.some(write => JSON.stringify(write.languages) === '["en","fr"]')).toBe(true);
+    expect(visibleStep()).toBe("use");
+  });
+
+  it("matches languages by their own name", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    await boot();
+    const search = $<HTMLInputElement>("#lang-search");
+    search.value = "romana"; search.dispatchEvent(new Event("input"));
+    const shown = [...document.querySelectorAll<HTMLElement>("#lang-list li")].filter(li => !li.hidden);
+    expect(shown.map(li => li.querySelector("input")!.value)).toEqual(["ro"]);
+  });
+
+  it("needs at least one language", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    await boot();
+    $<HTMLInputElement>('#lang-list input[value="en"]').click(); await settle();
+    expect(next().disabled).toBe(true);
+  });
+
+  it("saves the chosen use cases with the free text, and keeps coming-soon cards disabled", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 2;
+    await boot();
+    expect($<HTMLInputElement>('#use-list input[value="meetings"]').disabled).toBe(true);
+    expect($<HTMLInputElement>('#use-list input[value="transcribe"]').disabled).toBe(true);
+    $<HTMLInputElement>('#use-list input[value="write"]').click();
+    $<HTMLInputElement>('#use-list input[value="terminal"]').click();
+    $<HTMLInputElement>("#use-other").value = "Emails to my team";
+    await clickNext();
+    expect(writes.find(write => write.use_cases)?.use_cases).toEqual(["write", "terminal", "other:Emails to my team"]);
+    expect(visibleStep()).toBe("shortcut");
+  });
+});
+
+describe("shortcut", () => {
+  it("saves a preset chip and the Hold/Tap mode", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    $<HTMLButtonElement>('#hk-chips [data-hotkey="RightOption"]').click(); await settle();
+    expect(backend.hotkey).toBe("RightOption");
+    expect($('#hk-chips [data-hotkey="RightOption"]').getAttribute("aria-pressed")).toBe("true");
+    const tap = $<HTMLInputElement>('input[name="dictation-mode"][value="tap"]');
+    tap.checked = true; tap.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    expect(backend.dictation_mode).toBe("tap");
+  });
+
+  it("captures a single modifier press as a preset and pauses the live hotkey meanwhile", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    const box = $<HTMLButtonElement>("#hk-capture");
+    box.click(); await settle();
+    expect(ipc.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: true });
+    box.dispatchEvent(new KeyboardEvent("keydown", { code: "AltLeft", altKey: true, bubbles: true }));
+    expect($("#hk-keys").textContent).toContain("⌥");
+    box.dispatchEvent(new KeyboardEvent("keyup", { code: "AltLeft", bubbles: true })); await settle();
+    expect(backend.hotkey).toBe("LeftOption");
+    expect(ipc.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: false });
+  });
+
+  it("captures a chord as a custom shortcut after validating it", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    const box = $<HTMLButtonElement>("#hk-capture");
+    box.click(); await settle();
+    box.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyK", ctrlKey: true, bubbles: true })); await settle();
+    expect(ipc.invoke).toHaveBeenCalledWith("validate_custom_hotkey", { hotkey: { code: "KeyK", ctrl: true, alt: false, shift: false, meta: false } });
+    expect(backend.hotkey).toBe("Custom");
+    expect($("#hk-factory").dataset.tone).toBe("warn");
+  });
+
+  it("Escape cancels capture without changing the shortcut or the step", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    const box = $<HTMLButtonElement>("#hk-capture");
+    box.click(); await settle();
+    box.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", key: "Escape", bubbles: true })); await settle();
+    expect(backend.hotkey).toBe("RightCmd");
+    expect(visibleStep()).toBe("shortcut");
+  });
+});
+
+describe("first dictation", () => {
+  it("celebrates when dictated text arrives", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 6;
+    await boot();
+    expect(next().textContent).toBe("Skip for now");
+    const field = $<HTMLTextAreaElement>("#try-field");
+    field.value = "Hello Keebye"; field.dispatchEvent(new Event("input"));
+    expect($('[data-step="try"]').classList.contains("is-celebrating")).toBe(true);
+    expect(next().textContent).toBe("Continue");
+  });
+});
+
+describe("setup and downloads", () => {
+  it("shows the machine and the recommended models", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
+    await boot();
+    expect($("#mac-chip").textContent).toBe("Apple M3 Pro");
+    expect($("#mac-memory").textContent).toContain("36 GB");
+    expect($("#setup-dictation-size").textContent).toBe("640 MB");
+    expect(next().textContent).toBe("Download models");
+  });
+
+  it("falls back quietly when system_profile and model_download_status are missing", async () => {
+    overrides.system_profile = () => { throw new Error("unknown command system_profile"); };
+    overrides.auth_get_state = () => { throw new Error("offline"); };
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
+    await boot();
+    expect($("#mac-chip").textContent).toBe("Your Mac");
+    expect($("#setup-dictation-size").textContent).toBe("640 MB");
+    expect($("#ob-note").textContent).toBe("");
+    await clickNext();
+    expect(visibleStep()).toBe("download");
+    expect(calls).toContain("start_effective_model_download");
+    expect($("#ob-note").textContent).toBe("");
+    expect(next().disabled).toBe(false);
+  });
+
+  it("shows real progress: percent, MB of MB, speed and time left", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
+    await boot();
+    await clickNext();
+    events["model-progress"]({ payload: { pct: 0, bytes: 0, total: 640 * MB } });
+    vi.setSystemTime(10_000);
+    events["model-progress"]({ payload: { pct: 50, bytes: 320 * MB, total: 640 * MB } });
+    await settle();
+    const row = $('[data-model="dictation"]');
+    expect(row.querySelector(".dl-pct")!.textContent).toBe("50%");
+    expect(row.querySelector(".dl-bytes")!.textContent).toBe("320 MB of 640 MB");
+    expect(row.querySelector(".dl-speed")!.textContent).toBe("32 MB/s");
+    expect(row.querySelector(".dl-eta")!.textContent).toBe("10 s left");
+    expect(row.querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow")).toBe("50");
+  });
+
+  it("starts the cleanup model after dictation finishes", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
+    await boot();
+    await clickNext();
+    expect(calls).not.toContain("start_llm_download");
+    overrides.effective_model_status = () => ({ status: "ready" });
+    events["model-download-done"]({ payload: null }); await settle();
+    expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+    expect($('[data-model="dictation"] .dl-check')).not.toBeNull();
+    expect(calls).toContain("start_llm_download");
+    expect(backend.polish_mode).toBe("local_llm");
+  });
+
+  it("catches up from model_download_status when it exists", async () => {
+    overrides.model_download_status = () => ({ pct: 40, bytes: 256 * MB, total: 640 * MB });
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 5;
+    await boot();
+    expect($('[data-model="dictation"] .dl-bytes').textContent).toBe("256 MB of 640 MB");
+  });
+});
+
+describe("setup keeps the engine the user has", () => {
+  it("a Free user with Canary keeps it and finishes without downloading", async () => {
+    backend.stt_engine = "canary";
+    overrides.effective_model_status = () => ({ status: "ready" });
+    overrides.llm_model_status = () => ({ status: "ready" });
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { canary: false, localLlm: false } });
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
+    await boot();
+    expect($("#setup-dictation-label").textContent).toContain("Canary");
+    expect($("#setup-dictation-size").textContent).toBe("Ready");
+    expect(next().textContent).toBe("Continue");
+    await clickNext(); await clickNext(); await clickNext();
+    expect(visibleStep()).toBe("done");
+    await clickNext();
+    expect(backend.stt_engine).toBe("canary");
+    expect(backend.onboarding_done).toBe(true);
+    expect(calls.some(name => name.includes("download") && name.startsWith("start"))).toBe(false);
+    expect(writes.every(write => write.stt_engine === "canary")).toBe(true);
+  });
+
+  it("offers a different recommendation and saves it only when the user picks it", async () => {
+    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet full precision", size_mb: 2400, reason: "Plenty of memory." } });
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
+    await boot();
+    expect($("#setup-dictation-label").textContent).toContain("Parakeet, fast");
+    const use = $<HTMLButtonElement>("#setup-use-recommended");
+    expect(use.hidden).toBe(false);
+    expect(use.textContent).toContain("Parakeet full precision");
+    use.click(); await settle();
+    expect($("#setup-dictation-label").textContent).toBe("Parakeet full precision");
+    expect(use.hidden).toBe(true);
+    await clickNext();
+    expect(backend.stt_engine).toBe("parakeet_fp32");
+  });
+
+  it("leaves the engine alone when the recommendation is not picked", async () => {
+    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet full precision", size_mb: 2400, reason: "" } });
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
+    await boot();
+    await clickNext();
+    expect(backend.stt_engine).toBe("parakeet_int8");
+  });
+});
+
+describe("shortcut saves", () => {
+  it("a save conflict shows the hotkey that is really saved", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    overrides.set_settings = () => { backend = { ...backend, hotkey: "LeftOption" }; throw "Settings conflict: settings changed in another window. Reload and retry your changes."; };
+    $<HTMLButtonElement>('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    expect(backend.hotkey).toBe("LeftOption");
+    expect($('#hk-chips [data-hotkey="LeftOption"]').getAttribute("aria-pressed")).toBe("true");
+    expect($('#hk-chips [data-hotkey="Fn"]').getAttribute("aria-pressed")).toBe("false");
+    expect($("#ob-note").textContent).toContain("Could not save");
+  });
+
+  it("keeps a custom chord when a preset is chosen, through to finishing", async () => {
+    const chord = { code: "KeyK", ctrl: true, shift: true, alt: false, meta: false };
+    Object.assign(backend, { hotkey: "Custom", custom_hotkey: chord, onboarding_step: 3 });
+    perms = { microphone: true, accessibility: true };
+    await boot();
+    $<HTMLButtonElement>('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    expect(backend.hotkey).toBe("Fn");
+    expect(backend.custom_hotkey).toEqual(chord);
+    backend.onboarding_step = 7;
+    vi.resetModules(); document.documentElement.innerHTML = html;
+    await boot();
+    await clickNext();
+    expect(backend.onboarding_done).toBe(true);
+    expect(backend.custom_hotkey).toEqual(chord);
+  });
+});
+
+describe("done", () => {
+  it("finishes onboarding and opens the dashboard", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 7;
+    await boot();
+    expect(next().textContent).toBe("Open dashboard");
+    await clickNext();
+    expect(backend.onboarding_done).toBe(true);
+    expect(ipc.emit).toHaveBeenCalledWith("open-settings");
+    expect(ipc.close).toHaveBeenCalled();
+  });
+});
+
+describe("saving", () => {
+  it("writes onto a fresh read, so changes made elsewhere are kept", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    backend.history_enabled = false; // changed in Settings while onboarding is open
+    $<HTMLButtonElement>('#hk-chips [data-hotkey="LeftCmd"]').click(); await settle();
+    expect(backend.hotkey).toBe("LeftCmd");
+    expect(backend.history_enabled).toBe(false);
+    expect(ipc.invoke).toHaveBeenCalledWith("set_settings", expect.objectContaining({ expected: expect.objectContaining({ history_enabled: false }) }));
+  });
+
+  it("a failed finish says so and keeps the window open", async () => {
+    overrides.set_settings = () => { throw new Error("disk full"); };
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 7;
+    await boot();
+    await clickNext();
+    expect($("#ob-note").textContent).toContain("disk full");
+    expect(ipc.close).not.toHaveBeenCalled();
+    expect(visibleStep()).toBe("done");
+  });
+
+  it("optional saves fail quietly and never block the next step", async () => {
+    overrides.set_settings = () => { throw new Error("unknown field"); };
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    await boot();
+    await clickNext();
+    expect(visibleStep()).toBe("use");
+    expect($("#ob-note").textContent).toBe("");
+  });
+});

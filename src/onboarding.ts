@@ -1,0 +1,763 @@
+// First-run onboarding: one focused step per screen.
+//
+//   permissions → languages → use cases → shortcut → first dictation
+//   → setup (machine + recommended models) → downloads → done
+//
+// Required: both permissions (Continue stays disabled; Escape never skips).
+// Everything else is best-effort: a command the native side does not have yet
+// (`system_profile`, `model_download_status`) or a failed optional save falls
+// back to defaults and never blocks the flow. The current step is saved to
+// `onboarding_step` (and mirrored locally) because granting Accessibility can
+// restart the app; on load the wizard resumes where the user left off.
+
+import { invoke } from "@tauri-apps/api/core";
+import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { chordFromEvent, factoryShortcut, formatHotkey } from "./custom-hotkey";
+import {
+  LANGUAGES, MODIFIER_CODES, OTHER_PREFIX, PRESETS, USE_CASES,
+  keycapsFor, matchesLanguage, type Keycap, type PresetHotkey,
+} from "./onboarding-data";
+import { splitWords } from "./motion";
+import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
+import type { CustomHotkey, PermissionsStatus, Settings } from "./settings-types";
+import { uiError } from "./ui-error";
+
+const STEPS = ["permissions", "languages", "use", "shortcut", "setup", "download", "try", "done"] as const;
+type StepId = (typeof STEPS)[number];
+const STEP_KEY = "keebye.onboarding_step";
+const MB = 1_000_000;
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const nextBtn = $<HTMLButtonElement>("ob-next");
+const backBtn = $<HTMLButtonElement>("ob-back");
+
+let current: Settings | undefined;
+let step = 0;
+
+/** Invoke a command that may not exist yet; any failure yields `fallback`. */
+async function quiet<T>(command: string, fallback: T, args?: Record<string, unknown>): Promise<T> {
+  try { return (await invoke<T>(command, args)) ?? fallback; }
+  catch (e) { console.warn(`keebye onboarding: ${command} unavailable`, e); return fallback; }
+}
+
+function note(text: string): void { $("ob-note").textContent = text; }
+
+// --- Settings ---------------------------------------------------------------
+
+// Re-read before every write so this window only changes the fields it owns,
+// and serialize writes so two quick saves cannot race each other.
+let writes: Promise<unknown> = Promise.resolve();
+function saveChange(mutate: (s: Settings) => void, opts: { quiet?: boolean } = {}): Promise<boolean> {
+  const result = writes.then(async () => {
+    try {
+      const fresh = await invoke<Settings>("get_settings");
+      const next = structuredClone(fresh);
+      mutate(next);
+      await invoke("set_settings", { new: next, expected: fresh });
+      current = next;
+      if (!opts.quiet) note("");
+      return true;
+    } catch (e) {
+      if (opts.quiet) console.warn("keebye onboarding: optional save failed", e);
+      else note(`Could not save: ${uiError(e)}. Try again.`);
+      // Show what is really saved (another window may have changed it).
+      try { current = await invoke<Settings>("get_settings"); } catch { /* keep the last known values */ }
+      return false;
+    }
+  });
+  writes = result;
+  return result;
+}
+
+function saveStep(index: number): Promise<boolean> {
+  try { localStorage.setItem(STEP_KEY, String(index)); } catch { /* storage is a convenience */ }
+  return saveChange(s => { s.onboarding_step = index; }, { quiet: true });
+}
+
+function savedStep(settings: Settings | undefined): number {
+  let value: number | undefined = settings?.onboarding_step;
+  if (typeof value !== "number") {
+    try { value = Number(localStorage.getItem(STEP_KEY) ?? 0); } catch { value = 0; }
+  }
+  return Number.isInteger(value) ? Math.min(Math.max(value, 0), STEPS.length - 1) : 0;
+}
+
+// --- Navigation -------------------------------------------------------------
+
+interface StepSpec {
+  label?: () => string;
+  ready?: () => boolean;
+  enter?: () => void;
+  leave?: () => void;
+  next?: () => void | Promise<void>;
+  focus?: () => HTMLElement | null;
+}
+const specs: Partial<Record<StepId, StepSpec>> = {};
+
+function renderNav(): void {
+  const spec = specs[STEPS[step]] ?? {};
+  nextBtn.textContent = spec.label?.() ?? "Continue";
+  nextBtn.disabled = spec.ready ? !spec.ready() : false;
+  backBtn.hidden = step === 0;
+  document.querySelectorAll<HTMLElement>("#ob-dots li").forEach((dot, i) => {
+    dot.dataset.state = i < step ? "done" : i === step ? "current" : "upcoming";
+    if (i === step) dot.setAttribute("aria-current", "step");
+    else dot.removeAttribute("aria-current");
+  });
+}
+
+function show(index: number): void {
+  const to = Math.min(Math.max(index, 0), STEPS.length - 1);
+  // Which way the step slides in: CSS reads it from the stage.
+  $("ob-stage").dataset.dir = to < step ? "back" : "forward";
+  if (to !== step) specs[STEPS[step]]?.leave?.();
+  step = to;
+  const id = STEPS[step];
+  document.querySelectorAll<HTMLElement>(".ob-step").forEach(section => { section.hidden = section.dataset.step !== id; });
+  note("");
+  specs[id]?.enter?.();
+  renderNav();
+  const target = specs[id]?.focus?.() ?? document.querySelector<HTMLElement>(`[data-step="${id}"] h1`);
+  target?.focus({ preventScroll: true });
+}
+
+function go(index: number): void {
+  show(index);
+  void saveStep(step);
+}
+
+function wireNav(): void {
+  $("ob-dots").innerHTML = STEPS.map((_, i) => `<li aria-label="Step ${i + 1} of ${STEPS.length}"></li>`).join("");
+  nextBtn.addEventListener("click", () => {
+    const spec = specs[STEPS[step]] ?? {};
+    if (spec.ready && !spec.ready()) return;
+    if (spec.next) void spec.next();
+    else go(step + 1);
+  });
+  backBtn.addEventListener("click", () => { if (step > 0) go(step - 1); });
+}
+
+// --- 1. Permissions ---------------------------------------------------------
+
+let micOk = false;
+let axOk = false;
+let permissionGeneration = 0;
+
+function renderPermissions(): void {
+  for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
+    const button = $<HTMLButtonElement>(`perm-${name}-btn`);
+    if (ok && document.activeElement === button) nextBtn.focus();
+    button.hidden = ok;
+    $(`perm-${name}-ok`).hidden = !ok;
+  }
+  $("perm-help").hidden = axOk;
+  if (STEPS[step] === "permissions") renderNav();
+}
+
+/** Resolves true when the status was read, false when the check failed. */
+async function pollPermissions(): Promise<boolean> {
+  const generation = ++permissionGeneration;
+  try {
+    const status = await invoke<PermissionsStatus>("permissions_status");
+    if (generation !== permissionGeneration) return true;
+    micOk = status.microphone; axOk = status.accessibility;
+    if (micOk && axOk) stopPermissionPolling();
+    renderPermissions();
+    return true;
+  } catch (e) {
+    console.warn("keebye onboarding: permissions check failed", e);
+    return false;
+  }
+}
+
+function wirePermissions(): void {
+  specs.permissions = { ready: () => micOk && axOk, enter: startPermissionPolling, leave: stopPermissionPolling };
+  $("perm-mic-btn").addEventListener("click", async () => {
+    await quiet("request_microphone", undefined);
+    await pollPermissions();
+  });
+  $("perm-ax-btn").addEventListener("click", async () => {
+    // Granting Accessibility can restart Keebye: remember where we are first.
+    await saveStep(0);
+    await quiet("request_accessibility", undefined);
+    await pollPermissions();
+  });
+}
+
+// Polled only while the step shows, until both are granted: the user grants
+// access in System Settings, which sends no event.
+let permissionTimer: number | undefined;
+function startPermissionPolling(): void {
+  if (permissionTimer !== undefined) return;
+  permissionTimer = window.setInterval(() => void pollPermissions(), 1500);
+}
+function stopPermissionPolling(): void {
+  if (permissionTimer !== undefined) window.clearInterval(permissionTimer);
+  permissionTimer = undefined;
+}
+
+// --- 2. Languages -----------------------------------------------------------
+
+const languages = new Set<string>();
+
+function wireLanguages(): void {
+  for (const code of current?.languages?.length ? current.languages : ["en"]) languages.add(code);
+  const list = $("lang-list");
+  list.innerHTML = LANGUAGES.map(lang => `
+    <li><label class="ob-lang">
+      <input type="checkbox" value="${lang.code}" ${languages.has(lang.code) ? "checked" : ""} />
+      <span class="ob-lang-name">${lang.name}</span>
+      ${lang.native !== lang.name ? `<span class="ob-lang-native" lang="${lang.code}">${lang.native}</span>` : ""}
+    </label></li>`).join("");
+  list.addEventListener("change", event => {
+    const input = event.target as HTMLInputElement;
+    if (input.checked) languages.add(input.value); else languages.delete(input.value);
+    renderNav();
+  });
+  const search = $<HTMLInputElement>("lang-search");
+  search.addEventListener("input", () => {
+    let shown = 0;
+    list.querySelectorAll<HTMLLIElement>("li").forEach((li, i) => {
+      li.hidden = !matchesLanguage(LANGUAGES[i], search.value);
+      if (!li.hidden) shown++;
+    });
+    $("lang-empty").hidden = shown > 0;
+  });
+  specs.languages = {
+    ready: () => languages.size > 0,
+    next: () => {
+      const chosen = LANGUAGES.map(lang => lang.code).filter(code => languages.has(code));
+      void saveChange(s => { s.languages = chosen; }, { quiet: true });
+      go(step + 1);
+    },
+  };
+}
+
+// --- 3. Use cases -----------------------------------------------------------
+
+function wireUseCases(): void {
+  const saved = current?.use_cases ?? [];
+  $("use-list").innerHTML = USE_CASES.map(use => `
+    <li><label class="ob-use" data-soon="${use.soon ? "true" : "false"}">
+      <input type="checkbox" value="${use.id}" ${use.soon ? "disabled" : saved.includes(use.id) ? "checked" : ""} />
+      <span class="ob-use-title">${use.title}${use.soon ? ` <span class="ob-soon">Coming soon</span>` : ""}</span>
+      <span class="ob-use-body">${use.body}</span>
+    </label></li>`).join("");
+  const other = saved.find(entry => entry.startsWith(OTHER_PREFIX));
+  if (other) $<HTMLInputElement>("use-other").value = other.slice(OTHER_PREFIX.length);
+  specs.use = {
+    next: () => {
+      const chosen = [...document.querySelectorAll<HTMLInputElement>("#use-list input:checked")].map(input => input.value);
+      const text = $<HTMLInputElement>("use-other").value.trim();
+      if (text) chosen.push(OTHER_PREFIX + text);
+      void saveChange(s => { s.use_cases = chosen; }, { quiet: true });
+      go(step + 1);
+    },
+  };
+}
+
+// --- 4. Shortcut ------------------------------------------------------------
+
+let capturing = false;
+let pendingModifier: string | null = null;
+let hotkeySaving = 0;
+
+const hotkeyOf = (): Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifier"> => ({
+  hotkey: current?.hotkey ?? "RightCmd", custom_hotkey: current?.custom_hotkey ?? null, factory_modifier: current?.factory_modifier ?? "Option",
+});
+
+function keycapHtml(keys: Keycap[]): string {
+  return keys.map(key => `<kbd class="ob-keycap"><span class="ob-glyph">${key.glyph}</span>${key.label ? `<span class="ob-keylabel">${key.label}</span>` : ""}</kbd>`).join(`<span class="ob-plus" aria-hidden="true">+</span>`);
+}
+
+function renderShortcut(): void {
+  const settings = hotkeyOf();
+  if (!capturing) $("hk-keys").innerHTML = keycapHtml(keycapsFor(settings));
+  document.querySelectorAll<HTMLButtonElement>("#hk-chips button").forEach(chip => {
+    chip.setAttribute("aria-pressed", String(chip.dataset.hotkey === settings.hotkey));
+  });
+  const mode = current?.dictation_mode ?? "hold";
+  document.querySelectorAll<HTMLInputElement>('input[name="dictation-mode"]').forEach(radio => { radio.checked = radio.value === mode; });
+  const factory = $("hk-factory");
+  if (settings.hotkey === "Custom") {
+    factory.dataset.tone = "warn";
+    factory.textContent = "The AI Factory gesture needs one of the keys above. With a custom shortcut, it is off.";
+  } else {
+    factory.dataset.tone = "";
+    factory.textContent = `AI Factory: hold ${factoryShortcut(settings)} to send a task instead of typing. This gesture needs one of the keys above.`;
+  }
+  if (STEPS[step] === "shortcut") renderNav();
+}
+
+async function saveHotkey(mutate: (s: Settings) => void): Promise<void> {
+  ++hotkeySaving; renderNav();
+  await saveChange(mutate);
+  --hotkeySaving;
+  renderShortcut();
+}
+
+function setCaptureStatus(text: string): void { $("hk-status").textContent = text; }
+
+function startCapture(): void {
+  capturing = true; pendingModifier = null;
+  $("hk-capture").classList.add("is-listening");
+  $("hk-keys").innerHTML = `<span class="ob-listening">Listening…</span>`;
+  setCaptureStatus("Press a key. Escape keeps your current one.");
+  // Pause the live hotkey so pressing it here does not start a dictation.
+  void quiet("set_hotkey_capture", undefined, { active: true });
+  renderNav();
+}
+
+function endCapture(status = "Click to change"): void {
+  if (!capturing) return;
+  capturing = false; pendingModifier = null;
+  $("hk-capture").classList.remove("is-listening");
+  setCaptureStatus(status);
+  void quiet("set_hotkey_capture", undefined, { active: false });
+  renderShortcut();
+}
+
+async function useChord(chord: CustomHotkey): Promise<void> {
+  try { await invoke("validate_custom_hotkey", { hotkey: chord }); }
+  catch (e) { setCaptureStatus(uiError(e)); return; }
+  endCapture("Saved.");
+  await saveHotkey(s => { s.hotkey = "Custom"; s.custom_hotkey = chord; });
+}
+
+function wireShortcut(): void {
+  $("hk-chips").innerHTML = PRESETS.map(preset => `<button type="button" class="ob-chip" data-hotkey="${preset.id}" aria-pressed="false">${preset.chip}</button>`).join("");
+  $("hk-chips").addEventListener("click", event => {
+    const chip = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-hotkey]");
+    if (!chip) return;
+    endCapture();
+    const id = chip.dataset.hotkey as PresetHotkey;
+    void saveHotkey(s => { s.hotkey = id; });
+  });
+  document.querySelectorAll<HTMLInputElement>('input[name="dictation-mode"]').forEach(radio => radio.addEventListener("change", () => {
+    if (!radio.checked) return;
+    const mode = radio.value as Settings["dictation_mode"];
+    void saveHotkey(s => { s.dictation_mode = mode; });
+  }));
+  const box = $<HTMLButtonElement>("hk-capture");
+  box.addEventListener("click", () => { if (capturing) endCapture(); else startCapture(); });
+  box.addEventListener("keydown", event => {
+    if (!capturing) return;
+    if (event.code === "Tab") { endCapture(); return; }
+    event.preventDefault(); event.stopPropagation();
+    if (event.code === "Escape") { endCapture(`Kept ${formatHotkey(hotkeyOf())}.`); return; }
+    if (event.repeat) return;
+    const preset = MODIFIER_CODES[event.code];
+    if (preset) {
+      pendingModifier = event.code;
+      $("hk-keys").innerHTML = keycapHtml(keycapsFor({ hotkey: preset }));
+      return;
+    }
+    const chord = chordFromEvent(event);
+    if (chord) {
+      pendingModifier = null;
+      $("hk-keys").innerHTML = keycapHtml(keycapsFor({ hotkey: "Custom", custom_hotkey: chord }));
+      void useChord(chord);
+      return;
+    }
+    if (!/^(Control|Shift|Alt|Meta)/.test(event.code)) setCaptureStatus("Use ⌘ or ⌥ on its own, or a modifier with a letter.");
+  });
+  box.addEventListener("keyup", event => {
+    if (!capturing || !pendingModifier || event.code !== pendingModifier) return;
+    const id = MODIFIER_CODES[pendingModifier];
+    endCapture("Saved.");
+    void saveHotkey(s => { s.hotkey = id; });
+  });
+  box.addEventListener("blur", () => endCapture());
+  window.addEventListener("blur", () => endCapture());
+  specs.shortcut = { ready: () => !capturing && hotkeySaving === 0, enter: renderShortcut };
+}
+
+// --- 5. First dictation -----------------------------------------------------
+
+let celebrated = false;
+
+function wireTry(): void {
+  const field = $<HTMLTextAreaElement>("try-field");
+  field.addEventListener("input", () => {
+    if (celebrated || !field.value.trim()) return;
+    celebrated = true;
+    document.querySelector('[data-step="try"]')!.classList.add("is-celebrating");
+    $("try-cheer").textContent = "That’s your voice, typed. Nicely done.";
+    $("try-model").hidden = true;
+    renderNav();
+  });
+  specs.try = {
+    label: () => (celebrated ? "Continue" : "Skip for now"),
+    focus: () => field,
+    enter: () => {
+      const key = formatHotkey(hotkeyOf());
+      $("try-how").textContent = current?.dictation_mode === "tap"
+        ? `Tap ${key}, speak, then tap it again.`
+        : `Hold ${key}, speak, then let go.`;
+      void quiet<{ status?: string }>("effective_model_status", {}).then(status => {
+        $("try-model").hidden = celebrated || status.status === "ready" || status.status === undefined;
+      });
+    },
+  };
+}
+
+// --- 6. Setup ---------------------------------------------------------------
+
+interface SystemProfile {
+  chip: string;
+  memory_gb: number | null;
+  cores: number | null;
+  recommended: { engine: string; label: string; size_mb: number; reason: string };
+}
+const ENGINES: Record<string, { label: string; size_mb: number }> = {
+  parakeet_int8: { label: "Parakeet, fast and accurate on-device speech", size_mb: 640 },
+  parakeet_fp32: { label: "Parakeet full precision", size_mb: 2400 },
+  canary: { label: "Canary, multilingual with translation", size_mb: 1000 },
+  native: { label: "Apple Speech, built into macOS", size_mb: 0 },
+  cloud: { label: "Each dictation is sent to Keebye's servers and a speech provider. Nothing to download; it needs an internet connection.", size_mb: 0 },
+};
+const LLM_SIZE_MB = 1280;
+
+interface SetupState { profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictReady: boolean; llmReady: boolean }
+let setup: SetupState | null = null;
+let setupLoading: Promise<void> | null = null;
+/** The engine the user picked on this step; null until they pick one. */
+let pickedEngine: string | null = null;
+
+/** The engine already in settings, if it is one this step knows. */
+const savedEngine = (): string | null => current?.stt_engine && ENGINES[current.stt_engine] ? current.stt_engine : null;
+
+/**
+ * The engine this step shows and downloads: the one the user picked, else the
+ * one already saved, else the recommendation. Setup never replaces a saved
+ * engine on its own; the recommendation is offered as a button.
+ */
+function shownEngine(): { engine: string; label: string; size_mb: number; reason: string; ready: boolean } {
+  const { recommended } = setup!.profile;
+  let engine = pickedEngine ?? savedEngine() ?? recommended.engine;
+  // The cloud engine is a Pro choice. An account without it gets the
+  // recommendation, and that is saved so dictation works.
+  if (engine === "cloud" && !setup!.cloudStt) engine = pickedEngine = recommended.engine;
+  // Nothing to download and no on-device model behind it.
+  if (engine === "cloud") return { engine, ...ENGINES.cloud, reason: "", ready: false };
+  const ready = engine === savedEngine() && setup!.dictReady;
+  if (engine === recommended.engine) return { ...recommended, ready };
+  return { engine, ...ENGINES[engine], reason: "", ready };
+}
+
+function fallbackProfile(): SystemProfile {
+  const engine = current?.stt_engine && ENGINES[current.stt_engine] ? current.stt_engine : "parakeet_int8";
+  return { chip: "Your Mac", memory_gb: null, cores: null, recommended: { engine, ...ENGINES[engine], reason: "" } };
+}
+
+function loadSetup(): Promise<void> {
+  setupLoading ??= (async () => {
+    const fallback = fallbackProfile();
+    const [raw, auth, dict, llm] = await Promise.all([
+      quiet<Partial<SystemProfile> | null>("system_profile", null),
+      quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean; cloudStt?: boolean } } | null>("auth_get_state", null),
+      quiet<{ status?: string }>("effective_model_status", {}),
+      quiet<{ status?: string }>("llm_model_status", {}),
+    ]);
+    const recommended = { ...fallback.recommended, ...(raw?.recommended ?? {}) };
+    if (!raw?.recommended?.size_mb && ENGINES[recommended.engine]) recommended.size_mb = ENGINES[recommended.engine].size_mb;
+    setup = {
+      profile: {
+        chip: raw?.chip || fallback.chip,
+        memory_gb: typeof raw?.memory_gb === "number" ? raw.memory_gb : null,
+        cores: typeof raw?.cores === "number" ? raw.cores : null,
+        recommended,
+      },
+      localLlm: Boolean(auth?.authenticated && auth.capabilities?.localLlm),
+      cloudStt: Boolean(auth?.authenticated && auth.capabilities?.cloudStt),
+      dictReady: dict.status === "ready",
+      llmReady: llm.status === "ready",
+    };
+    renderSetup(true);
+  })();
+  return setupLoading;
+}
+
+function renderSetup(initial = false): void {
+  if (!setup) return;
+  const { profile, localLlm, llmReady } = setup;
+  $("mac-chip").textContent = profile.chip;
+  $("mac-memory").textContent = profile.memory_gb ? `${profile.memory_gb} GB memory` : "";
+  $("mac-cores").textContent = profile.cores ? `${profile.cores} cores` : "";
+  const shown = shownEngine();
+  $("setup-dictation-label").textContent = shown.label;
+  $("setup-dictation-reason").textContent = shown.reason;
+  $("setup-dictation-size").textContent = shown.ready ? "Ready" : shown.size_mb ? formatBytes(shown.size_mb * MB) : "No download";
+  const cloud = shown.engine === "cloud";
+  for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="setup-where"]')) {
+    radio.checked = (radio.value === "cloud") === cloud;
+    if (radio.value === "cloud") radio.disabled = !setup.cloudStt;
+  }
+  const use = $<HTMLButtonElement>("setup-use-recommended");
+  use.hidden = cloud || shown.engine === profile.recommended.engine || !profile.recommended.label;
+  use.textContent = `Use ${profile.recommended.label}`;
+  const cleanup = $<HTMLInputElement>("setup-cleanup");
+  cleanup.disabled = !localLlm;
+  if (initial) cleanup.checked = localLlm && (current?.polish_mode === "local_llm" || (profile.memory_gb ?? 16) >= 16);
+  if (!localLlm) cleanup.checked = false;
+  $("setup-cleanup-size").textContent = llmReady ? "Ready" : formatBytes(LLM_SIZE_MB * MB);
+  $("setup-cleanup-note").textContent = localLlm ? "" : "Included with Pro.";
+  if (STEPS[step] === "setup") renderNav();
+}
+
+function needsDownload(): { dictation: boolean; cleanup: boolean } {
+  if (!setup) return { dictation: false, cleanup: false };
+  return {
+    dictation: !shownEngine().ready && shownEngine().size_mb > 0,
+    cleanup: $<HTMLInputElement>("setup-cleanup").checked && !setup.llmReady,
+  };
+}
+
+function wireSetup(): void {
+  $("setup-cleanup").addEventListener("change", () => renderNav());
+  for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="setup-where"]')) {
+    radio.addEventListener("change", () => {
+      if (!setup || !radio.checked) return;
+      // Leaving the cloud returns to the on-device engine saved before, else
+      // the recommendation for this machine.
+      const local = savedEngine() && savedEngine() !== "cloud" ? savedEngine()! : setup.profile.recommended.engine;
+      pickedEngine = radio.value === "cloud" ? "cloud" : local;
+      renderSetup();
+    });
+  }
+  $("setup-use-recommended").addEventListener("click", () => {
+    if (!setup) return;
+    pickedEngine = setup.profile.recommended.engine;
+    renderSetup();
+    nextBtn.focus();
+  });
+  specs.setup = {
+    ready: () => setup !== null,
+    label: () => { const need = needsDownload(); return need.dictation || need.cleanup ? "Download models" : "Continue"; },
+    enter: () => { void loadSetup(); },
+    next: () => {
+      if (!setup) return;
+      const shown = shownEngine();
+      // Saved only when the user picked it, or when nothing was saved before.
+      if ((pickedEngine || !savedEngine()) && current && shown.engine !== current.stt_engine) {
+        const engine = shown.engine;
+        void saveChange(s => { s.stt_engine = engine; }, { quiet: true });
+      }
+      const need = needsDownload();
+      if (need.cleanup) void saveChange(s => { s.polish_mode = "local_llm"; }, { quiet: true });
+      planDownloads([
+        { id: "dictation", title: "Dictation", name: shown.label, size: shown.size_mb * MB, state: need.dictation ? "waiting" : "ready" },
+        ...(need.cleanup || (setup.llmReady && $<HTMLInputElement>("setup-cleanup").checked)
+          ? [{ id: "cleanup" as const, title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: (need.cleanup ? "waiting" : "ready") as DownloadState }]
+          : []),
+      ]);
+      go(step + 1);
+    },
+  };
+}
+
+// --- 7. Downloads -----------------------------------------------------------
+
+type DownloadState = "waiting" | "downloading" | "ready" | "error";
+interface Download {
+  id: "dictation" | "cleanup";
+  title: string;
+  name: string;
+  size: number;
+  state: DownloadState;
+  bytes?: number;
+  total?: number;
+  pct?: number;
+  message?: string;
+  meter?: RateMeter;
+}
+interface ProgressPayload { pct?: number; bytes?: number; total?: number; model?: string }
+
+let downloads: Download[] = [];
+let active: Download | null = null;
+let planned = false;
+
+function planDownloads(list: Download[]): void {
+  downloads = list.map(item => ({ ...item, meter: createRateMeter() }));
+  planned = true;
+  $("dl-list").innerHTML = downloads.map(item => `
+    <li class="dl-row" data-model="${item.id}">
+      <div class="dl-head"><strong>${item.title}</strong><span class="dl-name">${item.name}</span><span class="dl-pct tabular"></span><span class="dl-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg></span></div>
+      <div class="dl-bar" role="progressbar" aria-label="${item.title} download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+      <div class="dl-meta tabular"><span class="dl-bytes"></span><span class="dl-speed"></span><span class="dl-eta"></span></div>
+      <button type="button" class="dl-retry" hidden>Retry</button>
+    </li>`).join("");
+  downloads.forEach(item => {
+    row(item).querySelector(".dl-retry")!.addEventListener("click", () => {
+      item.state = "waiting"; item.message = undefined; item.meter = createRateMeter();
+      renderDownload(item);
+      if (!active) startNext();
+    });
+    renderDownload(item);
+  });
+  startNext();
+}
+
+const row = (item: Download) => document.querySelector<HTMLElement>(`#dl-list [data-model="${item.id}"]`)!;
+
+function renderDownload(item: Download): void {
+  const el = row(item);
+  if (!el) return;
+  el.dataset.state = item.state;
+  const total = item.total || item.size;
+  const pct = item.state === "ready" ? 100 : Math.round(item.pct ?? (total ? ((item.bytes ?? 0) / total) * 100 : 0));
+  el.querySelector(".dl-pct")!.textContent = item.state === "waiting" ? "" : `${pct}%`;
+  const bar = el.querySelector<HTMLElement>(".dl-bar")!;
+  bar.setAttribute("aria-valuenow", String(pct));
+  bar.querySelector<HTMLElement>("span")!.style.width = `${pct}%`;
+  const now = item.state === "ready" ? total : item.bytes ?? 0;
+  el.querySelector(".dl-bytes")!.textContent = item.state === "waiting" ? `Waiting, ${formatBytes(total)}` : formatBytesPair(now, total);
+  const downloading = item.state === "downloading";
+  el.querySelector(".dl-speed")!.textContent = downloading ? formatSpeed(item.meter?.speed() ?? null) : "";
+  el.querySelector(".dl-eta")!.textContent = downloading
+    ? formatEta(item.meter?.secondsLeft(item.bytes ?? 0, total) ?? null)
+    : item.state === "ready" ? "Ready" : item.state === "error" ? item.message ?? "Download failed." : "";
+  el.querySelector<HTMLElement>(".dl-retry")!.hidden = item.state !== "error";
+}
+
+async function startNext(): Promise<void> {
+  if (active && active.state === "downloading") return;
+  active = downloads.find(item => item.state === "waiting") ?? null;
+  if (!active) return;
+  const item = active;
+  item.state = "downloading";
+  renderDownload(item);
+  try {
+    await invoke(item.id === "dictation" ? "start_effective_model_download" : "start_llm_download");
+  } catch (e) {
+    item.state = "error"; item.message = `Could not start: ${uiError(e)}`;
+    renderDownload(item);
+    active = null;
+    void startNext();
+  }
+}
+
+/** Which row a progress payload belongs to. Untagged payloads go to the active
+ * download: they run one at a time, so there is never more than one. */
+function targetOf(payload: ProgressPayload): Download | null {
+  const model = payload.model?.toLowerCase() ?? "";
+  if (/llm|qwen|polish|cleanup/.test(model)) return downloads.find(item => item.id === "cleanup") ?? null;
+  if (/parakeet|canary|stt|speech|dictation/.test(model)) return downloads.find(item => item.id === "dictation") ?? null;
+  return active ?? downloads.find(item => item.state === "downloading") ?? null;
+}
+
+function applyProgress(payload: ProgressPayload): void {
+  const item = targetOf(payload);
+  if (!item || item.state === "ready") return;
+  if (item.state === "waiting" || item.state === "error") { item.state = "downloading"; active ??= item; }
+  if (typeof payload.total === "number" && payload.total > 0) item.total = payload.total;
+  if (typeof payload.bytes === "number") { item.bytes = payload.bytes; item.meter?.sample(payload.bytes, Date.now()); }
+  if (typeof payload.pct === "number") item.pct = payload.pct;
+  renderDownload(item);
+}
+
+function finishActive(state: "ready" | "error", message?: string): void {
+  const item = active ?? downloads.find(entry => entry.state === "downloading");
+  if (!item) return;
+  item.state = state; item.message = message;
+  if (state === "ready" && setup) { if (item.id === "dictation") setup.dictReady = true; else setup.llmReady = true; }
+  renderDownload(item);
+  active = null;
+  void startNext();
+}
+
+async function catchUp(): Promise<void> {
+  const status = await quiet<unknown>("model_download_status", null);
+  const entries = Array.isArray(status) ? status
+    : status && typeof status === "object" && Array.isArray((status as { downloads?: unknown }).downloads) ? (status as { downloads: unknown[] }).downloads
+    : status ? [status] : [];
+  for (const entry of entries) if (entry && typeof entry === "object") applyProgress(entry as ProgressPayload);
+}
+
+async function planFromStatus(): Promise<void> {
+  // Resumed straight onto this step (after a restart): rebuild the plan from
+  // what is on disk, and resume anything not yet downloaded.
+  const [dict, llm] = await Promise.all([
+    quiet<{ status?: string }>("effective_model_status", {}),
+    quiet<{ status?: string }>("llm_model_status", {}),
+  ]);
+  const engine = current?.stt_engine && ENGINES[current.stt_engine] ? current.stt_engine : "parakeet_int8";
+  const list: Download[] = [{ id: "dictation", title: "Dictation", name: ENGINES[engine].label, size: ENGINES[engine].size_mb * MB, state: dict.status === "ready" ? "ready" : "waiting" }];
+  if (current?.polish_mode === "local_llm") list.push({ id: "cleanup", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: llm.status === "ready" ? "ready" : "waiting" });
+  if (!planned) planDownloads(list);
+}
+
+function wireDownloads(): void {
+  specs.download = {
+    label: () => "Proceed",
+    enter: () => { void (planned ? Promise.resolve() : planFromStatus()).then(catchUp); },
+  };
+}
+
+async function listenDownloads(): Promise<void> {
+  try {
+    await Promise.all([
+      listen<ProgressPayload>("model-progress", event => applyProgress(event.payload ?? {})),
+      listen("model-download-done", () => finishActive("ready")),
+      listen<{ message?: string }>("model-download-error", event => finishActive("error", event.payload?.message ?? "Download failed.")),
+    ]);
+  } catch (e) { console.warn("keebye onboarding: download events unavailable", e); }
+}
+
+// --- 8. Done ----------------------------------------------------------------
+
+let finishing = false;
+
+function wireDone(): void {
+  specs.done = {
+    label: () => "Open dashboard",
+    ready: () => !finishing,
+    enter: () => {
+      const settings = hotkeyOf();
+      const key = formatHotkey(settings);
+      const pending = downloads.some(item => item.state !== "ready");
+      $("done-how").textContent = (current?.dictation_mode === "tap"
+        ? `Tap ${key} in any app, speak, and tap it again. Keebye types where your cursor is.`
+        : `Hold ${key} in any app and speak. Let go, and Keebye types where your cursor is.`)
+        + (pending ? " Your models are still downloading; dictation turns on when they are ready." : "");
+      $("done-keys").innerHTML = keycapHtml(keycapsFor(settings));
+    },
+    next: async () => {
+      if (finishing) return;
+      finishing = true; renderNav();
+      try {
+        if (!await saveChange(s => { s.onboarding_done = true; })) return;
+        try { await emit("open-settings"); } catch (e) { console.warn("keebye onboarding: could not open the dashboard", e); }
+        await getCurrentWindow().close();
+      } catch (e) {
+        note(`Could not close setup: ${uiError(e)}. Try again.`);
+      } finally { finishing = false; renderNav(); }
+    },
+  };
+}
+
+// --- Boot -------------------------------------------------------------------
+
+async function boot(): Promise<void> {
+  try { current = await invoke<Settings>("get_settings"); }
+  catch (e) { console.warn("keebye onboarding: settings unavailable, using defaults", e); }
+  document.querySelectorAll<HTMLElement>(".ob-step h1").forEach(splitWords);
+  wireNav();
+  wirePermissions();
+  wireLanguages();
+  wireUseCases();
+  wireShortcut();
+  wireTry();
+  wireSetup();
+  wireDownloads();
+  wireDone();
+  void listenDownloads();
+  const checked = await pollPermissions();
+  let start = savedStep(current);
+  // A resumed step past permissions still needs them; send the user back.
+  if (start > 0 && checked && !(micOk && axOk)) start = 0;
+  show(start);
+}
+
+void boot();
