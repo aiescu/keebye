@@ -1,0 +1,72 @@
+# Local AI cleanup (polish)
+
+With `polish_mode = "local_llm"` (Pro), the final text of a dictation is
+cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
+`llama-cpp-2` (llama.cpp, Metal). Otherwise the rule-based
+`keebye_core::cleanup` pass runs. The design follows OpenWhispr's local cleanup
+(MIT; see `THIRD_PARTY_NOTICES.md`).
+
+## Where the code is
+
+| Part | File |
+| --- | --- |
+| Prompt, budgets, output stripping and validation (model-free, unit tested) | `crates/keebye-core/src/polish_prompt.rs` |
+| Fidelity guard (word overlap, expansion, loops, invented words) | `crates/keebye-core/src/fidelity.rs` |
+| llama.cpp runtime, resident context, prefix reuse | `src-tauri/src/polish/llm.rs` |
+| Load state for the UI (`off`, `loading`, `ready`, `failed`) | `src-tauri/src/polish/mod.rs` |
+| Selection by setting, background load | `AppPolisher` in `src-tauri/src/app_state.rs` |
+| Probe: raw output, final text, latency on real dictations | `src-tauri/examples/polish_probe.rs` |
+
+## How one dictation is cleaned
+
+1. **Prompt.** OpenWhispr's cleanup prompt as the system message ("the speaker
+   is never talking to you", cleanup and conversion rules, four examples, an
+   output contract) plus a same-language rule, then three worked examples as
+   real chat turns (Keebye's addition: with the system prompt alone,
+   Qwen3-1.7B mostly echoed the transcript, fillers included). The transcript
+   goes in the user turn between `<transcript>` tags followed by "Output only the cleaned
+   transcript." The assistant turn opens with an empty `<think></think>` block,
+   which is what Qwen3's template emits for `enable_thinking=false`.
+2. **Prefix reuse.** One llama context lives as long as the model. Its KV
+   cache keeps the last prompt; each dictation reuses the longest common token
+   prefix, so the ~740-token system prompt and examples are evaluated once (at
+   load) and only the transcript is prefilled.
+3. **Decoding.** Greedy (OpenWhispr pins cleanup to temperature 0). The token
+   budget is `2 × transcript tokens + 24` (max 768) and the deadline is
+   `900 ms + 45 ms × transcript tokens` (max 6 s).
+4. **Validation** (`polish_prompt::accept`). Fall back to the rule-based
+   cleanup when the model did not end its turn (truncated), the deadline
+   passed, the output is empty after stripping, it equals the input unchanged,
+   it is the transcript twice, or the fidelity guard rejects it. The guard
+   rejects outputs that drop more than half the spoken words, drop more than
+   `6 + words / 10` words other than fillers and stutters, grow past
+   2 × input + 4 words, loop, or add more than `1 + words / 6` words the
+   speaker never said (so "what's the capital of france" → "The capital of
+   France is Paris." is rejected). Joined forms (`parse_config`,
+   `src/config.rs`) and figures for spoken numbers are not counted as new.
+5. An accepted output gets the rule-based filler/stutter strip (and, on a
+   single line, a capital and full stop), so it is never less clean than the
+   rule-based cleanup.
+6. Every fallback logs `keebye: polish: using rule-based cleanup (<reason>)`.
+
+## Lifecycle
+
+- The model loads on a background thread at session start when local cleanup
+  is selected, or on the first dictation after the download lands or the
+  setting is switched on. Until it is ready, dictations use the rule-based
+  cleanup; the paste is never held for the load.
+- The load includes a warm-up generation that compiles the Metal pipelines and
+  leaves the system prompt in the cache.
+- The model then stays resident (OpenWhispr unloads after 5 idle minutes by
+  default; Keebye keeps it, like the STT model). Losing Pro drops it.
+- `keebye_lib::polish::state()` reports `off`, `loading`, `ready` or `failed`.
+
+## Probe and tests
+
+```sh
+KEEBYE_LLM_MODEL="$HOME/Library/Application Support/com.keebye.app/models/llm/Qwen_Qwen3-1.7B-Q4_K_M.gguf" \
+  cargo run --manifest-path src-tauri/Cargo.toml --release --example polish_probe
+
+KEEBYE_LLM_MODEL=... cargo test --manifest-path src-tauri/Cargo.toml \
+  --release --test polish_model -- --ignored --nocapture
+```
