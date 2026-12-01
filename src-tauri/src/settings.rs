@@ -1,0 +1,836 @@
+//! Persisted user settings.
+//!
+//! Stored as JSON at `~/Library/Application Support/com.keebye.app/settings.json`
+//! (`dirs::config_dir()` resolves the platform base). Loading is infallible: a
+//! missing or corrupt file yields [`Settings::default`] so the app always
+//! launches (onboarding — Chunk 5 — fixes real gaps like missing model or
+//! permissions). Saving creates the parent directory as needed.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+
+use crate::hotkey_tap::HotKey;
+
+/// Application-support subdirectory for this product.
+const APP_DIR: &str = "com.keebye.app";
+/// Settings file name inside [`APP_DIR`].
+const SETTINGS_FILE: &str = "settings.json";
+
+/// Stable persisted custom chord; native key numbers and labels never enter IPC.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CustomHotkey {
+    pub code: String,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub meta: bool,
+}
+impl CustomHotkey {
+    pub fn chord(&self) -> Result<keebye_core::custom_hotkey::Chord, String> {
+        use keebye_core::custom_hotkey::{Chord, KeyCode, Modifiers};
+        let chord = Chord {
+            code: KeyCode::parse(&self.code)
+                .ok_or_else(|| "Choose a letter, digit, F1–F12, or Space".to_string())?,
+            modifiers: Modifiers {
+                ctrl: self.ctrl,
+                alt: self.alt,
+                shift: self.shift,
+                meta: self.meta,
+            },
+        };
+        chord.validate(hotkey_platform())?;
+        Ok(chord)
+    }
+}
+pub fn hotkey_platform() -> keebye_core::custom_hotkey::Platform {
+    if cfg!(target_os = "windows") {
+        keebye_core::custom_hotkey::Platform::Windows
+    } else {
+        keebye_core::custom_hotkey::Platform::Mac
+    }
+}
+
+/// User-configurable dictation settings, persisted verbatim as JSON.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// Push-to-talk hotkey; one of [`ACCEPTED_HOTKEYS`].
+    pub hotkey: String,
+    #[serde(default)]
+    pub custom_hotkey: Option<CustomHotkey>,
+    /// STT engine selection (`"auto"` for now — reserved for future engines).
+    pub engine: String,
+    /// Dictionary substitutions applied to every transcript (from → to).
+    pub dictionary: Vec<(String, String)>,
+    /// Whole-dictation triggers expanded literally, without polish.
+    #[serde(default)]
+    pub voice_snippets: Vec<(String, String)>,
+    /// Default for the cleanup/enhancement stage when an app has no override.
+    pub enhancement_default: bool,
+    /// Per-app enhancement overrides, keyed by frontmost bundle id.
+    pub per_app_enhancement: HashMap<String, bool>,
+    /// Restore the user's prior clipboard after each paste injection.
+    pub restore_clipboard: bool,
+    /// Whether first-run onboarding has completed.
+    pub onboarding_done: bool,
+    /// Apply RMS gain normalization to each utterance before STT so quiet /
+    /// whispered speech reaches the level the model expects. Default `true`;
+    /// turn off to A/B the raw capture level.
+    #[serde(default = "default_true")]
+    pub auto_gain: bool,
+    /// STT engine selection: `"native"` (Apple Speech — reserved for Pass B,
+    /// currently stubbed), `"parakeet_int8"` (default, quantized, ~640 MB), or
+    /// `"parakeet_fp32"` (full precision, ~2.4 GB, potentially more accurate).
+    /// Selecting a not-yet-downloaded Parakeet variant triggers a background
+    /// model download; `"native"` downloads nothing. Replaces the legacy
+    /// `stt_precision` setting (migrated on load — see [`migrate_legacy_engine`]).
+    #[serde(default = "default_stt_engine")]
+    pub stt_engine: String,
+    /// Final polish stage: `"rule_based"` (default — the zero-dependency
+    /// [`keebye_core::cleanup`] pass) or `"local_llm"` (on-device Qwen3-0.6B
+    /// via llama.cpp; opt-in, triggers a separate ~484 MB model download).
+    #[serde(default = "default_polish_mode")]
+    pub polish_mode: String,
+    /// Source language for the multilingual Canary engine (BCP-47 code, e.g.
+    /// `"en"`, `"ro"`, `"fr"`). Canary requires an explicit source language —
+    /// pinning it is what stops the model thrashing between languages. Ignored
+    /// by Parakeet (English-tuned) and Native (system locale). Defaults to
+    /// `"en"`.
+    #[serde(default = "default_stt_language")]
+    pub stt_language: String,
+    /// Translate dictated speech to English before insertion. Only the Canary
+    /// engine honors this (it can transcribe-and-translate in one pass);
+    /// ignored by the other engines. Defaults to `false`.
+    #[serde(default)]
+    pub translate_to_english: bool,
+    /// Save each dictation's text to the local, on-device history DB (so a lost
+    /// dictation can be recovered / re-copied). Text only — audio is never
+    /// stored — and rows auto-expire after 30 days. Defaults to `true`; turn off
+    /// to store nothing. Never records dictations refused in a secure field.
+    #[serde(default = "default_true")]
+    pub history_enabled: bool,
+    /// Encrypt the on-device history DB at rest with SQLCipher, using a random
+    /// key held in the OS secret store (macOS Keychain / Windows Credential
+    /// Manager — see [`crate::db_key`]). Defaults to `true`. Turning it off
+    /// decrypts the DB back to plaintext; changes take effect on the next
+    /// launch (the DB is migrated at startup, never while it is open). If the
+    /// key can't be stored, history is disabled rather than written in plaintext.
+    #[serde(default = "default_true")]
+    pub history_encrypted: bool,
+    /// How the transcript is inserted: `"paste"` (default — clipboard + Cmd/Ctrl-V,
+    /// fast) or `"type"` (synthesized Unicode keystrokes — no clipboard, works in
+    /// terminals over SSH/tmux and with non-QWERTY layouts).
+    #[serde(default = "default_insert_mode")]
+    pub insert_mode: String,
+    /// Dictation that fits a terminal: at a shell prompt spoken symbols become
+    /// a command ("dash dash force" → `--force`) and file names become real
+    /// paths; inside a coding agent file names become `@path` mentions. Only
+    /// applies when a terminal app is frontmost (see `terminal`). Default on.
+    #[serde(default = "default_true")]
+    pub terminal_mode: bool,
+    /// Voice tasks: with Send to Factory on, the Factory gesture composes a
+    /// task (project, agent, wording) and shows it for confirmation instead of
+    /// dropping an idea. Needs a Factory that offers the tasks scope; without
+    /// one the gesture falls back to an idea. Default off.
+    #[serde(default)]
+    pub factory_tasks: bool,
+    /// The most a voice task may do without a second confirmation:
+    /// `"read"`, `"edit"` or `"edit_pr"`. Default `"edit"`.
+    #[serde(default = "default_task_autonomy_cap")]
+    pub task_autonomy_cap: String,
+    /// One-click tasks on the dashboard's Start tab.
+    #[serde(default = "default_easy_start_tasks")]
+    pub easy_start_tasks: Vec<EasyTask>,
+    /// Let local agents put a question to the user and get a dictated answer
+    /// (the `ask_user_by_voice` MCP tool). Default off.
+    #[serde(default)]
+    pub agents_can_ask: bool,
+    /// `"hold"` (default): record while the hotkey is held. `"tap"`: one tap
+    /// starts, the next tap stops.
+    #[serde(default = "default_dictation_mode")]
+    pub dictation_mode: String,
+    /// Show the words heard so far in the pill while recording. Default on.
+    #[serde(default = "default_true")]
+    pub live_preview: bool,
+    /// Correct names in the transcript against the working folder's project,
+    /// git branch and Factory projects. Default on.
+    #[serde(default = "default_true")]
+    pub recognition_hints: bool,
+    /// Send to Factory: when on, holding [`Settings::factory_modifier`] with the
+    /// hotkey sends the transcript to the owner's local Aiescu Factory instead of
+    /// pasting it. Off by default — the modifier is then ignored entirely.
+    #[serde(default)]
+    pub factory_target: bool,
+    /// Modifier that selects Send to Factory; one of
+    /// [`ACCEPTED_FACTORY_MODIFIERS`]. Defaults to `"Option"`.
+    #[serde(default = "default_factory_modifier")]
+    pub factory_modifier: String,
+    /// Save transcripts made for Factory's phone recordings (`POST /transcribe`,
+    /// see [`crate::transcriber`]) to history. Off by default; history itself
+    /// ([`Settings::history_enabled`]) must also be on.
+    #[serde(default)]
+    pub factory_transcribe_history: bool,
+    /// Release the microphone after five minutes without a recording, so
+    /// macOS stops showing it as in use; the next recording opens it again
+    /// and may lose its first fraction of a second. Off: the microphone stays
+    /// warm for the app's lifetime. Default on. Applies without a restart.
+    #[serde(default = "default_true")]
+    pub mic_idle_release: bool,
+    /// Which coding agent AI Factory runs a task on when the speech names
+    /// none: `"auto"` (Claude Code, else Codex), `"claude"` or `"codex"`.
+    /// Anything else is treated as `"auto"`. An agent named in the speech
+    /// still wins when it is installed. Default `"auto"`.
+    #[serde(default = "default_task_agent")]
+    pub task_agent: String,
+    /// Say out loud, with the system's on-device voice, when an AI Factory
+    /// task finishes, needs an answer or fails. Default on. Applies without a
+    /// restart.
+    #[serde(default = "default_true")]
+    pub task_voice_alerts: bool,
+    /// A dictation that is only "send", "approve", "deny", "stop" (or a
+    /// synonym) into a terminal running a coding agent presses Return or
+    /// Escape instead of typing the word; at a shell prompt only the "send"
+    /// words press Return. Default off: off, dictation never presses Return.
+    #[serde(default)]
+    pub voice_commands: bool,
+    /// Languages the user speaks, as codes (`"en"`, `"ro"`, …), chosen in
+    /// onboarding. Default empty: nothing is known, so no script guard runs
+    /// (an install from before onboarding asked must not start rewriting
+    /// Cyrillic or Greek output).
+    #[serde(default)]
+    pub languages: Vec<String>,
+    /// What the user dictates for (onboarding answers such as `"coding"`).
+    /// Default empty.
+    #[serde(default)]
+    pub use_cases: Vec<String>,
+    /// The onboarding screen to resume at. Default `0`.
+    #[serde(default)]
+    pub onboarding_step: u32,
+}
+
+/// Serde default for [`Settings::auto_gain`] on settings files written before
+/// the field existed (a missing field must not reset the whole settings blob).
+fn default_true() -> bool {
+    true
+}
+
+/// Serde default for [`Settings::stt_engine`] on settings files written before
+/// the field existed (and the shipped default for a fresh install).
+fn default_stt_engine() -> String {
+    "parakeet_int8".to_string()
+}
+
+/// Serde default for [`Settings::polish_mode`] on older settings files. Keeps
+/// the historical rule-based behavior until the user opts into the local LLM.
+fn default_polish_mode() -> String {
+    "rule_based".to_string()
+}
+
+/// Serde default for [`Settings::stt_language`] — the Canary source language.
+fn default_stt_language() -> String {
+    "en".to_string()
+}
+
+/// Serde default for [`Settings::insert_mode`] — clipboard paste.
+fn default_insert_mode() -> String {
+    "paste".to_string()
+}
+
+/// A one-click task on the dashboard: a label, what to ask for, optionally
+/// the Factory project it belongs to, and how much the agent may do.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct EasyTask {
+    pub label: String,
+    pub task: String,
+    #[serde(default)]
+    pub project: Option<String>,
+    /// `"read"`, `"edit"` or `"edit_pr"`.
+    pub autonomy: String,
+}
+
+/// Serde default for [`Settings::task_autonomy_cap`].
+fn default_task_autonomy_cap() -> String {
+    "edit".to_string()
+}
+
+/// Serde default for [`Settings::task_agent`].
+fn default_task_agent() -> String {
+    "auto".to_string()
+}
+
+/// Serde default for [`Settings::dictation_mode`].
+fn default_dictation_mode() -> String {
+    "hold".to_string()
+}
+
+/// Serde default for [`Settings::easy_start_tasks`]: three that fit any
+/// repository and change nothing.
+fn default_easy_start_tasks() -> Vec<EasyTask> {
+    [
+        (
+            "Review my changes",
+            "Review my uncommitted changes and list real problems",
+        ),
+        (
+            "Explain failing tests",
+            "Run the tests and explain what fails and why",
+        ),
+        (
+            "Summarise this week",
+            "Summarise what changed in this repository this week",
+        ),
+    ]
+    .into_iter()
+    .map(|(label, task)| EasyTask {
+        label: label.to_string(),
+        task: task.to_string(),
+        project: None,
+        autonomy: "read".to_string(),
+    })
+    .collect()
+}
+
+/// Serde default for [`Settings::factory_modifier`].
+fn default_factory_modifier() -> String {
+    "Option".to_string()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            hotkey: "RightCmd".to_string(),
+            custom_hotkey: None,
+            engine: "auto".to_string(),
+            dictionary: Vec::new(),
+            voice_snippets: Vec::new(),
+            enhancement_default: true,
+            per_app_enhancement: HashMap::new(),
+            restore_clipboard: true,
+            onboarding_done: false,
+            auto_gain: true,
+            stt_engine: "parakeet_int8".to_string(),
+            polish_mode: "rule_based".to_string(),
+            stt_language: "en".to_string(),
+            translate_to_english: false,
+            history_enabled: true,
+            history_encrypted: true,
+            insert_mode: "paste".to_string(),
+            factory_target: false,
+            terminal_mode: true,
+            factory_tasks: false,
+            task_autonomy_cap: default_task_autonomy_cap(),
+            easy_start_tasks: default_easy_start_tasks(),
+            agents_can_ask: false,
+            dictation_mode: default_dictation_mode(),
+            live_preview: true,
+            recognition_hints: true,
+            factory_modifier: default_factory_modifier(),
+            factory_transcribe_history: false,
+            mic_idle_release: true,
+            task_agent: default_task_agent(),
+            task_voice_alerts: true,
+            voice_commands: false,
+            languages: Vec::new(),
+            use_cases: Vec::new(),
+            onboarding_step: 0,
+        }
+    }
+}
+
+/// Every push-to-talk hotkey string the app accepts, in picker order.
+///
+/// Single source of truth for the two places that gate a hotkey choice:
+/// [`Settings::hotkey_enum`] (string → tap key) and `app_state::set_settings`
+/// (save-time validation). They used to hard-code separate lists, so adding a
+/// key to one without the other either rejected the save or silently ran the
+/// tap on the default key. Must stay in step with the radio `value`s in
+/// `settings.html` / `onboarding.html` and the `Hotkey` union in
+/// `src/settings-types.ts`.
+pub const PRESET_HOTKEYS: [&str; 5] = ["Fn", "LeftCmd", "RightCmd", "LeftOption", "RightOption"];
+pub const ACCEPTED_HOTKEYS: [&str; 6] = [
+    "Fn",
+    "LeftCmd",
+    "RightCmd",
+    "LeftOption",
+    "RightOption",
+    "Custom",
+];
+
+/// Every Send to Factory modifier string the app accepts, in picker order.
+/// Must stay in step with `keebye_core::gesture::Modifier::parse`, the
+/// `FactoryModifier` union in `src/settings-types.ts` and the picker in
+/// `settings.html`.
+pub const ACCEPTED_FACTORY_MODIFIERS: [&str; 3] = ["Option", "Control", "Shift"];
+
+impl Settings {
+    /// The modifier that selects Send to Factory, or `None` while it is off
+    /// (or the stored string is unknown) — then every press dictates.
+    pub fn factory_modifier_enum(&self) -> Option<keebye_core::gesture::Modifier> {
+        if !self.factory_target {
+            return None;
+        }
+        keebye_core::gesture::Modifier::parse(&self.factory_modifier)
+    }
+
+    pub fn validate_hotkey(&self) -> Result<(), String> {
+        if !ACCEPTED_HOTKEYS.contains(&self.hotkey.as_str()) {
+            return Err(format!("unknown hotkey: {}", self.hotkey));
+        }
+        if let Some(custom) = &self.custom_hotkey {
+            custom.chord()?;
+        }
+        if self.hotkey == "Custom" && self.custom_hotkey.is_none() {
+            return Err("Record a custom shortcut first".into());
+        }
+        Ok(())
+    }
+
+    /// Map the persisted hotkey string to the tap enum, defaulting to
+    /// [`HotKey::RightCmd`] for any value outside [`ACCEPTED_HOTKEYS`].
+    pub fn hotkey_enum(&self) -> HotKey {
+        match self.hotkey.as_str() {
+            "Custom" => self
+                .custom_hotkey
+                .as_ref()
+                .and_then(|c| c.chord().ok())
+                .map(HotKey::Custom)
+                .unwrap_or(HotKey::RightCmd),
+            "Fn" => HotKey::Fn,
+            "LeftCmd" => HotKey::LeftCmd,
+            "LeftOption" => HotKey::LeftOption,
+            "RightOption" => HotKey::RightOption,
+            _ => HotKey::RightCmd,
+        }
+    }
+}
+
+/// Absolute path to the settings file, if the platform config dir resolves.
+fn settings_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|base| base.join(APP_DIR).join(SETTINGS_FILE))
+}
+
+/// This app's own bundle id. A per-app enhancement override keyed on our own
+/// bundle is meaningless (you never dictate *into* Keebye) and is almost always
+/// the accidental result of the settings window being frontmost when "add
+/// current app" was clicked — so it is stripped on load.
+pub(crate) const OWN_BUNDLE_ID: &str = "com.keebye.app";
+/// Superseded bundle ids (product renames). Any per-app override left keyed on
+/// one of these is stale and is stripped on load — e.g. `com.hushsay.app` from
+/// before the HushSay → Keebye rename.
+const LEGACY_BUNDLE_IDS: &[&str] = &["com.hushsay.app"];
+
+/// Remove per-app enhancement overrides keyed on our own or a superseded bundle
+/// id. These can never fire usefully at dictation time (the frontmost app is the
+/// paste target, never Keebye), so dropping them only cleans up dead entries.
+fn strip_self_overrides(settings: &mut Settings) {
+    settings.per_app_enhancement.remove(OWN_BUNDLE_ID);
+    for legacy in LEGACY_BUNDLE_IDS {
+        settings.per_app_enhancement.remove(*legacy);
+    }
+}
+
+/// Legacy JSON key (pre–`stt_engine`) that selected model precision.
+const LEGACY_PRECISION_KEY: &str = "stt_precision";
+/// Current JSON key selecting the STT engine.
+const STT_ENGINE_KEY: &str = "stt_engine";
+
+/// In-place upgrade of an older `settings.json` that carries `stt_precision` but
+/// no `stt_engine`: map `int8 → parakeet_int8`, `fp32 → parakeet_fp32`. Only
+/// fills `stt_engine` when it is absent, so an explicit new value always wins and
+/// the migration never resets a user who has already moved to the new field.
+fn migrate_legacy_engine(value: &mut serde_json::Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    if obj.contains_key(STT_ENGINE_KEY) {
+        return;
+    }
+    let engine = match obj.get(LEGACY_PRECISION_KEY).and_then(|v| v.as_str()) {
+        Some("fp32") => "parakeet_fp32",
+        Some("int8") => "parakeet_int8",
+        _ => return,
+    };
+    obj.insert(
+        STT_ENGINE_KEY.to_string(),
+        serde_json::Value::String(engine.to_string()),
+    );
+}
+
+/// Parse settings JSON, falling back to [`Settings::default`] on any error.
+///
+/// Runs [`migrate_legacy_engine`] between the JSON parse and the struct
+/// deserialize so an older file's `stt_precision` upgrades to `stt_engine`
+/// without resetting the rest of the user's settings.
+fn parse_or_default(bytes: &[u8]) -> Settings {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return Settings::default();
+    };
+    migrate_legacy_engine(&mut value);
+    // A malformed added field must not reset a user's unrelated preferences.
+    if let Some(object) = value.as_object_mut() {
+        let invalid = object.get("custom_hotkey").is_some_and(|v| {
+            !v.is_null()
+                && serde_json::from_value::<CustomHotkey>(v.clone())
+                    .ok()
+                    .and_then(|c| c.chord().ok())
+                    .is_none()
+        });
+        if invalid {
+            object.insert("custom_hotkey".into(), serde_json::Value::Null);
+        }
+        if object.get("hotkey").and_then(|v| v.as_str()) == Some("Custom")
+            && object.get("custom_hotkey").is_none_or(|v| v.is_null())
+        {
+            object.insert(
+                "hotkey".into(),
+                serde_json::Value::String("RightCmd".into()),
+            );
+        }
+    }
+    let mut settings: Settings = serde_json::from_value(value).unwrap_or_default();
+    strip_self_overrides(&mut settings);
+    settings
+}
+
+/// Load settings from disk. A missing or corrupt file yields
+/// [`Settings::default`]; this function never panics and never errors.
+pub fn load() -> Settings {
+    let Some(path) = settings_path() else {
+        return Settings::default();
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => parse_or_default(&bytes),
+        Err(_) => Settings::default(),
+    }
+}
+
+/// Persist settings to disk, creating the parent directory if needed.
+pub fn save(settings: &Settings) -> anyhow::Result<()> {
+    let path = settings_path().context("resolve platform config directory")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create settings directory {}", parent.display()))?;
+    }
+    let json = serde_json::to_vec_pretty(settings).context("serialize settings")?;
+    std::fs::write(&path, json).with_context(|| format!("write settings to {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn custom_example() -> CustomHotkey {
+        CustomHotkey {
+            code: "KeyK".into(),
+            ctrl: true,
+            shift: true,
+            alt: false,
+            meta: false,
+        }
+    }
+    fn with_hotkey(hotkey: &str) -> Settings {
+        Settings {
+            hotkey: hotkey.to_string(),
+            custom_hotkey: (hotkey == "Custom").then(custom_example),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn complete_binding_identity_changes_only_for_the_selected_custom_chord() {
+        let mut a = with_hotkey("Custom");
+        let mut b = a.clone();
+        b.custom_hotkey.as_mut().unwrap().code = "KeyJ".into();
+        assert_ne!(a.hotkey_enum(), b.hotkey_enum());
+        a.hotkey = "RightCmd".into();
+        b.hotkey = "RightCmd".into();
+        assert_eq!(a.hotkey_enum(), b.hotkey_enum());
+        b.custom_hotkey.as_mut().unwrap().code = "Escape".into();
+        assert!(b.validate_hotkey().is_err());
+        b.custom_hotkey = None;
+        assert!(b.validate_hotkey().is_ok());
+        b.hotkey = "Custom".into();
+        assert!(b.validate_hotkey().is_err());
+    }
+    #[test]
+    fn custom_hotkey_roundtrips_and_presets_preserve_saved_chord() {
+        let mut settings = with_hotkey("Custom");
+        let decoded = parse_or_default(&serde_json::to_vec(&settings).unwrap());
+        assert_eq!(decoded, settings);
+        assert_eq!(decoded.hotkey_enum().id(), "Custom:Ctrl+Shift+KeyK");
+        settings.hotkey = "Fn".into();
+        assert!(settings.validate_hotkey().is_ok());
+        assert_eq!(settings.hotkey_enum(), HotKey::Fn);
+        assert!(settings.custom_hotkey.is_some());
+    }
+    #[test]
+    fn old_or_malformed_custom_field_does_not_reset_other_settings() {
+        let mut settings = with_hotkey("Custom");
+        settings.history_enabled = false;
+        let mut value = serde_json::to_value(&settings).unwrap();
+        value["custom_hotkey"] = serde_json::json!({"code":"KeyK"});
+        let loaded = parse_or_default(&serde_json::to_vec(&value).unwrap());
+        assert_eq!(loaded.hotkey, "RightCmd");
+        assert_eq!(loaded.custom_hotkey, None);
+        assert!(!loaded.history_enabled);
+        value["hotkey"] = serde_json::json!("Fn");
+        value.as_object_mut().unwrap().remove("custom_hotkey");
+        let loaded = parse_or_default(&serde_json::to_vec(&value).unwrap());
+        assert_eq!(loaded.hotkey, "Fn");
+        assert!(loaded.custom_hotkey.is_none());
+    }
+    #[test]
+    fn old_settings_without_snippets_preserve_existing_preferences() {
+        let mut old = Settings::default();
+        old.dictionary.push(("old".into(), "kept".into()));
+        old.history_enabled = false;
+        let mut json = serde_json::to_value(&old).unwrap();
+        json.as_object_mut().unwrap().remove("voice_snippets");
+        assert_eq!(parse_or_default(json.to_string().as_bytes()), old);
+    }
+
+    #[test]
+    fn default_serializes_and_deserializes_to_equal_value() {
+        let d = Settings::default();
+        let json = serde_json::to_vec(&d).expect("serialize default");
+        let back: Settings = serde_json::from_slice(&json).expect("deserialize default");
+        assert_eq!(d, back);
+    }
+
+    #[test]
+    fn older_settings_file_without_factory_fields_keeps_everything_else() {
+        let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
+        let s = parse_or_default(base.as_bytes());
+        assert!(!s.factory_target, "Send to Factory is off by default");
+        assert_eq!(s.factory_modifier, "Option");
+        assert!(
+            !s.factory_transcribe_history,
+            "phone transcripts stay out of history by default"
+        );
+        assert_eq!(s.hotkey, "Fn", "the rest of the file survives");
+        assert!(s.onboarding_done);
+    }
+
+    #[test]
+    fn older_settings_file_releases_an_idle_mic_and_picks_the_agent_itself() {
+        let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
+        let s = parse_or_default(base.as_bytes());
+        assert!(s.mic_idle_release);
+        assert_eq!(s.task_agent, "auto");
+        assert_eq!(s.hotkey, "Fn");
+    }
+
+    #[test]
+    fn older_settings_file_speaks_task_alerts_and_presses_no_keys() {
+        let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
+        let s = parse_or_default(base.as_bytes());
+        assert!(s.task_voice_alerts);
+        assert!(!s.voice_commands, "voice commands are opt-in");
+        let d = Settings::default();
+        assert!(d.task_voice_alerts);
+        assert!(!d.voice_commands);
+        assert_eq!(s.hotkey, "Fn");
+    }
+
+    #[test]
+    fn older_settings_file_gets_onboarding_profile_defaults() {
+        let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
+        let s = parse_or_default(base.as_bytes());
+        assert!(s.languages.is_empty(), "no script guard for old installs");
+        assert!(s.use_cases.is_empty());
+        assert_eq!(s.onboarding_step, 0);
+        assert_eq!(s.hotkey, "Fn", "the rest of the file is kept");
+        let d = Settings::default();
+        assert!(d.languages.is_empty());
+        assert!(d.use_cases.is_empty());
+        assert_eq!(d.onboarding_step, 0);
+    }
+
+    #[test]
+    fn onboarding_profile_fields_roundtrip() {
+        let s = Settings {
+            languages: vec!["en".into(), "ro".into()],
+            use_cases: vec!["coding".into(), "email".into()],
+            onboarding_step: 3,
+            ..Settings::default()
+        };
+        let decoded = parse_or_default(&serde_json::to_vec(&s).unwrap());
+        assert_eq!(decoded, s);
+    }
+
+    #[test]
+    fn factory_modifier_only_applies_while_turned_on() {
+        use keebye_core::gesture::Modifier;
+        let mut s = Settings::default();
+        assert_eq!(s.factory_modifier_enum(), None);
+        s.factory_target = true;
+        assert_eq!(s.factory_modifier_enum(), Some(Modifier::Option));
+        s.factory_modifier = "Shift".into();
+        assert_eq!(s.factory_modifier_enum(), Some(Modifier::Shift));
+        s.factory_modifier = "Hyper".into();
+        assert_eq!(s.factory_modifier_enum(), None);
+    }
+
+    #[test]
+    fn every_accepted_factory_modifier_parses() {
+        for m in ACCEPTED_FACTORY_MODIFIERS {
+            assert!(
+                keebye_core::gesture::Modifier::parse(m).is_some(),
+                "{m} is accepted but does not parse"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_json_falls_back_to_default() {
+        assert_eq!(parse_or_default(b"{ not valid json "), Settings::default());
+        assert_eq!(parse_or_default(b""), Settings::default());
+        assert_eq!(parse_or_default(b"[]"), Settings::default());
+    }
+
+    #[test]
+    fn legacy_stt_precision_migrates_to_stt_engine_without_resetting() {
+        // All non-defaulted fields must be present for the struct deserialize to
+        // succeed (only auto_gain / stt_engine / polish_mode have serde defaults).
+        let base = r#""hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true"#;
+
+        // int8 → parakeet_int8, other settings preserved.
+        let s = parse_or_default(format!("{{{base},\"stt_precision\":\"int8\"}}").as_bytes());
+        assert_eq!(s.stt_engine, "parakeet_int8");
+        assert_eq!(s.hotkey, "Fn");
+        assert!(s.onboarding_done);
+
+        // fp32 → parakeet_fp32.
+        let s = parse_or_default(format!("{{{base},\"stt_precision\":\"fp32\"}}").as_bytes());
+        assert_eq!(s.stt_engine, "parakeet_fp32");
+
+        // An explicit stt_engine wins over a lingering legacy stt_precision.
+        let s = parse_or_default(
+            format!("{{{base},\"stt_engine\":\"parakeet_fp32\",\"stt_precision\":\"int8\"}}")
+                .as_bytes(),
+        );
+        assert_eq!(s.stt_engine, "parakeet_fp32");
+
+        // Neither field present → shipped default, other settings untouched.
+        let s = parse_or_default(format!("{{{base}}}").as_bytes());
+        assert_eq!(s.stt_engine, "parakeet_int8");
+        assert!(s.onboarding_done);
+    }
+
+    #[test]
+    fn load_strips_own_and_legacy_per_app_overrides() {
+        let base = r#""hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"restore_clipboard":true,"onboarding_done":true"#;
+        let per_app = r#""per_app_enhancement":{"com.keebye.app":true,"com.hushsay.app":false,"com.apple.dt.Xcode":true}"#;
+        let s = parse_or_default(format!("{{{base},{per_app}}}").as_bytes());
+        // Own + legacy bundle ids dropped; a real target app survives untouched.
+        assert!(!s.per_app_enhancement.contains_key("com.keebye.app"));
+        assert!(!s.per_app_enhancement.contains_key("com.hushsay.app"));
+        assert_eq!(
+            s.per_app_enhancement.get("com.apple.dt.Xcode").copied(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn hotkey_enum_maps_every_offered_string() {
+        assert_eq!(with_hotkey("Fn").hotkey_enum(), HotKey::Fn);
+        assert_eq!(with_hotkey("LeftCmd").hotkey_enum(), HotKey::LeftCmd);
+        assert_eq!(with_hotkey("RightCmd").hotkey_enum(), HotKey::RightCmd);
+        assert_eq!(with_hotkey("LeftOption").hotkey_enum(), HotKey::LeftOption);
+        assert_eq!(
+            with_hotkey("RightOption").hotkey_enum(),
+            HotKey::RightOption
+        );
+    }
+
+    #[test]
+    fn hotkey_enum_falls_back_to_default_only_for_unknown_strings() {
+        // The catch-all must never swallow a real choice: a left-side pick that
+        // silently installed the tap on Right-Cmd is exactly the bug this guards.
+        assert_eq!(with_hotkey("nonsense").hotkey_enum(), HotKey::RightCmd);
+        assert_eq!(with_hotkey("").hotkey_enum(), HotKey::RightCmd);
+        assert_eq!(with_hotkey("leftcmd").hotkey_enum(), HotKey::RightCmd);
+    }
+
+    /// Every accepted string maps to its own distinct variant. Order-independent
+    /// on purpose: `ACCEPTED_HOTKEYS` is in picker order, which is presentation
+    /// and may be reshuffled. What must hold is that no two strings collide —
+    /// a collision is exactly the old bug, where "LeftCmd" fell through the
+    /// catch-all and silently became `RightCmd`.
+    #[test]
+    fn every_accepted_hotkey_string_maps_to_its_own_variant() {
+        let expected: HashMap<&str, HotKey> = HashMap::from([
+            ("Custom", HotKey::Custom(custom_example().chord().unwrap())),
+            ("Fn", HotKey::Fn),
+            ("LeftCmd", HotKey::LeftCmd),
+            ("RightCmd", HotKey::RightCmd),
+            ("LeftOption", HotKey::LeftOption),
+            ("RightOption", HotKey::RightOption),
+        ]);
+        assert_eq!(
+            expected.len(),
+            ACCEPTED_HOTKEYS.len(),
+            "the expectations table and ACCEPTED_HOTKEYS have drifted apart"
+        );
+        for s in ACCEPTED_HOTKEYS {
+            let got = with_hotkey(s).hotkey_enum();
+            let want = expected
+                .get(s)
+                .unwrap_or_else(|| panic!("{s} is accepted but has no expected variant"));
+            assert_eq!(got, *want, "hotkey string {s} maps to the wrong variant");
+        }
+    }
+
+    /// Both radio groups retain the five presets. Custom uses the separate
+    /// Settings recorder, whose save path is covered by frontend tests.
+    #[test]
+    fn hotkey_pickers_preserve_the_five_presets() {
+        // CARGO_MANIFEST_DIR is `src-tauri`; the pages live at the repo root.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root");
+        // The onboarding wizard offers the presets as chips from its data
+        // module, in its own display order.
+        let data = std::fs::read_to_string(root.join("src/onboarding-data.ts"))
+            .expect("onboarding-data.ts");
+        let block = data
+            .split("export const PRESETS")
+            .nth(1)
+            .and_then(|rest| rest.split("];").next())
+            .expect("PRESETS list");
+        let mut chips: Vec<&str> = block
+            .split("id: \"")
+            .skip(1)
+            .filter_map(|rest| rest.split_once('"').map(|(id, _)| id))
+            .collect();
+        chips.sort_unstable();
+        let mut expected = PRESET_HOTKEYS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(
+            chips, expected,
+            "onboarding PRESETS do not match settings::PRESET_HOTKEYS"
+        );
+        for page in ["settings.html"] {
+            let path = root.join(page);
+            let html = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            let offered: Vec<&str> = html
+                .split("name=\"hotkey\"")
+                .skip(1)
+                .filter_map(|rest| {
+                    let v = rest.split_once("value=\"")?.1;
+                    v.split_once('"').map(|(value, _)| value)
+                })
+                .collect();
+            assert_eq!(
+                offered,
+                PRESET_HOTKEYS.as_slice(),
+                "{page} radio values do not match settings::PRESET_HOTKEYS"
+            );
+        }
+    }
+}
