@@ -1,0 +1,2345 @@
+//! Session state machine — the orchestrator that turns hotkey commands into
+//! record → transcribe → post-process → inject cycles. Whole-utterance snippets
+//! bypass post-processing; capture metrics never count generated expansions.
+//!
+//! Each recording carries a [`Gesture`], latched when it starts: a plain
+//! dictation is injected, a [`Gesture::SendToFactory`] transcript goes to the
+//! [`Dispatcher`] port instead and is never pasted.
+//!
+//! A plain dictation that starts while a local agent's question is waiting
+//! ([`Answerer::pending`]) is latched as that question's answer
+//! ([`crate::ask::route`]): its transcript goes back to the agent through the
+//! [`Answerer`] port and is never pasted. Cancelling such a recording leaves
+//! the question waiting. For as long as such a recording runs the question
+//! is held ([`Answerer::hold`]) so that it cannot time out under the answer;
+//! the hold is given back ([`Answerer::release`]) whenever the session
+//! returns to idle, however it got there.
+//!
+//! A dictation is transcribed while it is still being recorded: at each
+//! pause [`Session::tick`] looks at the audio so far (decisions in
+//! [`crate::segment`]). Finished sentences are kept for good, and if the
+//! speaker says nothing more before release the look is already the answer.
+//! Release then waits for the last sentence or two, or for nothing. Any doubt
+//! about the audio a look read — lost or overflowed samples, a panic in the
+//! engine — discards it and the whole capture is transcribed in one pass,
+//! exactly as before.
+//!
+//! Each look also gives the words heard so far, which go to [`Ui::preview`]
+//! for the pill to show. Nothing is inserted before release; the preview is
+//! cleared when the recording ends, and is not sent at all while
+//! [`Policy::preview_allowed`] says no (the setting is off, or secure input
+//! is on). A preview already showing when that changes is taken away at the
+//! next tick, not at the next look: with secure input on, a look may be a
+//! long time coming.
+//!
+//! A recording that gives nothing to insert says why, through [`Ui::error`]:
+//! the microphone delivered only silence ([`NO_SOUND`]), there was sound but
+//! the engine recognised no words ([`NO_WORDS`]), or the engine failed. A
+//! recording that was not meant as a dictation is the exception and shows
+//! no error ([`meant`]): one too short to hold an utterance, or one made
+//! while the hotkey was being used as a modifier for a shortcut.
+//!
+//! Side effects are expressed through PORT traits (implemented natively in the
+//! Tauri layer), so the whole machine is deterministic and testable with fakes.
+//! It runs synchronously: `handle` drives one command to completion. Threading
+//! is a concern of the host, not of this pure machine.
+
+use crate::ask::{self, Destination, QuestionId};
+use crate::gesture::Gesture;
+use crate::hotkey;
+use crate::{
+    cleanup, devtext, dictionary, gain, hints, lexicon,
+    metrics::{self, DictationMetrics},
+    segment, snippets, voice_command,
+};
+
+/// The most audio from before the key went down that a capture starts with:
+/// 500 ms. The microphone is kept running so the first word is not clipped.
+pub const PREROLL_SAMPLES: usize = 8_000;
+
+/// Audio after the key press below which a recording was not meant as a
+/// dictation: 1.2 s. The pre-roll is not counted, since it was recorded
+/// before anyone pressed anything; counting it made a hold of 400 ms, which
+/// is any modifier shortcut done without hurry, look like a dictation.
+///
+/// Why 1.2 s: a modifier held for a shortcut, an app switch or a click comes
+/// up again well inside a second. Saying anything at all means pressing,
+/// speaking and letting go, and even "yes" takes longer than that with the
+/// tail. A shorter recording that does give words is inserted as always;
+/// this only decides whether one that gave nothing shows an error.
+pub const ACCIDENT_SAMPLES: usize = 16_000 * 12 / 10;
+
+/// The same length on the recorder's clock, for a capture that holds no
+/// audio at all to measure.
+pub const ACCIDENT_MS: u64 = 1_200;
+
+/// Shown when every part of the capture was below the silence floor
+/// ([`gain::is_silent`]): a muted, disconnected or wrong input.
+pub const NO_SOUND: &str =
+    "No sound from the microphone. Check that it is connected and not muted.";
+
+/// Shown when there was sound but the engine wrote nothing.
+pub const NO_WORDS: &str = "No words recognised. Try again, closer to the microphone.";
+
+/// What the user is told when the speech engine fails on a capture.
+pub fn engine_failed(error: &anyhow::Error) -> String {
+    format!("Couldn't transcribe: {error}")
+}
+
+/// One capture; privacy eligibility is snapshotted when the microphone gate opens.
+pub struct CapturedAudio {
+    pub samples: Vec<i16>,
+    pub complete: bool,
+    pub history_enabled_at_start: bool,
+    /// How long the recording ran, from its start to the key coming up, by
+    /// the recorder's clock. Only read when `samples` is empty: a stream
+    /// that delivered nothing has no audio to measure the recording by.
+    pub open_ms: u64,
+    /// The hotkey was used as a modifier for another key or a mouse button
+    /// while this was recorded (see [`crate::hotkey::Note::Chord`]).
+    pub chorded: bool,
+}
+
+/// Whether a capture was meant as a dictation, so that one which gave
+/// nothing deserves an error. Not if the hotkey served as a modifier during
+/// it; otherwise by the audio after the key press ([`ACCIDENT_SAMPLES`]), or
+/// by the clock when there is no audio at all ([`ACCIDENT_MS`]).
+pub fn meant(capture: &CapturedAudio) -> bool {
+    if capture.chorded {
+        return false;
+    }
+    if capture.samples.is_empty() {
+        return capture.open_ms >= ACCIDENT_MS;
+    }
+    capture.samples.len().saturating_sub(PREROLL_SAMPLES) >= ACCIDENT_SAMPLES
+}
+
+impl CapturedAudio {
+    /// Preserve loss/overflow before draining resets the ring. Duration includes
+    /// all retained PCM, including actual pre-roll; never add an assumed 500 ms.
+    pub fn take(
+        ring: &mut crate::ring::RingBuffer,
+        losses_at_start: u64,
+        history_enabled_at_start: bool,
+    ) -> Self {
+        let complete = !ring.overflowed()
+            && ring.loss_events().load(std::sync::atomic::Ordering::SeqCst) == losses_at_start;
+        Self {
+            samples: ring.drain_all(),
+            complete,
+            history_enabled_at_start,
+            open_ms: 0,
+            chorded: false,
+        }
+    }
+}
+
+/// Running prose as it is pasted: with one trailing space, so the next
+/// dictation does not run into it ("first.Second"). Used by an [`Injector`]
+/// for [`Injector::inject_prose`]; a snippet's literal text and a shell
+/// command go through [`Injector::inject`] and are pasted exactly as they are.
+pub fn spaced_for_paste(text: &str) -> String {
+    match !text.is_empty() && !text.ends_with(char::is_whitespace) {
+        true => format!("{text} "),
+        false => text.to_string(),
+    }
+}
+
+/// Captures/records microphone audio.
+pub trait Recorder {
+    fn start(&mut self) -> anyhow::Result<()>;
+    fn stop_and_take(&mut self) -> CapturedAudio;
+    /// The audio of the recording in flight from sample `from` onward, without
+    /// ending it. `None` when that audio can no longer be addressed by position
+    /// (the buffer overflowed) or the recorder cannot look ahead at all.
+    fn peek(&mut self, _from: usize) -> Option<Vec<i16>> {
+        None
+    }
+}
+
+/// Turns PCM samples into text.
+pub trait Stt {
+    fn transcribe(&mut self, samples: &[i16]) -> anyhow::Result<String>;
+    /// The same transcription as [`Stt::transcribe`], word by word with each
+    /// word's position in `samples`. `None` when the engine in use cannot time
+    /// its words; the session then never transcribes ahead.
+    fn transcribe_words(&mut self, _samples: &[i16]) -> anyhow::Result<Option<Vec<segment::Word>>> {
+        Ok(None)
+    }
+    /// Whether the last transcription used translation.
+    fn translated(&self) -> bool {
+        false
+    }
+}
+
+/// Inserts the final text into the frontmost app.
+pub trait Injector {
+    fn inject(
+        &mut self,
+        text: &str,
+        metrics: Option<DictationMetrics>,
+        history_enabled_at_start: bool,
+    );
+    /// Insert running prose (a dictated sentence, as opposed to a snippet's
+    /// literal text or a shell command). An injector that pastes into an app
+    /// follows it with a space (see [`spaced_for_paste`]); the default is
+    /// [`Injector::inject`] unchanged.
+    fn inject_prose(
+        &mut self,
+        text: &str,
+        metrics: Option<DictationMetrics>,
+        history_enabled_at_start: bool,
+    ) {
+        self.inject(text, metrics, history_enabled_at_start);
+    }
+    /// Press the key a spoken command stands for (see [`voice_command`])
+    /// instead of inserting text. The secure-context rules that guard
+    /// insertion guard this too. An injector that cannot press keys ignores
+    /// it.
+    fn press(&mut self, _command: voice_command::VoiceCommand, _history_enabled_at_start: bool) {}
+}
+
+/// Hands a finished transcript to somewhere other than the focused app (the
+/// owner's local Factory). `Ok` carries the confirmation to show; `Err` carries
+/// a plain, user-visible reason. Nothing is pasted either way.
+pub trait Dispatcher {
+    fn dispatch(&mut self, text: &str) -> Result<String, String>;
+}
+
+/// The dispatcher a [`Session`] starts with: refuses every send, so a
+/// [`Gesture::SendToFactory`] can never fall through to pasting.
+struct NoDispatcher;
+
+impl Dispatcher for NoDispatcher {
+    fn dispatch(&mut self, _text: &str) -> Result<String, String> {
+        Err("Send to Factory is not available".to_string())
+    }
+}
+
+/// Returns a dictated answer to the local agent that asked a question (see
+/// [`crate::ask`]).
+pub trait Answerer {
+    /// The question waiting for an answer as a recording starts, if any,
+    /// and when it was shown.
+    fn pending(&mut self) -> Option<ask::Pending>;
+    /// The time now, on the clock [`ask::Pending::since_ms`] is read from.
+    fn now_ms(&mut self) -> u64;
+    /// A recording that will answer `question` has started. Until
+    /// [`Answerer::release`] the question must not time out.
+    fn hold(&mut self, _question: QuestionId) {}
+    /// That recording is over, with or without an answer delivered.
+    fn release(&mut self, _question: QuestionId) {}
+    /// Deliver `text` as the answer to `question`. `Ok` carries the
+    /// confirmation to show; `Err` carries a plain, user-visible reason (the
+    /// question is gone, or nothing was heard). Nothing is pasted either way.
+    fn answer(
+        &mut self,
+        question: QuestionId,
+        text: &str,
+        history_enabled_at_start: bool,
+    ) -> Result<String, String>;
+}
+
+/// The answerer a [`Session`] starts with: no question is ever waiting.
+struct NoAnswerer;
+
+impl Answerer for NoAnswerer {
+    fn pending(&mut self) -> Option<ask::Pending> {
+        None
+    }
+    fn now_ms(&mut self) -> u64 {
+        0
+    }
+    fn answer(&mut self, _: QuestionId, _: &str, _: bool) -> Result<String, String> {
+        Err("No question is waiting for an answer".to_string())
+    }
+}
+
+/// Drives the pill/overlay UI.
+pub trait Ui {
+    fn set_state(&mut self, s: PillState);
+    fn error(&mut self, msg: &str);
+    /// A brief, non-error confirmation (e.g. "Sent to Factory ✓").
+    fn notice(&mut self, _msg: &str) {}
+    /// The end of what has been heard so far in the recording in flight, to
+    /// show while it goes on. An empty `text` takes the preview away.
+    fn preview(&mut self, _text: &str) {}
+}
+
+/// Most characters of the transcript so far handed to [`Ui::preview`].
+pub const PREVIEW_CHARS: usize = 80;
+
+/// Resolves the post-processing policy, evaluated fresh at StopAndInsert time.
+pub trait Policy {
+    /// A recording just started. The host can begin reading whatever
+    /// [`Policy::context`] will need, so it is ready by release.
+    fn begin(&mut self) {}
+    /// Whether the words heard so far may be shown while recording. Asked at
+    /// each look, so a change takes effect within the recording.
+    fn preview_allowed(&mut self) -> bool {
+        true
+    }
+    fn context(&mut self) -> PipelineContext;
+}
+
+/// Final text-polish stage, applied after dictionary substitution and before
+/// injection. Replaces the previous inline `cleanup::cleanup` call so the polish
+/// strategy (rule-based vs. local LLM) can be swapped at the port boundary.
+pub trait Polisher: Send {
+    /// Transform a raw (already dictionary-applied) transcript into final text.
+    /// Implementations must be safe to call on every utterance and must not
+    /// panic. `enhancement_enabled` mirrors the per-app enhancement gate: when
+    /// `false`, implementations must return the input unchanged.
+    fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String;
+}
+
+/// The default [`Polisher`]: the zero-dependency rule-based [`cleanup::cleanup`]
+/// pass when enhancement is enabled, else the input verbatim. Preserves the
+/// exact pre-port behavior.
+#[derive(Default)]
+pub struct RuleBasedPolisher;
+
+impl Polisher for RuleBasedPolisher {
+    fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String {
+        if enhancement_enabled {
+            cleanup::cleanup(text)
+        } else {
+            text.to_string()
+        }
+    }
+}
+
+impl Polisher for Box<dyn Polisher> {
+    fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String {
+        (**self).polish(text, enhancement_enabled)
+    }
+}
+
+/// Per-utterance policy: whether the enhancement (cleanup) stage runs and the
+/// dictionary entries to apply.
+pub struct PipelineContext {
+    pub enhancement_enabled: bool,
+    pub dictionary: Vec<(String, String)>,
+    pub voice_snippets: Vec<(String, String)>,
+    /// Set when the dictation is going into a terminal Keebye could read: the
+    /// transcript is shaped for what is running there (see [`devtext`]).
+    pub terminal: Option<devtext::Context>,
+    /// What runs in the focused terminal, set only while the `voice_commands`
+    /// setting is on: a dictation that is one command word for it becomes a
+    /// key press ([`voice_command`]). Independent of terminal mode.
+    pub command_target: Option<devtext::Target>,
+    /// Names the speaker is likely to say (see [`hints`]), corrected in the
+    /// transcript after the dictionary. Empty when there are none.
+    pub names: Vec<hints::Hint>,
+}
+
+/// Visible pipeline state, mirrored to the UI.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum PillState {
+    Idle,
+    Recording,
+    Transcribing,
+    Injecting,
+    /// Handing the transcript to the [`Dispatcher`] instead of injecting.
+    Dispatching,
+}
+
+pub struct Session<R, S, I, U, P> {
+    recorder: R,
+    stt: S,
+    injector: I,
+    ui: U,
+    policy: P,
+    polisher: Box<dyn Polisher>,
+    dispatcher: Box<dyn Dispatcher>,
+    answerer: Box<dyn Answerer>,
+    /// Where the transcript of the recording in flight goes, latched at its
+    /// start together with the gesture (see [`ask::route`]).
+    destination: Destination,
+    state: PillState,
+    /// The gesture of the recording in flight, latched at its start so the
+    /// release routes the same way whatever the modifiers do meanwhile.
+    gesture: Gesture,
+    admitted_start_seen: bool,
+    deferred_terminal: Option<hotkey::Cmd>,
+    /// Parts of the recording in flight that are already transcribed.
+    live: LiveParts,
+}
+
+/// What [`Session::tick`] has transcribed ahead of release.
+#[derive(Default)]
+struct LiveParts {
+    /// Finished sentences transcribed so far, one entry per cut, in order.
+    texts: Vec<String>,
+    /// Samples of the capture those transcripts cover.
+    consumed: usize,
+    /// Audio seen since the last cut.
+    pending: Vec<i16>,
+    /// How much of `pending` the last look covered. A pause inside it has
+    /// already been looked at; only a later one is worth another look.
+    examined: usize,
+    /// What the last look heard in `pending[..examined]`: the transcript of
+    /// the recording's remainder, if nothing is said after it.
+    ahead: Option<String>,
+    /// No more looking for this recording. What is in `texts` stays valid.
+    stopped: bool,
+    /// A preview of this recording is on screen and has to be taken away.
+    previewed: bool,
+}
+
+impl<R, S, I, U, P> Session<R, S, I, U, P>
+where
+    R: Recorder,
+    S: Stt,
+    I: Injector,
+    U: Ui,
+    P: Policy,
+{
+    pub fn new(
+        recorder: R,
+        stt: S,
+        injector: I,
+        ui: U,
+        policy: P,
+        polisher: impl Polisher + 'static,
+    ) -> Self {
+        Session {
+            recorder,
+            stt,
+            injector,
+            ui,
+            policy,
+            polisher: Box::new(polisher),
+            dispatcher: Box::new(NoDispatcher),
+            answerer: Box::new(NoAnswerer),
+            destination: Destination::Paste,
+            state: PillState::Idle,
+            gesture: Gesture::Dictate,
+            admitted_start_seen: false,
+            deferred_terminal: None,
+            live: LiveParts::default(),
+        }
+    }
+
+    /// Install the port that [`Gesture::SendToFactory`] transcripts go to.
+    pub fn with_dispatcher(mut self, dispatcher: impl Dispatcher + 'static) -> Self {
+        self.dispatcher = Box::new(dispatcher);
+        self
+    }
+
+    /// Install the port that answers to a local agent's question go to.
+    pub fn with_answerer(mut self, answerer: impl Answerer + 'static) -> Self {
+        self.answerer = Box::new(answerer);
+        self
+    }
+
+    pub fn state(&self) -> PillState {
+        self.state
+    }
+
+    /// Dispatch one admitted plain-dictation queue entry (see
+    /// [`Session::handle_admitted_for`]).
+    pub fn handle_admitted(
+        &mut self,
+        cmd: hotkey::Cmd,
+        admission: &crate::admission::Admission,
+    ) -> bool {
+        self.handle_admitted_for(cmd, Gesture::Dictate, admission)
+    }
+
+    /// Dispatch one admitted queue entry, including panic cleanup and reservation release.
+    /// `gesture` is latched by a `StartRecording` (see [`Session::handle_for`]).
+    /// Returns false after a recovered panic so the host can surface an error.
+    pub fn handle_admitted_for(
+        &mut self,
+        cmd: hotkey::Cmd,
+        gesture: Gesture,
+        admission: &crate::admission::Admission,
+    ) -> bool {
+        // A different producer (disable/rekey) can enqueue Cancel between
+        // the tap's start CAS and send. Keep its slot until Start arrives.
+        if matches!(cmd, hotkey::Cmd::StopAndInsert | hotkey::Cmd::Cancel)
+            && !self.admitted_start_seen
+        {
+            self.deferred_terminal = Some(cmd);
+            return true;
+        }
+        if cmd == hotkey::Cmd::StartRecording {
+            self.admitted_start_seen = true;
+            if let Some(terminal) = self.deferred_terminal.take() {
+                // The whole gesture ended before capture began. Discard it.
+                self.admitted_start_seen = false;
+                admission.finished(terminal, true);
+                return true;
+            }
+        }
+        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.handle_for(cmd, gesture)
+        }))
+        .is_ok();
+        if !ok {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.reset()));
+        }
+        admission.finished(cmd, self.state == PillState::Idle);
+        if admission.cycle_idle() {
+            self.admitted_start_seen = false;
+        }
+        ok
+    }
+
+    /// Drive a plain dictation command (see [`Session::handle_for`]).
+    pub fn handle(&mut self, cmd: hotkey::Cmd) {
+        self.handle_for(cmd, Gesture::Dictate);
+    }
+
+    /// Drive one command. `gesture` only matters for `StartRecording`: it is
+    /// latched for that recording and decides where its transcript goes.
+    pub fn handle_for(&mut self, cmd: hotkey::Cmd, gesture: Gesture) {
+        match cmd {
+            hotkey::Cmd::StartRecording => self.on_start(gesture),
+            hotkey::Cmd::StopAndInsert => self.on_stop_and_insert(),
+            hotkey::Cmd::Cancel => self.on_cancel(),
+            hotkey::Cmd::None => {}
+        }
+    }
+
+    /// Look at the recording in flight if a pause has made it worth it. The
+    /// host calls this while it waits for the next command; it does nothing
+    /// outside a recording.
+    pub fn tick(&mut self) {
+        if self.state != PillState::Recording {
+            return;
+        }
+        // Words on screen must go the moment they are no longer allowed
+        // there (secure input came on), not when the next look happens.
+        if self.live.previewed && !self.policy.preview_allowed() {
+            self.clear_preview();
+        }
+        if self.live.stopped {
+            return;
+        }
+        let live = &mut self.live;
+        let Some(fresh) = self.recorder.peek(live.consumed + live.pending.len()) else {
+            live.stopped = true;
+            return;
+        };
+        live.pending.extend_from_slice(&fresh);
+        match segment::pause_start(&live.pending) {
+            Some(pause) if pause >= live.examined => {}
+            _ => return,
+        }
+        if live.pending.len() > segment::MAX_PART {
+            // Too much speech without a sentence end to keep re-reading it.
+            // What is already kept stays; the rest waits for release.
+            live.stopped = true;
+            live.ahead = None;
+            return;
+        }
+        let words = match self.stt.transcribe_words(&live.pending) {
+            Ok(Some(words)) => words,
+            Ok(None) | Err(_) => {
+                live.stopped = true;
+                return;
+            }
+        };
+        let mut kept = 0;
+        if let Some((count, cut)) = segment::closed_sentences(&words) {
+            let cut = cut.min(live.pending.len());
+            live.texts.push(segment::text(&words[..count]));
+            live.consumed += cut;
+            live.pending.drain(..cut);
+            kept = count;
+        }
+        live.examined = live.pending.len();
+        let ahead = segment::text(&words[kept..]);
+        if self.policy.preview_allowed() {
+            let mut heard = live.texts.clone();
+            heard.push(ahead.clone());
+            let so_far = segment::stitch(&heard);
+            self.ui
+                .preview(&segment::preview_tail(&so_far, PREVIEW_CHARS));
+            live.previewed = true;
+        } else if std::mem::take(&mut live.previewed) {
+            self.ui.preview("");
+        }
+        live.ahead = Some(ahead);
+    }
+
+    /// Take the preview of the recording in flight off the screen.
+    fn clear_preview(&mut self) {
+        if std::mem::take(&mut self.live.previewed) {
+            self.ui.preview("");
+        }
+    }
+
+    /// Throw away what was transcribed ahead for the recording in flight;
+    /// release then does one pass. For a host that caught a panic inside
+    /// [`Self::tick`] and can no longer trust its state.
+    pub fn abandon_live_parts(&mut self) {
+        self.clear_preview();
+        self.live = LiveParts {
+            stopped: true,
+            ..LiveParts::default()
+        };
+    }
+
+    fn start_recording(&mut self, gesture: Gesture) {
+        self.gesture = gesture;
+        let now_ms = self.answerer.now_ms();
+        self.destination = ask::route(gesture, self.answerer.pending(), now_ms);
+        self.live = LiveParts::default();
+        match self.recorder.start() {
+            Ok(()) => {
+                if let Destination::Answer(question) = self.destination {
+                    self.answerer.hold(question);
+                }
+                self.policy.begin();
+                self.set_state(PillState::Recording);
+            }
+            Err(error) => {
+                self.ui.error(&error.to_string());
+                self.set_state(PillState::Idle);
+            }
+        }
+    }
+
+    fn set_state(&mut self, s: PillState) {
+        self.state = s;
+        if s == PillState::Idle {
+            // Whatever ended the recording, a question it was answering is
+            // no longer being answered.
+            if let Destination::Answer(question) = std::mem::take(&mut self.destination) {
+                self.answerer.release(question);
+            }
+        }
+        self.ui.set_state(s);
+    }
+
+    fn on_start(&mut self, gesture: Gesture) {
+        match self.state {
+            PillState::Idle => self.start_recording(gesture),
+            // Already recording — ignore the redundant press.
+            PillState::Recording => {}
+            // Busy gestures are rejected, never replayed.
+            PillState::Transcribing | PillState::Injecting | PillState::Dispatching => {}
+        }
+    }
+
+    fn on_stop_and_insert(&mut self) {
+        if self.state != PillState::Recording {
+            return;
+        }
+
+        self.clear_preview();
+        let capture = self.recorder.stop_and_take();
+        let samples = &capture.samples;
+        let live = std::mem::take(&mut self.live);
+        // A recording that was not meant as one never earns an error,
+        // whatever it captured.
+        let meant = meant(&capture);
+        if gain::is_silent(samples) {
+            // Nothing to transcribe or inject. A real recording of nothing
+            // means the microphone is not delivering sound.
+            if meant {
+                self.ui.error(NO_SOUND);
+            }
+            self.set_state(PillState::Idle);
+            return;
+        }
+
+        // Parts are positions into the capture, so they are only trusted when
+        // the capture is whole. Otherwise transcribe everything in one pass.
+        let (mut texts, rest) = if capture.complete && live.consumed <= samples.len() {
+            (live.texts, &samples[live.consumed..])
+        } else {
+            (Vec::new(), &samples[..])
+        };
+
+        self.set_state(PillState::Transcribing);
+        // The last look already heard everything there is, if the speaker
+        // stayed quiet after it.
+        let ahead = live
+            .ahead
+            .filter(|_| capture.complete && segment::quiet_after(rest, live.examined));
+        if let Some(text) = ahead {
+            texts.push(text);
+        } else if texts.is_empty() || rest.iter().any(|&s| s != 0) {
+            match self.stt.transcribe(rest) {
+                Ok(text) => texts.push(text),
+                Err(err) => {
+                    self.ui.error(&engine_failed(&err));
+                    self.set_state(PillState::Idle);
+                    return;
+                }
+            }
+        }
+        let raw = segment::stitch(&texts);
+        if raw.is_empty() {
+            // Sound, but no words in it. Nothing to insert or send.
+            if meant {
+                self.ui.error(NO_WORDS);
+            }
+            self.set_state(PillState::Idle);
+            return;
+        }
+
+        let ctx = self.policy.context();
+        let snippet = snippets::expand(&raw, &ctx.voice_snippets);
+        let metrics = metrics::measure(
+            &raw,
+            samples.len(),
+            capture.complete,
+            snippet.is_some(),
+            self.stt.translated(),
+        );
+        // A dictation that is only a command word, into a terminal program
+        // that takes it, presses its key instead. A snippet the user defined
+        // for the same word wins; an idea or an answer is never a command.
+        if snippet.is_none()
+            && self.gesture == Gesture::Dictate
+            && self.destination == Destination::Paste
+        {
+            if let Some(command) = ctx
+                .command_target
+                .and_then(|target| voice_command::voice_command(&raw, target))
+            {
+                self.set_state(PillState::Injecting);
+                self.injector
+                    .press(command, capture.history_enabled_at_start);
+                self.set_state(PillState::Idle);
+                return;
+            }
+        }
+        // Whether the text is running prose, as opposed to a snippet's literal
+        // text or a shell command: prose gets a space after it when pasted.
+        let mut prose = snippet.is_none();
+        let text = match snippet {
+            Some(literal) => literal.to_string(),
+            None => {
+                let dictionaried = dictionary::apply(&raw, &ctx.dictionary);
+                let dictionaried = hints::apply(&dictionaried, &ctx.names);
+                // Product and agent names the model has never seen; after
+                // the user's own entries, which win.
+                let dictionaried =
+                    lexicon::apply(&dictionaried, &ctx.dictionary, ctx.terminal.is_some());
+                // Only a dictation is typed into the terminal; an idea sent to
+                // Factory, or an answer to an agent, stays the sentence it was
+                // spoken as.
+                match ctx
+                    .terminal
+                    .filter(|_| self.destination == Destination::Paste)
+                {
+                    Some(terminal) => {
+                        let (shaped, still_prose) = devtext::apply(&dictionaried, &terminal);
+                        if still_prose {
+                            let polished = self.polisher.polish(&shaped, ctx.enhancement_enabled);
+                            devtext::finish(&polished, &terminal)
+                        } else {
+                            prose = false;
+                            shaped
+                        }
+                    }
+                    None => self.polisher.polish(&dictionaried, ctx.enhancement_enabled),
+                }
+            }
+        };
+
+        if let Destination::Answer(question) = self.destination {
+            let delivered = self
+                .answerer
+                .answer(question, &text, capture.history_enabled_at_start);
+            match delivered {
+                Ok(confirmation) => self.ui.notice(&confirmation),
+                Err(reason) => self.ui.error(&reason),
+            }
+            self.set_state(PillState::Idle);
+            return;
+        }
+
+        match self.gesture {
+            Gesture::Dictate => {
+                self.set_state(PillState::Injecting);
+                if prose {
+                    self.injector
+                        .inject_prose(&text, metrics, capture.history_enabled_at_start);
+                } else {
+                    self.injector
+                        .inject(&text, metrics, capture.history_enabled_at_start);
+                }
+            }
+            Gesture::SendToFactory => {
+                self.set_state(PillState::Dispatching);
+                match self.dispatcher.dispatch(&text) {
+                    Ok(confirmation) => self.ui.notice(&confirmation),
+                    Err(reason) => self.ui.error(&reason),
+                }
+            }
+        }
+
+        self.set_state(PillState::Idle);
+    }
+
+    fn on_cancel(&mut self) {
+        // Discard whatever was captured; nothing is transcribed or injected.
+        self.clear_preview();
+        self.live = LiveParts::default();
+        let _ = self.recorder.stop_and_take();
+        self.set_state(PillState::Idle);
+    }
+
+    /// Force the state machine back to a clean [`PillState::Idle`] after the
+    /// host caught a panic mid-`handle`. Discards any in-flight capture so a
+    /// leaked capture handle from a mid-Recording panic is cleaned up, and
+    /// clears any queued start. Does **not** transcribe or inject — the
+    /// interrupted utterance is abandoned deliberately.
+    pub fn reset(&mut self) {
+        // Reset logical state before native cleanup, which may itself panic.
+        self.state = PillState::Idle;
+        let previewed = std::mem::take(&mut self.live.previewed);
+        self.live = LiveParts::default();
+        if previewed {
+            self.ui.preview("");
+        }
+        let _ = self.recorder.stop_and_take();
+        self.set_state(PillState::Idle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hotkey::Cmd;
+
+    #[test]
+    fn captured_duration_includes_actual_preroll_and_overflow_is_not_forgotten() {
+        let mut ring = crate::ring::RingBuffer::new(24000);
+        ring.push_slice(&loud(8000)); // actual 500 ms pre-roll
+        ring.push_slice(&loud(16000));
+        let capture = CapturedAudio::take(&mut ring, 0, true);
+        assert_eq!(capture.samples.len(), 24000);
+        assert!(capture.complete);
+        ring.push_slice(&loud(24001));
+        let capture = CapturedAudio::take(&mut ring, 0, true);
+        assert_eq!(capture.samples.len(), 24000);
+        assert!(!capture.complete);
+        assert!(!ring.overflowed());
+        ring.loss_events()
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ring.push_slice(&[1]);
+        assert!(!CapturedAudio::take(&mut ring, 0, true).complete);
+        ring.push_slice(&[1]);
+        assert!(CapturedAudio::take(&mut ring, 1, true).complete);
+    }
+
+    /// `n` samples well above the silence floor: a capture with sound in it.
+    fn loud(n: usize) -> Vec<i16> {
+        vec![900; n]
+    }
+
+    #[derive(Default)]
+    struct FakeRecorder {
+        fail_start: bool,
+        start_calls: usize,
+        stop_calls: usize,
+        samples: Vec<i16>,
+        incomplete: bool,
+        history_off: bool,
+        peekable: bool,
+        open_ms: u64,
+        chorded: bool,
+    }
+    impl Recorder for FakeRecorder {
+        fn peek(&mut self, from: usize) -> Option<Vec<i16>> {
+            self.peekable.then(|| self.samples[from..].to_vec())
+        }
+        fn start(&mut self) -> anyhow::Result<()> {
+            self.start_calls += 1;
+            anyhow::ensure!(!self.fail_start, "No microphone");
+            Ok(())
+        }
+        fn stop_and_take(&mut self) -> CapturedAudio {
+            self.stop_calls += 1;
+            CapturedAudio {
+                samples: std::mem::take(&mut self.samples),
+                complete: !self.incomplete,
+                history_enabled_at_start: !self.history_off,
+                open_ms: self.open_ms,
+                chorded: self.chorded,
+            }
+        }
+    }
+
+    struct FakeStt {
+        response: Result<String, String>,
+        transcribe_calls: usize,
+        during_transcribe: Option<Box<dyn FnMut()>>,
+        translated: bool,
+        seen_lens: Vec<usize>,
+        words: Option<Vec<segment::Word>>,
+        words_fail: bool,
+    }
+    impl FakeStt {
+        fn ok(text: &str) -> Self {
+            FakeStt {
+                response: Ok(text.to_string()),
+                transcribe_calls: 0,
+                during_transcribe: None,
+                translated: false,
+                seen_lens: Vec::new(),
+                words: None,
+                words_fail: false,
+            }
+        }
+        fn err(msg: &str) -> Self {
+            FakeStt {
+                response: Err(msg.to_string()),
+                transcribe_calls: 0,
+                during_transcribe: None,
+                translated: false,
+                seen_lens: Vec::new(),
+                words: None,
+                words_fail: false,
+            }
+        }
+    }
+    impl Stt for FakeStt {
+        fn translated(&self) -> bool {
+            self.translated
+        }
+        fn transcribe_words(
+            &mut self,
+            samples: &[i16],
+        ) -> anyhow::Result<Option<Vec<segment::Word>>> {
+            self.seen_lens.push(samples.len());
+            anyhow::ensure!(!self.words_fail, "engine busy");
+            Ok(self.words.clone())
+        }
+        fn transcribe(&mut self, samples: &[i16]) -> anyhow::Result<String> {
+            self.transcribe_calls += 1;
+            self.seen_lens.push(samples.len());
+            if let Some(action) = &mut self.during_transcribe {
+                action();
+            }
+            match &self.response {
+                Ok(text) => Ok(text.clone()),
+                Err(msg) => Err(anyhow::anyhow!(msg.clone())),
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeInjector {
+        injected: Vec<String>,
+        pressed: Vec<(voice_command::Key, &'static str, bool)>,
+        metrics: Vec<Option<DictationMetrics>>,
+        history: Vec<bool>,
+    }
+    impl Injector for FakeInjector {
+        fn inject(
+            &mut self,
+            text: &str,
+            _metrics: Option<DictationMetrics>,
+            _history_enabled_at_start: bool,
+        ) {
+            self.injected.push(text.to_string());
+            self.metrics.push(_metrics);
+            self.history.push(_history_enabled_at_start);
+        }
+        fn press(&mut self, command: voice_command::VoiceCommand, history: bool) {
+            self.pressed.push((command.key, command.word, history));
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeUi {
+        states: Vec<PillState>,
+        errors: Vec<String>,
+        notices: Vec<String>,
+        previews: Vec<String>,
+    }
+    impl Ui for FakeUi {
+        fn set_state(&mut self, s: PillState) {
+            self.states.push(s);
+        }
+        fn error(&mut self, msg: &str) {
+            self.errors.push(msg.to_string());
+        }
+        fn notice(&mut self, msg: &str) {
+            self.notices.push(msg.to_string());
+        }
+        fn preview(&mut self, text: &str) {
+            self.previews.push(text.to_string());
+        }
+    }
+
+    /// Records every dispatched text; answers with `reply`.
+    struct FakeDispatcher {
+        sent: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        reply: Result<String, String>,
+    }
+    impl Dispatcher for FakeDispatcher {
+        fn dispatch(&mut self, text: &str) -> Result<String, String> {
+            self.sent.lock().expect("sent lock").push(text.to_string());
+            self.reply.clone()
+        }
+    }
+
+    type Sent = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    fn factory_session(
+        stt: FakeStt,
+        dictionary: Vec<(String, String)>,
+        reply: Result<String, String>,
+    ) -> (TestSession, Sent) {
+        let sent = Sent::default();
+        let s = session(loud(3), stt, true, dictionary).with_dispatcher(FakeDispatcher {
+            sent: std::sync::Arc::clone(&sent),
+            reply,
+        });
+        (s, sent)
+    }
+
+    struct FakePolicy {
+        snippets: Vec<(String, String)>,
+        enhancement_enabled: bool,
+        dictionary: Vec<(String, String)>,
+        terminal: Option<devtext::Context>,
+        command_target: Option<devtext::Target>,
+        names: Vec<hints::Hint>,
+        begun: usize,
+        no_preview: bool,
+    }
+    impl Policy for FakePolicy {
+        fn preview_allowed(&mut self) -> bool {
+            !self.no_preview
+        }
+        fn context(&mut self) -> PipelineContext {
+            PipelineContext {
+                enhancement_enabled: self.enhancement_enabled,
+                dictionary: self.dictionary.clone(),
+                voice_snippets: self.snippets.clone(),
+                terminal: self.terminal.clone(),
+                command_target: self.command_target,
+                names: self.names.clone(),
+            }
+        }
+        fn begin(&mut self) {
+            self.begun += 1;
+        }
+    }
+
+    type TestSession = Session<FakeRecorder, FakeStt, FakeInjector, FakeUi, FakePolicy>;
+
+    /// Records the exact text handed to the polisher so tests can assert the
+    /// dictionary was applied *before* polish; returns the input unchanged.
+    #[derive(Default)]
+    struct SpyPolisher {
+        seen: std::sync::Arc<std::sync::Mutex<Vec<(String, bool)>>>,
+    }
+    impl Polisher for SpyPolisher {
+        fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String {
+            self.seen
+                .lock()
+                .expect("spy lock")
+                .push((text.to_string(), enhancement_enabled));
+            text.to_string()
+        }
+    }
+
+    fn session(
+        samples: Vec<i16>,
+        stt: FakeStt,
+        enhancement_enabled: bool,
+        dictionary: Vec<(String, String)>,
+    ) -> TestSession {
+        session_with(
+            samples,
+            stt,
+            enhancement_enabled,
+            dictionary,
+            RuleBasedPolisher,
+        )
+    }
+
+    fn session_with(
+        samples: Vec<i16>,
+        stt: FakeStt,
+        enhancement_enabled: bool,
+        dictionary: Vec<(String, String)>,
+        polisher: impl Polisher + 'static,
+    ) -> TestSession {
+        Session::new(
+            FakeRecorder {
+                samples,
+                ..Default::default()
+            },
+            stt,
+            FakeInjector::default(),
+            FakeUi::default(),
+            FakePolicy {
+                snippets: Vec::new(),
+                enhancement_enabled,
+                dictionary,
+                terminal: None,
+                command_target: None,
+                names: Vec::new(),
+                begun: 0,
+                no_preview: false,
+            },
+            polisher,
+        )
+    }
+
+    #[test]
+    fn snippet_bypasses_dictionary_and_polish_and_has_no_metrics() {
+        let spy = SpyPolisher::default();
+        let seen = spy.seen.clone();
+        let mut s = session_with(
+            loud(16000),
+            FakeStt::ok("My reply!"),
+            true,
+            dict("Hello", "changed"),
+            spy,
+        );
+        s.policy.snippets = vec![("my reply".into(), " Hello\n\n  World! ".into())];
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec![" Hello\n\n  World! "]);
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(s.injector.metrics, vec![None]);
+    }
+
+    #[test]
+    fn metrics_use_capture_samples_and_raw_words_and_carry_start_privacy() {
+        let mut s = session(
+            loud(32000),
+            FakeStt::ok("short reply"),
+            false,
+            dict("reply", "many expanded words"),
+        );
+        s.recorder.history_off = true;
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec!["short many expanded words"]);
+        assert_eq!(
+            s.injector.metrics,
+            vec![Some(DictationMetrics {
+                capture_samples: 32000,
+                spoken_word_count: 2
+            })]
+        );
+        assert_eq!(s.injector.history, vec![false]);
+    }
+
+    #[test]
+    fn translated_transcription_inserts_without_measuring_wpm() {
+        let mut stt = FakeStt::ok("hello world");
+        stt.translated = true;
+        let mut s = session(loud(16000), stt, false, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec!["hello world"]);
+        assert_eq!(s.injector.metrics, vec![None]);
+    }
+
+    #[test]
+    fn incomplete_capture_still_inserts_without_metrics_and_cancel_never_reuses_metrics() {
+        let mut s = session(loud(16000), FakeStt::ok("hello"), false, vec![]);
+        s.recorder.incomplete = true;
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.metrics, vec![None]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::Cancel);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.metrics.len(), 1);
+    }
+
+    fn tone(n: usize) -> i16 {
+        if n % 40 < 20 {
+            6_000
+        } else {
+            -6_000
+        }
+    }
+    fn hush(n: usize) -> i16 {
+        if n % 2 == 0 {
+            40
+        } else {
+            -40
+        }
+    }
+    /// 7 s of speech then a 0.8 s pause: what the recorder holds at the look.
+    const LOOK: usize = 124_800;
+    /// The same, then one more second of speech before release.
+    const TOTAL: usize = 140_800;
+    /// Where the fake engine's two sentences meet: midway between the end of
+    /// "one." and the start of "Second".
+    const CUT: usize = 60_000;
+
+    fn at_the_look() -> Vec<i16> {
+        (0..112_000)
+            .map(tone)
+            .chain((0..12_800).map(hush))
+            .collect()
+    }
+
+    fn timed(spec: &[(&str, usize, usize)]) -> Vec<segment::Word> {
+        spec.iter()
+            .map(|&(text, start, end)| segment::Word {
+                text: text.to_string(),
+                start,
+                end,
+            })
+            .collect()
+    }
+
+    /// A recorder that can be looked into, holding speech and then a pause,
+    /// and an engine that hears two sentences in it: "First one." is finished,
+    /// "Second one." may not be.
+    fn live_session(stt: FakeStt) -> TestSession {
+        let mut s = session(at_the_look(), stt, false, vec![]);
+        s.recorder.peekable = true;
+        s.stt.words = Some(timed(&[
+            ("First", 0, 30_000),
+            ("one.", 30_000, 50_000),
+            ("Second", 70_000, 100_000),
+            ("one.", 100_000, 112_000),
+        ]));
+        s
+    }
+
+    /// The speaker goes on for another second after the look.
+    fn keep_talking(s: &mut TestSession) {
+        s.recorder.samples.extend((0..16_000).map(tone));
+    }
+
+    #[test]
+    fn a_speaker_who_had_finished_waits_for_nothing_at_release() {
+        let mut s = live_session(FakeStt::ok("unused"));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        assert_eq!(s.stt.seen_lens, vec![LOOK]);
+        assert_eq!(s.state(), PillState::Recording);
+
+        s.tick(); // same pause, already looked at
+        s.recorder.samples.extend((0..8_000).map(hush)); // released half a second later
+        s.handle(Cmd::StopAndInsert);
+
+        // No transcription after release: the look was the answer.
+        assert_eq!(s.stt.seen_lens, vec![LOOK]);
+        assert_eq!(s.stt.transcribe_calls, 0);
+        assert_eq!(
+            s.injector.injected,
+            vec!["First one. Second one.".to_string()]
+        );
+        assert_eq!(
+            s.injector.metrics[0].unwrap().capture_samples,
+            LOOK as u64 + 8_000
+        );
+    }
+
+    #[test]
+    fn a_speaker_who_went_on_keeps_finished_sentences_and_release_does_the_rest() {
+        let mut s = live_session(FakeStt::ok("Second one and more."));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        keep_talking(&mut s);
+        s.tick(); // no new pause yet
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(s.stt.seen_lens, vec![LOOK, TOTAL - CUT]);
+        assert_eq!(
+            s.injector.injected,
+            vec!["First one. Second one and more.".to_string()]
+        );
+    }
+
+    #[test]
+    fn each_look_previews_what_was_heard_and_release_takes_it_away() {
+        let mut s = live_session(FakeStt::ok("Second one and more."));
+        s.handle(Cmd::StartRecording);
+        assert!(s.ui.previews.is_empty());
+        s.tick();
+        // The kept sentence and the one still open, together.
+        assert_eq!(s.ui.previews, vec!["First one. Second one."]);
+        s.tick(); // no new pause, no new preview
+        assert_eq!(s.ui.previews.len(), 1);
+
+        keep_talking(&mut s);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.ui.previews, vec!["First one. Second one.", ""]);
+        // Nothing reached the target before release, and only the final text after.
+        assert_eq!(s.injector.injected, vec!["First one. Second one and more."]);
+    }
+
+    #[test]
+    fn a_long_preview_is_only_its_last_words() {
+        let mut s = live_session(FakeStt::ok("unused"));
+        let long = "word ".repeat(40);
+        s.stt.words = Some(timed(&[(long.trim(), 0, 112_000)]));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        let shown = &s.ui.previews[0];
+        assert!(shown.chars().count() <= PREVIEW_CHARS, "{shown}");
+        assert!(shown.starts_with('…') && shown.ends_with("word"));
+    }
+
+    #[test]
+    fn cancel_and_reset_take_the_preview_away_and_a_recording_without_one_sends_nothing() {
+        for reset in [false, true] {
+            let mut s = live_session(FakeStt::ok("hello"));
+            s.handle(Cmd::StartRecording);
+            s.tick();
+            if reset {
+                s.reset();
+            } else {
+                s.handle(Cmd::Cancel);
+            }
+            assert_eq!(s.ui.previews.last().map(String::as_str), Some(""));
+            assert_eq!(s.ui.previews.len(), 2);
+
+            // A short dictation never looked, so there is nothing to clear.
+            s.recorder.samples = loud(3);
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.ui.previews.len(), 2);
+        }
+    }
+
+    #[test]
+    fn nothing_is_previewed_while_the_policy_forbids_it() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.policy.no_preview = true;
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.ui.previews.is_empty());
+        // The look itself still counts: release had nothing left to transcribe.
+        assert_eq!(s.stt.transcribe_calls, 0);
+        assert_eq!(s.injector.injected, vec!["First one. Second one."]);
+    }
+
+    #[test]
+    fn a_preview_on_screen_is_taken_away_when_it_stops_being_allowed() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        // Secure input comes on; the speaker goes on and pauses again.
+        s.policy.no_preview = true;
+        keep_talking(&mut s);
+        s.recorder.samples.extend((0..12_800).map(hush));
+        s.tick();
+        assert_eq!(s.ui.previews, vec!["First one. Second one.", ""]);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.ui.previews.len(), 2);
+    }
+
+    #[test]
+    fn a_preview_goes_at_the_next_tick_not_at_the_next_look() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        assert_eq!(s.ui.previews.len(), 1);
+        // Secure input comes on and nothing new is said: there is no pause
+        // to look at, so no look. The words must still leave the screen.
+        s.policy.no_preview = true;
+        s.tick();
+        assert_eq!(s.ui.previews, vec!["First one. Second one.", ""]);
+        assert_eq!(s.stt.seen_lens, vec![LOOK], "no second look happened");
+        // Cleared once, not on every tick.
+        s.tick();
+        assert_eq!(s.ui.previews.len(), 2);
+
+        // Also when the looking has stopped for this recording.
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.live.stopped = true;
+        s.policy.no_preview = true;
+        s.tick();
+        assert_eq!(s.ui.previews.last().map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn a_look_that_finds_no_finished_sentence_keeps_nothing() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.stt.words = Some(timed(&[
+            ("day", 0, 50_000),
+            ("one", 50_000, 100_000),
+            ("and.", 100_000, 112_000),
+        ]));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        keep_talking(&mut s);
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(s.stt.seen_lens, vec![LOOK, TOTAL]);
+        assert_eq!(s.injector.injected, vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn an_engine_that_cannot_time_words_or_fails_is_not_asked_again() {
+        for fails in [false, true] {
+            let mut s = live_session(FakeStt::ok("hello"));
+            s.stt.words = None;
+            s.stt.words_fail = fails;
+            s.handle(Cmd::StartRecording);
+            s.tick();
+            s.tick();
+            assert_eq!(s.stt.seen_lens, vec![LOOK]);
+            assert!(s.ui.errors.is_empty());
+
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.stt.seen_lens, vec![LOOK, LOOK]);
+            assert_eq!(s.injector.injected, vec!["hello".to_string()]);
+        }
+    }
+
+    #[test]
+    fn everything_heard_ahead_is_discarded_when_the_capture_lost_audio() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.recorder.incomplete = true;
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(s.stt.seen_lens, vec![LOOK, LOOK]);
+        assert_eq!(s.injector.injected, vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn cancel_discards_what_was_heard_and_tick_is_inert_outside_a_recording() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.tick();
+        assert!(s.stt.seen_lens.is_empty());
+
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.handle(Cmd::Cancel);
+        s.recorder.samples = loud(3);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(s.stt.seen_lens, vec![LOOK, 3]);
+        assert_eq!(s.injector.injected, vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn a_recorder_that_cannot_look_ahead_keeps_the_single_pass() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.recorder.peekable = false;
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, vec![LOOK]);
+        assert_eq!(s.stt.transcribe_calls, 1);
+    }
+
+    #[test]
+    fn a_host_that_caught_a_panic_can_throw_what_was_heard_away() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.abandon_live_parts();
+        s.tick();
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, vec![LOOK, LOOK]);
+        assert_eq!(s.injector.injected, vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn speech_that_runs_too_long_without_a_sentence_end_stops_the_looking() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        // 31 s of speech, then a pause.
+        s.recorder.samples = (0..16_000 * 31)
+            .map(tone)
+            .chain((0..12_800).map(hush))
+            .collect();
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        assert!(s.stt.seen_lens.is_empty());
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.transcribe_calls, 1);
+    }
+
+    fn terminal(target: devtext::Target) -> Option<devtext::Context> {
+        Some(devtext::Context {
+            target,
+            files: vec!["src/app_state.rs".to_string()],
+        })
+    }
+
+    #[test]
+    fn at_a_shell_prompt_the_transcript_is_a_command_and_skips_polish() {
+        let stt = FakeStt::ok("Git add appstate.rs and and git push dash dash force.");
+        let mut s = session(loud(1), stt, true, vec![]);
+        s.policy.terminal = terminal(devtext::Target::Shell);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(s.policy.begun, 1);
+        assert_eq!(
+            s.injector.injected,
+            vec!["git add src/app_state.rs && git push --force".to_string()]
+        );
+    }
+
+    #[test]
+    fn in_an_agent_the_transcript_stays_polished_prose_with_a_mention() {
+        let stt = FakeStt::ok("fix the bug in appstate.rs");
+        let mut s = session(loud(1), stt, true, vec![]);
+        s.policy.terminal = terminal(devtext::Target::Agent);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+
+        // Capitalized by the polish stage; its full stop is not glued to the path.
+        assert_eq!(
+            s.injector.injected,
+            vec!["Fix the bug in @src/app_state.rs".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_command_word_into_an_agent_presses_its_key_and_types_nothing() {
+        let mut s = session(loud(1), FakeStt::ok("Approve."), true, vec![]);
+        s.policy.command_target = Some(devtext::Target::Agent);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(
+            s.injector.pressed,
+            vec![(voice_command::Key::Return, "approve", true)]
+        );
+        assert_eq!(s.ui.states.last(), Some(&PillState::Idle));
+    }
+
+    #[test]
+    fn a_sentence_into_an_agent_is_dictated_even_with_commands_on() {
+        let mut s = session(loud(1), FakeStt::ok("send it to bob"), true, vec![]);
+        s.policy.command_target = Some(devtext::Target::Agent);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.pressed.is_empty());
+        assert_eq!(s.injector.injected, vec!["Send it to bob.".to_string()]);
+    }
+
+    #[test]
+    fn without_a_command_target_a_command_word_is_text() {
+        let mut s = session(loud(1), FakeStt::ok("send"), true, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.pressed.is_empty());
+        assert_eq!(s.injector.injected.len(), 1);
+    }
+
+    #[test]
+    fn at_a_shell_prompt_only_send_presses_return() {
+        let mut s = session(loud(1), FakeStt::ok("Yes."), true, vec![]);
+        s.policy.command_target = Some(devtext::Target::Shell);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.pressed.is_empty());
+
+        let mut s = session(loud(1), FakeStt::ok("Enter."), true, vec![]);
+        s.policy.command_target = Some(devtext::Target::Shell);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(
+            s.injector.pressed,
+            vec![(voice_command::Key::Return, "enter", true)]
+        );
+        assert!(s.injector.injected.is_empty());
+    }
+
+    #[test]
+    fn a_command_word_sent_to_factory_is_an_idea_not_a_key() {
+        let (mut s, sent) = factory_session(FakeStt::ok("stop"), vec![], Ok("Sent".to_string()));
+        s.policy.command_target = Some(devtext::Target::Agent);
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.pressed.is_empty());
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_idea_sent_to_factory_from_a_terminal_is_not_shaped_as_a_command() {
+        let (mut s, sent) = factory_session(
+            FakeStt::ok("Git push dash m appstate.rs"),
+            vec![],
+            Ok("Sent".to_string()),
+        );
+        s.policy.terminal = terminal(devtext::Target::Shell);
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(
+            *sent.lock().expect("sent lock"),
+            vec!["Git push dash m appstate.rs.".to_string()]
+        );
+    }
+
+    #[test]
+    fn names_are_corrected_after_the_dictionary_and_before_polish() {
+        // The dictionary turns "geek buy" into "geek bye"; the hint joins
+        // that into the project's name; polish sees the result.
+        let spy = SpyPolisher::default();
+        let seen = std::sync::Arc::clone(&spy.seen);
+        let mut s = session_with(
+            loud(3),
+            FakeStt::ok("open the geek buy repo"),
+            true,
+            dict("buy", "bye"),
+            spy,
+        );
+        s.policy.names = vec![hints::Hint::project("geek-bye")];
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(
+            *seen.lock().expect("spy lock"),
+            vec![("open the geek-bye repo".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn names_are_corrected_before_a_command_is_shaped_for_the_shell() {
+        let stt = FakeStt::ok("Git checkout kee bye");
+        let mut s = session(loud(1), stt, true, vec![]);
+        s.policy.terminal = terminal(devtext::Target::Shell);
+        s.policy.names = vec![hints::Hint::project("keebye")];
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec!["git checkout keebye".to_string()]);
+    }
+
+    #[test]
+    fn a_voice_snippet_is_not_touched_by_names() {
+        let mut s = session(loud(16000), FakeStt::ok("geek bye"), true, vec![]);
+        s.policy.snippets = vec![("geek bye".into(), "geek bye, literally".into())];
+        s.policy.names = vec![hints::Hint::project("geek-bye")];
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec!["geek bye, literally"]);
+    }
+
+    #[test]
+    fn prose_is_followed_by_one_space_and_nothing_else_is() {
+        assert_eq!(spaced_for_paste("Hello there."), "Hello there. ");
+        assert_eq!(spaced_for_paste("already spaced "), "already spaced ");
+        assert_eq!(spaced_for_paste("line\n"), "line\n");
+        assert_eq!(spaced_for_paste(""), "");
+    }
+
+    /// Records which entry point the session used for each insertion.
+    #[derive(Default)]
+    struct KindInjector(std::rc::Rc<std::cell::RefCell<Vec<(&'static str, String)>>>);
+    impl Injector for KindInjector {
+        fn inject(&mut self, text: &str, _: Option<DictationMetrics>, _: bool) {
+            self.0.borrow_mut().push(("exact", text.to_string()));
+        }
+        fn inject_prose(&mut self, text: &str, _: Option<DictationMetrics>, _: bool) {
+            self.0.borrow_mut().push(("prose", text.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_sentence_is_prose_but_a_snippet_and_a_shell_command_are_exact() {
+        let run = |heard: &str, snippets: Vec<(String, String)>, shell: bool| {
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let mut s = Session::new(
+                FakeRecorder {
+                    samples: loud(32_000),
+                    ..Default::default()
+                },
+                FakeStt::ok(heard),
+                KindInjector(std::rc::Rc::clone(&seen)),
+                FakeUi::default(),
+                FakePolicy {
+                    snippets,
+                    enhancement_enabled: false,
+                    dictionary: vec![],
+                    terminal: shell.then(|| devtext::Context {
+                        target: devtext::Target::Shell,
+                        files: vec![],
+                    }),
+                    command_target: None,
+                    names: Vec::new(),
+                    begun: 0,
+                    no_preview: false,
+                },
+                RuleBasedPolisher,
+            );
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            let got = seen.borrow().clone();
+            got
+        };
+        assert_eq!(
+            run("hello world", vec![], false),
+            vec![("prose", "hello world".to_string())]
+        );
+        assert_eq!(
+            run("Git status", vec![], true),
+            vec![("exact", "git status".to_string())]
+        );
+        assert_eq!(
+            run(
+                "my reply",
+                vec![("my reply".to_string(), "Thanks!".to_string())],
+                false
+            ),
+            vec![("exact", "Thanks!".to_string())]
+        );
+    }
+
+    fn dict(k: &str, v: &str) -> Vec<(String, String)> {
+        vec![(k.to_string(), v.to_string())]
+    }
+
+    #[test]
+    fn start_recording_starts_recorder_and_shows_recording() {
+        let mut s = session(loud(3), FakeStt::ok(""), false, vec![]);
+        s.handle(Cmd::StartRecording);
+
+        assert_eq!(s.recorder.start_calls, 1);
+        assert_eq!(s.state(), PillState::Recording);
+        assert_eq!(s.ui.states, vec![PillState::Recording]);
+    }
+
+    #[test]
+    fn stop_and_insert_with_enhancement_applies_dictionary_then_cleanup() {
+        // raw "hello world" → dict world→World → "hello World" → cleanup → "Hello World."
+        let mut s = session(
+            loud(3),
+            FakeStt::ok("hello world"),
+            true,
+            dict("world", "World"),
+        );
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(s.stt.transcribe_calls, 1);
+        assert_eq!(s.injector.injected, vec!["Hello World.".to_string()]);
+        assert_eq!(s.state(), PillState::Idle);
+        assert_eq!(
+            s.ui.states,
+            vec![
+                PillState::Recording,
+                PillState::Transcribing,
+                PillState::Injecting,
+                PillState::Idle,
+            ]
+        );
+    }
+
+    #[test]
+    fn stop_and_insert_without_enhancement_applies_dictionary_only() {
+        // raw "hello world" → dict world→World → "hello World"; cleanup skipped.
+        let mut s = session(
+            loud(3),
+            FakeStt::ok("hello world"),
+            false,
+            dict("world", "World"),
+        );
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(s.injector.injected, vec!["hello World".to_string()]);
+        assert_eq!(s.state(), PillState::Idle);
+    }
+
+    #[test]
+    fn product_names_are_corrected_without_any_user_entry() {
+        // Verbatim from the owner's demo, 25 Nov 2026.
+        let stt = FakeStt::ok("review the fixes that Cloud Call did on A factory");
+        let mut s = session(loud(3), stt, false, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(
+            s.injector.injected,
+            vec!["review the fixes that Claude Code did on AI Factory".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_user_dictionary_beats_the_product_lexicon() {
+        let stt = FakeStt::ok("my cat kibi");
+        let mut s = session(loud(3), stt, false, dict("kibi", "Kibi"));
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec!["my cat Kibi".to_string()]);
+    }
+
+    #[test]
+    fn cancel_stops_recorder_without_transcribing_or_injecting() {
+        let mut s = session(loud(3), FakeStt::ok("hello"), true, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::Cancel);
+
+        assert_eq!(s.recorder.stop_calls, 1);
+        assert_eq!(s.stt.transcribe_calls, 0);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(s.state(), PillState::Idle);
+    }
+
+    #[test]
+    fn synchronous_stt_rejects_producer_gestures_and_recovers_after_panic() {
+        use crate::admission::Admission;
+        use std::sync::Arc;
+        for panic in [false, true] {
+            let admission = Arc::new(Admission::default());
+            admission.release();
+            let producer = admission.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = session(loud(1), FakeStt::ok("hello"), false, vec![]);
+            s.stt.during_transcribe = Some(Box::new(move || {
+                for cmd in [Cmd::StartRecording, Cmd::StopAndInsert] {
+                    if producer.admit(cmd) {
+                        tx.send(cmd).unwrap();
+                    }
+                }
+                assert!(producer.reserve_update().is_none());
+                assert!(!panic, "STT panic");
+            }));
+            assert!(admission.admit(Cmd::StartRecording));
+            assert!(s.handle_admitted(Cmd::StartRecording, &admission));
+            assert!(admission.admit(Cmd::StopAndInsert));
+            assert_eq!(s.handle_admitted(Cmd::StopAndInsert, &admission), !panic);
+            assert!(
+                rx.try_recv().is_err(),
+                "rejected gestures must never enter queue"
+            );
+            assert_eq!(s.state(), PillState::Idle);
+            assert_eq!(admission.state(), "idle");
+            assert_eq!(s.injector.injected.len(), usize::from(!panic));
+            assert!(admission.admit(Cmd::StartRecording));
+            assert!(s.handle_admitted(Cmd::StartRecording, &admission));
+            assert_eq!(s.state(), PillState::Recording);
+        }
+    }
+
+    #[test]
+    fn rekey_blocks_old_tap_after_cancel_until_retirement_or_failure_cleanup() {
+        use crate::admission::Admission;
+        for panics in [false, true] {
+            let a = Admission::default();
+            a.release();
+            let mut s = session(loud(1), FakeStt::ok("hello"), false, vec![]);
+            assert!(a.admit(Cmd::StartRecording));
+            s.handle_admitted(Cmd::StartRecording, &a);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _rekey = a.block_starts_for_rekey();
+                assert!(a.admit(Cmd::Cancel));
+                s.handle_admitted(Cmd::Cancel, &a);
+                assert_eq!(s.state(), PillState::Idle);
+                // Worker finished, but old tap hasn't been retired yet.
+                assert!(!a.gesture_allowed(false));
+                assert!(!a.admit(Cmd::StartRecording));
+                assert!(a.reserve_update().is_none());
+                assert_eq!(s.recorder.start_calls, 1);
+                assert!(!panics, "replacement failed during retirement");
+                // Same scope for successful retirement or a refused replacement
+                // that retains the old tap; reopening only happens on guard drop.
+            }));
+            assert_eq!(result.is_err(), panics);
+            assert!(a.admit(Cmd::StartRecording));
+            s.handle_admitted(Cmd::StartRecording, &a);
+            assert_eq!(s.recorder.start_calls, 2);
+        }
+    }
+
+    #[test]
+    fn rekey_completion_does_not_release_still_queued_cancel() {
+        let a = crate::admission::Admission::default();
+        a.release();
+        assert!(a.admit(Cmd::StartRecording));
+        let rekey = a.block_starts_for_rekey();
+        assert!(a.admit(Cmd::Cancel));
+        drop(rekey);
+        assert!(!a.admit(Cmd::StartRecording));
+        assert_eq!(a.state(), "transcribing");
+    }
+
+    #[test]
+    fn cancellation_enqueued_before_reserved_start_never_opens_microphone() {
+        let a = crate::admission::Admission::default();
+        a.release();
+        let mut s = session(loud(1), FakeStt::ok("hello"), false, vec![]);
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(a.admit(Cmd::Cancel));
+        // External cancellation won the channel send race against the native tap.
+        assert!(s.handle_admitted(Cmd::Cancel, &a));
+        assert!(a.reserve_update().is_none());
+        assert!(s.handle_admitted(Cmd::StartRecording, &a));
+        assert_eq!(s.recorder.start_calls, 0);
+        assert_eq!(s.stt.transcribe_calls, 0);
+        assert_eq!(a.state(), "idle");
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(s.handle_admitted(Cmd::StartRecording, &a));
+        assert_eq!(s.state(), PillState::Recording);
+    }
+
+    #[test]
+    fn queued_stop_survives_start_completion_and_failed_start() {
+        for fail_start in [false, true] {
+            let a = crate::admission::Admission::default();
+            let (tx, rx) = std::sync::mpsc::channel();
+            a.release();
+            for cmd in [Cmd::StartRecording, Cmd::StopAndInsert] {
+                assert!(a.admit(cmd));
+                tx.send(cmd).unwrap();
+            }
+            let mut s = session(loud(1), FakeStt::ok("hello"), false, vec![]);
+            s.recorder.fail_start = fail_start;
+            assert!(s.handle_admitted(rx.recv().unwrap(), &a));
+            assert_eq!(a.state(), "transcribing");
+            assert!(a.reserve_update().is_none());
+            assert!(!a.admit(Cmd::StartRecording));
+            assert!(s.handle_admitted(rx.recv().unwrap(), &a));
+            assert_eq!(a.state(), "idle");
+            assert_eq!(s.stt.transcribe_calls, usize::from(!fail_start));
+            assert_eq!(s.state(), PillState::Idle);
+        }
+    }
+
+    #[test]
+    fn busy_starts_are_rejected() {
+        for state in [
+            PillState::Transcribing,
+            PillState::Injecting,
+            PillState::Dispatching,
+        ] {
+            let mut s = session(loud(1), FakeStt::ok("hello"), false, vec![]);
+            s.state = state;
+            s.handle(Cmd::StartRecording);
+            assert_eq!(s.state(), state);
+            assert_eq!(s.recorder.start_calls, 0);
+        }
+    }
+
+    #[test]
+    fn microphone_failure_never_records_and_next_gesture_recovers() {
+        let mut s = session(loud(1), FakeStt::ok("hello"), false, vec![]);
+        s.recorder.fail_start = true;
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.state(), PillState::Idle);
+        assert_eq!(s.ui.states, vec![PillState::Idle]);
+        assert_eq!(s.ui.errors, vec!["No microphone"]);
+        assert_eq!(s.stt.transcribe_calls, 0);
+        assert!(s.injector.injected.is_empty());
+        s.recorder.fail_start = false;
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec!["hello"]);
+    }
+
+    #[test]
+    fn reset_stops_capture_returns_to_idle_and_allows_restart() {
+        // A panic mid-Recording is recovered by reset(): the in-flight capture
+        // is stopped/discarded, state returns to Idle, and the next hotkey
+        // press starts a fresh recording normally.
+        let mut s = session(loud(3), FakeStt::ok("hello"), false, vec![]);
+        s.handle(Cmd::StartRecording);
+        assert_eq!(s.state(), PillState::Recording);
+
+        s.reset();
+        assert_eq!(s.recorder.stop_calls, 1); // in-flight capture discarded
+        assert_eq!(s.stt.transcribe_calls, 0); // not transcribed
+        assert!(s.injector.injected.is_empty()); // not injected
+        assert_eq!(s.state(), PillState::Idle);
+
+        // A subsequent StartRecording works normally after the reset.
+        s.handle(Cmd::StartRecording);
+        assert_eq!(s.recorder.start_calls, 2);
+        assert_eq!(s.state(), PillState::Recording);
+    }
+
+    #[test]
+    fn stop_with_all_silence_skips_transcribe_and_inject() {
+        // All-zero samples hit the silence short-circuit: nothing is
+        // transcribed or injected and the session settles back at Idle.
+        let mut s = session(vec![0, 0, 0], FakeStt::ok("ignored"), true, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(s.stt.transcribe_calls, 0);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(s.state(), PillState::Idle);
+        assert_eq!(s.ui.states, vec![PillState::Recording, PillState::Idle]);
+    }
+
+    #[test]
+    fn polisher_receives_dictionary_applied_text() {
+        // The polisher must see the post-dictionary text ("hello World"), not the
+        // raw transcript, and the enhancement flag from the policy.
+        let spy = SpyPolisher::default();
+        let seen = std::sync::Arc::clone(&spy.seen);
+        let mut s = session_with(
+            loud(3),
+            FakeStt::ok("hello world"),
+            true,
+            dict("world", "World"),
+            spy,
+        );
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(
+            *seen.lock().expect("spy lock"),
+            vec![("hello World".to_string(), true)]
+        );
+        // SpyPolisher returns the input verbatim, so that is what gets injected.
+        assert_eq!(s.injector.injected, vec!["hello World".to_string()]);
+    }
+
+    #[test]
+    fn disabled_enhancement_leaves_dictionary_text_unchanged() {
+        // With enhancement off, RuleBasedPolisher must return the dictionary
+        // output verbatim (no cleanup capitalization/punctuation).
+        let mut s = session(
+            loud(3),
+            FakeStt::ok("hello world"),
+            false,
+            dict("world", "World"),
+        );
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(s.injector.injected, vec!["hello World".to_string()]);
+    }
+
+    #[test]
+    fn send_to_factory_dispatches_polished_text_instead_of_injecting() {
+        // Dictionary and polish still apply; the result goes to the dispatcher.
+        let (mut s, sent) = factory_session(
+            FakeStt::ok("hello world"),
+            dict("world", "World"),
+            Ok("Sent to Factory ✓".to_string()),
+        );
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle_for(Cmd::StopAndInsert, Gesture::Dictate);
+
+        assert_eq!(*sent.lock().unwrap(), vec!["Hello World.".to_string()]);
+        assert!(s.injector.injected.is_empty(), "nothing is pasted");
+        assert_eq!(s.ui.notices, vec!["Sent to Factory ✓".to_string()]);
+        assert!(s.ui.errors.is_empty());
+        assert_eq!(
+            s.ui.states,
+            vec![
+                PillState::Recording,
+                PillState::Transcribing,
+                PillState::Dispatching,
+                PillState::Idle,
+            ]
+        );
+    }
+
+    #[test]
+    fn dispatcher_error_shows_reason_and_never_injects() {
+        let (mut s, sent) = factory_session(
+            FakeStt::ok("an idea"),
+            vec![],
+            Err("Factory isn't running. Start it with: factory start".to_string()),
+        );
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(
+            s.ui.errors,
+            vec!["Factory isn't running. Start it with: factory start".to_string()]
+        );
+        assert!(s.ui.notices.is_empty());
+        assert_eq!(s.state(), PillState::Idle);
+    }
+
+    #[test]
+    fn plain_gesture_still_injects_with_a_dispatcher_installed() {
+        let (mut s, sent) = factory_session(FakeStt::ok("hello"), vec![], Ok("x".into()));
+        s.handle_for(Cmd::StartRecording, Gesture::Dictate);
+        s.handle(Cmd::StopAndInsert);
+
+        assert_eq!(s.injector.injected, vec!["Hello.".to_string()]);
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn gesture_is_latched_at_start_and_reset_by_the_next_start() {
+        let (mut s, sent) = factory_session(FakeStt::ok("one"), vec![], Ok("ok".into()));
+        // A redundant press while recording must not change the routing.
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle_for(Cmd::StartRecording, Gesture::Dictate);
+        s.recorder.samples = loud(3);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert!(s.injector.injected.is_empty());
+
+        // The next plain press dictates again.
+        s.recorder.samples = loud(3);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec!["One.".to_string()]);
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn busy_factory_start_is_rejected_and_never_reroutes_the_cycle() {
+        let (mut s, sent) = factory_session(FakeStt::ok("first"), vec![], Ok("ok".into()));
+        // A Factory press arrives while the first (plain) cycle transcribes.
+        s.handle(Cmd::StartRecording);
+        s.state = PillState::Transcribing;
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        assert_eq!(s.recorder.start_calls, 1, "busy start never opens the mic");
+        s.state = PillState::Recording;
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec!["First.".to_string()]);
+        assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(s.state(), PillState::Idle, "nothing replayed");
+    }
+
+    #[test]
+    fn admitted_start_latches_its_gesture() {
+        let (mut s, sent) = factory_session(FakeStt::ok("idea"), vec![], Ok("ok".into()));
+        let a = crate::admission::Admission::default();
+        a.release();
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(s.handle_admitted_for(Cmd::StartRecording, Gesture::SendToFactory, &a));
+        assert!(a.admit(Cmd::StopAndInsert));
+        assert!(s.handle_admitted(Cmd::StopAndInsert, &a));
+        assert_eq!(a.state(), "idle");
+        assert_eq!(*sent.lock().unwrap(), vec!["Idea.".to_string()]);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(s.state(), PillState::Idle);
+    }
+
+    #[test]
+    fn send_to_factory_without_a_dispatcher_refuses_instead_of_pasting() {
+        let mut s = session(loud(3), FakeStt::ok("idea"), false, vec![]);
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(s.ui.errors.len(), 1);
+        assert_eq!(s.state(), PillState::Idle);
+    }
+
+    #[test]
+    fn send_to_factory_silence_and_stt_errors_send_nothing() {
+        let (mut s, sent) = factory_session(FakeStt::err("boom"), vec![], Ok("ok".into()));
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.ui.errors, vec!["Couldn't transcribe: boom".to_string()]);
+
+        s.recorder.samples = vec![0, 0, 0];
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(s.state(), PillState::Idle);
+    }
+
+    #[test]
+    fn stt_error_surfaces_and_returns_to_idle_without_inject() {
+        let mut s = session(loud(3), FakeStt::err("boom"), true, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+
+        // An engine failure is reported however short the capture was.
+        assert_eq!(s.ui.errors, vec!["Couldn't transcribe: boom".to_string()]);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(s.state(), PillState::Idle);
+    }
+
+    /// Three seconds of the given sample: long enough to have been meant.
+    fn three_seconds(sample: i16) -> Vec<i16> {
+        vec![sample; 48_000]
+    }
+
+    #[test]
+    fn a_recording_of_silence_says_the_microphone_gave_no_sound() {
+        // Digital zero, and a dead input with a little electrical noise.
+        for sample in [0, 12] {
+            let mut s = session(three_seconds(sample), FakeStt::ok("ignored"), true, vec![]);
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.ui.errors, vec![NO_SOUND.to_string()], "sample {sample}");
+            assert_eq!(s.stt.transcribe_calls, 0);
+            assert!(s.injector.injected.is_empty());
+            assert_eq!(s.ui.states, vec![PillState::Recording, PillState::Idle]);
+        }
+    }
+
+    #[test]
+    fn sound_without_words_says_nothing_was_recognised() {
+        for heard in ["", "   "] {
+            let mut s = session(three_seconds(900), FakeStt::ok(heard), true, vec![]);
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.stt.transcribe_calls, 1);
+            assert_eq!(s.ui.errors, vec![NO_WORDS.to_string()]);
+            assert!(s.injector.injected.is_empty(), "nothing is inserted");
+            assert_eq!(
+                s.ui.states,
+                vec![
+                    PillState::Recording,
+                    PillState::Transcribing,
+                    PillState::Idle
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn an_engine_failure_is_told_apart_from_both() {
+        let mut s = session(
+            three_seconds(900),
+            FakeStt::err("model file is damaged"),
+            true,
+            vec![],
+        );
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(
+            s.ui.errors,
+            vec!["Couldn't transcribe: model file is damaged".to_string()]
+        );
+        assert_ne!(s.ui.errors[0], NO_SOUND);
+        assert_ne!(s.ui.errors[0], NO_WORDS);
+    }
+
+    #[test]
+    fn an_accidental_tap_shows_no_error_whatever_it_captured() {
+        // The pre-roll and just under 1.2 s after the key press.
+        let brief = PREROLL_SAMPLES + ACCIDENT_SAMPLES - 1;
+        for (sample, heard) in [(0, "ignored"), (900, ""), (900, " ")] {
+            let mut s = session(vec![sample; brief], FakeStt::ok(heard), true, vec![]);
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.ui.errors.is_empty(), "{sample} {heard:?}");
+            assert!(s.injector.injected.is_empty());
+            assert_eq!(s.state(), PillState::Idle);
+        }
+        // One sample more and it counts as meant.
+        let mut s = session(vec![0; brief + 1], FakeStt::ok(""), true, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.ui.errors, vec![NO_SOUND.to_string()]);
+    }
+
+    fn capture(samples: usize, open_ms: u64, chorded: bool) -> CapturedAudio {
+        CapturedAudio {
+            samples: vec![900; samples],
+            complete: true,
+            history_enabled_at_start: true,
+            open_ms,
+            chorded,
+        }
+    }
+
+    #[test]
+    fn the_preroll_does_not_count_towards_a_recording_being_meant() {
+        // A modifier shortcut held for 400 ms: with the 500 ms recorded
+        // before the press that is 0.9 s of audio, which used to be "meant".
+        let shortcut = PREROLL_SAMPLES + 400 * 16;
+        assert_eq!(shortcut, 14_400);
+        assert!(!meant(&capture(shortcut, 400, false)));
+        // Held a second, plus the whole tail: still a key being held.
+        assert!(!meant(&capture(
+            PREROLL_SAMPLES + 1_000 * 16 + crate::tail::TAIL_MS as usize * 16 - 1,
+            1_000,
+            false
+        )));
+        // 1.2 s after the press is the line, whatever the pre-roll was.
+        assert_eq!(ACCIDENT_SAMPLES, 19_200);
+        assert_eq!(ACCIDENT_SAMPLES, ACCIDENT_MS as usize * 16);
+        assert!(!meant(&capture(
+            PREROLL_SAMPLES + ACCIDENT_SAMPLES - 1,
+            0,
+            false
+        )));
+        assert!(meant(&capture(
+            PREROLL_SAMPLES + ACCIDENT_SAMPLES,
+            0,
+            false
+        )));
+        // The clock is not consulted while there is audio to go by.
+        assert!(!meant(&capture(100, 60_000, false)));
+    }
+
+    #[test]
+    fn a_recording_made_around_a_shortcut_is_never_meant() {
+        assert!(meant(&capture(48_000, 3_000, false)));
+        assert!(!meant(&capture(48_000, 3_000, true)));
+        assert!(!meant(&capture(0, 3_000, true)));
+    }
+
+    #[test]
+    fn a_shortcut_held_on_the_hotkey_shows_no_error() {
+        // Command-Tab held for three seconds with Command as the hotkey.
+        for (sample, heard) in [(900, ""), (0, "ignored")] {
+            let mut s = session(three_seconds(sample), FakeStt::ok(heard), true, vec![]);
+            s.recorder.chorded = true;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.ui.errors.is_empty(), "{sample} {heard:?}");
+            assert!(s.injector.injected.is_empty());
+            assert_eq!(s.state(), PillState::Idle);
+        }
+        // The same recording without the shortcut says what went wrong.
+        let mut s = session(three_seconds(900), FakeStt::ok(""), true, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.ui.errors, vec![NO_WORDS.to_string()]);
+    }
+
+    #[test]
+    fn a_capture_with_no_audio_at_all_says_the_microphone_gave_no_sound() {
+        // The stream delivered nothing for a hold long enough to be meant.
+        let mut s = session(Vec::new(), FakeStt::ok("ignored"), true, vec![]);
+        s.recorder.open_ms = 2_000;
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.ui.errors, vec![NO_SOUND.to_string()]);
+        assert_eq!(s.stt.transcribe_calls, 0);
+
+        // A brush of the key with no audio says nothing, as before.
+        let mut s = session(Vec::new(), FakeStt::ok("ignored"), true, vec![]);
+        s.recorder.open_ms = ACCIDENT_MS - 1;
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.ui.errors.is_empty());
+    }
+
+    #[test]
+    fn a_short_dictation_with_words_is_still_inserted() {
+        let mut s = session(vec![900; 4_000], FakeStt::ok("yes"), false, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec!["yes".to_string()]);
+        assert!(s.ui.errors.is_empty());
+    }
+
+    #[test]
+    fn nothing_recognised_sends_nothing_to_factory_either() {
+        let (mut s, sent) = factory_session(FakeStt::ok(""), vec![], Ok("ok".into()));
+        s.recorder.samples = three_seconds(900);
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(s.ui.errors, vec![NO_WORDS.to_string()]);
+        assert!(s.ui.notices.is_empty());
+    }
+
+    #[test]
+    fn words_heard_ahead_count_even_if_the_rest_is_empty() {
+        // The look kept a sentence; what followed transcribes to nothing.
+        let mut s = live_session(FakeStt::ok(""));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        keep_talking(&mut s);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, vec!["First one.".to_string()]);
+        assert!(s.ui.errors.is_empty());
+    }
+}
