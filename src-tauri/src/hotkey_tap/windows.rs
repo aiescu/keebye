@@ -1,0 +1,510 @@
+//! Windows global hotkey listener built on a `WH_KEYBOARD_LL` low-level
+//! keyboard hook.
+//!
+//! Mirrors the macOS CGEventTap design ([`super::macos`]): a dedicated thread
+//! installs the hook and runs a `GetMessageW` message loop (a low-level hook is
+//! delivered to the installing thread and only fires while that thread pumps
+//! messages). Key-down / key-up events for the configured hotkey are fed into
+//! [`HotkeyMachine`]; resulting [`Cmd`]s are forwarded to the caller via
+//! `on_cmd` (invoked on the hook thread). A ~100 ms `SetTimer` callback drives
+//! [`HotkeyMachine::tick`] for the max-utterance cap, exactly like the macOS
+//! `CFRunLoopTimer`.
+//!
+//! As on macOS, the machine is told before every hotkey event whether the key
+//! is held or tapped (`trigger`), and it hears about every other physical,
+//! non-modifier key going down so a shortcut on the hotkey is not taken for a
+//! tap. What it notices besides commands (`hotkey::Note`) goes to the caller
+//! through `on_note`, on the hook thread.
+//!
+//! Unlike macOS there is no mouse hook here: a click with the hotkey held is
+//! not reported. The machine's own limit on how long a tap may be held
+//! (`hotkey::TAP_MAX_HOLD`) is what keeps such a press from leaving a
+//! recording running; a quick Alt-click under the tap trigger still starts
+//! one, which the next tap or Escape ends. `docs/WINDOWS.md` lists it.
+//!
+//! Windows has no Fn/Globe key, so [`HotKey::Fn`] maps to **Right-Ctrl** here.
+//! See [`key_to_vk`] for the full mapping.
+//!
+//! ## State ownership
+//!
+//! A `WH_KEYBOARD_LL` hook proc is a bare `extern "system"` function with no
+//! user-data pointer, but it always runs on the thread that installed the hook.
+//! So the machine, the callback, and the hook/timer handles live in a
+//! thread-local ([`HOOK_STATE`]) owned entirely by the hook thread — the direct
+//! analogue of the macOS tap thread's `Rc<RefCell<..>>`, and likewise never
+//! crossing a thread boundary.
+
+use std::cell::RefCell;
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+use keebye_core::custom_hotkey::{ChordMachine, KeyEvent, Modifiers};
+use keebye_core::gesture::Modifiers as HeldModifiers;
+use keebye_core::hotkey::{Cmd, HotkeyMachine, Note, Trigger};
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, MapVirtualKeyW, MAPVK_VSC_TO_VK_EX, VK_ESCAPE, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetMessageW, KillTimer, PostThreadMessageW, SetTimer,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
+    MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+
+use super::{HotKey, TapError};
+
+/// Tick interval for the max-utterance cap timer, in milliseconds (matches the
+/// macOS arm's 100 ms `CFRunLoopTimer`).
+const TICK_INTERVAL_MS: u32 = 100;
+
+thread_local! {
+    /// Per-hook-thread state. `Some` only between [`install_hook`] and
+    /// [`teardown_hook`]. Accessed by the hook proc and the timer proc, both of
+    /// which run on this same thread, so a `RefCell` (not a `Mutex`) suffices.
+    static HOOK_STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
+}
+
+/// State owned by the hook thread. Never crosses a thread boundary.
+struct HookState {
+    machine: HotkeyMachine,
+    /// Polled between gestures; while it returns `false` the hotkey is passed
+    /// through to the focused app instead of being swallowed.
+    armed: Box<dyn Fn(bool) -> bool>,
+    on_cmd: Box<dyn Fn(Cmd, HeldModifiers) -> bool>,
+    /// Told what the machine noticed besides commands.
+    on_note: Box<dyn Fn(Note)>,
+    /// Hold or tap, asked before each hotkey event.
+    trigger: Box<dyn Fn() -> Trigger>,
+    /// Virtual-key code of the watched hotkey (see [`key_to_vk`]).
+    target_vk: u32,
+    custom: Option<ChordMachine>,
+    target_scan: u32,
+    /// Whether the hotkey is currently held, to swallow OS auto-repeat
+    /// `WM_KEYDOWN`s (modifier keys don't repeat, but a remapped normal key
+    /// would — this keeps `key_down` firing exactly once per physical press).
+    held: bool,
+    anchor: Instant,
+    hook: HHOOK,
+    /// Timer id from [`SetTimer`] (0 if the timer failed to install; the tick is
+    /// non-critical, so a failure degrades gracefully).
+    timer_id: usize,
+}
+
+impl HookState {
+    fn now_ms(&self) -> u64 {
+        self.anchor.elapsed().as_millis() as u64
+    }
+
+    /// Pass on what the last machine event gave to tell. Called before the
+    /// event's command is emitted: a stopping press has to be known before
+    /// the stop it leads to.
+    fn tell(&mut self) {
+        if let Some(note) = self.machine.take_note() {
+            (self.on_note)(note);
+        }
+    }
+
+    fn emit(&mut self, cmd: Cmd, held: HeldModifiers) {
+        if cmd != Cmd::None {
+            if !(self.on_cmd)(cmd, held) && cmd == Cmd::StartRecording {
+                self.machine.escape();
+            }
+        }
+    }
+
+    /// Handle one low-level keyboard event. Returns `true` to swallow it (so the
+    /// focused app never sees our hotkey / a cancelling Escape), mirroring the
+    /// macOS tap's `CallbackResult::Drop`.
+    fn handle_key(&mut self, wparam: WPARAM, lparam: LPARAM) -> bool {
+        // SAFETY: for a `WH_KEYBOARD_LL` hook with `code == HC_ACTION`, `lParam`
+        // points at a `KBDLLHOOKSTRUCT` owned by the OS for the duration of the
+        // call. We only read it.
+        let kbd = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let vk = kbd.vkCode;
+        let msg = wparam.0 as u32;
+        let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+        if let Some(custom) = &mut self.custom {
+            // LLKHF_INJECTED: never let SendInput/enigo trigger dictation.
+            if kbd.flags.0 & 0x10 != 0 {
+                return false;
+            }
+            if !is_down && !is_up {
+                return false;
+            }
+            if kbd.scanCode == self.target_scan && kbd.flags.0 & 0x01 == 0 {
+                // The hook runs before asynchronous state is updated for this
+                // terminal key. Modifier events have already been delivered.
+                let held = |key: i32| unsafe { GetAsyncKeyState(key) < 0 };
+                custom.set_trigger((self.trigger)());
+                return custom.key_event(
+                    KeyEvent {
+                        down: is_down,
+                        repeat: false,
+                        modifiers: Modifiers {
+                            ctrl: held(0xA2) || held(0xA3),
+                            alt: held(0xA4) || held(0xA5),
+                            shift: held(0xA0) || held(0xA1),
+                            meta: held(0x5B) || held(0x5C),
+                        },
+                        alt_graph: held(0xA5),
+                        now_ms: self.anchor.elapsed().as_millis() as u64,
+                    },
+                    &self.armed,
+                    |cmd| (self.on_cmd)(cmd, HeldModifiers::default()),
+                );
+            }
+            if is_down && vk == VK_ESCAPE.0 as u32 {
+                return custom.cancel(|cmd| (self.on_cmd)(cmd, HeldModifiers::default()));
+            }
+            return false;
+        }
+
+        if vk == self.target_vk {
+            if self.machine.is_active() && !(self.armed)(true) {
+                self.machine.escape();
+                self.held = false;
+            }
+            self.machine.set_trigger((self.trigger)());
+            if is_down {
+                // Swallow OS auto-repeat while already held; recording is running.
+                if self.held {
+                    return self.machine.is_active();
+                }
+                // Inert hotkey (dictation off, signed out, trial over): pass the
+                // key through rather than swallowing it. The swallow decision
+                // here happens before the caller's gate in `on_cmd`, so without
+                // this a gated-off Keebye would still eat the chosen key
+                // system-wide. Only checked between gestures — an in-flight
+                // gesture must run to completion.
+                if !self.machine.is_active() && !(self.armed)(false) {
+                    return false;
+                }
+                self.held = true;
+                let was_active = self.machine.is_active();
+                let now = self.now_ms();
+                let cmd = self.machine.key_down(now);
+                let is_active = self.machine.is_active();
+                self.tell();
+                self.emit(cmd, held_modifiers(self.target_vk, key_is_down));
+                return was_active || is_active;
+            }
+            if is_up {
+                self.held = false;
+                let was_active = self.machine.is_active();
+                let now = self.now_ms();
+                let cmd = self.machine.key_up(now);
+                let is_active = self.machine.is_active();
+                self.emit(cmd, HeldModifiers::default());
+                return was_active || is_active;
+            }
+            return false;
+        }
+
+        // Escape cancels an in-progress gesture (and is swallowed); outside a
+        // gesture it is none of our business.
+        if is_down && vk == VK_ESCAPE.0 as u32 {
+            if !self.machine.is_active() {
+                return false;
+            }
+            let cmd = self.machine.escape();
+            self.emit(cmd, HeldModifiers::default());
+            return true;
+        }
+
+        // Any other physical key pressed while the hotkey is down makes that
+        // press a shortcut, not a tap (see `HotkeyMachine::other_key`).
+        // Modifiers do not count, matching macOS where they are not key-downs,
+        // and neither do keys Keebye itself injects (LLKHF_INJECTED).
+        if is_down && !is_modifier_vk(vk) && kbd.flags.0 & 0x10 == 0 {
+            let cmd = self.machine.other_key();
+            self.tell();
+            self.emit(cmd, HeldModifiers::default());
+        }
+
+        false
+    }
+
+    /// Drive the max-utterance cap timer.
+    fn tick(&mut self) {
+        let now = self.now_ms();
+        if let Some(custom) = &mut self.custom {
+            custom.tick(now, |cmd| (self.on_cmd)(cmd, HeldModifiers::default()));
+            return;
+        }
+        let cmd = self.machine.tick(now);
+        self.emit(cmd, HeldModifiers::default());
+    }
+}
+
+/// Shift, Ctrl, Alt and Win, in their generic and left/right forms.
+fn is_modifier_vk(vk: u32) -> bool {
+    // VK_SHIFT..VK_MENU, VK_LWIN/VK_RWIN, VK_LSHIFT..VK_RMENU.
+    matches!(vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
+}
+
+/// Whether a virtual key is physically down right now.
+fn key_is_down(vk: u32) -> bool {
+    // SAFETY: plain state query; the high bit of the result means "down".
+    (unsafe { GetAsyncKeyState(vk as i32) } as u16) & 0x8000 != 0
+}
+
+/// Modifiers held alongside the hotkey (Alt stands in for Option). The hotkey's
+/// own key never counts — with Left Alt as the hotkey, only Right Alt is the
+/// Option modifier, and Right Ctrl (the Fn stand-in) never counts as Control.
+fn held_modifiers(target_vk: u32, down: impl Fn(u32) -> bool) -> HeldModifiers {
+    let any = |vks: [u32; 2]| vks.iter().any(|&vk| vk != target_vk && down(vk));
+    HeldModifiers {
+        option: any([VK_LMENU.0 as u32, VK_RMENU.0 as u32]),
+        control: any([VK_LCONTROL.0 as u32, VK_RCONTROL.0 as u32]),
+        shift: any([VK_LSHIFT.0 as u32, VK_RSHIFT.0 as u32]),
+    }
+}
+
+/// Handle to the running hook. Dropping it (or calling [`TapHandle::stop`])
+/// posts `WM_QUIT` to the hook thread's message loop and joins the thread.
+pub struct TapHandle {
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl TapHandle {
+    pub fn stop(self) {
+        // Drop impl does the work.
+    }
+}
+
+impl Drop for TapHandle {
+    fn drop(&mut self) {
+        // Break the `GetMessageW` loop; the thread then tears the hook down.
+        // SAFETY: FFI post to a thread we own; harmless if the thread already
+        // exited (the post simply fails).
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Spawn the low-level keyboard-hook listener thread for `key`.
+///
+/// `armed` is polled on the hook thread at the start of each gesture; while it
+/// returns `false` the hotkey is passed straight through to the focused app
+/// instead of being swallowed. `on_cmd` is called from the hook thread with
+/// every non-`None` command the hotkey machine produces. `trigger` is asked on
+/// the hook thread before each hotkey event whether the key is held or tapped.
+/// `on_note` is called on the hook thread with what the machine noticed
+/// besides commands. Blocks until the hook is installed (or fails).
+/// Windows has no Accessibility gate, so this never returns
+/// [`TapError::NotTrusted`]; a failed hook install returns
+/// [`TapError::CreateFailed`].
+pub fn spawn_tap(
+    key: HotKey,
+    armed: impl Fn(bool) -> bool + Send + 'static,
+    on_cmd: impl Fn(Cmd, HeldModifiers) -> bool + Send + 'static,
+    trigger: impl Fn() -> Trigger + Send + 'static,
+    on_note: impl Fn(Note) + Send + 'static,
+) -> Result<TapHandle, TapError> {
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, TapError>>();
+
+    let thread = thread::Builder::new()
+        .name("keebye-hotkey-hook".into())
+        .spawn(move || {
+            hook_thread(
+                key,
+                Box::new(armed),
+                Box::new(on_cmd),
+                Box::new(trigger),
+                Box::new(on_note),
+                ready_tx,
+            )
+        })
+        .map_err(|_| TapError::CreateFailed)?;
+
+    match ready_rx.recv() {
+        Ok(Ok(thread_id)) => Ok(TapHandle {
+            thread_id,
+            thread: Some(thread),
+        }),
+        Ok(Err(e)) => {
+            let _ = thread.join();
+            Err(e)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            Err(TapError::CreateFailed)
+        }
+    }
+}
+
+/// The hook thread: install the hook, report readiness, pump messages until
+/// `WM_QUIT`, then tear the hook down.
+fn hook_thread(
+    key: HotKey,
+    armed: Box<dyn Fn(bool) -> bool>,
+    on_cmd: Box<dyn Fn(Cmd, HeldModifiers) -> bool>,
+    trigger: Box<dyn Fn() -> Trigger>,
+    on_note: Box<dyn Fn(Note)>,
+    ready_tx: mpsc::Sender<Result<u32, TapError>>,
+) {
+    let thread_id = unsafe { GetCurrentThreadId() };
+    // SAFETY: installs the hook + timer on this thread and stores their handles
+    // in the thread-local. All FFI here targets the current thread only.
+    match unsafe { install_hook(key, armed, on_cmd, trigger, on_note) } {
+        Ok(()) => {
+            let _ = ready_tx.send(Ok(thread_id));
+        }
+        Err(e) => {
+            let _ = ready_tx.send(Err(e));
+            return;
+        }
+    }
+
+    // SAFETY: standard message-pump FFI; runs until `WM_QUIT`.
+    unsafe { run_message_loop() };
+
+    // SAFETY: removes the hook + timer installed above, on the same thread.
+    unsafe { teardown_hook() };
+}
+
+/// Map the platform-agnostic [`HotKey`] to a Windows virtual-key code.
+///
+/// Windows has no Fn/Globe key and no Command key, so:
+/// - [`HotKey::Fn`] → Right-Ctrl (the documented Fn→Right-Ctrl mapping),
+/// - [`HotKey::LeftCmd`] / [`HotKey::RightCmd`] → Left/Right-Win (closest
+///   physical position to the macOS Command keys),
+/// - [`HotKey::LeftOption`] / [`HotKey::RightOption`] → Left/Right-Alt.
+///
+// TODO(windows): verify on VM — Win as push-to-talk is swallowed by the hook
+// (return 1), so it should not open the Start menu, but confirm in practice.
+fn key_to_vk(key: HotKey) -> u32 {
+    match key {
+        HotKey::Custom(_) => 0,
+        HotKey::Fn => VK_RCONTROL.0 as u32,
+        HotKey::LeftCmd => VK_LWIN.0 as u32,
+        HotKey::RightCmd => VK_RWIN.0 as u32,
+        HotKey::LeftOption => VK_LMENU.0 as u32,
+        HotKey::RightOption => VK_RMENU.0 as u32,
+    }
+}
+
+/// Install the keyboard hook + tick timer and store the thread-local state.
+///
+/// # Safety
+/// Must be called on the hook thread; the installed hook and timer are torn down
+/// by [`teardown_hook`] on the same thread.
+unsafe fn install_hook(
+    key: HotKey,
+    armed: Box<dyn Fn(bool) -> bool>,
+    on_cmd: Box<dyn Fn(Cmd, HeldModifiers) -> bool>,
+    trigger: Box<dyn Fn() -> Trigger>,
+    on_note: Box<dyn Fn(Note)>,
+) -> Result<(), TapError> {
+    let hmodule = GetModuleHandleW(PCWSTR::null()).map_err(|_| TapError::CreateFailed)?;
+    let hinstance = HINSTANCE(hmodule.0);
+
+    let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), Some(hinstance), 0)
+        .map_err(|_| TapError::CreateFailed)?;
+
+    // Thread timer (null HWND + a TimerProc): WM_TIMER is posted to this thread's
+    // queue and the pump dispatches it to `tick_timer_proc`. Non-fatal on failure.
+    let timer_id = SetTimer(None, 0, TICK_INTERVAL_MS, Some(tick_timer_proc));
+
+    let (custom, target_scan) = match key {
+        HotKey::Custom(chord) => {
+            let scan = u32::from(chord.code.windows_scan_code());
+            let vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX);
+            (
+                Some(ChordMachine::new(chord, GetAsyncKeyState(vk as i32) < 0)),
+                scan,
+            )
+        }
+        _ => (None, 0),
+    };
+    HOOK_STATE.with(|cell| {
+        *cell.borrow_mut() = Some(HookState {
+            machine: HotkeyMachine::new(),
+            armed,
+            on_cmd,
+            on_note,
+            trigger,
+            target_vk: key_to_vk(key),
+            custom,
+            target_scan,
+            held: false,
+            anchor: Instant::now(),
+            hook,
+            timer_id,
+        });
+    });
+    Ok(())
+}
+
+/// Remove the hook + timer and drop the thread-local state.
+///
+/// # Safety
+/// Must be called on the hook thread that installed them.
+unsafe fn teardown_hook() {
+    HOOK_STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().take() {
+            if state.timer_id != 0 {
+                let _ = KillTimer(None, state.timer_id);
+            }
+            let _ = UnhookWindowsHookEx(state.hook);
+        }
+    });
+}
+
+/// Pump the hook thread's message queue until `WM_QUIT` (posted by
+/// [`TapHandle::drop`]) or a `GetMessageW` error.
+///
+/// # Safety
+/// Standard message-loop FFI; must run on the hook thread.
+unsafe fn run_message_loop() {
+    let mut msg = MSG::default();
+    loop {
+        // GetMessageW returns > 0 for a message, 0 on WM_QUIT, -1 on error.
+        let ret = GetMessageW(&mut msg, None, 0, 0);
+        if ret.0 <= 0 {
+            break;
+        }
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+/// The low-level keyboard hook procedure. Runs on the hook thread during message
+/// dispatch. Swallows the hotkey's own events (returns 1) when they are part of
+/// a gesture; otherwise passes them on via `CallNextHookEx`.
+unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let swallow = HOOK_STATE.with(|cell| match cell.borrow_mut().as_mut() {
+            Some(state) => state.handle_key(wparam, lparam),
+            None => false,
+        });
+        if swallow {
+            return LRESULT(1);
+        }
+    }
+    // The `hhk` argument is ignored by modern Windows; `None` is the documented
+    // call.
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+/// Timer callback driving [`HotkeyMachine::tick`] on the hook thread.
+unsafe extern "system" fn tick_timer_proc(_hwnd: HWND, _msg: u32, _id: usize, _time: u32) {
+    HOOK_STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.tick();
+        }
+    });
+}
