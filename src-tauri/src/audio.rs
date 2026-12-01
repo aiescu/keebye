@@ -1,0 +1,983 @@
+//! Microphone capture → 16 kHz mono `i16` ring buffer, with a level meter and
+//! device hot-swap handling.
+//!
+//! macOS mics only offer their native rate (typically 44.1/48 kHz) and cpal will
+//! **not** resample, so we resample to 16 kHz ourselves with [`rubato`]. The
+//! resampled `i16` samples are pushed into the shared [`RingBuffer`]; a throttled
+//! (~10 Hz) RMS level is emitted on `level_tx` to drive a UI meter.
+//!
+//! ## Thread & `!Send` ownership
+//!
+//! A cpal [`Stream`] is `!Send` on macOS, so it must be built, owned, and dropped
+//! on a single thread. We therefore spawn one dedicated **audio thread** that owns
+//! the stream for its whole lifetime. [`start_capture`] never moves a stream across
+//! threads: it hands the shared `ring`/`level_tx` to that thread, which builds the
+//! stream locally and reports the first build's success/failure back over a oneshot
+//! channel so the `anyhow::Result` return stays honest. [`CaptureHandle`] holds only
+//! a stop flag and the join handle (both `Send`), never the stream.
+//!
+//! ## The gate
+//!
+//! The stream runs all the time; [`MicGate`] says which of it is a recording.
+//! The session worker opens it, the hotkey tap marks the key coming up, and
+//! this module's callback asks it about every chunk and reports each chunk's
+//! loudness to it. After a release the gate keeps accepting for a short tail
+//! and then refuses by itself (see `keebye_core::tail`), so the callback
+//! needs no timer of its own: it only supplies the time, from [`clock_ms`].
+//!
+//! ## Hot-swap
+//!
+//! cpal exposes no device-change notification, so the audio thread watches
+//! for a change itself and rebuilds the stream when it sees one:
+//!
+//! 1. the stream's `error_callback` sets a rebuild flag (fires on disconnect),
+//!    acted on within 100 ms;
+//! 2. on macOS, the system's default input device id and that device's
+//!    sample rate are read every 100 ms ([`QuickId`]: two CoreAudio property
+//!    reads, tens of microseconds). Two devices with the same name have
+//!    different ids, and a device switched to another rate keeps its id but
+//!    not its rate, so both are seen;
+//! 3. the default device's whole [`Signature`] (also its name, channel count
+//!    and sample format, through cpal) is compared with the one the stream
+//!    was built on: every second where there is no quick id, every five
+//!    seconds where there is, because asking cpal costs tens of
+//!    milliseconds;
+//! 4. when a recording starts, [`CaptureHandle::ensure_current`] has the
+//!    thread run the quick check at once and waits for it, so a recording
+//!    that begins inside the 100 ms window is not made on a device that is
+//!    no longer the default. The pre-roll keeps rolling meanwhile; the gate
+//!    opens after the check. If there is no stream at that moment (a
+//!    rebuild failed, say because the microphone was unplugged) the check
+//!    tries to build one, and answers [`StreamCheck::NoStream`] if it still
+//!    cannot: the recording is then refused with [`NO_MICROPHONE`] instead
+//!    of starting over a capture that delivers nothing.
+//!
+//! What is still not handled, on purpose rather than by a risky rewrite:
+//!
+//! - There is no CoreAudio property listener. A swap *during* a recording is
+//!   seen up to 100 ms late on macOS. Until then audio comes from the old
+//!   device, or from nowhere if it is gone.
+//! - A rebuild takes as long as opening the new device takes, and nothing is
+//!   captured meanwhile. The loss is counted, so the recording in flight is
+//!   marked incomplete; it is not hidden. A rebuilt stream starts with an
+//!   empty pre-roll, so the first word right after a swap can be clipped.
+//! - Off macOS there is no quick id. A change is seen up to a second late,
+//!   a recording's start checks nothing, and two devices with the same name
+//!   and the same format are still indistinguishable.
+//! - A change of channel count or sample format alone, with the same device
+//!   and rate, waits for the slow comparison (up to five seconds on macOS).
+//! - There is no choosing a microphone in the app: capture always follows
+//!   the system default.
+//!
+//! ## Letting the microphone go when idle
+//!
+//! With the `mic_idle_release` setting on (the default), the audio thread
+//! drops the stream after five minutes without a recording, so macOS stops
+//! showing the microphone as in use (`keebye_core::mic_idle` decides). The
+//! next recording's [`CaptureHandle::ensure_current`] builds it again before
+//! the gate opens; that recording has no pre-roll, and may lose the first
+//! fraction of a second while the device opens. Turning the setting off
+//! reopens a released stream at once. The setting is read live from
+//! [`set_idle_release`]. A release or a reopen is not a loss event.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Context, Result};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{Device, SampleFormat, Stream};
+
+/// The default device's human-readable name, if resolvable.
+///
+/// cpal 0.18 exposes the name via `Device::description()` rather than a `name()`
+/// method. One part of the [`Signature`] compared by the hot-swap poll.
+fn device_name(device: &Device) -> Option<String> {
+    device.description().ok().map(|d| d.name().to_string())
+}
+
+/// What the system itself says the default input is: cheap to read, and
+/// enough to tell one device from another of the same name, and one sample
+/// rate from another on the same device. macOS only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct QuickId {
+    device: u32,
+    /// The device's nominal sample rate in Hz; 0 if it would not say.
+    rate: u32,
+}
+
+/// What identifies the input a stream was built on. When the default input
+/// no longer matches it, the stream is rebuilt.
+#[derive(Debug, Clone, PartialEq)]
+struct Signature {
+    quick: Option<QuickId>,
+    name: Option<String>,
+    sample_rate: usize,
+    channels: usize,
+    format: SampleFormat,
+}
+
+/// The signature of `device` as the default input, with the configuration a
+/// stream on it would use.
+fn signature_of(device: &Device, config: &cpal::SupportedStreamConfig) -> Signature {
+    Signature {
+        quick: quick_id(),
+        name: device_name(device),
+        sample_rate: config.sample_rate() as usize,
+        channels: config.channels() as usize,
+        format: config.sample_format(),
+    }
+}
+
+/// The signature of the current default input, or `None` when there is no
+/// default input or it cannot be asked for its configuration.
+fn default_signature(host: &cpal::Host) -> Option<Signature> {
+    let device = host.default_input_device()?;
+    let config = device.default_input_config().ok()?;
+    Some(signature_of(&device, &config))
+}
+
+/// Whether the stream has to be rebuilt, given the signature it was `built`
+/// on (`None`: there is no stream) and the default input `now`.
+///
+/// No default input at all is not a reason: there is nothing to build on,
+/// and the stream that exists is left alone until it reports an error.
+fn needs_rebuild(built: Option<&Signature>, now: Option<&Signature>, stream_error: bool) -> bool {
+    if stream_error {
+        return true;
+    }
+    match (built, now) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(built), Some(now)) => built != now,
+    }
+}
+
+/// The cheap check between full ones: the system's default input is known
+/// and is not what the stream was built on.
+fn quick_changed(built: Option<&Signature>, now: Option<QuickId>) -> bool {
+    matches!((built.and_then(|b| b.quick), now), (Some(built), Some(now)) if built != now)
+}
+
+/// Whether the cheap check has to rebuild. As [`quick_changed`], and also
+/// when a recording is `starting` with no stream at all: it must not wait
+/// for the next full comparison to find that out.
+fn quick_needs_rebuild(
+    built: Option<&Signature>,
+    now: Option<QuickId>,
+    stream_error: bool,
+    starting: bool,
+) -> bool {
+    stream_error || (starting && built.is_none()) || quick_changed(built, now)
+}
+
+/// What a recording's start learned from [`CaptureHandle::ensure_current`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamCheck {
+    /// A stream is running on the current default input.
+    Live,
+    /// There is no stream, and building one just failed.
+    NoStream,
+    /// The audio thread did not answer in time. The recording starts anyway
+    /// and the thread's own polling catches a changed device.
+    Late,
+}
+
+impl StreamCheck {
+    /// From what the audio thread answered (`Some(live)`), or its silence.
+    fn of(answer: Option<bool>) -> StreamCheck {
+        match answer {
+            Some(true) => StreamCheck::Live,
+            Some(false) => StreamCheck::NoStream,
+            None => StreamCheck::Late,
+        }
+    }
+}
+
+/// Why a recording did not start when there is no stream to record from.
+pub const NO_MICROPHONE: &str =
+    "No microphone to record from. Check that one is connected and selected in System Settings.";
+
+/// How long between full comparisons: [`DEVICE_POLL`] where only they can
+/// see a change, [`SLOW_POLL`] where the quick check already sees most.
+fn full_check_interval(built: Option<&Signature>) -> Duration {
+    match built.and_then(|b| b.quick) {
+        Some(_) => SLOW_POLL,
+        None => DEVICE_POLL,
+    }
+}
+
+/// One fixed-size CoreAudio property of `object`, or `None` if the system
+/// refuses or answers with another size.
+#[cfg(target_os = "macos")]
+fn audio_property<T: Copy + Default>(object: u32, selector: &[u8; 4]) -> Option<T> {
+    #[repr(C)]
+    struct Address {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectGetPropertyData(
+            object: u32,
+            address: *const Address,
+            qualifier_size: u32,
+            qualifier: *const std::ffi::c_void,
+            size: *mut u32,
+            data: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    // kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain.
+    let address = Address {
+        selector: u32::from_be_bytes(*selector),
+        scope: u32::from_be_bytes(*b"glob"),
+        element: 0,
+    };
+    let wanted = std::mem::size_of::<T>() as u32;
+    let mut size = wanted;
+    let mut value = T::default();
+    // SAFETY: a property read into a value we own, `size` telling the system
+    // how many bytes it may write; `T` is plain data. Nothing is retained.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            &address,
+            0,
+            std::ptr::null(),
+            &mut size,
+            (&mut value as *mut T).cast(),
+        )
+    };
+    (status == 0 && size == wanted).then_some(value)
+}
+
+/// The system's default input device and its sample rate.
+#[cfg(target_os = "macos")]
+fn quick_id() -> Option<QuickId> {
+    // <CoreAudio/AudioHardware.h>: kAudioObjectSystemObject is 1,
+    // kAudioHardwarePropertyDefaultInputDevice is 'dIn ' (an AudioDeviceID,
+    // a u32, where 0 means none), kAudioDevicePropertyNominalSampleRate is
+    // 'nsrt' (a Float64).
+    let device = audio_property::<u32>(1, b"dIn ").filter(|&id| id != 0)?;
+    let rate = audio_property::<f64>(device, b"nsrt").map_or(0, |hz| hz.round() as u32);
+    Some(QuickId { device, rate })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn quick_id() -> Option<QuickId> {
+    None
+}
+use rubato::{FftFixedIn, Resampler};
+
+use keebye_core::mic_idle::{warmth, Warmth};
+use keebye_core::ring::RingBuffer;
+use keebye_core::tail::MicGate;
+use keebye_core::vad::rms;
+
+/// Whether an idle stream is released (`mic_idle_release`). Read by the
+/// audio thread every slice, so a settings change applies without a restart.
+static IDLE_RELEASE: AtomicBool = AtomicBool::new(true);
+
+/// Set whether the microphone is released after five idle minutes.
+pub fn set_idle_release(on: bool) {
+    IDLE_RELEASE.store(on, Ordering::SeqCst);
+}
+
+/// Milliseconds on the one clock the [`MicGate`] is driven by. The hotkey
+/// tap stamps a release with it and the capture callback every chunk, so
+/// both must read the same clock.
+pub fn clock_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Target sample rate of the ring buffer / STT pipeline.
+const TARGET_RATE: usize = 16_000;
+/// Fixed input chunk (frames) fed to `FftFixedIn`. Small enough to keep latency
+/// low, large enough to amortize FFT overhead across cpal callbacks.
+const CHUNK_IN: usize = 1024;
+/// Level-meter cadence: emit at most one RMS reading per this interval (~10 Hz).
+const LEVEL_INTERVAL: Duration = Duration::from_millis(100);
+/// How often the hot-swap watcher compares the default input device's full
+/// signature with the one the stream was built on, where that is the only
+/// way to see a change.
+const DEVICE_POLL: Duration = Duration::from_secs(1);
+/// The same, where the quick check runs every slice and the full comparison
+/// is only for what the quick one cannot see.
+const SLOW_POLL: Duration = Duration::from_secs(5);
+/// How often the watcher wakes for the cheap checks: the stream's error flag,
+/// the quick id, and whether it has been told to stop.
+const WATCH_SLICE: Duration = Duration::from_millis(100);
+/// Rolling pre-roll retained ahead of a keypress. Because the mic is kept warm
+/// (the stream runs continuously), the audio from just *before* the user presses
+/// the hotkey is flushed into the utterance on record-start, so the first word is
+/// never clipped by mic cold-start latency.
+///
+/// 500 ms. The length lives in the core because the session also needs it,
+/// to tell an accidental tap from a real recording.
+const PREROLL_SAMPLES: usize = keebye_core::session::PREROLL_SAMPLES;
+
+/// Live capture session. Dropping or calling [`CaptureHandle::stop`] tears the
+/// audio thread (and its stream) down cleanly.
+pub struct CaptureHandle {
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+    /// Asks the audio thread for the quick device check now; it answers on
+    /// the sender it is handed once the check (and any rebuild) is done,
+    /// with whether a stream is running.
+    check: Sender<Sender<bool>>,
+}
+
+impl CaptureHandle {
+    /// Make sure the stream is on the current default input before a
+    /// recording starts: have the audio thread run its quick check now and,
+    /// if the default changed, or there is no stream, rebuild. Waits at most
+    /// `patience` for it. A recording that starts after [`StreamCheck::Late`]
+    /// is caught by the thread's own polling. Where there is no quick id
+    /// (off macOS) only the missing stream is looked for.
+    pub fn ensure_current(&self, patience: Duration) -> StreamCheck {
+        let (done_tx, done_rx) = mpsc::channel();
+        let answer = self
+            .check
+            .send(done_tx)
+            .ok()
+            .and_then(|()| done_rx.recv_timeout(patience).ok());
+        StreamCheck::of(answer)
+    }
+
+    /// Signals the audio thread to stop, drops the stream, and joins the thread.
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            // The thread only sleeps in short (<=100 ms) increments, so this
+            // returns promptly. Ignore a poisoned/panicked thread on shutdown.
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for CaptureHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Opens the default input device and captures audio continuously (a **warm
+/// mic**): it resamples to 16 kHz mono `i16` and keeps a rolling pre-roll at all
+/// times, but only accumulates into `ring` (and emits levels on `level_tx`) while
+/// `gate` accepts it. When the gate opens the pre-roll is flushed into `ring`
+/// so the word spoken just before the keypress is not clipped. See the module
+/// docs for the threading model.
+pub fn start_capture(
+    ring: Arc<Mutex<RingBuffer>>,
+    level_tx: Sender<f32>,
+    gate: Arc<MicGate>,
+) -> Result<CaptureHandle> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+
+    // Oneshot: the audio thread reports the *first* build's outcome so the initial
+    // failure surfaces as this function's Err rather than being swallowed.
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+    let (check_tx, check_rx) = mpsc::channel::<Sender<bool>>();
+
+    let join = thread::Builder::new()
+        .name("keebye-audio".into())
+        .spawn(move || audio_thread(ring, level_tx, gate, stop_thread, ready_tx, check_rx))
+        .context("spawn audio thread")?;
+
+    match ready_rx.recv() {
+        Ok(Ok(())) => Ok(CaptureHandle {
+            stop,
+            join: Some(join),
+            check: check_tx,
+        }),
+        Ok(Err(e)) => {
+            // First build failed: the thread has already exited.
+            let _ = join.join();
+            Err(anyhow!(e))
+        }
+        Err(_) => {
+            let _ = join.join();
+            Err(anyhow!("audio thread exited before reporting first build"))
+        }
+    }
+}
+
+/// Owns the cpal stream for the session's lifetime, rebuilding it on hot-swap.
+fn audio_thread(
+    ring: Arc<Mutex<RingBuffer>>,
+    level_tx: Sender<f32>,
+    gate: Arc<MicGate>,
+    stop: Arc<AtomicBool>,
+    ready_tx: Sender<Result<(), String>>,
+    check_rx: mpsc::Receiver<Sender<bool>>,
+) {
+    let host = cpal::default_host();
+    let rebuild = Arc::new(AtomicBool::new(false));
+
+    // Initial build. Report the outcome exactly once.
+    let mut current: Option<(Stream, Signature)> =
+        match build_stream(&host, &ring, &level_tx, &gate, &rebuild) {
+            Ok(built) => {
+                let _ = ready_tx.send(Ok(()));
+                Some(built)
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(format!("{e:#}")));
+                return;
+            }
+        };
+    let mut last_full_check = Instant::now();
+    // The stream was dropped on purpose after an idle spell (see the module
+    // docs); no device checks run until it is wanted again.
+    let mut released = false;
+    // When the gate was last seen open, or a recording last asked.
+    let mut last_active = Instant::now();
+
+    while !stop.load(Ordering::SeqCst) {
+        // Wake every slice for the cheap checks and the stop flag, or at once
+        // when a recording is about to start and wants them now.
+        let asked = match check_rx.recv_timeout(WATCH_SLICE) {
+            Ok(done) => Some(done),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            // The handle is gone; `stop` is set or about to be.
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+
+        let recording = asked.is_some() || gate.is_open();
+        if recording {
+            last_active = Instant::now();
+        }
+        let idle_ms = last_active.elapsed().as_millis() as u64;
+        let mut reopened = false;
+        match warmth(
+            IDLE_RELEASE.load(Ordering::SeqCst),
+            released,
+            recording,
+            idle_ms,
+        ) {
+            Warmth::Keep => {}
+            Warmth::Release => {
+                current = None;
+                released = true;
+                rebuild.store(false, Ordering::SeqCst);
+            }
+            Warmth::Reopen => {
+                released = false;
+                reopened = true;
+                last_active = Instant::now();
+                last_full_check = Instant::now();
+                rebuild.store(false, Ordering::SeqCst);
+                match build_stream(&host, &ring, &level_tx, &gate, &rebuild) {
+                    Ok(built) => current = Some(built),
+                    // Not released any more: the hot-swap checks retry.
+                    Err(e) => eprintln!("keebye audio: reopening the microphone failed: {e:#}"),
+                }
+            }
+        }
+        if released {
+            if let Some(done) = asked {
+                let _ = done.send(current.is_some());
+            }
+            continue;
+        }
+
+        let built = current.as_ref().map(|(_, signature)| signature);
+        let stream_error = rebuild.swap(false, Ordering::SeqCst);
+        // A start is never made to wait for the full comparison.
+        let full = asked.is_none() && last_full_check.elapsed() >= full_check_interval(built);
+        let changed = if reopened {
+            // Just built (or just failed to build) on the current default; a
+            // failure is retried by the next slice's checks.
+            asked.is_some() && current.is_none()
+        } else if full {
+            last_full_check = Instant::now();
+            needs_rebuild(built, default_signature(&host).as_ref(), stream_error)
+        } else {
+            quick_needs_rebuild(built, quick_id(), stream_error, asked.is_some())
+        };
+
+        if changed {
+            // A reopen that failed and is retried for a waiting recording
+            // lost nothing: there was no stream to lose audio from.
+            if !reopened {
+                ring.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .loss_events()
+                    .fetch_add(1, Ordering::SeqCst);
+            }
+            // Drop the old stream first (frees the device) before rebuilding.
+            current = None;
+            match build_stream(&host, &ring, &level_tx, &gate, &rebuild) {
+                Ok(built) => current = Some(built),
+                Err(e) => {
+                    // Transient during a swap; the next full check retries
+                    // (with no stream, that is a second away).
+                    eprintln!("keebye audio: rebuild failed, retrying: {e:#}");
+                }
+            }
+        }
+        if let Some(done) = asked {
+            let _ = done.send(current.is_some());
+        }
+    }
+
+    // Explicitly drop the stream on this thread before exiting.
+    drop(current);
+}
+
+/// Builds and starts an input stream on the default device, returning it with
+/// the [`Signature`] of what it was built on (for hot-swap comparison).
+fn build_stream(
+    host: &cpal::Host,
+    ring: &Arc<Mutex<RingBuffer>>,
+    level_tx: &Sender<f32>,
+    gate: &Arc<MicGate>,
+    rebuild: &Arc<AtomicBool>,
+) -> Result<(Stream, Signature)> {
+    let device = host
+        .default_input_device()
+        .ok_or_else(|| anyhow!("no default input device"))?;
+
+    let supported = device
+        .default_input_config()
+        .context("query default input config")?;
+    let signature = signature_of(&device, &supported);
+    let sample_rate = supported.sample_rate() as usize;
+    let channels = supported.channels() as usize;
+    let format = supported.sample_format();
+    let config = supported.config();
+
+    let mut pipe = Pipe::new(
+        sample_rate,
+        channels,
+        Arc::clone(ring),
+        level_tx.clone(),
+        Arc::clone(gate),
+    )?;
+
+    let losses = Arc::clone(&pipe.loss_events);
+    let err_flag = Arc::clone(rebuild);
+    let err_cb = move |err| {
+        eprintln!("keebye audio: stream error: {err}");
+        losses.fetch_add(1, Ordering::SeqCst);
+        err_flag.store(true, Ordering::SeqCst);
+    };
+
+    let stream = match format {
+        SampleFormat::F32 => device.build_input_stream(
+            &config,
+            move |data: &[f32], _: &_| pipe.feed_f32(data),
+            err_cb,
+            None,
+        ),
+        SampleFormat::I16 => device.build_input_stream(
+            &config,
+            move |data: &[i16], _: &_| pipe.feed_i16(data),
+            err_cb,
+            None,
+        ),
+        SampleFormat::U16 => device.build_input_stream(
+            &config,
+            move |data: &[u16], _: &_| pipe.feed_u16(data),
+            err_cb,
+            None,
+        ),
+        other => return Err(anyhow!("unsupported input sample format: {other:?}")),
+    }
+    .context("build input stream")?;
+
+    stream.play().context("start input stream")?;
+    Ok((stream, signature))
+}
+
+/// Per-stream capture pipeline: interleaved device samples → mono f32 →
+/// fixed-chunk `rubato` resample → 16 kHz `i16` into the ring + throttled RMS.
+struct Pipe {
+    resampler: FftFixedIn<f32>,
+    /// Required fixed input frame count per `resampler.process` call.
+    required: usize,
+    /// Accumulates mono f32 between variable cpal callbacks and the fixed resampler.
+    in_buf: Vec<f32>,
+    channels: usize,
+    ring: Arc<Mutex<RingBuffer>>,
+    level_tx: Sender<f32>,
+    last_level: Instant,
+    loss_events: Arc<AtomicU64>,
+    /// Samples accumulate into `ring` (and levels emit) only while this
+    /// accepts them.
+    gate: Arc<MicGate>,
+    /// Rolling pre-roll of the most recent [`PREROLL_SAMPLES`] samples, flushed
+    /// into `ring` when the gate opens.
+    preroll: VecDeque<i16>,
+    /// Whether the gate was open at the last chunk, for edge detection.
+    was_recording: bool,
+}
+
+impl Pipe {
+    fn new(
+        sample_rate: usize,
+        channels: usize,
+        ring: Arc<Mutex<RingBuffer>>,
+        level_tx: Sender<f32>,
+        gate: Arc<MicGate>,
+    ) -> Result<Self> {
+        let resampler = FftFixedIn::<f32>::new(sample_rate, TARGET_RATE, CHUNK_IN, 1, 1)
+            .context("construct FftFixedIn resampler")?;
+        let required = resampler.input_frames_next();
+        let loss_events = ring.lock().unwrap_or_else(|p| p.into_inner()).loss_events();
+        Ok(Self {
+            loss_events,
+            resampler,
+            required,
+            in_buf: Vec::with_capacity(required * 4),
+            channels,
+            ring,
+            level_tx,
+            // Emit the first reading immediately once audio arrives.
+            last_level: Instant::now() - LEVEL_INTERVAL,
+            gate,
+            preroll: VecDeque::with_capacity(PREROLL_SAMPLES + 1),
+            was_recording: false,
+        })
+    }
+
+    /// Push `samples` into the shared ring, never blocking the RT audio callback
+    /// (see the note in [`Pipe::emit`]). The gate is asked under the ring lock,
+    /// with the recording's length, so its note of where the recording stood
+    /// at release lines up with what the worker later takes.
+    fn push_ring(&self, samples: &[i16]) {
+        let keep = |ring: &mut RingBuffer| {
+            if self.gate.accepts(clock_ms(), ring.len()) {
+                ring.push_slice(samples);
+            }
+        };
+        match self.ring.try_lock() {
+            Ok(mut ring) => keep(&mut ring),
+            Err(std::sync::TryLockError::Poisoned(e)) => keep(&mut e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.loss_events.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn feed_f32(&mut self, data: &[f32]) {
+        for frame in data.chunks(self.channels) {
+            let sum: f32 = frame.iter().copied().sum();
+            self.in_buf.push(sum / self.channels as f32);
+        }
+        self.drain();
+    }
+
+    fn feed_i16(&mut self, data: &[i16]) {
+        for frame in data.chunks(self.channels) {
+            let sum: f32 = frame.iter().map(|&s| s as f32 / 32_768.0).sum();
+            self.in_buf.push(sum / self.channels as f32);
+        }
+        self.drain();
+    }
+
+    fn feed_u16(&mut self, data: &[u16]) {
+        for frame in data.chunks(self.channels) {
+            let sum: f32 = frame
+                .iter()
+                .map(|&s| (s as f32 - 32_768.0) / 32_768.0)
+                .sum();
+            self.in_buf.push(sum / self.channels as f32);
+        }
+        self.drain();
+    }
+
+    /// Feeds every complete `required`-frame chunk through the resampler.
+    fn drain(&mut self) {
+        let mut consumed = 0;
+        while self.in_buf.len() - consumed >= self.required {
+            let chunk = &self.in_buf[consumed..consumed + self.required];
+            match self.resampler.process(&[chunk], None) {
+                Ok(out) => self.emit(&out[0]),
+                Err(e) => {
+                    self.loss_events.fetch_add(1, Ordering::SeqCst);
+                    eprintln!("keebye audio: resample error: {e}");
+                }
+            }
+            consumed += self.required;
+        }
+        if consumed > 0 {
+            self.in_buf.drain(0..consumed);
+        }
+    }
+
+    /// Converts a resampled 16 kHz mono f32 frame to `i16`, then — depending on
+    /// the gate — accumulates it into the ring (flushing the pre-roll when the
+    /// gate opens), tells the gate how loud it was, and emits a throttled RMS
+    /// level. While not recording,
+    /// samples only roll through the pre-roll buffer; nothing reaches the ring and
+    /// no level is emitted (the pill stays idle and the utterance stays clean).
+    fn emit(&mut self, mono: &[f32]) {
+        if mono.is_empty() {
+            return;
+        }
+        let samples: Vec<i16> = mono
+            .iter()
+            .map(|&x| (x.clamp(-1.0, 1.0) * 32_767.0) as i16)
+            .collect();
+
+        // RT-safety: `push_ring` never blocks this real-time callback on the ring
+        // Mutex — a mid-drain contention drops one ~10-20 ms buffer rather than
+        // stalling and risking a priority-inversion dropout.
+        let recording = self.gate.is_open();
+        let level = rms(&samples);
+        if recording {
+            if !self.was_recording {
+                // Rising edge: prepend the pre-keypress audio so the first word is
+                // not clipped by mic cold-start latency.
+                let pre: Vec<i16> = self.preroll.iter().copied().collect();
+                self.push_ring(&pre);
+            }
+            self.push_ring(&samples);
+            // What the gate hears decides whether a release gets a tail.
+            self.gate.heard(clock_ms(), level);
+        }
+        self.was_recording = recording;
+
+        // Keep the rolling pre-roll current regardless of state.
+        self.preroll.extend(samples.iter().copied());
+        while self.preroll.len() > PREROLL_SAMPLES {
+            self.preroll.pop_front();
+        }
+
+        // Only animate the level meter while actually recording.
+        if recording && self.last_level.elapsed() >= LEVEL_INTERVAL {
+            let _ = self.level_tx.send(level);
+            self.last_level = Instant::now();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keebye_core::session::CapturedAudio;
+
+    #[test]
+    fn pipe_preroll_counts_actual_pcm_and_contention_invalidates_measurement() {
+        let ring = Arc::new(Mutex::new(RingBuffer::new(32000)));
+        let gate = Arc::new(MicGate::new());
+        let (tx, _rx) = mpsc::channel();
+        let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
+        pipe.emit(&vec![0.1; 4000]); // only 250 ms exists, not the maximum 500 ms
+        gate.open();
+        pipe.emit(&vec![0.1; 16000]);
+        {
+            let mut buffer = ring.lock().unwrap();
+            let capture = CapturedAudio::take(&mut buffer, 0, true);
+            assert_eq!(capture.samples.len(), 20000);
+            assert!(capture.complete);
+            pipe.push_ring(&[1, 2]); // RT callback never blocks, records loss instead
+            assert!(!CapturedAudio::take(&mut buffer, 0, true).complete);
+        }
+        gate.close();
+        pipe.push_ring(&[1, 2]); // stale callback after stop cannot append to next session
+        assert!(ring.lock().unwrap().is_empty());
+    }
+
+    fn built_in() -> Signature {
+        Signature {
+            quick: Some(QuickId {
+                device: 71,
+                rate: 48_000,
+            }),
+            name: Some("MacBook Pro Microphone".to_string()),
+            sample_rate: 48_000,
+            channels: 1,
+            format: SampleFormat::F32,
+        }
+    }
+
+    #[test]
+    fn the_stream_is_rebuilt_when_anything_about_the_default_input_changed() {
+        let built = built_in();
+        assert!(!needs_rebuild(Some(&built), Some(&built.clone()), false));
+
+        // Another device with the same name and format: only the id differs.
+        let twin = Signature {
+            quick: Some(QuickId {
+                device: 84,
+                rate: 48_000,
+            }),
+            ..built.clone()
+        };
+        assert!(needs_rebuild(Some(&built), Some(&twin), false));
+        // The same device, now running at another rate.
+        let retuned = Signature {
+            sample_rate: 44_100,
+            ..built.clone()
+        };
+        assert!(needs_rebuild(Some(&built), Some(&retuned), false));
+        for other in [
+            Signature {
+                name: Some("AirPods".to_string()),
+                ..built.clone()
+            },
+            Signature {
+                channels: 2,
+                ..built.clone()
+            },
+            Signature {
+                format: SampleFormat::I16,
+                ..built.clone()
+            },
+        ] {
+            assert!(
+                needs_rebuild(Some(&built), Some(&other), false),
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_error_or_a_missing_stream_rebuilds_and_a_missing_device_does_not() {
+        let built = built_in();
+        assert!(needs_rebuild(Some(&built), Some(&built.clone()), true));
+        assert!(needs_rebuild(Some(&built), None, true));
+        // No stream: keep trying, device or not.
+        assert!(needs_rebuild(None, Some(&built), false));
+        assert!(needs_rebuild(None, None, false));
+        // A stream, and no default input to move it to.
+        assert!(!needs_rebuild(Some(&built), None, false));
+    }
+
+    #[test]
+    fn the_quick_check_sees_another_device_or_another_rate_and_nothing_unknown() {
+        let built = built_in();
+        let same = QuickId {
+            device: 71,
+            rate: 48_000,
+        };
+        assert!(!quick_changed(Some(&built), Some(same)));
+        // A second microphone of the same name.
+        assert!(quick_changed(
+            Some(&built),
+            Some(QuickId { device: 84, ..same })
+        ));
+        // The same microphone switched to another rate.
+        assert!(quick_changed(
+            Some(&built),
+            Some(QuickId {
+                rate: 44_100,
+                ..same
+            })
+        ));
+        // Unknown on either side (off macOS, or no default input) is not a change.
+        assert!(!quick_changed(Some(&built), None));
+        let unidentified = Signature {
+            quick: None,
+            ..built.clone()
+        };
+        assert!(!quick_changed(Some(&unidentified), Some(same)));
+        assert!(!quick_changed(None, Some(same)));
+    }
+
+    #[test]
+    fn the_full_comparison_runs_often_only_where_nothing_else_can_see_a_change() {
+        let built = built_in();
+        assert_eq!(full_check_interval(Some(&built)), SLOW_POLL);
+        let unidentified = Signature {
+            quick: None,
+            ..built.clone()
+        };
+        assert_eq!(full_check_interval(Some(&unidentified)), DEVICE_POLL);
+        // No stream: retry at the short interval.
+        assert_eq!(full_check_interval(None), DEVICE_POLL);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_recording_starting_with_no_stream_rebuilds_at_once() {
+        let built = built_in();
+        let same = built.quick.unwrap();
+        // The stream is there and unchanged: nothing to do, start or not.
+        assert!(!quick_needs_rebuild(Some(&built), Some(same), false, true));
+        assert!(!quick_needs_rebuild(Some(&built), Some(same), false, false));
+        // No stream (the last rebuild failed). Between recordings that waits
+        // for the full comparison; a recording about to start cannot.
+        assert!(!quick_needs_rebuild(None, Some(same), false, false));
+        assert!(quick_needs_rebuild(None, Some(same), false, true));
+        assert!(quick_needs_rebuild(None, None, false, true));
+        // What already forced a rebuild still does.
+        assert!(quick_needs_rebuild(Some(&built), Some(same), true, false));
+    }
+
+    #[test]
+    fn a_start_is_refused_only_when_the_thread_says_there_is_no_stream() {
+        assert_eq!(StreamCheck::of(Some(true)), StreamCheck::Live);
+        assert_eq!(StreamCheck::of(Some(false)), StreamCheck::NoStream);
+        // A slow answer is not a missing microphone.
+        assert_eq!(StreamCheck::of(None), StreamCheck::Late);
+        assert!(NO_MICROPHONE.contains("microphone"));
+    }
+
+    #[test]
+    fn the_quick_id_is_stable_between_reads() {
+        // Whatever this machine has (possibly no input at all), two reads in
+        // a row agree: it describes the device, not the call.
+        assert_eq!(quick_id(), quick_id());
+        // An object that does not exist has no properties.
+        assert_eq!(audio_property::<u32>(u32::MAX, b"dIn "), None);
+    }
+
+    #[test]
+    fn after_a_release_the_pipe_keeps_the_tail_and_then_stops_by_itself() {
+        use keebye_core::tail::{Plan, TAIL_MS};
+        let ring = Arc::new(Mutex::new(RingBuffer::new(160_000)));
+        let gate = Arc::new(MicGate::new());
+        let (tx, _rx) = mpsc::channel();
+        let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
+        gate.open();
+        pipe.emit(&vec![0.1; 16000]); // a second of speech, key still down
+        assert_eq!(ring.lock().unwrap().len(), 16000);
+
+        // Released just now, mid-word: the next chunk is tail and is kept.
+        gate.release(clock_ms());
+        pipe.emit(&vec![0.1; 320]);
+        assert_eq!(ring.lock().unwrap().len(), 16320);
+        assert!(matches!(gate.plan(clock_ms()), Plan::After(ms) if ms <= TAIL_MS));
+
+        // The worker is busy; the tail runs out; nothing more gets in.
+        std::thread::sleep(Duration::from_millis(TAIL_MS + 20));
+        pipe.emit(&vec![0.1; 16000]);
+        assert_eq!(ring.lock().unwrap().len(), 16320);
+        assert_eq!(gate.plan(clock_ms()), Plan::After(0));
+    }
+
+    #[test]
+    fn a_release_after_the_speaker_stopped_marks_where_to_cut() {
+        use keebye_core::tail::{Plan, QUIET_BEFORE_MS};
+        let ring = Arc::new(Mutex::new(RingBuffer::new(160_000)));
+        let gate = Arc::new(MicGate::new());
+        let (tx, _rx) = mpsc::channel();
+        let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
+        gate.open();
+        pipe.emit(&vec![0.1; 16000]); // speech
+        std::thread::sleep(Duration::from_millis(QUIET_BEFORE_MS + 40));
+        pipe.emit(&vec![0.0001; 3200]); // then quiet
+        gate.release(clock_ms());
+        // Someone speaks right after the key came up, while the worker is busy.
+        pipe.emit(&vec![0.1; 1600]);
+        assert_eq!(ring.lock().unwrap().len(), 20800);
+        // The recording is cut back to where it stood at release.
+        assert_eq!(gate.plan(clock_ms()), Plan::Now(Some(19200)));
+    }
+}
