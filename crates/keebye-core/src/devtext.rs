@@ -1,0 +1,1041 @@
+//! Dictation that is correct in a terminal.
+//!
+//! A speech model writes prose. In a terminal that is wrong twice over: a file
+//! comes out as the model guessed it ("appstate.rs") instead of as it is named
+//! on disk (`src-tauri/src/app_state.rs`), and a command comes out as a
+//! sentence ("Git push dash dash force.") instead of `git push --force`.
+//!
+//! This module fixes both, from two facts the shell hands over at key-down:
+//! what is running in the focused terminal ([`Target`]) and which files exist
+//! under its working directory.
+//!
+//! - At a **shell prompt** the transcript is a command: spoken symbols become
+//!   characters ([`spoken_shell`]), file names become real relative paths, and
+//!   no capital letter or full stop is added.
+//! - Inside a **coding agent** the transcript stays prose, and file names
+//!   become `@path` mentions the agent resolves itself.
+//! - Anything else running in the terminal (an editor, a REPL, ssh) is left
+//!   alone: Keebye cannot know what that program expects.
+//!
+//! A file name is only rewritten when the speaker said its extension and it
+//! matches a real file. Nothing here ever presses Return.
+
+use std::collections::HashMap;
+
+/// What is in the foreground of the focused terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// A shell waiting at its prompt.
+    Shell,
+    /// A coding agent's prompt; files are mentioned as `@path`.
+    Agent,
+    /// Some other program. The transcript is not touched.
+    Other,
+}
+
+/// Classify the foreground process of a terminal by its executable name.
+pub fn target_for(process: &str) -> Target {
+    // A login shell shows up as "-zsh"; a path may be absolute.
+    let name = process.rsplit('/').next().unwrap_or(process);
+    let name = name.trim_start_matches('-').to_ascii_lowercase();
+    match name.as_str() {
+        "zsh" | "bash" | "fish" | "sh" | "dash" | "ksh" | "tcsh" | "nu" | "xonsh" | "pwsh" => {
+            Target::Shell
+        }
+        _ if AGENT_CLIS.iter().any(|a| a.process == name) => Target::Agent,
+        _ => Target::Other,
+    }
+}
+
+/// A coding agent CLI that terminal mode recognises in the foreground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentCli {
+    /// The executable name, lower case.
+    pub process: &'static str,
+    pub name: &'static str,
+}
+
+/// Every coding agent CLI [`target_for`] calls [`Target::Agent`]. The one
+/// list detection and the "Works with" panel are made from.
+pub const AGENT_CLIS: &[AgentCli] = &[
+    AgentCli {
+        process: "claude",
+        name: "Claude Code",
+    },
+    AgentCli {
+        process: "codex",
+        name: "Codex",
+    },
+    AgentCli {
+        process: "gemini",
+        name: "Gemini CLI",
+    },
+    AgentCli {
+        process: "opencode",
+        name: "opencode",
+    },
+    AgentCli {
+        process: "aider",
+        name: "Aider",
+    },
+    AgentCli {
+        process: "amp",
+        name: "Amp",
+    },
+    AgentCli {
+        process: "droid",
+        name: "Droid",
+    },
+];
+
+/// The names of the agent CLIs terminal mode recognises, in list order.
+pub fn agent_names() -> Vec<&'static str> {
+    AGENT_CLIS.iter().map(|a| a.name).collect()
+}
+
+/// What a dictation into a terminal is shaped by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Context {
+    pub target: Target,
+    /// Files under the terminal's working directory, relative to it.
+    pub files: Vec<String>,
+}
+
+/// Shape a transcript for the terminal it is going into. The bool is whether
+/// the result is still prose, i.e. whether the polish stage should run on it.
+pub fn apply(text: &str, ctx: &Context) -> (String, bool) {
+    match ctx.target {
+        Target::Shell => (resolve_files(&spoken_shell(text), &ctx.files, ""), false),
+        Target::Agent => (resolve_files(text, &ctx.files, "@"), true),
+        Target::Other => (text.to_string(), true),
+    }
+}
+
+/// Undo what the polish stage does to a mention at the very end: it closes
+/// the sentence with a full stop, which an agent would read as part of the
+/// path (`@src/app_state.rs.`).
+pub fn finish(text: &str, ctx: &Context) -> String {
+    let ends_in_mention = ctx.target == Target::Agent
+        && text
+            .rsplit(char::is_whitespace)
+            .next()
+            .is_some_and(|last| last.starts_with('@') && last.ends_with('.'));
+    match ends_in_mention {
+        true => text[..text.len() - 1].to_string(),
+        false => text.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File names
+// ---------------------------------------------------------------------------
+
+/// The comparison key of a name: letters and digits only, lowercased, so
+/// `app_state.rs`, "appstate.rs" and "App State.rs" all meet.
+fn key(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Split the punctuation a speech model hangs on a word from the word itself.
+fn trim_punct(word: &str) -> (&str, &str, &str) {
+    let is_edge = |c: char| matches!(c, ',' | ';' | ':' | '!' | '?' | '(' | ')' | '"' | '\'');
+    let start = word.len() - word.trim_start_matches(is_edge).len();
+    let rest = &word[start..];
+    // A trailing full stop is sentence punctuation; one inside is the extension.
+    let core = rest.trim_end_matches(|c: char| is_edge(c) || c == '.');
+    (&word[..start], core, &rest[core.len()..])
+}
+
+/// Replace spoken file names with the real ones.
+///
+/// A run of up to four words is a candidate when it names an extension
+/// ("appstate.rs", "app state dot rs", "read me dot md") and its [`key`]
+/// equals the key of a real file's name. A name that exists once becomes its
+/// path relative to the working directory, prefixed with `prefix`; a name that
+/// exists in several folders is only corrected to its real spelling, because
+/// choosing a folder would be a guess.
+pub fn resolve_files(text: &str, files: &[String], prefix: &str) -> String {
+    if files.is_empty() {
+        return text.to_string();
+    }
+    let mut by_key: HashMap<String, Vec<&str>> = HashMap::new();
+    for path in files {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        // A control character in a name (a newline, an escape) could act on
+        // the terminal it is pasted into. Such a file is never offered.
+        if name.contains('.') && !path.chars().any(char::is_control) {
+            by_key.entry(key(name)).or_default().push(path);
+        }
+    }
+
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    let mut i = 0;
+    'words: while i < words.len() {
+        for len in (1..=4.min(words.len() - i)).rev() {
+            let run = &words[i..i + len];
+            let (lead, _, _) = trim_punct(run[0]);
+            let (_, _, trail) = trim_punct(run[len - 1]);
+            let cores: Vec<&str> = run.iter().map(|w| trim_punct(w).1).collect();
+            // Punctuation inside the run means it spans a clause boundary.
+            let inner_clean = run.iter().enumerate().all(|(n, w)| {
+                let (l, _, t) = trim_punct(w);
+                (n == 0 || l.is_empty()) && (n == len - 1 || t.is_empty())
+            });
+            let names_extension = cores
+                .iter()
+                .enumerate()
+                .any(|(n, c)| (n > 0 && c.eq_ignore_ascii_case("dot")) || has_inner_dot(c));
+            // A bare symbol ("|", "&&") is never part of a name.
+            let all_words = cores.iter().all(|c| c.chars().any(char::is_alphanumeric));
+            if !inner_clean || !names_extension || !all_words {
+                continue;
+            }
+            let spoken: String = cores
+                .iter()
+                .filter(|c| !c.eq_ignore_ascii_case("dot"))
+                .map(|c| key(c))
+                .collect();
+            // The name as spoken, then the same with a misheard name
+            // ("Ridmi" for README) and a misheard extension ("dot ars" for
+            // `.rs`) put right.
+            let names = std::iter::once(spoken.clone()).chain(HEARD_NAMES.iter().filter_map(
+                |(heard, real)| {
+                    spoken
+                        .strip_prefix(heard)
+                        .filter(|rest| !rest.is_empty())
+                        .map(|rest| format!("{real}{rest}"))
+                },
+            ));
+            let Some(paths) = names
+                .flat_map(|name| {
+                    let fixed: Vec<String> = HEARD_EXTENSIONS
+                        .iter()
+                        .filter_map(|(heard, real)| {
+                            name.strip_suffix(heard)
+                                .filter(|stem| !stem.is_empty())
+                                .map(|stem| format!("{stem}{real}"))
+                        })
+                        .collect();
+                    std::iter::once(name).chain(fixed)
+                })
+                .find_map(|k| by_key.get(&k))
+            else {
+                continue;
+            };
+            let real = match paths.as_slice() {
+                // At a prompt the path is an argument: quote what the shell
+                // would otherwise split or expand. A mention has no quoting,
+                // so an unsafe path is left as it was spoken.
+                [only] if prefix.is_empty() => shell_quote(only),
+                [only] if is_plain(only) => format!("{prefix}{only}"),
+                [_] => continue,
+                several => {
+                    let name = several[0].rsplit('/').next().unwrap_or(several[0]);
+                    let same = several.iter().all(|p| p.rsplit('/').next() == Some(name));
+                    if !same || !is_plain(name) {
+                        continue;
+                    }
+                    name.to_string()
+                }
+            };
+            out.push(format!("{lead}{real}{trail}"));
+            i += len;
+            continue 'words;
+        }
+        out.push(words[i].to_string());
+        i += 1;
+    }
+    out.join(" ")
+}
+
+/// Whether `path` is made only of characters no shell treats specially.
+fn is_plain(path: &str) -> bool {
+    path.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._/+@%=,-".contains(c))
+}
+
+/// `path` as one shell word: unchanged when plain, single-quoted otherwise.
+fn shell_quote(path: &str) -> String {
+    match is_plain(path) {
+        true => path.to_string(),
+        false => format!("'{}'", path.replace('\'', "'\\''")),
+    }
+}
+
+/// Extensions as a speech model writes them when the letters are spoken, and
+/// what was meant. Only ever tried against the names of real files, after an
+/// extension was spoken, so a wrong guess here matches nothing.
+const HEARD_EXTENSIONS: &[(&str, &str)] = &[
+    ("ars", "rs"),
+    ("arse", "rs"),
+    ("ares", "rs"),
+    ("tees", "ts"),
+    ("jays", "js"),
+    ("pie", "py"),
+    ("pi", "py"),
+    ("jason", "json"),
+    ("tommel", "toml"),
+    ("tomel", "toml"),
+    ("yamel", "yaml"),
+    ("yammel", "yaml"),
+    ("mdf", "md"),
+];
+
+/// File names as a speech model writes them, by key, and what was meant.
+/// Like [`HEARD_EXTENSIONS`], only ever tried against real files.
+const HEARD_NAMES: &[(&str, &str)] = &[
+    ("ridmi", "readme"),
+    ("ridmy", "readme"),
+    ("redmi", "readme"),
+    ("readmi", "readme"),
+];
+
+/// Command names as a speech model mishears them, and the command meant.
+/// Applied only to the word that starts a command at a shell prompt, where
+/// none of the misheard forms is itself a command.
+const HEARD_COMMANDS: &[(&str, &str)] = &[
+    ("ket", "cat"),
+    ("kat", "cat"),
+    ("greb", "grep"),
+    ("grab", "grep"),
+    ("grape", "grep"),
+    ("cdot", "cd"),
+    ("seedy", "cd"),
+];
+
+/// Subcommands that make a misheard "get" unmistakably `git`.
+const GIT_SUBCOMMANDS: &[&str] = &[
+    "status", "push", "pull", "commit", "add", "checkout", "switch", "diff", "log", "branch",
+    "merge", "rebase", "stash", "clone", "fetch", "restore", "reset", "tag", "show",
+];
+
+/// The command meant by the word starting a command, when it was misheard.
+fn heard_command(word: &str, next: Option<&str>) -> Option<&'static str> {
+    if matches!(word, "get" | "ket" | "gid") && next.is_some_and(|n| GIT_SUBCOMMANDS.contains(&n)) {
+        return Some("git");
+    }
+    HEARD_COMMANDS
+        .iter()
+        .find(|(heard, _)| *heard == word)
+        .map(|(_, real)| *real)
+}
+
+/// Git subcommands as a speech model mishears them. Only tried on the word
+/// right after `git`, where none of these is a subcommand.
+fn heard_git_subcommand(word: &str) -> Option<&'static str> {
+    match word {
+        "porsche" | "posh" | "pusch" | "pushed" => Some("push"),
+        _ => None,
+    }
+}
+
+/// "dash" as a speech model hears it. English: "dez", "desh", "dush";
+/// Romanian: "daș", "deș" (cedilla forms too). Never a dash alone: see
+/// [`misheard_dash`].
+const HEARD_DASHES: &[&str] = &["dez", "dezh", "desh", "dush", "daș", "deș", "daş", "deş"];
+
+/// A misheard "dash", or "there's", which is what "dash dash" before a
+/// flag sounds like to the model. Only ever a dash in a pair or in a flag.
+fn misheard_dash(word: &str) -> bool {
+    HEARD_DASHES.contains(&word) || matches!(word, "there's" | "theres" | "there\u{2019}s")
+}
+
+/// "dash" or a misheard form of it: two in a row are `--`.
+fn spoken_dash(word: &str) -> bool {
+    word == "dash" || misheard_dash(word)
+}
+
+/// Long flags the model splits into other words when the dashes inside them
+/// are not spoken (or are swallowed): "force with leash", "for sweet leash".
+const HEARD_FLAGS: &[(&[&str], &str)] = &[
+    (&["force", "with", "lease"], "force-with-lease"),
+    (&["force", "with", "leash"], "force-with-lease"),
+    (&["force", "with", "least"], "force-with-lease"),
+    (&["for", "sweet", "lease"], "force-with-lease"),
+    (&["for", "sweet", "leash"], "force-with-lease"),
+    // Russian-sounding "force", written out from Cyrillic ("форс").
+    (&["fors"], "force"),
+    (&["forse"], "force"),
+];
+
+/// A long flag heard as words, at the start of `words` (lowercase): two
+/// spoken dashes or a typed `--`, then a [`HEARD_FLAGS`] entry. The flag and
+/// how many words it used.
+fn heard_long_flag(words: &[String]) -> Option<(String, usize)> {
+    let (rest, used): (Vec<&str>, usize) = match words {
+        [a, b, rest @ ..] if spoken_dash(a) && spoken_dash(b) => {
+            (rest.iter().map(String::as_str).collect(), 2)
+        }
+        [both, rest @ ..] if both == "dashdash" => (rest.iter().map(String::as_str).collect(), 1),
+        [typed, rest @ ..] if typed.len() > 2 && typed.starts_with("--") => (
+            std::iter::once(&typed[2..])
+                .chain(rest.iter().map(String::as_str))
+                .collect(),
+            0,
+        ),
+        _ => return None,
+    };
+    HEARD_FLAGS
+        .iter()
+        .find(|(heard, _)| rest.len() >= heard.len() && rest[..heard.len()] == **heard)
+        .map(|(heard, flag)| (format!("--{flag}"), used + heard.len()))
+}
+
+fn has_inner_dot(word: &str) -> bool {
+    word.char_indices()
+        .any(|(n, c)| c == '.' && n > 0 && n + 1 < word.len())
+}
+
+// ---------------------------------------------------------------------------
+// Spoken shell
+// ---------------------------------------------------------------------------
+
+/// How a symbol attaches to the words around it.
+#[derive(Clone, Copy, PartialEq)]
+enum Glue {
+    /// Stands alone: `a | b`.
+    None,
+    /// Joins the word before and the word after: `a/b`.
+    Both,
+    /// Joins only the word after: `~/x`, `$HOME`.
+    Next,
+}
+
+/// Turn a spoken command into the command.
+///
+/// "git push dash dash force dash with dash lease" becomes
+/// `git push --force-with-lease`; "cd tilde slash keebye and and npm run
+/// build" becomes `cd ~/keebye && npm run build`. The first word is lowercased
+/// and sentence punctuation is dropped, since both are the speech model's
+/// habit, not the speaker's intent. Say "capital" before a word to keep it
+/// uppercase.
+pub fn spoken_shell(text: &str) -> String {
+    // Each word without the model's punctuation, and whether it closed a
+    // sentence (the word after it then starts a new command). A token that is
+    // nothing but symbols ("..", "|") was meant as written and is kept whole.
+    let (words, closes): (Vec<String>, Vec<bool>) = text
+        .split_whitespace()
+        .map(|w| {
+            let (_, core, trail) = trim_punct(w);
+            match core.is_empty() {
+                true => (w.to_string(), false),
+                false => (core.to_string(), trail.contains(['.', '?', '!'])),
+            }
+        })
+        .unzip();
+
+    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let mut out: Vec<String> = Vec::new();
+    // The next word is glued onto the last token instead of starting a new one.
+    let mut glue_next = false;
+    let mut in_quote = false;
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i].to_ascii_lowercase();
+        let next = words.get(i + 1).map(|n| n.to_ascii_lowercase());
+        let two = |a: &str, b: &str| w == a && next.as_deref() == Some(b);
+
+        // A new command starts at the beginning, after a separator, and after
+        // a sentence the model ended.
+        let starts_command = out
+            .last()
+            .is_none_or(|t| matches!(t.as_str(), "&&" | "|" | ";"))
+            || (i > 0 && closes[i - 1]);
+
+        let (symbol, used, glue): (String, usize, Glue) = if in_quote && w != "unquote" {
+            // Between "quote" and "unquote" every word is what it says:
+            // a commit message about a pipe is not a pipeline.
+            (words[i].clone(), 1, Glue::None)
+        } else if let Some((flag, used)) = heard_long_flag(&lower[i..]) {
+            (flag, used, Glue::None)
+        } else if spoken_dash(&w) && next.as_deref().is_some_and(spoken_dash) {
+            ("--".into(), 2, Glue::Next)
+        } else if w == "dashdash" {
+            ("--".into(), 1, Glue::Next)
+        } else if misheard_dash(&w) && out.last().is_some_and(|t| t.starts_with('-')) && !glue_next
+        {
+            // "force dez with dez lease": inside a flag, a misheard dash
+            // is a hyphen. Anywhere else it is the word it sounds like.
+            ("-".into(), 1, Glue::Both)
+        } else if w == "dash" || w == "minus" {
+            let in_flag = out.last().is_some_and(|t| t.starts_with('-')) && !glue_next;
+            let short = next
+                .as_deref()
+                .is_some_and(|n| n.len() <= 2 || number(n).is_some());
+            let after_word = out
+                .last()
+                .is_some_and(|t| t.chars().all(|c| c.is_alphanumeric()));
+            if in_flag || (after_word && !short && out.len() > 1) {
+                ("-".into(), 1, Glue::Both)
+            } else {
+                ("-".into(), 1, Glue::Next)
+            }
+        } else if two("and", "and") || two("double", "ampersand") {
+            ("&&".into(), 2, Glue::None)
+        } else if two("greater", "than") {
+            (">".into(), 2, Glue::None)
+        } else if two("less", "than") {
+            ("<".into(), 2, Glue::None)
+        } else if two("dot", "dot") {
+            ("..".into(), 2, Glue::None)
+        } else if two("dot", "slash") {
+            ("./".into(), 2, Glue::Next)
+        } else if matches!(w.as_str(), "pipe" | "paipe" | "paip") {
+            ("|".into(), 1, Glue::None)
+        } else if w == "semicolon" {
+            (";".into(), 1, Glue::None)
+        } else if w == "star" || w == "asterisk" {
+            ("*".into(), 1, Glue::None)
+        } else if w == "tilde" {
+            ("~".into(), 1, Glue::Next)
+        } else if w == "dollar" {
+            ("$".into(), 1, Glue::Next)
+        } else if w == "slash" {
+            let after_path = out.last().is_some_and(|t| t != "|" && t != "&&");
+            (
+                "/".into(),
+                1,
+                if after_path && out.len() > 1 || out.last().is_some_and(|t| t.ends_with('~')) {
+                    Glue::Both
+                } else {
+                    Glue::Next
+                },
+            )
+        } else if w == "underscore" || w == "equals" || w == "colon" {
+            let c = match w.as_str() {
+                "underscore" => "_",
+                "equals" => "=",
+                _ => ":",
+            };
+            (c.into(), 1, Glue::Both)
+        } else if w == "dot" {
+            // "out dot txt" is one name; "find dot git" is a command and a
+            // dotfile; "find dot dash name" is the current directory.
+            let has_next = next.as_deref().is_some_and(|n| n != "dash");
+            let in_name = out.len() > 1 || out.last().is_some_and(|t| t.contains('/'));
+            (
+                ".".into(),
+                1,
+                match (has_next, in_name) {
+                    (true, true) => Glue::Both,
+                    (true, false) => Glue::Next,
+                    (false, _) => Glue::None,
+                },
+            )
+        } else if w == "quote" || w == "unquote" {
+            let opening = w == "quote" && !in_quote;
+            in_quote = opening;
+            (
+                "\"".into(),
+                1,
+                if opening { Glue::Next } else { Glue::Both },
+            )
+        } else if w == "capital" && next.is_some() {
+            i += 1;
+            (words[i].to_ascii_uppercase(), 1, Glue::None)
+        } else {
+            // A plain word. After a single dash a spoken number is a digit and
+            // a spoken letter is lowercase; after a dollar it is a variable.
+            let prev = out.last().map(String::as_str).unwrap_or("");
+            let word = if glue_next && prev == "-" {
+                number(&w).map(|n| n.to_string()).unwrap_or(w.clone())
+            } else if glue_next && prev.ends_with('$') {
+                words[i].to_ascii_uppercase()
+            } else if out.last().is_some_and(|t| t == "git") && !glue_next {
+                // A subcommand is lowercase ("Gid Push" is `git push`).
+                match heard_git_subcommand(&w) {
+                    Some(real) => real.to_string(),
+                    None if GIT_SUBCOMMANDS.contains(&w.as_str()) => w.clone(),
+                    None => words[i].clone(),
+                }
+            } else if starts_command && !glue_next {
+                heard_command(&w, next.as_deref())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| w.clone())
+            } else {
+                words[i].clone()
+            };
+            (word, 1, Glue::None)
+        };
+
+        let attach = glue_next || (glue == Glue::Both && !out.is_empty());
+        match out.last_mut() {
+            Some(last) if attach => last.push_str(&symbol),
+            _ => out.push(symbol),
+        }
+        glue_next = matches!(glue, Glue::Both | Glue::Next);
+        i += used;
+    }
+    out.join(" ")
+}
+
+/// A spoken number from zero to ninety-nine.
+fn number(word: &str) -> Option<u32> {
+    const ONES: [&str; 20] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+    ];
+    const TENS: [&str; 8] = [
+        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    if let Ok(n) = word.parse::<u32>() {
+        return Some(n);
+    }
+    if let Some(n) = ONES.iter().position(|o| *o == word) {
+        return Some(n as u32);
+    }
+    let (tens, ones) = word.split_once('-').unwrap_or((word, ""));
+    let t = TENS.iter().position(|t| *t == tens)? as u32 * 10 + 20;
+    match ones {
+        "" => Some(t),
+        o => ONES[1..10]
+            .iter()
+            .position(|x| *x == o)
+            .map(|n| t + n as u32 + 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files() -> Vec<String> {
+        [
+            "README.md",
+            "package.json",
+            "src-tauri/src/app_state.rs",
+            "src-tauri/src/hotkey_tap/macos.rs",
+            "src-tauri/src/focus/macos.rs",
+            "src-tauri/src/hotkey_tap/mod.rs",
+            "src-tauri/src/focus/mod.rs",
+            "src/settings-types.ts",
+            "crates/keebye-core/src/session.rs",
+            "Makefile",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+
+    // -- targets ------------------------------------------------------------
+
+    #[test]
+    fn shells_agents_and_everything_else() {
+        assert_eq!(target_for("zsh"), Target::Shell);
+        assert_eq!(target_for("-zsh"), Target::Shell);
+        assert_eq!(target_for("/bin/bash"), Target::Shell);
+        assert_eq!(target_for("claude"), Target::Agent);
+        assert_eq!(target_for("codex"), Target::Agent);
+        assert_eq!(target_for("vim"), Target::Other);
+        assert_eq!(target_for("ssh"), Target::Other);
+        assert_eq!(target_for(""), Target::Other);
+        for agent in AGENT_CLIS {
+            assert_eq!(
+                target_for(agent.process),
+                Target::Agent,
+                "{}",
+                agent.process
+            );
+        }
+        assert!(agent_names().contains(&"Claude Code"));
+        assert_eq!(agent_names().len(), AGENT_CLIS.len());
+    }
+
+    // -- file names -----------------------------------------------------------
+
+    #[test]
+    fn a_name_the_model_squashed_becomes_the_real_path() {
+        // What Parakeet actually wrote for "open app state dot rs".
+        assert_eq!(
+            resolve_files(
+                "Open appstate.rs and look at the session worker.",
+                &files(),
+                ""
+            ),
+            "Open src-tauri/src/app_state.rs and look at the session worker."
+        );
+    }
+
+    #[test]
+    fn spoken_dot_and_split_words_match_too() {
+        assert_eq!(
+            resolve_files("cat read me dot md", &files(), ""),
+            "cat README.md"
+        );
+        assert_eq!(
+            resolve_files("run the settings types.ts tests", &files(), ""),
+            "run the src/settings-types.ts tests"
+        );
+    }
+
+    #[test]
+    fn agents_get_an_at_mention_and_keep_their_punctuation() {
+        assert_eq!(
+            resolve_files(
+                "Look at session.rs, then update package.json.",
+                &files(),
+                "@"
+            ),
+            "Look at @crates/keebye-core/src/session.rs, then update @package.json."
+        );
+    }
+
+    #[test]
+    fn a_name_in_several_folders_is_spelled_right_but_not_guessed() {
+        assert_eq!(
+            resolve_files("open mac os.rs", &files(), "@"),
+            "open macos.rs"
+        );
+    }
+
+    #[test]
+    fn words_without_a_spoken_extension_are_never_touched() {
+        let text = "read me the session notes and make file changes";
+        assert_eq!(resolve_files(text, &files(), ""), text);
+    }
+
+    #[test]
+    fn unknown_files_and_empty_listings_pass_through() {
+        assert_eq!(
+            resolve_files("open nothing.rs", &files(), ""),
+            "open nothing.rs"
+        );
+        assert_eq!(
+            resolve_files("open appstate.rs", &[], ""),
+            "open appstate.rs"
+        );
+    }
+
+    #[test]
+    fn a_match_never_spans_a_clause_boundary() {
+        assert_eq!(
+            resolve_files("that is the app, state.rs is gone", &files(), ""),
+            "that is the app, state.rs is gone"
+        );
+    }
+
+    // -- spoken shell -------------------------------------------------------
+
+    #[test]
+    fn long_flags_and_their_hyphens() {
+        // Verbatim Parakeet output for the spoken command.
+        assert_eq!(
+            spoken_shell("Git push dash dash force dash with dash lease"),
+            "git push --force-with-lease"
+        );
+        assert_eq!(
+            spoken_shell("npm install dash dash save dash dev vitest"),
+            "npm install --save-dev vitest"
+        );
+    }
+
+    #[test]
+    fn short_flags_numbers_and_pipes() {
+        assert_eq!(
+            spoken_shell("Cargo test dash dash workspace pipe tail dash twenty"),
+            "cargo test --workspace | tail -20"
+        );
+        assert_eq!(spoken_shell("Grep dash R n todo"), "grep -r n todo");
+        assert_eq!(spoken_shell("ls dash capital r"), "ls -R");
+    }
+
+    #[test]
+    fn quotes_wrap_what_is_between_them() {
+        assert_eq!(
+            spoken_shell("Git commit dash m quote fix the hot tap unquote."),
+            "git commit -m \"fix the hot tap\""
+        );
+    }
+
+    #[test]
+    fn paths_home_and_chaining() {
+        assert_eq!(
+            spoken_shell("Cd tilde slash keebye and and npm run build"),
+            "cd ~/keebye && npm run build"
+        );
+        assert_eq!(
+            spoken_shell("ls dash l source dash tauri slash source"),
+            "ls -l source-tauri/source"
+        );
+        assert_eq!(spoken_shell("cd dot dot"), "cd ..");
+        assert_eq!(spoken_shell("dot slash run dot sh"), "./run.sh");
+        assert_eq!(
+            spoken_shell("find dot dash name notes"),
+            "find . -name notes"
+        );
+        assert_eq!(spoken_shell("ls dot git"), "ls .git");
+    }
+
+    #[test]
+    fn variables_redirects_and_joiners() {
+        assert_eq!(
+            spoken_shell("Echo Dollar Home greater than out.txt"),
+            "echo $HOME > out.txt"
+        );
+        assert_eq!(spoken_shell("grep find underscore cut"), "grep find_cut");
+        assert_eq!(
+            spoken_shell("export port equals three thousand"),
+            "export port=three thousand"
+        );
+    }
+
+    #[test]
+    fn words_between_quotes_are_never_symbols() {
+        assert_eq!(
+            spoken_shell("git commit dash m quote add a pipe and a star dash rating unquote"),
+            "git commit -m \"add a pipe and a star dash rating\""
+        );
+    }
+
+    #[test]
+    fn a_new_command_starts_lowercase_and_typed_symbols_survive() {
+        assert_eq!(
+            spoken_shell("Git status. Git push and and Npm test"),
+            "git status git push && npm test"
+        );
+        assert_eq!(spoken_shell("cd .."), "cd ..");
+        assert_eq!(spoken_shell("ls . | wc"), "ls . | wc");
+    }
+
+    #[test]
+    fn a_path_the_shell_would_split_or_expand_is_quoted() {
+        let files = vec![
+            "My Docs/notes.md".to_string(),
+            "it's/$(x).md".to_string(),
+            "bad\nname/evil.md".to_string(),
+        ];
+        assert_eq!(
+            resolve_files("cat notes.md", &files, ""),
+            "cat 'My Docs/notes.md'"
+        );
+        assert_eq!(
+            resolve_files("cat x.md", &files, ""),
+            "cat 'it'\\''s/$(x).md'"
+        );
+        // A mention cannot be quoted, so it is left as spoken.
+        assert_eq!(resolve_files("open notes.md", &files, "@"), "open notes.md");
+        // A name with a control character is never offered.
+        assert_eq!(resolve_files("cat evil.md", &files, ""), "cat evil.md");
+    }
+
+    #[test]
+    fn what_a_real_voice_was_heard_as_still_becomes_the_command() {
+        // Verbatim transcripts from a first hands-on test, 25 Nov 2026.
+        let ctx = Context {
+            target: Target::Shell,
+            files: files(),
+        };
+        assert_eq!(
+            apply("Open app State dot ars.", &ctx).0,
+            "open src-tauri/src/app_state.rs"
+        );
+        assert_eq!(
+            apply("Ket read me dot md pipe greb install.", &ctx).0,
+            "cat README.md | grep install"
+        );
+        assert_eq!(apply("Cdot dot dot.", &ctx).0, "cd ..");
+        assert_eq!(
+            spoken_shell("Get status and and get push"),
+            "git status && git push"
+        );
+    }
+
+    #[test]
+    fn the_owners_demo_commands_are_recovered() {
+        // Verbatim transcripts from the owner's demo, 25 Nov 2026; he said
+        // "git push dash dash force" (and "... dash with dash lease"), and
+        // "cat readme dot md pipe grep install".
+        assert_eq!(spoken_shell("git push dez dezh force"), "git push --force");
+        assert_eq!(
+            spoken_shell("git push there's there's force with leash"),
+            "git push --force-with-lease"
+        );
+        assert_eq!(
+            spoken_shell("git push --for sweet leash"),
+            "git push --force-with-lease"
+        );
+        let ctx = Context {
+            target: Target::Shell,
+            files: files(),
+        };
+        assert_eq!(
+            apply("Ket Ridmi dot mdf paipe grep install", &ctx).0,
+            "cat README.md | grep install"
+        );
+    }
+
+    #[test]
+    fn misheard_dashes_in_english_and_romanian() {
+        for (heard, want) in [
+            ("Git push desh desh force.", "git push --force"),
+            ("git push dush dash force", "git push --force"),
+            ("git push daș daș force", "git push --force"),
+            ("git push deș deș force", "git push --force"),
+            ("git push theres theres force", "git push --force"),
+            (
+                "git push dez dez force dez with dez lease",
+                "git push --force-with-lease",
+            ),
+            (
+                "git push dash dash force with lease",
+                "git push --force-with-lease",
+            ),
+        ] {
+            assert_eq!(spoken_shell(heard), want, "{heard}");
+        }
+    }
+
+    #[test]
+    fn a_command_heard_as_russian_and_written_out_is_recovered() {
+        // "Гит пуш даш даш форс" written out in Latin letters
+        // (keebye_core::script::to_latin), and Parakeet's take on the same
+        // command in a Russian voice.
+        assert_eq!(spoken_shell("Git push dash dash fors"), "git push --force");
+        assert_eq!(spoken_shell("Gid Push, Dashdash fors"), "git push --force");
+        // The owner's real clip: "git push" heard as "git Porsche".
+        assert_eq!(
+            spoken_shell("git Porsche dash dash force"),
+            "git push --force"
+        );
+        assert_eq!(
+            spoken_shell("You git Porsche dash dash force"),
+            "you git push --force"
+        );
+        // "fors" is only a flag after the dashes.
+        assert_eq!(spoken_shell("echo fors"), "echo fors");
+        assert_eq!(spoken_shell("echo Porsche"), "echo Porsche");
+    }
+
+    #[test]
+    fn misheard_dashes_are_only_dashes_where_a_flag_can_be() {
+        // A lone "there's" or "dez" is a word.
+        assert_eq!(spoken_shell("echo there's a cat"), "echo there's a cat");
+        assert_eq!(spoken_shell("echo dez"), "echo dez");
+        // A flag the table does not know is left as heard.
+        assert_eq!(
+            spoken_shell("git push dash dash for sweet"),
+            "git push --for sweet"
+        );
+        // Prose to an agent is never shaped.
+        let agent = Context {
+            target: Target::Agent,
+            files: files(),
+        };
+        let prose = "there's there's force with leash in the paipe";
+        assert_eq!(apply(prose, &agent).0, prose);
+    }
+
+    #[test]
+    fn ket_is_git_before_a_git_subcommand_and_cat_otherwise() {
+        assert_eq!(spoken_shell("Ket push"), "git push");
+        assert_eq!(spoken_shell("ket status"), "git status");
+        assert_eq!(spoken_shell("Ket notes dot txt"), "cat notes.txt");
+        assert_eq!(spoken_shell("ls paipe grep x"), "ls | grep x");
+        // An unrecoverable name stays as heard.
+        assert_eq!(
+            spoken_shell("Ket Ridmi dot mdf paipe grep install"),
+            "cat Ridmi.mdf | grep install"
+        );
+    }
+
+    #[test]
+    fn misheard_forms_are_only_corrected_where_a_command_starts() {
+        // "get" before something that is not a git subcommand stays "get".
+        assert_eq!(spoken_shell("get me the logs"), "get me the logs");
+        // An argument is never rewritten.
+        assert_eq!(spoken_shell("echo grab the ket"), "echo grab the ket");
+        // A misheard extension only ever matches a real file.
+        assert_eq!(
+            resolve_files("open cars dot ars", &files(), ""),
+            "open cars dot ars"
+        );
+    }
+
+    #[test]
+    fn ordinary_words_and_their_case_survive() {
+        assert_eq!(
+            spoken_shell("Docker build the API image."),
+            "docker build the API image"
+        );
+        assert_eq!(spoken_shell(""), "");
+    }
+
+    // -- the whole thing ----------------------------------------------------
+
+    #[test]
+    fn a_shell_gets_a_command_with_real_paths_and_no_polish() {
+        let ctx = Context {
+            target: Target::Shell,
+            files: files(),
+        };
+        assert_eq!(
+            apply("Cat read me dot md pipe grep install.", &ctx),
+            ("cat README.md | grep install".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn an_agent_gets_prose_with_mentions_and_keeps_polish() {
+        let ctx = Context {
+            target: Target::Agent,
+            files: files(),
+        };
+        assert_eq!(
+            apply("fix the bug in appstate.rs", &ctx),
+            (
+                "fix the bug in @src-tauri/src/app_state.rs".to_string(),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn a_closing_full_stop_is_taken_off_a_final_mention_only() {
+        let agent = Context {
+            target: Target::Agent,
+            files: files(),
+        };
+        assert_eq!(finish("Fix @package.json.", &agent), "Fix @package.json");
+        assert_eq!(
+            finish("Fix @package.json and stop.", &agent),
+            "Fix @package.json and stop."
+        );
+        let shell = Context {
+            target: Target::Shell,
+            files: files(),
+        };
+        assert_eq!(finish("see @package.json.", &shell), "see @package.json.");
+    }
+
+    #[test]
+    fn other_programs_are_left_alone() {
+        let ctx = Context {
+            target: Target::Other,
+            files: files(),
+        };
+        let text = "Git push dash dash force appstate.rs";
+        assert_eq!(apply(text, &ctx), (text.to_string(), true));
+    }
+}
