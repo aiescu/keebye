@@ -1,0 +1,163 @@
+//! Frontmost-app and secure-input detection for the insertion target.
+//!
+//! Assembles the [`FocusInfo`] the pure planner
+//! ([`keebye_core::inject_plan::plan_injection`]) needs: which app is
+//! frontmost, and whether the context is secure. There are two independent
+//! secure signals with opposite failure modes:
+//!
+//! - [`secure_input_active`] (Carbon `IsSecureEventInputEnabled`) is the
+//!   **fail-closed** guard: any app that enabled secure keyboard entry (a
+//!   password prompt, Terminal's "Secure Keyboard Entry") blocks dictation
+//!   system-wide. This is the real safety check and must never be skipped.
+//! - [`secure_field_focused`] (Accessibility subrole read) is a **fail-open**
+//!   refinement: it catches focused `AXSecureTextField`s that did *not* enable
+//!   secure event input. Any AX error returns `false` — the Carbon guard still
+//!   covers the dangerous cases.
+//!
+//! [`secure_input_culprit`] is a best-effort hint (the app pid from the
+//! window-server session dict) used only to name the offender in the refusal.
+//!
+//! This is the macOS arm; [`super::focus_info`] assembles these into the
+//! platform-agnostic `FocusInfo`.
+
+use accessibility_sys::{
+    kAXErrorSuccess, kAXFocusedUIElementAttribute, kAXSecureTextFieldSubrole, kAXSubroleAttribute,
+    AXUIElementCopyAttributeValue, AXUIElementCreateSystemWide, AXUIElementRef,
+};
+use core_foundation::base::{CFType, TCFType};
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::number::CFNumber;
+use core_foundation::string::CFString;
+use core_foundation_sys::base::{CFRelease, CFTypeRef};
+use core_foundation_sys::dictionary::CFDictionaryRef;
+use core_foundation_sys::string::CFStringRef;
+use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+
+/// Bundle id of the frontmost application, if any.
+pub fn frontmost_bundle_id() -> Option<String> {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let app = workspace.frontmostApplication()?;
+    let bundle = app.bundleIdentifier()?;
+    Some(bundle.to_string())
+}
+
+/// Whether some app has enabled secure keyboard entry (fail-closed guard).
+pub fn secure_input_active() -> bool {
+    // SAFETY: Carbon predicate, no arguments, no side effects. The C symbol
+    // returns `Boolean` (a raw `u8`); compare against 0 rather than transmuting
+    // an arbitrary byte into `bool` (which is UB for values other than 0/1).
+    unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+/// Best-effort name of the app holding secure input, from the window-server
+/// session dictionary. Returns `None` on any nil/absent field — treat as a
+/// hint only (espanso uses the same approach).
+pub fn secure_input_culprit() -> Option<String> {
+    // SAFETY: `CGSessionCopyCurrentDictionary` returns a +1 CFDictionary (or
+    // null); we adopt it under the create rule so it is released on drop.
+    let dict = unsafe {
+        let raw: CFDictionaryRef = CGSessionCopyCurrentDictionary();
+        if raw.is_null() {
+            return None;
+        }
+        CFDictionary::<CFString, CFType>::wrap_under_create_rule(raw)
+    };
+
+    let key = CFString::from_static_string("kCGSSessionSecureInputPID");
+    let value = dict.find(&key)?;
+    let pid = value.downcast::<CFNumber>()?.to_i32()?;
+    app_name_for_pid(pid)
+}
+
+/// Whether the focused UI element is an `AXSecureTextField` (fail-open).
+///
+/// Returns `false` on any Accessibility error (missing trust, unsupported
+/// attribute, no focused element). The [`secure_input_active`] Carbon check is
+/// the fail-closed guard, so a false negative here is not a safety hole.
+pub fn secure_field_focused() -> bool {
+    // SAFETY: `AXUIElementCreateSystemWide` returns a +1 element; we release it
+    // after reading. All copied attribute values are adopted/released below.
+    unsafe {
+        let system = AXUIElementCreateSystemWide();
+        if system.is_null() {
+            return false;
+        }
+        let result = focused_subrole_is_secure(system);
+        CFRelease(system as CFTypeRef);
+        result
+    }
+}
+
+/// Read the focused element's subrole via `system` and compare to
+/// `AXSecureTextField`. Adopts/releases each +1 reference the AX copy calls
+/// hand back.
+///
+/// # Safety
+/// `system` must be a valid `AXUIElementRef`.
+unsafe fn focused_subrole_is_secure(system: AXUIElementRef) -> bool {
+    // system → focused UI element (+1 on success).
+    let focused = match copy_ax_element(system, kAXFocusedUIElementAttribute) {
+        Some(el) => el,
+        None => return false,
+    };
+
+    // focused element → subrole string (+1 on success).
+    let subrole_attr = CFString::from_static_string(kAXSubroleAttribute);
+    let mut subrole_ref: CFTypeRef = std::ptr::null_mut();
+    let err = AXUIElementCopyAttributeValue(
+        focused,
+        subrole_attr.as_concrete_TypeRef(),
+        &mut subrole_ref,
+    );
+    let is_secure = if err == kAXErrorSuccess && !subrole_ref.is_null() {
+        // Adopt the +1 CFString and compare.
+        let subrole = CFString::wrap_under_create_rule(subrole_ref as CFStringRef);
+        subrole == kAXSecureTextFieldSubrole
+    } else {
+        false
+    };
+
+    CFRelease(focused as CFTypeRef);
+    is_secure
+}
+
+/// Copy an attribute whose value is itself an `AXUIElementRef`, returning the
+/// adopted +1 reference (caller must `CFRelease`). `None` on any AX error.
+///
+/// # Safety
+/// `element` must be a valid `AXUIElementRef`.
+unsafe fn copy_ax_element(
+    element: AXUIElementRef,
+    attribute: &'static str,
+) -> Option<AXUIElementRef> {
+    let attr = CFString::from_static_string(attribute);
+    let mut out: CFTypeRef = std::ptr::null_mut();
+    let err = AXUIElementCopyAttributeValue(element, attr.as_concrete_TypeRef(), &mut out);
+    if err == kAXErrorSuccess && !out.is_null() {
+        Some(out as AXUIElementRef)
+    } else {
+        None
+    }
+}
+
+/// Map a process id to its localized application name, if it is a running app.
+fn app_name_for_pid(pid: i32) -> Option<String> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    let name = app.localizedName()?;
+    Some(name.to_string())
+}
+
+// Carbon: no crate exposes this 1-arg predicate, so we declare it. The symbol
+// returns a C `Boolean` (unsigned char); model it as `u8` and normalize in
+// `secure_input_active` — mapping a raw C byte straight to Rust `bool` is UB.
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+// CoreGraphics window-server session dictionary. `core-graphics` 0.25 does not
+// expose this SPI-adjacent function, so we declare it against the framework.
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+}
