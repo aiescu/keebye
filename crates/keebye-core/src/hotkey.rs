@@ -1,0 +1,661 @@
+//! The hotkey state machine: key events in, recording commands out.
+//!
+//! Two ways of working the one key, chosen by the `dictation_mode` setting
+//! ([`Trigger`]).
+//!
+//! **Hold** (the default): press starts recording, release inserts. A press
+//! shorter than [`HOLD_THRESHOLD`] instead leaves the recording running, and
+//! the next press-and-release ends it.
+//!
+//! **Tap**: one tap starts recording, the next tap inserts. A tap is the key
+//! going down and up with nothing else in between. That matters because the
+//! hotkey is usually a modifier: while a recording runs, Command-C must copy,
+//! not end the dictation. So a second press that turns into a shortcut
+//! ([`HotkeyMachine::other_key`], told of every other key and mouse button
+//! that goes down) is not a tap and changes nothing. A *first* press that
+//! turns into a shortcut was never meant as dictation, and the recording it
+//! started is cancelled.
+//!
+//! The platform taps cannot see everything a modifier is held for (a
+//! trackpad gesture, a drag that began earlier, a window that hides its
+//! events). So the first press must also be short: held longer than
+//! [`TAP_MAX_HOLD`], its release cancels the recording instead of leaving it
+//! running with the key up, where nothing but a second tap would end it. The
+//! tap that ends a recording may be as long as it likes; ending is what the
+//! user is there to do.
+//!
+//! In both, Escape cancels and [`MAX_UTTERANCE`] ends a recording that was
+//! left running.
+//!
+//! A change of trigger takes effect at the next press from idle. A recording
+//! in flight ends by the rules it started under, so switching the setting
+//! can neither strand it nor end it early.
+//!
+//! The machine knows nothing about time sources or platforms; the two
+//! platform taps feed it and forward what it returns.
+
+use std::time::Duration;
+
+pub const HOLD_THRESHOLD: Duration = Duration::from_millis(400);
+/// The longest the first press of a tap recording may be held and still be a
+/// tap. A deliberate tap on a key lasts 50 to 250 ms and a slow one stays
+/// under half a second; a modifier held for a shortcut the taps cannot see,
+/// or held while deciding, is longer. 600 ms sits between the two, so a slow
+/// tap still starts and an unseen chord does not leave the microphone open.
+pub const TAP_MAX_HOLD: Duration = Duration::from_millis(600);
+/// The longest recording: five minutes. The capture buffer holds that plus
+/// the pre-roll and the tail (`ring::DEFAULT_CAPACITY`), so a recording that
+/// reaches the cap is inserted whole, not thrown away.
+pub const MAX_UTTERANCE: Duration = Duration::from_secs(300);
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Cmd {
+    StartRecording,
+    StopAndInsert,
+    Cancel,
+    None,
+}
+
+/// Something the machine noticed that is not a command but that whoever
+/// keeps the recording wants to know ([`HotkeyMachine::take_note`]).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Note {
+    /// The hotkey was used as a modifier: another key or a mouse button went
+    /// down while it was held. Under either trigger. A recording made around
+    /// a shortcut is not a failed dictation, and says nothing when it ends
+    /// with no words.
+    Chord,
+    /// Under the tap trigger, the hotkey went down during a recording: the
+    /// press that ends it, unless a [`Note::Chord`] follows. The audio from
+    /// here on is a key click, not speech.
+    StopPress,
+}
+
+/// How the hotkey is worked (the `dictation_mode` setting).
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum Trigger {
+    /// Hold to talk, release to insert.
+    #[default]
+    Hold,
+    /// Tap to start, tap again to insert.
+    Tap,
+}
+
+impl Trigger {
+    /// The trigger for a `dictation_mode` value. Anything but `"tap"` is
+    /// hold, so an unknown value keeps the behavior people already know.
+    pub fn parse(setting: &str) -> Self {
+        if setting == "tap" {
+            Trigger::Tap
+        } else {
+            Trigger::Hold
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Mode {
+    Idle,
+    // Hold trigger.
+    PressedUndecided,
+    Toggled,
+    // Tap trigger.
+    /// The tap that started the recording is still down.
+    TapStarting,
+    /// Recording, key up.
+    TapOn,
+    /// Recording, key down again: a tap ends it, a shortcut does not.
+    TapEnding,
+}
+
+pub struct HotkeyMachine {
+    mode: Mode,
+    pressed_at_ms: u64,
+    started_at_ms: u64,
+    ending_toggle: bool,
+    /// The trigger the gesture in flight started under.
+    trigger: Trigger,
+    /// The trigger the next gesture will start under.
+    wanted: Trigger,
+    /// What the last event gave to tell, until it is taken.
+    note: Option<Note>,
+    /// Whether [`TAP_MAX_HOLD`] applies (see [`HotkeyMachine::for_chord`]).
+    tap_limit: bool,
+}
+
+impl Default for HotkeyMachine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HotkeyMachine {
+    pub fn new() -> Self {
+        HotkeyMachine {
+            mode: Mode::Idle,
+            pressed_at_ms: 0,
+            started_at_ms: 0,
+            ending_toggle: false,
+            trigger: Trigger::Hold,
+            wanted: Trigger::Hold,
+            note: None,
+            tap_limit: true,
+        }
+    }
+
+    /// A machine for a hotkey that is a whole chord ending in an ordinary
+    /// key (`custom_hotkey`). Such a press is never a modifier held for
+    /// something else, so its first tap may be as long as it likes.
+    pub fn for_chord() -> Self {
+        HotkeyMachine {
+            tap_limit: false,
+            ..Self::new()
+        }
+    }
+
+    /// What the event just fed in gave to tell besides its command, once.
+    /// The platform taps ask after every key and mouse event.
+    pub fn take_note(&mut self) -> Option<Note> {
+        self.note.take()
+    }
+
+    /// Choose how the key is worked from the next gesture on. A gesture in
+    /// flight keeps the trigger it started with.
+    pub fn set_trigger(&mut self, trigger: Trigger) {
+        self.wanted = trigger;
+    }
+
+    /// True while a recording gesture is in progress (held or toggled on).
+    pub fn is_active(&self) -> bool {
+        self.mode != Mode::Idle
+    }
+
+    /// True while the hotkey itself is down inside a gesture. Another key or
+    /// a mouse button going down now means the hotkey is being used as a
+    /// modifier, under either trigger.
+    pub fn is_held(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::PressedUndecided | Mode::TapStarting | Mode::TapEnding
+        )
+    }
+
+    pub fn key_down(&mut self, now_ms: u64) -> Cmd {
+        match self.mode {
+            Mode::Idle => {
+                self.trigger = self.wanted;
+                self.mode = match self.trigger {
+                    Trigger::Hold => Mode::PressedUndecided,
+                    Trigger::Tap => Mode::TapStarting,
+                };
+                self.pressed_at_ms = now_ms;
+                self.started_at_ms = now_ms;
+                self.ending_toggle = false;
+                Cmd::StartRecording
+            }
+            Mode::Toggled => {
+                self.mode = Mode::PressedUndecided;
+                self.pressed_at_ms = now_ms;
+                self.ending_toggle = true;
+                Cmd::None
+            }
+            Mode::TapOn => {
+                self.mode = Mode::TapEnding;
+                self.note = Some(Note::StopPress);
+                Cmd::None
+            }
+            // Already down: a repeat, or a press whose release was missed.
+            Mode::PressedUndecided | Mode::TapStarting | Mode::TapEnding => Cmd::None,
+        }
+    }
+
+    pub fn key_up(&mut self, now_ms: u64) -> Cmd {
+        match self.mode {
+            Mode::PressedUndecided => {
+                if self.ending_toggle {
+                    self.mode = Mode::Idle;
+                    self.ending_toggle = false;
+                    Cmd::StopAndInsert
+                } else if now_ms.saturating_sub(self.pressed_at_ms)
+                    >= HOLD_THRESHOLD.as_millis() as u64
+                {
+                    self.mode = Mode::Idle;
+                    Cmd::StopAndInsert
+                } else {
+                    self.mode = Mode::Toggled;
+                    Cmd::None
+                }
+            }
+            // Held too long to be a tap: a chord nobody told us about. Its
+            // recording is cancelled, not left running with the key up.
+            Mode::TapStarting
+                if self.tap_limit
+                    && now_ms.saturating_sub(self.pressed_at_ms)
+                        > TAP_MAX_HOLD.as_millis() as u64 =>
+            {
+                self.mode = Mode::Idle;
+                Cmd::Cancel
+            }
+            // The first tap is complete; the recording goes on with the key up.
+            Mode::TapStarting => {
+                self.mode = Mode::TapOn;
+                Cmd::None
+            }
+            Mode::TapEnding => {
+                self.mode = Mode::Idle;
+                Cmd::StopAndInsert
+            }
+            _ => Cmd::None,
+        }
+    }
+
+    /// Another key or a mouse button went down (or the wheel turned). Only
+    /// the tap trigger cares, and only while the hotkey is held: the press is
+    /// then a shortcut, not a tap. A recording that the shortcut's first key
+    /// started is cancelled; one already running carries on, and that press
+    /// will not end it.
+    pub fn other_key(&mut self) -> Cmd {
+        if self.is_held() {
+            self.note = Some(Note::Chord);
+        }
+        match self.mode {
+            Mode::TapStarting => {
+                self.mode = Mode::Idle;
+                Cmd::Cancel
+            }
+            Mode::TapEnding => {
+                self.mode = Mode::TapOn;
+                Cmd::None
+            }
+            _ => Cmd::None,
+        }
+    }
+
+    pub fn escape(&mut self) -> Cmd {
+        match self.mode {
+            Mode::Idle => Cmd::None,
+            _ => {
+                self.mode = Mode::Idle;
+                self.ending_toggle = false;
+                Cmd::Cancel
+            }
+        }
+    }
+
+    pub fn tick(&mut self, now_ms: u64) -> Cmd {
+        match self.mode {
+            Mode::Idle => Cmd::None,
+            _ => {
+                if now_ms.saturating_sub(self.started_at_ms) > MAX_UTTERANCE.as_millis() as u64 {
+                    self.mode = Mode::Idle;
+                    Cmd::StopAndInsert
+                } else {
+                    Cmd::None
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hold_starts_immediately_and_release_inserts() {
+        let mut m = HotkeyMachine::new();
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        assert_eq!(m.key_up(500), Cmd::StopAndInsert); // ≥400ms → hold semantics
+    }
+
+    #[test]
+    fn quick_tap_enters_toggle_and_second_tap_stops() {
+        let mut m = HotkeyMachine::new();
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        assert_eq!(m.key_up(200), Cmd::None); // <400ms → toggle stays on
+        assert_eq!(m.key_down(1_000), Cmd::None); // second press
+        assert_eq!(m.key_up(1_100), Cmd::StopAndInsert); // second tap ends toggle
+    }
+
+    #[test]
+    fn escape_cancels_any_active_mode() {
+        let mut m = HotkeyMachine::new();
+        m.key_down(0);
+        m.key_up(200); // toggled
+        assert_eq!(m.escape(), Cmd::Cancel);
+        assert_eq!(m.escape(), Cmd::None); // idle → no-op
+    }
+
+    #[test]
+    fn five_minute_cap_auto_stops() {
+        let mut m = HotkeyMachine::new();
+        m.key_down(0);
+        m.key_up(200); // toggled
+        assert_eq!(m.tick(299_999), Cmd::None);
+        assert_eq!(m.tick(300_001), Cmd::StopAndInsert);
+    }
+
+    #[test]
+    fn five_minute_cap_auto_stops_mid_hold() {
+        let mut m = HotkeyMachine::new();
+        assert_eq!(m.key_down(0), Cmd::StartRecording); // held, no key_up
+        assert_eq!(m.tick(300_001), Cmd::StopAndInsert); // cap fires mid-hold
+        assert_eq!(m.key_up(300_100), Cmd::None); // late release is a no-op
+    }
+
+    // -- hold is unchanged by what the tap trigger added --------------------
+
+    #[test]
+    fn hold_ignores_other_keys() {
+        let mut m = HotkeyMachine::new();
+        m.set_trigger(Trigger::Hold);
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        assert_eq!(m.other_key(), Cmd::None); // held with another key: still recording
+        assert_eq!(m.key_up(500), Cmd::StopAndInsert);
+
+        m.key_down(1_000);
+        m.key_up(1_100); // toggled on
+        assert_eq!(m.other_key(), Cmd::None);
+        m.key_down(2_000);
+        assert_eq!(m.other_key(), Cmd::None);
+        assert_eq!(m.key_up(2_100), Cmd::StopAndInsert);
+    }
+
+    #[test]
+    fn only_tap_selects_the_tap_trigger() {
+        assert_eq!(Trigger::parse("tap"), Trigger::Tap);
+        for other in ["hold", "", "Tap", "toggle"] {
+            assert_eq!(Trigger::parse(other), Trigger::Hold, "{other:?}");
+        }
+        assert_eq!(Trigger::default(), Trigger::Hold);
+    }
+
+    // -- tap -----------------------------------------------------------------
+
+    fn tap_machine() -> HotkeyMachine {
+        let mut m = HotkeyMachine::new();
+        m.set_trigger(Trigger::Tap);
+        m
+    }
+
+    #[test]
+    fn one_tap_starts_and_the_next_tap_inserts() {
+        let mut m = tap_machine();
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        assert_eq!(m.key_up(120), Cmd::None); // the first release ends nothing
+        assert!(m.is_active());
+        assert_eq!(m.key_down(5_000), Cmd::None);
+        assert_eq!(m.key_up(5_100), Cmd::StopAndInsert);
+        assert!(!m.is_active());
+        // And the next tap starts a new one.
+        assert_eq!(m.key_down(6_000), Cmd::StartRecording);
+    }
+
+    #[test]
+    fn a_slow_first_tap_still_starts_and_the_ending_tap_may_be_any_length() {
+        let mut m = tap_machine();
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        // Past the hold threshold of the other trigger, and exactly at the
+        // longest a tap may be: still a tap, still only a start.
+        assert_eq!(m.key_up(TAP_MAX_HOLD.as_millis() as u64), Cmd::None);
+        assert!(m.is_active());
+        assert_eq!(m.key_down(4_000), Cmd::None);
+        assert_eq!(m.key_up(9_000), Cmd::StopAndInsert);
+    }
+
+    #[test]
+    fn a_first_press_held_longer_than_a_tap_is_a_cancelled_chord() {
+        // Command held for a trackpad gesture or a drag the tap never saw:
+        // no other key was reported, but this was not a tap.
+        let mut m = tap_machine();
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        assert_eq!(m.tick(500), Cmd::None);
+        assert_eq!(m.key_up(TAP_MAX_HOLD.as_millis() as u64 + 1), Cmd::Cancel);
+        assert!(!m.is_active());
+        // Nothing is left running: the next tap starts afresh.
+        assert_eq!(m.key_down(2_000), Cmd::StartRecording);
+        assert_eq!(m.key_up(2_100), Cmd::None);
+        assert!(m.is_active());
+    }
+
+    #[test]
+    fn a_whole_chord_hotkey_may_be_held_as_long_as_it_likes() {
+        let mut m = HotkeyMachine::for_chord();
+        m.set_trigger(Trigger::Tap);
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        assert_eq!(m.key_up(3_000), Cmd::None);
+        assert!(m.is_active());
+    }
+
+    #[test]
+    fn a_click_with_the_hotkey_held_cancels_what_the_press_started() {
+        // Command-click. The platform tap reports a mouse button exactly as
+        // it reports a key: the hotkey was used as a modifier.
+        let mut m = tap_machine();
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        assert!(m.is_held());
+        assert_eq!(m.other_key(), Cmd::Cancel);
+        assert_eq!(m.key_up(150), Cmd::None);
+        assert!(!m.is_active());
+        // And during a recording it neither ends nor cancels it.
+        m.key_down(1_000);
+        m.key_up(1_100);
+        assert!(!m.is_held());
+        m.key_down(3_000);
+        assert!(m.is_held());
+        assert_eq!(m.other_key(), Cmd::None);
+        assert_eq!(m.key_up(3_200), Cmd::None);
+        assert!(m.is_active());
+    }
+
+    #[test]
+    fn a_chord_is_noted_under_either_trigger_and_only_with_the_hotkey_down() {
+        // Hold: Command-Tab with Command as the hotkey.
+        let mut m = HotkeyMachine::new();
+        m.key_down(0);
+        assert_eq!(m.take_note(), None);
+        assert_eq!(m.other_key(), Cmd::None);
+        assert_eq!(m.take_note(), Some(Note::Chord));
+        assert_eq!(m.take_note(), None); // told once
+        assert_eq!(m.key_up(500), Cmd::StopAndInsert);
+        // Typing with the hotkey up is not a chord.
+        assert_eq!(m.other_key(), Cmd::None);
+        assert_eq!(m.take_note(), None);
+
+        // Tap: the press that started it, and a press during it.
+        let mut m = tap_machine();
+        m.key_down(0);
+        assert_eq!(m.other_key(), Cmd::Cancel);
+        assert_eq!(m.take_note(), Some(Note::Chord));
+        m.key_down(1_000);
+        m.key_up(1_100);
+        assert_eq!(m.other_key(), Cmd::None);
+        assert_eq!(m.take_note(), None);
+    }
+
+    #[test]
+    fn the_press_that_may_end_a_tap_recording_is_noted() {
+        let mut m = tap_machine();
+        m.key_down(0);
+        assert_eq!(m.take_note(), None); // the starting press is not one
+        m.key_up(100);
+        m.key_down(2_000);
+        assert_eq!(m.take_note(), Some(Note::StopPress));
+        // It became Command-C: withdrawn by the chord that follows.
+        m.other_key();
+        assert_eq!(m.take_note(), Some(Note::Chord));
+        m.key_up(2_200);
+        // The real one.
+        m.key_down(4_000);
+        assert_eq!(m.take_note(), Some(Note::StopPress));
+        assert_eq!(m.key_up(4_100), Cmd::StopAndInsert);
+        // Hold never has one.
+        let mut m = HotkeyMachine::new();
+        m.key_down(0);
+        m.key_up(100);
+        m.key_down(1_000);
+        assert_eq!(m.take_note(), None);
+    }
+
+    #[test]
+    fn the_hotkey_counts_as_held_only_while_it_is_down_in_a_gesture() {
+        let mut m = HotkeyMachine::new();
+        assert!(!m.is_held());
+        m.key_down(0);
+        assert!(m.is_held()); // hold trigger: Command-Tab while recording
+        m.key_up(100); // toggled on, key up
+        assert!(!m.is_held());
+        m.key_down(1_000);
+        assert!(m.is_held());
+        m.key_up(1_100);
+        assert!(!m.is_held());
+    }
+
+    #[test]
+    fn a_shortcut_on_the_hotkey_during_a_recording_does_not_end_it() {
+        let mut m = tap_machine();
+        m.key_down(0);
+        m.key_up(100); // recording
+                       // Command-C: the hotkey goes down, then another key.
+        assert_eq!(m.key_down(2_000), Cmd::None);
+        assert_eq!(m.other_key(), Cmd::None);
+        assert_eq!(m.other_key(), Cmd::None); // and a third key of the same chord
+        assert_eq!(m.key_up(2_300), Cmd::None);
+        assert!(m.is_active());
+        // A clean tap afterwards still ends it.
+        assert_eq!(m.key_down(4_000), Cmd::None);
+        assert_eq!(m.key_up(4_100), Cmd::StopAndInsert);
+    }
+
+    #[test]
+    fn a_shortcut_that_begins_with_the_hotkey_cancels_what_it_started() {
+        let mut m = tap_machine();
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        assert_eq!(m.other_key(), Cmd::Cancel);
+        assert!(!m.is_active());
+        assert_eq!(m.other_key(), Cmd::None);
+        assert_eq!(m.key_up(200), Cmd::None); // the release of that shortcut
+        assert_eq!(m.key_down(1_000), Cmd::StartRecording);
+    }
+
+    #[test]
+    fn keys_typed_while_recording_with_the_hotkey_up_change_nothing() {
+        let mut m = tap_machine();
+        m.key_down(0);
+        m.key_up(100);
+        assert_eq!(m.other_key(), Cmd::None);
+        assert!(m.is_active());
+        m.key_down(1_000);
+        assert_eq!(m.key_up(1_100), Cmd::StopAndInsert);
+        // Idle: other keys are none of the machine's business.
+        assert_eq!(m.other_key(), Cmd::None);
+    }
+
+    #[test]
+    fn a_repeated_key_down_is_not_a_second_tap() {
+        let mut m = tap_machine();
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        assert_eq!(m.key_down(30), Cmd::None);
+        assert_eq!(m.key_down(60), Cmd::None);
+        assert_eq!(m.key_up(100), Cmd::None);
+        assert!(m.is_active());
+        assert_eq!(m.key_down(1_000), Cmd::None);
+        assert_eq!(m.key_down(1_030), Cmd::None);
+        assert_eq!(m.key_up(1_100), Cmd::StopAndInsert);
+    }
+
+    #[test]
+    fn escape_cancels_a_tap_recording_at_every_point() {
+        // Key still down from the first tap, key up, key down for the second.
+        for presses in 0..3 {
+            let mut m = tap_machine();
+            m.key_down(0);
+            if presses >= 1 {
+                m.key_up(100);
+            }
+            if presses >= 2 {
+                m.key_down(1_000);
+            }
+            assert_eq!(m.escape(), Cmd::Cancel, "after {presses} more events");
+            assert!(!m.is_active());
+            // The release of a key that was down at the cancel is not a tap.
+            assert_eq!(m.key_up(1_500), Cmd::None);
+            assert_eq!(m.escape(), Cmd::None);
+            assert_eq!(m.key_down(2_000), Cmd::StartRecording);
+        }
+    }
+
+    #[test]
+    fn a_tap_recording_left_running_is_inserted_at_five_minutes() {
+        let mut m = tap_machine();
+        m.key_down(0);
+        m.key_up(100);
+        assert_eq!(m.tick(299_999), Cmd::None);
+        assert_eq!(m.tick(300_001), Cmd::StopAndInsert);
+        assert_eq!(m.tick(300_101), Cmd::None);
+        // The tap the user finally makes starts a new recording, not a stop.
+        assert_eq!(m.key_down(400_000), Cmd::StartRecording);
+    }
+
+    #[test]
+    fn a_new_tap_after_the_key_was_replaced_sees_a_release_it_never_saw_pressed() {
+        // Re-keying during a recording cancels it and installs a fresh
+        // machine while the old key may still be down.
+        let mut fresh = tap_machine();
+        assert_eq!(fresh.key_up(50), Cmd::None);
+        assert_eq!(fresh.other_key(), Cmd::None);
+        assert!(!fresh.is_active());
+        assert_eq!(fresh.key_down(1_000), Cmd::StartRecording);
+    }
+
+    // -- changing the trigger ------------------------------------------------
+
+    #[test]
+    fn switching_to_tap_while_holding_still_inserts_on_release() {
+        let mut m = HotkeyMachine::new();
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        m.set_trigger(Trigger::Tap);
+        // Started as a hold, ends as a hold: the key coming up inserts.
+        assert_eq!(m.key_up(2_000), Cmd::StopAndInsert);
+        // The next gesture is a tap.
+        assert_eq!(m.key_down(3_000), Cmd::StartRecording);
+        assert_eq!(m.key_up(3_200), Cmd::None);
+        assert!(m.is_active());
+    }
+
+    #[test]
+    fn switching_to_hold_during_a_tap_recording_still_ends_on_the_next_tap() {
+        let mut m = tap_machine();
+        m.key_down(0);
+        m.key_up(200); // recording, key up
+        m.set_trigger(Trigger::Hold);
+        assert!(m.is_active());
+        assert_eq!(m.key_down(4_000), Cmd::None);
+        assert_eq!(m.key_up(4_100), Cmd::StopAndInsert);
+        // The next gesture is a hold.
+        assert_eq!(m.key_down(5_000), Cmd::StartRecording);
+        assert_eq!(m.key_up(6_000), Cmd::StopAndInsert);
+    }
+
+    #[test]
+    fn switching_during_a_quick_tap_toggle_keeps_the_toggle_rules() {
+        let mut m = HotkeyMachine::new();
+        m.key_down(0);
+        m.key_up(200); // toggled on under hold
+        m.set_trigger(Trigger::Tap);
+        assert_eq!(m.key_down(1_000), Cmd::None);
+        assert_eq!(m.other_key(), Cmd::None); // hold rules: no shortcut handling
+        assert_eq!(m.key_up(1_100), Cmd::StopAndInsert);
+    }
+
+    #[test]
+    fn a_cancelled_recording_takes_up_the_new_trigger() {
+        let mut m = tap_machine();
+        m.key_down(0);
+        m.key_up(100);
+        m.set_trigger(Trigger::Hold);
+        assert_eq!(m.escape(), Cmd::Cancel);
+        assert_eq!(m.key_down(1_000), Cmd::StartRecording);
+        assert_eq!(m.key_up(1_600), Cmd::StopAndInsert);
+    }
+}
