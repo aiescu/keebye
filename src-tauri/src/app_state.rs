@@ -1,0 +1,3873 @@
+//! Integration hub: wires the pure [`Session`] state machine to the real macOS
+//! subsystems (audio capture, STT, injection, focus) and to Tauri events.
+//!
+//! ## Threading model
+//!
+//! Three long-lived background threads plus the hotkey tap thread cooperate; the
+//! Tauri main thread only runs the UI event loop.
+//!
+//! - **Session worker** (`keebye-session`): owns the [`Session`] and its
+//!   ports and processes `(Cmd, Gesture)` pairs off an `mpsc::Receiver`. Transcription
+//!   (~100 ms) runs here so it never blocks the tap thread (dropping key events)
+//!   or the UI thread. The `Session` is `!Send` (it holds an `Rc`), so it is
+//!   *constructed inside this thread* and never crosses a boundary.
+//! - **Level forwarder** (`keebye-level`): drains the `mpsc::Receiver<f32>` fed
+//!   by the audio callback and re-emits each RMS level as an `audio-level` event.
+//! - **Secure-input poll** (`keebye-secure-poll`): every 5 s checks
+//!   [`focus::secure_input_active`] and, on a rising edge, emits
+//!   `secure-input-active` (the tap goes silent under secure input, so this is
+//!   the only way the user learns why their hotkey stopped working).
+//! - **Hotkey tap** (spawned by [`hotkey_tap::spawn_tap`]): its closure only
+//!   picks the gesture from the held modifiers ([`gesture::select`]) and does
+//!   `cmd_tx.send(WorkerMsg::Hotkey(cmd, gesture))`, keeping the tap thread
+//!   free of heavy work. A second closure tells the tap whether the key is
+//!   held or tapped (the `dictation_mode` setting), read at each gesture. A
+//!   third passes what the hotkey machine noticed besides commands
+//!   (`hotkey::Note`) to the microphone gate: the hotkey was used as a
+//!   modifier, or the press that may end a tap recording went down.
+//! - **Tap controller** (`keebye-tap-controller`): owns the `!Send`
+//!   [`hotkey_tap::TapHandle`] for the whole process lifetime and swaps it when
+//!   a settings change re-keys the hotkey. It receives [`TapMsg`]s over a
+//!   channel; on `RestartWith(key)` it reconciles the latest shared settings,
+//!   replacing the tap only when the installed key differs.
+//!
+//! The tap [`hotkey_tap::TapHandle`] is `!Send` (it holds a `CFRunLoop`), so it
+//! cannot live in the `Send + Sync` managed [`AppState`] and cannot cross a
+//! thread boundary. Instead of leaking it (`mem::forget`, which would strand the
+//! tap so a re-key would race a second tap against it), the controller thread
+//! owns it end to end: it is created, stopped, and dropped only on that thread.
+//! Only the controller's `Send` [`std::sync::mpsc::Sender`] lives in
+//! [`AppState`].
+//!
+//! The Factory transcriber ([`crate::transcriber`]) runs its listener on the
+//! async runtime and hands each recording to the session worker as a
+//! [`WorkerMsg::Transcribe`], so phone recordings and dictation share the one
+//! loaded speech engine and never run at the same time.
+//!
+//! Ask by voice ([`crate::ask`]) keeps the one question a local agent may have
+//! waiting in an [`ask::Desk`] shared between its loopback listener (async
+//! runtime) and the session worker, whose [`AppAnswerer`] port asks the desk
+//! at each recording's start and delivers that recording's transcript to it.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use keebye_core::admission::Admission;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_autostart::ManagerExt;
+
+use keebye_core::ask::{self as ask_rules, QuestionId};
+use keebye_core::dictionary;
+use keebye_core::gain;
+use keebye_core::gesture::{self, Gesture, Modifiers};
+use keebye_core::hotkey::{Cmd, Note, Trigger};
+use keebye_core::inject_plan::{plan_injection, InjectPlan};
+use keebye_core::ring::RingBuffer;
+use keebye_core::session::{
+    Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Polisher,
+    Recorder, RuleBasedPolisher, Session, Stt, Ui,
+};
+use keebye_core::transcribe_request::Rejection;
+
+use crate::db::{self, Db};
+use crate::db_key;
+use crate::hotkey_tap::{self, HotKey, TapError, TapHandle};
+use crate::injector::{InjectEvent, InjectionOutcome, InsertMode};
+use crate::model_fetch::{ModelManifest, Precision, SttEngineKind};
+use crate::settings::{self, Settings};
+use crate::stt::{self, SttEngine};
+use crate::transcriber::{self, Transcriber};
+use crate::{ask, audio, dispatch, focus, injector, model_fetch, pasteboard, polish, terminal};
+use keebye_core::metrics::DictationMetrics;
+use keebye_core::segment::Word;
+use keebye_core::tail::{MicGate, Plan};
+
+/// How often the secure-input poll thread re-checks the fail-closed guard.
+const SECURE_INPUT_POLL: Duration = Duration::from_secs(5);
+/// How often the accessibility-watch thread re-checks the grant so the hotkey
+/// tap can self-arm once the user grants access (no restart needed).
+const ACCESSIBILITY_POLL: Duration = Duration::from_secs(2);
+/// How often the session worker checks whether the recording in flight has
+/// finished sentences to transcribe ahead of release (see `Session::tick`).
+const LIVE_PART_INTERVAL: Duration = Duration::from_millis(250);
+/// How long a recording's start waits for the capture thread to confirm the
+/// stream is on the current default microphone. Normally well under a
+/// millisecond; this bounds the wait when a changed device is slow to open.
+const DEVICE_CHECK_PATIENCE: Duration = Duration::from_millis(400);
+/// How long a release waits for a terminal read that is still running.
+const TERMINAL_READ_GRACE: Duration = Duration::from_millis(150);
+/// Application-support subdirectory for this product (mirrors `settings.rs`).
+const APP_DIR: &str = "com.keebye.app";
+/// Model directory under the app-support base (`<app-support>/com.keebye.app/`).
+const MODEL_SUBDIR: &str = "models/parakeet-v3";
+/// Last-resort model directory (relative to the process CWD) when neither
+/// `KEEBYE_MODEL_DIR` nor the platform config dir resolve.
+const DEFAULT_MODEL_DIR: &str = "models/parakeet-v3";
+/// Sibling directory (next to the STT model dir) holding the local LLM polish
+/// model (`<app-support>/com.keebye.app/models/llm`).
+const LLM_SUBDIR_NAME: &str = "llm";
+/// Last-resort LLM model directory when the platform config dir cannot resolve.
+const DEFAULT_LLM_DIR: &str = "models/llm";
+/// Setting value that selects the local-LLM polish path.
+const POLISH_MODE_LOCAL_LLM: &str = "local_llm";
+
+// ---------------------------------------------------------------------------
+// Event payloads
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Serialize)]
+struct MessagePayload {
+    message: String,
+}
+
+/// Payload of `live-preview`: the last words heard in the recording in
+/// flight, or an empty string to take the preview away.
+#[derive(Clone, Serialize)]
+struct PreviewPayload {
+    text: String,
+}
+
+#[derive(Clone, Serialize)]
+struct ReasonPayload {
+    reason: String,
+}
+
+#[derive(Clone, Serialize)]
+struct CulpritPayload {
+    culprit: Option<String>,
+}
+
+/// High-level model lifecycle for the persistent pill widget, sent as the
+/// `model-status` payload and returned by [`model_status`]. Mirrored in
+/// `src/pill.ts`: `{ status: "ready" | "downloading" | "error", pct?, message? }`.
+#[derive(Clone, Serialize)]
+pub struct ModelStatusPayload {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+impl ModelStatusPayload {
+    fn ready() -> Self {
+        ModelStatusPayload {
+            status: "ready",
+            pct: None,
+            message: None,
+        }
+    }
+
+    fn downloading() -> Self {
+        ModelStatusPayload {
+            status: "downloading",
+            pct: None,
+            message: None,
+        }
+    }
+
+    fn error(message: &str) -> Self {
+        ModelStatusPayload {
+            status: "error",
+            pct: None,
+            message: Some(message.to_string()),
+        }
+    }
+}
+
+/// Single-flight guard for explicit STT downloads from onboarding or Settings.
+/// The destination also distinguishes the selected model from another engine.
+static MODEL_DOWNLOADING: Mutex<Option<PathBuf>> = Mutex::new(None);
+static MODEL_PROGRESS: Mutex<Option<(PathBuf, u8)>> = Mutex::new(None);
+
+/// Single-flight guard for the optional LLM polish-model download, independent
+/// of [`MODEL_DOWNLOADING`] (different file, different directory) so the two can
+/// never clobber each other's flag.
+static LLM_DOWNLOADING: AtomicBool = AtomicBool::new(false);
+
+/// Max download attempts before giving up (final `model-download-error`). Mirrors
+/// the app's "unbounded reconnect with backoff" philosophy, but bounded for a
+/// one-shot fetch. `download_model` resumes partials, so a retry never restarts.
+const MODEL_DOWNLOAD_MAX_ATTEMPTS: u32 = 5;
+/// Backoff cap between download retries (2s, 4s, 8s, 16s, 30s… deterministic).
+const MODEL_DOWNLOAD_BACKOFF_CAP: Duration = Duration::from_secs(30);
+
+/// RAII reset for the LLM download: releases the single-flight flag on drop
+/// so a task panic (today there is none) can never strand a `true` flag and
+/// permanently block re-download. Acquired right after the winning CAS.
+struct DownloadGuard(&'static AtomicBool);
+
+impl Drop for DownloadGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Owns the STT download slot through retries; release on completion or unwind.
+struct ModelDownloadGuard<'a>(&'a Mutex<Option<PathBuf>>);
+
+impl Drop for ModelDownloadGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+fn claim_model_download(
+    slot: &Mutex<Option<PathBuf>>,
+    dest: PathBuf,
+) -> Option<ModelDownloadGuard<'_>> {
+    let mut active = slot.lock().unwrap_or_else(|p| p.into_inner());
+    if active.is_some() {
+        return None;
+    }
+    *active = Some(dest);
+    Some(ModelDownloadGuard(slot))
+}
+
+/// Mic + accessibility grant snapshot, returned by [`permissions_status`].
+#[derive(Clone, Serialize)]
+pub struct PermissionsStatus {
+    microphone: bool,
+    accessibility: bool,
+}
+
+impl PermissionsStatus {
+    /// Whether every grant Keebye needs is present.
+    pub(crate) fn all_granted(&self) -> bool {
+        self.microphone && self.accessibility
+    }
+}
+
+/// Message to the tap-controller thread: swap the live tap to a new hotkey.
+enum TapMsg {
+    RestartWith(HotKey),
+}
+
+// Always notify: an older request may be queued or installing even when the
+// installed key currently matches. The controller skips identical live taps.
+/// Work for the session worker thread.
+enum WorkerMsg {
+    /// A hotkey command from the tap, with the gesture picked at key-down.
+    Hotkey(Cmd, Gesture),
+    /// A Factory phone recording (16 kHz mono) to transcribe; the result goes
+    /// back on `reply`.
+    Transcribe {
+        samples: Vec<i16>,
+        reply: Sender<Result<String, Rejection>>,
+    },
+}
+
+fn queue_rekey(tx: &Sender<TapMsg>, wanted: HotKey) {
+    let _ = tx.send(TapMsg::RestartWith(wanted));
+}
+
+// Messages are wakeups, not authoritative snapshots: a save or the AX watch
+// may have sent an obsolete key while a replacement was being installed.
+fn tap_replacement_key(
+    _queued: HotKey,
+    desired: HotKey,
+    installed: Option<HotKey>,
+) -> Option<HotKey> {
+    (installed != Some(desired)).then_some(desired)
+}
+
+/// Serialized name for a pill state, sent as the `pill-state` payload.
+fn pill_state_name(state: PillState) -> &'static str {
+    match state {
+        PillState::Idle => "idle",
+        PillState::Recording => "recording",
+        PillState::Transcribing => "transcribing",
+        PillState::Injecting => "injecting",
+        PillState::Dispatching => "dispatching",
+    }
+}
+
+/// Whether the process currently holds Accessibility trust.
+///
+/// macOS-only concept; Windows has no equivalent gate for synthetic input, so it
+/// always reports `true` (the hotkey hook and paste work without a trust prompt).
+fn ax_trusted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { accessibility_sys::AXIsProcessTrusted() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Port implementations
+// ---------------------------------------------------------------------------
+
+/// [`Recorder`] port over the cpal capture pipeline.
+///
+/// The mic is kept **warm**: the cpal stream is started on the first record and
+/// then left running for the app's lifetime (`warm`), so every subsequent
+/// dictation avoids the 2-5 s mic cold-start delay that clips the first word. The
+/// gate decides whether the stream accumulates into the ring; when it opens
+/// the capture pipe flushes its pre-roll so pre-keypress audio is included, and
+/// after the key comes up it keeps a short tail so the last word is whole
+/// (`keebye_core::tail`). (Trade-off: a warm mic keeps the macOS mic indicator on after first
+/// use — an accepted decision for reliable first-word capture. With
+/// `mic_idle_release` on, the capture thread lets the device go after five
+/// idle minutes and `ensure_current` reopens it at the next start; see
+/// `audio`'s module docs.)
+struct AppRecorder {
+    app: AppHandle,
+    ring: Arc<Mutex<RingBuffer>>,
+    level_tx: Sender<f32>,
+    /// Gates ring accumulation; shared with the capture pipe and the hotkey
+    /// tap, which marks the release on it.
+    gate: Arc<MicGate>,
+    /// Long-lived warm-mic capture, started lazily and never torn down between
+    /// dictations. `None` until the first successful record-start.
+    warm: Option<audio::CaptureHandle>,
+    history_enabled_at_start: bool,
+    loss_events_at_start: u64,
+    /// When the gate was opened for the recording in flight.
+    opened_at: Option<Instant>,
+}
+
+impl AppRecorder {
+    /// Clear any stale ring content so a new utterance starts empty.
+    fn clear_ring(&self) {
+        match self.ring.lock() {
+            Ok(mut ring) => ring.drain_all(),
+            Err(poisoned) => poisoned.into_inner().drain_all(),
+        };
+    }
+}
+
+impl Recorder for AppRecorder {
+    fn start(&mut self) -> anyhow::Result<()> {
+        if let Some(state) = self.app.try_state::<AppState>() {
+            anyhow::ensure!(
+                state.dictation_enabled() && state.auth_ok.load(Ordering::Acquire),
+                "Dictation is disabled or signed out"
+            );
+        }
+        // Runtime guard: the tap may still be installed from a prior grant, but
+        // Accessibility can be revoked mid-session. If it is gone, injection
+        // would silently fail later — surface it now and don't start capturing.
+        anyhow::ensure!(
+            ax_trusted(),
+            "Accessibility permission was revoked — reopen System Settings"
+        );
+        // Start the warm mic once; keep it running for later dictations.
+        if self.warm.is_none() {
+            match audio::start_capture(
+                Arc::clone(&self.ring),
+                self.level_tx.clone(),
+                Arc::clone(&self.gate),
+            ) {
+                Ok(handle) => self.warm = Some(handle),
+                Err(e) => return Err(anyhow::anyhow!("Microphone capture failed: {e:#}")),
+            }
+        }
+        // The default microphone may have changed since the stream was built
+        // (the capture thread only looks every so often). Have it look now,
+        // before the gate opens, so this recording is not made on the old
+        // device. The pre-roll keeps rolling while it does.
+        //
+        // The check also says whether there is a stream at all. After a
+        // rebuild that failed (the microphone went away) there is none; the
+        // check has just tried once more, and if that failed too the
+        // recording must not start: the pill would say "Recording" over a
+        // microphone that delivers nothing.
+        if let Some(warm) = &self.warm {
+            if warm.ensure_current(DEVICE_CHECK_PATIENCE) == audio::StreamCheck::NoStream {
+                anyhow::bail!(audio::NO_MICROPHONE);
+            }
+        }
+        // Fresh utterance: empty the ring first, THEN open the gate so the pipe
+        // flushes the pre-roll into a clean ring on its next callback.
+        self.clear_ring();
+        self.history_enabled_at_start = self
+            .app
+            .try_state::<AppState>()
+            .is_some_and(|state| lock_settings(&state.settings).history_enabled);
+        self.loss_events_at_start = self
+            .ring
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .loss_events()
+            .load(Ordering::SeqCst);
+        self.gate.open();
+        self.opened_at = Some(Instant::now());
+        Ok(())
+    }
+
+    fn peek(&mut self, from: usize) -> Option<Vec<i16>> {
+        // The capture callback only `try_lock`s the ring and counts a miss as
+        // lost audio, so this must be brief: the session asks only for what
+        // arrived since its last look, a fraction of a second of samples.
+        self.ring
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .copy_from(from)
+    }
+
+    fn stop_and_take(&mut self) -> CapturedAudio {
+        // The gate knows whether the key came up mid-word. If it did, the
+        // capture is still taking in the last syllable: wait out what is left
+        // of that tail (none, if this worker was busy for longer). If the
+        // speaker had already stopped, take now and drop whatever arrived
+        // after the release. A tap that ended the recording is cut back to
+        // before its own key click. The wait is never under the ring lock.
+        let open_ms = self
+            .opened_at
+            .take()
+            .map_or(0, |at| at.elapsed().as_millis() as u64);
+        let plan = self.gate.plan(audio::clock_ms());
+        if let Plan::After(ms) = plan {
+            thread::sleep(Duration::from_millis(ms));
+        }
+        let mut ring = self.ring.lock().unwrap_or_else(|p| p.into_inner());
+        self.gate.close();
+        let mut capture = CapturedAudio::take(
+            &mut ring,
+            self.loss_events_at_start,
+            std::mem::take(&mut self.history_enabled_at_start),
+        );
+        drop(ring);
+        let keep = plan.keep(capture.samples.len());
+        capture.samples.truncate(keep);
+        capture.open_ms = open_ms;
+        capture.chorded = self.gate.chorded();
+        capture
+    }
+}
+
+/// [`Stt`] port over the local Parakeet engine, with live engine hot-swap.
+///
+/// The desired engine is read from the shared live settings at the start of
+/// every `transcribe`, so a Speech-engine change made in Settings takes effect
+/// on the next dictation with **no app restart**:
+///
+/// - The engine is loaded **lazily**, so a model that appears *after* startup
+///   through onboarding or an explicit Settings download is picked up on the very
+///   next dictation. The currently-loaded engine is eagerly loaded at worker
+///   start when its model is present, so a present-at-startup model has no
+///   first-dictation latency.
+/// - When the selected precision changes and the *new* model is present, the old
+///   engine is dropped and the new one loaded (the hot-swap). If the new model is
+///   not present yet (still downloading), the current engine keeps working and
+///   the swap happens on the first utterance after the download completes.
+/// - Selecting `"native"` (Apple Speech) delegates to a lazily-constructed
+///   on-device [`stt::apple_speech::AppleSpeechEngine`] (system locale) on macOS,
+///   and returns a clear, non-crashing "not available yet" error off macOS. The
+///   Apple engine needs no model download, so switching to `native` never waits
+///   on a fetch; switching back to a Parakeet variant reloads Parakeet as usual.
+struct AppStt {
+    app: AppHandle,
+    /// Shared live settings, read per-utterance for `auto_gain` + `stt_engine`.
+    settings: Arc<Mutex<Settings>>,
+    /// The currently-loaded local engine and the kind it was loaded for, used to
+    /// detect when the selection changes and a hot-swap is needed. Only ever
+    /// holds a downloadable engine (`Parakeet`/`Canary`); `Native` is served by
+    /// `apple` below. `None` until the first successful load.
+    loaded: Option<(SttEngineKind, Box<dyn SttEngine>)>,
+    translated: bool,
+    /// The lazily-constructed Apple Speech (Native) engine, kept resident across
+    /// dictations once built. `None` until `native` is first selected and used.
+    /// `!Send`, but `AppStt` lives entirely on the session-worker thread.
+    #[cfg(target_os = "macos")]
+    apple: Option<stt::apple_speech::AppleSpeechEngine>,
+}
+
+impl AppStt {
+    /// Build the port, eagerly loading the currently-selected engine when its
+    /// model is already on disk. A miss (model absent, or `native` selected) is
+    /// non-fatal: `loaded` stays `None` and the engine loads lazily on first use.
+    fn new(app: AppHandle, settings: Arc<Mutex<Settings>>) -> Self {
+        let mut stt = AppStt {
+            app,
+            settings,
+            loaded: None,
+            translated: false,
+            #[cfg(target_os = "macos")]
+            apple: None,
+        };
+        let kind = effective_engine(
+            &lock_settings(&stt.settings).stt_engine,
+            capabilities(&stt.app).canary,
+        );
+        // Neither Apple Speech nor the cloud engine has a model to load.
+        if !matches!(kind, SttEngineKind::Native | SttEngineKind::Cloud) {
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stt.ensure_engine(kind)));
+        }
+        stt
+    }
+
+    /// Load (or hot-swap to) the local engine for `kind` when its model is
+    /// present and it is not already the loaded one. Best-effort: if the model is
+    /// not present (still downloading) or the load fails, the currently-loaded
+    /// engine is left in place so an in-flight download never interrupts
+    /// dictation — the swap simply happens on a later utterance. `Native` is a
+    /// no-op here (it is served by [`AppStt::transcribe_native`]).
+    fn ensure_engine(&mut self, kind: SttEngineKind) {
+        if !capabilities(&self.app).canary
+            && matches!(self.loaded, Some((SttEngineKind::Canary, _)))
+        {
+            self.loaded = None;
+        }
+        if kind == SttEngineKind::Canary && !capabilities(&self.app).canary {
+            return;
+        }
+        if matches!(self.loaded, Some((k, _)) if k == kind) {
+            return;
+        }
+        let (Some(dir), Some(manifest)) = (model_dir_for_kind(kind), kind.download_manifest())
+        else {
+            return;
+        };
+        if !model_fetch::manifest_present(&dir, &manifest) {
+            return;
+        }
+        let loaded: anyhow::Result<Box<dyn SttEngine>> = match kind {
+            SttEngineKind::Parakeet(precision) => {
+                stt::default_engine_with_settings(&dir, precision, Arc::clone(&self.settings))
+            }
+            SttEngineKind::Canary => stt::canary::CanaryOrt::load(&dir, Arc::clone(&self.settings))
+                .map(|e| Box::new(e) as Box<dyn SttEngine>),
+            // Filtered out above (no dir/manifest), but keep the match total.
+            SttEngineKind::Native | SttEngineKind::Cloud => return,
+        };
+        match loaded {
+            Ok(engine) => self.loaded = Some((kind, engine)),
+            Err(e) => eprintln!(
+                "keebye: STT model present but failed to load from {} \
+                 (keeping current engine, will retry on next use): {e:#}",
+                dir.display()
+            ),
+        }
+    }
+
+    /// Transcribe via the Apple Speech (Native) engine, lazily constructing the
+    /// resident recognizer (system default locale) on first use. macOS only.
+    ///
+    /// A construction failure (unsupported system locale, on-device model not
+    /// installed) or a per-utterance failure (missing Speech authorization,
+    /// timeout, empty result) is returned as `Err` and surfaced by the session
+    /// as a `session-error` toast — it never crashes the worker.
+    #[cfg(target_os = "macos")]
+    fn transcribe_native(&mut self, samples: &[i16]) -> anyhow::Result<String> {
+        if self.apple.is_none() {
+            self.apple = Some(stt::apple_speech::AppleSpeechEngine::new(None)?);
+        }
+        match self.apple {
+            Some(ref engine) => engine.transcribe(samples),
+            // Unreachable: constructed just above, or the `?` returned early.
+            None => Err(anyhow::anyhow!("Apple Speech engine unavailable")),
+        }
+    }
+
+    /// Off macOS the `Native` slot is Windows Speech — a later task. Until then
+    /// it returns a clear, non-crashing error so the user picks Parakeet.
+    #[cfg(not(target_os = "macos"))]
+    fn transcribe_native(&mut self, _samples: &[i16]) -> anyhow::Result<String> {
+        Err(anyhow::anyhow!(
+            "Native speech is macOS-only for now — Windows Speech support is coming. \
+             Pick a Parakeet option for now."
+        ))
+    }
+}
+
+impl AppStt {
+    /// Send the utterance to Keebye's cloud transcription and wait for the
+    /// text. Blocks the session thread, like every engine; the wait is bounded
+    /// by [`stt::cloud::timeout_for`].
+    fn transcribe_cloud(
+        &mut self,
+        samples: &[i16],
+        language: &str,
+    ) -> Result<String, stt::cloud::CloudError> {
+        use stt::cloud;
+        let (base_url, token) = self
+            .app
+            .state::<crate::auth::AuthState>()
+            .backend_session()
+            .ok_or_else(|| cloud::CloudError::Unavailable("not signed in".into()))?;
+        tauri::async_runtime::block_on(cloud::transcribe(
+            cloud::client(),
+            &base_url,
+            &token,
+            cloud::wav_16k_mono(samples),
+            cloud::language_param(language),
+            cloud::timeout_for(samples.len()),
+        ))
+    }
+
+    /// Transcribe a Factory phone recording through the same engine path as
+    /// dictation, but without the `KEEBYE_DUMP_AUDIO` diagnostic (someone
+    /// else's audio is never written to disk, and never sent to the cloud
+    /// engine). The engine is the effective one for the plan (Canary falls
+    /// back to Parakeet int8 without Pro; with the cloud engine selected a
+    /// phone recording still uses Parakeet int8 on the device). While that
+    /// model is not loaded the answer is [`Rejection::ModelLoading`], which is
+    /// also the answer when it was never downloaded.
+    fn transcribe_for_factory(&mut self, samples: &[i16]) -> Result<String, Rejection> {
+        let kind = on_device(effective_engine(
+            &lock_settings(&self.settings).stt_engine,
+            capabilities(&self.app).canary,
+        ));
+        if !matches!(kind, SttEngineKind::Native) {
+            self.ensure_engine(kind);
+            if !matches!(self.loaded, Some((loaded, _)) if loaded == kind) {
+                return Err(Rejection::ModelLoading);
+            }
+        }
+        self.run(samples, false).map_err(|_| Rejection::Failed)
+    }
+
+    /// `own_audio` is true for the user's own dictation, the only audio that
+    /// may be written by the `KEEBYE_DUMP_AUDIO` diagnostic or sent to the
+    /// cloud engine.
+    fn run(&mut self, samples: &[i16], own_audio: bool) -> anyhow::Result<String> {
+        let (auto_gain, engine_setting, language) = {
+            let settings = lock_settings(&self.settings);
+            (
+                settings.auto_gain,
+                settings.stt_engine.clone(),
+                cloud_language(&settings.languages),
+            )
+        };
+
+        // Gain-normalize the utterance right before the engine so quiet /
+        // whispered speech reaches the level the model expects. Engine-agnostic
+        // and gated by the `auto_gain` setting so the user can A/B the raw level.
+        let normalized;
+        let samples: &[i16] = if auto_gain {
+            normalized = gain::normalize(samples);
+            &normalized
+        } else {
+            samples
+        };
+
+        // Diagnostic: when `KEEBYE_DUMP_AUDIO` is set, tee the exact (post-gain)
+        // buffer that feeds the engine to a WAV so audio quality can be inspected
+        // independently of the model. No-op unless the env var is set.
+        if own_audio {
+            maybe_dump_audio(samples);
+        }
+
+        // Resolve the currently-selected engine (read live → supports hot-swap).
+        let mut kind = effective_engine(&engine_setting, capabilities(&self.app).canary);
+        self.translated = false;
+
+        // Cloud engine: the user chose it over an on-device model, so there is
+        // no fallback. A failure is reported and the utterance is not typed.
+        if kind == SttEngineKind::Cloud {
+            if own_audio {
+                if !capabilities(&self.app).cloud_stt {
+                    return Err(anyhow::anyhow!(
+                        "cloud transcription needs Keebye Pro. Pick an on-device engine in Settings, or upgrade."
+                    ));
+                }
+                return self
+                    .transcribe_cloud(samples, &language)
+                    .map_err(|e| anyhow::anyhow!("{e}"));
+            }
+            // Someone else's recording (AI Factory phone) never leaves the machine.
+            kind = on_device(kind);
+        }
+        if matches!(kind, SttEngineKind::Native) {
+            // Apple Speech (Native): free, on-device, no model download. macOS
+            // delegates to the resident recognizer; off macOS it errors cleanly.
+            return self.transcribe_native(samples);
+        }
+
+        // Lazily (re)load: swaps to the selected engine when its model is
+        // present, else keeps the current engine (see `ensure_engine`).
+        self.ensure_engine(kind);
+        match self.loaded {
+            Some((loaded_kind, ref mut engine)) if loaded_kind == kind && (kind != SttEngineKind::Canary || capabilities(&self.app).canary) => {
+                let result = engine.transcribe(samples);
+                self.translated = engine.translated();
+                result
+            },
+            _ => Err(anyhow::anyhow!(
+                "Effective speech model is unavailable. Open Settings and explicitly download Parakeet int8 for Free dictation, or download the selected model."
+            )),
+        }
+    }
+}
+
+impl AppStt {
+    /// Word-timed transcription for [`Session::tick`], through the same gain
+    /// stage and engine as [`AppStt::run`]. `None` when the effective engine
+    /// is not loaded or cannot time its words (Apple Speech, Canary).
+    fn run_words(&mut self, samples: &[i16]) -> anyhow::Result<Option<Vec<Word>>> {
+        let (auto_gain, engine_setting) = {
+            let settings = lock_settings(&self.settings);
+            (settings.auto_gain, settings.stt_engine.clone())
+        };
+        // The cloud engine answers once, at release: no partial uploads while
+        // the key is held.
+        let kind = effective_engine(&engine_setting, capabilities(&self.app).canary);
+        if !matches!(kind, SttEngineKind::Parakeet(_)) {
+            return Ok(None);
+        }
+        self.ensure_engine(kind);
+        match self.loaded {
+            Some((loaded_kind, ref mut engine)) if loaded_kind == kind => {
+                if auto_gain {
+                    engine.transcribe_words(&gain::normalize(samples))
+                } else {
+                    engine.transcribe_words(samples)
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Stt for AppStt {
+    fn translated(&self) -> bool {
+        self.translated
+    }
+    fn transcribe_words(&mut self, samples: &[i16]) -> anyhow::Result<Option<Vec<Word>>> {
+        self.run_words(samples)
+    }
+    fn transcribe(&mut self, samples: &[i16]) -> anyhow::Result<String> {
+        self.run(samples, true)
+    }
+}
+
+/// The session's [`Stt`] port over the worker's one [`AppStt`], which the
+/// worker also uses for Factory recordings. Both live on the worker thread and
+/// take turns, so the `RefCell` is never borrowed twice.
+struct SharedStt(Rc<RefCell<AppStt>>);
+
+impl Stt for SharedStt {
+    fn translated(&self) -> bool {
+        self.0.borrow().translated()
+    }
+    fn transcribe(&mut self, samples: &[i16]) -> anyhow::Result<String> {
+        self.0.borrow_mut().transcribe(samples)
+    }
+    fn transcribe_words(&mut self, samples: &[i16]) -> anyhow::Result<Option<Vec<Word>>> {
+        self.0.borrow_mut().transcribe_words(samples)
+    }
+}
+
+/// History "target" for a Factory phone recording.
+const FACTORY_PHONE_HISTORY_TARGET: &str = "Aiescu Factory (phone)";
+
+/// One Factory recording on the worker thread: engine, then the user's
+/// dictionary, no polish. Saved to history only when both history and
+/// `factory_transcribe_history` are on.
+fn transcribe_factory_recording(
+    app: &AppHandle,
+    stt: &RefCell<AppStt>,
+    settings: &Arc<Mutex<Settings>>,
+    history: Option<&Db>,
+    samples: &[i16],
+) -> Result<String, Rejection> {
+    let raw = stt.borrow_mut().transcribe_for_factory(samples)?;
+    let s = lock_settings(settings);
+    let text = dictionary::apply(&raw, &s.dictionary);
+    if s.history_enabled && s.factory_transcribe_history {
+        record_history(
+            app,
+            history,
+            &text,
+            s.stt_engine,
+            s.stt_language,
+            s.translate_to_english,
+            Some(FACTORY_PHONE_HISTORY_TARGET.to_string()),
+        );
+    }
+    Ok(text)
+}
+
+/// [`Transcriber`] that queues each recording on the session worker and waits
+/// for its answer. The Windows build answers 503 instead (see `docs/WINDOWS.md`).
+struct AppTranscriber {
+    worker: Mutex<Sender<WorkerMsg>>,
+}
+
+impl Transcriber for AppTranscriber {
+    #[cfg(not(target_os = "windows"))]
+    fn transcribe(&self, samples: Vec<i16>) -> Result<String, Rejection> {
+        let (reply, answer) = mpsc::channel();
+        self.worker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .send(WorkerMsg::Transcribe { samples, reply })
+            .map_err(|_| Rejection::Failed)?;
+        answer.recv().unwrap_or(Err(Rejection::Failed))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn transcribe(&self, _samples: Vec<i16>) -> Result<String, Rejection> {
+        Err(Rejection::Unavailable)
+    }
+}
+
+/// The Factory transcriber's lifecycle: running while Send to Factory is on,
+/// advertised by its discovery file.
+struct FactoryTranscriber {
+    transcriber: Arc<AppTranscriber>,
+    server: Mutex<Option<transcriber::Server>>,
+}
+
+impl FactoryTranscriber {
+    /// Start (or keep) the listener and rewrite the discovery file when
+    /// `enabled`; otherwise stop it and remove the file.
+    fn sync(&self, enabled: bool) {
+        let mut server = self.server.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(path) = transcriber::discovery_path() else {
+            return;
+        };
+        if !enabled {
+            *server = None;
+            if let Err(e) = transcriber::remove_discovery(&path) {
+                eprintln!("keebye: could not remove the Factory transcriber file: {e}");
+            }
+            return;
+        }
+        if server.is_none() {
+            let started = transcriber::new_token().and_then(|token| {
+                transcriber::start(token, Arc::clone(&self.transcriber) as Arc<dyn Transcriber>)
+            });
+            match started {
+                Ok(s) => *server = Some(s),
+                Err(e) => {
+                    eprintln!("keebye: Factory transcriber failed to start: {e}");
+                    return;
+                }
+            }
+        }
+        if let Some(s) = server.as_ref() {
+            if let Err(e) = transcriber::write_discovery(&path, &s.url(), s.token()) {
+                eprintln!("keebye: could not write the Factory transcriber file: {e}");
+            }
+        }
+    }
+}
+
+/// Utterance counter for the `KEEBYE_DUMP_AUDIO` diagnostic dump.
+static AUDIO_DUMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// When `KEEBYE_DUMP_AUDIO` is set, write the exact 16 kHz mono i16 buffer that
+/// feeds the STT engine to a WAV file, so audio-capture quality can be inspected
+/// on its own (garbled output = model confusion vs. bad audio). The env var's
+/// value is the destination directory; `1` or empty selects the app-support
+/// `debug/` dir. Best-effort and non-fatal: any error is logged, never raised.
+fn maybe_dump_audio(samples: &[i16]) {
+    let Some(val) = std::env::var_os("KEEBYE_DUMP_AUDIO") else {
+        return;
+    };
+    let dir = match val.to_str() {
+        Some("") | Some("1") | None => dirs::config_dir()
+            .map(|b| b.join(APP_DIR).join("debug"))
+            .unwrap_or_else(|| PathBuf::from("keebye-debug")),
+        Some(path) => PathBuf::from(path),
+    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!(
+            "keebye: KEEBYE_DUMP_AUDIO: cannot create {}: {e}",
+            dir.display()
+        );
+        return;
+    }
+    let seq = AUDIO_DUMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("utterance-{seq:04}.wav"));
+    match write_wav_16k_mono(&path, samples) {
+        Ok(()) => eprintln!(
+            "keebye: KEEBYE_DUMP_AUDIO: wrote {} ({} samples)",
+            path.display(),
+            samples.len()
+        ),
+        Err(e) => eprintln!(
+            "keebye: KEEBYE_DUMP_AUDIO: cannot write {}: {e}",
+            path.display()
+        ),
+    }
+}
+
+/// Write `samples` as a 16 kHz mono 16-bit PCM WAV, for the
+/// [`maybe_dump_audio`] diagnostic.
+fn write_wav_16k_mono(path: &Path, samples: &[i16]) -> std::io::Result<()> {
+    std::fs::write(path, stt::cloud::wav_16k_mono(samples))
+}
+
+/// [`Injector`] port over the clipboard-paste orchestrator.
+struct AppInjector {
+    app: AppHandle,
+    settings: Arc<Mutex<Settings>>,
+    /// Local dictation-history store; `None` if the DB failed to open (history
+    /// silently disabled — dictation still works).
+    history: Option<Arc<Db>>,
+}
+
+impl Injector for AppInjector {
+    fn inject(
+        &mut self,
+        text: &str,
+        metrics: Option<DictationMetrics>,
+        history_enabled_at_start: bool,
+    ) {
+        self.insert(text, text, metrics, history_enabled_at_start);
+    }
+
+    fn inject_prose(
+        &mut self,
+        text: &str,
+        metrics: Option<DictationMetrics>,
+        history_enabled_at_start: bool,
+    ) {
+        // The space is part of what is pasted, not of what was said: history
+        // keeps the sentence without it.
+        let pasted = keebye_core::session::spaced_for_paste(text);
+        self.insert(&pasted, text, metrics, history_enabled_at_start);
+    }
+
+    /// A spoken command: press its key. The secure-context check dictation
+    /// uses runs first, so nothing is pressed into a password field or under
+    /// secure input. History keeps `"[command] <word>"`, under the same
+    /// rules as a dictation (on at the start and still on), and is never
+    /// counted for words per minute.
+    fn press(
+        &mut self,
+        command: keebye_core::voice_command::VoiceCommand,
+        history_enabled_at_start: bool,
+    ) {
+        // The terminal was read when recording started; a key pressed after
+        // the user switched apps would land somewhere else.
+        let terminal_in_front = focus::frontmost_bundle_id()
+            .is_some_and(|id| keebye_core::inject_plan::is_terminal(&id));
+        let plan = if terminal_in_front {
+            plan_injection(&focus::focus_info(), command.word)
+        } else {
+            InjectPlan::Refuse {
+                reason: "The terminal is no longer in front, so no key was pressed".into(),
+            }
+        };
+        let outcome = match plan {
+            InjectPlan::Skip => InjectionOutcome::Skipped,
+            InjectPlan::Refuse { reason } => {
+                let _ = self.app.emit("inject-refused", ReasonPayload { reason });
+                InjectionOutcome::Refused
+            }
+            InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {
+                match crate::paste_key::press_key(command.key) {
+                    Ok(()) => InjectionOutcome::Inserted,
+                    Err(e) => {
+                        eprintln!("keebye: voice command key press failed: {e:?}");
+                        let _ = self.app.emit(
+                            "session-error",
+                            MessagePayload {
+                                message: "Could not press the key. Check Accessibility access."
+                                    .into(),
+                            },
+                        );
+                        InjectionOutcome::Failed
+                    }
+                }
+            }
+        };
+        let s = lock_settings(&self.settings);
+        if let Some(db) = &self.history {
+            let mut record = db::NewDictation {
+                metrics: None,
+                text: keebye_core::voice_command::history_text(command),
+                engine: s.stt_engine.clone(),
+                language: s.stt_language.clone(),
+                translated: false,
+                target_bundle: focus::frontmost_bundle_id(),
+            };
+            match record_session_history(
+                db,
+                &mut record,
+                history_enabled_at_start,
+                s.history_enabled,
+                outcome,
+            ) {
+                Ok(Some(_)) => {
+                    let _ = self.app.emit("history-updated", ());
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("keebye: failed to record dictation history: {e:#}"),
+            }
+        }
+    }
+}
+
+impl AppInjector {
+    /// Paste `pasted` into the focused app and record `text` in history.
+    fn insert(
+        &mut self,
+        pasted: &str,
+        text: &str,
+        metrics: Option<DictationMetrics>,
+        history_enabled_at_start: bool,
+    ) {
+        let (restore_clipboard, insert_mode, engine, language, translate) = {
+            let s = lock_settings(&self.settings);
+            (
+                s.restore_clipboard,
+                InsertMode::parse(&s.insert_mode),
+                s.stt_engine.clone(),
+                s.stt_language.clone(),
+                s.translate_to_english,
+            )
+        };
+        // The app the transcript is being pasted into (never Keebye — it's an
+        // accessory overlay that doesn't take focus). Captured for history.
+        let target_bundle = focus::frontmost_bundle_id();
+
+        let app = self.app.clone();
+        let outcome = injector::inject(
+            pasted,
+            focus::focus_info(),
+            restore_clipboard,
+            insert_mode,
+            &move |event| match event {
+                InjectEvent::Refused { reason } => {
+                    let _ = app.emit("inject-refused", ReasonPayload { reason });
+                }
+                InjectEvent::Failed => {
+                    let _ = app.emit(
+                        "session-error",
+                        MessagePayload {
+                            message: "Could not insert text. Check clipboard access and try again."
+                                .into(),
+                        },
+                    );
+                }
+                InjectEvent::Fallback => {
+                    let _ = app.emit("inject-fallback", ());
+                }
+            },
+        );
+
+        // Keep recovery history on insertion failure, but never count it as WPM.
+        // Hold the settings lock through persistence so history-off cannot race a save.
+        let settings_at_end = lock_settings(&self.settings);
+        if let Some(db) = &self.history {
+            let mut record = db::NewDictation {
+                metrics,
+                text: text.to_string(),
+                engine: engine.clone(),
+                language,
+                translated: translate && SttEngineKind::parse(&engine) == SttEngineKind::Canary,
+                target_bundle,
+            };
+            let result = record_session_history(
+                db,
+                &mut record,
+                history_enabled_at_start,
+                settings_at_end.history_enabled,
+                outcome,
+            );
+            drop(settings_at_end);
+            match result {
+                Ok(Some(_)) => {
+                    let _ = self.app.emit("history-updated", ());
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("keebye: failed to record dictation history: {e:#}"),
+            }
+        }
+    }
+}
+
+/// Privacy and success decisions are kept testable without a native app handle.
+fn record_session_history(
+    db: &Db,
+    record: &mut db::NewDictation,
+    enabled_at_start: bool,
+    enabled_at_end: bool,
+    outcome: InjectionOutcome,
+) -> anyhow::Result<Option<i64>> {
+    if !enabled_at_start
+        || !enabled_at_end
+        || record.text.trim().is_empty()
+        || matches!(
+            outcome,
+            InjectionOutcome::Refused | InjectionOutcome::Skipped
+        )
+    {
+        return Ok(None);
+    }
+    if outcome != InjectionOutcome::Inserted {
+        record.metrics = None;
+    }
+    db.record(record).map(Some)
+}
+
+/// Save one transcript to the local history DB (no-op for empty text or when
+/// the DB is unavailable) and tell the history window.
+fn record_history(
+    app: &AppHandle,
+    history: Option<&Db>,
+    text: &str,
+    engine: String,
+    language: String,
+    translate: bool,
+    target_bundle: Option<String>,
+) {
+    let Some(db) = history else {
+        return;
+    };
+    if text.trim().is_empty() {
+        return;
+    }
+    let translated = translate && SttEngineKind::parse(&engine) == SttEngineKind::Canary;
+    let record = db::NewDictation {
+        metrics: None,
+        text: text.to_string(),
+        engine,
+        language,
+        translated,
+        target_bundle,
+    };
+    match db.record(&record) {
+        Ok(_) => {
+            let _ = app.emit("history-updated", ());
+        }
+        Err(e) => eprintln!("keebye: failed to record dictation history: {e:#}"),
+    }
+}
+
+/// History "target" for a transcript sent to Factory instead of an app.
+const FACTORY_HISTORY_TARGET: &str = "AI Factory";
+
+/// [`Dispatcher`] port: Send to Factory.
+///
+/// The secure-context rule is the same one dictation uses
+/// ([`plan_injection`]): with a password field focused or secure input on,
+/// nothing is sent and nothing is saved. Otherwise the text is saved to history
+/// first (so a failed send is still recoverable) and then posted to the local
+/// Factory by [`dispatch::send_idea`].
+///
+/// With voice tasks on (`factory_tasks`), speech meant for an AI Factory
+/// task already running or waiting goes to it first
+/// ([`crate::factory_tasks::route_from_gesture`]); otherwise the text is
+/// composed into a task draft for the dashboard instead
+/// ([`crate::factory_tasks::draft_from_gesture`]);
+/// nothing starts. If no draft can be made (a Factory without the tasks
+/// scope, or a failed compose) the text is sent as an idea after all and the
+/// notice says why.
+struct AppDispatcher {
+    app: AppHandle,
+    settings: Arc<Mutex<Settings>>,
+    history: Option<Arc<Db>>,
+}
+
+impl Dispatcher for AppDispatcher {
+    fn dispatch(&mut self, text: &str) -> Result<String, String> {
+        match plan_injection(&focus::focus_info(), text) {
+            InjectPlan::Skip => {
+                return Err("Nothing heard — nothing sent to AI Factory".to_string())
+            }
+            InjectPlan::Refuse { reason } => return Err(format!("Not sent: {reason}")),
+            InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
+        }
+        let s = lock_settings(&self.settings);
+        if s.history_enabled {
+            record_history(
+                &self.app,
+                self.history.as_deref(),
+                text,
+                s.stt_engine,
+                s.stt_language,
+                s.translate_to_english,
+                Some(FACTORY_HISTORY_TARGET.to_string()),
+            );
+        }
+        // Sending an idea to a Factory stays free; only voice tasks need Pro.
+        if s.factory_target && s.factory_tasks {
+            if !capabilities(&self.app).ai_factory {
+                // The words are in History (when it is on), nothing is sent.
+                return Err(format!(
+                    "Not sent: {}",
+                    crate::factory_tasks::AI_FACTORY_NEEDS_PRO
+                ));
+            }
+            // Speech for a task already running or waiting goes to it; only
+            // what is left is composed as a new task.
+            let text = match crate::factory_tasks::route_from_gesture(&self.app, text) {
+                crate::factory_tasks::GestureRoute::Answered(result) => return result,
+                crate::factory_tasks::GestureRoute::New(text) => text,
+            };
+            let text = text.as_str();
+            return match crate::factory_tasks::draft_from_gesture(&self.app, text) {
+                Ok(drafted) => Ok(drafted),
+                Err(why) => dispatch::send_idea(text)
+                    .map(|sent| format!("{sent} · sent as an idea ({why})")),
+            };
+        }
+        dispatch::send_idea(text)
+    }
+}
+
+/// History "target" for a dictation that answered an agent's question.
+const ASK_HISTORY_TARGET: &str = "Agent question";
+
+/// [`Answerer`] port: ask by voice.
+///
+/// The secure-context rule is the same one dictation uses
+/// ([`plan_injection`]): with a password field focused or secure input on,
+/// nothing is returned and the question keeps waiting. An answer is saved to
+/// history only when history was on at the recording's start and still is.
+///
+/// While the answer is being recorded the desk holds the question, so it
+/// cannot time out under the user's words. It can still go away: the user
+/// dismisses it, or the agent hangs up. The answer then has nowhere to go.
+/// It is not pasted (it was not dictation); `keebye_core::ask::orphaned`
+/// says to tell the user and, with history on, to keep the words there.
+struct AppAnswerer {
+    app: AppHandle,
+    settings: Arc<Mutex<Settings>>,
+    history: Option<Arc<Db>>,
+    desk: Arc<ask::Desk>,
+}
+
+impl Answerer for AppAnswerer {
+    fn pending(&mut self) -> Option<ask_rules::Pending> {
+        self.desk.waiting()
+    }
+
+    fn now_ms(&mut self) -> u64 {
+        self.desk.now_ms()
+    }
+
+    fn hold(&mut self, question: QuestionId) {
+        self.desk.hold(question);
+    }
+
+    fn release(&mut self, question: QuestionId) {
+        self.desk.release(question);
+    }
+
+    fn answer(
+        &mut self,
+        question: QuestionId,
+        text: &str,
+        history_enabled_at_start: bool,
+    ) -> Result<String, String> {
+        match plan_injection(&focus::focus_info(), text) {
+            InjectPlan::Skip => {
+                return Err("Nothing heard — the question is still waiting".to_string())
+            }
+            InjectPlan::Refuse { reason } => return Err(format!("Not answered: {reason}")),
+            InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
+        }
+        let text = text.trim();
+        let delivered = self.desk.answer(question, text);
+        let s = lock_settings(&self.settings);
+        if !delivered {
+            let orphan = ask_rules::orphaned(history_enabled_at_start, s.history_enabled);
+            if orphan.save {
+                record_history(
+                    &self.app,
+                    self.history.as_deref(),
+                    text,
+                    s.stt_engine,
+                    s.stt_language,
+                    s.translate_to_english,
+                    Some(ASK_HISTORY_TARGET.to_string()),
+                );
+            }
+            return Err(orphan.message.to_string());
+        }
+        if history_enabled_at_start && s.history_enabled {
+            record_history(
+                &self.app,
+                self.history.as_deref(),
+                text,
+                s.stt_engine,
+                s.stt_language,
+                s.translate_to_english,
+                Some(ASK_HISTORY_TARGET.to_string()),
+            );
+        }
+        Ok("Answer sent ✓".to_string())
+    }
+}
+
+/// [`Ui`] port: mirrors pill state and errors to the webview via events.
+struct AppUi {
+    app: AppHandle,
+    phase: Arc<Mutex<&'static str>>,
+}
+
+impl Ui for AppUi {
+    fn set_state(&mut self, state: PillState) {
+        *self.phase.lock().unwrap_or_else(|p| p.into_inner()) = pill_state_name(state);
+        let _ = self.app.emit("pill-state", pill_state_name(state));
+        emit_availability(&self.app);
+    }
+
+    fn error(&mut self, msg: &str) {
+        let _ = self.app.emit(
+            "session-error",
+            MessagePayload {
+                message: msg.to_string(),
+            },
+        );
+    }
+
+    fn notice(&mut self, msg: &str) {
+        let _ = self.app.emit(
+            "factory-sent",
+            MessagePayload {
+                message: msg.to_string(),
+            },
+        );
+    }
+
+    fn preview(&mut self, text: &str) {
+        let _ = self.app.emit(
+            "live-preview",
+            PreviewPayload {
+                text: text.to_string(),
+            },
+        );
+    }
+}
+
+/// [`Policy`] port: resolves per-utterance enhancement + dictionary from the
+/// live settings and the frontmost app.
+struct AppPolicy {
+    app: AppHandle,
+    settings: Arc<Mutex<Settings>>,
+    /// The terminal read started at key-down for the recording in flight.
+    terminal: Option<Receiver<Option<terminal::Reading>>>,
+}
+
+impl Policy for AppPolicy {
+    fn begin(&mut self) {
+        // Read the focused terminal on its own thread while the user talks:
+        // the process table and a file listing take longer than a release
+        // should wait. A thread that outlives its recording just drops its
+        // answer into a closed channel.
+        self.terminal = None;
+        let (terminal_mode, hints, commands) = {
+            let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let (terminal_mode, commands) = pro_switches(
+                settings.terminal_mode,
+                settings.voice_commands,
+                capabilities(&self.app),
+            );
+            (terminal_mode, settings.recognition_hints, commands)
+        };
+        if !terminal_mode && !hints && !commands {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name("keebye-terminal".into())
+            .spawn(move || {
+                // The file listing only serves terminal mode.
+                let _ = tx.send(terminal::read(terminal_mode));
+            });
+        if spawned.is_ok() {
+            self.terminal = Some(rx);
+        }
+    }
+
+    fn preview_allowed(&mut self) -> bool {
+        // Words on screen are words a bystander can read: never while the
+        // system says a password is being typed.
+        let wanted = self
+            .settings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .live_preview;
+        wanted && !focus::secure_input_active()
+    }
+
+    fn context(&mut self) -> PipelineContext {
+        // Normally long done. A read still running this late is abandoned and
+        // the dictation is inserted as plain text rather than held up.
+        // The context was read at key-down; it only applies if a terminal is
+        // still in front now that the text is about to be inserted.
+        let reading = self
+            .terminal
+            .take()
+            .filter(|_| {
+                focus::frontmost_bundle_id()
+                    .is_some_and(|id| keebye_core::inject_plan::is_terminal(&id))
+            })
+            .and_then(|rx| rx.recv_timeout(TERMINAL_READ_GRACE).ok())
+            .flatten();
+        let settings = lock_settings(&self.settings);
+        let (terminal_mode, voice_commands) = pro_switches(
+            settings.terminal_mode,
+            settings.voice_commands,
+            capabilities(&self.app),
+        );
+        let enhancement_enabled = focus::frontmost_bundle_id()
+            .and_then(|bundle| settings.per_app_enhancement.get(&bundle).copied())
+            .unwrap_or(settings.enhancement_default);
+        // Both uses of the read have their own switch. The last argument of
+        // `hints::names` is the seam for Factory project names: nothing here
+        // asks Factory for them yet.
+        let names = match &reading {
+            Some(reading) if settings.recognition_hints => keebye_core::hints::names(
+                &reading.place.projects,
+                reading.place.branch.as_deref(),
+                &[],
+            ),
+            _ => Vec::new(),
+        };
+        // Voice commands only need what runs there, not terminal mode.
+        let command_target = reading
+            .as_ref()
+            .filter(|_| voice_commands)
+            .map(|reading| reading.context.target);
+        let terminal = reading
+            .filter(|_| terminal_mode)
+            .map(|reading| reading.context);
+        PipelineContext {
+            enhancement_enabled,
+            dictionary: settings.dictionary.clone(),
+            voice_snippets: settings.voice_snippets.clone(),
+            terminal,
+            command_target,
+            names,
+        }
+    }
+}
+
+/// [`Polisher`] port: applies the final text-polish stage per the live
+/// `polish_mode` setting.
+///
+/// - `"rule_based"` (default): delegates to [`RuleBasedPolisher`] — byte-for-byte
+///   the historical `cleanup::cleanup` behavior.
+/// - `"local_llm"`: uses the resident on-device Qwen3 model, loaded **on a
+///   background thread** as soon as it is both selected and present on disk
+///   (so a model that finishes downloading mid-session is picked up with no
+///   restart). Loading and warming take seconds; until the model is ready — or
+///   after a load failure — dictations use the rule-based pass, so polish never
+///   blocks the paste. The load state is [`polish::state`].
+struct AppPolisher {
+    app: AppHandle,
+    settings: Arc<Mutex<Settings>>,
+    llm_dir: PathBuf,
+    llm: Option<polish::LocalLlmPolisher>,
+    /// The in-flight background load, if any.
+    loading: Option<std::sync::mpsc::Receiver<Option<polish::LocalLlmPolisher>>>,
+    /// A load failed; not retried until restart (the state reads `failed`).
+    load_failed: bool,
+    rule_based: RuleBasedPolisher,
+}
+
+impl AppPolisher {
+    fn new(app: AppHandle, settings: Arc<Mutex<Settings>>, llm_dir: PathBuf) -> Self {
+        let mut polisher = AppPolisher {
+            app,
+            settings,
+            llm_dir,
+            llm: None,
+            loading: None,
+            load_failed: false,
+            rule_based: RuleBasedPolisher,
+        };
+        // Start loading when the user has already opted in and the model is
+        // present, so the first dictation of the session is warm.
+        if lock_settings(&polisher.settings).polish_mode == POLISH_MODE_LOCAL_LLM {
+            polisher.start_load();
+        }
+        polisher
+    }
+
+    /// Start a background load if the model is wanted, on disk, and neither
+    /// loaded, loading, nor failed. Never blocks.
+    fn start_load(&mut self) {
+        if !capabilities(&self.app).local_llm
+            || self.llm.is_some()
+            || self.loading.is_some()
+            || self.load_failed
+            || !model_fetch::llm_model_present(&self.llm_dir)
+        {
+            return;
+        }
+        let path = self.llm_dir.join(model_fetch::LLM_MODEL_FILE);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("keebye-polish-load".into())
+            .spawn(move || {
+                let loaded = std::panic::catch_unwind(|| polish::LocalLlmPolisher::load(&path));
+                let llm = match loaded {
+                    Ok(Ok(llm)) => {
+                        eprintln!("keebye: local LLM polish ready");
+                        Some(llm)
+                    }
+                    Ok(Err(e)) => {
+                        eprintln!("keebye: local LLM polish load failed (using rule-based): {e:#}");
+                        None
+                    }
+                    Err(_) => {
+                        polish::set_state(polish::PolishState::Failed);
+                        eprintln!("keebye: local LLM polish load panicked (using rule-based)");
+                        None
+                    }
+                };
+                let _ = tx.send(llm);
+            });
+        match spawned {
+            Ok(_) => self.loading = Some(rx),
+            Err(e) => {
+                self.load_failed = true;
+                eprintln!("keebye: could not start the polish loader: {e}");
+            }
+        }
+    }
+
+    /// Pick up a finished background load.
+    fn poll_load(&mut self) {
+        let Some(rx) = &self.loading else { return };
+        match rx.try_recv() {
+            Ok(Some(llm)) => {
+                self.llm = Some(llm);
+                self.loading = None;
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.load_failed = true;
+                self.loading = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+}
+
+impl Polisher for AppPolisher {
+    fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String {
+        if !capabilities(&self.app).local_llm {
+            self.llm = None;
+            return self.rule_based.polish(text, enhancement_enabled);
+        }
+        if lock_settings(&self.settings).polish_mode != POLISH_MODE_LOCAL_LLM {
+            return self.rule_based.polish(text, enhancement_enabled);
+        }
+        // Opted into local LLM: load in the background once the download
+        // lands; until it is ready, the rule-based pass is used.
+        self.poll_load();
+        self.start_load();
+        match self.llm {
+            Some(ref mut llm) => llm.polish(text, enhancement_enabled),
+            None => self.rule_based.polish(text, enhancement_enabled),
+        }
+    }
+}
+
+/// Terminal mode and voice commands as they apply: each needs its setting and
+/// Keebye Pro (`terminalMode`, `agentTools`). Off, a terminal gets plain
+/// dictation and a spoken "send" is typed as a word.
+fn pro_switches(
+    terminal_mode: bool,
+    voice_commands: bool,
+    caps: crate::entitlements::Capabilities,
+) -> (bool, bool) {
+    (
+        terminal_mode && caps.terminal_mode,
+        voice_commands && caps.agent_tools,
+    )
+}
+
+/// The live Send to Factory modifier (`None` while it is off), read without
+/// cloning the whole settings blob — this runs on the hotkey tap thread.
+fn factory_modifier(settings: &Arc<Mutex<Settings>>) -> Option<gesture::Modifier> {
+    settings
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .factory_modifier_enum()
+}
+
+/// Clone the current settings, recovering the guard if the lock is poisoned.
+fn lock_settings(settings: &Arc<Mutex<Settings>>) -> Settings {
+    match settings.lock() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Managed state + commands
+// ---------------------------------------------------------------------------
+
+/// Tauri-managed application state. Deliberately small: the heavy machinery
+/// lives on background threads (see the module docs). This holds a
+/// `Sender<TapMsg>` to a dedicated tap-controller thread that owns the `!Send`
+/// [`TapHandle`] for the process lifetime and re-keys the hotkey on demand.
+/// Result of a hotkey re-key, emitted as `hotkey-armed` so the settings window
+/// can report a refusal instead of leaving a hopeful "Saved" on screen over a
+/// hotkey that never installed.
+#[derive(Clone, Serialize)]
+pub struct HotkeyArmedPayload {
+    /// The key the user asked for, as the `HotKey` variant name.
+    pub requested: String,
+    /// The key the tap is actually on now; `None` when no tap is installed.
+    pub armed: Option<String>,
+}
+
+pub struct AppState {
+    app: AppHandle,
+    pub(crate) admission: Arc<Admission>,
+    auth_ok: Arc<AtomicBool>,
+    microphone_ok: AtomicBool,
+    phase: Arc<Mutex<&'static str>>,
+    /// The microphone gate the capture pipe accumulates under. The session
+    /// worker opens it at a recording's start; the hotkey tap marks the
+    /// moment the key comes up on it. From then the capture keeps at most a
+    /// short tail and stops by itself, so nothing said after release is
+    /// captured even while the worker is still busy transcribing ahead.
+    mic_gate: Arc<MicGate>,
+    cmd_tx: Sender<WorkerMsg>,
+    settings: Arc<Mutex<Settings>>,
+    /// Whether the global hotkey tap is currently installed. Shared with the
+    /// tap-controller thread (an `Arc` clone), which updates it on every spawn
+    /// attempt — including a re-key that finally succeeds after the user grants
+    /// Accessibility.
+    permissions_ok: Arc<AtomicBool>,
+    installed_hotkey: Arc<Mutex<Option<HotKey>>>,
+    capture_lease: keebye_core::hotkey_capture::CaptureLease,
+    capture_clock: Instant,
+    /// Master on/off for dictation, toggled from the tray. Shared with the
+    /// hotkey-tap closure (via an `Arc` clone) so it can drop `Cmd`s while off.
+    dictation_enabled: Arc<AtomicBool>,
+    /// Sender to the tap-controller thread. `mpsc::Sender` is `Send` but not
+    /// `Sync`, so it is wrapped in a `Mutex` to keep [`AppState`] `Sync`.
+    tap_tx: Mutex<Sender<TapMsg>>,
+    /// Last frontmost app bundle id that was **not** our own — sampled by the
+    /// secure-input poll. Backs the settings "add current app" button: when that
+    /// button is clicked, Keebye's own settings window is frontmost, so we hand
+    /// back the app the user was in just before, not `com.keebye.app` itself.
+    last_frontmost: Arc<Mutex<Option<String>>>,
+    /// Local, on-device dictation-history store; `None` if the DB failed to open
+    /// (history disabled, dictation unaffected). Shared with the session worker's
+    /// injector, which records into it.
+    history: Option<Arc<Db>>,
+    /// Loopback transcriber for Factory, on while Send to Factory is on.
+    factory_transcriber: FactoryTranscriber,
+    /// Ask by voice: the waiting question and its loopback listener, on while
+    /// `agents_can_ask` is on.
+    ask: ask::Service,
+}
+
+impl AppState {
+    /// The history database, when it opened (the dashboard's insights).
+    pub(crate) fn history_db(&self) -> Option<Arc<Db>> {
+        self.history.clone()
+    }
+
+    /// Stop the Factory transcriber and remove its discovery file (app quit).
+    pub fn stop_factory_transcriber(&self) {
+        self.factory_transcriber.sync(false);
+    }
+
+    /// Stop the ask-by-voice listener and remove its discovery file (app quit).
+    pub fn stop_ask(&self) {
+        self.ask.sync(false);
+    }
+
+    /// The desk holding the question an agent may have waiting.
+    pub(crate) fn ask_desk(&self) -> &Arc<ask::Desk> {
+        self.ask.desk()
+    }
+
+    pub(crate) fn end_hotkey_capture(&self) {
+        self.capture_lease.end(&self.admission);
+    }
+    fn expire_hotkey_capture(&self) {
+        self.capture_lease.expire(
+            self.capture_clock.elapsed().as_millis() as u64,
+            &self.admission,
+        );
+    }
+    pub(crate) fn cancel_recording(&self) {
+        if self.admission.admit(Cmd::Cancel)
+            && self
+                .cmd_tx
+                .send(WorkerMsg::Hotkey(Cmd::Cancel, Gesture::Dictate))
+                .is_err()
+        {
+            self.admission.release();
+        }
+    }
+    fn current_settings(&self) -> Settings {
+        lock_settings(&self.settings)
+    }
+
+    /// Whether voice tasks are on: Send to Factory and its tasks option.
+    /// Read by `factory_tasks` before it polls for status.
+    pub(crate) fn voice_tasks_on(&self) -> bool {
+        let s = lock_settings(&self.settings);
+        s.factory_target && s.factory_tasks
+    }
+
+    /// The most a voice task may do without a second confirmation.
+    /// Read by `factory_tasks::tasks_start`.
+    pub(crate) fn task_autonomy_cap(&self) -> String {
+        lock_settings(&self.settings).task_autonomy_cap.clone()
+    }
+
+    /// Which coding agent AI Factory prefers (`"auto"`, `"claude"`, `"codex"`).
+    /// Read by `factory_tasks` when composing and for `tasks_agents`.
+    pub(crate) fn task_agent(&self) -> String {
+        lock_settings(&self.settings).task_agent.clone()
+    }
+
+    fn permissions_ok(&self) -> bool {
+        self.permissions_ok.load(Ordering::Relaxed)
+    }
+
+    /// The best bundle id to attach a per-app enhancement override to: the
+    /// current frontmost app if it isn't Keebye, else the last non-Keebye app we
+    /// saw (so the settings window being frontmost doesn't capture our own id).
+    fn frontmost_for_override(&self) -> Option<String> {
+        match focus::frontmost_bundle_id() {
+            Some(b) if b != settings::OWN_BUNDLE_ID => Some(b),
+            _ => self
+                .last_frontmost
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or(None),
+        }
+    }
+
+    /// Request the tap controller re-key the global hotkey. Best-effort: a send
+    /// failure only happens if the controller thread is gone (process exiting).
+    fn rekey(&self, key: HotKey) {
+        if let Ok(tx) = self.tap_tx.lock() {
+            queue_rekey(&tx, key);
+        }
+    }
+
+    /// Set the Canary source language live (persist + update the shared settings
+    /// so the next dictation uses it). Backs the tray "Dictation Language"
+    /// quick-switch; the engine reads the value per-utterance, so no reload.
+    pub fn set_stt_language(&self, lang: String) {
+        {
+            let mut guard = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let mut snapshot = guard.clone();
+            snapshot.stt_language = lang;
+            if let Err(e) = settings::save(&snapshot) {
+                eprintln!("keebye: failed to persist language change: {e:#}");
+                return;
+            }
+            *guard = snapshot;
+        }
+        let _ = self.app.emit("settings-changed", ());
+    }
+
+    /// The current Canary source-language code (for reflecting tray checkmarks).
+    pub fn stt_language(&self) -> String {
+        lock_settings(&self.settings).stt_language
+    }
+
+    /// Copy the most recent saved dictation back onto the clipboard and return
+    /// its text (best-effort; `None` if history is empty/unavailable). Shared by
+    /// the tray "Copy Last Dictation" item and the `history_recover_last` command.
+    pub fn recover_last_to_clipboard(&self) -> Option<String> {
+        let latest = self.history.as_ref()?.latest().ok().flatten()?;
+        pasteboard::set_plain_text(&latest.text);
+        Some(latest.text)
+    }
+
+    /// Whether dictation is currently enabled (tray checkbox).
+    pub fn dictation_enabled(&self) -> bool {
+        self.dictation_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Whether first-run onboarding has completed (drives showing the wizard).
+    pub fn onboarding_done(&self) -> bool {
+        lock_settings(&self.settings).onboarding_done
+    }
+
+    /// Enable/disable dictation. When disabled the hotkey tap drops incoming
+    /// `Cmd`s, so the hotkey does nothing until re-enabled.
+    pub fn set_dictation_enabled(&self, enabled: bool) {
+        self.dictation_enabled.store(enabled, Ordering::Release);
+        if !enabled {
+            self.cancel_recording();
+        }
+        emit_availability(&self.app);
+    }
+}
+
+/// Read the current settings (for onboarding / settings UI in Chunk 5).
+#[tauri::command]
+pub fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
+    state.current_settings()
+}
+
+/// Validate without saving; Settings saves run this same Rust policy.
+#[tauri::command]
+pub fn validate_custom_hotkey(hotkey: settings::CustomHotkey) -> Result<(), String> {
+    hotkey.chord().map(|_| ())
+}
+
+#[tauri::command]
+pub fn hotkey_status(state: tauri::State<'_, AppState>) -> HotkeyArmedPayload {
+    HotkeyArmedPayload {
+        requested: state.current_settings().hotkey_enum().id(),
+        armed: (*lock_installed(&state.installed_hotkey)).map(HotKey::id),
+    }
+}
+
+/// A Settings-only, idle-only lease, independent of the enabled preference.
+#[tauri::command]
+pub fn set_hotkey_capture(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    active: bool,
+) -> Result<(), String> {
+    if window.label() != "settings" {
+        return Err("Shortcut capture is available only in Settings".into());
+    }
+    if !active {
+        state.end_hotkey_capture();
+        return Ok(());
+    }
+    if !window
+        .is_focused()
+        .map_err(|_| "Could not check Settings focus")?
+    {
+        return Err("Focus Settings before recording a shortcut".into());
+    }
+    state.expire_hotkey_capture();
+    if !state.capture_lease.begin(
+        state.capture_clock.elapsed().as_millis() as u64,
+        &state.admission,
+    ) {
+        return Err("Wait until dictation is idle before recording a shortcut".into());
+    }
+    // A blur can arrive between the first focus check and reserving admission.
+    if !window.is_focused().unwrap_or(false) {
+        state.end_hotkey_capture();
+        return Err("Focus Settings before recording a shortcut".into());
+    }
+    Ok(())
+}
+
+/// Whether the global hotkey tap is installed (Accessibility trust granted).
+#[tauri::command]
+pub fn permissions_ok(state: tauri::State<'_, AppState>) -> bool {
+    state.permissions_ok()
+}
+
+/// Persist a whole new [`Settings`] object (settings/onboarding UI).
+///
+/// Validates the hotkey, writes to disk, updates the shared live settings (read
+/// by [`AppPolicy`] / [`AppInjector`] on the next utterance — no restart needed
+/// for enhancement / dictionary / restore-clipboard), and re-keys the tap when
+/// it is not already installed on the requested key.
+///
+/// Called on every change from the settings window, so it must stay cheap and
+/// free of surprises: it never starts a model download. Fetching the STT model
+/// is an explicit user action (`start_model_download`).
+#[tauri::command]
+pub fn set_settings(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    new: Settings,
+    expected: Option<Settings>,
+) -> Result<(), String> {
+    let old = {
+        let mut guard = state.settings.lock().unwrap_or_else(|p| p.into_inner());
+        persist_settings_update(
+            &mut guard,
+            &new,
+            expected.as_ref(),
+            capabilities(&app),
+            |value| settings::save(value).map_err(|e| format!("{e:#}")),
+        )?
+    };
+    if old.factory_target != new.factory_target {
+        state.factory_transcriber.sync(new.factory_target);
+    }
+    if old.agents_can_ask != new.agents_can_ask {
+        state.ask.sync(new.agents_can_ask);
+    }
+    audio::set_idle_release(new.mic_idle_release);
+    crate::local_agents::set_voice_alerts(new.task_voice_alerts);
+    if old.hotkey_enum() != new.hotkey_enum() {
+        state.cancel_recording();
+    }
+    state.rekey(new.hotkey_enum());
+    // The settings mutex was dropped above; listeners may immediately re-query.
+    let _ = app.emit("settings-changed", ());
+    Ok(())
+}
+
+/// Where the Factory gesture sends speech, in the order
+/// [`crate::factory_tasks::discover`] picks: a running Factory (its discovery
+/// file present and usable), else the coding agents on this Mac. Reads a
+/// file and may probe the login shell once, so it runs off the main thread;
+/// no network, never the token.
+#[tauri::command]
+pub async fn factory_status() -> dispatch::FactoryStatus {
+    match crate::factory_tasks::discover() {
+        Ok(endpoint) => dispatch::FactoryStatus {
+            found: true,
+            name: Some(endpoint.name()),
+        },
+        Err(_) => dispatch::detect(),
+    }
+}
+
+/// Caller holds the settings mutex across comparison, validation, and persistence.
+/// Omitted expectations retain compatibility with older IPC callers.
+fn persist_settings_update(
+    current: &mut Settings,
+    new: &Settings,
+    expected: Option<&Settings>,
+    caps: crate::entitlements::Capabilities,
+    persist: impl FnOnce(&Settings) -> Result<(), String>,
+) -> Result<Settings, String> {
+    if expected.is_some_and(|expected| expected != current) {
+        return Err(
+            "Settings conflict: settings changed in another window. Reload and retry your changes."
+                .into(),
+        );
+    }
+    new.validate_hotkey()?;
+    if !settings::ACCEPTED_FACTORY_MODIFIERS.contains(&new.factory_modifier.as_str()) {
+        return Err(format!(
+            "unknown Factory modifier: {}",
+            new.factory_modifier
+        ));
+    }
+    keebye_core::snippets::validate(&new.voice_snippets)?;
+    validate_premium_change(current, new, caps)?;
+    persist(new)?;
+    Ok(std::mem::replace(current, new.clone()))
+}
+
+/// Bundle id to attach a per-app enhancement override to (settings "add current
+/// app" button). Never returns Keebye's own bundle id: when the settings window
+/// is frontmost we hand back the last non-Keebye app instead, so the override
+/// targets the app the user actually dictates into.
+#[tauri::command]
+pub fn current_frontmost_bundle(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.frontmost_for_override()
+}
+
+// ---------------------------------------------------------------------------
+// Dictation history (local SQLite; text-only; 30-day retention)
+// ---------------------------------------------------------------------------
+
+/// Most-recent dictations first. `limit` is clamped to [1, 500]. Returns an
+/// empty list if history storage is unavailable.
+#[tauri::command]
+pub fn history_list(
+    state: tauri::State<'_, AppState>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<db::Dictation>, String> {
+    match &state.history {
+        Some(db) => db
+            .list(limit.clamp(1, 500), offset.max(0))
+            .map_err(|e| format!("{e:#}")),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Weighted capture speed over measured history retained in the last 30 days.
+#[tauri::command]
+pub fn history_stats(state: tauri::State<'_, AppState>) -> Result<db::HistoryStats, String> {
+    let recording_enabled = lock_settings(&state.settings).history_enabled;
+    match &state.history {
+        Some(db) => db.stats(recording_enabled).map_err(|e| format!("{e:#}")),
+        None => Ok(db::HistoryStats::unavailable(recording_enabled)),
+    }
+}
+
+/// Substring search over saved dictations, newest first (clamped to 500).
+#[tauri::command]
+pub fn history_search(
+    state: tauri::State<'_, AppState>,
+    query: String,
+) -> Result<Vec<db::Dictation>, String> {
+    match &state.history {
+        Some(db) => db.search(&query, 500).map_err(|e| format!("{e:#}")),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Delete one saved dictation by id.
+#[tauri::command]
+pub fn history_delete(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: i64,
+) -> Result<(), String> {
+    if let Some(db) = &state.history {
+        db.delete(id).map_err(|e| format!("{e:#}"))?;
+        let _ = app.emit("history-updated", ());
+    }
+    Ok(())
+}
+
+/// Delete all saved dictations.
+#[tauri::command]
+pub fn history_clear(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    if let Some(db) = &state.history {
+        db.clear().map_err(|e| format!("{e:#}"))?;
+        let _ = app.emit("history-updated", ());
+    }
+    Ok(())
+}
+
+/// Copy the most recent dictation back onto the clipboard ("recover last") and
+/// return its text, or `None` if there is no history.
+#[tauri::command]
+pub fn history_recover_last(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.recover_last_to_clipboard()
+}
+
+/// Current mic + accessibility grant state (onboarding / settings live status).
+///
+/// On Windows there is no explicit grant to check: the OS prompts for the
+/// microphone at capture time and there is no Accessibility gate, so both report
+/// granted so the onboarding flow proceeds.
+#[tauri::command]
+pub async fn permissions_status() -> PermissionsStatus {
+    #[cfg(target_os = "macos")]
+    let microphone = tauri_plugin_macos_permissions::check_microphone_permission().await;
+    #[cfg(not(target_os = "macos"))]
+    let microphone = true;
+
+    PermissionsStatus {
+        microphone,
+        accessibility: ax_trusted(),
+    }
+}
+
+/// Trigger the microphone permission prompt (onboarding step 2). No-op on
+/// Windows (the OS prompts at first capture).
+#[tauri::command]
+pub async fn request_microphone() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        tauri_plugin_macos_permissions::request_microphone_permission().await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
+}
+
+/// Open the Accessibility pane in System Settings (onboarding step 3). macOS
+/// shows the pane; the grant is then observed by polling [`permissions_status`].
+/// No-op on Windows (no Accessibility equivalent).
+#[tauri::command]
+pub async fn request_accessibility() {
+    #[cfg(target_os = "macos")]
+    tauri_plugin_macos_permissions::request_accessibility_permission().await;
+}
+
+/// Enable/disable launch-at-login via the autostart plugin.
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let manager = app.autolaunch();
+    let result = if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    };
+    result.map_err(|e| e.to_string())
+}
+
+/// Whether launch-at-login is currently enabled.
+#[tauri::command]
+pub fn get_autostart(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+/// Start (or resume) the background model download, emitting `model-progress`
+/// while running and `model-download-done` / `model-download-error` at the end.
+/// Returns immediately; the download runs on the async runtime. Downloads into
+/// [`model_dir_for`] the selected precision — the exact directory the STT engine
+/// loads from when that selection is permitted.
+///
+/// Settings calls this for the stored selection; a single-flight guard prevents
+/// duplicate downloads. Pill/onboarding use the effective-model APIs instead.
+/// When the selected model is present, emits `model-download-done` immediately.
+#[tauri::command]
+pub fn start_model_download(app: AppHandle) -> Result<(), String> {
+    let selected = app.state::<AppState>().current_settings();
+    let kind = requested_download_kind(&selected.stt_engine, capabilities(&app).canary, false)?;
+    start_download_for_kind(app, kind)
+}
+
+/// Explicit onboarding download for the engine dictation will actually execute.
+/// A retained premium preference is never changed by this command.
+#[tauri::command]
+pub fn start_effective_model_download(app: AppHandle) -> Result<(), String> {
+    let selected = app.state::<AppState>().current_settings();
+    let kind = requested_download_kind(&selected.stt_engine, capabilities(&app).canary, true)?;
+    start_download_for_kind(app, kind)
+}
+
+fn requested_download_kind(
+    setting: &str,
+    canary: bool,
+    effective: bool,
+) -> Result<SttEngineKind, String> {
+    let kind = if effective {
+        effective_engine(setting, canary)
+    } else {
+        SttEngineKind::parse(setting)
+    };
+    if kind == SttEngineKind::Canary && !canary {
+        return Err("Canary requires Pro. Select Parakeet to download a Free model.".into());
+    }
+    Ok(kind)
+}
+
+fn start_download_for_kind(app: AppHandle, kind: SttEngineKind) -> Result<(), String> {
+    // Recheck a premium snapshot in case capabilities changed before dispatch.
+    if kind == SttEngineKind::Canary && !capabilities(&app).canary {
+        return Err("Canary requires Pro. Retry to use the current Free fallback.".into());
+    }
+    if model_status_for_kind(kind).status == "ready" {
+        let _ = app.emit("model-status", model_status());
+        let _ = app.emit("model-download-done", ());
+        return Ok(());
+    }
+    spawn_download_if_needed(app, kind);
+    Ok(())
+}
+
+/// Query-only LLM lifecycle; never treats stored preferences as download consent.
+#[tauri::command]
+pub fn llm_model_status() -> ModelStatusPayload {
+    let present = model_fetch::llm_model_present(&resolve_llm_model_dir());
+    if present {
+        ModelStatusPayload::ready()
+    } else if LLM_DOWNLOADING.load(Ordering::Acquire) {
+        ModelStatusPayload::downloading()
+    } else {
+        ModelStatusPayload::error(
+            "Polish model is not downloaded. Click Download polish model to start or retry.",
+        )
+    }
+}
+
+/// Where the resident cleanup model is: `"off" | "loading" | "ready" |
+/// "failed"` (`crate::polish::state`). Settings polls it while it loads.
+#[tauri::command]
+pub fn llm_polish_status() -> &'static str {
+    crate::polish::state().as_str()
+}
+
+/// Stored-selection model lifecycle for Settings, including selected-model progress.
+/// Pill/onboarding query `effective_model_status` so retained premium preferences
+/// do not override the Free fallback's readiness. An absent idle model reports
+/// an actionable `error`; only that model's active download reports `downloading`.
+#[tauri::command]
+pub fn model_status() -> ModelStatusPayload {
+    model_status_for_kind(current_engine_kind())
+}
+
+/// Dictation/onboarding readiness follows capabilities, not stored premium intent.
+#[tauri::command]
+pub fn effective_model_status(app: AppHandle) -> ModelStatusPayload {
+    let selected = app.state::<AppState>().current_settings();
+    effective_status_with(
+        &selected.stt_engine,
+        capabilities(&app).canary,
+        model_status_for_kind,
+    )
+}
+
+fn effective_status_with(
+    setting: &str,
+    canary: bool,
+    query: impl FnOnce(SttEngineKind) -> ModelStatusPayload,
+) -> ModelStatusPayload {
+    query(effective_engine(setting, canary))
+}
+
+fn model_status_for_kind(kind: SttEngineKind) -> ModelStatusPayload {
+    let (Some(dir), Some(manifest)) = (model_dir_for_kind(kind), kind.download_manifest()) else {
+        return ModelStatusPayload::ready();
+    };
+    let present = model_fetch::manifest_present(&dir, &manifest);
+    let active = MODEL_DOWNLOADING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut status = model_status_for(present, selected_download_active(&dir, active.as_deref()));
+    if status.status == "downloading" {
+        status.pct = selected_progress(
+            &dir,
+            MODEL_PROGRESS
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref(),
+        );
+    }
+    status
+}
+
+fn selected_progress(selected: &Path, progress: Option<&(PathBuf, u8)>) -> Option<u8> {
+    progress
+        .filter(|(dir, _)| dir == selected)
+        .map(|(_, pct)| *pct)
+}
+
+fn model_download_requested(present: bool, explicit: bool) -> bool {
+    !present && explicit
+}
+
+fn selected_download_active(selected: &Path, active: Option<&Path>) -> bool {
+    active == Some(selected)
+}
+
+fn model_status_for(present: bool, downloading: bool) -> ModelStatusPayload {
+    if present {
+        ModelStatusPayload::ready()
+    } else if downloading {
+        ModelStatusPayload::downloading()
+    } else {
+        ModelStatusPayload::error("Selected speech model is not downloaded. Open Settings and click Download to start or retry.")
+    }
+}
+
+/// Spawn the model download in the background unless one is already in flight.
+/// Single-flight via [`MODEL_DOWNLOADING`]: a caller finding an occupied slot
+/// returns immediately (the winner's progress/done/error events still reach
+/// every listener). Emits `model-status`, `model-progress`,
+/// `model-download-done`, and `model-download-error` throughout.
+///
+/// A transient first-launch network blip self-heals: the download is retried up
+/// to [`MODEL_DOWNLOAD_MAX_ATTEMPTS`] times with deterministic exponential
+/// backoff (2s, 4s, 8s, 16s, 30s cap). Because `download_model` resumes partials
+/// (`.partial` + HTTP `Range`), each retry continues rather than restarting. The
+/// pill stays in `downloading` between attempts; only the *final* failure emits
+/// `model-status: error` + `model-download-error`.
+fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) {
+    if kind == SttEngineKind::Canary && !capabilities(&app).canary {
+        return;
+    }
+    // `native` selects no downloadable model — nothing to fetch.
+    let (Some(dest), Some(manifest)) = (model_dir_for_kind(kind), kind.download_manifest()) else {
+        return;
+    };
+    let Some(guard) = claim_model_download(&MODEL_DOWNLOADING, dest.clone()) else {
+        return;
+    };
+    *MODEL_PROGRESS.lock().unwrap_or_else(|p| p.into_inner()) = Some((dest.clone(), 0));
+    crate::model_progress::TRACKER.begin(crate::model_progress::model_name(kind));
+    tauri::async_runtime::spawn(async move {
+        // Keep the slot across retries and release it even if the task unwinds.
+        let guard = guard;
+
+        for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
+            if kind == SttEngineKind::Canary && !capabilities(&app).canary {
+                crate::model_progress::TRACKER.fail(crate::model_progress::model_name(kind));
+                return;
+            }
+            // Keep the pill in "downloading" (not dead) at the start of every
+            // attempt — including retries after a transient failure.
+            let _ = app.emit("model-status", model_status());
+            let progress_dest = dest.clone();
+            let report = crate::model_progress::reporter(
+                app.clone(),
+                crate::model_progress::model_name(kind),
+            );
+            let on_progress = move |pct, bytes, total| {
+                *MODEL_PROGRESS.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some((progress_dest.clone(), pct));
+                report(pct, bytes, total);
+            };
+            match model_fetch::download_model(&manifest, &dest, on_progress).await {
+                Ok(()) => {
+                    drop(guard);
+                    crate::model_progress::TRACKER.finish(crate::model_progress::model_name(kind));
+                    let _ = app.emit("model-status", model_status());
+                    let _ = app.emit("model-download-done", ());
+                    return;
+                }
+                Err(e) => {
+                    if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
+                        // All attempts exhausted: surface the honest final error.
+                        let message = format!("{e:#}");
+                        drop(guard);
+                        crate::model_progress::TRACKER
+                            .fail(crate::model_progress::model_name(kind));
+                        let _ = app.emit("model-status", model_status());
+                        let _ = app.emit("model-download-error", MessagePayload { message });
+                        return;
+                    }
+                    // Transient: wait out the backoff, then resume the partial.
+                    let backoff = Duration::from_secs(1 << attempt).min(MODEL_DOWNLOAD_BACKOFF_CAP);
+                    eprintln!(
+                        "keebye: model download attempt {attempt}/{MODEL_DOWNLOAD_MAX_ATTEMPTS} \
+                         failed ({e:#}); retrying in {}s",
+                        backoff.as_secs()
+                    );
+                    tokio::time::sleep(backoff).await;
+                }
+            }
+        }
+    });
+}
+
+/// Publish the selected STT model state at launch. Persisting a selection is
+/// not download consent, including after onboarding or an interrupted download.
+/// Only `start_model_download` may initiate/resume an absent model download.
+pub fn ensure_model(app: &AppHandle) {
+    if model_download_requested(selected_model_present(), false) {
+        spawn_download_if_needed(app.clone(), current_engine_kind());
+    } else {
+        let _ = app.emit("model-status", model_status());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Launch
+// ---------------------------------------------------------------------------
+
+/// The engine currently selected in settings (read fresh from disk so every
+/// free-function caller agrees on the variant).
+fn current_engine_kind() -> SttEngineKind {
+    SttEngineKind::parse(&settings::load().stt_engine)
+}
+
+/// The engine to download/load for the current selection, or `None` when
+/// `native` is selected (nothing to download — the Apple recognizer is on-device).
+fn current_download_kind() -> Option<SttEngineKind> {
+    match current_engine_kind() {
+        SttEngineKind::Native | SttEngineKind::Cloud => None,
+        other => Some(other),
+    }
+}
+
+/// Model directory for a downloadable engine kind, or `None` for `Native` (no
+/// model dir). Parakeet keeps its precision-suffixed layout; Canary lands in a
+/// `canary-v2` sibling of the Parakeet base so the two never clobber each other.
+fn model_dir_for_kind(kind: SttEngineKind) -> Option<PathBuf> {
+    match kind {
+        SttEngineKind::Native | SttEngineKind::Cloud => None,
+        SttEngineKind::Parakeet(precision) => Some(model_dir_for(precision)),
+        SttEngineKind::Canary => Some(base_model_dir().with_file_name("canary-v2")),
+    }
+}
+
+/// The `(dir, manifest)` to download for the current selection, or `None` when
+/// the selected engine needs no download (`Native`).
+fn selected_download() -> Option<(PathBuf, ModelManifest)> {
+    let kind = current_download_kind()?;
+    Some((model_dir_for_kind(kind)?, kind.download_manifest()?))
+}
+
+/// Whether the currently-selected engine's model is fully present on disk.
+/// `Native` reports `true` (nothing to download).
+fn selected_model_present() -> bool {
+    match selected_download() {
+        None => true,
+        Some((dir, manifest)) => model_fetch::manifest_present(&dir, &manifest),
+    }
+}
+
+/// The base (int8) model directory, before any precision suffix:
+///
+/// 1. `KEEBYE_MODEL_DIR` if set (dev override; the repo ships the int8 model
+///    under `models/parakeet-v3` — point this at it for a `cargo run`).
+/// 2. else `<app-support>/com.keebye.app/models/parakeet-v3`.
+/// 3. else the bare relative path, if the platform config dir cannot resolve.
+fn base_model_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("KEEBYE_MODEL_DIR") {
+        return PathBuf::from(dir);
+    }
+    dirs::config_dir()
+        .map(|base| base.join(APP_DIR).join(MODEL_SUBDIR))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL_DIR))
+}
+
+/// Append `-{suffix}` to the final path component so precision variants live
+/// side by side (`models/parakeet-v3` → `models/parakeet-v3-fp32`).
+fn with_dir_suffix(base: &std::path::Path, suffix: &str) -> PathBuf {
+    let mut name = base
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push("-");
+    name.push(suffix);
+    base.with_file_name(name)
+}
+
+/// Resolve the STT model directory for a specific `precision`, shared by the STT
+/// loader and the onboarding/launch/download-on-save downloader so the model
+/// lands exactly where the engine looks for it. The int8 default keeps the
+/// historical `models/parakeet-v3` layout; fp32 lands in the `-fp32` sibling so
+/// both variants can coexist and neither download clobbers the other.
+pub fn model_dir_for(precision: Precision) -> PathBuf {
+    let base = base_model_dir();
+    match precision.dir_suffix() {
+        None => base,
+        Some(suffix) => with_dir_suffix(&base, suffix),
+    }
+}
+
+/// Resolve the local LLM polish-model directory: a `llm` sibling of the STT
+/// model base (`<app-support>/com.keebye.app/models/llm`). `KEEBYE_LLM_MODEL_DIR`
+/// overrides it for dev, mirroring `KEEBYE_MODEL_DIR` for STT.
+pub fn resolve_llm_model_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("KEEBYE_LLM_MODEL_DIR") {
+        return PathBuf::from(dir);
+    }
+    base_model_dir()
+        .parent()
+        .map(|base| base.join(LLM_SUBDIR_NAME))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_LLM_DIR))
+}
+
+/// Background-download the LLM polish model unless one is already in flight.
+/// Single-flight via [`LLM_DOWNLOADING`]; reuses the shared `model-status` /
+/// `model-progress` pill events (the LLM fetch only runs when the user opts into
+/// `polish_mode = "local_llm"`, and the STT model is already present by then).
+/// Retries transient failures with the same bounded, deterministic backoff as
+/// the STT downloader; the resident polisher lazy-loads the file on the next
+/// utterance once it lands (no restart, no done-event needed).
+fn spawn_llm_download_if_needed(app: AppHandle) {
+    if !capabilities(&app).local_llm {
+        return;
+    }
+    if LLM_DOWNLOADING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let dest = resolve_llm_model_dir();
+    tauri::async_runtime::spawn(async move {
+        let guard = DownloadGuard(&LLM_DOWNLOADING);
+        let manifest = model_fetch::default_llm_manifest();
+        crate::model_progress::TRACKER.begin(crate::model_progress::LLM_MODEL);
+
+        for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
+            if !capabilities(&app).local_llm {
+                crate::model_progress::TRACKER.fail(crate::model_progress::LLM_MODEL);
+                return;
+            }
+            let _ = app.emit("model-status", model_status());
+            let on_progress =
+                crate::model_progress::reporter(app.clone(), crate::model_progress::LLM_MODEL);
+            match model_fetch::download_model(&manifest, &dest, on_progress).await {
+                Ok(()) => {
+                    drop(guard);
+                    crate::model_progress::TRACKER.finish(crate::model_progress::LLM_MODEL);
+                    let _ = app.emit("model-download-done", ());
+                    let _ = app.emit("model-status", model_status());
+                    return;
+                }
+                Err(e) => {
+                    if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
+                        drop(guard);
+                        crate::model_progress::TRACKER.fail(crate::model_progress::LLM_MODEL);
+                        let message = format!("polish model download failed: {e:#}");
+                        let _ = app.emit("model-status", model_status());
+                        let _ = app.emit("model-download-error", MessagePayload { message });
+                        return;
+                    }
+                    let backoff = Duration::from_secs(1 << attempt).min(MODEL_DOWNLOAD_BACKOFF_CAP);
+                    eprintln!(
+                        "keebye: LLM model download attempt {attempt}/{MODEL_DOWNLOAD_MAX_ATTEMPTS} \
+                         failed ({e:#}); retrying in {}s",
+                        backoff.as_secs()
+                    );
+                    tokio::time::sleep(backoff).await;
+                }
+            }
+        }
+    });
+}
+
+/// Start the LLM polish model download (Pro), or report it ready when it is
+/// already on disk.
+#[tauri::command]
+pub fn start_llm_download(app: AppHandle) -> Result<(), String> {
+    if !capabilities(&app).local_llm {
+        return Err("Local LLM polish requires Pro.".into());
+    }
+    // An explicit request is the opt-in: start even if the `polish_mode`
+    // save that came with it has not landed yet (onboarding sends both at
+    // once, and waiting on the setting left the download at 0 %).
+    if model_fetch::llm_model_present(&resolve_llm_model_dir()) {
+        let _ = app.emit("model-download-done", ());
+        return Ok(());
+    }
+    spawn_llm_download_if_needed(app);
+    Ok(())
+}
+
+/// Boot the whole dictation pipeline and return the managed [`AppState`].
+///
+/// Spawns the session worker, level forwarder, secure-input poll, and hotkey
+/// tap. Never panics on a missing model or absent Accessibility grant — those
+/// degrade gracefully and emit events that onboarding (Chunk 5) handles.
+pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
+    let settings = Arc::new(Mutex::new(settings::load()));
+    let ring = Arc::new(Mutex::new(RingBuffer::with_default_capacity()));
+    let dictation_enabled = Arc::new(AtomicBool::new(true));
+    let admission = Arc::new(Admission::default());
+    let phase = Arc::new(Mutex::new("loading"));
+    let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerMsg>();
+    let (level_tx, level_rx) = mpsc::channel::<f32>();
+
+    // Local dictation-history DB. A failure to open is non-fatal: history is
+    // simply unavailable and dictation keeps working. Encryption (default on) is
+    // resolved here at startup, migrating the on-disk file if the setting changed.
+    let history_encrypted = {
+        let guard = settings.lock().unwrap_or_else(|p| p.into_inner());
+        guard.history_encrypted
+    };
+    let history = open_history_db(history_encrypted);
+    audio::set_idle_release(lock_settings(&settings).mic_idle_release);
+    crate::local_agents::set_voice_alerts(lock_settings(&settings).task_voice_alerts);
+
+    // Ask by voice. Synced even when off, so a file left by a crash is removed.
+    let ask = ask::Service::new(Arc::new(ask::AppHost {
+        app: app.clone(),
+        settings: Arc::clone(&settings),
+    }));
+    ask.sync(lock_settings(&settings).agents_can_ask);
+
+    let mic_gate = Arc::new(MicGate::new());
+    spawn_session_worker(
+        app.clone(),
+        Arc::clone(&settings),
+        Arc::clone(&ring),
+        Arc::clone(&mic_gate),
+        level_tx,
+        cmd_rx,
+        history.clone(),
+        Arc::clone(&admission),
+        Arc::clone(&phase),
+        Arc::clone(ask.desk()),
+    );
+    let factory_transcriber = FactoryTranscriber {
+        transcriber: Arc::new(AppTranscriber {
+            worker: Mutex::new(cmd_tx.clone()),
+        }),
+        server: Mutex::new(None),
+    };
+    if lock_settings(&settings).factory_target {
+        factory_transcriber.sync(true);
+    }
+    spawn_level_forwarder(app.clone(), level_rx);
+    let last_frontmost = Arc::new(Mutex::new(None));
+    spawn_secure_input_poll(app.clone(), Arc::clone(&last_frontmost));
+
+    // Report model availability without treating a saved selection as consent.
+    // Onboarding and Settings retain their explicit start_model_download path.
+    ensure_model(app);
+
+    let permissions_ok = Arc::new(AtomicBool::new(false));
+    let installed_hotkey: Arc<Mutex<Option<HotKey>>> = Arc::new(Mutex::new(None));
+    let initial_hotkey = lock_settings(&settings).hotkey_enum();
+    let tap_tx = spawn_tap_controller(
+        app.clone(),
+        initial_hotkey,
+        cmd_tx.clone(),
+        Arc::clone(&dictation_enabled),
+        Arc::clone(&auth_ok),
+        Arc::clone(&permissions_ok),
+        Arc::clone(&installed_hotkey),
+        Arc::clone(&settings),
+        Arc::clone(&admission),
+    );
+
+    // If the tap could not install (no Accessibility grant — e.g. a fresh
+    // install or a rename/update that reset it), the onboarding window is the
+    // repair surface: auth::start reopens it at launch, and lib.rs reopens it
+    // when a later re-key emits `permissions-needed`. Its Grant buttons prompt
+    // with context — deliberately no context-free OS dialog here, before any
+    // window exists. This watch then re-arms the hotkey once the grant lands,
+    // without a restart.
+    spawn_accessibility_watch(
+        Arc::clone(&settings),
+        tap_tx.clone(),
+        Arc::clone(&permissions_ok),
+    );
+
+    AppState {
+        app: app.clone(),
+        admission,
+        auth_ok,
+        microphone_ok: AtomicBool::new(false),
+        phase,
+        mic_gate,
+        cmd_tx,
+        settings,
+        permissions_ok,
+        installed_hotkey,
+        capture_lease: keebye_core::hotkey_capture::CaptureLease::default(),
+        capture_clock: Instant::now(),
+        dictation_enabled,
+        tap_tx: Mutex::new(tap_tx),
+        last_frontmost,
+        history,
+        factory_transcriber,
+        ask,
+    }
+}
+
+/// Resolve the history DB path: `KEEBYE_DB_PATH` (dev/test override) else
+/// `<app-support>/com.keebye.app/keebye.db`.
+fn history_db_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("KEEBYE_DB_PATH") {
+        return Some(PathBuf::from(p));
+    }
+    dirs::config_dir().map(|base| base.join(APP_DIR).join("keebye.db"))
+}
+
+#[cfg(any(debug_assertions, test))]
+fn skip_history_for_isolated_auth(debug_build: bool, auth_storage_path_present: bool) -> bool {
+    debug_build && auth_storage_path_present
+}
+
+/// Open the local history DB, or `None` (logged) if it cannot be created — in
+/// which case dictation still works, just without saved history.
+///
+/// When `encrypt` is on (the default), the DB is opened with the SQLCipher key
+/// from the OS secret store, migrating an existing plaintext file to encrypted
+/// first. When off, an existing encrypted file is decrypted back to plaintext.
+/// All migration happens here, at startup, so the DB is never re-keyed while a
+/// connection is live. Fail-closed: if encryption is requested but the key is
+/// unavailable, history is disabled rather than written in plaintext.
+fn open_history_db(encrypt: bool) -> Option<Arc<Db>> {
+    // Isolated debug auth must not prompt for the real history key or open a DB.
+    // Compile the environment lookup and bypass out of production builds.
+    #[cfg(debug_assertions)]
+    if skip_history_for_isolated_auth(
+        cfg!(debug_assertions),
+        std::env::var_os("KEEBYE_AUTH_STORAGE_PATH").is_some(),
+    ) {
+        eprintln!("keebye: isolated debug auth; history initialization disabled");
+        return None;
+    }
+    let path = history_db_path()?;
+
+    if encrypt {
+        let Some(key) = db_key::load_or_create() else {
+            eprintln!(
+                "keebye: history encryption on but the key is unavailable; \
+                 history disabled (no plaintext fallback)"
+            );
+            return None;
+        };
+        // Migrate a legacy plaintext DB up to encrypted before opening it keyed.
+        if db::is_plaintext_sqlite(&path) {
+            if let Err(e) = db::encrypt_in_place(&path, &key) {
+                eprintln!(
+                    "keebye: failed to encrypt existing history DB ({e:#}); history disabled"
+                );
+                return None;
+            }
+        }
+        match Db::open_keyed(&path, Some(&key)) {
+            Ok(db) => Some(Arc::new(db)),
+            Err(e) => {
+                eprintln!(
+                    "keebye: encrypted history DB unavailable ({e:#}); dictations won't be saved"
+                );
+                None
+            }
+        }
+    } else {
+        // Encryption off: decrypt an existing encrypted file back to plaintext.
+        if path.exists() && !db::is_plaintext_sqlite(&path) {
+            match db_key::load_or_create() {
+                Some(key) => {
+                    if let Err(e) = db::decrypt_in_place(&path, &key) {
+                        eprintln!("keebye: failed to decrypt history DB ({e:#}); history disabled");
+                        return None;
+                    }
+                }
+                None => {
+                    eprintln!("keebye: history DB is encrypted but the key is unavailable; history disabled");
+                    return None;
+                }
+            }
+        }
+        match Db::open(&path) {
+            Ok(db) => Some(Arc::new(db)),
+            Err(e) => {
+                eprintln!("keebye: history DB unavailable ({e:#}); dictations won't be saved");
+                None
+            }
+        }
+    }
+}
+
+/// Spawn the session worker thread that owns the `Session` and drives one
+/// `Cmd` to completion at a time.
+fn spawn_session_worker(
+    app: AppHandle,
+    settings: Arc<Mutex<Settings>>,
+    ring: Arc<Mutex<RingBuffer>>,
+    mic_gate: Arc<MicGate>,
+    level_tx: Sender<f32>,
+    cmd_rx: Receiver<WorkerMsg>,
+    history: Option<Arc<Db>>,
+    admission: Arc<Admission>,
+    phase: Arc<Mutex<&'static str>>,
+    ask_desk: Arc<ask::Desk>,
+) {
+    let build = thread::Builder::new()
+        .name("keebye-session".into())
+        .spawn(move || {
+            let recorder = AppRecorder {
+                app: app.clone(),
+                ring,
+                level_tx,
+                gate: mic_gate,
+                warm: None,
+                history_enabled_at_start: false,
+                loss_events_at_start: 0,
+                opened_at: None,
+            };
+            let stt = Rc::new(RefCell::new(AppStt::new(
+                app.clone(),
+                Arc::clone(&settings),
+            )));
+            let factory_settings = Arc::clone(&settings);
+            let factory_history = history.clone();
+            let injector = AppInjector {
+                app: app.clone(),
+                settings: Arc::clone(&settings),
+                history: history.clone(),
+            };
+            let answerer = AppAnswerer {
+                app: app.clone(),
+                settings: Arc::clone(&settings),
+                history: history.clone(),
+                desk: ask_desk,
+            };
+            let dispatcher = AppDispatcher {
+                app: app.clone(),
+                settings: Arc::clone(&settings),
+                history,
+            };
+            let ui = AppUi {
+                app: app.clone(),
+                phase,
+            };
+            let policy = AppPolicy {
+                app: app.clone(),
+                settings: Arc::clone(&settings),
+                terminal: None,
+            };
+            let polisher = AppPolisher::new(app.clone(), settings, resolve_llm_model_dir());
+            let mut session = Session::new(
+                recorder,
+                SharedStt(Rc::clone(&stt)),
+                injector,
+                ui,
+                policy,
+                polisher,
+            )
+            .with_dispatcher(dispatcher)
+            .with_answerer(answerer);
+            admission.release();
+            emit_availability(&app);
+            // Runs until every `cmd_tx` (tap closure, Factory transcriber) is
+            // dropped. While a recording is in flight the wait is bounded, and
+            // each quiet interval lets the session transcribe the sentences
+            // finished so far (`Session::tick`), so release only waits for the
+            // last one or two.
+            loop {
+                let msg = if session.state() == PillState::Recording {
+                    match cmd_rx.recv_timeout(LIVE_PART_INTERVAL) {
+                        Ok(msg) => msg,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            // Same supervision as a command: a panicking engine
+                            // must not take the worker with it. What was
+                            // transcribed ahead is dropped; release does one pass.
+                            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                session.tick()
+                            }))
+                            .is_err()
+                            {
+                                session.abandon_live_parts();
+                            }
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    match cmd_rx.recv() {
+                        Ok(msg) => msg,
+                        Err(_) => break,
+                    }
+                };
+                let (cmd, gesture) = match msg {
+                    WorkerMsg::Hotkey(cmd, gesture) => (cmd, gesture),
+                    WorkerMsg::Transcribe { samples, reply } => {
+                        // Same supervision as a dictation: a panic in the
+                        // engine answers 500 and the worker lives on.
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            transcribe_factory_recording(
+                                &app,
+                                &stt,
+                                &factory_settings,
+                                factory_history.as_deref(),
+                                &samples,
+                            )
+                        }))
+                        .unwrap_or(Err(Rejection::Failed));
+                        let _ = reply.send(result);
+                        continue;
+                    }
+                };
+                // Supervise the dispatch: a panic in `handle` (e.g. the native
+                // transcribe-rs / CoreML FFI aborting or unwrapping) must not
+                // kill this thread — that would leave `cmd_tx.send` silently
+                // failing and the app's only feature permanently wedged with no
+                // user feedback. Catch it, tell the user, reset the state
+                // machine to Idle (cleaning up any in-flight capture), and keep
+                // looping so the next hotkey press works.
+                //
+                // `AssertUnwindSafe` is required because `Session` holds ports
+                // that aren't `UnwindSafe`; acceptable here because we are
+                // recovering, not continuing to trust shared state across the
+                // panic — `reset()` forces a clean slate below.
+                if !session.handle_admitted_for(cmd, gesture, &admission) {
+                    let _ = app.emit(
+                        "session-error",
+                        MessagePayload {
+                            message: "Dictation hit an internal error and was reset. \
+                                      Please try again."
+                                .to_string(),
+                        },
+                    );
+                }
+                emit_availability(&app);
+            }
+        });
+    if let Err(e) = build {
+        eprintln!("keebye: failed to spawn session worker: {e}");
+    }
+}
+
+/// Spawn the thread that re-emits audio RMS levels to the webview.
+fn spawn_level_forwarder(app: AppHandle, level_rx: Receiver<f32>) {
+    let build = thread::Builder::new()
+        .name("keebye-level".into())
+        .spawn(move || {
+            while let Ok(level) = level_rx.recv() {
+                let _ = app.emit("audio-level", level);
+            }
+        });
+    if let Err(e) = build {
+        eprintln!("keebye: failed to spawn level forwarder: {e}");
+    }
+}
+
+/// Spawn the 5 s secure-input poll thread, emitting `secure-input-active` on a
+/// false→true rising edge. Also samples the frontmost app, remembering the last
+/// non-Keebye bundle id so the settings "add current app" button can target the
+/// app the user was in before opening settings (see [`AppState::last_frontmost`]).
+fn spawn_secure_input_poll(app: AppHandle, last_frontmost: Arc<Mutex<Option<String>>>) {
+    let build = thread::Builder::new()
+        .name("keebye-secure-poll".into())
+        .spawn(move || {
+            let mut was_active = false;
+            loop {
+                thread::sleep(SECURE_INPUT_POLL);
+                let active = focus::secure_input_active();
+                if active && !was_active {
+                    let _ = app.emit(
+                        "secure-input-active",
+                        CulpritPayload {
+                            culprit: focus::secure_input_culprit(),
+                        },
+                    );
+                }
+                was_active = active;
+
+                // Remember the last app that wasn't us, for "add current app".
+                if let Some(bundle) = focus::frontmost_bundle_id() {
+                    if bundle != settings::OWN_BUNDLE_ID {
+                        if let Ok(mut guard) = last_frontmost.lock() {
+                            *guard = Some(bundle);
+                        }
+                    }
+                }
+            }
+        });
+    if let Err(e) = build {
+        eprintln!("keebye: failed to spawn secure-input poll: {e}");
+    }
+}
+
+/// Spawn a thread that re-arms the hotkey tap the moment Accessibility trust is
+/// granted, so the hotkey starts working without an app restart.
+///
+/// The tap otherwise only re-arms on an explicit re-key (a Settings hotkey
+/// change), so a tap that failed to install at launch — e.g. a fresh install or
+/// a rename/update that reset the grant — would stay dead until the user
+/// restarts. This closes that gap: while the tap is unarmed and trust is present
+/// it sends a `RestartWith` for the current hotkey; once armed it idles.
+fn spawn_accessibility_watch(
+    settings: Arc<Mutex<Settings>>,
+    tap_tx: Sender<TapMsg>,
+    permissions_ok: Arc<AtomicBool>,
+) {
+    let build = thread::Builder::new()
+        .name("keebye-accessibility-watch".into())
+        .spawn(move || loop {
+            thread::sleep(ACCESSIBILITY_POLL);
+            // Already armed — nothing to do. (A grant revoked mid-session is left
+            // to the OS; if a later failed spawn clears the flag, this re-arms
+            // via the same path.)
+            if permissions_ok.load(Ordering::Relaxed) {
+                continue;
+            }
+            if ax_trusted() {
+                let key = lock_settings(&settings).hotkey_enum();
+                // Best-effort: a closed channel means the controller is gone
+                // (process exiting), so stop watching.
+                if tap_tx.send(TapMsg::RestartWith(key)).is_err() {
+                    break;
+                }
+            }
+        });
+    if let Err(e) = build {
+        eprintln!("keebye: failed to spawn accessibility watch: {e}");
+    }
+}
+
+/// Spawn the tap-controller thread that owns the `!Send` [`TapHandle`] for the
+/// process lifetime and swaps it on [`TapMsg::RestartWith`].
+///
+/// Returns a `Send` [`Sender`] a settings change uses to re-key the hotkey.
+/// Blocks until the initial spawn attempt finishes so `permissions_ok` reflects
+/// the current Accessibility grant on return. A `NotTrusted` initial spawn does
+/// not crash — the controller stays alive and a later re-key (after the user
+/// grants Accessibility) installs the tap.
+fn spawn_tap_controller(
+    app: AppHandle,
+    initial_hotkey: HotKey,
+    cmd_tx: Sender<WorkerMsg>,
+    dictation_enabled: Arc<AtomicBool>,
+    auth_ok: Arc<AtomicBool>,
+    permissions_ok: Arc<AtomicBool>,
+    installed_hotkey: Arc<Mutex<Option<HotKey>>>,
+    settings: Arc<Mutex<Settings>>,
+    admission: Arc<Admission>,
+) -> Sender<TapMsg> {
+    let (msg_tx, msg_rx) = mpsc::channel::<TapMsg>();
+    let (ready_tx, ready_rx) = mpsc::channel::<()>();
+    let build = thread::Builder::new()
+        .name("keebye-tap-controller".into())
+        .spawn(move || {
+            // The `!Send` handle is created, stopped, and dropped only here.
+            let mut current: Option<TapHandle> = try_spawn_tap(
+                &app,
+                &cmd_tx,
+                &dictation_enabled,
+                &auth_ok,
+                initial_hotkey,
+                &permissions_ok,
+                &installed_hotkey,
+                &settings,
+                &admission,
+            );
+            let _ = ready_tx.send(());
+            while let Ok(TapMsg::RestartWith(key)) = msg_rx.recv() {
+                let Some(key) = tap_replacement_key(
+                    key,
+                    lock_settings(&settings).hotkey_enum(),
+                    *lock_installed(&installed_hotkey),
+                ) else {
+                    continue;
+                };
+                // Supervise the re-key like the session worker supervises its
+                // dispatch: a panic here (e.g. in the native tap FFI) must not
+                // kill the controller — that would silently make every future
+                // re-key a no-op with no user feedback. Catch it, log, and keep
+                // looping. `AssertUnwindSafe` is acceptable because a panic
+                // leaves `current` as `None` (taken below) — a clean slate.
+                // Inhibit starts before cancelling: the worker can finish Cancel
+                // while the incumbent tap is still installed. Keep inhibition
+                // through retirement, failed replacement, and panic cleanup.
+                let rekey_guard = admission.block_starts_for_rekey();
+                emit_availability(&app);
+                if admission.admit(Cmd::Cancel)
+                    && cmd_tx
+                        .send(WorkerMsg::Hotkey(Cmd::Cancel, Gesture::Dictate))
+                        .is_err()
+                {
+                    admission.release();
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // Spawn the replacement BEFORE retiring the incumbent. Each
+                    // tap filters on its own keycode, so two taps on different
+                    // keys cannot race for the same event — whereas stopping
+                    // first and then failing to install (no Accessibility grant,
+                    // tap creation refused) would leave the user with no hotkey
+                    // at all, which is worse than the key they asked to change.
+                    let previous = *lock_installed(&installed_hotkey);
+                    match try_spawn_tap(
+                        &app,
+                        &cmd_tx,
+                        &dictation_enabled,
+                        &auth_ok,
+                        key,
+                        &permissions_ok,
+                        &installed_hotkey,
+                        &settings,
+                        &admission,
+                    ) {
+                        Some(fresh) => {
+                            if let Some(old) = current.take() {
+                                old.stop();
+                            }
+                            current = Some(fresh);
+                        }
+                        None => {
+                            // Refused. Keep the working tap on the old key and
+                            // restore the cell `try_spawn_tap` just cleared, so
+                            // it keeps naming the key that is actually armed.
+                            if current.is_some() {
+                                *lock_installed(&installed_hotkey) = previous;
+                            }
+                            eprintln!("keebye: re-key to {key:?} refused; keeping {previous:?}");
+                        }
+                    }
+                    // Report what is actually armed so the settings window can
+                    // correct a hopeful "Saved" instead of lying to the user.
+                    let armed = *lock_installed(&installed_hotkey);
+                    let _ = app.emit(
+                        "hotkey-armed",
+                        HotkeyArmedPayload {
+                            requested: key.id(),
+                            armed: armed.map(HotKey::id),
+                        },
+                    );
+                }));
+                if result.is_err() {
+                    eprintln!("keebye: tap-controller re-key panicked; controller continues");
+                }
+                drop(rekey_guard);
+                emit_availability(&app);
+            }
+            // Every sender dropped (process exiting): tear the tap down.
+            drop(current);
+        });
+    match build {
+        Ok(_) => {
+            // Bounded: the initial `spawn_tap` blocks only until its tap thread
+            // reports its run loop ready (or fails).
+            let _ = ready_rx.recv();
+        }
+        Err(e) => eprintln!("keebye: failed to spawn tap controller: {e}"),
+    }
+    msg_tx
+}
+
+/// Install the hotkey tap for `key`, returning the owned handle on success (kept
+/// by the controller thread). Updates `permissions_ok` and mirrors the previous
+/// degraded-launch behavior: `NotTrusted` emits `permissions-needed`,
+/// `CreateFailed` emits a `session-error`; both return `None` without crashing.
+/// Poison-tolerant lock for the installed-hotkey cell, mirroring
+/// [`lock_settings`]: a panic elsewhere must not make the hotkey unreadable.
+fn lock_installed(m: &Arc<Mutex<Option<HotKey>>>) -> std::sync::MutexGuard<'_, Option<HotKey>> {
+    match m.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_spawn_tap(
+    app: &AppHandle,
+    cmd_tx: &Sender<WorkerMsg>,
+    dictation_enabled: &Arc<AtomicBool>,
+    auth_ok: &Arc<AtomicBool>,
+    key: HotKey,
+    permissions_ok: &Arc<AtomicBool>,
+    installed_hotkey: &Arc<Mutex<Option<HotKey>>>,
+    settings: &Arc<Mutex<Settings>>,
+    admission: &Arc<Admission>,
+) -> Option<TapHandle> {
+    // Fresh closures per spawn (`spawn_tap` consumes them): clone the `Send` bits.
+    let cmd_tx = cmd_tx.clone();
+    let settings = Arc::clone(settings);
+    let armed_dictation = Arc::clone(dictation_enabled);
+    let armed_auth = Arc::clone(auth_ok);
+    let admission = Arc::clone(admission);
+    let armed_admission = Arc::clone(&admission);
+    let dictation_enabled = Arc::clone(dictation_enabled);
+    let auth_ok = Arc::clone(auth_ok);
+    // Whether the hotkey should be *captured* at all. The tap consults this
+    // between gestures and passes the key through to the focused app when it is
+    // closed, so a disabled or unentitled Keebye never sits on the user's key —
+    // which matters most for Left ⌘ / Left ⌥, where swallowing would break
+    // ordinary shortcuts.
+    let capture_app = app.clone();
+    let gate_app = app.clone();
+    // Hold or tap, read live so a change in Settings needs no new tap. Runs
+    // on the tap thread, so it only reads the one field.
+    let trigger_settings = Arc::clone(&settings);
+    let trigger = move || {
+        Trigger::parse(
+            &trigger_settings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .dictation_mode,
+        )
+    };
+    let armed = move |active| {
+        if let Some(state) = capture_app.try_state::<AppState>() {
+            state.expire_hotkey_capture();
+        }
+        armed_admission.gesture_allowed(active)
+            && (active
+                || (armed_dictation.load(Ordering::Relaxed) && armed_auth.load(Ordering::Relaxed)))
+    };
+    let on_cmd = move |cmd, held: Modifiers| {
+        // Master gate (tray "Enable Dictation") plus the sign-in/entitlement
+        // gate (signed in, composed in auth.rs). Re-checked
+        // here because a flag can flip between the tap's arm check and this
+        // send. Only StartRecording is gated: either flag can flip while a
+        // dictation is live (tray toggle, sign-out, or a background 401), and swallowing the release's StopAndInsert/Cancel would
+        // leave the recorder running with the mic hot.
+        let gates_open =
+            dictation_enabled.load(Ordering::Relaxed) && auth_ok.load(Ordering::Relaxed);
+        if !(gates_open || !matches!(cmd, Cmd::StartRecording)) || !admission.admit(cmd) {
+            return false;
+        }
+        // The gesture only matters on a start (the session latches it); read
+        // the live Factory setting then, and nowhere else.
+        let gesture = if cmd == Cmd::StartRecording {
+            gesture::select(held, factory_modifier(&settings))
+        } else {
+            Gesture::Dictate
+        };
+        // The recording ends here, not when the worker gets to this command,
+        // which can be a moment later if it is in the middle of transcribing
+        // ahead. A stop stamps the release: the capture keeps a short tail
+        // from this instant and then stops by itself. A cancel closes the
+        // gate outright. Under the tap trigger the first tap's key-up sends
+        // no command at all, so it never reaches this.
+        if let Some(state) = gate_app.try_state::<AppState>() {
+            match cmd {
+                Cmd::StopAndInsert => state.mic_gate.release(audio::clock_ms()),
+                Cmd::Cancel => state.mic_gate.close(),
+                // A new gesture: what the last one was used for is forgotten
+                // here, on the thread that will report this one's chords.
+                Cmd::StartRecording => state.mic_gate.begin(),
+                Cmd::None => {}
+            }
+        }
+        if cmd_tx.send(WorkerMsg::Hotkey(cmd, gesture)).is_err() {
+            admission.finished(cmd, true);
+            return false;
+        }
+        true
+    };
+    // What the tap noticed besides commands goes to the gate, which the
+    // recorder reads when the recording ends: a hotkey used as a modifier
+    // makes a recording that gave nothing say nothing, and the press that
+    // ends a tap recording marks where its key click begins.
+    let note_app = app.clone();
+    let on_note = move |note| {
+        if let Some(state) = note_app.try_state::<AppState>() {
+            match note {
+                Note::Chord => state.mic_gate.chord(),
+                Note::StopPress => state.mic_gate.stop_pressed(audio::clock_ms()),
+            }
+        }
+    };
+    match hotkey_tap::spawn_tap(key, armed, on_cmd, trigger, on_note) {
+        Ok(handle) => {
+            permissions_ok.store(true, Ordering::Relaxed);
+            *lock_installed(installed_hotkey) = Some(key);
+            Some(handle)
+        }
+        Err(TapError::NotTrusted) => {
+            permissions_ok.store(false, Ordering::Relaxed);
+            *lock_installed(installed_hotkey) = None;
+            let _ = app.emit("permissions-needed", ());
+            None
+        }
+        Err(TapError::CreateFailed) => {
+            permissions_ok.store(false, Ordering::Relaxed);
+            *lock_installed(installed_hotkey) = None;
+            let _ = app.emit(
+                "session-error",
+                MessagePayload {
+                    message: "Failed to start the global hotkey listener".to_string(),
+                },
+            );
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod premerge_state_tests {
+    use super::*;
+
+    #[test]
+    fn history_requires_start_and_end_consent_and_only_insertions_have_metrics() {
+        let path = std::env::temp_dir().join(format!(
+            "keebye-history-consent-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Db::open(&path).unwrap();
+        let record = || db::NewDictation {
+            text: "hello".into(),
+            engine: "native".into(),
+            language: "en".into(),
+            translated: false,
+            target_bundle: None,
+            metrics: Some(DictationMetrics {
+                capture_samples: 16000,
+                spoken_word_count: 1,
+            }),
+        };
+        for (start, end, outcome) in [
+            (false, true, InjectionOutcome::Inserted),
+            (true, false, InjectionOutcome::Inserted),
+            (false, false, InjectionOutcome::Inserted),
+            (true, true, InjectionOutcome::Refused),
+            (true, true, InjectionOutcome::Skipped),
+        ] {
+            assert_eq!(
+                record_session_history(&db, &mut record(), start, end, outcome).unwrap(),
+                None
+            );
+        }
+        assert!(db.list(10, 0).unwrap().is_empty());
+        for outcome in [InjectionOutcome::Fallback, InjectionOutcome::Failed] {
+            assert!(
+                record_session_history(&db, &mut record(), true, true, outcome)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert_eq!(db.list(10, 0).unwrap().len(), 2);
+        assert_eq!(db.stats(true).unwrap().measured_sessions, 0);
+        record_session_history(&db, &mut record(), true, true, InjectionOutcome::Inserted).unwrap();
+        assert_eq!(db.stats(true).unwrap().wpm, Some(60.0));
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn isolated_debug_auth_skips_history_but_normal_and_release_keep_it() {
+        assert!(skip_history_for_isolated_auth(true, true));
+        assert!(!skip_history_for_isolated_auth(true, false));
+        assert!(!skip_history_for_isolated_auth(false, true));
+        assert!(!skip_history_for_isolated_auth(false, false));
+    }
+
+    #[test]
+    fn effective_model_status_uses_free_fallback_presence_not_cached_canary() {
+        let selected = Settings {
+            stt_engine: "canary".into(),
+            ..Settings::default()
+        };
+        for (canary_present, int8_present) in [(true, false), (false, true)] {
+            let query = |kind| {
+                model_status_for(
+                    match kind {
+                        SttEngineKind::Canary => canary_present,
+                        SttEngineKind::Parakeet(Precision::Int8) => int8_present,
+                        _ => panic!("unexpected model"),
+                    },
+                    false,
+                )
+            };
+            let free = effective_status_with(&selected.stt_engine, false, query);
+            assert_eq!(free.status, if int8_present { "ready" } else { "error" });
+            let pro = effective_status_with(&selected.stt_engine, true, query);
+            assert_eq!(pro.status, if canary_present { "ready" } else { "error" });
+            assert_eq!(selected.stt_engine, "canary");
+        }
+    }
+
+    #[test]
+    fn effective_model_explicit_download_targets_int8_without_changing_preference() {
+        let selected = Settings {
+            stt_engine: "canary".into(),
+            ..Settings::default()
+        };
+        let kind = requested_download_kind(&selected.stt_engine, false, true).unwrap();
+        assert_eq!(kind, SttEngineKind::Parakeet(Precision::Int8));
+        assert_eq!(
+            model_dir_for_kind(kind),
+            Some(model_dir_for(Precision::Int8))
+        );
+        assert_eq!(selected.stt_engine, "canary");
+        assert!(requested_download_kind(&selected.stt_engine, false, false).is_err());
+        assert_eq!(
+            requested_download_kind(&selected.stt_engine, true, true).unwrap(),
+            SttEngineKind::Canary
+        );
+        assert_eq!(
+            requested_download_kind("parakeet_fp32", false, true).unwrap(),
+            SttEngineKind::Parakeet(Precision::Fp32)
+        );
+        assert_eq!(
+            requested_download_kind("native", false, true).unwrap(),
+            SttEngineKind::Native
+        );
+        // The cloud engine has no model: nothing is ever requested for it.
+        assert_eq!(
+            requested_download_kind("cloud", false, true).unwrap(),
+            SttEngineKind::Cloud
+        );
+        assert!(SttEngineKind::Cloud.download_manifest().is_none());
+        assert!(model_dir_for_kind(SttEngineKind::Cloud).is_none());
+    }
+
+    #[test]
+    fn the_cloud_engine_is_pro_only_and_is_never_swapped_for_a_local_one() {
+        let free = crate::entitlements::Capabilities::for_status(Some("free"));
+        let pro = crate::entitlements::Capabilities::for_status(Some("pro"));
+        let int8 = SttEngineKind::Parakeet(Precision::Int8);
+        // The selection stands whatever the plan: a lapsed account gets an
+        // error from `run`, not a silent on-device transcription.
+        assert_eq!(effective_engine("cloud", false), SttEngineKind::Cloud);
+        assert_eq!(effective_engine("cloud", true), SttEngineKind::Cloud);
+        // Only audio that must stay on the machine uses the stand-in.
+        assert_eq!(on_device(SttEngineKind::Cloud), int8);
+        assert_eq!(on_device(SttEngineKind::Canary), SttEngineKind::Canary);
+        assert!(pro.cloud_stt && !free.cloud_stt);
+        assert_eq!(cloud_language(&["ro".into()]), "ro");
+        assert_eq!(cloud_language(&[]), "");
+        assert_eq!(cloud_language(&["ro".into(), "en".into()]), "");
+    }
+
+    #[test]
+    fn settings_cas_conflict_preserves_latest_without_validation_or_persistence() {
+        let expected = Settings::default();
+        let mut latest = expected.clone();
+        latest.dictionary.push(("latest".into(), "keep me".into()));
+        let preserved = latest.clone();
+        let mut stale_edit = expected.clone();
+        stale_edit.hotkey = "invalid".into(); // conflict wins before validation
+        let result = persist_settings_update(
+            &mut latest,
+            &stale_edit,
+            Some(&expected),
+            crate::entitlements::Capabilities::default(),
+            |_| panic!("conflict must not write"),
+        );
+        assert!(result.unwrap_err().starts_with("Settings conflict:"));
+        assert_eq!(latest, preserved);
+    }
+
+    #[test]
+    fn invalid_snippets_never_persist_and_free_accounts_can_save_valid_snippets() {
+        let mut current = Settings::default();
+        let expected = current.clone();
+        let mut new = current.clone();
+        new.voice_snippets = vec![("Reply".into(), "a".into()), ("reply!".into(), "b".into())];
+        assert!(persist_settings_update(
+            &mut current,
+            &new,
+            Some(&expected),
+            crate::entitlements::Capabilities::default(),
+            |_| panic!("invalid entries must not persist")
+        )
+        .is_err());
+        assert_eq!(current, expected);
+        new.voice_snippets = vec![("reply".into(), "line one\nline two".into())];
+        persist_settings_update(
+            &mut current,
+            &new,
+            Some(&expected),
+            crate::entitlements::Capabilities::default(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(current.voice_snippets[0].1, "line one\nline two");
+    }
+
+    #[test]
+    fn settings_cas_matching_snapshot_persists_and_updates_latest() {
+        let expected = Settings::default();
+        let mut latest = expected.clone();
+        let mut new = expected.clone();
+        new.auto_gain = !new.auto_gain;
+        let mut persisted = None;
+        let old = persist_settings_update(
+            &mut latest,
+            &new,
+            Some(&expected),
+            crate::entitlements::Capabilities::default(),
+            |value| {
+                persisted = Some(value.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(old, expected);
+        assert_eq!(persisted, Some(new.clone()));
+        assert_eq!(latest, new);
+    }
+
+    #[test]
+    fn terminal_mode_and_voice_commands_are_pro_only() {
+        let free = crate::entitlements::Capabilities::default();
+        let pro = crate::entitlements::Capabilities::for_status(Some("pro"));
+        // Free: plain dictation in a terminal, and no voice commands.
+        assert_eq!(pro_switches(true, true, free), (false, false));
+        assert_eq!(pro_switches(true, true, pro), (true, true));
+        // Pro still follows the user's own switches.
+        assert_eq!(pro_switches(false, true, pro), (false, true));
+        assert_eq!(pro_switches(true, false, pro), (true, false));
+    }
+
+    #[test]
+    fn onboarding_profile_fields_persist_through_set_settings_for_free_accounts() {
+        let mut latest = Settings::default();
+        let expected = latest.clone();
+        let mut new = latest.clone();
+        new.languages = vec!["en".into(), "de".into()];
+        new.use_cases = vec!["coding".into()];
+        new.onboarding_step = 2;
+        let mut persisted = None;
+        persist_settings_update(
+            &mut latest,
+            &new,
+            Some(&expected),
+            crate::entitlements::Capabilities::default(),
+            |value| {
+                persisted = Some(value.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let persisted = persisted.unwrap();
+        assert_eq!(persisted.languages, new.languages);
+        assert_eq!(persisted.use_cases, new.use_cases);
+        assert_eq!(persisted.onboarding_step, 2);
+        assert_eq!(latest, new);
+    }
+
+    #[test]
+    fn settings_cas_omitted_expected_is_compatible_and_failed_save_preserves_state() {
+        let mut latest = Settings::default();
+        let original = latest.clone();
+        let mut new = latest.clone();
+        new.auto_gain = !new.auto_gain;
+        let caps = crate::entitlements::Capabilities::default();
+        assert!(persist_settings_update(
+            &mut latest,
+            &new,
+            None,
+            caps,
+            |_| Err("disk full".into())
+        )
+        .is_err());
+        assert_eq!(latest, original);
+        assert!(persist_settings_update(&mut latest, &new, None, caps, |_| Ok(())).is_ok());
+        assert_eq!(latest, new);
+    }
+
+    #[test]
+    fn availability_reports_each_gate_and_only_ready_is_available() {
+        for (auth, enabled, permissions, idle, reason) in [
+            (false, true, true, true, AvailabilityReason::SignedOut),
+            (true, false, true, true, AvailabilityReason::Disabled),
+            (true, true, false, true, AvailabilityReason::Permissions),
+            (true, true, true, false, AvailabilityReason::Busy),
+            (true, true, true, true, AvailabilityReason::Ready),
+        ] {
+            let dto = availability_for(auth, enabled, permissions, idle);
+            assert_eq!(dto.available, reason == AvailabilityReason::Ready);
+            assert_eq!(dto.reason, reason);
+        }
+    }
+
+    #[test]
+    fn free_preserves_cached_premium_preferences_but_uses_free_engine() {
+        let caps = crate::entitlements::Capabilities::default();
+        let old = Settings {
+            stt_engine: "canary".into(),
+            polish_mode: POLISH_MODE_LOCAL_LLM.into(),
+            ..Settings::default()
+        };
+        let mut new = old.clone();
+        new.auto_gain = !old.auto_gain;
+        assert!(validate_premium_change(&old, &new, caps).is_ok());
+        assert_eq!(new.stt_engine, "canary");
+        assert_eq!(new.polish_mode, POLISH_MODE_LOCAL_LLM);
+        assert_eq!(
+            effective_engine(&new.stt_engine, false),
+            SttEngineKind::Parakeet(Precision::Int8)
+        );
+        assert_eq!(
+            effective_engine("parakeet_fp32", false),
+            SttEngineKind::Parakeet(Precision::Fp32)
+        );
+        assert_eq!(effective_engine("canary", true), SttEngineKind::Canary);
+        assert!(validate_premium_change(&Settings::default(), &new, caps).is_err());
+        new.stt_engine = "cloud".into();
+        assert_eq!(
+            validate_premium_change(&Settings::default(), &new, caps),
+            Err("Cloud transcription requires Pro.".into())
+        );
+        new.stt_engine = Settings::default().stt_engine;
+        assert!(validate_premium_change(&Settings::default(), &new, caps).is_err());
+    }
+
+    #[test]
+    fn selected_model_progress_never_belongs_to_another_engine() {
+        let progress = (PathBuf::from("models/parakeet-v3"), 42);
+        assert_eq!(
+            selected_progress(Path::new("models/parakeet-v3"), Some(&progress)),
+            Some(42)
+        );
+        assert_eq!(
+            selected_progress(Path::new("models/canary-v2"), Some(&progress)),
+            None
+        );
+        assert_eq!(
+            selected_progress(Path::new("models/parakeet-v3"), None),
+            None
+        );
+    }
+
+    #[test]
+    fn returning_to_installed_key_must_wake_controller_for_pending_rekey() {
+        let (tx, rx) = mpsc::channel();
+        queue_rekey(&tx, HotKey::Fn);
+        // Fn may already be queued or installing when the next save returns to RightCmd.
+        queue_rekey(&tx, HotKey::RightCmd);
+        assert!(matches!(rx.try_recv(), Ok(TapMsg::RestartWith(HotKey::Fn))));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(TapMsg::RestartWith(HotKey::RightCmd))
+        ));
+    }
+
+    #[test]
+    fn stale_request_uses_latest_desired_key_without_recreating_installed_tap() {
+        assert_eq!(
+            tap_replacement_key(HotKey::Fn, HotKey::RightCmd, Some(HotKey::RightCmd)),
+            None
+        );
+    }
+
+    #[test]
+    fn save_during_install_is_reconciled_back_to_latest_key() {
+        assert_eq!(
+            tap_replacement_key(HotKey::Fn, HotKey::RightCmd, Some(HotKey::Fn)),
+            Some(HotKey::RightCmd)
+        );
+    }
+
+    #[test]
+    fn failed_rekey_can_retry_with_or_without_an_incumbent() {
+        for installed in [None, Some(HotKey::RightCmd)] {
+            let (tx, rx) = mpsc::channel();
+            queue_rekey(&tx, HotKey::Fn);
+            assert!(matches!(rx.try_recv(), Ok(TapMsg::RestartWith(HotKey::Fn))));
+            assert_eq!(
+                tap_replacement_key(HotKey::Fn, HotKey::Fn, installed),
+                Some(HotKey::Fn)
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_requests_do_not_replace_identical_installed_taps() {
+        assert_eq!(
+            tap_replacement_key(HotKey::Fn, HotKey::Fn, Some(HotKey::Fn)),
+            None
+        );
+    }
+
+    #[test]
+    fn absent_model_restart_requires_explicit_download_even_after_onboarding() {
+        // Startup has no explicit download request. Onboarding completion is
+        // deliberately not an input: neither completed nor interrupted setup
+        // authorizes a new download on launch.
+        assert!(!model_download_requested(false, false));
+    }
+
+    #[test]
+    fn onboarding_and_settings_explicit_download_can_start_or_resume_missing_model() {
+        assert!(model_download_requested(false, true));
+        assert!(!model_download_requested(true, true));
+        assert!(!model_download_requested(true, false));
+    }
+
+    #[test]
+    fn absent_idle_model_reports_actionable_error_not_download_progress() {
+        let status = model_status_for(false, false);
+        assert_eq!(status.status, "error");
+        assert!(status.message.unwrap().contains("Download"));
+        assert_eq!(status.pct, None);
+    }
+
+    #[test]
+    fn download_slot_preserves_inflight_destination_and_releases_for_explicit_retry() {
+        let slot = Mutex::new(None);
+        let first = PathBuf::from("models/parakeet-v3");
+        let second = PathBuf::from("models/canary-v2");
+        let guard = claim_model_download(&slot, first.clone()).unwrap();
+        assert!(claim_model_download(&slot, first.clone()).is_none());
+        assert!(claim_model_download(&slot, second.clone()).is_none());
+        assert_eq!(*slot.lock().unwrap(), Some(first));
+        drop(guard);
+        assert_eq!(*slot.lock().unwrap(), None);
+        let retry = claim_model_download(&slot, second.clone()).unwrap();
+        assert_eq!(*slot.lock().unwrap(), Some(second));
+        drop(retry);
+        assert_eq!(*slot.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn another_engines_download_does_not_mark_selected_absent_model_downloading() {
+        let selected = Path::new("models/canary-v2");
+        assert!(!selected_download_active(
+            selected,
+            Some(Path::new("models/parakeet-v3"))
+        ));
+        assert!(!selected_download_active(selected, None));
+        assert!(selected_download_active(selected, Some(selected)));
+    }
+
+    #[test]
+    fn only_active_missing_model_reports_downloading() {
+        assert_eq!(model_status_for(false, true).status, "downloading");
+        assert_eq!(model_status_for(true, true).status, "ready");
+        assert_eq!(model_status_for(true, false).status, "ready");
+    }
+}
+
+#[cfg(test)]
+mod encryption_integration_tests {
+    //! Exercises the REAL `open_history_db` startup path — the same function
+    //! `launch()` calls — against an isolated `KEEBYE_DB_PATH`, hitting the real
+    //! OS keychain and real SQLCipher. `#[ignore]`d because it touches the
+    //! keychain (`com.keebye.app`/`db-key`) and so shouldn't run in headless CI;
+    //! run explicitly: `cargo test --lib encryption_integration -- --ignored`.
+    use super::*;
+
+    #[test]
+    #[ignore = "touches the OS keychain; run explicitly"]
+    fn startup_encrypts_an_existing_plaintext_history_db() {
+        let dir = std::env::temp_dir().join("keebye_enc_integration");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keebye.db");
+        // SAFETY: single-threaded ignored test; no other test reads this env.
+        std::env::set_var("KEEBYE_DB_PATH", &path);
+
+        // Simulate an existing v0.1.0 user: a plaintext DB with one saved row.
+        {
+            let db = Db::open(&path).unwrap();
+            db.record(&db::NewDictation {
+                metrics: None,
+                text: "pre-existing secret".to_string(),
+                engine: "canary".to_string(),
+                language: "en".to_string(),
+                translated: false,
+                target_bundle: None,
+            })
+            .unwrap();
+        }
+        assert!(db::is_plaintext_sqlite(&path), "seeded DB starts plaintext");
+
+        // The real startup path with encryption on (the default).
+        let history = open_history_db(true).expect("encrypted history opens");
+
+        // On disk the file is now ciphertext, and the pre-existing row survived.
+        assert!(
+            !db::is_plaintext_sqlite(&path),
+            "DB is encrypted after startup"
+        );
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(19).any(|w| w == b"pre-existing secret"),
+            "no plaintext transcript left in the encrypted file"
+        );
+        assert_eq!(
+            history.latest().unwrap().unwrap().text,
+            "pre-existing secret",
+            "history is readable through the encrypted connection"
+        );
+
+        std::env::remove_var("KEEBYE_DB_PATH");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn capabilities(app: &AppHandle) -> crate::entitlements::Capabilities {
+    app.state::<crate::auth::AuthState>().capabilities()
+}
+
+fn effective_engine(setting: &str, canary: bool) -> SttEngineKind {
+    match SttEngineKind::parse(setting) {
+        SttEngineKind::Canary if !canary => SttEngineKind::Parakeet(Precision::Int8),
+        kind => kind,
+    }
+}
+
+/// The language to name to the cloud engine: the one language the user says
+/// they speak, or empty (detect it) when they named none or several.
+fn cloud_language(languages: &[String]) -> String {
+    match languages {
+        [only] => only.clone(),
+        _ => String::new(),
+    }
+}
+
+/// `kind`, or the on-device engine used in place of the cloud one for audio
+/// that must never leave the machine (AI Factory phone recordings). It is not
+/// a fallback for the user's own dictation: the cloud engine has none.
+fn on_device(kind: SttEngineKind) -> SttEngineKind {
+    match kind {
+        SttEngineKind::Cloud => SttEngineKind::Parakeet(Precision::Int8),
+        kind => kind,
+    }
+}
+
+fn validate_premium_change(
+    old: &Settings,
+    new: &Settings,
+    caps: crate::entitlements::Capabilities,
+) -> Result<(), String> {
+    if new.stt_engine != old.stt_engine
+        && SttEngineKind::parse(&new.stt_engine) == SttEngineKind::Canary
+        && !caps.canary
+    {
+        return Err("Canary requires Pro.".into());
+    }
+    if new.stt_engine != old.stt_engine
+        && SttEngineKind::parse(&new.stt_engine) == SttEngineKind::Cloud
+        && !caps.cloud_stt
+    {
+        return Err("Cloud transcription requires Pro.".into());
+    }
+    if new.polish_mode != old.polish_mode
+        && new.polish_mode == POLISH_MODE_LOCAL_LLM
+        && !caps.local_llm
+    {
+        return Err("Local LLM polish requires Pro.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AvailabilityReason {
+    Ready,
+    SignedOut,
+    Disabled,
+    Permissions,
+    Busy,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DictationAvailability {
+    pub available: bool,
+    pub reason: AvailabilityReason,
+}
+#[derive(Clone, Serialize)]
+pub struct PipelineSnapshot {
+    pub state: &'static str,
+}
+
+impl AppState {
+    fn availability(&self) -> DictationAvailability {
+        availability_for(
+            self.auth_ok.load(Ordering::Acquire),
+            self.dictation_enabled(),
+            self.permissions_ok() && self.microphone_ok.load(Ordering::Acquire),
+            self.admission.state() == "idle",
+        )
+    }
+}
+
+fn availability_for(
+    auth: bool,
+    enabled: bool,
+    permissions: bool,
+    idle: bool,
+) -> DictationAvailability {
+    let reason = if !auth {
+        AvailabilityReason::SignedOut
+    } else if !enabled {
+        AvailabilityReason::Disabled
+    } else if !permissions {
+        AvailabilityReason::Permissions
+    } else if !idle {
+        AvailabilityReason::Busy
+    } else {
+        AvailabilityReason::Ready
+    };
+    DictationAvailability {
+        available: reason == AvailabilityReason::Ready,
+        reason,
+    }
+}
+
+#[tauri::command]
+pub async fn dictation_availability(app: AppHandle) -> DictationAvailability {
+    let permissions = permissions_status().await;
+    let state = app.state::<AppState>();
+    state.microphone_ok.store(
+        permissions.microphone && permissions.accessibility,
+        Ordering::Release,
+    );
+    state.availability()
+}
+
+#[tauri::command]
+pub fn pipeline_snapshot(state: tauri::State<'_, AppState>) -> PipelineSnapshot {
+    let admitted = state.admission.state();
+    let phase = *state.phase.lock().unwrap_or_else(|p| p.into_inner());
+    PipelineSnapshot {
+        state: if admitted == "transcribing" && matches!(phase, "injecting" | "dispatching") {
+            phase
+        } else if admitted == "recording" && phase != "recording" {
+            "loading"
+        } else {
+            admitted
+        },
+    }
+}
+
+pub(crate) fn emit_availability(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        let _ = app.emit("dictation-availability", state.availability());
+    }
+}
+
+/// OS permission checks and UI publication stay off the native callback.
+pub(crate) fn watch_availability(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut previous = None;
+        loop {
+            app.state::<AppState>().expire_hotkey_capture();
+            let current = dictation_availability(app.clone()).await;
+            if previous.as_ref() != Some(&current) {
+                if !app.state::<AppState>().auth_ok.load(Ordering::Acquire)
+                    || current.reason == AvailabilityReason::Permissions
+                {
+                    app.state::<AppState>().cancel_recording();
+                }
+                let _ = app.emit("dictation-availability", &current);
+                previous = Some(current);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+}
