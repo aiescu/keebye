@@ -1,0 +1,31 @@
+//! Guarded clipboard snapshot / tagged write / restore.
+//!
+//! The text-insertion path (modeled on VoiceInk) is: capture the user's current
+//! clipboard, overwrite it with the transcript, synthesize the paste shortcut,
+//! then put the user's clipboard back — but *only* if we still own what we
+//! wrote. Two platform arms share the same public surface
+//! (`snapshot` / `write_tagged` / `restore_if_owned` / `set_plain_text` /
+//! `read_plain_text`), so [`crate::injector`] needs no platform branch. The
+//! `PasteboardSnapshot` / `WriteSession` types are opaque and platform-specific.
+//!
+//! - **macOS** ([`macos`]): full `NSPasteboard` multi-item snapshot with a
+//!   per-write UUID ownership tag and `changeCount` guard.
+//! - **Windows** ([`windows`]): `arboard` plain-text snapshot/restore. Simpler —
+//!   ownership is proven by comparing the current clipboard text to what we
+//!   wrote. Non-text clipboard contents are not preserved (see `docs/WINDOWS.md`).
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{
+    read_plain_text, restore_if_owned, set_plain_text, snapshot, write_tagged, PasteboardSnapshot,
+    WriteSession,
+};
+
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::{
+    read_plain_text, restore_if_owned, set_plain_text, snapshot, write_tagged, PasteboardSnapshot,
+    WriteSession,
+};
