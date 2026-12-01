@@ -1,0 +1,128 @@
+// Integrations: what Keebye connects to, one category at a time. The switches
+// here are the settings' own controls (settings.ts wires and renders them);
+// this module adds what is around them: the category list, the Pro lock, the
+// statuses, the terminals Terminal mode works in and the MCP setup commands.
+//
+// Pro features are never hidden. Without Pro a row keeps its title, says Pro,
+// and offers "Unlock with Pro" where its switch would be; a setting that is
+// still on keeps its switch beside the offer, so it can be turned off. A capability the
+// backend does not report at all (an older build) leaves the row unlocked.
+
+import { confirmCopied, copyText } from "./copy";
+import { agentName, supportedTargets } from "./targets";
+
+export type Capabilities = Record<string, boolean | undefined>;
+export interface InstalledAgents { claude: boolean; codex: boolean }
+
+const ICON_TERMINAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15H17"/></svg>';
+const ICON_AGENT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m8 9-3 3 3 3m8-6 3 3-3 3"/></svg>';
+
+const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+};
+
+export function createIntegrations(openPricing: () => void) {
+  let capabilities: Capabilities = {};
+  let agents: InstalledAgents | null = null;
+
+  const locked = (key: string | undefined): boolean => !!key && capabilities[key] === false;
+
+  function render(): void {
+    const terminalOn = (document.getElementById("terminal-mode") as HTMLInputElement | null)?.checked ?? false;
+    for (const row of document.querySelectorAll<HTMLElement>(".int-row")) {
+      const isLocked = locked(row.dataset.pro);
+      row.dataset.locked = String(isLocked);
+      const badge = row.querySelector<HTMLElement>(".pro-badge");
+      const unlock = row.querySelector<HTMLElement>(".int-unlock");
+      const toggle = row.querySelector<HTMLInputElement>("input.switch");
+      const status = row.querySelector<HTMLElement>(".int-status");
+      if (badge) badge.hidden = !isLocked;
+      // The upsell stands where a switch would be; rows without one show the badge only.
+      if (unlock) unlock.hidden = !isLocked || !toggle;
+      // A locked setting that is still on keeps its switch, so it can be turned off.
+      if (toggle) toggle.hidden = isLocked && !toggle.checked;
+      if (!status) continue;
+      let text = "";
+      let state = "";
+      if (row.dataset.agent) {
+        if (agents) { const yes = agents[row.dataset.agent as keyof InstalledAgents] === true; text = yes ? "Installed" : "Not installed"; state = yes ? "on" : "off"; }
+      } else if (toggle) {
+        if (!isLocked || toggle.checked) { text = toggle.checked ? "On" : "Off"; state = toggle.checked ? "on" : "off"; }
+      } else if (row.dataset.follows === "terminal-mode" && !isLocked) {
+        text = terminalOn ? "On" : "Off"; state = terminalOn ? "on" : "off";
+      }
+      status.textContent = text;
+      status.dataset.state = state;
+      status.hidden = text === "";
+    }
+    const banner = document.getElementById("factory-locked");
+    if (banner) banner.hidden = !locked("aiFactory");
+  }
+
+  function setCapabilities(next: Capabilities | null | undefined): void { capabilities = { ...(next ?? {}) }; render(); }
+  function setAgents(next: InstalledAgents | null): void { agents = next; render(); }
+
+  function targetRow(name: string, kind: "terminal" | "agent"): HTMLLIElement {
+    const row = make("li", "int-row compact");
+    row.dataset.pro = "terminalMode";
+    row.dataset.follows = "terminal-mode";
+    const icon = make("span", "int-icon");
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = kind === "terminal" ? ICON_TERMINAL : ICON_AGENT;
+    const copy = make("div", "int-copy");
+    copy.append(make("span", "int-title", name));
+    row.dataset.kind = kind;
+    const badge = make("span", "pro-badge", "Pro"); badge.hidden = true;
+    row.append(icon, copy, badge, make("span", "int-status"));
+    return row;
+  }
+
+  /** Terminals and coding agents from the backend; the list stays empty without it. */
+  async function refreshTargets(): Promise<void> {
+    const list = document.getElementById("int-targets");
+    if (!list) return;
+    const targets = await supportedTargets();
+    const terminals = targets?.terminals ?? [];
+    const agentIds = targets?.agents ?? [];
+    list.replaceChildren(
+      ...terminals.map(name => targetRow(name, "terminal")),
+      ...agentIds.map(id => targetRow(agentName(id)!, "agent")),
+    );
+    list.hidden = list.childElementCount === 0;
+    document.getElementById("int-targets-title")!.hidden = list.hidden;
+    document.getElementById("int-targets-hint")!.hidden = list.hidden;
+    render();
+  }
+
+  function showCategory(cat: string): void {
+    for (const button of document.querySelectorAll<HTMLButtonElement>(".int-cat")) {
+      const current = button.dataset.cat === cat;
+      button.setAttribute("aria-current", String(current));
+      document.getElementById(button.getAttribute("aria-controls")!)!.hidden = !current;
+    }
+  }
+
+  function wire(): void {
+    for (const button of document.querySelectorAll<HTMLButtonElement>(".int-cat")) {
+      button.addEventListener("click", () => showCategory(button.dataset.cat!));
+    }
+    for (const button of document.querySelectorAll<HTMLButtonElement>(".int-unlock, #factory-unlock")) {
+      button.addEventListener("click", openPricing);
+    }
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+      button.addEventListener("click", async () => {
+        const text = document.getElementById(button.dataset.copy!)?.textContent ?? "";
+        confirmCopied(button, await copyText(text));
+      });
+    }
+    for (const toggle of document.querySelectorAll<HTMLInputElement>(".int-row input.switch")) {
+      toggle.addEventListener("change", render);
+    }
+    void refreshTargets();
+  }
+
+  return { wire, render, setCapabilities, setAgents, showCategory };
+}
