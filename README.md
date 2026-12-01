@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/logo.png" alt="Keebye logo" width="96">
+  <img src="src-tauri/icons/128x128@2x.png" alt="Keebye logo" width="96">
 </p>
 
 <h1 align="center">Keebye</h1>
@@ -21,7 +21,8 @@
   <a href="https://keebye.com/#download"><strong>Download</strong></a> ·
   <a href="https://keebye.com/docs/getting-started">Docs</a> ·
   <a href="https://keebye.com">Website</a> ·
-  <a href="https://github.com/aiescu/keebye/discussions">Discussions</a>
+  <a href="https://github.com/aiescu/keebye/discussions">Discussions</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 <p align="center">
@@ -65,6 +66,8 @@
 - **Start an agent by voice (beta).** Speak a task and Keebye hands it to Claude Code or Codex running on your own machine and subscription.
 - **Your vocabulary.** A custom dictionary for names and project terms, voice snippets, and optional cleanup by a small language model that also runs locally.
 - **Private history.** Dictations are kept as text in an encrypted local database and deleted after 30 days. Password fields are refused on a Mac.
+
+Every supported terminal and agent, with what has been tested: [docs/compatibility.md](docs/compatibility.md).
 
 ## Keebye and other dictation apps
 
@@ -111,7 +114,7 @@ Measured on a MacBook Air (M2, 16 GB) with the default engine, on 25 short test 
 | Same, limited to the efficiency cores | 0.9 to 1.6 s |
 | English word errors | about 3 to 4 in 100 words |
 
-The clips are synthetic voices, so real speech will score lower.
+The clips are synthetic voices, so real speech will score lower. Method and the full numbers: [docs/stt-accuracy.md](docs/stt-accuracy.md).
 
 ## FAQ
 
@@ -157,18 +160,26 @@ No. The default model runs on the CPU and needs about 640 MB of disk. It has bee
 The account holds your plan. The session is stored in the macOS Keychain or Windows Credential Manager, and no dictation text or audio is sent with it.
 </details>
 
-## Source code
+## Build from source
 
-Keebye is a [Tauri 2](https://tauri.app) app: Rust for audio, speech and text insertion, TypeScript for the windows. The source is being prepared for its first public release and will be published in this repository. Until then, the installers above are the way to run it.
+Requires Rust (stable), Node 20 or later, CMake, and the Xcode command-line tools on a Mac.
 
-## Support
+```bash
+npm install
+npx tauri dev
+```
+
+Keebye is a [Tauri 2](https://tauri.app) app: Rust for audio, speech and text insertion, TypeScript for the windows. [CONTRIBUTING.md](CONTRIBUTING.md) covers the architecture, tests and local sign-in; [docs/WINDOWS.md](docs/WINDOWS.md) covers the Windows build.
+
+## Contributing and support
 
 - **Questions and ideas:** [Discussions](https://github.com/aiescu/keebye/discussions).
 - **Bugs:** [open an issue](https://github.com/aiescu/keebye/issues) with your OS version, the app you dictated into and what was typed.
+- **Code:** read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 - **Security problems:** report them privately as described in [SECURITY.md](SECURITY.md).
 
 If Keebye saves you typing, a star helps other people find it.
 
 ## License
 
-To be announced with the first source release.
+No license has been chosen yet. Until one is published in this repository, the code is here to read and build for yourself, and all rights are reserved. Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
