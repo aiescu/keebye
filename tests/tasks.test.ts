@@ -1,0 +1,865 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { EasyTask, Settings } from "../src/settings-types";
+import type { Draft, Job } from "../src/tasks";
+
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), emit: vi.fn(), close: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen, emit: ipc.emit }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ipc }));
+if (typeof localStorage === "undefined") Object.defineProperty(globalThis, "localStorage", { configurable: true, value: (globalThis as any).jsdom.window.localStorage });
+
+const html = readFileSync("settings.html", "utf8");
+const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+function deferred<T>() {
+  let resolve!: (value: T) => void; let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+const el = <T extends HTMLElement = HTMLInputElement>(id: string) => document.getElementById(id) as T;
+const calls = (command: string) => ipc.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
+const row = (id: string) => document.querySelector<HTMLElement>(`#tasks-list [data-job="${id}"]`)!;
+const part = (id: string, role: string) => document.querySelector<HTMLInputElement>(`#tasks-list [data-job="${id}"][data-role="${role}"]`)!;
+
+const projects = [{ id: "p-keebye", name: "keebye" }, { id: "p-site", name: "Website" }];
+const easy: EasyTask[] = [
+  { label: "Review my changes", task: "Review my uncommitted changes and list real problems", project: "p-site", autonomy: "read" },
+  { label: "Explain failing tests", task: "Run the tests and explain what fails and why", project: null, autonomy: "read" },
+];
+const draft = (over: Partial<Draft> = {}): Draft => ({
+  draft_id: "d1", project: { id: "p-keebye", name: "keebye" }, task: "Fix the pill staying on Listening after release",
+  label: "keebye · builder", autonomy: "edit", question: null, hint: null, ...over,
+});
+const job = (id: string, state: Job["state"], over: Partial<Job> = {}): Job => ({
+  id, label: "keebye · builder", project: "keebye", task: `Task ${id}`, state,
+  question: state === "needs_you" ? "Should it also cover custom hotkeys?" : null,
+  summary: state === "done" ? "Fixed in two files." : state === "failed" ? "The tests did not pass." : null,
+  updated_at: "2026-11-23T10:00:00Z", ...over,
+});
+
+let settings: Settings;
+let replies: Record<string, (args: any) => unknown>;
+let events: Record<string, (event: { payload: unknown }) => void>;
+let tasks: { wire(): void; render(next: Settings): void; viewOpened(tab: string): void };
+let saves: number;
+let removeWindowListeners: () => void;
+
+/** The settings queue of `settings.ts`, reduced to what this module relies on. */
+async function apply(mutate: (next: Settings) => void): Promise<boolean> {
+  const next = structuredClone(settings);
+  try { mutate(next); } catch { tasks.render(settings); return false; }
+  if (JSON.stringify(next) === JSON.stringify(settings)) { tasks.render(settings); return false; }
+  settings = next; saves++; tasks.render(settings);
+  return true;
+}
+
+async function boot(over: Partial<Settings> = {}) {
+  settings = { ...settings, ...over };
+  const dashboard = await import("../src/dashboard");
+  const module = await import("../src/tasks");
+  tasks = module.createTasks(apply);
+  dashboard.wireDashboard(() => {}, tasks.viewOpened);
+  tasks.wire();
+  tasks.render(settings);
+  await settle();
+}
+async function composeFromInput(text = "fix the stuck pill in keebye") {
+  el("task-input").value = text; el("task-compose").click(); await settle();
+}
+
+beforeEach(() => {
+  vi.resetModules(); vi.resetAllMocks(); localStorage.clear();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const registrations = vi.spyOn(window, "addEventListener");
+  removeWindowListeners = () => { for (const [name, handler, options] of registrations.mock.calls) window.removeEventListener(name, handler, options); };
+  document.documentElement.innerHTML = html;
+  events = {}; saves = 0;
+  settings = {
+    factory_target: true, factory_tasks: true, task_autonomy_cap: "edit", easy_start_tasks: structuredClone(easy),
+    hotkey: "RightCmd", dictionary: [], voice_snippets: [], history_enabled: true,
+  } as unknown as Settings;
+  replies = {
+    tasks_status: () => ({ available: true, name: "AI Factory" }),
+    tasks_projects: () => projects,
+    tasks_compose: () => draft(),
+    tasks_start: () => ({ job_id: "j9", label: "keebye · builder" }),
+    tasks_list: () => [],
+    dictation_availability: () => ({ available: true, reason: "ready" }),
+    effective_model_status: () => ({ status: "ready" }),
+    history_list: () => [],
+    get_settings: () => settings,
+  };
+  ipc.listen.mockImplementation(async (name, callback) => { events[name] = callback; return () => {}; });
+  ipc.invoke.mockImplementation(async (command, args) => {
+    if (!replies[command]) throw `Command ${command} not found`;
+    return replies[command](args);
+  });
+});
+afterEach(() => { removeWindowListeners(); vi.restoreAllMocks(); });
+
+// --- AI Factory: compose and start ----------------------------------------------------------------
+
+test("Start shows the workspace once tasks are available, with one button per easy task", async () => {
+  await boot();
+  expect(el("start-workspace").hidden).toBe(false); expect(el("start-notice").hidden).toBe(true); expect(el("start-loading").hidden).toBe(true);
+  expect([...document.querySelectorAll("#easy-list button strong")].map(node => node.textContent)).toEqual(["Review my changes", "Explain failing tests"]);
+  expect(el("task-card").dataset.state).toBe("empty"); expect(el("task-card-body").hidden).toBe(true);
+  expect(el("task-status").getAttribute("aria-live")).toBe("polite");
+});
+
+test("an easy start click fills the card and asks the Factory to compose it", async () => {
+  const reply = deferred<Draft>(); replies.tasks_compose = () => reply.promise;
+  await boot();
+  document.querySelector<HTMLButtonElement>("#easy-list button")!.click(); await settle();
+  // Filled at once from the easy task, before the Factory answers.
+  expect(el("task-card-body").hidden).toBe(false);
+  expect(el("task-text").value).toBe(easy[0].task);
+  expect(el("task-card-label").textContent).toBe("Review my changes");
+  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-project").value).toBe("p-site");
+  expect(el("task-start").disabled).toBe(true);
+  expect(calls("tasks_compose")).toEqual([{ text: easy[0].task }]);
+  reply.resolve(draft({ task: "Review uncommitted changes", autonomy: "read" })); await settle();
+  expect(el("task-card").dataset.state).toBe("ready");
+  expect(el("task-text").value).toBe("Review uncommitted changes");
+  // The easy task's own project wins over the one the Factory picked.
+  expect(el("task-project").value).toBe("p-site");
+  expect(el("task-start").disabled).toBe(false);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-site" }]);
+});
+
+test("composing typed text shows the task, its label and what it may do in plain words", async () => {
+  await boot(); await composeFromInput();
+  expect(calls("tasks_compose")).toEqual([{ text: "fix the stuck pill in keebye" }]);
+  expect(el("task-card").dataset.state).toBe("ready");
+  expect(el("task-text").value).toBe("Fix the pill staying on Listening after release");
+  expect(el("task-card-label").textContent).toBe("keebye · builder");
+  expect(el("task-autonomy").textContent).toBe("Edit files");
+  expect(el("task-card-agent").textContent).toBe("Claude Code or Codex");
+  expect(el("task-question").hidden).toBe(true);
+  expect(el("task-input").value).toBe("");
+  expect(el("task-status").textContent).toContain("Ready");
+  for (const [level, words] of [["read", "Read only"], ["edit_pr", "Edit and commit"]] as const) {
+    replies.tasks_compose = () => draft({ autonomy: level, draft_id: level }); await composeFromInput("again");
+    expect(el("task-autonomy").firstChild!.textContent).toBe(words);
+  }
+  expect(document.getElementById("panel-factory")!.textContent).not.toMatch(/draft_id|scope|edit_pr/);
+});
+
+test("empty text is not sent to the Factory", async () => {
+  await boot(); await composeFromInput("   ");
+  expect(calls("tasks_compose")).toHaveLength(0);
+  expect(el("task-status").textContent).toContain("Say or type"); expect(document.activeElement?.id).toBe("task-input");
+});
+
+test("a rejected compose keeps the words, says why and can be tried again", async () => {
+  replies.tasks_compose = () => { throw "AI Factory is busy. Try again in a moment."; };
+  await boot(); await composeFromInput("fix the pill");
+  expect(el("task-card").dataset.state).toBe("failed");
+  expect(el("task-status").textContent).toBe("Could not compose the task: AI Factory is busy. Try again in a moment.");
+  expect(el("task-status").dataset.tone).toBe("error");
+  expect(el("task-input").value).toBe("fix the pill"); expect(el("task-text").value).toBe("fix the pill");
+  expect(el("task-start").textContent).toBe("Try again"); expect(el("task-start").disabled).toBe(false);
+  expect(calls("tasks_start")).toHaveLength(0);
+  replies.tasks_compose = () => draft();
+  el("task-start").click(); await settle();
+  expect(calls("tasks_compose")).toHaveLength(2);
+  expect(el("task-card").dataset.state).toBe("ready"); expect(el("task-start").textContent).toBe("Start task");
+});
+
+test("a question from the Factory is shown, and answering composes again with the answer added", async () => {
+  replies.tasks_compose = () => draft({ question: "Which pill: the overlay or the menu bar?" });
+  await boot(); await composeFromInput("fix the pill");
+  expect(el("task-question").hidden).toBe(false);
+  expect(el("task-question-text").textContent).toBe("Which pill: the overlay or the menu bar?");
+  expect(document.querySelector('label[for="task-answer"]')).not.toBeNull();
+  el("task-answer-send").click(); await settle();
+  expect(calls("tasks_compose")).toHaveLength(1); // An empty answer is not sent.
+  replies.tasks_compose = () => draft({ draft_id: "d2", task: "Fix the overlay pill", question: null });
+  el("task-answer").value = "the overlay"; el("task-answer-send").click(); await settle();
+  const text = calls("tasks_compose")[1].text as string;
+  expect(text.startsWith("fix the pill")).toBe(true); expect(text.endsWith("the overlay")).toBe(true);
+  expect(text).toContain("Which pill");
+  expect(el("task-question").hidden).toBe(true); expect(el("task-text").value).toBe("Fix the overlay pill");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")[0].draftId).toBe("d2");
+});
+
+test("the project is the Factory's pick, then Keebye's hint, then a clear request to choose", async () => {
+  await boot();
+  replies.tasks_compose = () => draft({ project: { id: "p-site", name: "Website" }, hint: "keebye" });
+  await composeFromInput("one"); expect(el("task-project").value).toBe("p-site");
+  replies.tasks_compose = () => draft({ project: null, hint: "KEEBYE" });
+  await composeFromInput("two"); expect(el("task-project").value).toBe("p-keebye");
+  replies.tasks_compose = () => draft({ project: null, hint: null });
+  await composeFromInput("three");
+  expect(el("task-project").value).toBe(""); expect(el("task-project").dataset.empty).toBe("true");
+  expect(el<HTMLSelectElement>("task-project").selectedOptions[0].textContent).toBe("Choose a project…");
+  expect(el("task-project-hint").hidden).toBe(false);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(0);
+  expect(el("task-status").textContent).toBe("Choose a project first."); expect(document.activeElement?.id).toBe("task-project");
+  el("task-project").value = "p-site"; el("task-project").dispatchEvent(new Event("change", { bubbles: true }));
+  expect(el("task-project-hint").hidden).toBe(true);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-site" }]);
+});
+
+test("a project the Factory picked stays selectable when the project list could not be read", async () => {
+  replies.tasks_projects = () => { throw "not available"; };
+  await boot(); await composeFromInput();
+  expect(el("task-project").value).toBe("p-keebye");
+  expect([...el<HTMLSelectElement>("task-project").options].map(option => option.textContent)).toEqual(["Choose a project…", "keebye"]);
+});
+
+test("a task beyond the limit needs a second, differently worded click", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit_pr" });
+  await boot(); await composeFromInput();
+  expect(el("task-autonomy").textContent).toContain("Beyond your limit (Edit files)");
+  expect(el("task-start").textContent).toBe("Start task");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(0);
+  expect(el("task-start").textContent).toBe("Start anyway: this goes beyond your limit");
+  expect(el("task-start").dataset.confirm).toBe("true");
+  expect(el("task-status").textContent).toContain("Your limit is: edit files");
+  // The second half of a double-click is not a decision.
+  el("task-start").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })); await settle();
+  expect(calls("tasks_start")).toHaveLength(0);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", confirmed: true, projectId: "p-keebye" }]);
+  expect(el("task-card").dataset.state).toBe("empty");
+  expect(el("task-status").textContent).toBe("Started: keebye · builder. Follow it below.");
+  expect(el("task-view-tasks").hidden).toBe(false);
+});
+
+test.each([["edit", "edit"], ["read", "edit"], ["edit_pr", "edit_pr"]] as const)("a %s task under a %s limit starts on one click", async (autonomy, cap) => {
+  replies.tasks_compose = () => draft({ autonomy });
+  await boot({ task_autonomy_cap: cap }); await composeFromInput();
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(1);
+});
+
+test("changing the task or raising the limit withdraws a pending confirmation", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit_pr" });
+  await boot(); await composeFromInput();
+  el("task-start").click(); await settle();
+  expect(el("task-start").dataset.confirm).toBe("true");
+  el("task-text").value = "Fix the pill and add a test"; el("task-text").dispatchEvent(new Event("input", { bubbles: true }));
+  expect(el("task-start").textContent).toBe("Start task");
+  el("task-start").click(); await settle();
+  await apply(next => { next.task_autonomy_cap = "edit_pr"; });
+  expect(el("task-start").textContent).toBe("Start task"); expect(calls("tasks_start")).toHaveLength(0);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye", task: "Fix the pill and add a test" }]);
+});
+
+test("a rejected start keeps the card and asks again for confirmation", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit_pr" });
+  replies.tasks_start = () => { throw "This task took too long to confirm. Compose it again."; };
+  await boot(); await composeFromInput();
+  el("task-start").click(); el("task-start").click(); await settle();
+  expect(el("task-card").dataset.state).toBe("ready");
+  expect(el("task-status").textContent).toContain("took too long to confirm");
+  expect(el("task-start").textContent).toBe("Start task"); expect(el("task-start").disabled).toBe(false);
+});
+
+test("Discard clears the card and a late compose reply cannot bring it back", async () => {
+  const slow = deferred<Draft>(); replies.tasks_compose = () => slow.promise;
+  await boot(); await composeFromInput("first");
+  el("task-discard").click();
+  expect(el("task-card").dataset.state).toBe("empty"); expect(el("task-text").value).toBe("");
+  slow.resolve(draft()); await settle();
+  expect(el("task-card").dataset.state).toBe("empty"); expect(el("task-status").textContent).toBe("");
+});
+
+test("only the newest compose reply reaches the card", async () => {
+  const first = deferred<Draft>(); const second = deferred<Draft>(); let asked = 0;
+  replies.tasks_compose = () => (++asked === 1 ? first : second).promise;
+  await boot(); await composeFromInput("first");
+  document.querySelectorAll<HTMLButtonElement>("#easy-list button")[1].click(); await settle();
+  second.resolve(draft({ draft_id: "new", task: "Newer task" })); await settle();
+  first.resolve(draft({ draft_id: "old", task: "Older task" })); await settle();
+  expect(el("task-text").value).toBe("Newer task");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")[0].draftId).toBe("new");
+});
+
+test("a task-draft event fills the card and opens AI Factory", async () => {
+  await boot();
+  el("tab-settings").click();
+  expect(el("panel-factory").hidden).toBe(true);
+  events["task-draft"]({ payload: draft({ draft_id: "spoken", task: "Add a test for the pill", autonomy: "read", hint: "keebye" }) }); await settle();
+  expect(el("panel-factory").hidden).toBe(false); expect(el("tab-factory").getAttribute("aria-selected")).toBe("true");
+  expect(el("task-card").dataset.state).toBe("ready");
+  expect(el("task-text").value).toBe("Add a test for the pill");
+  expect(el("task-project").value).toBe("p-keebye"); expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(calls("tasks_compose")).toHaveLength(0);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "spoken", projectId: "p-keebye" }]);
+  events["task-draft"]({ payload: null }); events["task-draft"]({ payload: { task: "no id" } });
+  expect(el("task-card").dataset.state).toBe("empty");
+});
+
+test.each([
+  [{ factory_target: false, factory_tasks: false }, "Send to AI Factory is turned off", "Turn on Send to AI Factory and voice tasks"],
+  [{ factory_target: true, factory_tasks: false }, "Voice tasks are turned off", "Turn on voice tasks"],
+])("with %j Start explains what is off and turns it on from there", async (over, sentence, button) => {
+  await boot(over);
+  expect(calls("tasks_status")).toHaveLength(0);
+  expect(el("start-workspace").hidden).toBe(true); expect(el("start-notice").hidden).toBe(false);
+  expect(el("start-notice-text").textContent).toContain(sentence);
+  expect(el("start-notice-action").textContent).toBe(button);
+  el("start-notice-action").click(); await settle();
+  expect(settings.factory_target).toBe(true); expect(settings.factory_tasks).toBe(true);
+  expect(el("start-workspace").hidden).toBe(false); expect(el("start-notice").hidden).toBe(true);
+});
+
+test("AI Factory with no agent is explained, and Check again recovers", async () => {
+  replies.tasks_status = () => ({ available: false, name: null });
+  await boot();
+  expect(el("start-workspace").hidden).toBe(true);
+  expect(el("start-notice-text").textContent).toContain("found neither Claude Code nor Codex");
+  expect(el("start-notice-action").textContent).toBe("Check again");
+  replies.tasks_status = () => ({ available: false, name: "AI Factory" });
+  el("start-notice-action").click(); await settle();
+  expect(el("start-notice-text").textContent).toContain("AI Factory is running but does not take tasks yet");
+  replies.tasks_status = () => ({ available: true, name: "AI Factory" });
+  el("start-notice-action").click(); await settle();
+  expect(el("start-workspace").hidden).toBe(false);
+  expect(saves).toBe(0);
+});
+
+test("commands that reject with 'not available', or do not exist, never break the page", async () => {
+  for (const command of ["tasks_status", "tasks_projects", "tasks_list"]) replies[command] = () => { throw "Tasks are not available"; };
+  await boot();
+  expect(el("start-notice-text").textContent).toBe("Tasks are not ready: Tasks are not available");
+  expect(el("start-workspace").hidden).toBe(true);
+  el("tab-factory").click(); await settle();
+  expect(el("tasks-message-text").textContent).toBe("Could not load your tasks: Tasks are not available");
+  expect(el("tasks-message-action").textContent).toBe("Try again");
+  for (const command of ["tasks_status", "tasks_projects", "tasks_list"]) delete replies[command];
+  el("tasks-message-action").click(); el("tab-factory").click(); await settle();
+  expect(el("start-notice-text").textContent).toBe("Tasks are not ready: Tasks are not available in this version of Keebye.");
+  expect(el("tasks-message-text").textContent).toContain("not available in this version");
+  expect(document.body.textContent).not.toMatch(/Command tasks_|TypeError/);
+});
+
+test("a late status reply cannot hide the notice after tasks were turned off", async () => {
+  const slow = deferred<{ available: boolean; name: string | null }>(); replies.tasks_status = () => slow.promise;
+  await boot();
+  expect(el("start-loading").hidden).toBe(false);
+  await apply(next => { next.factory_tasks = false; });
+  slow.resolve({ available: true, name: "AI Factory" }); await settle();
+  expect(el("start-notice").hidden).toBe(false); expect(el("start-workspace").hidden).toBe(true);
+});
+
+// --- Easy start editing -----------------------------------------------------
+
+function fillEasy(label: string, task: string, project = "", autonomy = "read") {
+  el("easy-label").value = label; el("easy-task").value = task; el("easy-project").value = project; el("easy-autonomy").value = autonomy;
+  el("easy-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+}
+test("easy tasks can be added, changed and deleted, and are saved through settings", async () => {
+  await boot();
+  expect(el("easy-editor").hidden).toBe(true);
+  el("easy-edit").click();
+  expect(el("easy-editor").hidden).toBe(false); expect(el("easy-edit").getAttribute("aria-expanded")).toBe("true");
+  fillEasy("", "missing a name"); await settle();
+  expect(saves).toBe(0); expect(el("easy-status").textContent).toContain("name");
+  fillEasy("Ship it", "Open a pull request for my branch", "p-keebye", "edit_pr"); await settle();
+  expect(settings.easy_start_tasks[2]).toEqual({ label: "Ship it", task: "Open a pull request for my branch", project: "p-keebye", autonomy: "edit_pr" });
+  expect(el("easy-label").value).toBe(""); expect(el("easy-status").textContent).toBe("Saved");
+  expect(document.querySelectorAll("#easy-list button")).toHaveLength(3);
+  expect(document.querySelectorAll("#easy-list button")[2].textContent).toContain("Edit and commit · keebye");
+
+  document.querySelector<HTMLButtonElement>('#easy-manage button[aria-label="Change easy task Review my changes"]')!.click();
+  expect(el("easy-task").value).toBe(easy[0].task); expect(el("easy-project").value).toBe("p-site"); expect(el("easy-save").textContent).toBe("Save task");
+  fillEasy("Review", easy[0].task, "", "edit"); await settle();
+  expect(settings.easy_start_tasks[0]).toEqual({ label: "Review", task: easy[0].task, project: null, autonomy: "edit" });
+  expect(settings.easy_start_tasks).toHaveLength(3); expect(el("easy-save").textContent).toBe("Add task");
+
+  document.querySelector<HTMLButtonElement>('#easy-manage button[aria-label="Delete easy task Explain failing tests"]')!.click(); await settle();
+  expect(settings.easy_start_tasks.map(task => task.label)).toEqual(["Review", "Ship it"]);
+  expect(saves).toBe(3);
+});
+
+test("with no easy tasks Start says so and offers to add one", async () => {
+  await boot({ easy_start_tasks: [] });
+  expect(el("easy-empty").hidden).toBe(false); expect(document.querySelectorAll("#easy-list button")).toHaveLength(0);
+  expect(el("easy-edit").textContent).toBe("Add");
+});
+
+test("an easy task changed in another window is not overwritten by a stale edit", async () => {
+  await boot(); el("easy-edit").click();
+  document.querySelector<HTMLButtonElement>('#easy-manage button[aria-label="Change easy task Review my changes"]')!.click();
+  settings.easy_start_tasks = [{ ...easy[0], task: "Changed elsewhere" }, easy[1]];
+  fillEasy("Mine", "My edit"); await settle();
+  expect(settings.easy_start_tasks[0].task).toBe("Changed elsewhere"); expect(saves).toBe(0);
+  expect(el("easy-status").textContent).toContain("changed elsewhere"); expect(el("easy-task").value).toBe("My edit");
+});
+
+// --- Tasks ------------------------------------------------------------------
+
+const allStates = () => [
+  job("queued", "queued", { updated_at: "2026-11-23T10:05:00Z" }), job("running", "running", { updated_at: "2026-11-23T10:04:00Z" }),
+  job("needs", "needs_you", { updated_at: "2026-11-23T10:03:00Z" }), job("done", "done", { updated_at: "2026-11-23T10:02:00Z" }),
+  job("failed", "failed", { updated_at: "2026-11-23T10:01:00Z" }), job("cancelled", "cancelled", { updated_at: "2026-11-23T10:00:00Z" }),
+];
+async function openTasks(list: Job[]) { replies.tasks_list = () => list; await boot(); el("tab-factory").click(); await settle(); }
+
+test("the list shows all six states in words, with what each one needs", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-23T10:07:00Z"));
+  await openTasks(allStates());
+  const pills = [...document.querySelectorAll<HTMLElement>("#tasks-list .state-pill")];
+  expect(pills.map(pill => pill.textContent)).toEqual(["Queued", "Running", "?Needs you", "✓Done", "!Failed", "×Cancelled"]);
+  expect(pills.map(pill => pill.dataset.state)).toEqual(["queued", "running", "needs_you", "done", "failed", "cancelled"]);
+  for (const pill of pills) expect(pill.querySelector('[aria-hidden="true"]')).not.toBeNull();
+  expect(row("queued").textContent).toContain("Task queued"); expect(row("queued").textContent).toContain("keebye");
+  expect(row("queued").querySelector("time")!.textContent).toBe("2 min ago");
+  expect(row("queued").querySelector("time")!.getAttribute("datetime")).toBe("2026-11-23T10:05:00Z");
+  expect(row("needs").textContent).toContain("Should it also cover custom hotkeys?");
+  expect(part("needs", "answer")).not.toBeNull(); expect(part("needs", "answer").getAttribute("aria-label")).toContain("custom hotkeys");
+  expect(row("done").textContent).toContain("Fixed in two files."); expect(row("failed").textContent).toContain("The tests did not pass.");
+  for (const id of ["queued", "running", "needs"]) expect(part(id, "cancel")).not.toBeNull();
+  for (const id of ["done", "failed", "cancelled"]) expect(part(id, "cancel")).toBeNull();
+  for (const id of ["queued", "running", "done", "failed", "cancelled"]) expect(part(id, "answer")).toBeNull();
+  expect(el("tasks-message").hidden).toBe(true); expect(el("tasks-list").getAttribute("aria-busy")).toBe("false");
+  expect(el("tasks-badge").hidden).toBe(false); expect(el("tasks-badge").textContent).toBe("1"); expect(el("tasks-badge").title).toBe("1 task needs you");
+  vi.useRealTimers();
+});
+
+test("tasks are listed newest first whatever order they arrive in", async () => {
+  await openTasks([...allStates()].reverse());
+  expect([...document.querySelectorAll<HTMLElement>("#tasks-list > li")].map(item => item.dataset.job)).toEqual(["queued", "running", "needs", "done", "failed", "cancelled"]);
+});
+
+test("task text is shown as text, never as markup", async () => {
+  await openTasks([job("x", "done", { task: "<img src=x onerror=bad()>", summary: "<b>bold</b>" })]);
+  expect(el("tasks-list").querySelector("img, b")).toBeNull(); expect(row("x").textContent).toContain("<img");
+});
+
+test("answering a task that needs you sends the job id and the text", async () => {
+  await openTasks(allStates());
+  part("needs", "respond").click(); await settle();
+  expect(calls("tasks_respond")).toHaveLength(0);
+  replies.tasks_respond = () => job("needs", "running");
+  replies.tasks_list = () => allStates().map(item => item.id === "needs" ? job("needs", "running") : item);
+  const field = part("needs", "answer"); field.value = "  yes, custom ones too "; field.dispatchEvent(new Event("input", { bubbles: true }));
+  part("needs", "respond").click(); await settle();
+  expect(calls("tasks_respond")).toEqual([{ jobId: "needs", text: "yes, custom ones too" }]);
+  expect(row("needs").querySelector(".state-pill")!.textContent).toBe("Running");
+  expect(part("needs", "answer")).toBeNull(); expect(el("tasks-badge").hidden).toBe(true);
+});
+
+test("a rejected answer stays in the field with the reason beside it", async () => {
+  await openTasks(allStates());
+  replies.tasks_respond = () => { throw "This task is no longer waiting for an answer."; };
+  const field = part("needs", "answer"); field.value = "yes"; field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await settle();
+  expect(row("needs").querySelector('[role="alert"]')!.textContent).toBe("Could not send your answer: This task is no longer waiting for an answer.");
+  expect(part("needs", "answer").value).toBe("yes"); expect(part("needs", "respond").disabled).toBe(false);
+});
+
+test("Cancel asks in the page first and only then sends the job id", async () => {
+  const confirm = vi.fn(); vi.stubGlobal("confirm", confirm);
+  await openTasks(allStates());
+  part("running", "cancel").click();
+  expect(calls("tasks_cancel")).toHaveLength(0);
+  expect(row("running").textContent).toContain("Stop this task?");
+  expect(document.activeElement).toBe(part("running", "cancel-keep"));
+  part("running", "cancel-keep").click();
+  expect(part("running", "cancel-confirm")).toBeNull(); expect(document.activeElement).toBe(part("running", "cancel"));
+  replies.tasks_cancel = () => job("running", "cancelled");
+  replies.tasks_list = () => allStates().map(item => item.id === "running" ? job("running", "cancelled") : item);
+  part("running", "cancel").click(); part("running", "cancel-confirm").click(); await settle();
+  expect(calls("tasks_cancel")).toEqual([{ jobId: "running" }]);
+  expect(row("running").querySelector(".state-pill")!.textContent).toBe("×Cancelled");
+  expect(part("running", "cancel")).toBeNull(); expect(confirm).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
+});
+
+test("a rejected cancel leaves the task as it was and can be retried", async () => {
+  await openTasks(allStates());
+  replies.tasks_cancel = () => { throw "not available"; };
+  part("queued", "cancel").click(); part("queued", "cancel-confirm").click(); await settle();
+  expect(row("queued").querySelector('[role="alert"]')!.textContent).toBe("Could not stop the task: not available");
+  expect(row("queued").querySelector(".state-pill")!.textContent).toBe("Queued");
+  expect(part("queued", "cancel-confirm").disabled).toBe(false);
+});
+
+test("tasks-changed re-reads the list, keeps a half-typed answer and drops older replies", async () => {
+  await openTasks(allStates());
+  const field = part("needs", "answer"); field.focus(); field.value = "half an ans"; field.dispatchEvent(new Event("input", { bubbles: true }));
+  const slow = deferred<Job[]>(); replies.tasks_list = () => slow.promise;
+  events["tasks-changed"]({ payload: null }); await settle();
+  replies.tasks_list = () => [job("new", "queued", { updated_at: "2026-11-23T10:06:00Z" }), ...allStates()];
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(document.querySelectorAll("#tasks-list > li")).toHaveLength(7);
+  expect(document.querySelector<HTMLElement>("#tasks-list > li")!.dataset.job).toBe("new");
+  expect(part("needs", "answer").value).toBe("half an ans"); expect(document.activeElement).toBe(part("needs", "answer"));
+  slow.resolve([]); await settle();
+  expect(document.querySelectorAll("#tasks-list > li")).toHaveLength(7);
+});
+
+test("an empty list and a list that will not load each say what to do next", async () => {
+  await openTasks([]);
+  expect(el("tasks-list").hidden).toBe(true); expect(el("tasks-message").hidden).toBe(false);
+  expect(el("tasks-message-text").textContent).toContain("No tasks yet");
+  expect(el("tasks-message-action").textContent).toBe("Draft a task");
+  el("tasks-message-action").click();
+  expect(el("panel-factory").hidden).toBe(false); expect(document.activeElement?.id).toBe("task-input");
+  replies.tasks_list = () => { throw "AI Factory is not running."; };
+  el("tab-factory").click(); await settle();
+  expect(el("tasks-message-text").textContent).toBe("Could not load your tasks: AI Factory is not running.");
+  replies.tasks_list = () => [job("a", "running")];
+  el("tasks-message-action").click(); await settle();
+  expect(el("tasks-message").hidden).toBe(true); expect(row("a")).not.toBeNull();
+});
+
+test("the placeholder rows stay until the first answer, so nothing jumps", async () => {
+  const slow = deferred<Job[]>(); replies.tasks_list = () => slow.promise;
+  await boot();
+  expect(document.querySelectorAll("#tasks-list .skeleton-row")).toHaveLength(2); expect(el("tasks-list").getAttribute("aria-busy")).toBe("true");
+  slow.resolve([job("a", "done")]); await settle();
+  expect(document.querySelectorAll("#tasks-list .skeleton-row")).toHaveLength(0); expect(row("a")).not.toBeNull();
+});
+
+test("with voice tasks off the list is not requested and points at Integrations", async () => {
+  await boot({ factory_tasks: false }); el("tab-factory").click(); await settle();
+  expect(calls("tasks_list")).toHaveLength(0);
+  expect(el("tasks-message-text").textContent).toBe("Voice tasks are turned off.");
+  expect(el("tasks-message-action").textContent).toBe("Open Integrations");
+  el("tasks-message-action").click();
+  expect(el("panel-integrations").hidden).toBe(false);
+});
+
+test("starting a task re-reads the list", async () => {
+  await boot(); await composeFromInput();
+  const before = calls("tasks_list").length;
+  el("task-start").click(); await settle();
+  expect(calls("tasks_list").length).toBe(before + 1);
+});
+
+test("relative times read naturally", async () => {
+  const { relativeTime } = await import("../src/tasks");
+  const now = Date.parse("2026-11-23T12:00:00Z");
+  expect(relativeTime("2026-11-23T11:59:40Z", now)).toBe("Just now");
+  expect(relativeTime("2026-11-23T11:15:00Z", now)).toBe("45 min ago");
+  expect(relativeTime("2026-11-23T09:00:00Z", now)).toBe("3 h ago");
+  expect(relativeTime("2026-11-22T09:00:00Z", now)).toBe("Yesterday");
+  expect(relativeTime("2026-11-20T09:00:00Z", now)).toBe("3 days ago");
+  expect(relativeTime("not a date", now)).toBe("");
+});
+
+// --- What the real Factory sends ---------------------------------------------
+
+test("a draft with no specialist says so in words and cannot be started", async () => {
+  replies.tasks_compose = () => draft({ specialist: null });
+  await boot(); await composeFromInput("do the thing");
+  expect(el("task-card").dataset.state).toBe("ready");
+  expect(el("task-status").textContent).toContain("could not pick Claude Code or Codex");
+  expect(el("task-card-agent").textContent).toBe("No agent available");
+  expect(el("task-status").textContent).toContain("Reword the task");
+  expect(el<HTMLButtonElement>("task-start").disabled).toBe(true);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(0);
+
+  // Reworded, AI Factory picks an agent and the card can be started.
+  replies.tasks_compose = () => draft({ specialist: "Codex", draft_id: "d2" });
+  await composeFromInput("fix the stuck pill in keebye");
+  expect(el<HTMLButtonElement>("task-start").disabled).toBe(false);
+  expect(el("task-card-agent").textContent).toBe("Codex");
+  expect(el("task-status").textContent).toBe("Ready. Check it, then start.");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(1);
+});
+
+test("a draft that names a specialist, or says nothing about one, starts as before", async () => {
+  for (const over of [{ specialist: "builder" }, {}]) {
+    vi.resetModules(); document.documentElement.innerHTML = html; ipc.invoke.mockClear();
+    replies.tasks_compose = () => draft(over);
+    await boot(); await composeFromInput();
+    expect(el<HTMLButtonElement>("task-start").disabled).toBe(false);
+    removeWindowListeners();
+  }
+});
+
+test("a plan waiting for approval points at the agent instead of asking for an answer", async () => {
+  await openTasks([job("plan", "needs_you", { question: null }), job("asks", "needs_you")]);
+  expect(row("plan").querySelector(".state-pill")!.textContent).toBe("?Needs you");
+  expect(part("plan", "approve").textContent).toContain("Approve the plan where the agent runs");
+  expect(part("plan", "answer")).toBeNull(); expect(part("plan", "respond")).toBeNull();
+  expect(part("plan", "cancel")).not.toBeNull();
+  // A task that does ask a question is answered here as always.
+  expect(part("asks", "answer")).not.toBeNull(); expect(part("asks", "approve")).toBeNull();
+  expect(calls("tasks_respond")).toHaveLength(0);
+});
+
+// --- Start: the AI Factory gesture ------------------------------------------
+
+test("Start shows the AI Factory gesture as keys, or says why there is none", async () => {
+  await boot({ factory_modifier: "Option" } as Partial<Settings>);
+  expect(el("panel-factory").textContent).toContain("AI Factory runs it on Claude Code or Codex");
+  expect(el("start-shortcut").hidden).toBe(false);
+  expect([...el("start-shortcut").querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["⌥ Option", "Right ⌘"]);
+  await apply(next => { next.hotkey = "Custom"; });
+  expect(el("start-shortcut").hidden).toBe(true);
+  expect(el("start-shortcut-note").textContent).toContain("preset hotkeys");
+  await apply(next => { next.factory_target = false; });
+  expect(el("start-shortcut-note").textContent).toContain("Turn on Send to AI Factory");
+});
+
+test("the card names the agent the setting asks for until a draft names one", async () => {
+  const slow = deferred<Draft>(); replies.tasks_compose = () => slow.promise;
+  await boot({ task_agent: "codex" } as Partial<Settings>);
+  await composeFromInput("fix it");
+  expect(el("task-card-agent").textContent).toBe("…");
+  slow.resolve(draft()); await settle();
+  expect(el("task-card-agent").textContent).toBe("Codex");
+  expect(el("task-autonomy").dataset.level).toBe("edit");
+});
+
+// --- Tasks: live activity ----------------------------------------------------
+
+type Line = { seq: number; at: string; kind: string; title: string; detail: string | null };
+const line = (seq: number, kind: string, title: string, detail: string | null = null): Line => ({ seq, at: "2026-11-23T10:00:00Z", kind, title, detail });
+const feedOf = (id: string) => row(id).querySelector<HTMLElement>(".activity-log");
+
+test("a running task opens a live feed that polls with since and renders each kind of line", async () => {
+  vi.useFakeTimers();
+  const pages: Record<number, { lines: Line[]; next: number; running: boolean }> = {
+    0: { lines: [line(0, "say", "I will look at the pill first."), line(1, "run", "npm test", "3 failed"), line(2, "output", "FAIL tests/pill.test.ts")], next: 3, running: true },
+    3: { lines: [line(3, "edit", "src/pill.ts", "@@ -1 +1 @@\n-const idle = true;\n+const idle = false;"), line(4, "read", "src/pill.css"), line(5, "error", "Tests still fail", null)], next: 6, running: true },
+  };
+  replies.tasks_activity = ({ since }) => pages[since] ?? { lines: [], next: since, running: true };
+  await openTasks([job("run", "running"), job("done", "done")]);
+  expect(calls("tasks_activity")).toEqual([{ jobId: "run", since: 0 }]);
+  const toggle = part("run", "activity-toggle");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true"); expect(toggle.textContent).toBe("Hide live activity");
+  const log = feedOf("run")!;
+  expect(log.getAttribute("role")).toBe("log");
+  expect(log.querySelector(".act-say")!.textContent).toContain("I will look at the pill first.");
+  const run = log.querySelector<HTMLDetailsElement>("details.act-run")!;
+  expect(run.querySelector("summary")!.textContent).toBe("$npm test"); expect(run.open).toBe(false);
+  expect(run.querySelector("pre")!.textContent).toBe("3 failed\nFAIL tests/pill.test.ts");
+  // A done card keeps its feed closed and is not polled.
+  expect(feedOf("done")).toBeNull(); expect(part("done", "activity-toggle").textContent).toBe("Show what it did");
+
+  await vi.advanceTimersByTimeAsync(800);
+  expect(calls("tasks_activity").at(-1)).toEqual({ jobId: "run", since: 3 });
+  expect(log.querySelector(".act-edit .act-file")!.textContent).toBe("src/pill.ts");
+  expect([...log.querySelectorAll(".diff-del")].map(node => node.textContent)).toEqual(["-const idle = true;"]);
+  expect([...log.querySelectorAll(".diff-add")].map(node => node.textContent)).toEqual(["+const idle = false;"]);
+  expect(log.querySelector(".act-read")!.textContent).toBe("Readsrc/pill.css");
+  expect(log.querySelector(".act-error")!.textContent).toBe("Tests still fail");
+  // New lines are marked so they slide in; the mark clears once they have.
+  const fresh = log.querySelector<HTMLElement>(".act-error")!;
+  expect(fresh.classList.contains("is-new")).toBe(true);
+  fresh.dispatchEvent(new Event("animationend"));
+  expect(fresh.classList.contains("is-new")).toBe(false);
+  expect(log.querySelector("script, img")).toBeNull();
+
+  // Collapsing stops the polling.
+  part("run", "activity-toggle").click();
+  expect(feedOf("run")).toBeNull();
+  const asked = calls("tasks_activity").length;
+  await vi.advanceTimersByTimeAsync(2400);
+  expect(calls("tasks_activity")).toHaveLength(asked);
+  vi.useRealTimers();
+});
+
+test("a feed reads once more after its task settles, then stops; a done card shows what it did on request", async () => {
+  vi.useFakeTimers();
+  let state: Job["state"] = "running";
+  replies.tasks_list = () => [job("a", state)];
+  replies.tasks_activity = ({ since }) => ({ lines: since === 0 ? [line(0, "say", "Working")] : since === 1 ? [line(1, "say", "All done")] : [], next: since === 0 ? 1 : 2, running: state === "running" });
+  await boot(); el("tab-factory").click(); await settle();
+  state = "done"; events["tasks-changed"]({ payload: null }); await settle();
+  // Settled: the card closes, and nothing is read while it is closed.
+  expect(feedOf("a")).toBeNull();
+  part("a", "activity-toggle").click(); await settle();
+  expect(calls("tasks_activity").at(-1)).toEqual({ jobId: "a", since: 1 });
+  expect(feedOf("a")!.textContent).toContain("Working"); expect(feedOf("a")!.textContent).toContain("All done");
+  expect(part("a", "activity-toggle").textContent).toBe("Hide what it did");
+  const asked = calls("tasks_activity").length;
+  await vi.advanceTimersByTimeAsync(3200);
+  expect(calls("tasks_activity")).toHaveLength(asked);
+  vi.useRealTimers();
+});
+
+test("auto-scroll pauses while the user reads older lines and resumes from Jump to latest", async () => {
+  vi.useFakeTimers();
+  let seq = 0;
+  replies.tasks_activity = ({ since }) => ({ lines: [line(since, "say", `step ${++seq}`)], next: since + 1, running: true });
+  await openTasks([job("run", "running")]);
+  const log = feedOf("run")!;
+  let top = 0; const height = { value: 1000 };
+  Object.defineProperty(log, "scrollHeight", { configurable: true, get: () => height.value });
+  Object.defineProperty(log, "clientHeight", { configurable: true, get: () => 200 });
+  Object.defineProperty(log, "scrollTop", { configurable: true, get: () => top, set: value => { top = value; } });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(top).toBe(1000); // Following: new lines scroll into view.
+  top = 100; log.dispatchEvent(new Event("scroll"));
+  height.value = 1200; await vi.advanceTimersByTimeAsync(800);
+  expect(top).toBe(100);
+  const latest = row("run").querySelector<HTMLButtonElement>(".activity-latest")!;
+  expect(latest.hidden).toBe(false);
+  // A list refresh moves the feed into a new row without losing the place.
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(top).toBe(100);
+  latest.click(); expect(top).toBe(1200); expect(latest.hidden).toBe(true);
+  vi.useRealTimers();
+});
+
+test("an older backend without tasks_activity shows no feed and logs nothing", async () => {
+  vi.useFakeTimers();
+  await openTasks([job("run", "running"), job("done", "done")]);
+  expect(calls("tasks_activity")).toHaveLength(1);
+  expect(part("run", "activity-toggle")).toBeNull(); expect(part("done", "activity-toggle")).toBeNull();
+  expect(row("run").querySelector(".activity")).toBeNull();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(calls("tasks_activity")).toHaveLength(1);
+  expect(console.error).not.toHaveBeenCalled();
+  vi.useRealTimers();
+});
+
+test("a feed that rejects is hidden for that task only", async () => {
+  vi.useFakeTimers();
+  replies.tasks_activity = ({ jobId }) => { if (jobId === "bad") throw "This task is gone."; return { lines: [line(0, "say", "ok")], next: 1, running: true }; };
+  await openTasks([job("bad", "running"), job("good", "running", { updated_at: "2026-11-23T09:00:00Z" })]);
+  expect(row("bad").querySelector(".activity")).toBeNull(); expect(part("bad", "activity-toggle")).toBeNull();
+  expect(feedOf("good")!.textContent).toContain("ok");
+  expect(console.error).not.toHaveBeenCalled();
+  vi.useRealTimers();
+});
+
+// --- Spoken routing, help and supported targets --------------------------------
+
+test("task-routed says where the sentence went, opens Tasks and expands that card for a moment", async () => {
+  vi.useFakeTimers();
+  replies.tasks_activity = () => ({ lines: [line(0, "say", "Carrying on with the custom hotkeys.")], next: 1, running: true });
+  replies.tasks_list = () => [job("other", "running"), job("asked", "needs_you", { label: "keebye · builder", updated_at: "2026-11-23T09:00:00Z" })];
+  await boot();
+  el("tab-settings").click();
+  expect(el("tasks-routed").hidden).toBe(true);
+
+  events["task-routed"]({ payload: { job_id: "asked", label: "keebye · builder" } }); await settle();
+  expect(el("tab-factory").getAttribute("aria-selected")).toBe("true");
+  expect(el("panel-factory").hidden).toBe(false);
+  expect(el("tasks-routed").hidden).toBe(false);
+  expect(el("tasks-routed").textContent).toBe("Sent to keebye · builder");
+  expect(el("tasks-routed").getAttribute("role")).toBe("status");
+  expect(row("asked").dataset.routed).toBe("true");
+  expect(row("other").dataset.routed).toBeUndefined();
+  // A waiting card is closed by default; a routed one opens to show the agent continuing.
+  expect(part("asked", "activity-toggle").getAttribute("aria-expanded")).toBe("true");
+  expect(calls("tasks_activity")).toContainEqual({ jobId: "asked", since: 0 });
+  expect(feedOf("asked")!.textContent).toContain("Carrying on with the custom hotkeys.");
+
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(el("tasks-routed").hidden).toBe(true);
+  expect(row("asked").dataset.routed).toBeUndefined();
+  // The card stays open after the highlight fades.
+  expect(part("asked", "activity-toggle").getAttribute("aria-expanded")).toBe("true");
+  vi.useRealTimers();
+});
+
+test("task-routed without a label still says something, and junk payloads are ignored", async () => {
+  vi.useFakeTimers();
+  replies.tasks_list = () => [job("r", "running")];
+  await boot();
+  events["task-routed"]({ payload: null }); events["task-routed"]({ payload: { label: "x" } }); await settle();
+  expect(el("tasks-routed").hidden).toBe(true); expect(el("tab-home").getAttribute("aria-selected")).toBe("true");
+  events["task-routed"]({ payload: { job_id: "r", label: "" } }); await settle();
+  expect(el("tasks-routed").textContent).toBe("Sent to your running task");
+  expect(el("tasks-routed").querySelector("*")).toBeNull();
+  vi.useRealTimers();
+});
+
+test("a routed job that is not in the list yet is expanded once it arrives", async () => {
+  vi.useFakeTimers();
+  let list = [job("old", "done")];
+  replies.tasks_list = () => list;
+  replies.tasks_activity = () => ({ lines: [], next: 0, running: true });
+  await boot(); el("tab-factory").click(); await settle();
+  events["task-routed"]({ payload: { job_id: "late", label: "Website · fixer" } }); await settle();
+  list = [job("late", "needs_you"), job("old", "done")];
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(part("late", "activity-toggle").getAttribute("aria-expanded")).toBe("true");
+  expect(row("late").dataset.routed).toBe("true");
+  vi.useRealTimers();
+});
+
+test("How to talk to AI Factory shows the gesture keys, and the voice-command words only when they are on", async () => {
+  await boot({ factory_modifier: "Option" } as Partial<Settings>);
+  const help = el("talk-help");
+  expect(help.closest('[role="tabpanel"]')?.id).toBe("panel-factory");
+  expect([...el("talk-help-keys").querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["⌥ Option", "Right ⌘"]);
+  expect(el("talk-help-hold-text").textContent).toBe("Hold ⌥ Option+Right ⌘ and say a task.");
+  expect(help.textContent).toContain("tell task name, …");
+  expect(help.textContent).toContain("new task …");
+  expect(help.textContent).toContain("When a task needs you, just answer: it goes to that task.");
+  expect(el("talk-help-commands").hidden).toBe(true);
+  await apply(next => { next.voice_commands = true; });
+  expect(el("talk-help-commands").hidden).toBe(false);
+  expect([...el("talk-help-commands").querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["send", "approve", "deny", "stop"]);
+  await apply(next => { next.factory_target = false; });
+  expect(el("talk-help-hold-text").textContent).toContain("Turn on Send to AI Factory");
+  await apply(next => { next.factory_target = true; next.hotkey = "Custom"; });
+  expect(el("talk-help-hold-text").textContent).toContain("needs a preset hotkey");
+  await apply(next => { next.hotkey = "RightCmd"; });
+  expect(el("talk-help-keys").querySelectorAll("kbd")).toHaveLength(2);
+});
+
+test("Works with lists supported agents and terminals as chips", async () => {
+  replies.supported_targets = () => ({ terminals: ["Terminal", "iTerm2", "<b>x</b>"], agents: ["claude", "codex"] });
+  await boot();
+  expect(calls("supported_targets")).toHaveLength(1);
+  expect(el("works-with").hidden).toBe(false);
+  expect(el("works-with").closest('[role="tabpanel"]')?.id).toBe("panel-factory");
+  expect([...el("works-with-agents").querySelectorAll("li")].map(chip => chip.textContent)).toEqual(["Claude Code", "Codex"]);
+  expect([...el("works-with-terminals").querySelectorAll("li")].map(chip => chip.textContent)).toEqual(["Terminal", "iTerm2", "<b>x</b>"]);
+  expect(el("works-with").querySelector("b")).toBeNull();
+});
+
+test("Works with lists only the agents AI Factory runs, not every terminal-mode agent", async () => {
+  replies.supported_targets = () => ({ terminals: ["Terminal"], agents: ["claude", "gemini", "codex", "aider", "opencode", "cursor", "amp"] });
+  await boot();
+  expect([...el("works-with-agents").querySelectorAll("li")].map(chip => chip.textContent)).toEqual(["Claude Code", "Codex"]);
+});
+
+test("Works with hides a group that is empty, and the whole panel when both are", async () => {
+  replies.supported_targets = () => ({ terminals: ["Terminal"], agents: [] });
+  await boot();
+  expect(el("works-with").hidden).toBe(false);
+  expect(el("works-with-agents-group").hidden).toBe(true); expect(el("works-with-terminals-group").hidden).toBe(false);
+  vi.resetModules(); removeWindowListeners();
+  document.documentElement.innerHTML = html;
+  replies.supported_targets = () => ({ terminals: [], agents: [] });
+  await boot();
+  expect(el("works-with").hidden).toBe(true);
+});
+
+test.each([
+  ["an older backend without the command", undefined],
+  ["a rejecting call", () => { throw "boom"; }],
+  ["an unreadable reply", () => null],
+])("Works with stays hidden, without console noise, for %s", async (_, reply) => {
+  if (reply) replies.supported_targets = reply; else delete replies.supported_targets;
+  await boot();
+  expect(el("works-with").hidden).toBe(true);
+  expect(console.error).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain("supported_targets");
+});
+
+test("a Free account's refusal reads as the Pro upsell, not an error", async () => {
+  replies.tasks_compose = () => { throw "AI Factory needs Keebye Pro."; };
+  await boot();
+  expect(el("factory-locked").hidden).toBe(true);
+  await composeFromInput();
+  expect(el("task-status").textContent).toBe("AI Factory is part of Pro. Unlock it to run tasks on Claude Code or Codex.");
+  expect(el("task-status").dataset.tone).toBe("warn");
+  expect(el("factory-locked").hidden).toBe(false);
+});
