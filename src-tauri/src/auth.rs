@@ -1,0 +1,2472 @@
+//! Sign-in and plan state, using a browser-delegated auth flow.
+//!
+//! The app never handles credentials. "Continue with Google / Email" opens the
+//! hosted login page (`{frontend}/auth/desktop`) in the system browser with a
+//! single-use CSRF `state` nonce; the website authenticates and redirects to
+//! `keebye://auth/callback?token=<jwt>&email=…&state=…`. We validate the nonce,
+//! verify the JWT with the backend, keep the token in the macOS Keychain
+//! (Credential Manager on Windows), and proactively refresh it. The token never
+//! crosses into a webview — all authed HTTP happens here in Rust.
+//!
+//! Core dictation is available to every signed-in account. Only a verified
+//! Keebye Pro entitlement unlocks premium models. Cached identity and
+//! entitlement survive offline launches; definitive 401/403 ends the session.
+
+use crate::entitlements::{
+    dev_pro_requested, effective_status, plan_label, Capabilities, PremiumLease,
+    PremiumVerification, DEV_PRO_ENV,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, Url};
+
+/// Hosted login + pricing site. `KEEBYE_FRONTEND_URL` overrides in dev.
+const DEFAULT_FRONTEND_URL: &str = "https://keebye.com";
+/// Auth/plan backend. `KEEBYE_BACKEND_URL`
+/// overrides in dev.
+const DEFAULT_BACKEND_URL: &str = "https://app.geekbye.com";
+/// Keychain item the session token is stored under.
+const KEYCHAIN_SERVICE: &str = "com.keebye.app";
+const KEYCHAIN_ACCOUNT: &str = "auth";
+/// A login `state` nonce is valid for one browser round-trip within this window.
+const STATE_TTL: Duration = Duration::from_secs(300);
+/// Consider the stored token unusable this close to its expiry.
+const EXPIRY_SLACK_MS: i64 = 60_000;
+/// Refresh the token once it is within this window of expiring.
+const REFRESH_AHEAD_MS: i64 = 3_600_000;
+/// Background tick; the profile (plan) re-fetch runs every tenth tick (~10 min).
+const TICK: Duration = Duration::from_secs(60);
+const PROFILE_REFRESH_TICKS: u32 = 10;
+
+pub fn frontend_url() -> String {
+    configured_url("KEEBYE_FRONTEND_URL", DEFAULT_FRONTEND_URL)
+}
+
+fn backend_url() -> String {
+    configured_url("KEEBYE_BACKEND_URL", DEFAULT_BACKEND_URL)
+}
+
+fn configured_url(name: &str, default: &str) -> String {
+    if cfg!(debug_assertions) {
+        std::env::var(name).unwrap_or_else(|_| default.into())
+    } else {
+        default.into()
+    }
+}
+
+/// Debug-only escape hatch for local work without the browser round-trip.
+fn dev_bypass() -> bool {
+    cfg!(debug_assertions) && std::env::var("KEEBYE_DEV_AUTH_BYPASS").as_deref() == Ok("1")
+}
+
+// ---------------------------------------------------------------------------
+// Data shapes
+// ---------------------------------------------------------------------------
+
+/// Verified identity for the UI. The shared user `plan` never grants premium
+/// capabilities; only the app entitlement does.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserProfile {
+    /// Backend account id. Kept for the referral code ([`AuthState::account_key`])
+    /// and stored with the session; never sent to the UI ([`AuthStateDto`]).
+    #[serde(
+        default,
+        deserialize_with = "account_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub id: Option<String>,
+    pub email: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default = "default_plan")]
+    pub plan: String,
+}
+
+fn default_plan() -> String {
+    "free".into()
+}
+
+/// The backend's user id as text, whether it arrives as a string or a number.
+/// Anything else is no id rather than a failed sign-in.
+fn account_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(id) if !id.is_empty() => Some(id),
+        serde_json::Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    })
+}
+
+/// Server-computed entitlement for Keebye. Legacy trial fields remain readable.
+/// Field names
+/// mirror the backend JSON (camelCase); unknown fields are ignored so the
+/// backend can grow the object without breaking older builds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Entitlement {
+    /// Product provenance survives secure-storage round trips. Legacy cache is unscoped.
+    #[serde(default)]
+    pub app: Option<String>,
+    /// Explicit server entitlement expiry (epoch milliseconds), not token expiry.
+    #[serde(default, rename = "expiresAtMs", alias = "expiresAt")]
+    pub expires_at_ms: Option<i64>,
+    pub status: String,
+    #[serde(default, rename = "trialEndsAtMs")]
+    pub trial_ends_at_ms: Option<i64>,
+    #[serde(default, rename = "trialDays")]
+    pub trial_days: Option<u32>,
+}
+
+/// Free core never expires, including legacy trial accounts.
+fn compute_entitled(_entitlement: Option<&Entitlement>, _now_ms: i64) -> bool {
+    true
+}
+
+/// What lives in the Keychain: the backend JWT, its expiry (epoch ms, the
+/// backend's unit, `payload.exp * 1000`), and the
+/// last known entitlement so an offline relaunch keeps the right gate state.
+/// `entitlement` is `#[serde(default)]` so sessions stored by older builds
+/// still deserialize (as None ⇒ fail-open).
+#[derive(Clone, Serialize, Deserialize)]
+struct StoredSession {
+    /// Updated only by a successful Keebye-scoped profile response.
+    #[serde(default)]
+    premium_verified_at_ms: Option<i64>,
+    token: String,
+    expires_at_ms: i64,
+    #[serde(default)]
+    entitlement: Option<Entitlement>,
+    #[serde(default)]
+    user: Option<UserProfile>,
+}
+
+impl StoredSession {
+    fn premium_proof(&self) -> Option<PremiumVerification> {
+        let entitlement = self.entitlement.as_ref()?;
+        if entitlement.app.as_deref() != Some("keebye") || entitlement.status != "pro" {
+            return None;
+        }
+        Some(PremiumVerification {
+            verified_at_ms: self.premium_verified_at_ms?,
+            expires_at_ms: entitlement.expires_at_ms,
+        })
+    }
+
+    fn set_verified_profile(&mut self, user: UserProfile, entitlement: Option<Entitlement>) {
+        self.premium_verified_at_ms = entitlement
+            .as_ref()
+            .filter(|e| e.app.as_deref() == Some("keebye"))
+            .map(|_| now_ms());
+        self.user = Some(user);
+        self.entitlement = entitlement;
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn session_usable(s: &StoredSession) -> bool {
+    s.expires_at_ms > now_ms() + EXPIRY_SLACK_MS
+}
+
+fn needs_refresh(expires_at_ms: i64, now_ms: i64) -> bool {
+    expires_at_ms <= now_ms + REFRESH_AHEAD_MS
+}
+
+/// Payload of `auth-state-changed` and return of `auth_get_state`.
+#[derive(Clone, Serialize)]
+pub struct AuthStateDto {
+    pub authenticated: bool,
+    pub user: Option<UserProfile>,
+    /// Last known server entitlement (None ⇒ unknown, treated as entitled).
+    pub entitlement: Option<Entitlement>,
+    /// Whether dictation is allowed entitlement-wise right now.
+    pub entitled: bool,
+    pub capabilities: Capabilities,
+    /// The plan name to show: "Free", "Pro", "Pro · verification needed" or,
+    /// under `KEEBYE_DEV_PRO`, "Pro (dev)".
+    pub plan_label: &'static str,
+    pub storage_error: Option<String>,
+    pub premium_valid_until_ms: Option<i64>,
+    pub premium_verification_required: bool,
+}
+
+/// A background sync owns the token/profile pipeline until its result commits.
+/// Dropping a canceled future also releases admission.
+struct BackgroundFlight<'a>(&'a AtomicBool);
+impl Drop for BackgroundFlight<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct ErrorPayload {
+    message: String,
+}
+
+// ---------------------------------------------------------------------------
+// Managed state
+// ---------------------------------------------------------------------------
+
+/// Tauri-managed auth state. `dictation_gate` (signed-in AND entitled) is
+/// shared (as an `Arc` clone) with the hotkey-tap closure so dictation is
+/// inert while signed out.
+pub struct AuthState {
+    authenticated: Arc<AtomicBool>,
+    /// Composed `signed-in && entitled` flag the hotkey tap reads.
+    dictation_gate: Arc<AtomicBool>,
+    session: Mutex<Option<StoredSession>>,
+    user: Mutex<Option<UserProfile>>,
+    entitlement: Mutex<Option<Entitlement>>,
+    premium: Mutex<PremiumLease>,
+    published_capabilities: Mutex<Option<Capabilities>>,
+    /// Serializes memory and persistence; every accepted replacement advances it.
+    generation: Mutex<u64>,
+    storage_error: Mutex<Option<String>>,
+    login_active: Mutex<Option<Instant>>,
+    background_busy: AtomicBool,
+    /// Outstanding login `state` nonces: single-use, TTL-bounded.
+    pending_states: Mutex<Vec<(String, Instant)>>,
+    /// `KEEBYE_DEV_PRO=1` at launch (debug builds only). Memory only.
+    dev_pro: AtomicBool,
+}
+
+impl AuthState {
+    /// Build the state from the Keychain (synchronous, no network). Background
+    /// validation/refresh starts in [`start`].
+    pub fn new() -> Self {
+        let state = AuthState {
+            premium: Mutex::new(PremiumLease::default()),
+            published_capabilities: Mutex::new(None),
+            authenticated: Arc::new(AtomicBool::new(false)),
+            dictation_gate: Arc::new(AtomicBool::new(false)),
+            session: Mutex::new(None),
+            user: Mutex::new(None),
+            entitlement: Mutex::new(None),
+            generation: Mutex::new(0),
+            storage_error: Mutex::new(None),
+            login_active: Mutex::new(None),
+            background_busy: AtomicBool::new(false),
+            pending_states: Mutex::new(Vec::new()),
+            dev_pro: AtomicBool::new(false),
+        };
+        if dev_pro_requested(
+            std::env::var(DEV_PRO_ENV).ok().as_deref(),
+            cfg!(debug_assertions),
+        ) {
+            eprintln!(
+                "keebye: KEEBYE_DEV_PRO active — the signed-in account is treated as Pro (dev); not sent to the server, not saved"
+            );
+            state.dev_pro.store(true, Ordering::Relaxed);
+        }
+        if dev_bypass() {
+            eprintln!("keebye: KEEBYE_DEV_AUTH_BYPASS active — signed in as dev@keebye.local");
+            *lock(&state.user) = Some(UserProfile {
+                id: None,
+                email: "dev@keebye.local".into(),
+                name: Some("Dev Bypass".into()),
+                plan: "pro".into(),
+            });
+            state.authenticated.store(true, Ordering::Relaxed);
+            state.sync_gate();
+            return state;
+        }
+        let stored = match keychain_load() {
+            Ok(stored) => stored,
+            Err(error) => {
+                state.record_storage_result(Err(error));
+                None
+            }
+        };
+        if let Some(session) = stored {
+            // Trust an unexpired token immediately (offline grace); it is
+            // verified against the backend right after launch in `start`. The
+            // cached entitlement decides premium access until the server answers.
+            if session_usable(&session) {
+                state.authenticated.store(true, Ordering::Relaxed);
+            }
+            lock(&state.premium).update(session.premium_proof(), now_ms(), Instant::now());
+            *lock(&state.user) = session.user.clone();
+            *lock(&state.entitlement) = session.entitlement.clone();
+            *lock(&state.session) = Some(session);
+            state.sync_gate();
+        }
+        state
+    }
+
+    /// The gate shared with the hotkey tap: `true` while signed in AND
+    /// core-enabled. Maintained by [`AuthState::sync_gate`].
+    pub fn gate(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.dictation_gate)
+    }
+
+    pub fn is_authenticated(&self) -> bool {
+        self.authenticated.load(Ordering::Relaxed)
+    }
+
+    /// Recompute core access; legacy trial deadlines never close this gate.
+    fn sync_gate(&self) -> bool {
+        let entitled = compute_entitled(lock(&self.entitlement).as_ref(), now_ms());
+        self.dictation_gate
+            .store(self.is_authenticated() && entitled, Ordering::Relaxed);
+        entitled
+    }
+
+    pub fn capabilities(&self) -> Capabilities {
+        let _guard = lock(&self.generation);
+        self.current_capabilities()
+    }
+
+    /// The backend address and bearer token for a request made on the user's
+    /// behalf (cloud transcription), or `None` while signed out or when the
+    /// stored token is about to expire. The token is returned, never logged.
+    pub(crate) fn backend_session(&self) -> Option<(String, String)> {
+        if !self.is_authenticated() {
+            return None;
+        }
+        let (_, session) = self.snapshot()?;
+        session_usable(&session).then(|| (backend_url(), session.token))
+    }
+
+    /// The owner's `KEEBYE_DEV_PRO` override, while signed in.
+    fn dev_pro_active(&self) -> bool {
+        self.dev_pro.load(Ordering::Relaxed) && self.is_authenticated()
+    }
+
+    /// A stable identifier of the signed-in account for derived, non-reversible
+    /// codes (the referral link): the backend id, else the email.
+    pub fn account_key(&self) -> Option<String> {
+        if !self.is_authenticated() {
+            return None;
+        }
+        lock(&self.user)
+            .as_ref()
+            .map(|user| user.id.clone().unwrap_or_else(|| user.email.clone()))
+    }
+
+    fn current_capabilities(&self) -> Capabilities {
+        let entitlement = lock(&self.entitlement);
+        let verified =
+            if self.is_authenticated() && lock(&self.premium).valid(now_ms(), Instant::now()) {
+                entitlement.as_ref().map(|e| e.status.as_str())
+            } else {
+                None
+            };
+        Capabilities::for_status(effective_status(verified, self.dev_pro_active()))
+    }
+
+    fn dto(&self) -> AuthStateDto {
+        let _guard = lock(&self.generation);
+        self.dto_locked()
+    }
+
+    /// Call under generation so an expiry notification cannot race a fresh login.
+    fn event_dto(&self, only_changed: bool) -> Option<AuthStateDto> {
+        let _guard = lock(&self.generation);
+        let dto = self.dto_locked();
+        let mut published = lock(&self.published_capabilities);
+        if only_changed && *published == Some(dto.capabilities) {
+            return None;
+        }
+        *published = Some(dto.capabilities);
+        Some(dto)
+    }
+
+    fn dto_locked(&self) -> AuthStateDto {
+        // Release each mutex guard into a local *before* building the
+        // struct. Reading `self.entitlement` in two fields of one struct
+        // literal takes the lock twice in a single expression: the first
+        // guard is a temporary that lives to the end of this block, and
+        // `std::sync::Mutex` is not reentrant, so the second read blocks this
+        // thread forever and strands the mutex for the upkeep loop and every
+        // later `auth_get_state`.
+        // The account id stays in the main process.
+        let user = lock(&self.user)
+            .clone()
+            .map(|user| UserProfile { id: None, ..user });
+        let mut entitlement = lock(&self.entitlement).clone();
+        let authenticated = self.is_authenticated();
+        let capabilities = self.current_capabilities();
+        let premium_valid_until_ms = lock(&self.premium).valid_until_ms();
+        let dev_pro = self.dev_pro_active();
+        let premium_verification_required = !dev_pro
+            && authenticated
+            && entitlement.as_ref().is_some_and(|e| e.status == "pro")
+            && !capabilities.canary;
+        let plan_label = plan_label(
+            entitlement.as_ref().map(|e| e.status.as_str()),
+            premium_verification_required,
+            dev_pro,
+        );
+        if dev_pro {
+            // Display copy only: the stored entitlement is untouched.
+            entitlement = Some(Entitlement {
+                app: Some("keebye".into()),
+                expires_at_ms: None,
+                status: "pro".into(),
+                trial_ends_at_ms: None,
+                trial_days: None,
+            });
+        }
+        AuthStateDto {
+            authenticated,
+            user,
+            capabilities,
+            plan_label,
+            premium_valid_until_ms,
+            premium_verification_required,
+            storage_error: lock(&self.storage_error).clone(),
+            entitled: compute_entitled(entitlement.as_ref(), now_ms()),
+            entitlement,
+        }
+    }
+
+    fn issue_state_nonce(&self) -> String {
+        let mut generation = lock(&self.generation);
+        *generation += 1;
+        lock(&self.pending_states).clear();
+        *lock(&self.login_active) = Some(Instant::now());
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let mut pending = lock(&self.pending_states);
+        pending.retain(|(_, at)| at.elapsed() < STATE_TTL);
+        pending.push((nonce.clone(), Instant::now()));
+        nonce
+    }
+
+    fn cancel_login(&self) {
+        self.cancel_login_generation(None);
+    }
+
+    fn cancel_login_generation(&self, expected: Option<u64>) -> bool {
+        let mut generation = lock(&self.generation);
+        if expected.is_some_and(|expected| expected != *generation) {
+            return false;
+        }
+        *generation += 1;
+        lock(&self.pending_states).clear();
+        *lock(&self.login_active) = None;
+        true
+    }
+
+    fn begin_login(&self, nonce: &str) -> Option<u64> {
+        let generation = lock(&self.generation);
+        if !self.consume_state_nonce(nonce) {
+            return None;
+        }
+        // A nonce accepted near its deadline still owns its verification flight.
+        *lock(&self.login_active) = Some(Instant::now());
+        Some(*generation)
+    }
+
+    fn snapshot(&self) -> Option<(u64, StoredSession)> {
+        let generation = lock(&self.generation);
+        lock(&self.session)
+            .clone()
+            .map(|session| (*generation, session))
+    }
+
+    fn login_in_progress(&self) -> bool {
+        lock(&self.login_active).is_some_and(|at| at.elapsed() < STATE_TTL)
+    }
+
+    fn background_snapshot(&self) -> Option<(BackgroundFlight<'_>, u64, StoredSession)> {
+        let generation = lock(&self.generation);
+        if self.login_in_progress() {
+            return None;
+        }
+        let session = lock(&self.session).clone()?;
+        self.background_busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
+        Some((
+            BackgroundFlight(&self.background_busy),
+            *generation,
+            session,
+        ))
+    }
+
+    async fn sync_background(
+        &self,
+        base: &str,
+        persist: impl FnOnce(Option<&StoredSession>) -> Result<(), String>,
+    ) -> bool {
+        let Some((_flight, generation, session)) = self.background_snapshot() else {
+            return false;
+        };
+        let result = if !self.is_authenticated() || needs_refresh(session.expires_at_ms, now_ms()) {
+            recovered_session(base, session).await
+        } else {
+            profiled_session(base, session).await
+        };
+        self.finish_request(generation, result, persist)
+    }
+
+    fn record_storage_result(&self, result: Result<(), String>) {
+        *lock(&self.storage_error) = result.err();
+    }
+
+    /// Called under the generation lock, which serializes persistence and memory.
+    fn write_session(
+        &self,
+        session: StoredSession,
+        authenticated: bool,
+        save: impl FnOnce(&StoredSession) -> Result<(), String>,
+    ) {
+        self.record_storage_result(save(&session));
+        lock(&self.premium).update(session.premium_proof(), now_ms(), Instant::now());
+        *lock(&self.user) = session.user.clone();
+        *lock(&self.entitlement) = session.entitlement.clone();
+        *lock(&self.session) = Some(session);
+        self.authenticated.store(authenticated, Ordering::Relaxed);
+        self.sync_gate();
+    }
+
+    /// Guard the whole write, including slow keychain I/O, against logout and
+    /// account replacement. The injected writer keeps lifecycle tests isolated.
+    fn install(
+        &self,
+        expected: u64,
+        session: StoredSession,
+        authenticated: bool,
+        save: impl FnOnce(&StoredSession) -> Result<(), String>,
+    ) -> bool {
+        let mut generation = lock(&self.generation);
+        if *generation != expected {
+            return false;
+        }
+        self.write_session(session, authenticated, save);
+        *generation += 1;
+        lock(&self.pending_states).clear();
+        *lock(&self.login_active) = None;
+        true
+    }
+
+    fn finish_request(
+        &self,
+        expected: u64,
+        result: Result<StoredSession, AuthError>,
+        persist: impl FnOnce(Option<&StoredSession>) -> Result<(), String>,
+    ) -> bool {
+        match result {
+            Ok(session) => {
+                let generation = lock(&self.generation);
+                if *generation != expected || self.login_in_progress() {
+                    return false;
+                }
+                // Routine success keeps the session identity and browser nonces.
+                // The single-flight guard prevents stale token/profile overwrites.
+                self.write_session(session, true, |session| persist(Some(session)));
+                true
+            }
+            Err(AuthError::Unauthorized) => self.clear(Some(expected), || persist(None)),
+            Err(AuthError::Transient(e)) => {
+                eprintln!("keebye: auth request deferred: {e}");
+                false
+            }
+        }
+    }
+
+    fn clear(&self, expected: Option<u64>, clear: impl FnOnce() -> Result<(), String>) -> bool {
+        let mut generation = lock(&self.generation);
+        if expected.is_some_and(|expected| expected != *generation || self.login_in_progress()) {
+            return false;
+        }
+        *generation += 1;
+        lock(&self.pending_states).clear();
+        self.authenticated.store(false, Ordering::Relaxed);
+        *lock(&self.session) = None;
+        *lock(&self.user) = None;
+        *lock(&self.entitlement) = None;
+        *lock(&self.premium) = PremiumLease::default();
+        self.sync_gate();
+        *lock(&self.login_active) = None;
+        self.record_storage_result(clear());
+        true
+    }
+
+    /// Consume a callback `state` nonce: true only for a known, unexpired one,
+    /// and never twice.
+    fn consume_state_nonce(&self, nonce: &str) -> bool {
+        let mut pending = lock(&self.pending_states);
+        let before = pending.len();
+        pending.retain(|(n, at)| n != nonce || at.elapsed() >= STATE_TTL);
+        // Removed exactly the fresh entry ⇒ it existed and was unexpired.
+        let consumed = pending.len() < before;
+        pending.retain(|(_, at)| at.elapsed() < STATE_TTL);
+        consumed
+    }
+}
+
+/// Poisoning-tolerant lock, matching the app_state convention.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match m.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keychain
+// ---------------------------------------------------------------------------
+
+fn keychain_entry() -> Option<keyring::Entry> {
+    match keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+        Ok(e) => Some(e),
+        Err(e) => {
+            eprintln!("keebye: keychain unavailable: {e}");
+            None
+        }
+    }
+}
+
+/// This override is compiled out of release builds and never falls back to
+/// real credentials if a debug store operation fails.
+#[cfg(debug_assertions)]
+fn debug_storage_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("KEEBYE_AUTH_STORAGE_PATH").map(std::path::PathBuf::from)
+}
+
+#[cfg(debug_assertions)]
+fn debug_store_load(path: &std::path::Path) -> Result<Option<StoredSession>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| "Debug auth store is unreadable. Clear it and retry sign-in.".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("Could not read debug auth store. Check its path and retry.".into()),
+    }
+}
+
+#[cfg(debug_assertions)]
+fn debug_store_save(path: &std::path::Path, session: &StoredSession) -> Result<(), String> {
+    use std::io::Write;
+    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        let bytes = serde_json::to_vec(session)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result.map_err(|_| "Could not save debug auth store. Check its path and retry sign-in.".into())
+}
+
+#[cfg(debug_assertions)]
+fn debug_store_clear(path: &std::path::Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => {
+            Err("Could not remove debug auth store. Check its path and retry sign-out.".into())
+        }
+    }
+}
+
+fn keychain_load() -> Result<Option<StoredSession>, String> {
+    #[cfg(debug_assertions)]
+    if let Some(path) = debug_storage_path() {
+        return debug_store_load(&path);
+    }
+    let entry = keychain_entry().ok_or("Secure storage unavailable. Retry sign-in.")?;
+    match entry.get_password() {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|_| "Stored session is unreadable. Retry sign-in.".into()),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err("Could not read secure session storage. Retry sign-in.".into()),
+    }
+}
+
+fn keychain_save(session: &StoredSession) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    if let Some(path) = debug_storage_path() {
+        return debug_store_save(&path, session);
+    }
+    let entry = keychain_entry()
+        .ok_or("Secure storage unavailable. Retry sign-in to save this session.")?;
+    let json =
+        serde_json::to_string(session).map_err(|_| "Could not encode session.".to_string())?;
+    entry.set_password(&json).map_err(|_| {
+        "Session is active but could not be saved securely. Retry sign-in.".to_string()
+    })
+}
+
+fn keychain_clear() -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    if let Some(path) = debug_storage_path() {
+        return debug_store_clear(&path);
+    }
+    let entry = keychain_entry()
+        .ok_or("Secure storage unavailable. Retry sign-out to remove the saved session.")?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(
+            "Signed out here, but the saved session could not be removed. Retry sign-out.".into(),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Backend HTTP
+// ---------------------------------------------------------------------------
+
+/// Only `Unauthorized` (HTTP 401/403) ends a session; everything else —
+/// rate limits, server errors, no network — is `Transient` and keeps it.
+#[derive(Debug)]
+enum AuthError {
+    Unauthorized,
+    Transient(String),
+}
+
+fn classify_status(status: u16) -> Option<AuthError> {
+    match status {
+        200..=299 => None,
+        401 | 403 => Some(AuthError::Unauthorized),
+        other => Some(AuthError::Transient(format!(
+            "backend returned HTTP {other}"
+        ))),
+    }
+}
+
+fn http() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .expect("reqwest client")
+    })
+}
+
+/// The backend wraps responses in `{ success, data }`; unwrap `data` when
+/// present (callers unwrap `result.data || result`).
+fn unwrap_envelope(mut v: serde_json::Value) -> serde_json::Value {
+    match v.get_mut("data") {
+        Some(data) if data.is_object() => data.take(),
+        _ => v,
+    }
+}
+
+async fn request_json(req: reqwest::RequestBuilder) -> Result<serde_json::Value, AuthError> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| AuthError::Transient(format!("network error: {e}")))?;
+    if let Some(err) = classify_status(resp.status().as_u16()) {
+        return Err(err);
+    }
+    let v: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| AuthError::Transient(format!("bad response body: {e}")))?;
+    Ok(unwrap_envelope(v))
+}
+
+/// `POST /api/auth/verify` — confirm a freshly received JWT and get the user
+/// plus (for desktop tokens) the server-computed entitlement.
+async fn verify_token(token: &str) -> Result<(UserProfile, i64, Option<Entitlement>), AuthError> {
+    verify_token_at(&backend_url(), token).await
+}
+
+async fn verify_token_at(
+    base: &str,
+    token: &str,
+) -> Result<(UserProfile, i64, Option<Entitlement>), AuthError> {
+    let data = request_json(
+        http()
+            .post(format!("{base}/api/auth/verify"))
+            .bearer_auth(token),
+    )
+    .await?;
+    parse_verify(data)
+}
+
+fn parse_verify(
+    data: serde_json::Value,
+) -> Result<(UserProfile, i64, Option<Entitlement>), AuthError> {
+    let expires_at_ms = data
+        .get("expiresAt")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| AuthError::Transient("verify response missing expiresAt".into()))?;
+    let user: UserProfile = serde_json::from_value(data["user"].clone())
+        .map_err(|e| AuthError::Transient(format!("verify response missing user: {e}")))?;
+    Ok((user, expires_at_ms, parse_entitlement(&data)))
+}
+
+/// Optional by design: older backends (and non-trial apps) omit it, and a
+/// malformed or unscoped object keeps Free access but never grants premium.
+fn parse_entitlement(data: &serde_json::Value) -> Option<Entitlement> {
+    let value = data.get("entitlement")?;
+    if value.get("app").and_then(|app| app.as_str()) != Some("keebye") {
+        return None;
+    }
+    serde_json::from_value(value.clone()).ok()
+}
+
+/// `POST /api/geekbye/auth/refresh` — the backend re-issues from the current
+/// access token (no separate refresh token in this scheme).
+async fn refresh_token_at(base: &str, token: &str) -> Result<StoredSession, AuthError> {
+    let data = request_json(
+        http()
+            .post(format!("{base}/api/geekbye/auth/refresh"))
+            .json(&serde_json::json!({ "token": token })),
+    )
+    .await?;
+    let token = data
+        .get("token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AuthError::Transient("refresh response missing token".into()))?;
+    let expires_at_ms = data
+        .get("expiresAt")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| AuthError::Transient("refresh response missing expiresAt".into()))?;
+    Ok(StoredSession {
+        premium_verified_at_ms: None,
+        token: token.into(),
+        expires_at_ms,
+        entitlement: None,
+        user: None,
+    })
+}
+
+/// `GET /api/user/me` — profile incl. the current `plan`, plus (for desktop
+/// tokens) the entitlement.
+async fn fetch_profile_at(
+    base: &str,
+    token: &str,
+) -> Result<(UserProfile, Option<Entitlement>), AuthError> {
+    let data = request_json(http().get(format!("{base}/api/user/me")).bearer_auth(token)).await?;
+    let user: UserProfile = serde_json::from_value(data["user"].clone())
+        .map_err(|e| AuthError::Transient(format!("profile response missing user: {e}")))?;
+    Ok((user, parse_entitlement(&data)))
+}
+
+// ---------------------------------------------------------------------------
+// Deep-link callback
+// ---------------------------------------------------------------------------
+
+/// Validated params of `keebye://auth/callback?…`.
+#[derive(Debug, PartialEq)]
+struct AuthCallback {
+    token: String,
+    email: String,
+    name: Option<String>,
+    state: String,
+}
+
+/// Parse and shape-check the callback URL: required params, three-segment
+/// JWT, plausible email.
+fn parse_callback(raw: &str) -> Result<AuthCallback, String> {
+    let url = Url::parse(raw).map_err(|e| format!("unparseable callback URL: {e}"))?;
+    if url.scheme() != "keebye" || url.host_str() != Some("auth") || url.path() != "/callback" {
+        return Err("not an auth callback URL".into());
+    }
+    let mut token = None;
+    let mut email = None;
+    let mut name = None;
+    let mut state = None;
+    for (k, v) in url.query_pairs() {
+        let v = v.into_owned();
+        match k.as_ref() {
+            "token" => token = Some(v),
+            "email" => email = Some(v),
+            "name" => name = Some(v),
+            "state" => state = Some(v),
+            _ => {}
+        }
+    }
+    let token = token
+        .filter(|t| jwt_shaped(t))
+        .ok_or("missing or malformed token")?;
+    let email = email
+        .filter(|e| e.contains('@') && e.len() >= 3)
+        .ok_or("missing or malformed email")?;
+    let state = state.filter(|s| !s.is_empty()).ok_or("missing state")?;
+    Ok(AuthCallback {
+        token,
+        email,
+        name: name.filter(|n| !n.is_empty()),
+        state,
+    })
+}
+
+fn jwt_shaped(token: &str) -> bool {
+    let segments: Vec<&str> = token.split('.').collect();
+    segments.len() == 3 && segments.iter().all(|s| !s.is_empty())
+}
+
+/// Handle a `keebye://` URL delivered by the deep-link plugin. Validates the
+/// CSRF nonce, verifies the token with the backend, then flips the app to the
+/// signed-in state.
+pub fn handle_deep_link(app: &AppHandle, raw: &str) {
+    let callback = match parse_callback(raw) {
+        Ok(cb) => cb,
+        Err(e) => {
+            eprintln!("keebye: rejected auth callback: {e}");
+            notify_login_error(app, "Sign-in link was invalid. Please try again.");
+            return;
+        }
+    };
+    let state = app.state::<AuthState>();
+    let Some(generation) = state.begin_login(&callback.state) else {
+        eprintln!("keebye: rejected auth callback: unknown or expired state nonce");
+        notify_login_error(app, "Sign-in expired. Please try again.");
+        return;
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match verify_token(&callback.token).await {
+            Ok((user, expires_at_ms, entitlement)) => {
+                let session = StoredSession {
+                    premium_verified_at_ms: None,
+                    token: callback.token,
+                    expires_at_ms,
+                    entitlement,
+                    user: Some(user),
+                };
+                // Token verification authenticates the identity; premium needs the
+                // current product-scoped profile, not entitlement claims in a token.
+                let session = match profiled_session(&backend_url(), session.clone()).await {
+                    Ok(verified) => verified,
+                    Err(AuthError::Unauthorized) => {
+                        if app
+                            .state::<AuthState>()
+                            .cancel_login_generation(Some(generation))
+                        {
+                            notify_login_error(&app, "Sign-in was rejected. Please try again.");
+                        }
+                        return;
+                    }
+                    Err(AuthError::Transient(_)) => session,
+                };
+                apply_session(&app, generation, session);
+            }
+            Err(AuthError::Unauthorized) => {
+                if !app
+                    .state::<AuthState>()
+                    .cancel_login_generation(Some(generation))
+                {
+                    return;
+                }
+                notify_login_error(&app, "Sign-in was rejected. Please try again.");
+            }
+            Err(AuthError::Transient(e)) => {
+                if !app
+                    .state::<AuthState>()
+                    .cancel_login_generation(Some(generation))
+                {
+                    return;
+                }
+                eprintln!("keebye: sign-in verify failed: {e}");
+                notify_login_error(
+                    &app,
+                    "Could not reach the sign-in server. Check your connection and try again.",
+                );
+            }
+        }
+    });
+}
+
+#[derive(Debug, PartialEq)]
+enum AuthDestination {
+    Settings,
+    Login,
+    SignedIn,
+}
+
+fn auth_destination(dto: &AuthStateDto) -> AuthDestination {
+    if dto.storage_error.is_some() {
+        AuthDestination::Settings
+    } else if dto.authenticated {
+        AuthDestination::SignedIn
+    } else {
+        AuthDestination::Login
+    }
+}
+
+/// Commit a verified login only while its originating generation is current.
+fn apply_session(app: &AppHandle, generation: u64, session: StoredSession) {
+    if app
+        .state::<AuthState>()
+        .install(generation, session, true, keychain_save)
+    {
+        emit_auth_state(app);
+        on_signed_in(app);
+    }
+}
+
+/// Close the login window and continue to onboarding (first run) or normal
+/// tray operation. Window work must happen on the main thread.
+fn on_signed_in(app: &AppHandle) {
+    // Safe to hop straight to the main thread without the `spawn`-first guard
+    // its siblings use (`show_login`, `windows::show_deferred`): every caller
+    // path reaches here from `apply_session`, which only ever runs on a tokio
+    // thread, so `run_on_main_thread` queues rather than running inline. If
+    // this ever becomes reachable from an event listener, add the guard —
+    // creating a webview inside an emit deadlocks.
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !handle.state::<AuthState>().is_authenticated() {
+            return;
+        }
+        if let Some(win) = handle.get_webview_window(crate::windows::LOGIN) {
+            let _ = win.close();
+        }
+        if auth_destination(&handle.state::<AuthState>().dto()) == AuthDestination::Settings {
+            crate::windows::show_settings_deferred(&handle);
+            return;
+        }
+        if !handle
+            .state::<crate::app_state::AppState>()
+            .onboarding_done()
+        {
+            if let Err(e) = crate::windows::show_onboarding(&handle) {
+                eprintln!("keebye: failed to open onboarding after sign-in: {e}");
+            }
+        } else {
+            repair_permissions_if_needed(&handle);
+        }
+    });
+}
+
+/// Reopen the onboarding window as a permissions-repair surface when a grant
+/// is missing after onboarding was already completed — e.g. a reinstall or an
+/// app update whose changed code signature invalidated the TCC rows, which
+/// otherwise leaves the hotkey silently dead (macOS won't re-prompt on its
+/// own when a stale grant entry exists).
+///
+/// No-op while signed out (the login window owns the screen; the post-sign-in
+/// path re-runs this) or before onboarding has ever completed (the first-run
+/// wizard already handles the grants). Safe to call from event listeners: the
+/// window hop mirrors `show_login` (async-runtime turn, then main thread).
+pub(crate) fn repair_permissions_if_needed(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if !handle.state::<AuthState>().is_authenticated() {
+            return;
+        }
+        if !handle
+            .state::<crate::app_state::AppState>()
+            .onboarding_done()
+        {
+            return;
+        }
+        if crate::app_state::permissions_status().await.all_granted() {
+            return;
+        }
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            // The permission check above awaited; if the session expired in
+            // that gap (sign-out, background 401), don't pop the repair
+            // window over the login window that expire_session just showed.
+            if !h.state::<AuthState>().is_authenticated() {
+                return;
+            }
+            if let Err(e) = crate::windows::show_onboarding(&h) {
+                eprintln!("keebye: failed to open permissions-repair window: {e}");
+            }
+        });
+    });
+}
+
+/// End the session (sign-out or definitive 401/403): clear everything and put
+/// the login window back up — sign-in is required to use the app.
+fn expire_session(app: &AppHandle) {
+    expire_generation(app, None);
+}
+
+fn expire_generation(app: &AppHandle, expected: Option<u64>) {
+    if app.state::<AuthState>().clear(expected, keychain_clear) {
+        emit_auth_state(app);
+        show_login(app);
+    }
+}
+
+fn emit_auth_state(app: &AppHandle) {
+    if let Some(dto) = app.state::<AuthState>().event_dto(false) {
+        let _ = app.emit("auth-state-changed", dto);
+    }
+}
+
+/// Surface a sign-in failure. The login window may have been closed during the
+/// browser round-trip, so re-show it first — without a window the error event
+/// has no listener and the failure would be invisible. (If the window is only
+/// now being created the message can lose the race with its page load; it then
+/// falls back to the default sign-in buttons, which is still visible feedback.)
+fn notify_login_error(app: &AppHandle, message: &str) {
+    // A rejected callback while a session is already active — a stale link
+    // replayed by the browser on restore, or a stray/malicious URL — must not
+    // yank a signed-in user to the login window. The rejection is already
+    // logged at the call site; there is nothing for the user to fix.
+    if app.state::<AuthState>().is_authenticated() {
+        return;
+    }
+    show_login(app);
+    let _ = app.emit(
+        "login-error",
+        ErrorPayload {
+            message: message.into(),
+        },
+    );
+}
+
+pub(crate) fn show_login(app: &AppHandle) {
+    // Never create the window inline. This is reachable from inside an event
+    // emit on the main thread (the deep-link callback, the `open-login`
+    // listener), where `run_on_main_thread` runs its closure immediately and
+    // webview creation can deadlock against a concurrent `emit_auth_state`
+    // from a tokio thread taking the same manager locks in the opposite
+    // order (observed as a hard main-thread hang). Hopping through the async
+    // runtime queues the creation as its own event-loop turn instead.
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if h.state::<AuthState>().is_authenticated() {
+                return;
+            }
+            if let Err(e) = crate::windows::show_login(&h) {
+                eprintln!("keebye: failed to open login window: {e}");
+            }
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Launch + background upkeep
+// ---------------------------------------------------------------------------
+
+/// Decide the launch window (login vs onboarding), validate any stored session
+/// against the backend, and start the refresh/profile loop. Call once from
+/// `setup` after both `AuthState` and `AppState` are managed.
+pub fn start(app: &AppHandle) {
+    let state = app.state::<AuthState>();
+    let stored = state.snapshot();
+
+    if auth_destination(&state.dto()) == AuthDestination::Settings {
+        crate::windows::show_settings_deferred(app);
+        spawn_upkeep(app.clone());
+        return;
+    }
+
+    // Core access depends only on the authenticated session.
+    enforce_entitlement(app);
+
+    if state.is_authenticated() {
+        // Signed in from the keychain (or dev bypass): normal launch path.
+        if !app.state::<crate::app_state::AppState>().onboarding_done() {
+            if let Err(e) = crate::windows::show_onboarding(app) {
+                eprintln!("keebye: failed to open onboarding: {e}");
+            }
+        } else {
+            // Onboarding done but a permission may have been lost since (fresh
+            // reinstall, update that re-signed the app): reopen the wizard as
+            // a repair surface instead of leaving the hotkey silently dead.
+            repair_permissions_if_needed(app);
+        }
+        // Confirm the trusted-for-now session in the background; a definitive
+        // rejection signs out, anything transient keeps the offline grace.
+        if stored.is_some() && !dev_bypass() {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                sync_background(&app).await;
+            });
+        }
+    } else if stored.is_some() {
+        // A stored-but-expired token: show login now, but try a refresh in
+        // the background; on a transient failure the session is kept and the
+        // upkeep loop keeps retrying (offline grace) — the user signs in
+        // automatically once the backend is reachable again.
+        let task_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            sync_background(&task_app).await;
+        });
+        show_login(app);
+    } else {
+        show_login(app);
+    }
+
+    spawn_upkeep(app.clone());
+}
+
+/// Refresh a stored-but-expired session. Success flips the app to signed in;
+/// a definitive rejection drops the stored session; a transient failure keeps
+/// it for a later retry (offline grace).
+async fn recovered_session(base: &str, session: StoredSession) -> Result<StoredSession, AuthError> {
+    let mut refreshed = refreshed_session(base, session).await?;
+    match fetch_profile_at(base, &refreshed.token).await {
+        Ok((user, entitlement)) => {
+            refreshed.set_verified_profile(user, entitlement);
+        }
+        Err(AuthError::Unauthorized) => return Err(AuthError::Unauthorized),
+        Err(AuthError::Transient(_)) => {}
+    }
+    Ok(refreshed)
+}
+
+async fn refreshed_session(base: &str, session: StoredSession) -> Result<StoredSession, AuthError> {
+    let mut refreshed = refresh_token_at(base, &session.token).await?;
+    refreshed.user = session.user;
+    refreshed.entitlement = session.entitlement;
+    refreshed.premium_verified_at_ms = session.premium_verified_at_ms;
+    Ok(refreshed)
+}
+
+async fn profiled_session(
+    base: &str,
+    mut session: StoredSession,
+) -> Result<StoredSession, AuthError> {
+    let (user, entitlement) = fetch_profile_at(base, &session.token).await?;
+    // A successful unscoped/Free response removes cached premium immediately.
+    session.set_verified_profile(user, entitlement);
+    Ok(session)
+}
+
+fn persist_session(session: Option<&StoredSession>) -> Result<(), String> {
+    match session {
+        Some(session) => keychain_save(session),
+        None => keychain_clear(),
+    }
+}
+
+async fn sync_background(app: &AppHandle) {
+    let was_authenticated = app.state::<AuthState>().is_authenticated();
+    if app
+        .state::<AuthState>()
+        .sync_background(&backend_url(), persist_session)
+        .await
+    {
+        emit_auth_state(app);
+        if app.state::<AuthState>().dto().storage_error.is_some() {
+            crate::windows::show_settings_deferred(app);
+        } else if !app.state::<AuthState>().is_authenticated() {
+            show_login(app);
+        } else if !was_authenticated {
+            on_signed_in(app);
+        }
+    }
+}
+
+fn enforce_entitlement(app: &AppHandle) {
+    let state = app.state::<AuthState>();
+    {
+        let _guard = lock(&state.generation);
+        state.sync_gate();
+    }
+    // Expired premium changes effective engines without closing the Free gate.
+    if let Some(dto) = state.event_dto(true) {
+        let _ = app.emit("auth-state-changed", dto);
+    }
+}
+
+/// Minute tick: refresh the token ahead of expiry; re-fetch the profile (plan
+/// changes) every ~10 minutes.
+fn spawn_upkeep(app: AppHandle) {
+    if dev_bypass() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let mut ticks: u32 = 0;
+        loop {
+            tokio::time::sleep(TICK).await;
+            ticks = ticks.wrapping_add(1);
+            // Keep the hotkey gate synchronized with authentication.
+            enforce_entitlement(&app);
+            let Some((_, session)) = app.state::<AuthState>().snapshot() else {
+                continue;
+            };
+            if !app.state::<AuthState>().is_authenticated()
+                || needs_refresh(session.expires_at_ms, now_ms())
+                || ticks % PROFILE_REFRESH_TICKS == 0
+            {
+                sync_background(&app).await;
+            }
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+/// Current auth snapshot for the UI. Also kicks a background profile refresh
+/// so a plan change shows up.
+#[tauri::command]
+pub fn auth_get_state(app: AppHandle, state: tauri::State<'_, AuthState>) -> AuthStateDto {
+    if state.is_authenticated() && !dev_bypass() {
+        if state.snapshot().is_some() {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                sync_background(&app).await;
+            });
+        }
+    }
+    state.dto()
+}
+
+/// Open a page on the hosted site (terms, privacy, pricing) in the system
+/// browser. Lives here so the `KEEBYE_FRONTEND_URL` dev override applies to
+/// every outbound link, not just the login page.
+#[tauri::command]
+pub fn auth_open_site(app: AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(format!("{}{path}", frontend_url()), None::<&str>)
+        .map_err(|e| format!("could not open browser: {e}"))
+}
+
+/// Open the hosted login page in the system browser with a fresh state nonce.
+/// `method` preselects the provider (`google` | `otp`).
+#[tauri::command]
+pub fn auth_open_login(
+    app: AppHandle,
+    state: tauri::State<'_, AuthState>,
+    method: Option<String>,
+) -> Result<(), String> {
+    let nonce = state.issue_state_nonce();
+    let mut url = format!(
+        "{}/auth/desktop?source=desktop&state={nonce}",
+        frontend_url()
+    );
+    if let Some(method) = method {
+        url.push_str(&format!("&method={method}"));
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| format!("could not open browser: {e}"))
+}
+
+/// Cancel browser login and any in-flight completion, preserving an active session.
+#[tauri::command]
+pub fn auth_cancel_login(app: AppHandle, state: tauri::State<'_, AuthState>) {
+    state.cancel_login();
+    emit_auth_state(&app);
+}
+
+/// Sign out: clear the session and show the login window.
+#[tauri::command]
+pub fn auth_logout(app: AppHandle) {
+    expire_session(&app);
+}
+
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build an [`AuthState`] directly, bypassing [`AuthState::new`] so the
+    /// test never touches the real Keychain.
+    fn state_with_entitlement(e: Option<Entitlement>) -> AuthState {
+        AuthState {
+            premium: Mutex::new(PremiumLease::default()),
+            published_capabilities: Mutex::new(None),
+            authenticated: Arc::new(AtomicBool::new(true)),
+            dictation_gate: Arc::new(AtomicBool::new(true)),
+            session: Mutex::new(None),
+            user: Mutex::new(Some(UserProfile {
+                id: None,
+                email: "a@b.c".into(),
+                name: None,
+                plan: "pro".into(),
+            })),
+            entitlement: Mutex::new(e),
+            generation: Mutex::new(0),
+            storage_error: Mutex::new(None),
+            login_active: Mutex::new(None),
+            background_busy: AtomicBool::new(false),
+            pending_states: Mutex::new(Vec::new()),
+            dev_pro: AtomicBool::new(false),
+        }
+    }
+
+    /// Run `dto` on a detached thread and give up after `DTO_TIMEOUT`.
+    ///
+    /// A deadlocked `dto` never returns, so calling it inline (or joining the
+    /// worker) would hang the whole test binary instead of failing it. The
+    /// stranded thread dies with the process when the run ends.
+    fn dto_within_timeout(state: AuthState) -> AuthStateDto {
+        const DTO_TIMEOUT: Duration = Duration::from_secs(5);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(state.dto());
+        });
+        rx.recv_timeout(DTO_TIMEOUT)
+            .expect("dto() deadlocked: it takes the same mutex twice in one expression")
+    }
+
+    /// `dto` is the settings window's first call (via `auth_get_state`) and
+    /// also runs on the upkeep thread every minute. Reading one of its `Mutex`
+    /// fields twice inside the returned struct literal self-deadlocks — the
+    /// guards are temporaries that live to the end of the block, and
+    /// `std::sync::Mutex` is not reentrant — which hangs the caller *and*
+    /// strands the mutex for every other thread.
+    #[test]
+    fn dto_takes_each_lock_once_and_never_deadlocks() {
+        let dto = dto_within_timeout(state_with_entitlement(Some(Entitlement {
+            app: Some("keebye".into()),
+            expires_at_ms: None,
+            status: "pro".into(),
+            trial_ends_at_ms: None,
+            trial_days: None,
+        })));
+        assert!(dto.authenticated);
+        assert!(dto.entitled);
+        assert!(dto.entitlement.is_some());
+        assert_eq!(dto.user.map(|u| u.email).as_deref(), Some("a@b.c"));
+    }
+
+    /// The snapshot must still carry the entitlement it derived `entitled`
+    /// from — dropping one of the two reads would clear the deadlock but lie
+    /// to the Account card.
+    #[test]
+    fn dto_reports_entitlement_and_derived_flag_together() {
+        let dto = dto_within_timeout(state_with_entitlement(Some(Entitlement {
+            app: Some("keebye".into()),
+            expires_at_ms: None,
+            status: "trial_expired".into(),
+            trial_ends_at_ms: None,
+            trial_days: None,
+        })));
+        assert!(dto.entitled);
+        assert_eq!(
+            dto.entitlement.map(|e| e.status).as_deref(),
+            Some("trial_expired")
+        );
+    }
+
+    fn free_entitlement() -> Entitlement {
+        Entitlement {
+            app: Some("keebye".into()),
+            expires_at_ms: None,
+            status: "free".into(),
+            trial_ends_at_ms: None,
+            trial_days: None,
+        }
+    }
+
+    #[test]
+    fn dev_pro_override_reads_as_pro_in_memory_only() {
+        let state = state_with_entitlement(Some(free_entitlement()));
+        state.dev_pro.store(true, Ordering::Relaxed);
+        let caps = state.capabilities();
+        assert!(caps.canary && caps.local_llm && caps.ai_factory);
+        assert!(caps.terminal_mode && caps.agent_tools);
+        let dto = state.dto();
+        assert_eq!(dto.plan_label, "Pro (dev)");
+        assert!(!dto.premium_verification_required);
+        assert_eq!(
+            dto.entitlement.as_ref().map(|e| e.status.as_str()),
+            Some("pro")
+        );
+        // Nothing stored changes: the cached entitlement and session stay as the
+        // server left them, so nothing can persist or be sent.
+        assert_eq!(lock(&state.entitlement).as_ref().unwrap().status, "free");
+        assert!(lock(&state.session).is_none());
+    }
+
+    #[test]
+    fn dev_pro_override_needs_a_signed_in_account() {
+        let state = state_with_entitlement(Some(free_entitlement()));
+        state.dev_pro.store(true, Ordering::Relaxed);
+        state.authenticated.store(false, Ordering::Relaxed);
+        assert_eq!(state.capabilities(), Capabilities::default());
+        assert_eq!(state.dto().plan_label, "Free");
+    }
+
+    #[test]
+    fn plan_label_without_override_follows_the_entitlement() {
+        let state = state_with_entitlement(Some(free_entitlement()));
+        assert_eq!(state.dto().plan_label, "Free");
+        assert!(!state.capabilities().ai_factory);
+    }
+
+    #[test]
+    fn account_id_is_kept_for_referral_but_never_sent_to_the_ui() {
+        let (user, _, _) = parse_verify(serde_json::json!({
+            "user": { "id": "u-42", "email": "a@b.c" },
+            "expiresAt": 1i64
+        }))
+        .unwrap();
+        assert_eq!(user.id.as_deref(), Some("u-42"));
+        let (numeric, _, _) = parse_verify(serde_json::json!({
+            "user": { "id": 42, "email": "a@b.c" },
+            "expiresAt": 1i64
+        }))
+        .unwrap();
+        assert_eq!(numeric.id.as_deref(), Some("42"));
+        let state = state_with_entitlement(None);
+        *lock(&state.user) = Some(user);
+        assert_eq!(state.account_key().as_deref(), Some("u-42"));
+        let json = serde_json::to_value(state.dto()).unwrap();
+        assert!(json["user"].get("id").is_none(), "{json}");
+        assert_eq!(json["user"]["email"], "a@b.c");
+    }
+
+    #[test]
+    fn account_key_falls_back_to_email_and_is_none_when_signed_out() {
+        let state = state_with_entitlement(None);
+        assert_eq!(state.account_key().as_deref(), Some("a@b.c"));
+        state.authenticated.store(false, Ordering::Relaxed);
+        assert_eq!(state.account_key(), None);
+    }
+
+    /// No entitlement at all (older backend / offline first run) fails OPEN.
+    #[test]
+    fn dto_without_entitlement_stays_entitled() {
+        let dto = dto_within_timeout(state_with_entitlement(None));
+        assert!(dto.entitled);
+        assert!(dto.entitlement.is_none());
+    }
+
+    #[test]
+    fn callback_parses_and_percent_decodes() {
+        let cb = parse_callback(
+            "keebye://auth/callback?token=aa.bb.cc&userId=u1&email=teo%40example.com&name=Teo%20D&state=n1",
+        )
+        .unwrap();
+        assert_eq!(cb.token, "aa.bb.cc");
+        assert_eq!(cb.email, "teo@example.com");
+        assert_eq!(cb.name.as_deref(), Some("Teo D"));
+        assert_eq!(cb.state, "n1");
+    }
+
+    #[test]
+    fn callback_rejects_wrong_url() {
+        assert!(parse_callback("https://auth/callback?token=a.b.c&email=a@b&state=s").is_err());
+        assert!(parse_callback("keebye://other/callback?token=a.b.c&email=a@b&state=s").is_err());
+        assert!(parse_callback("not a url").is_err());
+    }
+
+    #[test]
+    fn callback_rejects_missing_or_malformed_params() {
+        // No token.
+        assert!(parse_callback("keebye://auth/callback?email=a@b.c&state=s").is_err());
+        // Token without three JWT segments.
+        assert!(parse_callback("keebye://auth/callback?token=abc&email=a@b.c&state=s").is_err());
+        assert!(parse_callback("keebye://auth/callback?token=a..c&email=a@b.c&state=s").is_err());
+        // Email without an @.
+        assert!(parse_callback("keebye://auth/callback?token=a.b.c&email=nope&state=s").is_err());
+        // Empty state.
+        assert!(parse_callback("keebye://auth/callback?token=a.b.c&email=a@b.c&state=").is_err());
+    }
+
+    fn bare_state() -> AuthState {
+        AuthState {
+            premium: Mutex::new(PremiumLease::default()),
+            published_capabilities: Mutex::new(None),
+            authenticated: Arc::new(AtomicBool::new(false)),
+            dictation_gate: Arc::new(AtomicBool::new(false)),
+            session: Mutex::new(None),
+            user: Mutex::new(None),
+            entitlement: Mutex::new(None),
+            generation: Mutex::new(0),
+            storage_error: Mutex::new(None),
+            login_active: Mutex::new(None),
+            background_busy: AtomicBool::new(false),
+            pending_states: Mutex::new(Vec::new()),
+            dev_pro: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn state_nonce_is_single_use() {
+        let state = bare_state();
+        let nonce = state.issue_state_nonce();
+        assert!(state.consume_state_nonce(&nonce));
+        assert!(!state.consume_state_nonce(&nonce));
+        assert!(!state.consume_state_nonce("never-issued"));
+    }
+
+    #[test]
+    fn state_nonce_expires() {
+        let state = bare_state();
+        lock(&state.pending_states).push((
+            "old".into(),
+            Instant::now() - STATE_TTL - Duration::from_secs(1),
+        ));
+        assert!(!state.consume_state_nonce("old"));
+    }
+
+    #[test]
+    fn envelope_unwraps_data_when_present() {
+        let wrapped: serde_json::Value =
+            serde_json::json!({ "success": true, "data": { "token": "t" } });
+        assert_eq!(
+            unwrap_envelope(wrapped),
+            serde_json::json!({ "token": "t" })
+        );
+        let bare = serde_json::json!({ "token": "t" });
+        assert_eq!(unwrap_envelope(bare.clone()), bare);
+    }
+
+    #[test]
+    fn verify_response_parses() {
+        let (user, exp, entitlement) = parse_verify(serde_json::json!({
+            "user": { "id": "u1", "email": "a@b.c", "name": "A", "plan": "pro", "role": "user" },
+            "expiresAt": 1_700_000_000_000i64
+        }))
+        .unwrap();
+        assert_eq!(user.email, "a@b.c");
+        assert_eq!(user.plan, "pro");
+        assert_eq!(exp, 1_700_000_000_000);
+        // No entitlement in the response (older backend) ⇒ None, not an error.
+        assert!(entitlement.is_none());
+        // Plan defaults to free when the backend omits it.
+        let (user, _, _) = parse_verify(serde_json::json!({
+            "user": { "email": "a@b.c" },
+            "expiresAt": 1i64
+        }))
+        .unwrap();
+        assert_eq!(user.plan, "free");
+        // Missing expiry is an error, never a silent default.
+        assert!(parse_verify(serde_json::json!({ "user": { "email": "a@b.c" } })).is_err());
+    }
+
+    #[test]
+    fn verify_response_carries_entitlement() {
+        let (_, _, entitlement) = parse_verify(serde_json::json!({
+            "user": { "email": "a@b.c" },
+            "expiresAt": 1i64,
+            "entitlement": {
+                "app": "keebye",
+                "status": "trialing",
+                "trialDays": 14,
+                "trialStartedAt": "2026-07-18T00:00:00.000Z",
+                "trialEndsAt": "2026-08-01T00:00:00.000Z",
+                "trialEndsAtMs": 1_785_542_400_000i64
+            }
+        }))
+        .unwrap();
+        let e = entitlement.expect("entitlement parsed");
+        assert_eq!(e.status, "trialing");
+        assert_eq!(e.trial_ends_at_ms, Some(1_785_542_400_000));
+        assert_eq!(e.trial_days, Some(14));
+        // A malformed entitlement degrades to None (fail-open), never an error.
+        let (_, _, entitlement) = parse_verify(serde_json::json!({
+            "user": { "email": "a@b.c" },
+            "expiresAt": 1i64,
+            "entitlement": "garbage"
+        }))
+        .unwrap();
+        assert!(entitlement.is_none());
+    }
+
+    #[test]
+    fn entitlement_gate_matrix() {
+        let now = 1_000_000i64;
+        let ent = |status: &str, ends: Option<i64>| Entitlement {
+            app: Some("keebye".into()),
+            expires_at_ms: None,
+            status: status.into(),
+            trial_ends_at_ms: ends,
+            trial_days: Some(14),
+        };
+        // Unknown ⇒ open (older backend, dev bypass, pre-update session).
+        assert!(compute_entitled(None, now));
+        assert!(compute_entitled(Some(&ent("pro", None)), now));
+        assert!(compute_entitled(Some(&ent("trialing", Some(now + 1))), now));
+        assert!(compute_entitled(Some(&ent("trialing", Some(now))), now));
+        assert!(compute_entitled(Some(&ent("trialing", Some(now - 1))), now));
+        // trialing without a deadline ⇒ open (server owns the truth).
+        assert!(compute_entitled(Some(&ent("trialing", None)), now));
+        assert!(compute_entitled(Some(&ent("trial_expired", None)), now));
+        // Desktop calls create the trial server-side; seeing this state here
+        // is an anomaly ⇒ fail open, next poll corrects it.
+        assert!(compute_entitled(Some(&ent("trial_not_started", None)), now));
+        // Forward-compat: unknown statuses never brick the app.
+        assert!(compute_entitled(
+            Some(&ent("some_future_status", None)),
+            now
+        ));
+    }
+
+    #[test]
+    fn stored_sessions_from_older_builds_still_deserialize() {
+        let legacy: StoredSession =
+            serde_json::from_str(r#"{"token":"a.b.c","expires_at_ms":123}"#).unwrap();
+        assert!(legacy.entitlement.is_none());
+        assert!(legacy.user.is_none());
+        // And round-trip with entitlement present.
+        let with_ent = StoredSession {
+            premium_verified_at_ms: None,
+            token: "a.b.c".into(),
+            expires_at_ms: 123,
+            user: None,
+            entitlement: Some(Entitlement {
+                app: Some("keebye".into()),
+                expires_at_ms: None,
+                status: "trialing".into(),
+                trial_ends_at_ms: Some(456),
+                trial_days: Some(14),
+            }),
+        };
+        let json = serde_json::to_string(&with_ent).unwrap();
+        let back: StoredSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.entitlement, with_ent.entitlement);
+    }
+
+    #[test]
+    fn only_401_and_403_end_the_session() {
+        assert!(classify_status(200).is_none());
+        assert!(matches!(
+            classify_status(401),
+            Some(AuthError::Unauthorized)
+        ));
+        assert!(matches!(
+            classify_status(403),
+            Some(AuthError::Unauthorized)
+        ));
+        assert!(matches!(
+            classify_status(429),
+            Some(AuthError::Transient(_))
+        ));
+        assert!(matches!(
+            classify_status(500),
+            Some(AuthError::Transient(_))
+        ));
+    }
+
+    #[test]
+    fn foreign_app_entitlement_never_grants_pro() {
+        assert!(parse_entitlement(&serde_json::json!({
+            "entitlement": { "app": "geekbye", "status": "pro" }
+        }))
+        .is_none());
+    }
+
+    #[test]
+    fn premium_requires_product_provenance_and_recent_profile() {
+        for app in [
+            serde_json::Value::Null,
+            serde_json::json!("geekbye"),
+            serde_json::json!(1),
+        ] {
+            assert!(parse_entitlement(
+                &serde_json::json!({"entitlement":{"app":app,"status":"pro"}})
+            )
+            .is_none());
+        }
+        assert!(parse_entitlement(&serde_json::json!({"entitlement":{"status":"pro"}})).is_none());
+        for variant in 0..4 {
+            let state = bare_state();
+            let mut session = cached_session();
+            match variant {
+                0 => session.entitlement.as_mut().unwrap().app = None,
+                1 => session.premium_verified_at_ms = None,
+                2 => session.premium_verified_at_ms = Some(now_ms() + 60_000),
+                _ => {
+                    session.premium_verified_at_ms =
+                        Some(now_ms() - crate::entitlements::PREMIUM_GRACE_MS)
+                }
+            }
+            state.install(0, session, true, |_| Ok(()));
+            assert_eq!(state.capabilities(), Capabilities::default());
+            assert!(state.dto().authenticated);
+            assert!(state.gate().load(Ordering::Relaxed));
+            assert!(state.dto().premium_verification_required);
+        }
+    }
+
+    #[test]
+    fn verified_profile_renews_legacy_cache_and_server_expiry_caps_dto() {
+        let mut session = cached_session();
+        session.premium_verified_at_ms = None;
+        let end = now_ms() + 60_000;
+        let entitlement = parse_entitlement(&serde_json::json!({
+            "entitlement": {"app":"keebye", "status":"pro", "expiresAtMs":end}
+        }))
+        .unwrap();
+        session.set_verified_profile(session.user.clone().unwrap(), Some(entitlement));
+        let encoded = serde_json::to_string(&session).unwrap();
+        let restored: StoredSession = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored.premium_proof(), session.premium_proof());
+        let state = bare_state();
+        assert!(state.install(0, restored, true, |_| Ok(())));
+        let dto = state.dto();
+        assert!(dto.capabilities.canary);
+        assert_eq!(dto.premium_valid_until_ms, Some(end));
+        assert!(!dto.premium_verification_required);
+        let json = serde_json::to_value(dto).unwrap();
+        assert_eq!(json["premium_valid_until_ms"], end);
+        assert_eq!(json["entitlement"]["app"], "keebye");
+        assert_eq!(json["entitlement"]["expiresAtMs"], end);
+        assert!(json.get("premium_verified_at_ms").is_none());
+    }
+
+    #[test]
+    fn expired_server_entitlement_never_grants_premium_even_after_fresh_profile() {
+        let mut session = cached_session();
+        let mut entitlement = session.entitlement.clone().unwrap();
+        entitlement.expires_at_ms = Some(now_ms() - 1);
+        session.set_verified_profile(session.user.clone().unwrap(), Some(entitlement));
+        let state = bare_state();
+        assert!(state.install(0, session, true, |_| Ok(())));
+        assert!(!state.capabilities().canary);
+        assert!(state.dto().authenticated && state.dto().entitled);
+    }
+
+    #[test]
+    fn expiry_emits_capability_change_once_and_keeps_free_access() {
+        let state = bare_state();
+        let session = cached_session();
+        let proof = session.premium_proof().unwrap();
+        state.install(0, session, true, |_| Ok(()));
+        assert!(state.event_dto(false).unwrap().capabilities.canary);
+        // Deterministically consume the runtime deadline before the upkeep poll.
+        assert!(!lock(&state.premium).valid(
+            now_ms(),
+            Instant::now() + Duration::from_millis(crate::entitlements::PREMIUM_GRACE_MS as u64)
+        ));
+        assert!(!state.capabilities().canary);
+        let expired = state.event_dto(true).unwrap();
+        assert!(!expired.capabilities.canary);
+        assert!(expired.authenticated && expired.entitled);
+        assert!(state.gate().load(Ordering::Relaxed));
+        assert!(state.event_dto(true).is_none());
+        // Reinstalling the same proof (token refresh) cannot revive premium.
+        let (generation, session) = state.snapshot().unwrap();
+        assert_eq!(session.premium_proof(), Some(proof));
+        assert!(state.install(generation, session, true, |_| Ok(())));
+        assert!(!state.capabilities().canary);
+    }
+
+    #[tokio::test]
+    async fn token_refresh_never_renews_profile_verification() {
+        let (base, _, release, worker) = mock_http_sequence(vec![
+            (
+                200,
+                r#"{"token":"new.jwt.signature","expiresAt":9999999999999}"#,
+                "POST /api/geekbye/auth/refresh ",
+            ),
+            (500, "{}", "GET /api/user/me "),
+        ]);
+        release.send(()).unwrap();
+        let mut session = cached_session();
+        session.premium_verified_at_ms = Some(now_ms() - crate::entitlements::PREMIUM_GRACE_MS);
+        let original = session.premium_verified_at_ms;
+        let refreshed = recovered_session(&base, session).await.unwrap();
+        assert_eq!(refreshed.premium_verified_at_ms, original);
+        let state = bare_state();
+        state.install(0, refreshed, true, |_| Ok(()));
+        assert!(!state.capabilities().canary);
+        assert!(state.dto().authenticated);
+        worker.join().unwrap();
+    }
+
+    fn cached_session() -> StoredSession {
+        StoredSession {
+            premium_verified_at_ms: Some(now_ms()),
+            token: "old.jwt.signature".into(),
+            expires_at_ms: 1,
+            user: Some(UserProfile {
+                id: None,
+                email: "old@example.test".into(),
+                name: Some("Old".into()),
+                plan: "pro".into(),
+            }),
+            entitlement: Some(Entitlement {
+                app: Some("keebye".into()),
+                expires_at_ms: None,
+                status: "pro".into(),
+                trial_ends_at_ms: None,
+                trial_days: None,
+            }),
+        }
+    }
+
+    /// Real HTTP boundary; bounded socket reads and a release barrier make
+    /// stale responses deterministic without sleeping or using real credentials.
+    fn mock_http(
+        status: u16,
+        body: &str,
+        expected: &str,
+    ) -> (
+        String,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+        std::thread::JoinHandle<()>,
+    ) {
+        mock_http_sequence(vec![(status, body, expected)])
+    }
+
+    fn mock_http_sequence(
+        responses: Vec<(u16, &str, &str)>,
+    ) -> (
+        String,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let responses: Vec<_> = responses
+            .into_iter()
+            .map(|(status, body, expected)| (status, body.to_owned(), expected.to_owned()))
+            .collect();
+        let (seen_tx, seen) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for (index, (status, body, expected)) in responses.into_iter().enumerate() {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(e) => panic!("HTTP mock accept: {e}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0; 1024];
+                let header_end = loop {
+                    let count = socket.read(&mut chunk).unwrap();
+                    assert!(count > 0);
+                    request.extend_from_slice(&chunk[..count]);
+                    if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                };
+                let headers = String::from_utf8(request[..header_end].to_vec()).unwrap();
+                assert!(
+                    headers.starts_with(&expected),
+                    "unexpected request: {headers}"
+                );
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.to_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|s| s.trim().parse().unwrap())
+                    })
+                    .unwrap_or(0);
+                while request.len() < header_end + length {
+                    let count = socket.read(&mut chunk).unwrap();
+                    assert!(count > 0);
+                    request.extend_from_slice(&chunk[..count]);
+                }
+                if expected.starts_with("GET") || expected.contains("/api/auth/verify") {
+                    assert!(headers.to_lowercase().contains("authorization: bearer "));
+                } else {
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&request[header_end..header_end + length]).unwrap();
+                    assert_eq!(body["token"], "old.jwt.signature");
+                }
+                if index == 0 {
+                    let _ = seen_tx.send(());
+                    release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                write!(socket, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        (url, seen, release, worker)
+    }
+
+    #[tokio::test]
+    async fn recovery_profile_rejection_never_authenticates_but_transient_keeps_cache() {
+        for status in [401, 403, 500] {
+            let (base, _, release, worker) = mock_http_sequence(vec![
+                (
+                    200,
+                    r#"{"token":"new.jwt.signature","expiresAt":9999999999999}"#,
+                    "POST /api/geekbye/auth/refresh ",
+                ),
+                (status, "{}", "GET /api/user/me "),
+            ]);
+            release.send(()).unwrap();
+            let state = bare_state();
+            let result = recovered_session(&base, cached_session()).await;
+            assert_eq!(result.is_ok(), status == 500);
+            state.finish_request(0, result, |_| Ok(()));
+            worker.join().unwrap();
+            assert_eq!(state.dto().authenticated, status == 500);
+            if status == 500 {
+                assert_eq!(state.dto().user.unwrap().email, "old@example.test");
+                assert!(state.dto().capabilities.canary);
+            } else {
+                assert!(state.snapshot().is_none());
+                assert!(!state.dto().capabilities.canary);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn http_verify_then_profile_downgrade_uses_keebye_entitlement_only() {
+        let (base, _, release, worker) = mock_http_sequence(vec![
+            (
+                200,
+                r#"{"success":true,"data":{"user":{"email":"verified@example.test","plan":"pro"},"expiresAt":9999999999999,"entitlement":{"app":"keebye","status":"pro"}}}"#,
+                "POST /api/auth/verify ",
+            ),
+            (
+                200,
+                r#"{"data":{"user":{"email":"verified@example.test","plan":"pro"},"entitlement":{"app":"keebye","status":"pro"}}}"#,
+                "GET /api/user/me ",
+            ),
+            (
+                200,
+                r#"{"data":{"user":{"email":"verified@example.test","plan":"pro"},"entitlement":{"app":"keebye","status":"free"}}}"#,
+                "GET /api/user/me ",
+            ),
+            (
+                200,
+                r#"{"user":{"email":"verified@example.test","plan":"pro"}}"#,
+                "GET /api/user/me ",
+            ),
+        ]);
+        release.send(()).unwrap();
+        let state = bare_state();
+        let nonce = state.issue_state_nonce();
+        let generation = state.begin_login(&nonce).unwrap();
+        let (user, expires_at_ms, entitlement) =
+            verify_token_at(&base, "old.jwt.signature").await.unwrap();
+        let session = StoredSession {
+            premium_verified_at_ms: None,
+            token: "old.jwt.signature".into(),
+            expires_at_ms,
+            user: Some(user),
+            entitlement,
+        };
+        assert!(state.install(generation, session, true, |_| Ok(())));
+        assert!(!state.consume_state_nonce(&nonce));
+        assert!(
+            !state.capabilities().canary,
+            "token verification alone cannot grant Pro"
+        );
+        let (generation, session) = state.snapshot().unwrap();
+        let result = profiled_session(&base, session).await;
+        state.finish_request(generation, result, |_| Ok(()));
+        assert!(state.capabilities().canary);
+        for _ in 0..2 {
+            let (generation, session) = state.snapshot().unwrap();
+            let result = profiled_session(&base, session).await;
+            state.finish_request(generation, result, |_| Ok(()));
+            assert!(!state.capabilities().canary);
+            assert!(state.gate().load(Ordering::Relaxed));
+            assert_eq!(state.dto().user.unwrap().email, "verified@example.test");
+        }
+        worker.join().unwrap();
+        let serialized = serde_json::to_string(&state.dto()).unwrap();
+        assert!(!serialized.contains("signature"));
+        assert!(!serialized.contains("token"));
+    }
+
+    #[tokio::test]
+    async fn http_transient_and_malformed_response_keep_active_session() {
+        for (status, body) in [(429, "{}"), (500, "{}"), (200, "bad json"), (200, "{}")] {
+            let (base, _, release, worker) = mock_http(status, body, "GET /api/user/me ");
+            release.send(()).unwrap();
+            let state = bare_state();
+            state.install(0, cached_session(), true, |_| Ok(()));
+            let (generation, session) = state.snapshot().unwrap();
+            let result = profiled_session(&base, session).await;
+            assert!(matches!(result, Err(AuthError::Transient(_))));
+            assert!(
+                !state.finish_request(generation, result, |_| panic!("transient touched storage"))
+            );
+            assert!(state.dto().authenticated);
+            assert!(state.dto().capabilities.canary);
+            worker.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_http_preserves_verified_cache() {
+        let (base, _, release, worker) = mock_http(
+            200,
+            r#"{"data":{"token":"new.jwt.signature","expiresAt":9999999999999}}"#,
+            "POST /api/geekbye/auth/refresh ",
+        );
+        release.send(()).unwrap();
+        let session = refreshed_session(&base, cached_session()).await.unwrap();
+        worker.join().unwrap();
+        assert_eq!(session.token, "new.jwt.signature");
+        assert_eq!(session.user.as_ref().unwrap().email, "old@example.test");
+        assert_eq!(session.entitlement.as_ref().unwrap().status, "pro");
+        let state = bare_state();
+        let saved = Mutex::new(None);
+        assert!(state.finish_request(0, Ok(session), |s| {
+            *lock(&saved) = s.cloned();
+            Ok(())
+        }));
+        let persisted = lock(&saved).clone().unwrap();
+        let json = serde_json::to_string(&persisted).unwrap();
+        let restored: StoredSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.user.unwrap().email, "old@example.test");
+        assert!(state.dto().capabilities.canary);
+    }
+
+    #[tokio::test]
+    async fn stale_http_success_and_unauthorized_cannot_replace_logout_or_new_account() {
+        for endpoint in ["verify", "profile", "refresh"] {
+            for status in [200, 401] {
+                for replace in [false, true] {
+                    let state = Arc::new(bare_state());
+                    state.install(0, cached_session(), true, |_| Ok(()));
+                    let nonce = state.issue_state_nonce();
+                    let generation = state.begin_login(&nonce).unwrap();
+                    let (body, path) = match endpoint {
+                        "verify" => (
+                            r#"{"user":{"email":"old@example.test"},"expiresAt":9999999999999,"entitlement":{"app":"keebye","status":"pro"}}"#,
+                            "POST /api/auth/verify ",
+                        ),
+                        "profile" => (
+                            r#"{"user":{"email":"old@example.test"},"entitlement":{"app":"keebye","status":"pro"}}"#,
+                            "GET /api/user/me ",
+                        ),
+                        _ => (
+                            r#"{"token":"new.jwt.signature","expiresAt":9999999999999}"#,
+                            "POST /api/geekbye/auth/refresh ",
+                        ),
+                    };
+                    let (base, seen, release, worker) = mock_http(status, body, path);
+                    let pending = tokio::spawn(async move {
+                        match endpoint {
+                            "verify" => verify_token_at(&base, "old.jwt.signature").await.map(
+                                |(user, expires_at_ms, entitlement)| StoredSession {
+                                    premium_verified_at_ms: None,
+                                    token: "old.jwt.signature".into(),
+                                    expires_at_ms,
+                                    user: Some(user),
+                                    entitlement,
+                                },
+                            ),
+                            "profile" => profiled_session(&base, cached_session()).await,
+                            _ => refreshed_session(&base, cached_session()).await,
+                        }
+                    });
+                    // Blocking wait belongs off this single-thread Tokio runtime.
+                    tokio::task::spawn_blocking(move || {
+                        seen.recv_timeout(Duration::from_secs(5)).unwrap()
+                    })
+                    .await
+                    .unwrap();
+                    if replace {
+                        let mut new = cached_session();
+                        new.token = "replacement.jwt.signature".into();
+                        new.user.as_mut().unwrap().email = "new@example.test".into();
+                        new.entitlement = None;
+                        let current = *lock(&state.generation);
+                        assert!(state.install(current, new, true, |_| Ok(())));
+                    } else {
+                        state.clear(None, || Ok(()));
+                    }
+                    release.send(()).unwrap();
+                    let result = pending.await.unwrap();
+                    let changed = match (endpoint, result) {
+                        ("verify", Ok(session)) => state.install(generation, session, true, |_| {
+                            panic!("stale login touched storage")
+                        }),
+                        (_, result) => state.finish_request(generation, result, |_| {
+                            panic!("stale response touched storage")
+                        }),
+                    };
+                    assert!(!changed);
+                    worker.join().unwrap();
+                    let dto = state.dto();
+                    assert_eq!(dto.authenticated, replace);
+                    assert!(!dto.capabilities.canary);
+                    assert_eq!(
+                        dto.user.map(|u| u.email),
+                        replace.then(|| "new@example.test".to_string())
+                    );
+                    assert!(!state.consume_state_nonce(&nonce));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cancel_login_preserves_account_and_rejects_pending_completion() {
+        let state = bare_state();
+        state.install(0, cached_session(), true, |_| Ok(()));
+        let nonce = state.issue_state_nonce();
+        let generation = state.begin_login(&nonce).unwrap();
+        state.cancel_login();
+        assert!(
+            !state.install(generation, cached_session(), true, |_| panic!(
+                "canceled write"
+            ))
+        );
+        assert!(state.dto().authenticated);
+        assert!(state.dto().capabilities.local_llm);
+        let pending = state.issue_state_nonce();
+        state.cancel_login();
+        assert!(!state.consume_state_nonce(&pending));
+    }
+
+    #[test]
+    fn logout_serializes_with_an_in_progress_persistence_write() {
+        let state = Arc::new(bare_state());
+        let stored = Arc::new(Mutex::new(None));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let writer_state = state.clone();
+        let writer_store = stored.clone();
+        let writer = std::thread::spawn(move || {
+            writer_state.install(0, cached_session(), true, |session| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                *lock(&writer_store) = Some(session.clone());
+                Ok(())
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            state.generation.try_lock().is_err(),
+            "persistence must hold the mutation guard"
+        );
+        let logout_state = state.clone();
+        let logout_store = stored.clone();
+        let logout = std::thread::spawn(move || {
+            logout_state.clear(None, || {
+                *lock(&logout_store) = None;
+                Ok(())
+            })
+        });
+        release_tx.send(()).unwrap();
+        assert!(writer.join().unwrap());
+        assert!(logout.join().unwrap());
+        assert!(lock(&stored).is_none());
+        assert!(state.snapshot().is_none());
+        assert!(!state.gate().load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn pending_browser_login_survives_background_profile_success() {
+        let state = bare_state();
+        state.install(0, cached_session(), true, |_| Ok(()));
+        let nonce = state.issue_state_nonce();
+        let (generation, mut session) = state.snapshot().unwrap();
+        session.entitlement = None;
+        state.finish_request(generation, Ok(session), |_| Ok(()));
+        assert!(
+            state.begin_login(&nonce).is_some(),
+            "background profile invalidated browser login"
+        );
+    }
+
+    #[test]
+    fn pending_browser_login_prevents_old_account_recovery() {
+        let state = bare_state();
+        *lock(&state.session) = Some(cached_session());
+        let nonce = state.issue_state_nonce();
+        let (generation, session) = state.snapshot().unwrap();
+        state.finish_request(generation, Ok(session), |_| Ok(()));
+        assert!(
+            !state.is_authenticated(),
+            "recovery replaced the pending browser attempt"
+        );
+        assert!(state.begin_login(&nonce).is_some());
+    }
+
+    #[tokio::test]
+    async fn single_flight_profile_then_refresh_preserves_downgrade_and_new_credentials() {
+        let state = Arc::new(bare_state());
+        let mut session = cached_session();
+        session.expires_at_ms = 9_999_999_999_999;
+        state.install(0, session, true, |_| Ok(()));
+        let (base, seen, release, server) = mock_http_sequence(vec![
+            (
+                200,
+                r#"{"user":{"email":"old@example.test","plan":"pro"},"entitlement":{"app":"keebye","status":"free"}}"#,
+                "GET /api/user/me ",
+            ),
+            (
+                200,
+                r#"{"token":"new.jwt.signature","expiresAt":9999999999999}"#,
+                "POST /api/geekbye/auth/refresh ",
+            ),
+            (
+                200,
+                r#"{"user":{"email":"old@example.test","plan":"pro"},"entitlement":{"app":"keebye","status":"free"}}"#,
+                "GET /api/user/me ",
+            ),
+        ]);
+        let first_state = state.clone();
+        let first_base = base.clone();
+        let first =
+            tokio::spawn(async move { first_state.sync_background(&first_base, |_| Ok(())).await });
+        tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(5)).unwrap())
+            .await
+            .unwrap();
+        // A colliding upkeep/settings request is coalesced before taking a token snapshot.
+        assert!(
+            !state
+                .sync_background(&base, |_| panic!("colliding persistence"))
+                .await
+        );
+        release.send(()).unwrap();
+        assert!(first.await.unwrap());
+        assert!(!state.capabilities().canary);
+        lock(&state.session).as_mut().unwrap().expires_at_ms = 1;
+        assert!(state.sync_background(&base, |_| Ok(())).await);
+        let (_, saved) = state.snapshot().unwrap();
+        assert_eq!(saved.token, "new.jwt.signature");
+        assert_eq!(saved.entitlement.unwrap().status, "free");
+        assert_eq!(saved.user.unwrap().email, "old@example.test");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn single_flight_refresh_then_profile_honors_downgrade_and_unauthorized() {
+        for status in [200, 401] {
+            let state = Arc::new(bare_state());
+            state.install(0, cached_session(), true, |_| Ok(()));
+            let (base, seen, release, server) = mock_http_sequence(vec![
+                (
+                    200,
+                    r#"{"token":"new.jwt.signature","expiresAt":9999999999999}"#,
+                    "POST /api/geekbye/auth/refresh ",
+                ),
+                (
+                    status,
+                    r#"{"user":{"email":"old@example.test"},"entitlement":{"status":"free"}}"#,
+                    "GET /api/user/me ",
+                ),
+            ]);
+            let first_state = state.clone();
+            let first_base = base.clone();
+            let first =
+                tokio::spawn(
+                    async move { first_state.sync_background(&first_base, |_| Ok(())).await },
+                );
+            tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(5)).unwrap())
+                .await
+                .unwrap();
+            assert!(
+                !state
+                    .sync_background(&base, |_| panic!("colliding profile write"))
+                    .await
+            );
+            release.send(()).unwrap();
+            assert!(first.await.unwrap());
+            assert_eq!(state.is_authenticated(), status == 200);
+            assert!(!state.capabilities().canary);
+            if status == 200 {
+                assert_eq!(state.snapshot().unwrap().1.token, "new.jwt.signature");
+            } else {
+                assert!(state.snapshot().is_none());
+            }
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn background_admission_preserves_pending_and_inflight_browser_login() {
+        let state = bare_state();
+        state.install(0, cached_session(), true, |_| Ok(()));
+        let nonce = state.issue_state_nonce();
+        assert!(state.background_snapshot().is_none());
+        let generation = state.begin_login(&nonce).unwrap();
+        assert!(state.background_snapshot().is_none());
+        state.cancel_login();
+        assert!(!state.cancel_login_generation(Some(generation)));
+        let flight = state.background_snapshot().unwrap();
+        assert!(state.background_snapshot().is_none());
+        drop(flight);
+        assert!(state.background_snapshot().is_some());
+    }
+
+    #[test]
+    fn storage_failures_route_to_settings_on_load_and_first_login_save() {
+        let state = bare_state();
+        state.record_storage_result(Err("Could not read stored session".into()));
+        assert_eq!(auth_destination(&state.dto()), AuthDestination::Settings);
+        assert!(!state.is_authenticated());
+        assert!(state.install(0, cached_session(), true, |_| Err(
+            "Could not save session".into()
+        )));
+        assert_eq!(auth_destination(&state.dto()), AuthDestination::Settings);
+        assert!(state.is_authenticated());
+        let generation = *lock(&state.generation);
+        assert!(state.install(generation, cached_session(), true, |_| Ok(())));
+        assert_eq!(auth_destination(&state.dto()), AuthDestination::SignedIn);
+        state.clear(None, || Ok(()));
+        assert_eq!(auth_destination(&state.dto()), AuthDestination::Login);
+    }
+
+    #[test]
+    fn persistence_failure_is_truthful_and_retryable() {
+        let state = bare_state();
+        assert!(state.install(0, cached_session(), true, |_| Err("retry storage".into())));
+        assert!(state.dto().authenticated);
+        assert_eq!(state.dto().storage_error.as_deref(), Some("retry storage"));
+        let (generation, session) = state.snapshot().unwrap();
+        state.install(generation, session, true, |_| Ok(()));
+        assert!(state.dto().storage_error.is_none());
+        state.clear(None, || Err("retry sign-out".into()));
+        assert!(!state.dto().authenticated);
+        assert_eq!(state.dto().storage_error.as_deref(), Some("retry sign-out"));
+        state.clear(None, || Ok(()));
+        assert!(state.dto().storage_error.is_none());
+    }
+
+    #[cfg(all(debug_assertions, unix))]
+    #[test]
+    fn debug_store_is_private_roundtrips_and_clears_without_keychain() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("keebye-auth-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("session.json");
+        assert!(debug_store_load(&path).unwrap().is_none());
+        debug_store_save(&path, &cached_session()).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            debug_store_load(&path)
+                .unwrap()
+                .unwrap()
+                .user
+                .unwrap()
+                .email,
+            "old@example.test"
+        );
+        debug_store_save(&path, &cached_session()).unwrap();
+        debug_store_clear(&path).unwrap();
+        debug_store_clear(&path).unwrap();
+        assert!(debug_store_load(&path).unwrap().is_none());
+        assert!(debug_store_save(&dir.join("absent/session.json"), &cached_session()).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refresh_window_math() {
+        let now = 1_000_000_000_000i64;
+        assert!(needs_refresh(now + REFRESH_AHEAD_MS - 1, now));
+        assert!(needs_refresh(now - 1, now)); // already expired ⇒ refresh
+        assert!(!needs_refresh(now + REFRESH_AHEAD_MS + 1, now));
+    }
+}
