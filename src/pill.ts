@@ -1,0 +1,338 @@
+// Persistent pill widget controller. Unlike a hide-on-idle toast, this widget is
+// ALWAYS visible (small, subtle, bottom-center — Wispr-Flow style) and reflects a
+// clear state machine driven by the main-process events (see
+// src-tauri/src/app_state.rs). It layers two independent states:
+//
+//   * pipeline — the live dictation state (idle/recording/transcribing/injecting)
+//   * model    — the STT model lifecycle (ready/downloading/error)
+//
+// When the pipeline is active it wins; when idle, the widget shows the model
+// resting state: a compact mic when ready, or download progress / a retry hint
+// while the model is still setting up. Transient errors/refusals flash briefly,
+// then revert to the persistent resting state (never to hidden). Pure DOM + CSS.
+//
+// Event contract mirrored from app_state.rs:
+//   pill-state          : "idle" | "loading" | "recording" | "transcribing" | "injecting"
+//                         | "dispatching" | "updating"
+//   audio-level         : number (f32, ~0.0..1.0)
+//   model-status        : { status: "ready" | "downloading" | "error", pct?, message? }
+//   model-progress      : { pct: number, bytes: number, total: number }
+//   model-download-done : ()  (no payload)
+//   model-download-error: { message: string }
+//   session-error       : { message: string }
+//   inject-refused      : { reason: string }
+//   inject-fallback     : ()  (no payload)
+//   factory-sent        : { message: string }  ("Sent to Factory ✓ · …")
+//   live-preview        : { text: string }  (last words heard; "" clears)
+//   secure-input-active : { culprit: string | null }
+//   ask-question        : { question: string | null }  (an agent's question; null = ended)
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+type PipelineState =
+  | "idle"
+  | "loading"
+  | "recording"
+  | "transcribing"
+  | "injecting"
+  | "dispatching"
+  | "updating";
+type ModelStatus = "ready" | "downloading" | "error";
+
+const pill = document.getElementById("pill") as HTMLElement;
+const bars = pill.querySelector(".bars") as HTMLElement;
+const label = pill.querySelector(".label") as HTMLElement;
+const preview = pill.querySelector(".preview") as HTMLElement;
+
+const PIPELINE_LABEL: Record<Exclude<PipelineState, "idle">, string> = {
+  loading: "Preparing dictation…",
+  updating: "Installing update…",
+  recording: "Listening…",
+  transcribing: "Transcribing…",
+  injecting: "Inserting…",
+  dispatching: "Sending to AI Factory…",
+};
+
+/** How long a transient message stays up before reverting to the live state. */
+const MESSAGE_MS = 2600;
+
+let pipeline: PipelineState = "idle";
+// Assume the model is still setting up until told otherwise: the boot query
+// (and the launch-time `model-status`) correct this immediately, and streaming
+// `model-progress` refines the percentage.
+let model: ModelStatus = "error";
+let availability = { available: false, reason: "Checking dictation…" };
+let recordedAt = 0;
+let pipelineGeneration = 0;
+let availabilityGeneration = 0;
+let modelGeneration = 0;
+const RETRY_DELAYS = [250, 750];
+let pipelineRetryTimer: number | undefined;
+let pipelineQueryFailed = false;
+const failedListeners = new Set<string>();
+const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is turned off", permissions: "Allow access in Settings", busy: "Dictation is busy" };
+let downloadPct: number | undefined;
+let messageTimer: number | undefined;
+
+/** Render the model resting state (idle pipeline, no active message). */
+function renderResting(): void {
+  pill.dataset.state = "idle";
+  pill.dataset.mode = "status";
+  delete pill.dataset.tone;
+  if (!availability.available) {
+    pill.dataset.rest = "error";
+    label.textContent = reasons[availability.reason] ?? availability.reason;
+  } else if (model === "downloading") {
+    pill.dataset.rest = "downloading";
+    label.textContent = `Downloading speech model…${downloadPct === undefined ? "" : ` ${downloadPct}%`}`;
+  } else if (model === "error") {
+    // `error` is emitted only after retries are exhausted (the backend keeps the
+    // status at `downloading` while it retries with backoff), so this final
+    // resting copy must not imply an automatic retry is still in progress.
+    pill.dataset.rest = "error";
+    label.textContent = "Speech model unavailable — open Settings to download or retry";
+  } else {
+    // Ready: compact, glanceable mic. No text — the glyph is the whole widget.
+    pill.dataset.rest = "mic";
+    label.textContent = "";
+  }
+}
+
+/** Render an active pipeline state (recording/transcribing/injecting). */
+function renderPipeline(state: Exclude<PipelineState, "idle">): void {
+  pill.dataset.state = state;
+  pill.dataset.mode = "status";
+  pill.dataset.rest = "active";
+  delete pill.dataset.tone;
+  const seconds = Math.floor((Date.now() - recordedAt) / 1000);
+  label.textContent = state === "recording" ? `Listening ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : PIPELINE_LABEL[state];
+}
+
+/** Render the current persistent (non-message) state. */
+function render(): void {
+  if ((pipeline === "idle" || pipeline === "loading") && (failedListeners.size > 0 || pipelineQueryFailed)) {
+    pill.dataset.state = pipeline;
+    pill.dataset.mode = "status";
+    pill.dataset.rest = "error";
+    pill.dataset.tone = "error";
+    label.textContent = "Live dictation status unavailable — reopen Keebye";
+  } else if (pipeline === "idle") renderResting();
+  else renderPipeline(pipeline);
+}
+
+/** Show a brief message, then revert to whatever the persistent state is. */
+function showMessage(text: string, tone: "error" | "warn" | "ok"): void {
+  if (messageTimer !== undefined) clearTimeout(messageTimer);
+  pill.dataset.mode = "message";
+  pill.dataset.tone = tone;
+  label.textContent = text;
+  messageTimer = window.setTimeout(() => {
+    messageTimer = undefined;
+    render();
+  }, MESSAGE_MS);
+}
+
+/** Re-render the persistent state unless a transient message is showing. */
+function refresh(): void {
+  if (messageTimer === undefined) render();
+}
+
+// --- Pipeline events ------------------------------------------------------
+
+// Resolve after the first registration attempt, even on failure, so snapshots
+// remain usable. Retry registration twice; a recovered listener reconciles any
+// transitions missed while disconnected. Each chain has only one timer.
+async function listenWithRecovery<T>(name: string, handler: (event: { payload: T }) => void, attempt = 0): Promise<void> {
+  try {
+    await listen<T>(name, handler);
+    failedListeners.delete(name);
+    if (attempt > 0) {
+      void queryAvailability();
+      void queryPipeline();
+    }
+    refresh();
+  } catch {
+    failedListeners.add(name);
+    refresh();
+    if (attempt < RETRY_DELAYS.length) {
+      window.setTimeout(() => void listenWithRecovery(name, handler, attempt + 1), RETRY_DELAYS[attempt]);
+    }
+  }
+}
+
+function cancelPipelineRetry(): void {
+  if (pipelineRetryTimer !== undefined) clearTimeout(pipelineRetryTimer);
+  pipelineRetryTimer = undefined;
+}
+
+const pipelineListening = listenWithRecovery<PipelineState>("pill-state", (event) => {
+  ++pipelineGeneration;
+  cancelPipelineRetry(); pipelineQueryFailed = false;
+  if (event.payload === "recording" && pipeline !== "recording") recordedAt = Date.now();
+  pipeline = event.payload;
+  if (pipeline !== "recording") preview.textContent = "";
+  refresh();
+});
+
+// The words heard so far, while recording only. Plain text: a transcript is
+// never markup. Anything arriving outside a recording is dropped, so a late
+// event cannot leave words on an idle pill.
+void listen<{ text: string }>("live-preview", (event) => {
+  preview.textContent = pipeline === "recording" ? event.payload.text : "";
+});
+
+// Initialization can release its loading state with only an availability event.
+// Reconcile idle/loading via snapshots, but keep active operations event-driven:
+// an availability notification must not interrupt recording or reset its timer.
+async function queryPipeline(attempt = 0): Promise<void> {
+  const generation = ++pipelineGeneration;
+  cancelPipelineRetry();
+  if (pipeline !== "idle" && pipeline !== "loading") return;
+  try {
+    // Register the event listener before querying so no live transition is lost.
+    await pipelineListening;
+    if (generation !== pipelineGeneration) return;
+    const snapshot = await invoke<{ state: PipelineState }>("pipeline_snapshot");
+    if (generation !== pipelineGeneration) return;
+    if (snapshot.state === "recording") recordedAt = Date.now();
+    pipeline = snapshot.state;
+    pipelineQueryFailed = false;
+    refresh();
+  } catch {
+    if (generation !== pipelineGeneration) return;
+    if (attempt < RETRY_DELAYS.length) {
+      pipelineRetryTimer = window.setTimeout(() => {
+        pipelineRetryTimer = undefined;
+        if (generation === pipelineGeneration && (pipeline === "idle" || pipeline === "loading")) {
+          void queryPipeline(attempt + 1);
+        }
+      }, RETRY_DELAYS[attempt]);
+    } else {
+      pipelineQueryFailed = true;
+      refresh();
+    }
+  }
+}
+
+void listen<number>("audio-level", (event) => {
+  const level = Math.max(0, Math.min(1, event.payload));
+  bars.style.setProperty("--level", String(level));
+});
+
+// --- Model lifecycle events ----------------------------------------------
+
+async function queryModel(): Promise<void> {
+  const generation = ++modelGeneration;
+  try {
+    const status = await invoke<{ status: ModelStatus; pct?: number }>("effective_model_status");
+    if (generation !== modelGeneration) return;
+    model = status.status; downloadPct = status.pct; refresh();
+  } catch { if (generation === modelGeneration) { model = "error"; refresh(); } }
+}
+for (const name of ["auth-state-changed", "settings-changed", "model-status", "model-progress", "model-download-done", "model-download-error"]) {
+  void listen(name, () => void queryModel());
+}
+const availabilityListening = listenWithRecovery<{ available: boolean; reason: string }>("dictation-availability", event => {
+  ++availabilityGeneration; availability = event.payload; refresh();
+  void queryPipeline();
+});
+window.setInterval(() => { if (pipeline === "recording") refresh(); }, 1000);
+
+// --- Transient messages ---------------------------------------------------
+
+void listen<{ message: string }>("session-error", (event) => {
+  showMessage(event.payload.message, "error");
+});
+
+void listen<{ reason: string }>("inject-refused", (event) => {
+  showMessage(`Couldn't insert: ${event.payload.reason}`, "warn");
+});
+
+void listen<{ message: string }>("factory-sent", (event) => {
+  showMessage(event.payload.message, "ok");
+});
+
+void listen("inject-fallback", () => {
+  showMessage("Text left on clipboard — paste manually", "warn");
+});
+
+void listen<{ culprit: string | null }>("secure-input-active", (event) => {
+  const who = event.payload.culprit ? ` (${event.payload.culprit})` : "";
+  showMessage(`Dictation paused: secure input on${who}`, "warn");
+});
+
+// --- Boot -----------------------------------------------------------------
+
+// Recover the initial model state via a command: events emitted at launch (the
+// `model-status` from `ensure_model`) can fire before this webview registered
+// its listeners, and Tauri does not buffer them. Then reveal the always-on pill.
+async function queryAvailability(): Promise<void> {
+  const generation = ++availabilityGeneration;
+  await availabilityListening;
+  try {
+    const value = await invoke<typeof availability>("dictation_availability");
+    if (generation === availabilityGeneration) availability = value;
+  } catch {
+    if (generation === availabilityGeneration) availability = { available: false, reason: "Could not check dictation status" };
+  }
+  refresh();
+}
+
+async function boot(): Promise<void> {
+  // Show status even if registration or an initial command is unavailable.
+  refresh(); pill.classList.add("visible");
+  // Initialization may finish with only an availability event. Attach both
+  // listeners before taking the boot snapshot; failed attempts resolve too.
+  await Promise.all([pipelineListening, availabilityListening]);
+  await Promise.all([
+    queryModel(),
+    queryAvailability(),
+    queryPipeline(),
+  ]);
+  refresh(); pill.classList.add("visible");
+}
+void boot();
+
+// --- Agent question (ask_user_by_voice) -----------------------------------
+
+// A local agent may put one question to the user (src-tauri/src/ask.rs); the
+// next plain dictation answers it. The card is its own element with its own
+// event, independent of the pill's state machine above. The question is
+// untrusted text from the agent: it is only ever set with `textContent`.
+const ask = document.getElementById("ask");
+const askText = ask?.querySelector(".ask-text");
+let askGeneration = 0;
+
+function showQuestion(question: unknown): void {
+  if (!ask || !askText) return;
+  const text = typeof question === "string" ? question.slice(0, 500) : "";
+  askText.textContent = text;
+  ask.hidden = text === "";
+}
+
+void listen<{ question: string | null }>("ask-question", (event) => {
+  ++askGeneration;
+  showQuestion(event.payload?.question);
+});
+
+ask?.querySelector(".ask-dismiss")?.addEventListener("click", () => {
+  void (async () => {
+    try {
+      await invoke("ask_dismiss");
+    } catch {
+      // The question stays; the next `ask-question` event is the truth.
+    }
+  })();
+});
+
+// A question asked before this webview was listening.
+void (async () => {
+  const generation = askGeneration;
+  try {
+    const question = await invoke<string | null>("ask_pending");
+    if (generation === askGeneration) showQuestion(question);
+  } catch {
+    // No snapshot; events still arrive.
+  }
+})();

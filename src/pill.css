@@ -1,0 +1,261 @@
+/* Floating pill overlay. The window itself is transparent and click-through
+ * (see src-tauri/src/overlay.rs); everything visible is this one pill element.
+ * It starts hidden (opacity 0) so there is no launch flash, then pill.ts adds
+ * `.visible` after resolving the initial state and keeps it visible: the widget
+ * is persistent (Wispr-Flow style), not a hide-on-idle toast. */
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui,
+    sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+.pill {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  /* Slightly lowered + faded when hidden; settles into place on show. */
+  transform: translate(-50%, calc(-50% + 8px));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  max-width: calc(100vw - 16px);
+  padding: 0 14px;
+  box-sizing: border-box;
+  border-radius: 16px;
+  background: rgba(28, 28, 30, 0.92);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0;
+  transition:
+    opacity 0.4s ease,
+    transform 0.4s ease;
+  pointer-events: none;
+}
+
+.pill.visible {
+  opacity: 1;
+  transform: translate(-50%, -50%);
+}
+
+/* Compact, subtle resting mic (idle + model ready): the glanceable default. */
+.pill[data-state="idle"][data-mode="status"][data-rest="mic"] {
+  gap: 0;
+  height: 28px;
+  padding: 0 10px;
+}
+.pill.visible[data-state="idle"][data-mode="status"][data-rest="mic"] {
+  opacity: 0.6;
+}
+
+/* Mic glyph — the whole widget when at rest & ready; hidden otherwise. */
+.mic {
+  display: none;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: #d1d1d6;
+}
+.pill[data-state="idle"][data-mode="status"][data-rest="mic"] .mic {
+  display: block;
+}
+
+/* Status dot — color encodes pipeline / model state. */
+.dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: #8e8e93;
+}
+/* The mic glyph replaces the dot in the resting-ready state. */
+.pill[data-state="idle"][data-mode="status"][data-rest="mic"] .dot {
+  display: none;
+}
+.pill[data-state="recording"] .dot {
+  background: #ff453a;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.pill[data-state="transcribing"] .dot {
+  background: #ffd60a;
+}
+.pill[data-state="injecting"] .dot,
+.pill[data-state="dispatching"] .dot {
+  background: #30d158;
+}
+/* Model still setting up: pulsing blue while downloading, amber on error. */
+.pill[data-rest="downloading"] .dot {
+  background: #0a84ff;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.pill[data-rest="error"] .dot {
+  background: #ff9f0a;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.7);
+  }
+}
+
+/* Level meter — only while actively recording (not during messages). */
+.bars {
+  display: none;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  --level: 0;
+}
+.pill[data-state="recording"][data-mode="status"] .bars {
+  display: flex;
+}
+.bars span {
+  width: 3px;
+  border-radius: 2px;
+  background: #ff453a;
+  height: calc(4px + var(--level) * 12px);
+  transition: height 0.08s linear;
+}
+.bars span:nth-child(1),
+.bars span:nth-child(5) {
+  height: calc(3px + var(--level) * 7px);
+}
+.bars span:nth-child(2),
+.bars span:nth-child(4) {
+  height: calc(3px + var(--level) * 11px);
+}
+
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
+.label:empty {
+  display: none;
+}
+
+/* The last words heard while recording: one line, secondary to the label.
+ * The text is already cut to its tail; if it is still wider than the box,
+ * the end stays visible and the start is clipped. No animation: the text
+ * simply changes, so reduced motion needs nothing special. */
+.preview {
+  display: none;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 400px;
+  overflow: hidden;
+  padding-left: 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(235, 235, 245, 0.62);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.pill[data-state="recording"][data-mode="status"] .preview:not(:empty) {
+  display: flex;
+}
+
+/* Transient message mode: hide the meter/dot decoration, tint by tone. */
+.pill[data-mode="message"] .dot,
+.pill[data-mode="message"] .bars {
+  display: none;
+}
+/* A message is a sentence, not a status word: give it the room the window
+ * has, so an error is read whole instead of ending in an ellipsis. */
+.pill[data-mode="message"] .label {
+  max-width: 500px;
+}
+.pill[data-mode="message"][data-tone="error"] {
+  background: rgba(90, 22, 22, 0.94);
+}
+.pill[data-mode="message"][data-tone="warn"] {
+  background: rgba(82, 62, 12, 0.94);
+}
+.pill[data-mode="message"][data-tone="ok"] {
+  background: rgba(18, 70, 38, 0.94);
+}
+
+/* Agent question card (ask_user_by_voice): sits above the pill while a local
+ * agent's question is waiting. The app makes the window taller for that time
+ * and lets it take clicks while the cursor is over this card, so the dismiss
+ * button works (src-tauri/src/ask.rs). That file mirrors this card's width,
+ * its distance above the centre and its tallest height (CARD_*): change them
+ * together. */
+.ask {
+  position: absolute;
+  left: 50%;
+  bottom: calc(50% + 24px);
+  transform: translateX(-50%);
+  width: min(440px, calc(100vw - 16px));
+  box-sizing: border-box;
+  padding: 8px 32px 8px 12px;
+  border-radius: 12px;
+  background: rgba(28, 28, 30, 0.94);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.35;
+  pointer-events: auto;
+}
+.ask-hint {
+  margin-bottom: 3px;
+  overflow: hidden;
+  color: #a1a1a6;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ask-text {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.ask-dismiss {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: #d1d1d6;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ask-dismiss:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid #33b9d6; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

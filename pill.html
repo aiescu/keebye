@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/src/pill.css" />
+    <title>Keebye</title>
+    <script type="module" src="/src/pill.ts" defer></script>
+  </head>
+  <body>
+    <!-- Persistent widget. Starts hidden (opacity 0) to avoid a launch flash;
+         pill.ts resolves the initial state, fades it in, then keeps it visible:
+         a compact mic at rest, download progress while fetching the model, and
+         pipeline labels while dictating. -->
+    <div id="pill" class="pill" data-state="idle" data-mode="status" data-rest="mic">
+      <svg
+        class="mic"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <rect x="9" y="2" width="6" height="11" rx="3" />
+        <path d="M5 10a7 7 0 0 0 14 0" />
+        <line x1="12" y1="17" x2="12" y2="21" />
+      </svg>
+      <div class="dot"></div>
+      <div class="bars">
+        <span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div class="label"></div>
+      <!-- The last words heard while recording (`live-preview`). -->
+      <div class="preview" aria-hidden="true"></div>
+    </div>
+    <!-- A question a local agent is asking through ask_user_by_voice. Its own
+         element and its own event (`ask-question`); see the end of pill.ts. -->
+    <div id="ask" class="ask" hidden>
+      <div class="ask-hint">An agent is asking. Hold your dictation key to answer.</div>
+      <div class="ask-text"></div>
+      <button class="ask-dismiss" type="button" aria-label="Dismiss question">×</button>
+    </div>
+  </body>
+</html>
