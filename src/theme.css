@@ -1,0 +1,104 @@
+/* Keebye design system (v5). EB Garamond for page titles and the big
+   numbers, Figtree for everything else; both bundled (SIL Open Font License)
+   from /fonts, so nothing loads at runtime. Colour: Keebye black and one
+   green. Surfaces step up in small, even lightness moves with hairline
+   borders and a short shadow, after OpenWhispr's charcoal depth system (MIT,
+   see THIRD_PARTY_NOTICES.md). Green marks what is on, chosen or the next
+   action; teal only work in progress; amber only what needs you. No glows,
+   no gradient fills. */
+@font-face { font-family: "Figtree"; src: url("/fonts/Figtree-normal.woff2") format("woff2"); font-weight: 300 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "EB Garamond"; src: url("/fonts/EBGaramond-normal.woff2") format("woff2"); font-weight: 400 800; font-style: normal; font-display: swap; }
+@font-face { font-family: "EB Garamond"; src: url("/fonts/EBGaramond-italic.woff2") format("woff2"); font-weight: 400 800; font-style: italic; font-display: swap; }
+:root {
+  color-scheme: dark;
+  --window: #070908;
+  --bg: #0c0f0d;
+  --sidebar: var(--window);
+  --card: #121714;
+  --raised: #1a201c;
+  --green: #3ddc97;
+  --green-strong: #2fc785;
+  --green-ink: #03140c;
+  --lime: #c4f26a;
+  --teal: #4fd6cf;
+  --amber: #f5c451;
+  --muted: #95a29a;
+  --faint: #7a867e;
+  --ink: #eef2ef;
+  --line: #262e29;
+  --error: #ff8f8f;
+  /* Tight, macOS-like rounding: controls, rows, panels, dialogs. */
+  --radius-sm: 7px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  /* Kept as names so older rules still resolve; they no longer paint. */
+  --glass: linear-gradient(#0000, #0000);
+  --hairline-top: inset 0 1px 0 #ffffff08;
+  --shadow: 0 1px 2px #00000059, var(--hairline-top);
+  --shadow-pop: 0 18px 40px -16px #000000b3, 0 0 0 1px #ffffff14;
+  --mint: var(--green);
+  --mint-lime: var(--green);
+  --glow: 0 0 0 0 #0000;
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+  --font-display: "EB Garamond", "New York", ui-serif, Georgia, "Times New Roman", serif;
+  --font-text: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-rounded: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+  /* Scale: 11 / 12 / 13 / 14 / 16 / 20 / 26 / 32. */
+  --fs-2xs: 11px; --fs-xs: 12px; --fs-sm: 13px; --fs-base: 14px; --fs-md: 16px; --fs-lg: 20px; --fs-xl: 26px; --fs-2xl: 32px;
+  --focus: #3ddc97;
+  font: 400 var(--fs-base)/1.5 var(--font-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-feature-settings: "kern" 1;
+  background: var(--bg);
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+h1, h2, p { overflow-wrap: anywhere; }
+h1 { font-family: var(--font-display); font-size: var(--fs-2xl); line-height: 1.08; letter-spacing: -.01em; font-weight: 500; margin: 0 0 8px; }
+h1 em, h2 em, .display em { font-style: italic; color: inherit; }
+h2 { font-family: var(--font-text); font-size: 14px; line-height: 1.35; letter-spacing: 0; font-weight: 600; margin: 0 0 8px; }
+code, kbd, pre, samp { font-family: var(--font-mono); font-size: .92em; }
+time, .tabular { font-variant-numeric: tabular-nums; }
+.brand { font: 700 23px/1.3 var(--font-mono); letter-spacing: -1.2px; color: var(--green); }
+.hint, .lede { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 8px 0 12px; max-width: 72ch; }
+button, input, select, textarea { font: inherit; }
+button, select, textarea, input:not([type="radio"]):not([type="checkbox"]) { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); color: var(--ink); padding: 8px 14px; min-height: 40px; max-width: 100%; }
+button { cursor: pointer; font-weight: 550; background: var(--raised); min-height: 36px; transition: border-color .15s, background-color .15s, color .15s, box-shadow .2s, transform .2s var(--ease-out); }
+button:hover:not(:disabled) { border-color: #ffffff38; background: var(--raised); }
+textarea { padding: 14px; font-size: 15px; line-height: 1.55; min-height: calc(4 * 1.55em + 30px); }
+input:not([type="radio"]):not([type="checkbox"]):focus, select:focus, textarea:focus { border-color: color-mix(in srgb, var(--green) 70%, transparent); outline: none; box-shadow: 0 0 0 4px #3ddc971f; }
+input:not([type="radio"]):not([type="checkbox"]):focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+::placeholder { color: var(--faint); }
+button.primary { background: var(--green); color: var(--green-ink); border-color: transparent; border-radius: 999px; padding-inline: 18px; font-weight: 650; box-shadow: inset 0 1px 0 #ffffff40; }
+button.primary:hover:not(:disabled) { background: var(--green-strong); border-color: transparent; }
+button.primary:active:not(:disabled) { transform: scale(.98); }
+button:disabled, option:disabled { opacity: .5; cursor: default; }
+button.primary:disabled { box-shadow: none; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width: 16px; height: 16px; flex-shrink: 0; margin: 0; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+a { color: var(--green); text-underline-offset: 3px; }
+.row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+#hotkey-group label { display: inline-flex; align-items: center; gap: 7px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; font-size: 13px; }
+#hotkey-group label:has(:checked) { background: #132c25; border-color: var(--green); }
+.status { font-size: 12px; min-height: 18px; margin: 0; overflow-wrap: anywhere; }
+[data-tone="ok"] { color: var(--green); }
+[data-tone="error"] { color: var(--error); }
+button.danger { color: var(--error); }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+/* Dashboard additions: soft surfaces, and one colour per task state. */
+:root {
+  --surface: #ffffff05;
+  --hairline: #ffffff12;
+  --green-soft: #3ddc9717;
+  --state-idle: var(--muted);
+  --state-running: var(--teal);
+  --state-needs: var(--amber);
+  --state-done: var(--green);
+  --state-failed: var(--error);
+}
