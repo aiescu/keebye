@@ -33,7 +33,7 @@ done
 (Or, with the Hugging Face CLI:
 `huggingface-cli download istupakov/parakeet-tdt-0.6b-v3-onnx encoder-model.int8.onnx decoder_joint-model.int8.onnx nemo128.onnx vocab.txt --local-dir models/parakeet-v3`.)
 
-The encoder is ~650 MB; the full int8 set is ~670 MB.
+The full int8 set is about 640 MB on disk, nearly all of it the encoder.
 
 ## Running the fixture test
 

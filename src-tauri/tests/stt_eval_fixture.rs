@@ -1,5 +1,6 @@
 //! Accuracy guard for the shipped Parakeet engine on the evaluation set
-//! (`tests/fixtures/stt_eval`, see `docs/stt-accuracy.md`).
+//! (`tests/fixtures/stt_eval`, see `docs/stt-accuracy.md`; the clips are
+//! not in the repository, `generate.sh` there builds them on a Mac).
 //!
 //! Needs the downloaded Parakeet v3 int8 model, so it is `#[ignore]`d:
 //! `KEEBYE_MODEL_DIR=/abs/path/parakeet-v3 cargo test -p keebye --test stt_eval_fixture -- --ignored --nocapture`
