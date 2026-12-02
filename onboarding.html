@@ -13,7 +13,7 @@
         <!-- 1. Permissions -->
         <section class="ob-step" data-step="permissions" aria-labelledby="t-permissions" hidden>
           <h1 id="t-permissions" tabindex="-1">Two quick <em>permissions</em></h1>
-          <p class="ob-lede">Keebye needs these to hear you and to type for you. Your audio stays on your Mac unless you choose cloud transcription.</p>
+          <p class="ob-lede">Keebye needs these to hear you and to type for you. Your audio stays on your Mac.</p>
           <ul class="ob-card ob-rows">
             <li class="ob-row" id="perm-mic">
               <span class="ob-icon" aria-hidden="true">
@@ -111,7 +111,7 @@
             <li class="ob-row">
               <span class="ob-row-text">
                 <strong>Dictation</strong>
-                <span class="ob-mode ob-where" role="radiogroup" aria-label="Where dictation runs">
+                <span class="ob-mode ob-where" id="setup-where" role="radiogroup" aria-label="Where dictation runs" hidden>
                   <label><input type="radio" name="setup-where" value="local" /><span><strong>On this Mac</strong></span></label>
                   <label><input type="radio" name="setup-where" value="cloud" /><span><strong>In the cloud</strong> · Pro</span></label>
                 </span>

@@ -2626,7 +2626,7 @@ fn history_db_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("KEEBYE_DB_PATH") {
         return Some(PathBuf::from(p));
     }
-    dirs::config_dir().map(|base| base.join(APP_DIR).join("keebye.db"))
+    dirs::config_dir().map(|base| base.join(crate::settings::data_dir_name()).join("keebye.db"))
 }
 
 #[cfg(any(debug_assertions, test))]
@@ -3335,8 +3335,8 @@ mod premerge_state_tests {
 
     #[test]
     fn the_cloud_engine_is_pro_only_and_is_never_swapped_for_a_local_one() {
-        let free = crate::entitlements::Capabilities::for_status(Some("free"));
-        let pro = crate::entitlements::Capabilities::for_status(Some("pro"));
+        let free = crate::entitlements::Capabilities::for_status_with_cloud(Some("free"), true);
+        let pro = crate::entitlements::Capabilities::for_status_with_cloud(Some("pro"), true);
         let int8 = SttEngineKind::Parakeet(Precision::Int8);
         // The selection stands whatever the plan: a lapsed account gets an
         // error from `run`, not a silent on-device transcription.

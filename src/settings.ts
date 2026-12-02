@@ -222,6 +222,7 @@ interface AuthState {
   premium_valid_until_ms?: number | null;
 }
 let capabilities: { canary: boolean; localLlm: boolean; cloudStt?: boolean } = { canary: false, localLlm: false };
+const cloudOption = document.querySelector('#stt-engine option[value="cloud"]') as HTMLOptionElement;
 let premiumVerificationRequired = false;
 let accountGeneration = 0;
 let shownStorageError: string | null = null;
@@ -255,7 +256,11 @@ function renderAccount(auth: AuthState): void {
 }
 function renderPremium(): void {
   (document.querySelector('#stt-engine option[value="canary"]') as HTMLOptionElement).disabled = !capabilities.canary;
-  (document.querySelector('#stt-engine option[value="cloud"]') as HTMLOptionElement).disabled = !capabilities.cloudStt;
+  // The cloud engine is listed only for an account that can use it.
+  const engines = document.getElementById("stt-engine") as HTMLSelectElement;
+  if (capabilities.cloudStt || pending.stt_engine === "cloud") engines.append(cloudOption);
+  else cloudOption.remove();
+  cloudOption.disabled = !capabilities.cloudStt;
   (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !capabilities.localLlm;
   (document.getElementById("stt-language") as HTMLSelectElement).disabled = !capabilities.canary;
   (document.getElementById("translate-english") as HTMLInputElement).disabled = !capabilities.canary;
@@ -265,6 +270,7 @@ function renderPremium(): void {
     ? "Check Pro access online in Account. Free dictation remains available." :
     (!capabilities.canary && pending.stt_engine === "canary") || (!capabilities.localLlm && pending.polish_mode === "local_llm")
     ? "Your Pro preferences are kept. Free uses a free engine and standard cleanup. Select Native or download Parakeet if needed."
+    : capabilities.canary && capabilities.localLlm ? ""
     : "Canary multilingual speech and local AI polish require Pro.";
 }
 async function loadAccount(): Promise<void> {

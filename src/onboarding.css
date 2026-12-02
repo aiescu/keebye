@@ -119,6 +119,7 @@ body { background: var(--bg); overflow: hidden; }
 .ob-mode span { display: block; padding: 7px 16px; border-radius: 999px; color: var(--muted); font-size: var(--fs-base); white-space: nowrap; transition: background-color .2s, color .2s, box-shadow .2s; }
 .ob-mode strong { font-weight: 650; }
 .ob-where { display: inline-grid; margin: 8px 0 10px; }
+.ob-where[hidden] { display: none; }
 .ob-where input:disabled + span { opacity: .5; cursor: not-allowed; }
 .ob-mode input:checked + span { background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .ob-mode input:checked + span strong { color: var(--green); }

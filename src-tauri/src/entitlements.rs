@@ -82,13 +82,40 @@ pub struct Capabilities {
     #[serde(rename = "agentTools", default)]
     pub agent_tools: bool,
     /// The cloud speech engine, the one feature that sends audio off the
-    /// machine. Pro only, and still off until the user picks it.
+    /// machine. Pro only, still off until the user picks it, and not offered
+    /// at all until [`CLOUD_STT_RELEASED`].
     #[serde(rename = "cloudStt", default)]
     pub cloud_stt: bool,
 }
 
+/// Whether the cloud speech engine is offered. The server side is not live
+/// yet, so the app does not show an engine that cannot answer. Turn this on
+/// together with the server route, and restore the cloud sentence in the
+/// onboarding permissions step.
+pub const CLOUD_STT_RELEASED: bool = false;
+
+/// Environment variable that offers the cloud engine in a debug build, for
+/// testing it against a development server.
+pub const DEV_CLOUD_STT_ENV: &str = "KEEBYE_DEV_CLOUD_STT";
+
+/// Whether the cloud engine is offered to a Pro account in this build.
+pub fn cloud_stt_offered(env: Option<&str>, debug_build: bool) -> bool {
+    CLOUD_STT_RELEASED || (debug_build && env == Some("1"))
+}
+
 impl Capabilities {
     pub fn for_status(status: Option<&str>) -> Self {
+        Self::for_status_with_cloud(
+            status,
+            cloud_stt_offered(
+                std::env::var(DEV_CLOUD_STT_ENV).ok().as_deref(),
+                cfg!(debug_assertions),
+            ),
+        )
+    }
+
+    /// [`Self::for_status`] with the cloud engine's availability given.
+    pub fn for_status_with_cloud(status: Option<&str>, cloud_offered: bool) -> Self {
         let pro = status == Some("pro");
         Self {
             canary: pro,
@@ -96,7 +123,7 @@ impl Capabilities {
             ai_factory: pro,
             terminal_mode: pro,
             agent_tools: pro,
-            cloud_stt: pro,
+            cloud_stt: pro && cloud_offered,
         }
     }
 }
@@ -156,7 +183,7 @@ mod tests {
             assert_eq!(Capabilities::for_status(status), Capabilities::default());
         }
         assert_eq!(
-            serde_json::to_value(Capabilities::for_status(Some("pro"))).unwrap(),
+            serde_json::to_value(Capabilities::for_status_with_cloud(Some("pro"), true)).unwrap(),
             serde_json::json!({
                 "canary": true,
                 "localLlm": true,
@@ -166,6 +193,15 @@ mod tests {
                 "cloudStt": true
             })
         );
+    }
+
+    #[test]
+    fn the_cloud_engine_is_offered_only_once_released_or_asked_for_in_a_debug_build() {
+        assert_eq!(cloud_stt_offered(None, true), CLOUD_STT_RELEASED);
+        assert_eq!(cloud_stt_offered(Some("1"), false), CLOUD_STT_RELEASED);
+        assert!(cloud_stt_offered(Some("1"), true));
+        assert!(!Capabilities::for_status_with_cloud(Some("pro"), false).cloud_stt);
+        assert!(!Capabilities::for_status_with_cloud(Some("free"), true).cloud_stt);
     }
 
     #[test]
