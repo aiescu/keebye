@@ -175,7 +175,7 @@ pub fn resolve_files(text: &str, files: &[String], prefix: &str) -> String {
     let mut out: Vec<String> = Vec::with_capacity(words.len());
     let mut i = 0;
     'words: while i < words.len() {
-        for len in (1..=4.min(words.len() - i)).rev() {
+        for len in (1..=MAX_NAME_WORDS.min(words.len() - i)).rev() {
             let run = &words[i..i + len];
             let (lead, _, _) = trim_punct(run[0]);
             let (_, _, trail) = trim_punct(run[len - 1]);
@@ -194,10 +194,16 @@ pub fn resolve_files(text: &str, files: &[String], prefix: &str) -> String {
             if !inner_clean || !names_extension || !all_words {
                 continue;
             }
+            // "dot" is dropped wherever it is said; a spoken separator
+            // ("app underscore state") is dropped between two words.
             let spoken: String = cores
                 .iter()
-                .filter(|c| !c.eq_ignore_ascii_case("dot"))
-                .map(|c| key(c))
+                .enumerate()
+                .filter(|(n, c)| {
+                    !c.eq_ignore_ascii_case("dot")
+                        && !(*n > 0 && *n < len - 1 && spoken_separator(c))
+                })
+                .map(|(_, c)| key(c))
                 .collect();
             // The name as spoken, then the same with a misheard name
             // ("Ridmi" for README) and a misheard extension ("dot ars" for
@@ -250,6 +256,18 @@ pub fn resolve_files(text: &str, files: &[String], prefix: &str) -> String {
         i += 1;
     }
     out.join(" ")
+}
+
+/// The longest run of words tried as one file name: "app underscore state
+/// dot r s" is six.
+const MAX_NAME_WORDS: usize = 6;
+
+/// A separator said aloud inside a file name. [`key`] ignores the character
+/// itself, so the word is ignored too.
+fn spoken_separator(word: &str) -> bool {
+    ["underscore", "dash", "hyphen"]
+        .iter()
+        .any(|s| word.eq_ignore_ascii_case(s))
 }
 
 /// Whether `path` is made only of characters no shell treats specially.
@@ -687,6 +705,22 @@ mod tests {
         assert_eq!(
             resolve_files("run the settings types.ts tests", &files(), ""),
             "run the src/settings-types.ts tests"
+        );
+    }
+
+    #[test]
+    fn an_extension_spelled_letter_by_letter_matches() {
+        assert_eq!(
+            resolve_files("open app state dot r s", &files(), "@"),
+            "open @src-tauri/src/app_state.rs"
+        );
+        assert_eq!(
+            resolve_files("open app underscore state dot r s please", &files(), "@"),
+            "open @src-tauri/src/app_state.rs please"
+        );
+        assert_eq!(
+            resolve_files("cat read me dot m d", &files(), ""),
+            "cat README.md"
         );
     }
 
