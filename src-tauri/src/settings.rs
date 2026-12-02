@@ -16,6 +16,46 @@ use crate::hotkey_tap::HotKey;
 
 /// Application-support subdirectory for this product.
 const APP_DIR: &str = "com.keebye.app";
+
+/// Environment variable that gives a debug build its own settings, history
+/// and sign-in, so developing does not touch an installed Keebye. Models stay
+/// shared: they are large and only read.
+pub const DEV_PROFILE_ENV: &str = "KEEBYE_DEV_PROFILE";
+
+/// `base`, or `base.<profile>` when a debug build names a profile made of
+/// letters, digits, `-` and `_` (at most 32 of them).
+pub(crate) fn profiled(base: &str, profile: Option<&str>, debug_build: bool) -> String {
+    match profile {
+        Some(p)
+            if debug_build
+                && !p.is_empty()
+                && p.len() <= 32
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            format!("{base}.{p}")
+        }
+        _ => base.to_string(),
+    }
+}
+
+fn profiled_from_env(base: &str) -> String {
+    profiled(
+        base,
+        std::env::var(DEV_PROFILE_ENV).ok().as_deref(),
+        cfg!(debug_assertions),
+    )
+}
+
+/// The folder under the platform config dir holding settings and history.
+pub(crate) fn data_dir_name() -> String {
+    profiled_from_env(APP_DIR)
+}
+
+/// The secret-store service holding the session and the history key.
+pub(crate) fn keychain_service() -> String {
+    profiled_from_env(APP_DIR)
+}
 /// Settings file name inside [`APP_DIR`].
 const SETTINGS_FILE: &str = "settings.json";
 
@@ -409,7 +449,7 @@ impl Settings {
 
 /// Absolute path to the settings file, if the platform config dir resolves.
 fn settings_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|base| base.join(APP_DIR).join(SETTINGS_FILE))
+    dirs::config_dir().map(|base| base.join(data_dir_name()).join(SETTINGS_FILE))
 }
 
 /// This app's own bundle id. A per-app enhancement override keyed on our own
@@ -522,6 +562,22 @@ pub fn save(settings: &Settings) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dev_profile_separates_data_only_in_a_debug_build() {
+        assert_eq!(profiled("com.keebye.app", None, true), "com.keebye.app");
+        assert_eq!(
+            profiled("com.keebye.app", Some("dev"), true),
+            "com.keebye.app.dev"
+        );
+        assert_eq!(
+            profiled("com.keebye.app", Some("dev"), false),
+            "com.keebye.app"
+        );
+        for bad in ["", "../x", "a b", "a/b", &"x".repeat(33)] {
+            assert_eq!(profiled("com.keebye.app", Some(bad), true), "com.keebye.app");
+        }
+    }
 
     fn custom_example() -> CustomHotkey {
         CustomHotkey {

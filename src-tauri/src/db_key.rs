@@ -15,13 +15,11 @@
 //! the point — so the store is the single source of truth and we never
 //! regenerate over an existing key.
 
-/// Secret-store service (matches the app's bundle id, as `auth.rs` uses).
-const KEYCHAIN_SERVICE: &str = "com.keebye.app";
 /// Secret-store account holding the DB key, distinct from `auth.rs`'s `"auth"`.
 const KEYCHAIN_ACCOUNT: &str = "db-key";
 
 fn keychain_entry() -> Option<keyring::Entry> {
-    match keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+    match keyring::Entry::new(&crate::settings::keychain_service(), KEYCHAIN_ACCOUNT) {
         Ok(e) => Some(e),
         Err(e) => {
             eprintln!("keebye: db-key keychain unavailable: {e}");

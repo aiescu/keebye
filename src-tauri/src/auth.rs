@@ -28,8 +28,8 @@ const DEFAULT_FRONTEND_URL: &str = "https://keebye.com";
 /// Auth/plan backend. `KEEBYE_BACKEND_URL`
 /// overrides in dev.
 const DEFAULT_BACKEND_URL: &str = "https://app.geekbye.com";
-/// Keychain item the session token is stored under.
-const KEYCHAIN_SERVICE: &str = "com.keebye.app";
+/// Keychain account the session token is stored under; the service is
+/// `settings::keychain_service()`.
 const KEYCHAIN_ACCOUNT: &str = "auth";
 /// A login `state` nonce is valid for one browser round-trip within this window.
 const STATE_TTL: Duration = Duration::from_secs(300);
@@ -616,7 +616,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 // ---------------------------------------------------------------------------
 
 fn keychain_entry() -> Option<keyring::Entry> {
-    match keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+    match keyring::Entry::new(&crate::settings::keychain_service(), KEYCHAIN_ACCOUNT) {
         Ok(e) => Some(e),
         Err(e) => {
             eprintln!("keebye: keychain unavailable: {e}");
@@ -870,8 +870,8 @@ struct AuthCallback {
     state: String,
 }
 
-/// Parse and shape-check the callback URL: required params, three-segment
-/// JWT, plausible email.
+/// Parse and shape-check the callback URL. Mirrors geek-bye's
+/// `DeepLinkValidator`: required params, three-segment JWT, plausible email.
 fn parse_callback(raw: &str) -> Result<AuthCallback, String> {
     let url = Url::parse(raw).map_err(|e| format!("unparseable callback URL: {e}"))?;
     if url.scheme() != "keebye" || url.host_str() != Some("auth") || url.path() != "/callback" {
@@ -1306,7 +1306,7 @@ fn spawn_upkeep(app: AppHandle) {
 // ---------------------------------------------------------------------------
 
 /// Current auth snapshot for the UI. Also kicks a background profile refresh
-/// so a plan change shows up.
+/// (like geek-bye refreshing on settings open) so a plan change shows up.
 #[tauri::command]
 pub fn auth_get_state(app: AppHandle, state: tauri::State<'_, AuthState>) -> AuthStateDto {
     if state.is_authenticated() && !dev_bypass() {
