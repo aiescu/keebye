@@ -1,7 +1,7 @@
 # Contributing to Keebye
 
 Bug reports, fixes and new terminal or agent integrations are welcome. For
-anything larger than a fix, open a discussion or an issue first so the
+anything larger than a fix, open an issue first so the
 approach can be agreed before you write code.
 
 ## Set up
@@ -13,8 +13,11 @@ command-line tools on a Mac. Windows prerequisites are in
 ```bash
 npm install
 npx tauri dev                           # dev app (deep links do NOT work in dev on macOS)
-npx tauri build --debug --bundles app   # debug .app bundle (deep links work)
+npx tauri build --debug --bundles app --config src-tauri/tauri.dev.conf.json   # debug "Keebye Dev.app" (deep links work)
 ```
+
+The debug bundle is built with `src-tauri/tauri.dev.conf.json`: it has its own
+name and bundle identifier, checks no update feed and needs no signing key.
 
 ## Tests
 
@@ -34,6 +37,17 @@ Debug builds honor:
 - `KEEBYE_FRONTEND_URL`: login and pricing site (default `https://keebye.com`)
 - `KEEBYE_BACKEND_URL`: auth backend (default `https://app.geekbye.com`)
 - `KEEBYE_DEV_AUTH_BYPASS=1`: skip sign-in entirely (debug builds only)
+- `KEEBYE_DEV_PRO=1`: treat the signed-in account as Pro on this machine
+  (debug builds only; nothing is sent to the server or saved)
+- `KEEBYE_DEV_PROFILE=<name>`: keep settings, history and the stored session
+  under `com.keebye.app.<name>`, apart from an installed Keebye (debug builds
+  only)
+
+Without `KEEBYE_DEV_PROFILE` a debug build reads and writes the same settings,
+history and Keychain items as the installed app, so set it unless you mean to
+share them. Downloaded models are shared either way. A debug bundle also
+registers the `keebye://` link, so quit the installed app while you test
+sign-in.
 
 ## Architecture
 

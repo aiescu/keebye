@@ -5,9 +5,8 @@ security reports are taken seriously.
 
 ## Reporting a problem
 
-Do not open a public issue. Use **Report a vulnerability** on the repository's
-[Security tab](https://github.com/aiescu/keebye/security/advisories/new), which
-sends the report privately to the maintainers.
+Do not open a public issue. Write to
+[hello@keebye.com](mailto:hello@keebye.com) with "Security" in the subject.
 
 Include the Keebye version, your OS version, and the steps to reproduce.
 
