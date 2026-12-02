@@ -5,7 +5,7 @@
 <h1 align="center">Keebye</h1>
 
 <p align="center">
-  <strong>Open-source voice dictation for Mac and Windows, built for the terminal and coding agents.</strong><br>
+  <strong>Voice dictation for Mac and Windows, built for the terminal and coding agents. The source code is public.</strong><br>
   Hold a key, speak, release: the text is typed into whatever app has focus.<br>
   Speech-to-text runs on your computer with NVIDIA Parakeet. Audio never leaves it.
 </p>
@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/aiescu/keebye-releases/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/aiescu/keebye-releases?label=download"></a>
   <a href="https://github.com/aiescu/keebye-releases/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/aiescu/keebye-releases/total"></a>
-  <a href="https://github.com/aiescu/keebye/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/aiescu/keebye"></a>
+  <a href="https://github.com/aiescu/keebye"><img alt="GitHub stars" src="https://img.shields.io/github/stars/aiescu/keebye"></a>
   <img alt="macOS and Windows" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-informational">
 </p>
 
@@ -21,7 +21,7 @@
   <a href="https://keebye.com/#download"><strong>Download</strong></a> ·
   <a href="https://keebye.com/docs/getting-started">Docs</a> ·
   <a href="https://keebye.com">Website</a> ·
-  <a href="https://github.com/aiescu/keebye/discussions">Discussions</a> ·
+  <a href="https://github.com/aiescu/keebye/issues">Issues</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -30,7 +30,6 @@
   <img alt="Claude Code" src="https://img.shields.io/badge/Claude%20Code-D97757?logo=claude&logoColor=white">
   <img alt="Codex" src="https://img.shields.io/badge/Codex-111111">
   <img alt="Gemini CLI" src="https://img.shields.io/badge/Gemini%20CLI-8E75B2?logo=googlegemini&logoColor=white">
-  <img alt="Cursor" src="https://img.shields.io/badge/Cursor-000000">
   <img alt="opencode, Aider, Amp, Droid" src="https://img.shields.io/badge/%2B%20opencode%2C%20Aider%2C%20Amp%2C%20Droid-555555">
   <br>
   <img alt="Terminal" src="https://img.shields.io/badge/Terminal-2D2D2D">
@@ -39,6 +38,7 @@
   <img alt="Ghostty" src="https://img.shields.io/badge/Ghostty-3551F3">
   <img alt="kitty, WezTerm, Alacritty" src="https://img.shields.io/badge/%2B%20kitty%2C%20WezTerm%2C%20Alacritty-555555">
   <img alt="SSH and tmux" src="https://img.shields.io/badge/SSH%20%2B%20tmux-4EAA25">
+  <img alt="Any app with a text field" src="https://img.shields.io/badge/%2B%20any%20app%20with%20a%20text%20field-555555">
 </p>
 
 ![Keebye presentation: terminal mode turns spoken commands into real syntax, then setup in a minute with languages, hotkey and on-device models](docs/readme/presentation.gif)
@@ -66,7 +66,7 @@ A walkthrough of setup, the dashboard, local AI cleanup and starting an agent by
 - **Push-to-talk dictation in any app.** Hold a key (or tap to start and tap to stop), speak, and the text lands where your cursor is: an editor, a chat box, Slack, a terminal.
 - **Speech-to-text on your computer.** The default engine is NVIDIA Parakeet, about 25 times faster than real time on an M2 MacBook Air. Works offline once the model is downloaded. No telemetry.
 - **Terminal mode.** Say "git push dash dash force with lease" and get `git push --force-with-lease`. Say a file name and get its real path. Works over SSH and inside tmux, and never presses Enter for you.
-- **Voice for coding agents.** Dictate prompts into Claude Code, Codex, Gemini CLI and others; spoken file names become `@paths`. Agents can also ask you a question and take a spoken answer through an MCP tool.
+- **Voice for coding agents.** Dictate prompts into Claude Code, Codex, Gemini CLI and others; a file name you say, such as "session dot r s", becomes an `@path` when a file with that name exists in the project. Agents can also ask you a question and take a spoken answer through an MCP tool.
 - **Start an agent by voice (beta).** Speak a task and Keebye hands it to Claude Code or Codex running on your own machine and subscription.
 - **Your vocabulary.** A custom dictionary for names and project terms, voice snippets, and optional cleanup by a small language model that also runs locally.
 - **Private history.** Dictations are kept as text in an encrypted local database and deleted after 30 days. Password fields are refused on a Mac.
@@ -77,7 +77,7 @@ Every supported terminal and agent, with what has been tested: [docs/compatibili
 
 | | Keebye | Wispr Flow | Superwhisper | Handy | OpenWhispr |
 |---|---|---|---|---|---|
-| Open source | Yes | No | No | Yes | Yes |
+| Source code is public | Yes | No | No | Yes | Yes |
 | Where speech is processed | Your computer | Their cloud | Your computer or cloud | Your computer | Your computer or cloud |
 | Turns spoken commands into shell syntax | Yes | No | No | No | No |
 | Starts your own Claude Code or Codex by voice | Yes (beta) | No | No | No | No |
@@ -115,10 +115,10 @@ Measured on a MacBook Air (M2, 16 GB) with the default engine, on 25 short test 
 | | Result |
 |---|---|
 | Time to transcribe a 3.4-second clip | 0.14 s |
-| Same, limited to the efficiency cores | 0.9 to 1.6 s |
+| Same, limited to the efficiency cores | 0.7 to 1.6 s |
 | English word errors | about 3 to 4 in 100 words |
 
-The clips are synthetic voices, so real speech will score lower. Method and the full numbers: [docs/stt-accuracy.md](docs/stt-accuracy.md).
+The clips are synthetic voices, which are easier than real speech. Real speech has more errors: 20 recordings of one speaker, full of technical terms, came out at about 21 word errors in 100. Method and the full numbers: [docs/stt-accuracy.md](docs/stt-accuracy.md).
 
 ## FAQ
 
@@ -137,7 +137,7 @@ Yes, once a speech model is downloaded.
 <details>
 <summary><b>Is it a Wispr Flow or Superwhisper alternative?</b></summary>
 
-For dictating into apps, yes. The difference is the focus: Keebye is open source, keeps speech on your computer, and is built around the terminal and coding agents rather than email and chat.
+For dictating into apps, yes. The difference is the focus: Keebye's source code is public, it keeps speech on your computer, and is built around the terminal and coding agents rather than email and chat.
 </details>
 
 <details>
@@ -155,7 +155,7 @@ English by default. The Canary engine adds 25 European languages, including Span
 <details>
 <summary><b>Does it need a GPU or a fast machine?</b></summary>
 
-No. The default model runs on the CPU and needs about 640 MB of disk. It has been measured on an M2 MacBook Air; older and slower machines have not been measured yet.
+No. The default model runs on the CPU and needs about 640 MB of disk ([what is downloaded and from where](src-tauri/README-models.md)). It has been measured on an M2 MacBook Air; older and slower machines have not been measured yet.
 </details>
 
 <details>
@@ -170,15 +170,16 @@ Requires Rust (stable), Node 20 or later, CMake, and the Xcode command-line tool
 
 ```bash
 npm install
-npx tauri dev
+KEEBYE_DEV_AUTH_BYPASS=1 KEEBYE_DEV_PROFILE=dev npx tauri dev
 ```
+
+`KEEBYE_DEV_AUTH_BYPASS=1` skips sign-in, and `KEEBYE_DEV_PROFILE=dev` keeps the development build's settings and history apart from an installed Keebye. Both work in debug builds only.
 
 Keebye is a [Tauri 2](https://tauri.app) app: Rust for audio, speech and text insertion, TypeScript for the windows. [CONTRIBUTING.md](CONTRIBUTING.md) covers the architecture, tests and local sign-in; [docs/WINDOWS.md](docs/WINDOWS.md) covers the Windows build.
 
 ## Contributing and support
 
-- **Questions and ideas:** [Discussions](https://github.com/aiescu/keebye/discussions).
-- **Bugs:** [open an issue](https://github.com/aiescu/keebye/issues) with your OS version, the app you dictated into and what was typed.
+- **Questions, ideas and bugs:** [open an issue](https://github.com/aiescu/keebye/issues). For a bug, include your OS version, the app you dictated into and what was typed.
 - **Code:** read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 - **Security problems:** report them privately as described in [SECURITY.md](SECURITY.md).
 
