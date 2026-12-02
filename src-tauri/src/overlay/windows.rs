@@ -15,6 +15,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let (x, y) = bottom_center(app);
 
     let window = WebviewWindowBuilder::new(app, "pill", WebviewUrl::App("pill.html".into()))
+        .title("Keebye")
         .inner_size(PILL_WIDTH, PILL_HEIGHT)
         .position(x, y)
         .decorations(false)

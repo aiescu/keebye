@@ -60,7 +60,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .collection_behavior(CollectionBehavior::new().can_join_all_spaces().stationary())
         .hides_on_deactivate(false)
         .with_window(|w| {
-            w.decorations(false)
+            w.title("Keebye")
+                .decorations(false)
                 .transparent(true)
                 .background_color(tauri::window::Color(0, 0, 0, 0))
         })
