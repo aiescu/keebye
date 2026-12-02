@@ -490,6 +490,8 @@ function renderSetup(initial = false): void {
   $("setup-dictation-reason").textContent = shown.reason;
   $("setup-dictation-size").textContent = shown.ready ? "Ready" : shown.size_mb ? formatBytes(shown.size_mb * MB) : "No download";
   const cloud = shown.engine === "cloud";
+  // The choice of where dictation runs is shown only when there is a choice.
+  $("setup-where").hidden = !setup.cloudStt;
   for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="setup-where"]')) {
     radio.checked = (radio.value === "cloud") === cloud;
     if (radio.value === "cloud") radio.disabled = !setup.cloudStt;
@@ -545,7 +547,8 @@ function wireSetup(): void {
         void saveChange(s => { s.stt_engine = engine; }, { quiet: true });
       }
       const need = needsDownload();
-      if (need.cleanup) void saveChange(s => { s.polish_mode = "local_llm"; }, { quiet: true });
+      // The switch decides the mode whether or not the model is already on disk.
+      if ($<HTMLInputElement>("setup-cleanup").checked) void saveChange(s => { s.polish_mode = "local_llm"; }, { quiet: true });
       planDownloads([
         { id: "dictation", title: "Dictation", name: shown.label, size: shown.size_mb * MB, state: need.dictation ? "waiting" : "ready" },
         ...(need.cleanup || (setup.llmReady && $<HTMLInputElement>("setup-cleanup").checked)
