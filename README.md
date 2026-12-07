@@ -25,6 +25,8 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
+![Keebye presentation: terminal mode turns spoken commands into real syntax, then setup in a minute with languages, hotkey and on-device models](docs/readme/presentation.gif)
+
 <p align="center">
   <b>Dictate into</b><br>
   <img alt="Claude Code" src="https://img.shields.io/badge/Claude%20Code-D97757?logo=claude&logoColor=white">
@@ -40,8 +42,6 @@
   <img alt="SSH and tmux" src="https://img.shields.io/badge/SSH%20%2B%20tmux-4EAA25">
   <img alt="Any app with a text field" src="https://img.shields.io/badge/%2B%20any%20app%20with%20a%20text%20field-555555">
 </p>
-
-![Keebye presentation: terminal mode turns spoken commands into real syntax, then setup in a minute with languages, hotkey and on-device models](docs/readme/presentation.gif)
 
 ## Watch the 2-minute demo
 
