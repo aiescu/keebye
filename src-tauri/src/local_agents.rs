@@ -818,100 +818,14 @@ pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Opt
 
 // --- What is installed ------------------------------------------------------
 
-struct Installed {
-    claude: Option<PathBuf>,
-    codex: Option<PathBuf>,
-    /// The user's login-shell PATH, so the agents find git, node and friends
-    /// even though a menu-bar app starts with a bare PATH.
-    path: Option<String>,
-}
+mod install;
+use install::{installed, Binary};
 
-/// Ask the user's login shell where the agents live and what PATH it has.
-/// Bounded: a slow or interactive profile is killed after
-/// [`PROBE_TIMEOUT`] and the hard-coded locations are used instead.
-fn login_shell_probe(shell: &str) -> Option<String> {
-    let mut child = Command::new(shell)
-        .args([
-            "-lc",
-            "printf '%s\\n%s\\n%s\\n' \"$(command -v claude)\" \"$(command -v codex)\" \"$PATH\"",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < PROBE_TIMEOUT => {
-                std::thread::sleep(std::time::Duration::from_millis(25))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    let mut text = String::new();
-    child.stdout.take()?.read_to_string(&mut text).ok()?;
-    Some(text)
-}
-
-/// How long the login-shell probe may take.
-const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
-fn installed() -> &'static Installed {
-    static INSTALLED: OnceLock<Installed> = OnceLock::new();
-    INSTALLED.get_or_init(|| {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-        let out = login_shell_probe(&shell).unwrap_or_default();
-        let mut lines = out.lines();
-        let found = |line: Option<&str>| {
-            line.map(str::trim)
-                .filter(|l| l.starts_with('/'))
-                .map(PathBuf::from)
-                .filter(|p| p.exists())
-        };
-        let home = std::env::var("HOME").unwrap_or_default();
-        let fallback = |name: &str| {
-            [
-                format!("{home}/.local/bin/{name}"),
-                format!("{home}/.claude/local/{name}"),
-                format!("/opt/homebrew/bin/{name}"),
-                format!("/usr/local/bin/{name}"),
-            ]
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|p| p.exists())
-        };
-        let claude = found(lines.next()).or_else(|| fallback("claude"));
-        let codex = found(lines.next()).or_else(|| fallback("codex"));
-        let path = lines
-            .next()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(str::to_string);
-        Installed {
-            claude,
-            codex,
-            path,
-        }
-    })
-}
-
-/// Whether AI Factory can run tasks: a coding agent is installed and
-/// `KEEBYE_AI_FACTORY=off` does not send tasks to a Factory instead.
 pub fn available() -> bool {
-    if std::env::var("KEEBYE_AI_FACTORY").is_ok_and(|v| v == "off") {
-        return false;
-    }
     let i = installed();
     i.claude.is_some() || i.codex.is_some()
 }
 
-/// "AI Factory (Claude Code, Codex)": what Settings shows as found.
 pub fn display_name() -> String {
     let i = installed();
     let agents: Vec<&str> = [
@@ -941,10 +855,9 @@ const PROTECTED_HOME_FOLDERS: [&str; 8] = [
 ];
 
 pub fn projects() -> Vec<Project> {
-    let Ok(home) = std::env::var("HOME") else {
+    let Some(home) = dirs::home_dir() else {
         return Vec::new();
     };
-    let home = PathBuf::from(home);
     // No root under Documents, Desktop or Downloads: looking inside them makes
     // macOS ask the user for folder access.
     let roots = ["", "code", "projects", "src", "dev", "Developer"];
@@ -1369,8 +1282,8 @@ pub fn cancel(job_id: &str) -> Result<Job, String> {
 const NO_SHELL_NOTE: &str = "You are running headless for Keebye without shell access. \
 Use your file tools (Read, Grep, Glob, Edit, Write) only; do not try to run commands.";
 
-fn command_for(run: &Run, binary: &Path, prompt: &str) -> Command {
-    let mut cmd = Command::new(binary);
+fn command_for(run: &Run, binary: &Binary, prompt: &str) -> Command {
+    let mut cmd = binary.command();
     match run.agent {
         Agent::Claude => {
             // Unknown levels fail closed to read-only planning.
@@ -1425,9 +1338,6 @@ fn command_for(run: &Run, binary: &Path, prompt: &str) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(path) = &installed().path {
-        cmd.env("PATH", path);
-    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1480,7 +1390,11 @@ fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
             Agent::Codex => i.codex.clone(),
         }
         .ok_or_else(|| format!("{} is not installed", run.agent.label()))?;
-        (command_for(run, &binary, prompt), run.agent, generation)
+        let mut command = command_for(run, &binary, prompt);
+        if let Some(path) = i.path {
+            command.env("PATH", path);
+        }
+        (command, run.agent, generation)
     };
     let mut child = cmd.spawn().map_err(|e| {
         let why = format!("Couldn't start {}: {e}", agent.label());

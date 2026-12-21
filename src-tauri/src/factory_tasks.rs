@@ -415,8 +415,7 @@ pub fn tasks_activity(
 
 /// Which coding agents are installed, the `task_agent` setting, and which
 /// agent a task that names none would run on now. Answers with voice tasks
-/// off too, so Settings can show the choice. Async: the first call probes the
-/// login shell, which must not hold the main thread.
+/// off too, so Settings can show the choice. The lookup never starts an agent.
 #[tauri::command]
 pub async fn tasks_agents(app: AppHandle, webview: tauri::Webview) -> Result<AgentsInfo, String> {
     gate(&app, &webview, false)?;
