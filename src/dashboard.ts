@@ -3,7 +3,7 @@ import { appName } from "./app-name";
 import { conflictingKeys, destinations, isDestination } from "./factory-route";
 import { factoryKeys, formatHotkey } from "./custom-hotkey";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
-import { copyText } from "./copy";
+import { copyShortcut, copyText } from "./copy";
 import { countUp } from "./motion";
 import { wireSpotlight } from "./spotlight";
 import { invoke } from "@tauri-apps/api/core";
@@ -188,7 +188,7 @@ function copyButton(text: string): HTMLButtonElement {
   button.addEventListener("click", () => {
     void copyText(text).then(ok => {
       button.setAttribute("aria-label", ok ? "Copied" : "Could not copy");
-      button.title = ok ? "Copied" : "Could not copy. Select the text and press ⌘C.";
+      button.title = ok ? "Copied" : "Could not copy. Select the text and press " + copyShortcut() + ".";
       button.dataset.copied = String(ok);
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => { button.setAttribute("aria-label", "Copy dictation"); button.title = "Copy"; delete button.dataset.copied; }, 1600);

@@ -4,7 +4,7 @@
 // sends invitations: the user copies the link and shares it themselves.
 
 import { invoke } from "@tauri-apps/api/core";
-import { confirmCopied, copyText } from "./copy";
+import { confirmCopied, copyShortcut, copyText } from "./copy";
 
 export interface ReferralInfo { link: string; invited: number; poc: boolean }
 
@@ -84,7 +84,7 @@ export function wireRefer(): void {
     if (!info) return;
     const ok = await copyText(info.link);
     if (!ok) { link.focus(); link.select(); }
-    byId("refer-status").textContent = ok ? "" : "Select the link and press ⌘C to copy it.";
+    byId("refer-status").textContent = ok ? "" : "Select the link and press " + copyShortcut() + " to copy it.";
     confirmCopied(copy, ok);
   });
   window.addEventListener("focus", () => { if (info === null) void refresh(); });

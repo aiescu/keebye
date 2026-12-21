@@ -822,6 +822,8 @@ function wireSttEngine(): void {
     language.add(new Option(name === native ? name : `${name} · ${native}`, code));
   }
   if (isWindows()) {
+    document.getElementById("mic-idle-release-hint")!.textContent =
+      "Keebye releases the microphone after five idle minutes. It can take a moment to hear the first word when you return.";
     select.querySelector('option[value="native"]')?.remove();
     const placeholder = new Option("Choose a Windows engine", "");
     placeholder.hidden = placeholder.disabled = true;

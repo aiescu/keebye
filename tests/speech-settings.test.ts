@@ -232,6 +232,12 @@ it("shows the physical Windows keys without changing the saved hotkey ids", asyn
   presets[0].click(); await settle();
   expect(backend.hotkey).toBe("Fn");
   expect(el("home-hotkey").textContent).toBe("Right Ctrl");
+  expect(el("mic-idle-release-hint").textContent).toContain("five idle minutes");
+  expect(document.body.textContent).not.toMatch(/on this Mac|macOS no longer/);
+  const { confirmCopied } = await import("../src/copy");
+  const button = document.createElement("button");
+  confirmCopied(button, false);
+  expect(button.textContent).toBe("Press Ctrl+C");
 });
 
 it("refreshes the saved onboarding shortcut and keeps typed text with its destination", async () => {
