@@ -309,12 +309,76 @@ describe("shortcut", () => {
 describe("first dictation", () => {
   it("celebrates when dictated text arrives", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 6;
+    overrides.effective_model_status = () => ({ status: "ready" });
     await boot();
     expect(next().textContent).toBe("Skip for now");
     const field = $<HTMLTextAreaElement>("#try-field");
+    expect(document.activeElement).toBe(field);
     field.value = "Hello Keebye"; field.dispatchEvent(new Event("input"));
     expect($('[data-step="try"]').classList.contains("is-celebrating")).toBe(true);
     expect(next().textContent).toBe("Continue");
+  });
+
+  it("only offers practice when the current model is ready, even after a resumed session", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 6;
+    await boot();
+    expect($("#try-how").textContent).not.toMatch(/Hold|Tap/);
+    expect($(".ob-chat").hidden).toBe(true);
+    expect($("#try-model").textContent).toContain("Settings");
+    expect(next().disabled).toBe(false);
+    backend.dictation_mode = "tap";
+    overrides.effective_model_status = () => ({ status: "ready", model: "native" });
+    events["settings-changed"]({ payload: null }); await settle();
+    expect($("#try-how").textContent).toContain("Tap");
+    expect($(".ob-chat").hidden).toBe(false);
+    expect($(".ob-bubble").textContent).not.toMatch(/hold/i);
+    overrides.effective_model_status = () => ({ status: "error", model: "parakeet_int8" });
+    events["auth-state-changed"]({ payload: null }); await settle();
+    expect($(".ob-chat").hidden).toBe(true);
+    expect($("#try-model").textContent).toContain("Settings");
+    overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
+    events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
+    expect($("#try-model").hidden).toBe(true);
+    expect($(".ob-chat").hidden).toBe(false);
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("on Done a late ready response cannot supersede a newer failed status", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 7;
+    let reply!: (result: unknown) => void;
+    overrides.effective_model_status = () => new Promise(resolve => { reply = resolve; });
+    await boot();
+    expect($("#t-done").textContent).not.toContain("You’re set");
+    expect($("#done-keys").hidden).toBe(true);
+    overrides.effective_model_status = () => ({ status: "error" });
+    events["model-download-error"]({ payload: { model: "parakeet_int8" } }); await settle();
+    reply({ status: "ready" }); await settle();
+    expect($("#done-how").textContent).toContain("Settings");
+    expect($("#done-keys").hidden).toBe(true);
+    overrides.effective_model_status = () => ({ status: "ready" });
+    events["model-status"]({ payload: { status: "ready" } }); await settle();
+    expect($("#done-how").textContent).toMatch(/Hold/);
+    expect($("#done-keys").hidden).toBe(false);
+    overrides.effective_model_status = () => { throw "offline"; };
+    events["settings-changed"]({ payload: null }); await settle();
+    expect($("#done-how").textContent).toContain("Settings");
+    expect($("#done-how").textContent).not.toMatch(/Hold/);
+  });
+
+  it("a previously ready plan cannot mask an external model change or update the queue", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
+    overrides.effective_model_status = () => ({ model: "parakeet_int8", status: "ready" });
+    await boot(); await clickNext();
+    expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+    overrides.effective_model_status = () => ({ model: "parakeet_int8_202612", status: "error" });
+    await clickNext();
+    expect($("#try-model").textContent).toContain("Settings");
+    expect($(".ob-chat").hidden).toBe(true);
+    events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
+    expect($('[data-model="cleanup"]').dataset.state).toBe("downloading");
+    expect($("#try-model").textContent).toContain("Settings");
+    await clickNext();
+    expect($("#done-how").textContent).toContain("Settings");
   });
 });
 
@@ -458,10 +522,12 @@ describe("setup and downloads", () => {
   });
 
   it("updates the practice step when its speech model arrives in the background", async () => {
+    overrides.effective_model_status = () => ({ status: "downloading", model: december });
     await resume();
     await clickNext();
     expect($("#try-model").textContent).toMatch(/download/i);
     expect($("#try-model").textContent).not.toContain("later step");
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
     events["model-download-done"]({ payload: { model: december } }); await settle();
     expect($("#try-model").hidden).toBe(true);
     await clickNext();
@@ -483,10 +549,12 @@ describe("setup and downloads", () => {
   });
 
   it("clears a stale finish message when the in-flight model completes", async () => {
+    overrides.effective_model_status = () => ({ status: "downloading", model: december });
     await resume();
     await clickNext(); await clickNext();
     expect($("#done-how").textContent).toMatch(/downloading/i);
-    events["model-download-done"]({ payload: { model: december } });
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    events["model-download-done"]({ payload: { model: december } }); await settle();
     expect($("#done-how").textContent).not.toMatch(/downloading/i);
     expect($("#done-how").textContent).toContain("Hold");
   });

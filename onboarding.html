@@ -84,10 +84,10 @@
         <section class="ob-step" data-step="try" aria-labelledby="t-try" hidden>
           <h1 id="t-try" tabindex="-1">Try your first <em>dictation</em></h1>
           <p class="ob-lede" id="try-how"></p>
-          <div class="ob-chat">
-            <p class="ob-bubble">Hold your shortcut and tell Keebye what you’d like it to do for you.</p>
+          <div class="ob-chat" id="try-practice" hidden>
+            <p class="ob-bubble">What would you like to write with Keebye?</p>
             <div class="ob-reply">
-              <textarea id="try-field" rows="3" aria-label="Your first dictation" placeholder="Your words appear here…"></textarea>
+              <textarea id="try-field" rows="3" aria-label="Your first dictation" aria-describedby="try-how" placeholder="Your words appear here…" disabled></textarea>
               <span class="ob-burst" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
             </div>
             <p class="ob-cheer" id="try-cheer" role="status"></p>
@@ -143,9 +143,9 @@
 
         <!-- 8. Done -->
         <section class="ob-step" data-step="done" aria-labelledby="t-done" hidden>
-          <h1 id="t-done" tabindex="-1">You’re <em>set.</em></h1>
+          <h1 id="t-done" tabindex="-1">Checking <em>dictation</em></h1>
           <p class="ob-lede" id="done-how" role="status"></p>
-          <div class="ob-keys ob-keys-done" id="done-keys" aria-hidden="true"></div>
+          <div class="ob-keys ob-keys-done" id="done-keys" aria-hidden="true" hidden></div>
         </section>
       </main>
 

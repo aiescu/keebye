@@ -380,7 +380,7 @@ let celebrated = false;
 function wireTry(): void {
   const field = $<HTMLTextAreaElement>("try-field");
   field.addEventListener("input", () => {
-    if (celebrated || !field.value.trim()) return;
+    if (field.disabled || celebrated || !field.value.trim()) return;
     celebrated = true;
     document.querySelector('[data-step="try"]')!.classList.add("is-celebrating");
     $("try-cheer").textContent = "That’s your voice, typed. Nicely done.";
@@ -389,14 +389,7 @@ function wireTry(): void {
   });
   specs.try = {
     label: () => (celebrated ? "Continue" : "Skip for now"),
-    focus: () => field,
-    enter: () => {
-      const key = formatHotkey(hotkeyOf());
-      $("try-how").textContent = current?.dictation_mode === "tap"
-        ? `Tap ${key}, speak, then tap it again.`
-        : `Hold ${key}, speak, then let go.`;
-      void showSpeechReadiness();
-    },
+    enter: () => { void showSpeechReadiness(true); },
   };
 }
 
@@ -625,40 +618,60 @@ function planDownloads(list: Download[]): void {
 
 const row = (item: Download) => document.querySelector<HTMLElement>(`#dl-list [data-model="${item.id}"]`)!;
 
-/** Setup can finish while a download runs. Keep the next two screens
- * accurate if it finishes or fails while the user is already there. */
-async function showSpeechReadiness(): Promise<void> {
+// A planned or completed download may refer to a different engine or account.
+// The practice and completion screens only trust the current effective model.
+let readinessGeneration = 0;
+async function showSpeechReadiness(entering = false): Promise<void> {
   const page = STEPS[step];
   if (page !== "try" && page !== "done") return;
-  const speech = downloads.find(item => item.id === "dictation");
-  // A relaunch may resume at either step with no in-memory download plan.
-  const status = speech?.state ?? (await quiet<ModelStatus>("effective_model_status", {})).status;
-  if (page !== STEPS[step]) return;
-  const missing = status === "error";
-  const busy = status === "waiting" || status === "downloading";
+  const generation = ++readinessGeneration;
+  if (entering) renderSpeechReadiness(page, { status: "checking" }, current);
+  const [model, settings] = await Promise.all([
+    quiet<ModelStatus>("effective_model_status", {}),
+    quiet<Settings | undefined>("get_settings", current),
+  ]);
+  if (generation !== readinessGeneration || page !== STEPS[step]) return;
+  renderSpeechReadiness(page, model, settings);
+}
+
+function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, settings?: Settings): void {
+  const ready = model.status === "ready";
+  const checking = model.status === "checking";
+  const busy = model.status === "downloading";
+  const key = formatHotkey(settings ?? hotkeyOf());
+  const tap = settings?.dictation_mode === "tap";
+  const help = checking ? "Checking dictation…"
+    : busy ? "Your speech model is downloading. You can dictate when it’s ready."
+    : model.status === "error" ? "Open Settings → Speech to retry your download before dictating."
+    : "Keebye couldn’t check dictation. Check your model in Settings → Speech.";
   if (page === "try") {
-    $("try-model").hidden = celebrated || !(missing || busy);
-    $("try-model").textContent = missing
-      ? "Go back to retry the speech download, or finish later in Settings → Speech."
-      : busy ? "Your speech model is downloading. You can try it here when it’s ready." : "";
+    const field = $<HTMLTextAreaElement>("try-field");
+    const retry = model.status === "error" && downloads.some(item =>
+      item.id === "dictation" && item.state === "error" && (!model.model || item.model === model.model));
+    $("try-model").hidden = ready;
+    $("try-model").textContent = ready ? "" : retry
+      ? "Go back to retry the speech download, or finish later in Settings → Speech." : help;
+    $("try-how").textContent = !ready ? "" : tap
+      ? `Tap ${key}, speak, then tap it again.` : `Hold ${key}, speak, then let go.`;
+    $("try-practice").hidden = field.disabled = !ready;
+    if (ready && document.activeElement === $("t-try")) field.focus({ preventScroll: true });
     return;
   }
-  $("t-done").innerHTML = missing ? "Finish setup <em>later</em>" : busy ? "Almost <em>ready</em>" : "You’re <em>set.</em>";
-  const key = formatHotkey(hotkeyOf());
-  const instructions = current?.dictation_mode === "tap"
+  $("t-done").innerHTML = ready ? "You’re <em>set.</em>" : checking ? "Checking <em>dictation</em>"
+    : busy ? "Almost <em>ready</em>" : "Finish setup <em>later</em>";
+  $("done-keys").hidden = !ready;
+  if (ready) $("done-keys").innerHTML = keycapHtml(keycapsFor(settings ?? hotkeyOf()));
+  const instructions = tap
     ? `Tap ${key} in any app, speak, and tap it again. Keebye types where your cursor is.`
     : `Hold ${key} in any app and speak. Let go, and Keebye types where your cursor is.`;
   const polishFailed = downloads.some(item => item.id === "cleanup" && item.state === "error");
-  $("done-how").textContent = missing ? "Open Settings → Speech to retry your download before dictating."
-    : busy ? "Your speech model is downloading. The dashboard will show when it’s ready."
-    : instructions + (polishFailed ? " Standard cleanup is on. Retry local AI polish in Settings → Speech." : "");
+  $("done-how").textContent = ready
+    ? instructions + (polishFailed ? " Standard cleanup is on. Retry local AI polish in Settings → Speech." : "")
+    : help;
 }
 
 function updateDownloadGuide(): void {
-  if (STEPS[step] !== "download") {
-    void showSpeechReadiness();
-    return;
-  }
+  if (STEPS[step] !== "download") return;
   const dictation = downloads.find(item => item.id === "dictation")?.state;
   const complete = downloads.every(item => item.state === "ready");
   const failed = downloads.some(item => item.state === "error");
@@ -711,6 +724,7 @@ async function startNext(): Promise<void> {
     if (item !== active) return;
     item.state = "error"; item.message = uiError(e);
     renderDownload(item);
+    void showSpeechReadiness();
     active = null;
     void startNext();
   }
@@ -733,6 +747,8 @@ function applyProgress(payload: ProgressPayload): void {
 }
 
 function finishActive(state: "ready" | "error", payload: { model?: string; message?: string }): void {
+  // Even a model started in another window can make dictation available.
+  void showSpeechReadiness();
   const item = targetOf(payload);
   if (!item) return;
   item.state = state; item.message = payload.message;
@@ -795,6 +811,8 @@ async function listenDownloads(): Promise<void> {
       listen<ProgressPayload>("model-progress", event => applyProgress(event.payload ?? {})),
       listen<{ model?: string }>("model-download-done", event => finishActive("ready", event.payload ?? {})),
       listen<{ model?: string; message?: string }>("model-download-error", event => finishActive("error", event.payload ?? {})),
+      ...["settings-changed", "auth-state-changed", "model-status"].map(name =>
+        listen(name, () => { void showSpeechReadiness(); })),
     ]);
   } catch (e) { console.warn("keebye onboarding: download events unavailable", e); }
 }
@@ -807,10 +825,7 @@ function wireDone(): void {
   specs.done = {
     label: () => "Open dashboard",
     ready: () => !finishing,
-    enter: () => {
-      $("done-keys").innerHTML = keycapHtml(keycapsFor(hotkeyOf()));
-      void showSpeechReadiness();
-    },
+    enter: () => { void showSpeechReadiness(true); },
     next: async () => {
       if (finishing) return;
       finishing = true; renderNav();
