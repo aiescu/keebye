@@ -222,13 +222,18 @@ impl Drop for ModelDownloadGuard<'_> {
 fn claim_model_download(
     slot: &Mutex<Option<PathBuf>>,
     dest: PathBuf,
-) -> Option<ModelDownloadGuard<'_>> {
+) -> Result<Option<ModelDownloadGuard<'_>>, &'static str> {
     let mut active = slot.lock().unwrap_or_else(|p| p.into_inner());
-    if active.is_some() {
-        return None;
+    match active.as_ref() {
+        Some(current) if current == &dest => Ok(None),
+        Some(_) => {
+            Err("Another speech model is downloading. Wait for it to finish, then try again.")
+        }
+        None => {
+            *active = Some(dest);
+            Ok(Some(ModelDownloadGuard(slot)))
+        }
     }
-    *active = Some(dest);
-    Some(ModelDownloadGuard(slot))
 }
 
 /// Mic + accessibility grant snapshot, returned by [`permissions_status`].
@@ -2153,8 +2158,7 @@ fn start_download_for_kind(app: AppHandle, kind: SttEngineKind) -> Result<(), St
         let _ = app.emit("model-download-done", ());
         return Ok(());
     }
-    spawn_download_if_needed(app, kind);
-    Ok(())
+    spawn_download_if_needed(app, kind)
 }
 
 /// Query-only LLM lifecycle; never treats stored preferences as download consent.
@@ -2251,9 +2255,8 @@ fn model_status_for(present: bool, downloading: bool) -> ModelStatusPayload {
 }
 
 /// Spawn the model download in the background unless one is already in flight.
-/// Single-flight via [`MODEL_DOWNLOADING`]: a caller finding an occupied slot
-/// returns immediately (the winner's progress/done/error events still reach
-/// every listener). Emits `model-status`, `model-progress`,
+/// Requests for the active model share its progress. A different model
+/// needs an explicit retry when the slot is free. Emits `model-status`, `model-progress`,
 /// `model-download-done`, and `model-download-error` throughout.
 ///
 /// A transient first-launch network blip self-heals: the download is retried up
@@ -2262,16 +2265,15 @@ fn model_status_for(present: bool, downloading: bool) -> ModelStatusPayload {
 /// (`.partial` + HTTP `Range`), each retry continues rather than restarting. The
 /// pill stays in `downloading` between attempts; only the *final* failure emits
 /// `model-status: error` + `model-download-error`.
-fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) {
+fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), String> {
     if kind == SttEngineKind::Canary && !capabilities(&app).canary {
-        return;
+        return Err("Canary requires Pro. Retry to use the current Free fallback.".into());
     }
-    // `native` selects no downloadable model — nothing to fetch.
     let (Some(dest), Some(manifest)) = (model_dir_for_kind(kind), kind.download_manifest()) else {
-        return;
+        return Ok(());
     };
-    let Some(guard) = claim_model_download(&MODEL_DOWNLOADING, dest.clone()) else {
-        return;
+    let Some(guard) = claim_model_download(&MODEL_DOWNLOADING, dest.clone())? else {
+        return Ok(());
     };
     *MODEL_PROGRESS.lock().unwrap_or_else(|p| p.into_inner()) = Some((dest.clone(), 0));
     crate::model_progress::TRACKER.begin(crate::model_progress::model_name(kind));
@@ -2328,6 +2330,7 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) {
             }
         }
     });
+    Ok(())
 }
 
 /// Publish the selected STT model state at launch. Persisting a selection is
@@ -2335,7 +2338,7 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) {
 /// Only `start_model_download` may initiate/resume an absent model download.
 pub fn ensure_model(app: &AppHandle) {
     if model_download_requested(selected_model_present(), false) {
-        spawn_download_if_needed(app.clone(), current_engine_kind());
+        let _ = spawn_download_if_needed(app.clone(), current_engine_kind());
     } else {
         let _ = app.emit("model-status", model_status());
     }
@@ -3656,13 +3659,17 @@ mod premerge_state_tests {
         let slot = Mutex::new(None);
         let first = PathBuf::from("models/parakeet-v3");
         let second = PathBuf::from("models/canary-v2");
-        let guard = claim_model_download(&slot, first.clone()).unwrap();
-        assert!(claim_model_download(&slot, first.clone()).is_none());
-        assert!(claim_model_download(&slot, second.clone()).is_none());
+        let guard = claim_model_download(&slot, first.clone()).unwrap().unwrap();
+        assert!(claim_model_download(&slot, first.clone())
+            .unwrap()
+            .is_none());
+        assert!(claim_model_download(&slot, second.clone()).is_err());
         assert_eq!(*slot.lock().unwrap(), Some(first));
         drop(guard);
         assert_eq!(*slot.lock().unwrap(), None);
-        let retry = claim_model_download(&slot, second.clone()).unwrap();
+        let retry = claim_model_download(&slot, second.clone())
+            .unwrap()
+            .unwrap();
         assert_eq!(*slot.lock().unwrap(), Some(second));
         drop(retry);
         assert_eq!(*slot.lock().unwrap(), None);
