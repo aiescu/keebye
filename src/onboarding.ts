@@ -258,26 +258,51 @@ function wireUseCases(): void {
 
 // --- 4. Shortcut ------------------------------------------------------------
 
-let capturing = false;
-let pendingModifier: string | null = null;
+interface ShortcutCapture {
+  lease?: number;
+  timer?: number;
+  modifier?: string;
+  validating?: boolean;
+}
+let capture: ShortcutCapture | undefined;
 let hotkeySaving = 0;
 
 const hotkeyOf = (): Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifier"> => ({
   hotkey: current?.hotkey ?? "RightCmd", custom_hotkey: current?.custom_hotkey ?? null, factory_modifier: current?.factory_modifier ?? "Option",
 });
 
-function keycapHtml(keys: Keycap[]): string {
-  return keys.map(key => `<kbd class="ob-keycap"><span class="ob-glyph">${key.glyph}</span>${key.label ? `<span class="ob-keylabel">${key.label}</span>` : ""}</kbd>`).join(`<span class="ob-plus" aria-hidden="true">+</span>`);
+function drawKeys(id: string, keys: Keycap[]): void {
+  const box = $(id);
+  box.replaceChildren();
+  keys.forEach(({ glyph, label }, index) => {
+    if (index) {
+      const plus = document.createElement("span");
+      plus.className = "ob-plus"; plus.textContent = "+"; plus.setAttribute("aria-hidden", "true");
+      box.append(plus);
+    }
+    const key = document.createElement("kbd");
+    key.className = "ob-keycap";
+    for (const [part, text] of [["glyph", glyph], ["keylabel", label]]) {
+      if (!text) continue;
+      const span = document.createElement("span");
+      span.className = "ob-" + part;
+      span.textContent = text;
+      key.append(span);
+    }
+    box.append(key);
+  });
 }
 
 function renderShortcut(): void {
   const settings = hotkeyOf();
-  if (!capturing) $("hk-keys").innerHTML = keycapHtml(keycapsFor(settings));
+  if (!capture) drawKeys("hk-keys", keycapsFor(settings));
+  $<HTMLButtonElement>("hk-capture").disabled = hotkeySaving > 0;
   document.querySelectorAll<HTMLButtonElement>("#hk-chips button").forEach(chip => {
+    chip.disabled = hotkeySaving > 0;
     chip.setAttribute("aria-pressed", String(chip.dataset.hotkey === settings.hotkey));
   });
   const mode = current?.dictation_mode ?? "hold";
-  document.querySelectorAll<HTMLInputElement>('input[name="dictation-mode"]').forEach(radio => { radio.checked = radio.value === mode; });
+  document.querySelectorAll<HTMLInputElement>('input[name="dictation-mode"]').forEach(radio => { radio.disabled = hotkeySaving > 0; radio.checked = radio.value === mode; });
   const factory = $("hk-factory");
   if (settings.hotkey === "Custom") {
     factory.dataset.tone = "warn";
@@ -289,38 +314,67 @@ function renderShortcut(): void {
   if (STEPS[step] === "shortcut") renderNav();
 }
 
-async function saveHotkey(mutate: (s: Settings) => void): Promise<void> {
-  ++hotkeySaving; renderNav();
-  await saveChange(mutate);
-  --hotkeySaving;
-  renderShortcut();
-}
-
 function setCaptureStatus(text: string): void { $("hk-status").textContent = text; }
 
-function startCapture(): void {
-  capturing = true; pendingModifier = null;
-  $("hk-capture").classList.add("is-listening");
-  $("hk-keys").innerHTML = `<span class="ob-listening">Listening…</span>`;
-  setCaptureStatus("Press a key. Escape keeps your current one.");
-  // Pause the live hotkey so pressing it here does not start a dictation.
-  void quiet("set_hotkey_capture", undefined, { active: true });
-  renderNav();
+async function releaseLease(lease: number): Promise<void> {
+  try { await invoke("set_hotkey_capture", { active: false, lease }); }
+  catch { note("Shortcut recording ended. Dictation will resume shortly."); }
 }
 
-function endCapture(status = "Click to change"): void {
-  if (!capturing) return;
-  capturing = false; pendingModifier = null;
+async function endCapture(status = "Click to change"): Promise<void> {
+  const request = capture;
+  if (!request) return;
+  capture = undefined;
+  clearTimeout(request.timer);
   $("hk-capture").classList.remove("is-listening");
   setCaptureStatus(status);
-  void quiet("set_hotkey_capture", undefined, { active: false });
+  renderShortcut();
+  if (request.lease !== undefined) await releaseLease(request.lease);
+}
+
+async function startCapture(): Promise<void> {
+  const request: ShortcutCapture = {};
+  capture = request;
+  // End before the native 30-second admission lease expires, even when
+  // validation stalls. Returning a late lease cannot end a newer capture.
+  request.timer = window.setTimeout(() => {
+    if (capture === request) void endCapture("Recording timed out. Click to try again.");
+  }, 25_000);
+  setCaptureStatus("Preparing shortcut recorder…");
+  renderNav();
+  try {
+    const lease = await invoke<number>("set_hotkey_capture", { active: true });
+    if (!Number.isSafeInteger(lease)) throw new Error("Could not pause dictation. Click to retry.");
+    if (capture !== request) { await releaseLease(lease); return; }
+    request.lease = lease;
+    $("hk-capture").classList.add("is-listening");
+    $("hk-keys").innerHTML = '<span class="ob-listening">Press your shortcut</span>';
+    setCaptureStatus("Escape keeps your current shortcut.");
+  } catch (e) {
+    if (capture === request) void endCapture(uiError(e));
+  }
+}
+
+async function saveHotkey(mutate: (s: Settings) => void): Promise<void> {
+  ++hotkeySaving;
+  const released = endCapture();
+  renderShortcut();
+  await released;
+  setCaptureStatus("Saving…");
+  const saved = await saveChange(mutate);
+  --hotkeySaving;
+  setCaptureStatus(saved ? "Saved. Click to change." : "Click to try again.");
   renderShortcut();
 }
 
-async function useChord(chord: CustomHotkey): Promise<void> {
+async function useChord(request: ShortcutCapture, chord: CustomHotkey): Promise<void> {
+  request.validating = true;
   try { await invoke("validate_custom_hotkey", { hotkey: chord }); }
-  catch (e) { setCaptureStatus(uiError(e)); return; }
-  endCapture("Saved.");
+  catch (e) {
+    if (capture === request) { request.validating = false; setCaptureStatus(uiError(e)); }
+    return;
+  }
+  if (capture !== request) return;
   await saveHotkey(s => { s.hotkey = "Custom"; s.custom_hotkey = chord; });
 }
 
@@ -329,7 +383,6 @@ function wireShortcut(): void {
   $("hk-chips").addEventListener("click", event => {
     const chip = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-hotkey]");
     if (!chip) return;
-    endCapture();
     const id = chip.dataset.hotkey as PresetHotkey;
     void saveHotkey(s => { s.hotkey = id; });
   });
@@ -339,37 +392,38 @@ function wireShortcut(): void {
     void saveHotkey(s => { s.dictation_mode = mode; });
   }));
   const box = $<HTMLButtonElement>("hk-capture");
-  box.addEventListener("click", () => { if (capturing) endCapture(); else startCapture(); });
+  box.addEventListener("click", () => { if (capture) void endCapture(); else void startCapture(); });
   box.addEventListener("keydown", event => {
-    if (!capturing) return;
+    const request = capture;
+    if (!request) return;
     if (event.code === "Tab") { endCapture(); return; }
     event.preventDefault(); event.stopPropagation();
     if (event.code === "Escape") { endCapture(`Kept ${formatHotkey(hotkeyOf())}.`); return; }
-    if (event.repeat) return;
+    if (request.lease === undefined || request.validating || event.repeat) return;
+    request.modifier = undefined;
     const preset = MODIFIER_CODES[event.code];
-    if (preset) {
-      pendingModifier = event.code;
-      $("hk-keys").innerHTML = keycapHtml(keycapsFor({ hotkey: preset }));
+    if (preset && [event.altKey, event.ctrlKey, event.metaKey, event.shiftKey].filter(Boolean).length <= 1) {
+      request.modifier = event.code;
+      drawKeys("hk-keys", keycapsFor({ hotkey: preset }));
       return;
     }
     const chord = chordFromEvent(event);
     if (chord) {
-      pendingModifier = null;
-      $("hk-keys").innerHTML = keycapHtml(keycapsFor({ hotkey: "Custom", custom_hotkey: chord }));
-      void useChord(chord);
+      drawKeys("hk-keys", keycapsFor({ hotkey: "Custom", custom_hotkey: chord }));
+      void useChord(request, chord);
       return;
     }
     if (!/^(Control|Shift|Alt|Meta)/.test(event.code)) setCaptureStatus("Use ⌘ or ⌥ on its own, or a modifier with a letter.");
   });
   box.addEventListener("keyup", event => {
-    if (!capturing || !pendingModifier || event.code !== pendingModifier) return;
-    const id = MODIFIER_CODES[pendingModifier];
-    endCapture("Saved.");
+    if (!capture?.modifier || event.code !== capture.modifier) return;
+    const id = MODIFIER_CODES[capture.modifier];
     void saveHotkey(s => { s.hotkey = id; });
   });
   box.addEventListener("blur", () => endCapture());
   window.addEventListener("blur", () => endCapture());
-  specs.shortcut = { ready: () => !capturing && hotkeySaving === 0, enter: renderShortcut };
+  window.addEventListener("pagehide", () => void endCapture());
+  specs.shortcut = { ready: () => !capture && hotkeySaving === 0, enter: renderShortcut, leave: () => void endCapture() };
 }
 
 // --- First dictation -----------------------------------------------------
@@ -733,7 +787,7 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
   $("t-done").innerHTML = ready ? "You’re <em>set.</em>" : checking ? "Checking <em>dictation</em>"
     : busy ? "Almost <em>ready</em>" : "Finish setup <em>later</em>";
   $("done-keys").hidden = !ready;
-  if (ready) $("done-keys").innerHTML = keycapHtml(keycapsFor(settings ?? hotkeyOf()));
+  if (ready) drawKeys("done-keys", keycapsFor(settings ?? hotkeyOf()));
   const instructions = tap
     ? `Tap ${key} in any app, speak, and tap it again. Keebye types where your cursor is.`
     : `Hold ${key} in any app and speak. Let go, and Keebye types where your cursor is.`;

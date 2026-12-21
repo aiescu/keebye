@@ -72,7 +72,8 @@ beforeEach(() => {
       case "llm_model_status": return { status: "error" };
       case "auth_get_state": return { authenticated: true, capabilities: { canary: false, localLlm: true } };
       case "system_profile": return { chip: "Apple M3 Pro", memory_gb: 36, cores: 12, recommended: { engine: "parakeet_int8", label: "Parakeet", size_mb: 671, reason: "Fast and accurate on Apple silicon." } };
-      case "set_hotkey_capture": case "validate_custom_hotkey": case "start_effective_model_download": case "start_llm_download": return;
+      case "set_hotkey_capture": return 7;
+      case "validate_custom_hotkey": case "start_effective_model_download": case "start_llm_download": return;
       default: throw new Error(`unknown command ${command}`);
     }
   });
@@ -281,7 +282,7 @@ describe("shortcut", () => {
     expect($("#hk-keys").textContent).toContain("⌥");
     box.dispatchEvent(new KeyboardEvent("keyup", { code: "AltLeft", bubbles: true })); await settle();
     expect(backend.hotkey).toBe("LeftOption");
-    expect(ipc.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: false });
+    expect(ipc.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: false, lease: 7 });
   });
 
   it("captures a chord as a custom shortcut after validating it", async () => {
@@ -303,6 +304,78 @@ describe("shortcut", () => {
     box.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", key: "Escape", bubbles: true })); await settle();
     expect(backend.hotkey).toBe("RightCmd");
     expect(visibleStep()).toBe("shortcut");
+  });
+});
+
+describe("shortcut admission", () => {
+  async function picker() {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    const box = $<HTMLButtonElement>("#hk-capture");
+    box.click(); await settle();
+    return box;
+  }
+  function press(box: HTMLElement, code: string) {
+    box.dispatchEvent(new KeyboardEvent("keydown", { code, ctrlKey: code === "KeyK", bubbles: true }));
+  }
+
+  it("waits for the native capture lease, returning that lease if Escape comes first", async () => {
+    let grant!: (lease: number) => void;
+    overrides.set_hotkey_capture = args => (args as {active: boolean}).active
+      ? new Promise(resolve => { grant = resolve; }) : undefined;
+    const box = await picker();
+    press(box, "KeyK");
+    expect(calls).not.toContain("validate_custom_hotkey");
+    press(box, "Escape"); await settle();
+    grant(73); await settle();
+    expect(ipc.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: false, lease: 73 });
+    expect(next().disabled).toBe(false);
+    expect(writes).toHaveLength(0);
+  });
+
+  it("a rejected lease leaves the previous shortcut intact and the retry available", async () => {
+    overrides.set_hotkey_capture = () => { throw "Wait for dictation to finish"; };
+    const box = await picker();
+    press(box, "KeyK"); await settle();
+    expect(calls).not.toContain("validate_custom_hotkey");
+    expect($("#hk-status").textContent).toContain("Wait for dictation");
+    expect(box.disabled).toBe(false);
+    expect(next().disabled).toBe(false);
+    expect(writes).toHaveLength(0);
+  });
+
+  it.each(["Escape", "timeout", "blur", "Back"])("does not save a late validated chord after %s", async reason => {
+    let complete!: () => void;
+    overrides.validate_custom_hotkey = () => new Promise<void>(resolve => { complete = resolve; });
+    const box = await picker();
+    press(box, "KeyK");
+    if (reason === "Escape") press(box, reason);
+    if (reason === "timeout") vi.advanceTimersByTime(25_000);
+    if (reason === "blur") box.dispatchEvent(new Event("blur"));
+    if (reason === "Back") $("#ob-back").click();
+    await settle();
+    complete(); await settle();
+    expect(backend.hotkey).toBe("RightCmd");
+    expect(ipc.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: false, lease: 7 });
+    expect(next().disabled).toBe(false);
+  });
+
+  it("does not report save success when settings reject a captured chord", async () => {
+    const box = await picker();
+    overrides.set_settings = () => { throw "Disk full"; };
+    press(box, "KeyK"); await settle();
+    expect($("#hk-status").textContent).not.toMatch(/saved/i);
+    expect($("#ob-note").textContent).toContain("Disk full");
+    expect(backend.hotkey).toBe("RightCmd");
+  });
+
+  it("never inserts markup from old custom shortcut settings", async () => {
+    backend.hotkey = "Custom";
+    backend.custom_hotkey = { code: "<img src=x>", ctrl: true, alt: false, shift: false, meta: false };
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    expect($("#hk-keys img")).toBeNull();
+    expect($("#hk-keys").textContent).toContain("<img");
   });
 });
 
