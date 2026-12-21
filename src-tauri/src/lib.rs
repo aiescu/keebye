@@ -204,6 +204,7 @@ pub fn run() {
             assistant::factory_paste,
             factory_tasks::tasks_status,
             factory_tasks::tasks_projects,
+            factory_tasks::tasks_choose_project,
             factory_tasks::tasks_compose,
             factory_tasks::tasks_start,
             factory_tasks::tasks_list,

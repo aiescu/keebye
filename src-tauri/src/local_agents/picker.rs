@@ -4,10 +4,40 @@ use super::{new_id, project_at, store, Project, Repository, Scope, Store, STALE}
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(target_os = "macos")]
+#[path = "picker_macos.rs"]
+pub(crate) mod macos;
+#[cfg(windows)]
+#[path = "picker_windows.rs"]
+pub(crate) mod windows;
 
 const PREFIX: &str = "chosen:";
 const MAX_CHOICES: usize = 32;
 const INVALID: &str = "Choose the root of a local Git repository or linked worktree.";
+pub const UNAVAILABLE: &str = "Could not open the project picker. Try again from Settings.";
+pub type Selection = Result<Option<std::path::PathBuf>, String>;
+
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Held by the modal itself, then its caller through validation. Even an
+/// abandoned IPC future cannot open a second dialog over a live one.
+pub struct Lease(());
+
+impl Lease {
+    pub fn acquire() -> Result<Self, String> {
+        OPEN.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| Self(()))
+            .map_err(|_| "Finish choosing the current project first.".into())
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        OPEN.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ProjectOption {
@@ -96,6 +126,26 @@ fn draft_index(s: &Store, scope: Scope, id: Option<&str>) -> Result<Option<usize
 
 pub fn ready(scope: Scope, draft: Option<&str>) -> Result<(), String> {
     draft_index(&store(), scope, draft).map(|_| ())
+}
+
+/// Run away from the UI thread. Check access before touching the selected
+/// folder, before publishing it, and before returning any path to the UI.
+pub fn finish(
+    scope: Scope,
+    draft: Option<&str>,
+    selection: Selection,
+    mut authorize: impl FnMut() -> Result<(), String>,
+) -> Result<Option<ProjectOption>, String> {
+    authorize()?;
+    ready(scope, draft)?;
+    let Some(path) = selection? else {
+        return Ok(None);
+    };
+    let picked = validate(&path)?;
+    authorize()?;
+    let option = remember(scope, draft, picked)?;
+    authorize()?;
+    Ok(Some(option))
 }
 
 pub(crate) fn remember(

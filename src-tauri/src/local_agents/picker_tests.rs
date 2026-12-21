@@ -10,6 +10,44 @@ fn extra(sandbox: &Sandbox, name: &str) -> PathBuf {
 }
 
 #[test]
+fn cancel_reentry_and_access_loss_do_not_authorize_a_folder() {
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let lease = picker::Lease::acquire().unwrap();
+    assert!(picker::Lease::acquire().is_err());
+    assert!(picker::finish(who, None, Ok(None), || Ok(()))
+        .unwrap()
+        .is_none());
+    drop(lease);
+    let _next = picker::Lease::acquire().unwrap();
+    let path = PathBuf::from(&sandbox.project.id);
+    for denied_at in [1, 2] {
+        let mut checks = 0;
+        let denied = picker::finish(who, None, Ok(Some(path.clone())), || {
+            checks += 1;
+            if checks == denied_at {
+                return Err("access changed".into());
+            }
+            Ok(())
+        });
+        assert!(denied.is_err());
+        assert!(picker::list(Some(who), vec![]).is_empty());
+    }
+    let mut checks = 0;
+    let stale = picker::finish(who, None, Ok(Some(path)), || {
+        checks += 1;
+        if checks == 3 {
+            revoke();
+            return Err("access changed".into());
+        }
+        Ok(())
+    });
+    assert!(stale.is_err());
+    assert!(picker::list(Some(scope(71)), vec![]).is_empty());
+    assert!(jobs(who).is_empty());
+}
+
+#[test]
 fn chosen_folder_is_scoped_to_the_reviewed_card_and_not_a_webview_path() {
     let sandbox = Sandbox::new();
     let folder = extra(&sandbox, "nested/My Project");

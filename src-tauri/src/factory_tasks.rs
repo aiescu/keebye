@@ -313,6 +313,71 @@ pub async fn tasks_projects(
     Ok(choices)
 }
 
+const SESSION_CHANGED: &str = "Your session changed. Choose the project again.";
+
+/// No file or path argument is accepted from a webview. A choice is only
+/// available in the enabled session that opened this dialog.
+#[tauri::command]
+pub async fn tasks_choose_project(
+    app: AppHandle,
+    webview: tauri::Webview,
+    draft_id: Option<String>,
+) -> Result<Option<picker::ProjectOption>, String> {
+    let scope = gate_work(&app, &webview)?;
+    let window = webview.window();
+    if !window.is_focused().unwrap_or(false) {
+        return Err("Focus Settings before choosing a project.".into());
+    }
+    picker::ready(scope, draft_id.as_deref())?;
+    let lease = picker::Lease::acquire()?;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let complete = move |result: picker::Selection| {
+        let _ = sender.send((lease, result));
+    };
+    let owner = app.clone();
+    let active = move || feature_on(&owner) && work_scope(&owner) == Some(scope);
+
+    #[cfg(target_os = "macos")]
+    app.run_on_main_thread(move || {
+        if !active() {
+            return complete(Err(SESSION_CHANGED.into()));
+        }
+        let Ok(parent) = window.ns_window() else {
+            return complete(Err(picker::UNAVAILABLE.into()));
+        };
+        // SAFETY: the live settings window owns this pointer, borrowed
+        // synchronously on the main thread while attaching the sheet.
+        unsafe { picker::macos::begin(parent, complete) };
+    })
+    .map_err(|_| picker::UNAVAILABLE)?;
+
+    #[cfg(windows)]
+    {
+        let parent = window.hwnd().map_err(|_| picker::UNAVAILABLE)?.0 as usize;
+        std::thread::Builder::new()
+            .name("project-picker".into())
+            .spawn(move || {
+                if !active() {
+                    return complete(Err(SESSION_CHANGED.into()));
+                }
+                complete(picker::windows::pick(parent));
+            })
+            .map_err(|_| picker::UNAVAILABLE)?;
+    }
+    let (lease, result) = receiver.await.map_err(|_| picker::UNAVAILABLE)?;
+    tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        picker::finish(scope, draft_id.as_deref(), result, || {
+            if gate_work(&app, &webview)? != scope {
+                return Err(SESSION_CHANGED.to_owned());
+            }
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|_| picker::UNAVAILABLE)?
+}
+
 /// Compose a task from `text` with Keebye's project hint. Nothing starts.
 #[tauri::command]
 pub async fn tasks_compose(
