@@ -282,6 +282,65 @@ test("a busy speech download can be retried and an external selection requires a
   expect(button.textContent).toMatch(/Download model.*671 MB/);
   expect(el("#engine-build-hint").textContent).toBe("");
 });
+test("settings events reconcile Native, Cloud and December without touching editor drafts or requiring model events", async () => {
+  change("#stt-engine", "native"); await settle();
+  writes = [];
+  draft("spoken", "unsaved");
+  snippetDraft("trigger", "draft snippet");
+  backend.stt_engine = "cloud";
+  events["settings-changed"](); await settle();
+  expect(el("#stt-engine").value).toBe("cloud");
+  expect(el('#stt-engine option[value="cloud"]').disabled).toBe(true);
+  expect(el("#engine-hint").textContent).toContain("needs Pro");
+  expect(el("#engine-download").hidden).toBe(true);
+  backend.stt_engine = "parakeet_int8_202612";
+  events["settings-changed"](); await settle();
+  expect(el("#stt-engine").value).toBe("parakeet_int8_202612");
+  expect(el("#engine-build-hint").textContent).toContain("Standard");
+  expect(el("#engine-hint").textContent).toBe("Model ready.");
+  expect(el("#dict-from").value).toBe("spoken");
+  expect(el("#dict-to").value).toBe("unsaved");
+  expect(el("#snippet-expansion").value).toBe("draft snippet");
+  expect(writes).toHaveLength(0);
+});
+test("an external settings refresh waits for an in-flight local engine save", async () => {
+  saveGate = deferred(); change("#stt-engine", "native"); await settle();
+  const reads = () => ipc.invoke.mock.calls.filter(([cmd]) => cmd === "get_settings").length;
+  const before = reads();
+  events["settings-changed"](); await settle();
+  expect(reads()).toBe(before);
+  expect(el("#stt-engine").value).toBe("native");
+  saveGate.resolve(); await settle();
+  expect(reads()).toBeGreaterThan(before);
+  expect(el("#stt-engine").value).toBe("native");
+  expect(writes).toHaveLength(1);
+});
+test("a delayed external engine read cannot replace a later local choice", async () => {
+  readGate = deferred<Settings>();
+  const reply = readGate;
+  events["settings-changed"](); await settle();
+  readGate = undefined;
+  saveGate = deferred();
+  change("#stt-engine", "parakeet_int8_202612");
+  reply.resolve({ ...backend, stt_engine: "native" }); await settle();
+  expect(el("#stt-engine").value).toBe("parakeet_int8_202612");
+  saveGate.resolve(); await settle();
+  expect(backend.stt_engine).toBe("parakeet_int8_202612");
+});
+test("focus refreshes a missed engine change and cloud entitlement", async () => {
+  const original = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation((cmd, args) => cmd === "auth_get_state" ? Promise.resolve({
+    authenticated: true, user: null, entitlement: { status: "pro" },
+    capabilities: { canary: true, localLlm: true, cloudStt: true },
+  }) : original(cmd, args));
+  backend.stt_engine = "cloud";
+  window.dispatchEvent(new Event("focus")); await settle();
+  expect(el("#stt-engine").value).toBe("cloud");
+  expect(el('#stt-engine option[value="cloud"]').disabled).toBe(false);
+  expect(el("#engine-hint").textContent).toContain("audio");
+  expect(el("#engine-download").hidden).toBe(true);
+  expect(writes).toHaveLength(0);
+});
 test("old model response cannot overwrite native engine state", async () => {
   models = []; events["model-download-done"](); await settle();
   change("#stt-engine", "native"); await settle();

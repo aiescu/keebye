@@ -195,6 +195,7 @@ function renderAll(): void {
   renderDictionary();
   snippets.render(pending.voice_snippets ?? []);
   renderPerApp();
+  renderPremium();
   renderSttEngine();
   renderHistory();
   renderBehavior();
@@ -203,7 +204,6 @@ function renderAll(): void {
   tasks.render(pending);
   (document.getElementById("auto-gain") as HTMLInputElement).checked = pending.auto_gain;
   (document.getElementById("polish-mode") as HTMLSelectElement).value = pending.polish_mode;
-  renderPremium();
   renderLanguages();
   integrations.render();
   void renderPolishModelState();
@@ -259,8 +259,9 @@ function renderPremium(): void {
   (document.querySelector('#stt-engine option[value="canary"]') as HTMLOptionElement).disabled = !capabilities.canary;
   // The cloud engine is listed only for an account that can use it.
   const engines = document.getElementById("stt-engine") as HTMLSelectElement;
-  if (capabilities.cloudStt || pending.stt_engine === "cloud") engines.append(cloudOption);
-  else cloudOption.remove();
+  if (capabilities.cloudStt || pending.stt_engine === "cloud") {
+    if (!engines.contains(cloudOption)) engines.append(cloudOption);
+  } else cloudOption.remove();
   cloudOption.disabled = !capabilities.cloudStt;
   (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !capabilities.localLlm;
   (document.getElementById("stt-language") as HTMLSelectElement).disabled = !capabilities.canary;
@@ -742,10 +743,50 @@ async function renderEngineModelState(): Promise<void> {
 function wireSttEngine(): void {
   const select = document.getElementById("stt-engine") as HTMLSelectElement;
   const download = document.getElementById("engine-download") as HTMLButtonElement;
+  // Native and Cloud switches can happen without any model event. Serialize
+  // the read with local writes and leave unrelated controls and drafts alone.
+  let speechRevision = 0;
+  function refreshSpeech(): void {
+    const revision = ++speechRevision;
+    chain = chain.then(async () => {
+      if (loadFailed || revision !== speechRevision) return;
+      let fresh: Settings;
+      try { fresh = await invoke<Settings>("get_settings"); }
+      catch {
+        if (revision === speechRevision) {
+          document.getElementById("settings-retry")!.hidden = false;
+          flash("Could not refresh Speech. Reload settings to try again.", true);
+        }
+        return;
+      }
+      if (revision !== speechRevision) return;
+      if (fresh.stt_engine !== pending.stt_engine) {
+        download.hidden = download.disabled = true;
+        document.getElementById("engine-hint")!.textContent = "Checking speech model…";
+      }
+      const languagesChanged = JSON.stringify(fresh.languages) !== JSON.stringify(pending.languages);
+      pending.stt_engine = fresh.stt_engine;
+      pending.stt_language = fresh.stt_language;
+      pending.translate_to_english = fresh.translate_to_english;
+      pending.languages = fresh.languages;
+      renderPremium();
+      renderSttEngine();
+      if (languagesChanged) renderLanguages();
+    });
+  }
+  void listen("settings-changed", refreshSpeech).catch(() => {
+    document.getElementById("settings-retry")!.hidden = false;
+  });
+  window.addEventListener("focus", () => {
+    if (!select.isConnected) return;
+    refreshSpeech();
+    void loadAccount();
+  });
   select.addEventListener("change", () => {
     const value = select.value;
     if (value === "canary" && !capabilities.canary) { renderAll(); return; }
     if (value === "cloud" && !capabilities.cloudStt) { renderAll(); return; }
+    ++speechRevision;
     ++modelStateGeneration;
     download.hidden = download.disabled = true;
     document.getElementById("engine-build-hint")!.textContent = "";
@@ -780,6 +821,7 @@ function wireSttEngine(): void {
 
   const language = document.getElementById("stt-language") as HTMLSelectElement;
   language.addEventListener("change", () => {
+    ++speechRevision;
     const value = language.value;
     void apply((s) => (s.stt_language = value));
   });
@@ -788,6 +830,7 @@ function wireSttEngine(): void {
     "translate-english",
   ) as HTMLInputElement;
   translate.addEventListener("change", () => {
+    ++speechRevision;
     const value = translate.checked;
     void apply((s) => (s.translate_to_english = value));
   });
