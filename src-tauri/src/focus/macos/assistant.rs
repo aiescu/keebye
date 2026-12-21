@@ -1,15 +1,16 @@
 //! Resolve only the desktop destinations selected in Settings. Never inspect
 //! the contents of a chat or pass a transcript to Launch Services.
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use accessibility_sys::{
     kAXErrorAttributeUnsupported, kAXErrorNoValue, kAXErrorSuccess, kAXFocusedUIElementAttribute,
     kAXRoleAttribute, kAXSearchFieldSubrole, kAXSecureTextFieldSubrole, kAXSubroleAttribute,
-    kAXTextAreaRole, kAXTextFieldRole, kAXValueAttribute, AXUIElementCopyAttributeValue,
-    AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementIsAttributeSettable, AXUIElementRef,
-    AXUIElementSetMessagingTimeout,
+    kAXTextAreaRole, kAXTextFieldRole, kAXValueAttribute, kAXWindowsAttribute,
+    AXUIElementCopyAttributeValue, AXUIElementCreateApplication, AXUIElementCreateSystemWide,
+    AXUIElementGetAttributeValueCount, AXUIElementGetPid, AXUIElementIsAttributeSettable,
+    AXUIElementRef, AXUIElementSetMessagingTimeout,
 };
 use core_foundation::{
     base::{CFType, TCFType},
@@ -17,7 +18,8 @@ use core_foundation::{
     url::CFURL,
 };
 use core_foundation_sys::base::CFTypeRef;
-use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use objc2_foundation::NSString;
 use security_framework::os::macos::code_signing::{
     Flags, GuestAttributes, SecCode, SecRequirement, SecStaticCode,
@@ -60,10 +62,14 @@ fn verified_bundle(id: &str, path: &Path) -> bool {
         .is_ok()
 }
 
+type App = Retained<NSRunningApplication>;
+
 #[derive(Default)]
 struct Request {
     id: String,
-    pid: Option<i32>,
+    origin: Option<App>,
+    receiver: Option<App>,
+    require_single_window: bool,
     // Retain the identity of the initially focused control, never its text.
     field: Option<CFType>,
 }
@@ -72,62 +78,149 @@ thread_local! {
     static TARGET: RefCell<Request> = RefCell::new(Request::default());
 }
 
-pub(crate) fn activate_assistant(bundle_ids: &[&str]) -> bool {
-    TARGET.with(|slot| *slot.borrow_mut() = Request::default());
-    if super::secure_input_active() || super::secure_field_focused() {
-        return false;
+enum Destination {
+    Running(App),
+    Installed(PathBuf),
+}
+
+fn resolve<'a>(
+    workspace: &NSWorkspace,
+    origin: &App,
+    ids: &[&'a str],
+) -> Option<(&'a str, Destination)> {
+    // The active signed instance is an explicit choice, even if a second
+    // generation of the app is running in the background.
+    if let Some(active) = origin.bundleIdentifier() {
+        let bundle = active.to_string();
+        if let Some(&id) = ids.iter().find(|&&id| id == bundle) {
+            return verified_process(id, origin.processIdentifier())
+                .then(|| (id, Destination::Running(origin.clone())));
+        }
     }
-    let workspace = NSWorkspace::sharedWorkspace();
-    // Prefer a running instance over launching another version of the app.
     let mut running = None;
-    for &id in bundle_ids {
+    for &id in ids {
         let apps =
             NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id));
         if apps.count() > 1 {
-            return false;
+            return None;
         }
         if apps.count() == 1 {
-            let pid = apps.objectAtIndex(0).processIdentifier();
-            if !verified_process(id, pid) || running.is_some() {
-                return false;
+            let app = apps.objectAtIndex(0);
+            if running.is_some() || !verified_process(id, app.processIdentifier()) {
+                return None;
             }
-            running = Some((id, pid));
+            running = Some((id, Destination::Running(app)));
         }
     }
-    let Some(id) = running.map(|pair| pair.0).or_else(|| {
-        bundle_ids.iter().copied().find(|id| {
-            workspace
-                .URLForApplicationWithBundleIdentifier(&NSString::from_str(id))
-                .and_then(|url| url.path())
-                .is_some_and(|s| verified_bundle(id, Path::new(&s.to_string())))
+    running.or_else(|| {
+        ids.iter().find_map(|&id| {
+            let url = workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(id))?;
+            let path = PathBuf::from(url.path()?.to_string());
+            (path.is_absolute() && verified_bundle(id, &path))
+                .then_some((id, Destination::Installed(path)))
         })
-    }) else {
+    })
+}
+
+fn window_count(pid: i32) -> Option<isize> {
+    // SAFETY: count only windows owned by the verified receiver. No titles,
+    // contents or handles are requested. Release the +1 application object.
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return None;
+        }
+        let _owned = CFType::wrap_under_create_rule(app as CFTypeRef);
+        AXUIElementSetMessagingTimeout(app, 0.12);
+        let windows = CFString::from_static_string(kAXWindowsAttribute);
+        let mut count = 0;
+        let status =
+            AXUIElementGetAttributeValueCount(app, windows.as_concrete_TypeRef(), &mut count);
+        (status == kAXErrorSuccess).then_some(count)
+    }
+}
+
+fn unambiguous(already_front: bool, windows: impl FnOnce() -> Option<isize>) -> bool {
+    already_front || windows() == Some(1)
+}
+
+pub(crate) fn activate_assistant(bundle_ids: &[&str]) -> bool {
+    finish_assistant();
+    let workspace = NSWorkspace::sharedWorkspace();
+    let Some(origin) = workspace.frontmostApplication() else {
         return false;
     };
-    let already_front = running.is_some_and(|(_, pid)| {
-        workspace
-            .frontmostApplication()
-            .is_some_and(|app| app.processIdentifier() == pid)
-    });
-    if !already_front
-        && !Command::new("/usr/bin/open")
-            .args(["-b", id])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    {
+    if super::secure_input_active() || super::secure_field_focused() {
         return false;
     }
-    TARGET.with(|slot| {
-        *slot.borrow_mut() = Request {
-            id: id.into(),
-            pid: running.map(|pair| pair.1),
-            field: None,
+    let Some((id, destination)) = resolve(&workspace, &origin, bundle_ids) else {
+        return false;
+    };
+    // Signing checks can take time. If focus changed, respect that choice.
+    let unchanged = || {
+        !super::secure_input_active() && workspace.frontmostApplication().as_ref() == Some(&origin)
+    };
+    let receiver = match destination {
+        Destination::Running(app) => {
+            let active = app == origin;
+            if app.isTerminated()
+                || !unambiguous(active, || window_count(app.processIdentifier()))
+                || !unchanged()
+                || (!active && !app.activateWithOptions(NSApplicationActivationOptions::empty()))
+            {
+                return false;
+            }
+            Some(app)
         }
+        Destination::Installed(path) => {
+            // Open only the exact signed location, never resolve the ID again.
+            if !unchanged()
+                || !Command::new("/usr/bin/open")
+                    .arg(path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            {
+                return false;
+            }
+            None
+        }
+    };
+    let background = receiver.as_ref() != Some(&origin);
+    TARGET.set(Request {
+        id: id.into(),
+        origin: background.then_some(origin),
+        receiver,
+        require_single_window: background,
+        field: None,
     });
     true
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Arrival {
+    Waiting,
+    Inspect,
+    Cancel,
+}
+
+// Use NSRunningApplication equality for identity. A process ID may be
+// recycled while Launch Services or Accessibility is responding.
+fn arrival<T: Eq>(
+    origin: Option<&T>,
+    expected: Option<&T>,
+    active: &T,
+    correct_id: bool,
+) -> Arrival {
+    if origin == Some(active) {
+        Arrival::Waiting
+    } else if correct_id && expected.is_none_or(|app| app == active) {
+        Arrival::Inspect
+    } else {
+        Arrival::Cancel
+    }
 }
 
 fn text_input(role: &str, subrole: &str, writable: bool) -> bool {
@@ -180,12 +273,19 @@ fn focused_input(pid: i32) -> Option<CFType> {
         let value = CFString::from_static_string(kAXValueAttribute);
         let status =
             AXUIElementIsAttributeSettable(element, value.as_concrete_TypeRef(), &mut writable);
-        text_input(&role, &subrole, status == kAXErrorSuccess && writable).then_some(owned)
+        if !text_input(&role, &subrole, status == kAXErrorSuccess && writable) {
+            return None;
+        }
+        // A web view can move focus while the metadata queries are in flight.
+        let current = super::copy_ax_element(system, kAXFocusedUIElementAttribute)?;
+        let current = CFType::wrap_under_create_rule(current as CFTypeRef);
+        (owned == current).then_some(owned)
     }
 }
 
 pub(crate) fn assistant_input_ready(bundle_ids: &[&str]) -> bool {
     if super::secure_input_active() {
+        finish_assistant();
         return false;
     }
     TARGET.with(|slot| {
@@ -197,19 +297,38 @@ pub(crate) fn assistant_input_ready(bundle_ids: &[&str]) -> bool {
         let Some(app) = workspace.frontmostApplication() else {
             return false;
         };
-        let pid = app.processIdentifier();
-        if target.pid.is_some_and(|expected| expected != pid)
-            || app
-                .bundleIdentifier()
-                .is_none_or(|id| id.to_string() != target.id)
-        {
-            return false;
-        }
-        if target.pid.is_none() {
-            if !verified_process(&target.id, pid) {
+        let correct_id = app
+            .bundleIdentifier()
+            .is_some_and(|id| id.to_string() == target.id);
+        match arrival(
+            target.origin.as_ref(),
+            target.receiver.as_ref(),
+            &app,
+            correct_id,
+        ) {
+            Arrival::Waiting => return false,
+            Arrival::Cancel => {
+                *target = Request::default();
                 return false;
             }
-            target.pid = Some(pid);
+            Arrival::Inspect => {}
+        }
+        let pid = app.processIdentifier();
+        if app.isTerminated() || pid <= 0 {
+            return false;
+        }
+        if target.receiver.is_none() {
+            if !verified_process(&target.id, pid) {
+                *target = Request::default();
+                return false;
+            }
+            target.receiver = Some(app.clone());
+        }
+        target.origin = None;
+        // A launch may restore several windows before its editor appears.
+        // Require an unambiguous window until the editor itself is pinned.
+        if target.require_single_window && target.field.is_none() && window_count(pid) != Some(1) {
+            return false;
         }
         let Some(field) = focused_input(pid) else {
             return false;
@@ -218,20 +337,49 @@ pub(crate) fn assistant_input_ready(bundle_ids: &[&str]) -> bool {
             return false;
         }
         target.field = Some(field);
-        !super::secure_input_active()
-            && workspace
-                .frontmostApplication()
-                .is_some_and(|app| app.processIdentifier() == pid)
+        !super::secure_input_active() && workspace.frontmostApplication().as_ref() == Some(&app)
     })
 }
 
 pub(crate) fn finish_assistant() {
-    TARGET.with(|slot| *slot.borrow_mut() = Request::default());
+    TARGET.set(Request::default());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relaunch_or_detour_during_activation_invalidates_the_request() {
+        let origin = (5, 1);
+        let receiver = (7, 1);
+        let relaunched = (7, 2);
+        let check = |current, matches| arrival(Some(&origin), Some(&receiver), &current, matches);
+        assert_eq!(check(origin, false), Arrival::Waiting);
+        assert_eq!(check(receiver, true), Arrival::Inspect);
+        assert_eq!(check(receiver, false), Arrival::Cancel);
+        assert_eq!(check(relaunched, true), Arrival::Cancel);
+        assert_eq!(check((9, 1), false), Arrival::Cancel);
+        // A cold start may bind only to a matching signed instance. Once
+        // it has arrived, moving back to the original app is a cancellation.
+        assert_eq!(
+            arrival(Some(&origin), None, &receiver, true),
+            Arrival::Inspect
+        );
+        assert_eq!(
+            arrival(None, Some(&receiver), &origin, false),
+            Arrival::Cancel
+        );
+    }
+
+    #[test]
+    fn an_active_receiver_wins_but_background_windows_must_be_unambiguous() {
+        assert!(unambiguous(true, || panic!("already selected")));
+        assert!(unambiguous(false, || Some(1)));
+        for count in [None, Some(0), Some(2)] {
+            assert!(!unambiguous(false, || count));
+        }
+    }
     #[test]
     fn only_a_known_editable_text_input_can_accept_a_draft() {
         assert!(text_input("AXTextArea", "", true));
@@ -252,14 +400,27 @@ mod tests {
     #[test]
     #[ignore = "Requires the installed desktop assistants. Checks signing metadata only."]
     fn verify_installed_destinations_without_activation() {
+        for (id, name, wrong_id) in [
+            ("com.openai.codex", "ChatGPT", "com.openai.chat"),
+            (
+                "com.anthropic.claudefordesktop",
+                "Claude",
+                "com.openai.codex",
+            ),
+        ] {
+            let path = format!("/Applications/{name}.app");
+            assert!(verified_bundle(id, Path::new(&path)), "{name}");
+            assert!(!verified_bundle(wrong_id, Path::new(&path)), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "Checks the signatures of running desktop assistants without opening them."]
+    fn verify_running_destinations_without_activation() {
         for (id, name) in [
             ("com.openai.codex", "ChatGPT"),
             ("com.anthropic.claudefordesktop", "Claude"),
         ] {
-            assert!(
-                verified_bundle(id, Path::new(&format!("/Applications/{name}.app"))),
-                "{name}"
-            );
             let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(
                 &NSString::from_str(id),
             );
