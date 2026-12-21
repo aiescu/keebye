@@ -157,6 +157,31 @@ async fn full_download_verifies_checksum() {
 }
 
 #[tokio::test]
+async fn unexpected_byte_counts_never_promote_the_file_or_overrun_progress() {
+    let blob = Arc::new(make_blob());
+    let (addr, _) = spawn_server(blob.clone()).await;
+    for size in [blob.len() - 1, blob.len() + 1] {
+        let dir = unique_dir();
+        let manifest = ModelManifest {
+            name: "test".to_string(),
+            files: vec![ModelFile {
+                url: format!("http://{addr}/blob"),
+                sha256: sha256_hex(&blob),
+                size: size as u64,
+                rel_path: "blob.bin".to_string(),
+            }],
+        };
+        let res = download_model(&manifest, &dir, |_, received, expected| {
+            assert!(received <= expected);
+        })
+        .await;
+        assert!(res.is_err());
+        assert!(!dir.join("blob.bin").exists());
+        cleanup(&dir);
+    }
+}
+
+#[tokio::test]
 async fn resumes_from_partial() {
     let blob = Arc::new(make_blob());
     let (addr, records) = spawn_server(blob.clone()).await;

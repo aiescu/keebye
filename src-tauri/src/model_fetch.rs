@@ -186,7 +186,9 @@ pub async fn download_model_with_read_timeout(
 
         // Idempotent: already present and correct → skip.
         if final_path.exists() {
-            if hash_file(&final_path)? == file.sha256 {
+            if std::fs::metadata(&final_path)?.len() == file.size
+                && hash_file(&final_path)? == file.sha256
+            {
                 done_bytes += file.size;
                 emit(done_bytes, false);
                 continue;
@@ -256,14 +258,27 @@ pub async fn download_model_with_read_timeout(
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.with_context(|| format!("stream {}", file.url))?;
+            if chunk.len() as u64 > file.size - file_bytes {
+                // A stale export or an invalid Range response must not
+                // overrun the bundle or leave an unusable prefix on retry.
+                drop(fh);
+                std::fs::remove_file(&partial_path)?;
+                return Err(anyhow!("oversized response for {}", file.rel_path));
+            }
             fh.write_all(&chunk)
                 .with_context(|| format!("write {}", partial_path.display()))?;
             hasher.update(&chunk);
             file_bytes += chunk.len() as u64;
             emit(done_bytes + file_bytes, false);
         }
-        fh.flush().ok();
+        fh.flush()
+            .with_context(|| format!("flush {}", partial_path.display()))?;
         drop(fh);
+        if file_bytes < file.size {
+            // Keep the prefix for the next Range request. The final checksum
+            // also covers every byte restored from this interrupted download.
+            return Err(anyhow!("incomplete response for {}", file.rel_path));
+        }
 
         // Verify the completed file.
         let digest = hex_lower(&hasher.finalize());
@@ -474,14 +489,13 @@ pub fn canary_manifest() -> ModelManifest {
     }
 }
 
-/// Whether every file of `manifest` is present under `dir` (existence-only, no
-/// checksum — mirrors [`model_present`]). Used for engines whose model is not
-/// keyed by [`Precision`] (e.g. Canary).
+/// A metadata-only check for the settings panel and the audio worker.
+/// A missing or truncated model can be downloaded again. The downloader
+/// verifies the checksum before installing each file.
 pub fn manifest_present(dir: &Path, manifest: &ModelManifest) -> bool {
-    manifest
-        .files
-        .iter()
-        .all(|f| dir.join(&f.rel_path).exists())
+    manifest.files.iter().all(|f| {
+        std::fs::metadata(dir.join(&f.rel_path)).is_ok_and(|m| m.is_file() && m.len() == f.size)
+    })
 }
 
 /// File name of the local LLM polish model on disk (shared by the manifest and
@@ -510,22 +524,12 @@ pub fn default_llm_manifest() -> ModelManifest {
     }
 }
 
-/// Whether the local LLM polish model file is present under `dir`.
-///
-/// Existence-only (no checksum), mirroring [`model_present`]: a cheap probe used
-/// to decide whether the LLM can load now or a download must run first.
+/// Cheap size and file-type check for the local polish model.
 pub fn llm_model_present(dir: &Path) -> bool {
-    default_llm_manifest()
-        .files
-        .iter()
-        .all(|f| dir.join(&f.rel_path).exists())
+    manifest_present(dir, &default_llm_manifest())
 }
 
-/// Whether every file of the given precision's manifest is present under `dir`.
-///
-/// Existence-only (no checksum) — a cheap probe used to decide whether the STT
-/// engine can load now or a download must run first. A present-but-corrupt file
-/// is caught later by [`download_model`]'s checksum verification, not here.
+/// Cheap size and file-type check for a Parakeet bundle.
 pub fn model_present(dir: &Path, precision: Precision) -> bool {
     manifest_present(dir, &manifest_for(precision))
 }
@@ -626,28 +630,34 @@ mod tests {
     }
 
     #[test]
-    fn model_present_true_only_when_all_manifest_files_exist() {
+    fn model_readiness_rejects_missing_truncated_oversized_and_non_file_entries() {
         let dir = unique_dir();
-        let files = default_manifest().files;
-
-        // Empty dir → not present.
-        assert!(!model_present(&dir, Precision::Int8));
-
-        // All but the first present → still not present.
-        for f in files.iter().skip(1) {
+        let mut bundle = default_manifest();
+        // Exercise the real check without allocating a multi-gigabyte file.
+        for f in &mut bundle.files {
+            f.size = 1;
+        }
+        let path = dir.join(&bundle.files[0].rel_path);
+        for f in &bundle.files[1..] {
             touch(&dir.join(&f.rel_path));
         }
+        assert!(!manifest_present(&dir, &bundle));
+        std::fs::create_dir(&path).unwrap();
+        assert!(!manifest_present(&dir, &bundle));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, []).unwrap();
+        assert!(!manifest_present(&dir, &bundle));
+        std::fs::write(&path, b"xx").unwrap();
+        assert!(!manifest_present(&dir, &bundle));
+        touch(&path);
+        assert!(manifest_present(&dir, &bundle));
         assert!(!model_present(&dir, Precision::Int8));
-
-        // Add the last missing file → present.
-        touch(&dir.join(&files[0].rel_path));
-        assert!(model_present(&dir, Precision::Int8));
 
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn llm_manifest_is_single_file_and_present_probe_matches() {
+    fn llm_manifest_is_single_file_and_rejects_truncation() {
         let dir = unique_dir();
         let m = default_llm_manifest();
         assert_eq!(m.files.len(), 1);
@@ -655,7 +665,7 @@ mod tests {
 
         assert!(!llm_model_present(&dir));
         touch(&dir.join(LLM_MODEL_FILE));
-        assert!(llm_model_present(&dir));
+        assert!(!llm_model_present(&dir));
 
         std::fs::remove_dir_all(&dir).ok();
     }
