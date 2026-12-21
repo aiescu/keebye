@@ -3,6 +3,7 @@
 // "Clear all". Refreshes live when the session records a new dictation
 // (`history-updated`). Text only — audio is never stored server-side or locally.
 
+import { appName } from "./app-name";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -21,6 +22,7 @@ interface Dictation {
 const listEl = document.getElementById("list") as HTMLUListElement;
 const emptyEl = document.getElementById("empty") as HTMLElement;
 const searchEl = document.getElementById("search") as HTMLInputElement;
+const emptyHistory = emptyEl.textContent;
 const clearEl = document.getElementById("clear") as HTMLButtonElement;
 const statusEl = document.getElementById("status") as HTMLElement;
 
@@ -33,7 +35,7 @@ function flash(text: string, error = false): void {
 }
 
 function fmtTime(ms: number): string {
-  return new Date(ms).toLocaleString();
+  return new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 function engineLabel(engine: string, language: string, translated: boolean): string {
@@ -79,7 +81,8 @@ function render(items: Dictation[]): void {
     if (d.target_bundle) {
       const app = document.createElement("span");
       app.className = "app";
-      app.textContent = d.target_bundle;
+      app.textContent = appName(d.target_bundle);
+      app.title = d.target_bundle;
       meta.append(app);
     }
 
@@ -118,6 +121,7 @@ async function refresh(): Promise<void> {
     const items = q
       ? await invoke<Dictation[]>("history_search", { query: q })
       : await invoke<Dictation[]>("history_list", { limit: 200, offset: 0 });
+    emptyEl.textContent = q ? "No matching dictations. Try a different word or phrase." : emptyHistory;
     render(items);
   } catch (e) {
     flash(`Could not load history: ${e}`, true);
