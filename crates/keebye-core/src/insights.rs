@@ -122,7 +122,7 @@ pub fn referral_code(account_key: &str) -> String {
     format!("{:08}", hash % 100_000_000)
 }
 
-/// The engine the hardware suggests, and why.
+/// Optional speech model suggestion for the languages and uses selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Recommendation {
     /// An `stt_engine` setting value.
@@ -130,40 +130,36 @@ pub struct Recommendation {
     pub reason: &'static str,
 }
 
-/// Memory, in GB, from which full precision is suggested on Apple silicon.
-pub const FULL_PRECISION_MIN_GB: u64 = 32;
-
-/// Pick between the two engines every account can use. Full precision
-/// (~2.5 GB, slower) only on Apple silicon with plenty of memory; the compact
-/// int8 model everywhere else. Canary is Pro-only and chosen for languages,
-/// not hardware, so it is never suggested here.
-pub fn recommend_engine(memory_gb: u64, apple_silicon: bool) -> Recommendation {
-    if apple_silicon && memory_gb >= FULL_PRECISION_MIN_GB {
+/// Offer small, local models on both platforms. This is a suggestion
+/// only. A higher RAM capacity neither requires the 2.5 GB model nor
+/// provides evidence of better recognition for a person's vocabulary.
+/// For the two comparisons behind these choices see docs/dictation-quality.md.
+pub fn recommend_engine(languages: &[String], uses: &[String]) -> Recommendation {
+    if languages.iter().any(|tag| {
+        tag.trim()
+            .split(['-', '_'])
+            .next()
+            .is_some_and(|code| code.eq_ignore_ascii_case("ro"))
+    }) {
         Recommendation {
-            engine: "parakeet_fp32",
-            reason: "Your Mac has plenty of memory, so the full-precision model fits with room to spare.",
+            engine: "parakeet_int8_202612",
+            reason: "This compact model made fewer mistakes on our Romanian speech test.",
         }
-    } else if !apple_silicon {
+    } else if uses
+        .iter()
+        .any(|task| matches!(task.as_str(), "terminal" | "agents" | "coding"))
+    {
         Recommendation {
-            engine: "parakeet_int8",
-            reason: "On an Intel Mac the compact model keeps dictation fast.",
-        }
-    } else if memory_gb < 16 {
-        Recommendation {
-            engine: "parakeet_int8",
-            reason: "The compact model is fast and leaves memory free for your other apps.",
+            engine: "parakeet_int8_202612",
+            reason:
+                "This compact model recognized more exact technical terms in our coding sample.",
         }
     } else {
         Recommendation {
             engine: "parakeet_int8",
-            reason: "The compact model is fast and accurate; it is all most Macs need.",
+            reason: "A compact model for everyday dictation. It runs on your computer.",
         }
     }
-}
-
-/// Whether a `machdep.cpu.brand_string` names an Apple silicon chip.
-pub fn is_apple_silicon(chip: &str) -> bool {
-    chip.trim_start().starts_with("Apple ")
 }
 
 #[cfg(test)]
@@ -248,25 +244,27 @@ mod tests {
     }
 
     #[test]
-    fn recommendation_follows_memory_and_chip() {
-        assert_eq!(recommend_engine(64, true).engine, "parakeet_fp32");
-        assert_eq!(recommend_engine(32, true).engine, "parakeet_fp32");
-        assert_eq!(recommend_engine(24, true).engine, "parakeet_int8");
-        assert_eq!(recommend_engine(8, true).engine, "parakeet_int8");
-        assert_eq!(recommend_engine(64, false).engine, "parakeet_int8");
-        assert_eq!(recommend_engine(0, false).engine, "parakeet_int8");
-        for (gb, apple) in [(64, true), (16, true), (8, true), (64, false)] {
-            assert!(!recommend_engine(gb, apple).reason.is_empty());
+    fn recommendations_keep_the_download_small_and_follow_the_profile() {
+        let compact = "parakeet_int8_202612";
+        let standard = "parakeet_int8";
+        assert_eq!(recommend_engine(&[], &[]).engine, standard);
+        assert_eq!(
+            recommend_engine(&["en".into()], &["write".into()]).engine,
+            standard
+        );
+        for use_case in ["agents", "terminal", "coding"] {
+            let rec = recommend_engine(&[], &[use_case.into()]);
+            assert_eq!(rec.engine, compact);
+            assert!(rec.reason.contains("technical"));
         }
-    }
-
-    #[test]
-    fn apple_silicon_is_read_from_the_chip_name() {
-        assert!(is_apple_silicon("Apple M3 Pro"));
-        assert!(is_apple_silicon("Apple M1"));
-        assert!(!is_apple_silicon(
-            "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz"
-        ));
-        assert!(!is_apple_silicon(""));
+        for romanian in ["ro", "RO", "ro_MD", " ro-RO "] {
+            let rec = recommend_engine(&["en".into(), romanian.into()], &["terminal".into()]);
+            assert_eq!(rec.engine, compact);
+            assert!(rec.reason.contains("Romanian"));
+        }
+        assert_eq!(
+            recommend_engine(&["romance".into()], &["unknown".into()]).engine,
+            standard
+        );
     }
 }

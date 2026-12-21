@@ -1533,6 +1533,11 @@ impl AppState {
         lock_settings(&self.settings)
     }
 
+    pub(crate) fn speech_suggestion(&self) -> keebye_core::insights::Recommendation {
+        let preferences = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        keebye_core::insights::recommend_engine(&preferences.languages, &preferences.use_cases)
+    }
+
     pub(crate) fn allows_destination(&self, destination: settings::FactoryDestination) -> bool {
         if !self.auth_ok.load(Ordering::Acquire) || !self.dictation_enabled() || !ax_trusted() {
             return false;

@@ -202,7 +202,7 @@ fn parse_number(text: &str) -> Option<u64> {
 }
 
 /// Bytes to whole GB (GiB, as macOS reports memory).
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn gb(bytes: u64) -> u64 {
     (bytes + (1 << 29)) >> 30
 }
@@ -228,8 +228,7 @@ fn size_mb(engine: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn recommended(memory_gb: u64, chip: &str) -> RecommendedEngine {
-    let pick = insights::recommend_engine(memory_gb, insights::is_apple_silicon(chip));
+fn recommended(pick: insights::Recommendation) -> RecommendedEngine {
     RecommendedEngine {
         engine: pick.engine.to_string(),
         label: engine_label(pick.engine).to_string(),
@@ -253,7 +252,9 @@ fn sysctl(name: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-fn read_profile() -> SystemProfile {
+/// Only hardware is constant. A changed language or use case must affect
+/// the next suggestion without restarting the desktop client.
+fn hardware() -> (String, u64, u64) {
     #[cfg(target_os = "macos")]
     let (chip, memory_gb, cores) = (
         sysctl("machdep.cpu.brand_string")
@@ -270,24 +271,55 @@ fn read_profile() -> SystemProfile {
     #[cfg(not(target_os = "macos"))]
     let (chip, memory_gb, cores) = (
         "Unknown".to_string(),
-        0u64,
+        installed_memory_gb(),
         std::thread::available_parallelism()
             .map(|n| n.get() as u64)
             .unwrap_or(0),
     );
-    SystemProfile {
-        recommended: recommended(memory_gb, &chip),
-        chip,
-        memory_gb,
-        cores,
+    (chip, memory_gb, cores)
+}
+
+#[cfg(target_os = "windows")]
+fn installed_memory_gb() -> u64 {
+    use windows::Win32::System::SystemInformation::GlobalMemoryStatusEx;
+    use windows::Win32::System::SystemInformation::MEMORYSTATUSEX;
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: status is writable, initialized and has the required structure size.
+    if unsafe { GlobalMemoryStatusEx(&mut status) }.is_ok() {
+        gb(status.ullTotalPhys)
+    } else {
+        0
     }
 }
 
-/// The Mac's chip, memory and cores, and the speech model they suggest.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn installed_memory_gb() -> u64 {
+    0
+}
+
+fn read_profile(pick: insights::Recommendation) -> SystemProfile {
+    static HARDWARE: std::sync::OnceLock<(String, u64, u64)> = std::sync::OnceLock::new();
+    let (chip, memory_gb, cores) = HARDWARE.get_or_init(hardware);
+    SystemProfile {
+        recommended: recommended(pick),
+        chip: chip.clone(),
+        memory_gb: *memory_gb,
+        cores: *cores,
+    }
+}
+
+/// Hardware details and a separate, preference-based speech model suggestion.
 #[tauri::command]
-pub async fn system_profile(webview: tauri::Webview) -> Result<SystemProfile, String> {
+pub async fn system_profile(
+    webview: tauri::Webview,
+    state: tauri::State<'_, crate::app_state::AppState>,
+) -> Result<SystemProfile, String> {
     admit_profile(webview.label())?;
-    tauri::async_runtime::spawn_blocking(read_profile)
+    let pick = state.speech_suggestion();
+    tauri::async_runtime::spawn_blocking(move || read_profile(pick))
         .await
         .map_err(|e| e.to_string())
 }
@@ -432,18 +464,18 @@ mod tests {
 
     #[test]
     fn recommendation_names_a_supported_engine_with_its_size() {
-        let int8 = recommended(8, "Apple M2");
+        let int8 = recommended(insights::recommend_engine(&[], &[]));
         assert_eq!(int8.engine, "parakeet_int8");
         assert_eq!(int8.label, "Parakeet — Standard (Int8)");
         assert_eq!(int8.size_mb, 671);
         assert_eq!(size_mb("parakeet_int8_202612"), 660);
         assert!(!int8.reason.is_empty());
-        let fp32 = recommended(64, "Apple M3 Max");
-        assert_eq!(fp32.engine, "parakeet_fp32");
-        assert_eq!(fp32.label, "Parakeet — Max (FP32)");
-        assert!(fp32.size_mb > 2_000, "{}", fp32.size_mb);
-        // Every engine the rule can name is one settings accepts.
-        for engine in [int8.engine, fp32.engine] {
+        let dec = recommended(insights::recommend_engine(&["ro-RO".into()], &[]));
+        assert_eq!(dec.engine, "parakeet_int8_202612");
+        assert_eq!(dec.size_mb, 660);
+        assert!(dec.label.contains("December"));
+        assert!(size_mb("parakeet_fp32") > 2_000);
+        for engine in [int8.engine, dec.engine] {
             assert!(crate::model_fetch::SttEngineKind::parse(&engine)
                 .download_manifest()
                 .is_some());
