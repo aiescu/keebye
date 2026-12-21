@@ -305,6 +305,53 @@ test.each([["edit", "edit"], ["read", "edit"], ["read", "read"]] as const)("a %s
   expect(calls("tasks_start")).toHaveLength(1);
 });
 
+test("accepting a composition or holding Return never submits a reply to the agent", async () => {
+  await openTasks(allStates());
+  const field = part("needs", "answer");
+  field.value = "まだ入力中";
+  for (const flags of [{ isComposing: true }, { repeat: true }, { keyCode: 229 }]) {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...flags }));
+    await settle();
+    expect(calls("tasks_respond")).toHaveLength(0);
+  }
+  expect(part("needs", "answer").value).toBe("まだ入力中");
+});
+
+test("a repeated key press never confirms project edits", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit" });
+  await boot({ task_autonomy_cap: "read" });
+  await composeFromInput();
+  const start = el("task-start");
+  start.click();
+  expect(start.dataset.confirm).toBe("true");
+  for (const key of ["Enter", " "]) {
+    const held = new KeyboardEvent("keydown", { key, repeat: true, cancelable: true });
+    start.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    const tap = new KeyboardEvent("keydown", { key, cancelable: true });
+    start.dispatchEvent(tap);
+    expect(tap.defaultPrevented).toBe(false);
+  }
+  expect(calls("tasks_start")).toEqual([]);
+});
+
+test("drafting moves the keyboard to the review field without stealing focus on a late reply", async () => {
+  await boot();
+  el("tab-factory").click();
+  el("task-input").focus();
+  await composeFromInput();
+  expect(document.activeElement).toBe(el("task-text"));
+  el("task-discard").click();
+  expect(document.activeElement).toBe(el("task-input"));
+  const slow = deferred<Draft>();
+  replies.tasks_compose = () => slow.promise;
+  await composeFromInput();
+  el("draft-enabled").focus();
+  slow.resolve(draft());
+  await settle();
+  expect(document.activeElement).toBe(el("draft-enabled"));
+});
+
 test("changing the task or raising the limit withdraws a pending confirmation", async () => {
   replies.tasks_compose = () => draft({ autonomy: "edit" });
   await boot({ task_autonomy_cap: "read" }); await composeFromInput();

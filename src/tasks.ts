@@ -150,6 +150,10 @@ export function relativeTime(iso: string, now = Date.now()): string {
 const sameEasy = (a: EasyTask, b: EasyTask): boolean =>
   a.label === b.label && a.task === b.task && (a.project ?? null) === (b.project ?? null) && a.autonomy === b.autonomy;
 
+// Some WebKit input methods end composition before the accepting Return arrives.
+const deliberateReturn = (event: KeyboardEvent): boolean =>
+  event.key === "Enter" && !event.repeat && !event.isComposing && event.keyCode !== 229;
+
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -452,6 +456,11 @@ export function createTasks(apply: Apply) {
     renderCard();
   }
 
+  function focusReview(): void {
+    el("task-text").focus({ preventScroll: true });
+    el("task-card").scrollIntoView?.({ block: "start" });
+  }
+
   async function compose(text: string, preset: EasyTask | null, from: "input" | "card"): Promise<void> {
     if (!drafting() || card.phase === "starting") return;
     const source = text.trim();
@@ -468,7 +477,8 @@ export function createTasks(apply: Apply) {
     renderProjectOptions();
     say("Composing your task…");
     renderCard();
-    el("task-card").scrollIntoView?.({ block: "nearest" });
+    // Move at the user's action, never on a late reply when focus may be elsewhere.
+    if (fresh) focusReview();
     try {
       const draft = await invoke<Draft>("tasks_compose", { text: source });
       if (generation !== cardGeneration) return;
@@ -1013,7 +1023,7 @@ export function createTasks(apply: Apply) {
         void act(job.id, "tasks_respond", "Could not send your answer", { text });
       };
       field.addEventListener("input", () => answers.set(job.id, field.value));
-      field.addEventListener("keydown", event => { if (event.key === "Enter") respond(); });
+      field.addEventListener("keydown", event => { if (deliberateReturn(event)) respond(); });
       send.addEventListener("click", respond);
       const line = make("div", "row");
       line.append(field, send);
@@ -1115,8 +1125,7 @@ export function createTasks(apply: Apply) {
     el<HTMLTextAreaElement>("task-text").value = "";
     adopt(draft, draft.task, null);
     go("factory");
-    el("task-card").scrollIntoView?.({ block: "nearest" });
-    el("task-text").focus();
+    focusReview();
   }
 
   async function takeDraft(): Promise<void> {
@@ -1184,12 +1193,18 @@ export function createTasks(apply: Apply) {
   function wire(): void {
     el("task-compose").addEventListener("click", () => void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"));
     el("task-input").addEventListener("keydown", event => {
-      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"); }
+      if (deliberateReturn(event) && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"); }
+    });
+    el("task-start").addEventListener("keydown", event => {
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
     });
     el("task-start").addEventListener("click", event => void start(event));
-    el("task-discard").addEventListener("click", discard);
+    el("task-discard").addEventListener("click", () => {
+      discard();
+      el("task-input").focus();
+    });
     el("task-answer-send").addEventListener("click", answer);
-    el("task-answer").addEventListener("keydown", event => { if (event.key === "Enter") answer(); });
+    el("task-answer").addEventListener("keydown", event => { if (deliberateReturn(event)) answer(); });
     function updateReview(): void {
       if (card.armed || cardStatus.tone === "error") say("");
       card.armed = false;
