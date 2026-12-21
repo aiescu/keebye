@@ -133,6 +133,16 @@ fn preserves_literals(input: &str, output: &str, tokens: &[String]) -> bool {
         word.trim_start_matches(['"', '\'', '“', '„', '«', '('])
             .trim_end_matches(['"', '\'', '”', '»', ')', '.', ',', ':', ';', '!', '?'])
     }
+    // Inside quotes even a filler, a repeated word or a single letter can
+    // be the point of the dictation. Consume each occurrence just once.
+    let mut remaining = output;
+    for quoted in crate::cleanup::quoted_literals(input) {
+        let Some((_, rest)) = remaining.split_once(quoted) else {
+            return false;
+        };
+        remaining = rest;
+    }
+
     let mut required = input
         .split_whitespace()
         .map(literal)

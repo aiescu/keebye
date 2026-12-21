@@ -145,19 +145,33 @@ fn words_outside_quotes(text: &str) -> Vec<&str> {
         {
             quote = None;
         } else if start == i && quote.is_none() {
-            quote = match ch {
-                '"' | '\'' | '`' => Some(ch),
-                '“' | '„' => Some('”'),
-                '‘' => Some('’'),
-                '«' => Some('»'),
-                _ => None,
-            };
+            quote = closing_quote(ch);
         }
     }
     if start < text.len() {
         words.push(text[start..].trim_start());
     }
     words
+}
+
+fn closing_quote(open: char) -> Option<char> {
+    match open {
+        '"' | '\'' | '`' => Some(open),
+        '“' | '„' => Some('”'),
+        '‘' => Some('’'),
+        '«' => Some('»'),
+        _ => None,
+    }
+}
+
+/// Complete literal spans the optional polish model must preserve verbatim.
+pub(crate) fn quoted_literals(text: &str) -> impl Iterator<Item = &str> {
+    words_outside_quotes(text).into_iter().filter_map(|word| {
+        let literal = word.trim_end_matches(['.', ',', ':', ';', '!', '?']);
+        let open = literal.chars().next()?;
+        let close = closing_quote(open)?;
+        (literal.len() > open.len_utf8() && literal.ends_with(close)).then_some(literal)
+    })
 }
 
 #[cfg(test)]

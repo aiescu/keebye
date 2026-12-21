@@ -444,6 +444,38 @@ mod tests {
     }
 
     #[test]
+    fn quoted_speech_and_inline_code_must_survive_the_model() {
+        for (spoken, edited) in [
+            (
+                "keep `git add -p` in the note",
+                "Keep `git add -A` in the note.",
+            ),
+            ("she said “um it works”", "She said “it works”."),
+            (
+                "write „foarte foarte bine” here",
+                "Write „foarte bine” here.",
+            ),
+            ("type 'a' and 'a' in the field", "Type 'a' in the field."),
+            (r#""word for word""#, r#""Word for word.""#),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Err(Rejection::Unfaithful),
+                "{spoken} -> {edited}"
+            );
+        }
+        let kept = "Type `git add -p`, then read the prompt.";
+        assert_eq!(
+            accept("um type `git add -p` then read the prompt", kept, true),
+            Ok(kept.to_string())
+        );
+        assert_eq!(
+            accept("um say hello", r#""Say hello.""#, true),
+            Ok("Say hello.".to_string())
+        );
+    }
+
+    #[test]
     fn accept_returns_cleaned_text() {
         assert_eq!(
             accept(
