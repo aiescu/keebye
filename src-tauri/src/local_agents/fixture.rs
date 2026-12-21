@@ -28,7 +28,7 @@ fn main() {
         .open("visits")
         .unwrap();
     writeln!(visits, "{turn}").unwrap();
-    if scenario == "blocked" {
+    if scenario == "blocked" || resume && scenario == "blocked-review" {
         thread::sleep(Duration::from_secs(30));
         process::exit(2);
     }
@@ -36,7 +36,9 @@ fn main() {
         eprintln!("Authentication required for example-private-address");
         process::exit(1);
     }
-    let id = if scenario == "invalid" {
+    let id = if resume && scenario == "switched" {
+        "019fe8f3-e859-7f6d-90fd-b72a079d5051"
+    } else if scenario == "invalid" {
         "last-user-session"
     } else {
         "019fe8f3-e859-7f6d-90fd-b72a079d5050"
@@ -60,14 +62,40 @@ fn main() {
             );
         }
     }
-    let text = if !resume && scenario == "question" {
+    let mut text = if !resume && scenario == "question" || resume && scenario == "review-question" {
         "Which label should I use?"
+    } else if scenario == "decision" {
+        "Please confirm the new label before I continue."
     } else {
         "Finished the request."
     };
     if claude {
         println!(r#"{{"type":"result","subtype":"success","result":"{text}","is_error":false}}"#);
     } else {
+        if resume
+            && matches!(
+                scenario.as_str(),
+                "review" | "late-edit" | "no-report" | "failed-check"
+            )
+        {
+            let code = if scenario == "failed-check" { 1 } else { 0 };
+            println!(
+                r#"{{"type":"item.completed","item":{{"type":"command_execution","command":"cargo test","status":"completed","exit_code":{code},"aggregated_output":"test output"}}}}"#
+            );
+            if scenario == "late-edit" {
+                println!(
+                    r#"{{"type":"item.completed","item":{{"type":"file_change","changes":[{{"path":"src/lib.rs","kind":"add"}}]}}}}"#
+                );
+            }
+        }
+        if resume
+            && matches!(
+                scenario.as_str(),
+                "review" | "late-edit" | "no-check" | "failed-check"
+            )
+        {
+            text = r#"Checked the changes.\nKEEBYE_CHECKS_PASSED"#;
+        }
         println!(
             r#"{{"type":"item.completed","item":{{"type":"agent_message","text":"{text}"}}}}"#
         );

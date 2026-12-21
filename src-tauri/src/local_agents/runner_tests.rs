@@ -58,6 +58,7 @@ impl Sandbox {
             autonomy: None,
             confirmed: false,
             cap: "edit",
+            verify: false,
         }
     }
 }
@@ -342,4 +343,162 @@ fn failed_incomplete_and_out_of_scope_turns_fail_closed_and_cancel_reaps_a_block
         cancel(sandbox.scope, &id).unwrap().state,
         JobState::Cancelled
     );
+}
+
+impl Sandbox {
+    fn verify(&self, agent: &str, scenario: &str, context: Context) -> String {
+        self.scenario(scenario);
+        let draft = self.compose(&format!("{agent}, fix this"), "auto", false);
+        let mut request = self.request(&draft);
+        request.verify = true;
+        start(context, request).unwrap().0
+    }
+}
+
+#[test]
+fn one_opted_in_review_reuses_the_session_and_only_reports_observed_checks() {
+    use std::sync::mpsc;
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for agent in ["Codex", "Claude Code"] {
+        let (sender, events) = mpsc::channel();
+        let scope = sandbox.scope;
+        let mut context = sandbox.context();
+        context.changed = Box::new(move || {
+            // Accessing the store is safe from inside a notification.
+            sender.send(jobs(scope)[0].verification).unwrap();
+        });
+        let id = sandbox.verify(agent, "review", context);
+        let expected = if agent == "Codex" {
+            Verification::ReportedPass
+        } else {
+            Verification::Unverified
+        };
+        let job = sandbox.settled(&id);
+        assert_eq!(job.state, JobState::Done);
+        assert_eq!(job.verification, Some(expected));
+        assert_eq!(
+            events.iter().collect::<Vec<_>>(),
+            vec![
+                Some(Verification::Pending),
+                Some(Verification::Running),
+                Some(expected)
+            ]
+        );
+        assert!(!job.summary.unwrap().contains(verification::MARKER));
+        let activity = activity(scope, &id, 0).unwrap();
+        assert!(!serde_json::to_string(&activity)
+            .unwrap()
+            .contains(verification::MARKER));
+        assert_eq!(sandbox.read("visits"), "start\nresume\n");
+        assert!(sandbox
+            .read("resume-stdin")
+            .contains("One verification pass"));
+        let args = sandbox.read("resume-args");
+        assert!(args.contains("019fe8f3-e859-7f6d-90fd-b72a079d5050"));
+        if agent == "Codex" {
+            assert!(args.contains("workspace-write"));
+        } else {
+            assert!(args.contains("Read,Grep,Glob,Edit,Write"));
+            assert!(!args.contains("Bash"));
+            assert!(sandbox
+                .read("resume-stdin")
+                .contains("Shell tests are unavailable"));
+        }
+    }
+    for scenario in [
+        "late-edit",
+        "no-check",
+        "failed-check",
+        "no-report",
+        "switched",
+    ] {
+        let id = sandbox.verify("Codex", scenario, sandbox.context());
+        let job = sandbox.settled(&id);
+        assert_eq!(
+            job.verification,
+            Some(Verification::Unverified),
+            "{scenario}"
+        );
+        if scenario == "switched" {
+            assert_eq!(job.state, JobState::Failed);
+        }
+        assert_eq!(sandbox.read("visits"), "start\nresume\n");
+    }
+}
+
+#[test]
+fn failures_questions_invalid_sessions_and_ordinary_answers_never_auto_resume() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for scenario in [
+        "failure", "empty", "nonzero", "invalid", "decision", "question",
+    ] {
+        let id = sandbox.verify("Codex", scenario, sandbox.context());
+        let job = sandbox.settled(&id);
+        assert_eq!(job.verification, Some(Verification::Skipped), "{scenario}");
+        assert_eq!(sandbox.read("visits"), "start\n");
+        if scenario == "question" {
+            assert_eq!(job.state, JobState::NeedsYou);
+            respond(sandbox.context(), &id, "Use the default.").unwrap();
+            let reply = sandbox.settled(&id);
+            assert_eq!(reply.state, JobState::Done);
+            assert_eq!(reply.verification, None);
+            assert_eq!(sandbox.read("visits"), "start\nresume\n");
+            assert!(!sandbox
+                .read("resume-stdin")
+                .contains("One verification pass"));
+        }
+    }
+}
+
+#[test]
+fn cancellation_and_lost_access_prevent_the_review_from_starting_or_surviving() {
+    use std::sync::Arc;
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for cancel_at_transition in [true, false] {
+        let permitted = Arc::new(AtomicBool::new(true));
+        let guard = Arc::clone(&permitted);
+        let mut context = sandbox.context();
+        context.permitted = Box::new(move || guard.load(Ordering::Acquire));
+        let scope = sandbox.scope;
+        context.changed = Box::new(move || {
+            let current = &jobs(scope)[0];
+            if current.verification == Some(Verification::Running) {
+                if cancel_at_transition {
+                    cancel(scope, &current.id).unwrap();
+                } else {
+                    permitted.store(false, Ordering::Release);
+                }
+            }
+        });
+        let id = sandbox.verify("Codex", "review", context);
+        let job = sandbox.settled(&id);
+        assert_eq!(
+            job.state,
+            if cancel_at_transition {
+                JobState::Cancelled
+            } else {
+                JobState::Failed
+            }
+        );
+        assert_eq!(sandbox.read("visits"), "start\n");
+    }
+    let id = sandbox.verify("Codex", "blocked-review", sandbox.context());
+    until(|| sandbox.read("visits") == "start\nresume\n");
+    cancel(sandbox.scope, &id).unwrap();
+    let job = sandbox.settled(&id);
+    assert_eq!(job.state, JobState::Cancelled);
+    assert_eq!(job.verification, Some(Verification::Unverified));
+    let context = sandbox.context();
+    let mut blocked = context;
+    let visited = sandbox.file("visits");
+    blocked.permitted = Box::new(move || fs::read_to_string(&visited).unwrap().is_empty());
+    let id = sandbox.verify("Codex", "review", blocked);
+    assert_eq!(
+        sandbox.settled(&id).verification,
+        Some(Verification::Skipped)
+    );
+    assert_eq!(sandbox.read("visits"), "start\n");
 }
