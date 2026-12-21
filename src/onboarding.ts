@@ -412,7 +412,13 @@ const LLM_SIZE_MB = 1282;
 const CLOUD_UNAVAILABLE = "Cloud dictation is unavailable. Choose an on-device engine in Settings → Speech.";
 
 interface ModelStatus { model?: string; status?: string; pct?: number; message?: string }
-interface SetupState { profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; llmReady: boolean }
+interface SetupAuth {
+  authenticated?: boolean;
+  user?: { email: string } | null;
+  capabilities?: { localLlm?: boolean; cloudStt?: boolean };
+}
+const accountOf = (auth: SetupAuth) => auth.authenticated ? auth.user?.email ?? "" : undefined;
+interface SetupState { account?: string; profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; llmReady: boolean }
 let setup: SetupState | null = null;
 let setupGeneration = 0;
 let checkingSetup = false;
@@ -456,7 +462,7 @@ async function loadSetup(): Promise<void> {
   const fallback = fallbackProfile();
   const [raw, auth, dict, llm, settings] = await Promise.all([
     quiet<Partial<SystemProfile> | null>("system_profile", null),
-    quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean; cloudStt?: boolean } } | null>("auth_get_state", null),
+    quiet<SetupAuth>("auth_get_state", {}),
     quiet<ModelStatus>("effective_model_status", {}),
     quiet<{ status?: string }>("llm_model_status", {}),
     quiet<Settings | undefined>("get_settings", current),
@@ -471,6 +477,7 @@ async function loadSetup(): Promise<void> {
   const recommended = { ...fallback.recommended, ...(raw?.recommended ?? {}) };
   if (!raw?.recommended?.size_mb && ENGINES[recommended.engine]) recommended.size_mb = ENGINES[recommended.engine].size_mb;
   setup = {
+    account: accountOf(auth),
     profile: {
       chip: raw?.chip || fallback.chip,
       memory_gb: typeof raw?.memory_gb === "number" ? raw.memory_gb : null,
@@ -609,7 +616,7 @@ function wireSetup(): void {
         ...(usePolish
           ? [{ id: "cleanup" as const, model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: (need.cleanup ? "waiting" : "ready") as DownloadState }]
           : []),
-      ]);
+      ], setup.account, current);
       go(step + 1);
     },
   };
@@ -642,7 +649,16 @@ let planJustChosen = false;
 // account and settings reads settle. Retain only the newest update per model.
 let restoring: Map<string, Partial<Download>> | null = null;
 
-function planDownloads(list: Download[]): void {
+// This identity is in-memory only. A resumed step can observe a transfer,
+// but only the same active session and plan can retain a queued request.
+let plan: { account?: string; engine?: string; polish?: string } = {};
+function samePlan(account: string | undefined, settings?: Settings): boolean {
+  return account === plan.account && settings !== undefined
+    && settings.stt_engine === plan.engine && settings.polish_mode === plan.polish;
+}
+
+function planDownloads(list: Download[], account: string | undefined, settings?: Settings): void {
+  plan = { account, engine: settings?.stt_engine, polish: settings?.polish_mode };
   ++progressRevision;
   downloads = list.map(item => ({ ...item, meter: createRateMeter() }));
   active = downloads.find(item => item.state === "downloading") ?? null;
@@ -807,8 +823,26 @@ async function startNext(): Promise<void> {
   item.state = "downloading";
   renderDownload(item);
   try {
-    if (item.id === "dictation") await invoke("start_effective_model_download", { model: item.model });
-    else await invoke("start_llm_download");
+    if (item.id === "dictation") {
+      await invoke("start_effective_model_download", { model: item.model });
+    } else {
+      // Speech downloads can take minutes. Recheck the request even when the
+      // user has already moved on to Practice, where no plan is re-rendered.
+      const [auth, settings, dict] = await Promise.all([
+        invoke<SetupAuth>("auth_get_state"), invoke<Settings>("get_settings"),
+        invoke<ModelStatus>("effective_model_status"),
+      ]);
+      if (item !== active) return;
+      if (!auth.authenticated || !auth.capabilities?.localLlm || !samePlan(accountOf(auth), settings)
+          || settings.polish_mode !== "local_llm" || (dict.model && dict.model !== downloads[0]?.model)) {
+        item.state = "missing";
+        active = null;
+        renderDownload(item);
+        if (STEPS[step] === "download") void planFromStatus();
+        return;
+      }
+      await invoke("start_llm_download");
+    }
   } catch (e) {
     if (item !== active) return;
     item.state = "error"; item.message = uiError(e);
@@ -904,7 +938,7 @@ async function planFromStatus(): Promise<void> {
   const [dict, llm, auth, settings] = await Promise.all([
     quiet<ModelStatus>("effective_model_status", {}),
     quiet<ModelStatus>("llm_model_status", {}),
-    quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean; cloudStt?: boolean } }>("auth_get_state", {}),
+    quiet<SetupAuth>("auth_get_state", {}),
     quiet<Settings | undefined>("get_settings", current),
   ]);
   if (updates !== restoring || STEPS[step] !== "download") return;
@@ -921,8 +955,19 @@ async function planFromStatus(): Promise<void> {
     list.push({ id: "cleanup", model: "local_llm", title: "Cleanup", name: "Local AI polish",
       size: LLM_SIZE_MB * MB, state: observedState(llm), pct: llm.pct });
   }
-  for (const item of list) Object.assign(item, updates.get(item.model));
-  planDownloads(list);
+  const same = samePlan(accountOf(auth), settings) && downloads[0]?.model === engine;
+  for (const item of list) {
+    Object.assign(item, updates.get(item.model));
+    if (same && item.state === "missing") {
+      const previous = downloads.find(row => row.model === item.model);
+      if (previous?.state === "waiting") item.state = "waiting";
+      if (previous?.state === "error") {
+        item.state = "error";
+        item.message = previous.message;
+      }
+    }
+  }
+  planDownloads(list, accountOf(auth), settings);
   void catchUp();
 }
 

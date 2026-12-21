@@ -633,6 +633,40 @@ describe("setup and downloads", () => {
     expect(calls).toContain("start_llm_download");
   });
 
+  it.each(["same", "model", "preference", "account", "access"])("only keeps an explicit queued request on Back for the unchanged plan (%s)", async edit => {
+    let owner = "one@example.test", access = true;
+    overrides.auth_get_state = () => ({ authenticated: true, user: { email: owner }, capabilities: { localLlm: access } });
+    overrides.effective_model_status = () => ({ status: "error", model: december });
+    await resume(december, 4);
+    await clickNext();
+    expect($('[data-model="cleanup"]').dataset.state).toBe("waiting");
+    await clickNext();
+    if (edit === "account") owner = "two@example.test";
+    if (edit === "access") access = false;
+    if (edit === "model") backend.stt_engine = "parakeet_int8";
+    if (edit === "preference") backend.polish_mode = "rule_based";
+    overrides.effective_model_status = () => ({ status: "downloading", model: backend.stt_engine });
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("download");
+    if (edit === "same") expect($('[data-model="cleanup"]').dataset.state).toBe("waiting");
+    events["model-download-done"]({ payload: { model: backend.stt_engine } }); await settle();
+    expect(calls.filter(call => call === "start_llm_download")).toHaveLength(edit === "same" ? 1 : 0);
+    expect(calls.filter(call => call === "start_effective_model_download")).toHaveLength(1);
+  });
+
+  it.each(["account", "preference", "model", "access"])("rechecks queued consent before starting a background download after a change of %s", async change => {
+    let owner = "one@example.test", access = true;
+    overrides.auth_get_state = () => ({ authenticated: true, user: { email: owner }, capabilities: { localLlm: access } });
+    await resume(december, 4);
+    await clickNext(); await clickNext();
+    if (change === "account") owner = "two@example.test";
+    if (change === "preference") backend.polish_mode = "rule_based";
+    if (change === "model") backend.stt_engine = "native";
+    if (change === "access") access = false;
+    events["model-download-done"]({ payload: { model: december } }); await settle();
+    expect(calls).not.toContain("start_llm_download");
+  });
+
   it("observes active speech and cleanup downloads without reissuing either request", async () => {
     backend.polish_mode = "local_llm";
     overrides.effective_model_status = () => ({ status: "downloading", model: december });
