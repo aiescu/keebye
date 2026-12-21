@@ -215,13 +215,13 @@ fn engine_label(engine: &str) -> &'static str {
     }
 }
 
-/// The download size of `engine`, in MB (MiB), from its manifest.
+/// The download size of `engine`, in decimal MB, matching the progress meter.
 fn size_mb(engine: &str) -> u64 {
     crate::model_fetch::SttEngineKind::parse(engine)
         .download_manifest()
         .map(|manifest| {
             let bytes: u64 = manifest.files.iter().map(|file| file.size).sum();
-            (bytes + (1 << 19)) >> 20
+            (bytes + 500_000) / 1_000_000
         })
         .unwrap_or(0)
 }
@@ -433,7 +433,8 @@ mod tests {
         let int8 = recommended(8, "Apple M2");
         assert_eq!(int8.engine, "parakeet_int8");
         assert_eq!(int8.label, "Parakeet — Standard (Int8)");
-        assert_eq!(int8.size_mb, 640);
+        assert_eq!(int8.size_mb, 671);
+        assert_eq!(size_mb("parakeet_int8_202612"), 660);
         assert!(!int8.reason.is_empty());
         let fp32 = recommended(64, "Apple M3 Max");
         assert_eq!(fp32.engine, "parakeet_fp32");

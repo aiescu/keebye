@@ -71,7 +71,7 @@ beforeEach(() => {
       case "effective_model_status": return { status: "error" };
       case "llm_model_status": return { status: "error" };
       case "auth_get_state": return { authenticated: true, capabilities: { canary: false, localLlm: true } };
-      case "system_profile": return { chip: "Apple M3 Pro", memory_gb: 36, cores: 12, recommended: { engine: "parakeet_int8", label: "Parakeet", size_mb: 640, reason: "Fast and accurate on Apple silicon." } };
+      case "system_profile": return { chip: "Apple M3 Pro", memory_gb: 36, cores: 12, recommended: { engine: "parakeet_int8", label: "Parakeet", size_mb: 671, reason: "Fast and accurate on Apple silicon." } };
       case "set_hotkey_capture": case "validate_custom_hotkey": case "start_effective_model_download": case "start_llm_download": return;
       default: throw new Error(`unknown command ${command}`);
     }
@@ -330,7 +330,7 @@ describe("setup and downloads", () => {
     overrides.effective_model_status = () => ({ status: "error", model: december });
     await resume(december, 4);
     expect($("#setup-dictation-label").textContent).toMatch(/Parakeet.*Dec.*2026/);
-    expect($("#setup-dictation-size").textContent).toBe("630 MB");
+    expect($("#setup-dictation-size").textContent).toBe("660 MB");
     expect($("#setup-use-recommended").hidden).toBe(false);
     expect(calls).not.toContain("start_effective_model_download");
     await clickNext();
@@ -371,7 +371,7 @@ describe("setup and downloads", () => {
     const row = $('[data-model="dictation"]');
     expect(row.querySelector(".dl-name")!.textContent).toMatch(/Dec.*2026/);
     expect(row.querySelector(".dl-pct")!.textContent).toBe("26%");
-    expect(row.querySelector(".dl-bytes")!.textContent).toContain("630 MB");
+    expect(row.querySelector(".dl-bytes")!.textContent).toContain("660 MB");
     events["model-progress"]({ payload: { model: december, pct: 50, bytes: 330 * MB, total: 660 * MB } });
     for (const model of ["parakeet_int8", "parakeet_fp32", "unknown", "local_llm"]) {
       events["model-progress"]({ payload: { model, pct: 92 } });
@@ -439,7 +439,7 @@ describe("setup and downloads", () => {
   it.each(["canary", "cloud"])("tracks the effective Free model without replacing saved %s on setup or resume", async saved => {
     overrides.effective_model_status = () => ({ status: "error", model: "parakeet_int8" });
     await resume(saved, 4);
-    expect($("#setup-dictation-size").textContent).toBe("640 MB");
+    expect($("#setup-dictation-size").textContent).toBe("671 MB");
     await clickNext();
     expect(backend.stt_engine).toBe(saved);
     events["model-download-done"]({ payload: { model: saved } });
@@ -468,7 +468,7 @@ describe("setup and downloads", () => {
     await boot();
     expect($("#mac-chip").textContent).toBe("Apple M3 Pro");
     expect($("#mac-memory").textContent).toContain("36 GB");
-    expect($("#setup-dictation-size").textContent).toBe("640 MB");
+    expect($("#setup-dictation-size").textContent).toBe("671 MB");
     expect(next().textContent).toBe("Download models");
   });
 
@@ -478,7 +478,7 @@ describe("setup and downloads", () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
     await boot();
     expect($("#mac-chip").textContent).toBe("Your Mac");
-    expect($("#setup-dictation-size").textContent).toBe("640 MB");
+    expect($("#setup-dictation-size").textContent).toBe("671 MB");
     expect($("#ob-note").textContent).toBe("");
     await clickNext();
     expect(visibleStep()).toBe("download");
@@ -545,7 +545,7 @@ describe("setup keeps the engine the user has", () => {
   });
 
   it("offers a different recommendation and saves it only when the user picks it", async () => {
-    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet full precision", size_mb: 2400, reason: "Plenty of memory." } });
+    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet full precision", size_mb: 2550, reason: "Plenty of memory." } });
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
     await boot();
     expect($("#setup-dictation-label").textContent).toContain("Parakeet, fast");
@@ -560,7 +560,7 @@ describe("setup keeps the engine the user has", () => {
   });
 
   it("leaves the engine alone when the recommendation is not picked", async () => {
-    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet full precision", size_mb: 2400, reason: "" } });
+    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet full precision", size_mb: 2550, reason: "" } });
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
     await boot();
     await clickNext();

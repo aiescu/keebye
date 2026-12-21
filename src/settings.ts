@@ -93,9 +93,9 @@ const CLOUD_HINT =
 
 /** Approximate download sizes, shown on the engine's Download button. */
 const ENGINE_SIZES: Record<string, string> = {
-  parakeet_int8: "~640 MB",
-  parakeet_int8_202612: "~630 MB",
-  parakeet_fp32: "~2.4 GB",
+  parakeet_int8: "~671 MB",
+  parakeet_int8_202612: "~660 MB",
+  parakeet_fp32: "~2.55 GB",
   canary: "~1 GB",
 };
 

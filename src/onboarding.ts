@@ -411,14 +411,14 @@ interface SystemProfile {
   recommended: { engine: string; label: string; size_mb: number; reason: string };
 }
 const ENGINES: Record<string, { label: string; size_mb: number }> = {
-  parakeet_int8: { label: "Parakeet, fast and accurate on-device speech", size_mb: 640 },
-  parakeet_int8_202612: { label: "Parakeet · December 2026", size_mb: 630 },
-  parakeet_fp32: { label: "Parakeet full precision", size_mb: 2400 },
-  canary: { label: "Canary, multilingual with translation", size_mb: 1000 },
+  parakeet_int8: { label: "Parakeet, fast and accurate on-device speech", size_mb: 671 },
+  parakeet_int8_202612: { label: "Parakeet · December 2026", size_mb: 660 },
+  parakeet_fp32: { label: "Parakeet full precision", size_mb: 2550 },
+  canary: { label: "Canary, multilingual with translation", size_mb: 1029 },
   native: { label: "Apple Speech, built into macOS", size_mb: 0 },
   cloud: { label: "Each dictation is sent to Keebye's servers and a speech provider. Nothing to download; it needs an internet connection.", size_mb: 0 },
 };
-const LLM_SIZE_MB = 1280;
+const LLM_SIZE_MB = 1282;
 
 interface ModelStatus { model?: string; status?: string; pct?: number }
 interface SetupState { profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; llmReady: boolean }
