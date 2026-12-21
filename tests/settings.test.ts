@@ -303,6 +303,24 @@ test("settings events reconcile Native, Cloud and December without touching edit
   expect(el("#snippet-expansion").value).toBe("draft snippet");
   expect(writes).toHaveLength(0);
 });
+test("refreshes dependent cleanup and Factory indicators when setup changes speech settings", async () => {
+  change("#factory-target", true); await settle();
+  backend.stt_engine = "cloud";
+  backend.polish_mode = "local_llm";
+  events["settings-changed"](); await settle();
+  expect(el("#factory-shortcut").textContent).toContain("Cloud dictation");
+  expect(el("#factory-shortcut").textContent).not.toContain("never leaves");
+  expect(el("#polish-mode").value).toBe("local_llm");
+  expect(el("#polish-download").hidden).toBe(false);
+  expect(el("#polish-status").textContent).toContain("Polish model unavailable");
+  backend.stt_engine = "parakeet_int8";
+  backend.polish_mode = "rule_based";
+  events["settings-changed"](); await settle();
+  expect(el("#factory-shortcut").textContent).not.toContain("Cloud dictation");
+  expect(el("#polish-mode").value).toBe("rule_based");
+  expect(el("#polish-download").hidden).toBe(true);
+});
+
 test("an external settings refresh waits for an in-flight local engine save", async () => {
   saveGate = deferred(); change("#stt-engine", "native"); await settle();
   const reads = () => ipc.invoke.mock.calls.filter(([cmd]) => cmd === "get_settings").length;

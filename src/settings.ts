@@ -770,12 +770,19 @@ function wireSttEngine(): void {
         document.getElementById("engine-hint")!.textContent = "Checking speech model…";
       }
       const languagesChanged = JSON.stringify(fresh.languages) !== JSON.stringify(pending.languages);
+      const polishChanged = fresh.polish_mode !== pending.polish_mode;
+      pending.polish_mode = fresh.polish_mode;
       pending.stt_engine = fresh.stt_engine;
       pending.stt_language = fresh.stt_language;
       pending.translate_to_english = fresh.translate_to_english;
       pending.languages = fresh.languages;
       renderPremium();
       renderSttEngine();
+      renderFactory();
+      if (polishChanged) {
+        (document.getElementById("polish-mode") as HTMLSelectElement).value = pending.polish_mode;
+        void renderPolishModelState();
+      }
       if (languagesChanged) renderLanguages();
     });
   }
@@ -944,7 +951,7 @@ function renderFactory(): void {
       ? "Off: every press of the hotkey dictates as usual. Turn it on in Integrations → AI Factory."
       : pending.hotkey === "Custom"
         ? "Send to AI Factory needs one of the preset hotkeys; a custom shortcut always dictates."
-        : `Hold ${factoryShortcut(pending)} and speak a task: AI Factory starts Claude Code or Codex on it in the right project.${pending.stt_engine === "cloud" ? "" : " Audio never leaves this Mac."}`;
+        : `Hold ${factoryShortcut(pending)} and speak a task. AI Factory sends it to your project’s coding agent.${pending.stt_engine === "cloud" ? " Cloud dictation sends audio for transcription." : ""}`;
 }
 
 /** Reflect whether AI Factory can take tasks on this Mac (no network). */
