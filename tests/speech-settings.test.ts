@@ -173,13 +173,23 @@ it("a late account downgrade pauses translation and download controls without dr
   expect(el("translate-english").disabled).toBe(true);
   expect(el("translate-english").checked).toBe(false);
   expect(el("canary-mode").textContent).toContain("Paused");
-  expect(el("engine-hint").textContent).toContain("Parakeet");
+  expect(el("engine-hint").textContent).toContain("Translation is paused");
+  expect(el("engine-hint").textContent).toContain("choose Parakeet");
+  expect(el("engine-hint").textContent).not.toContain("Dictation uses");
   await change("stt-language", "en"); await change("translate-english", false);
   expect(calls("set_settings")).toHaveLength(0);
   expect(backend.translate_to_english).toBe(true);
   events["auth-state-changed"]({ payload: account(true) }); await settle();
   expect(el("translate-english").checked).toBe(true);
   expect(el("translate-english").disabled).toBe(false);
+});
+
+it("describes the Standard fallback only when no translation was requested", async () => {
+  replies.auth_get_state = () => account(false);
+  await boot();
+  expect(el("engine-hint").textContent).toContain("Dictation uses Parakeet Standard");
+  expect(el("engine-hint").textContent).not.toContain("Translation is paused");
+  expect(calls("set_settings")).toHaveLength(0);
 });
 
 it("rejects a translation request if a newer tray change picked another source first", async () => {

@@ -777,7 +777,9 @@ async function renderEngineModelState(): Promise<void> {
   }
   if (select.value !== engine) return;
   if (engine === "canary" && !canUseCanary()) {
-    hint.textContent = "Canary is paused. Dictation uses Parakeet Standard while Pro access is unavailable.";
+    hint.textContent = pending.translate_to_english
+      ? "Translation is paused. Check Pro access in Account or choose Parakeet to dictate without translation."
+      : "Canary is paused. Dictation uses Parakeet Standard while Pro access is unavailable.";
     btn.hidden = true;
     return;
   }
