@@ -81,6 +81,10 @@ fn entries() -> Vec<Entry> {
         entry(&["keyby"], "Keebye", NotCamel),
         // The owner's own voice, measured: "this is Kim Bai".
         entry(&["kim", "bai"], "Keebye", Context),
+        // Join the spoken words. A single lowercase token may be a CLI
+        // executable or package name, so preserve it exactly.
+        entry(&["chat", "gpt"], "ChatGPT", Always),
+        entry(&["chat", "g", "p", "t"], "ChatGPT", Always),
         // Codex
         entry(&["kodex"], "Codex", Always),
         entry(&["codex"], "Codex", Cue),
@@ -711,6 +715,36 @@ mod tests {
     // -- the other agents ---------------------------------------------------
 
     #[test]
+    fn spoken_chatgpt_joins_only_the_spelled_product_name() {
+        for (spoken, expected) in [
+            (
+                "Ask chat GPT to review the factory method.",
+                "Ask ChatGPT to review the factory method.",
+            ),
+            (
+                "Compară Chat G P T cu Claude Code.",
+                "Compară ChatGPT cu Claude Code.",
+            ),
+            (
+                "Ask chat gpt about a cloud call.",
+                "Ask ChatGPT about a cloud call.",
+            ),
+        ] {
+            assert_eq!(fix(spoken), expected);
+            assert_eq!(fix(expected), expected);
+        }
+        for literal in [
+            "Run `chat gpt` and `chat g p t` separately.",
+            "Keep /opt/chatgpt/bin and chatgpt --help unchanged.",
+            "Check chat_gpt and chat-gpt in chatgpt.rs.",
+            "Send the notes to chat GPT@example.test.",
+            "In the team chat, GPT came up again.",
+        ] {
+            assert_eq!(apply(literal, &[], true), literal);
+        }
+    }
+
+    #[test]
     fn the_other_agent_names() {
         assert_eq!(fix("open gemini cli"), "open Gemini CLI");
         assert_eq!(fix("open Gemini C L I"), "open Gemini CLI");
@@ -750,6 +784,7 @@ mod tests {
                 "Postgres",
             ),
             ("Use Gemini C L I.", "Gemini   CLI", "the CLI"),
+            ("Ask chat G P T.", "ChatGPT", "our chat app"),
             ("Check the open code agent.", "opencode", "my agent"),
         ] {
             let previous = apply(raw, &[], false);
