@@ -111,6 +111,21 @@ describe("step navigation", () => {
     expect(next().disabled).toBe(true);
   });
 
+  it("explains the current step, keeps illustrative words decorative and resets the scrolling stage", async () => {
+    await boot();
+    expect($("#ob-sky").getAttribute("aria-hidden")).toBe("true");
+    expect($("#ob-progress").textContent).toMatch(/Permissions.*1 of 8/);
+    $("#ob-stage").scrollTop = 265;
+    await grantAndContinue();
+    expect($("#ob-progress").textContent).toMatch(/Languages.*2 of 8/);
+    expect($("#ob-stage").scrollTop).toBe(0);
+    expect(document.activeElement).toBe($("#t-languages"));
+    $("#ob-stage").scrollTop = 89;
+    $("#ob-back").click();
+    expect($("#ob-stage").scrollTop).toBe(0);
+    expect(document.activeElement).toBe($("#t-permissions"));
+  });
+
   it("goes forward and back, moving the current dot", async () => {
     await boot();
     await grantAndContinue();

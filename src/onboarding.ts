@@ -26,6 +26,10 @@ import { uiError } from "./ui-error";
 
 const STEPS = ["permissions", "languages", "use", "shortcut", "setup", "download", "try", "done"] as const;
 type StepId = (typeof STEPS)[number];
+const STEP_NAMES: Record<StepId, string> = {
+  permissions: "Permissions", languages: "Languages", use: "Personalize", shortcut: "Shortcut",
+  setup: "Speech", download: "Downloads", try: "Practice", done: "Finish",
+};
 const STEP_KEY = "keebye.onboarding_step";
 const MB = 1_000_000;
 
@@ -118,6 +122,8 @@ function show(index: number): void {
   if (to !== step) specs[STEPS[step]]?.leave?.();
   step = to;
   const id = STEPS[step];
+  $("ob-progress").textContent = `${STEP_NAMES[id]} · ${step + 1} of ${STEPS.length}`;
+  $("ob-stage").scrollTop = 0;
   document.querySelectorAll<HTMLElement>(".ob-step").forEach(section => { section.hidden = section.dataset.step !== id; });
   note("");
   $("ob-discard").hidden = true;
@@ -299,6 +305,7 @@ function wireUseCases(): void {
   $("use-list").innerHTML = USE_CASES.map(use => `
     <li${use.soon ? " hidden" : ""}><label class="ob-use">
       <input type="checkbox" value="${use.id}" ${use.soon ? "disabled" : saved.includes(use.id) ? "checked" : ""} />
+      ${use.icon ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${use.icon}" /></svg>` : ""}
       <span class="ob-use-title">${use.title}</span>
       <span class="ob-use-body">${use.body}</span>
     </label></li>`).join("");
