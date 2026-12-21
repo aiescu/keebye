@@ -252,10 +252,10 @@ fn input_overlap(in_tokens: &[String], out_tokens: &[String]) -> f64 {
 
 fn scale(word: &str) -> Option<u64> {
     match word {
-        "hundred" => Some(100),
-        "thousand" => Some(1_000),
-        "million" => Some(1_000_000),
-        "billion" => Some(1_000_000_000),
+        "hundred" | "sută" | "sute" => Some(100),
+        "thousand" | "mie" | "mii" => Some(1_000),
+        "million" | "milion" | "milioane" => Some(1_000_000),
+        "billion" | "miliard" | "miliarde" => Some(1_000_000_000),
         _ => None,
     }
 }
@@ -264,31 +264,64 @@ fn scale(word: &str) -> Option<u64> {
 // as figures. Recognize conservative, common forms from the cleanup prompt.
 // Ambiguous conversions can fall back to the original words.
 fn quantities<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut words = words.map(str::to_ascii_lowercase).peekable();
+    let mut words = words.map(str::to_lowercase).peekable();
     let mut result = Vec::new();
-    while let Some(word) = words.next() {
+    while let Some(mut word) = words.next() {
+        let sign = match word.as_str() {
+            "minus" | "negative" | "-" | "−" => "-",
+            "plus" | "positive" | "+" => "+",
+            _ => "",
+        };
+        if !sign.is_empty() {
+            let Some(number) = words
+                .next_if(|w| w.contains(char::is_numeric) || crate::devtext::number(w).is_some())
+            else {
+                // Keep spoken signs with an unparsed amount, but a dash
+                // introducing a list item need not denote a negative value.
+                if word.starts_with(char::is_alphabetic) {
+                    result.push(word);
+                }
+                continue;
+            };
+            word = number;
+        }
         let next = words.peek().map(String::as_str).unwrap_or_default();
         let mut value = if word.contains(char::is_numeric) {
             word
         } else if let Some(n) = crate::devtext::number(&word) {
-            match (scale(next), crate::devtext::number(next)) {
-                (Some(multiplier), _) => {
-                    words.next();
-                    (u64::from(n) * multiplier).to_string()
-                }
-                (_, Some(ones @ 1..=9)) if n >= 20 && n % 10 == 0 => {
+            match crate::devtext::number(next) {
+                Some(ones @ 1..=9) if n >= 20 && n % 10 == 0 => {
                     words.next();
                     (n + ones).to_string()
                 }
-                (_, Some(minutes @ 10..=59)) if (1..=12).contains(&n) => {
+                Some(minutes @ 10..=59) if (1..=12).contains(&n) => {
                     words.next();
                     format!("{n}:{minutes}")
                 }
                 _ => n.to_string(),
             }
         } else {
+            if scale(&word).is_some() {
+                result.push(word);
+            }
             continue;
         };
+        // Apply scales to both figures and spoken numbers. Keep the
+        // multiplier explicit for zero, decimals, currency or overflow.
+        while let Some(multiplier) = words.peek().and_then(|w| scale(w)) {
+            words.next();
+            if let Some(total) = value
+                .parse::<u64>()
+                .ok()
+                .and_then(|n| n.checked_mul(multiplier))
+                .filter(|n| *n != 0)
+            {
+                value = total.to_string();
+            } else {
+                value.push('×');
+                value.push_str(&multiplier.to_string());
+            }
+        }
         match words.peek().map(String::as_str) {
             Some("dollar" | "dollars") => {
                 words.next();
@@ -298,8 +331,17 @@ fn quantities<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
                 words.next();
                 value.push('%');
             }
+            Some("am" | "a.m" | "dimineața") => {
+                words.next();
+                value.push_str("am");
+            }
+            Some("pm" | "p.m" | "seara") => {
+                words.next();
+                value.push_str("pm");
+            }
             _ => {}
         }
+        value.insert_str(0, sign);
         result.push(value);
     }
     result
@@ -575,6 +617,22 @@ mod tests {
             "The switch is set to 5%."
         ));
         assert!(passes("please send one copy", "Please send one copy."));
+    }
+
+    #[test]
+    fn zero_and_overflow_do_not_erase_a_scale() {
+        for amount in ["0", "18446744073709551615", "123456789012345678901"] {
+            let input = format!("the total is {amount} million credits");
+            assert!(passes(
+                &input,
+                &format!("The total is {amount} million credits.")
+            ));
+            assert!(!passes(&input, &format!("The total is {amount} credits.")));
+            assert!(!passes(
+                &input,
+                &format!("The total is {amount} billion credits.")
+            ));
+        }
     }
 
     #[test]

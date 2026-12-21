@@ -523,6 +523,93 @@ mod tests {
     }
 
     #[test]
+    fn accept_rejects_missing_or_changed_quantity_modifiers() {
+        for (spoken, edited) in [
+            ("we have 5 million credits left", "We have 5 credits left."),
+            (
+                "the budget is 5 million dollars",
+                "The budget is 5 billion dollars.",
+            ),
+            (
+                "the balance is $5.5 million today",
+                "The balance is $5.5 today.",
+            ),
+            ("the cost was 5 credits", "The cost was 5 thousand credits."),
+            ("set offset to minus five", "Set offset to 5."),
+            ("the offset is negative five", "The offset is +5."),
+            (
+                "move the offset from minus five to five",
+                "Move the offset from 5 to -5.",
+            ),
+            ("set offset to minus 5", "Set offset to 5."),
+            (
+                "the meeting is at five thirty pm",
+                "The meeting is at 5:30 AM.",
+            ),
+            (
+                "the meeting is at five thirty pm",
+                "The meeting is at 5:30.",
+            ),
+            (
+                "the meeting is at five thirty",
+                "The meeting is at 5:30 PM.",
+            ),
+            (
+                "open at 8 AM and close at 8 PM",
+                "Open at 8 PM and close at 8 AM.",
+            ),
+            ("au rămas 5 milioane de credite", "Au rămas 5 credite."),
+            (
+                "temperatura este minus 5 grade",
+                "Temperatura este 5 grade.",
+            ),
+            ("ședința e la 5:30 seara", "Ședința e la 5:30 dimineața."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Err(Rejection::Unfaithful),
+                "{spoken}"
+            );
+        }
+    }
+
+    #[test]
+    fn accept_allows_equivalent_quantities() {
+        for (spoken, edited) in [
+            (
+                "we have five million credits left",
+                "We have 5 million credits left.",
+            ),
+            (
+                "we have 5 million credits left",
+                "We have 5 million credits left.",
+            ),
+            ("we owe three hundred dollars", "We owe $300."),
+            ("set offset to minus five", "Set offset to -5."),
+            ("set offset to plus five", "Set offset to +5."),
+            (
+                "the delta is negative twenty five percent",
+                "The delta is -25%.",
+            ),
+            (
+                "the meeting is at five thirty pm",
+                "The meeting is at 5:30 PM.",
+            ),
+            ("we open at eight am", "We open at 8 AM."),
+            (
+                "au rămas 5 milioane de credite",
+                "Au rămas 5 milioane de credite.",
+            ),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Ok(edited.to_owned()),
+                "{spoken}"
+            );
+        }
+    }
+
+    #[test]
     fn accept_returns_cleaned_text() {
         assert_eq!(
             accept(
