@@ -13,7 +13,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { chordFromEvent, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
+import { chordFromEvent, factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
 import {
   LANGUAGES, MODIFIER_CODES, OTHER_PREFIX, PRESETS, USE_CASES,
   keycapsFor, matchesLanguage, practiceExample, type Keycap, type PresetHotkey,
@@ -432,28 +432,85 @@ function renderShortcut(): void {
   });
   const mode = current?.dictation_mode ?? "hold";
   document.querySelectorAll<HTMLInputElement>('input[name="dictation-mode"]').forEach(radio => { radio.disabled = hotkeySaving > 0; radio.checked = radio.value === mode; });
-  const factory = $("hk-factory");
+  renderDrafts(settings);
+  if (STEPS[step] === "shortcut") {
+    backBtn.disabled = hotkeySaving > 0;
+    renderNav();
+  }
+}
+
+type Destination = NonNullable<Settings["factory_destination"]>;
+const destinations: Record<Destination, string> = { tasks: "Factory", chatgpt: "ChatGPT", claude: "Claude" };
+const isDestination = (value?: string): value is Destination =>
+  Boolean(value && Object.prototype.hasOwnProperty.call(destinations, value));
+
+function draftNote(destination?: string): string {
+  if (!isDestination(destination)) return "Update Keebye to choose a draft destination.";
+  if (destination === "tasks") return "Review a coding task in Factory. Running a coding agent requires Pro.";
+  const app = destinations[destination];
+  const requirement = isWindows() ? `Keep ${app} from the Microsoft Store open.` : `Use the ${app} desktop app.`;
+  return `${requirement} Keebye pastes your draft there. You decide when to send it.`;
+}
+
+function renderDrafts(settings: ReturnType<typeof hotkeyOf>): void {
+  const hint = $("hk-factory");
   const quick = $<HTMLButtonElement>("hk-quick");
+  const enabled = $<HTMLInputElement>("hk-enabled");
+  const select = $<HTMLSelectElement>("hk-destination");
+  const destination = current?.factory_destination;
+  const on = current?.factory_target === true;
+  const supported = isDestination(destination);
+  const conflict = (settings.hotkey === "RightOption" && settings.factory_modifier === "RightOption")
+    || (settings.hotkey.endsWith("Option") && settings.factory_modifier === "Option")
+    || (isWindows() && settings.hotkey === "Fn" && settings.factory_modifier === "Control");
+  const usable = settings.hotkey !== "Custom" && !conflict;
+  const altGr = isWindows() && settings.hotkey === "RightOption";
   quick.hidden = settings.hotkey === quickPair.hotkey && settings.factory_modifier === quickPair.factory_modifier;
   quick.disabled = hotkeySaving > 0;
+  hint.dataset.tone = !usable || altGr ? "warn" : "";
   if (settings.hotkey === "Custom") {
-    factory.dataset.tone = "warn";
-    factory.textContent = "Pick a single key to add a second shortcut for Factory drafts.";
-  } else if (isWindows() && settings.hotkey === "RightOption") {
-    factory.dataset.tone = "warn";
-    factory.textContent = "Right Alt can interfere with typing on AltGr keyboards. Try Right Ctrl instead.";
-  } else if ((settings.hotkey === "RightOption" && settings.factory_modifier === "RightOption")
-    || (settings.hotkey.endsWith("Option") && settings.factory_modifier === "Option")
-    || (isWindows() && settings.hotkey === "Fn" && settings.factory_modifier === "Control")) {
-    factory.dataset.tone = "warn";
-    factory.textContent = "Choose different keys for dictation and the Factory modifier.";
+    hint.textContent = "Pick a single key to add a second shortcut for Factory drafts.";
+  } else if (altGr) {
+    hint.textContent = "Right Alt can interfere with typing on AltGr keyboards. Try Right Ctrl instead.";
+  } else if (conflict) {
+    hint.textContent = "Choose different keys for dictation and the Factory modifier.";
   } else {
-    factory.dataset.tone = "";
-    factory.textContent = current?.factory_target
-      ? `For a Factory draft, hold ${factoryShortcut(settings)} in that order.`
-      : `Enable Factory for drafts, then hold ${factoryShortcut(settings)} in that order.`;
+    const [modifier, key] = factoryKeys(settings);
+    hint.textContent = `Hold ${modifier} before ${key} to draft a task.`;
   }
-  if (STEPS[step] === "shortcut") renderNav();
+  if (!on && !quick.hidden) hint.append(" Choosing keys leaves drafts off.");
+  // A legacy desktop can accept factory_target but still send the task to
+  // its old service. Only a client reporting a known destination can opt in.
+  select.value = supported ? destination : "";
+  select.disabled = hotkeySaving > 0 || !supported;
+  enabled.checked = on;
+  enabled.disabled = hotkeySaving > 0 || (!on && (!supported || !usable));
+  $("hk-destination-note").textContent = draftNote(destination);
+  const label = on ? (supported ? destinations[destination] : "On") : "Off";
+  $("hk-draft-status").textContent = label + " · " + (usable ? factoryShortcut(settings) : "Choose keys");
+}
+
+function wireDrafts(): void {
+  const panel = $<HTMLDetailsElement>("hk-routing");
+  const enabled = $<HTMLInputElement>("hk-enabled");
+  const select = $<HTMLSelectElement>("hk-destination");
+  panel.addEventListener("toggle", () => {
+    if (panel.open) panel.scrollIntoView?.({ block: "nearest" });
+  });
+  select.addEventListener("change", () => {
+    const destination = select.value;
+    if (select.disabled || !isDestination(destination)) return;
+    void saveHotkey(s => { s.factory_destination = destination; });
+  });
+  enabled.addEventListener("change", () => {
+    const on = enabled.checked;
+    if (enabled.disabled || (on && !isDestination(current?.factory_destination))) return;
+    void saveHotkey(s => { s.factory_target = on; });
+  });
+  $("hk-quick").textContent = `Set ${formatHotkey(quickPair)} for speech and ${factoryShortcut(quickPair)} for drafts`;
+  $("hk-quick").addEventListener("click", () => {
+    void saveHotkey(s => { Object.assign(s, quickPair); });
+  });
 }
 
 function setCaptureStatus(text: string): void { $("hk-status").textContent = text; }
@@ -498,15 +555,27 @@ async function startCapture(): Promise<void> {
 }
 
 async function saveHotkey(mutate: (s: Settings) => void): Promise<void> {
+  const previous = current;
+  const focused = document.activeElement;
   ++hotkeySaving;
   const released = endCapture();
   renderShortcut();
   await released;
   setCaptureStatus("Saving…");
-  const saved = await saveChange(mutate);
+  const saved = await saveChange(s => {
+    // The user approved the combination and destination they could see.
+    if (previous && (s.factory_target !== previous.factory_target || s.factory_destination !== previous.factory_destination
+        || s.factory_modifier !== previous.factory_modifier || s.hotkey !== previous.hotkey)) {
+      throw new Error("Shortcut settings changed in another window. Review the current choices.");
+    }
+    mutate(s);
+  });
   --hotkeySaving;
   setCaptureStatus(saved ? "Saved. Click to change." : "Click to try again.");
   renderShortcut();
+  if (focused instanceof HTMLElement && document.activeElement === document.body && STEPS[step] === "shortcut") {
+    (focused.hidden ? $("hk-destination") : focused).focus({ preventScroll: true });
+  }
 }
 
 async function useChord(request: ShortcutCapture, chord: CustomHotkey): Promise<void> {
@@ -521,10 +590,7 @@ async function useChord(request: ShortcutCapture, chord: CustomHotkey): Promise<
 }
 
 function wireShortcut(): void {
-  $("hk-quick").textContent = `Use ${formatHotkey(quickPair)} for speech and ${factoryShortcut(quickPair)} for drafts`;
-  $("hk-quick").addEventListener("click", () => {
-    void saveHotkey(s => { Object.assign(s, quickPair); });
-  });
+  wireDrafts();
   $("hk-chips").innerHTML = PRESETS.map(preset => `<button type="button" class="ob-chip" data-hotkey="${preset.id}" aria-pressed="false">${isWindows() ? formatHotkey({ hotkey: preset.id }) : preset.chip}</button>`).join("");
   $("hk-chips").addEventListener("click", event => {
     const chip = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-hotkey]");

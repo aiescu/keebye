@@ -643,6 +643,107 @@ describe("shortcut admission", () => {
   });
 });
 
+describe("optional Factory drafts", () => {
+  const enabled = () => $<HTMLInputElement>("#hk-enabled");
+  const destination = () => $<HTMLSelectElement>("#hk-destination");
+  async function setup() {
+    backend.onboarding_step = 3;
+    perms = { microphone: true, accessibility: true };
+    await boot();
+    $<HTMLDetailsElement>("#hk-routing").open = true;
+  }
+  async function choose(value: string) {
+    destination().value = value;
+    destination().dispatchEvent(new Event("change"));
+    await settle();
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it("choosing keys and a destination does not enable drafts, starting them needs a separate opt-in", async () => {
+    backend.factory_destination = "tasks";
+    await setup();
+    expect(writes).toHaveLength(0);
+    expect($("#hk-draft-status").textContent).toContain("Off");
+    expect($("#hk-factory").textContent).toMatch(/leaves drafts off/i);
+    expect($("#hk-destination-note").textContent).toMatch(/review.*Pro/i);
+    $("#hk-quick").click(); await settle();
+    expect(enabled().checked).toBe(false);
+    expect(enabled().disabled).toBe(false);
+    await choose("chatgpt");
+    expect($("#hk-destination-note").textContent).toMatch(/ChatGPT.*paste/i);
+    expect(backend.factory_destination).toBe("chatgpt");
+    expect(backend.factory_target).toBe(false);
+    enabled().click(); await settle();
+    expect(backend.factory_target).toBe(true);
+    expect($("#hk-draft-status").textContent).toContain("ChatGPT");
+    await choose("claude");
+    expect(backend.factory_target).toBe(true);
+    expect(backend.factory_destination).toBe("claude");
+    expect($("#hk-draft-status").textContent).toContain("Claude");
+    enabled().click(); await settle();
+    expect(backend.factory_target).toBe(false);
+    expect(backend.factory_destination).toBe("claude");
+    expect(calls.filter(name => /paste|send|run_task|dispatch/.test(name))).toEqual([]);
+  });
+
+  it("restores a saved route on Windows and describes the running Store app requirement", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+    backend.factory_destination = "claude";
+    backend.factory_target = true;
+    await setup();
+    expect(enabled().checked).toBe(true);
+    expect(destination().value).toBe("claude");
+    expect($("#hk-destination-note").textContent).toMatch(/Claude.*Microsoft Store.*open/i);
+    expect(writes).toHaveLength(0);
+  });
+
+  it("blocks activation on a stale client without an explicit destination", async () => {
+    delete backend.factory_destination;
+    await setup();
+    expect(destination().disabled).toBe(true);
+    expect(enabled().disabled).toBe(true);
+    enabled().click(); await settle();
+    expect(writes).toHaveLength(0);
+    expect(backend.factory_target).toBe(false);
+  });
+
+  it("requires a usable key pair and can turn off a previously active custom configuration", async () => {
+    backend.factory_destination = "chatgpt";
+    backend.factory_target = true;
+    backend.hotkey = "Custom";
+    await setup();
+    enabled().click(); await settle();
+    expect(backend.factory_target).toBe(false);
+    expect(enabled().disabled).toBe(true);
+    $("#hk-quick").click(); await settle();
+    expect(enabled().disabled).toBe(false);
+    expect(backend.factory_target).toBe(false);
+  });
+
+  it("does not turn on a different destination after another window changes the route", async () => {
+    backend.factory_destination = "tasks";
+    await setup();
+    backend.factory_destination = "claude";
+    enabled().click(); await settle();
+    expect(backend.factory_target).toBe(false);
+    expect(destination().value).toBe("claude");
+    expect($("#ob-note").textContent).toContain("changed");
+    expect(writes).toHaveLength(0);
+  });
+
+  it("rolls a refused active destination change back to the saved value", async () => {
+    backend.factory_destination = "claude";
+    backend.factory_target = true;
+    await setup();
+    overrides.set_settings = () => { throw "Wait for dictation to finish"; };
+    await choose("chatgpt");
+    expect(destination().value).toBe("claude");
+    expect(enabled().checked).toBe(true);
+    expect($("#ob-note").textContent).toContain("Wait for dictation");
+    expect(writes).toHaveLength(0);
+  });
+});
+
 describe("platform shortcuts and setup", () => {
   async function windows(step: number) {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");

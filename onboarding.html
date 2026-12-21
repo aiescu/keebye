@@ -128,10 +128,23 @@
             <label><input type="radio" name="dictation-mode" value="hold" /><span><strong>Hold</strong> to talk, let go to type</span></label>
             <label><input type="radio" name="dictation-mode" value="tap" /><span><strong>Tap</strong> to start, tap to stop</span></label>
           </div>
-          <div class="ob-factory">
+          <details class="ob-factory" id="hk-routing">
+            <summary>Factory drafts <span id="hk-draft-status" role="status"></span></summary>
             <p class="ob-fine" id="hk-factory"></p>
-            <button type="button" class="ob-link" id="hk-quick" hidden></button>
-          </div>
+            <button type="button" class="ob-link" id="hk-quick" aria-describedby="hk-factory" hidden></button>
+            <div class="ob-draft-controls">
+              <label for="hk-destination">Destination</label>
+              <select id="hk-destination" aria-describedby="hk-destination-note" disabled>
+                <option value="tasks">Review in Factory</option>
+                <option value="chatgpt">ChatGPT desktop</option>
+                <option value="claude">Claude desktop</option>
+              </select>
+              <label class="ob-draft-switch">Enable drafts
+                <span class="ob-switch"><input type="checkbox" role="switch" id="hk-enabled" aria-describedby="hk-destination-note hk-factory" disabled /><span></span></span>
+              </label>
+            </div>
+            <p class="ob-fine" id="hk-destination-note" role="status"></p>
+          </details>
         </section>
 
         <!-- 5. Setup -->
