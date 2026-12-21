@@ -1803,7 +1803,11 @@ impl AppState {
 
 /// Check a proposed spelling locally, without changing settings or history.
 #[tauri::command]
-pub fn preview_correction(text: String, heard: String, written: String) -> Result<String, String> {
+pub fn preview_correction(
+    text: String,
+    heard: String,
+    written: String,
+) -> Result<Vec<String>, String> {
     dictionary::preview(&text, heard, written)
 }
 

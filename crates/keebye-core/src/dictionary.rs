@@ -63,12 +63,28 @@ struct Rule<'a> {
     write: &'a str,
 }
 
-/// Prefer the longest phrase, then the earliest entry. Group by first word
-/// so unrelated entries aren't tested at every position in a long dictation.
 pub fn apply(text: &str, entries: &[(String, String)]) -> String {
     if entries.is_empty() {
         return text.to_string();
     }
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for_each_match(text, entries, |span, write| {
+        out.push_str(&text[copied..span.start]);
+        out.push_str(write);
+        copied = span.end;
+    });
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Prefer the longest phrase, then the earliest entry. Group by first word
+/// so unrelated entries aren't tested at every position in a long dictation.
+fn for_each_match(
+    text: &str,
+    entries: &[(String, String)],
+    mut visit: impl FnMut(Range<usize>, &str),
+) {
     let mut index: HashMap<String, Vec<Rule>> = HashMap::new();
     for (heard, write) in entries {
         let mut parts = heard.split_whitespace().map(key);
@@ -84,8 +100,6 @@ pub fn apply(text: &str, entries: &[(String, String)]) -> String {
     }
 
     let tokens = words(text);
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
     let mut i = 0;
     while let Some(word) = tokens.get(i) {
         let found = index.get(&word.key).and_then(|rules| {
@@ -100,15 +114,11 @@ pub fn apply(text: &str, entries: &[(String, String)]) -> String {
             })
         });
         if let Some(rule) = found {
-            out.push_str(&text[copied..word.span.start]);
-            out.push_str(rule.write);
             i += rule.rest.len();
-            copied = tokens[i].span.end;
+            visit(word.span.start..tokens[i].span.end, rule.write);
         }
         i += 1;
     }
-    out.push_str(&text[copied..]);
-    out
 }
 
 /// A saved rule must be able to match what was typed in the "Heard as"
@@ -160,13 +170,24 @@ pub fn validate_update(
 
 /// Preview exactly one proposed replacement. Never replay the full dictionary
 /// over history, where existing rules have already been applied.
-pub fn preview(text: &str, heard: String, written: String) -> Result<String, String> {
+/// Return the untouched pieces. Joining them with the proposed spelling
+/// reconstructs the result and identifies the precise changes without
+/// converting Rust byte offsets to JavaScript string indices.
+pub fn preview(text: &str, heard: String, written: String) -> Result<Vec<String>, String> {
     validate(&heard, &written)?;
-    let result = apply(text, &[(heard, written)]);
-    if result == text {
+    let mut parts = Vec::new();
+    let mut copied = 0;
+    for_each_match(text, &[(heard, written)], |span, write| {
+        if &text[span.clone()] != write {
+            parts.push(text[copied..span.start].to_owned());
+            copied = span.end;
+        }
+    });
+    if parts.is_empty() {
         return Err("Choose a whole word or phrase and a different spelling.".into());
     }
-    Ok(result)
+    parts.push(text[copied..].to_owned());
+    Ok(parts)
 }
 
 #[cfg(test)]
@@ -293,7 +314,14 @@ mod tests {
         };
         assert_eq!(
             preview("bix").unwrap(),
-            "Try Bics. Bics works, Bixby stays."
+            ["Try ", ". ", " works, Bixby stays."]
+        );
+        let original = "gitlab 🦊 GitLab și GITLAB";
+        let parts = super::preview(original, "gitlab".into(), "GitLab".into()).unwrap();
+        assert_eq!(parts, ["", " 🦊 GitLab și ", ""]);
+        assert_eq!(
+            parts.join("GitLab"),
+            apply(original, &[e("gitlab", "GitLab")])
         );
         assert!(preview("bi").is_err());
         assert!(preview("not here").is_err());

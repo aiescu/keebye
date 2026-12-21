@@ -20,7 +20,8 @@
 }
 .correction textarea { resize: vertical; min-height: 56px; max-height: 24vh; }
 .correction-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
-.correction-preview { max-height: 20vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; background: var(--accent-soft); border-color: transparent; }
+.correction-preview { position: relative; max-height: 20vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; background: var(--accent-soft); border-color: transparent; }
+.correction-preview mark { background: var(--accent); color: var(--accent-ink); border-radius: 3px; }
 .correction-preview:empty { display: none; }
 #correction-message { color: var(--muted); margin: 12px 0 18px; font-size: 12.5px; }
 #correction-message.failed { color: var(--error); }

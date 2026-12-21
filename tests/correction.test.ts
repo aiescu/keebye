@@ -21,7 +21,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event("close")); };
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: write } });
   invoke.mockReset().mockImplementation(async (cmd: string) => {
-    if (cmd === "preview_correction") return corrected;
+    if (cmd === "preview_correction") return ["Ask ", " about the <script> tag."];
     if (cmd === "get_settings") return saved;
     if (cmd !== "set_settings") throw Error("Unexpected call");
   });
@@ -41,6 +41,7 @@ test("selection suggests only a phrase, preview is plain text, copying never per
   await vi.runAllTimersAsync();
   expect(invoke).toHaveBeenCalledWith("preview_correction", { text: original, heard: "Even", written: "Evin" });
   expect(el("#corrected").textContent).toBe(corrected);
+  expect(el("#corrected mark").textContent).toBe("Evin");
   expect(document.querySelector("script")).toBeNull();
   el("#copy-corrected").click();
   await vi.runAllTimersAsync();
@@ -91,4 +92,19 @@ test("settings conflicts preserve the correction for review and retry", async ()
   expect(el("#save-correction").disabled).toBe(false);
   el("#save-correction").click(); await vi.runAllTimersAsync();
   expect(el("#correction-message").textContent).toContain("Saved");
+});
+
+test("shows each changed match safely and saves only on an explicit button press", async () => {
+  invoke.mockResolvedValueOnce(["", " 🦊 <img> ", ""]);
+  input("#heard", "Even");
+  input("#written", "<Evin>");
+  await vi.runAllTimersAsync();
+  expect(el("#corrected").textContent).toBe("<Evin> 🦊 <img> <Evin>");
+  expect(document.querySelectorAll("#corrected mark")).toHaveLength(2);
+  expect(document.querySelector("#corrected img, #corrected evin")).toBeNull();
+  expect(el("#correction-message").textContent).toMatch(/2 changes/);
+  expect(el("#save-correction").type).toBe("button");
+  el("form").dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.runAllTimersAsync();
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["preview_correction"]);
 });

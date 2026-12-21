@@ -31,7 +31,7 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
       <div class="correction-actions">
         <button type="button" id="cancel-correction">Cancel</button>
         <button type="button" id="copy-corrected" disabled>Copy corrected text</button>
-        <button type="submit" id="save-correction" class="primary" disabled>Save to Dictionary</button>
+        <button type="button" id="save-correction" class="primary" disabled>Save to Dictionary</button>
       </div>
     </form>`;
   const quote = dialog.querySelector<HTMLTextAreaElement>("#original-words")!;
@@ -43,7 +43,7 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
   const cancel = dialog.querySelector<HTMLButtonElement>("#cancel-correction")!;
   const save = dialog.querySelector<HTMLButtonElement>("#save-correction")!;
   quote.value = text;
-  const hint = "Save just this pair for future dictations. History stays unchanged.";
+  const hint = "Saving changes future matches regardless of capitalization. History stays unchanged.";
   function status(label: string, error = false) {
     message.textContent = label;
     message.classList.toggle("failed", error);
@@ -61,9 +61,24 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
     if (!args.heard || !args.written) return;
     timer = setTimeout(async () => {
       try {
-        const result = await invoke<string>("preview_correction", args);
+        // The native matcher returns the pieces between actual changes.
+        // Leave unchanged spellings unmarked and never interpret text as HTML.
+        const pieces = await invoke<string[]>("preview_correction", args);
         if (current !== generation) return;
-        preview.textContent = result;
+        const changes = pieces.length - 1;
+        const content = document.createDocumentFragment();
+        pieces.forEach((piece, i) => {
+          if (i) {
+            const mark = document.createElement("mark");
+            mark.textContent = args.written;
+            content.append(mark);
+          }
+          content.append(piece);
+        });
+        preview.replaceChildren(content);
+        const first = preview.querySelector("mark");
+        if (first) preview.scrollTop = first.offsetTop - preview.clientHeight / 3;
+        status(`${changes} ${changes === 1 ? "change" : "changes"}. ${hint}`);
         copy.disabled = save.disabled = false;
       } catch (e) {
         if (current === generation) status(typeof e === "string" ? e : "Could not preview this correction.", true);
@@ -83,8 +98,9 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
     const ok = await copyText(preview.textContent!);
     if (current === generation) status(ok ? "Corrected text copied." : "Select the preview and copy it manually.", !ok);
   });
-  dialog.querySelector("form")!.addEventListener("submit", async event => {
-    event.preventDefault();
+  // Enter in a text field must not create a global rule or write the clipboard.
+  dialog.querySelector("form")!.addEventListener("submit", event => event.preventDefault());
+  save.addEventListener("click", async () => {
     if (save.disabled) return;
     ++generation;
     heard.disabled = written.disabled = save.disabled = copy.disabled = cancel.disabled = true;
