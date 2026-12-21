@@ -46,6 +46,8 @@
 //! has no casing to impose, so a single word that already spells it is left
 //! exactly as the model wrote it.
 
+use crate::dictionary::{self, Boundary};
+
 /// Most names one transcript is checked against.
 pub const MAX_NAMES: usize = 24;
 /// Shortest name (by key) that is corrected at all.
@@ -273,11 +275,12 @@ fn close<'a>(spoken: &str, names: &'a [Name<'a>]) -> Option<&'a Name<'a>> {
 /// A run of letters and digits (`word`) or of everything else.
 struct Token<'a> {
     word: bool,
+    personal: bool,
     text: &'a str,
 }
 
-fn tokenize(text: &str) -> Vec<Token<'_>> {
-    let literals = crate::dictionary::Protected::literals(text);
+fn tokenize<'a>(text: &'a str, personal: &dictionary::Protected) -> Vec<Token<'a>> {
+    let literals = dictionary::Protected::literals(text);
     let mut tokens = Vec::new();
     let mut start = 0;
     let mut kind: Option<bool> = None;
@@ -286,6 +289,7 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
         if kind.is_some_and(|k| k != word) {
             tokens.push(Token {
                 word: !word && !literals.contains(start),
+                personal: personal.contains(start),
                 text: &text[start..at],
             });
             start = at;
@@ -295,6 +299,7 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
     if let Some(word) = kind {
         tokens.push(Token {
             word: word && !literals.contains(start),
+            personal: personal.contains(start),
             text: &text[start..],
         });
     }
@@ -377,6 +382,16 @@ fn judge<'a>(
 /// spell or nearly spell (see the module docs for what counts). Text is
 /// returned unchanged when `names` is empty or holds nothing usable.
 pub fn apply(text: &str, names: &[Hint]) -> String {
+    apply_with_dictionary(text, names, &[])
+}
+
+/// Personal replacements take priority over project names on the same
+/// span. For other recognized names, honor a saved spelling exactly once.
+pub(crate) fn apply_with_dictionary(
+    text: &str,
+    names: &[Hint],
+    user: &[(String, String)],
+) -> String {
     let names: Vec<Name<'_>> = names
         .iter()
         .filter(|n| eligible(&n.text))
@@ -391,10 +406,13 @@ pub fn apply(text: &str, names: &[Hint]) -> String {
         })
         .collect();
     if names.is_empty() {
-        return text.to_string();
+        return dictionary::apply(text, user);
     }
 
-    let tokens = tokenize(text);
+    let mut personal = dictionary::Protected::default();
+    let text = dictionary::apply_tracking(text, user, Some(&mut personal));
+    let tokens = tokenize(&text, &personal);
+    let mut spelling = dictionary::name_spellings(user);
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     'tokens: while at < tokens.len() {
@@ -407,7 +425,28 @@ pub fn apply(text: &str, names: &[Hint]) -> String {
                 };
                 match judge(&tokens, at, &words, &names) {
                     Some(Verdict::Rewrite(name)) => {
-                        out.push_str(name);
+                        let boundary =
+                            dictionary::boundary(&tokens[..at], &tokens[end..], |t| t.text);
+                        if boundary == Boundary::Identifier {
+                            continue;
+                        }
+                        let source = &tokens[at..end];
+                        if source.iter().any(|t| t.personal) {
+                            // "geek buy" + buy → bye can still join as
+                            // geek-bye. Never change a personal word or
+                            // replace a space inside a personal phrase.
+                            if words.len() == 1
+                                || source.iter().any(|t| t.personal && !t.word)
+                                || !name.split(['-', '_']).eq(words.iter().copied())
+                            {
+                                break;
+                            }
+                            out.push_str(name);
+                        } else if boundary == Boundary::Whole {
+                            out.push_str(spelling(name).unwrap_or(name));
+                        } else {
+                            out.push_str(name);
+                        }
                         at = end;
                         continue 'tokens;
                     }
@@ -432,6 +471,19 @@ mod tests {
         assert_eq!(
             apply(text, &[Hint::project("GeekBye")]),
             text.replacen("geekbye", "GeekBye", 1)
+        );
+    }
+
+    #[test]
+    fn a_project_correction_cannot_leak_into_identifiers() {
+        let text = concat!(
+            "Use geekbye. Keep @geekbye, /tmp/geekbye, geekbye@example.org, ",
+            "geekbye.rs, user_geekbye, geekbye-tool and #geekbye."
+        );
+        let user = [("GeekBye".into(), "MyRepo".into())];
+        assert_eq!(
+            apply_with_dictionary(text, &[Hint::project("GeekBye")], &user),
+            text.replacen("geekbye", "MyRepo", 1)
         );
     }
 

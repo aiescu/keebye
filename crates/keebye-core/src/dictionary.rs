@@ -76,6 +76,35 @@ impl Protected {
     }
 }
 
+/// Both name recognizers alternate words and separators. Inspect the
+/// separators immediately outside a candidate, preserving a final period.
+#[derive(PartialEq)]
+pub(crate) enum Boundary {
+    Identifier,
+    Contraction,
+    Whole,
+}
+
+pub(crate) fn boundary<'a, T>(left: &[T], right: &[T], text: impl Fn(&T) -> &'a str) -> Boundary {
+    let before = left.last().map(&text).unwrap_or_default();
+    let after = right.first().map(text).unwrap_or_default();
+    let joiners = ['_', '-', '@', '#', '/', '\\', '+'];
+    let apostrophe = |s: &str| matches!(s, "'" | "’" | "‘" | "ʼ");
+    if before.ends_with(joiners)
+        || before.ends_with('.')
+        || after.starts_with(joiners)
+        || (after == "." && right.len() > 1)
+    {
+        Boundary::Identifier
+    } else if (left.len() > 1 && apostrophe(before)) || (right.len() > 1 && apostrophe(after)) {
+        // A built-in name can retain a possessive, but a whole-word
+        // dictionary rule wouldn't match that spelling in History.
+        Boundary::Contraction
+    } else {
+        Boundary::Whole
+    }
+}
+
 fn normalized(s: &str) -> Vec<String> {
     s.split_whitespace().map(key).collect()
 }
@@ -144,6 +173,16 @@ struct Rule<'a> {
 }
 
 pub fn apply(text: &str, entries: &[(String, String)]) -> String {
+    apply_tracking(text, entries, None)
+}
+
+/// When project names are active, mark the exact occurrences the user
+/// already spelled. An identical word elsewhere can still be corrected.
+pub(crate) fn apply_tracking(
+    text: &str,
+    entries: &[(String, String)],
+    mut personal: Option<&mut Protected>,
+) -> String {
     if entries.is_empty() {
         return text.to_string();
     }
@@ -151,6 +190,9 @@ pub fn apply(text: &str, entries: &[(String, String)]) -> String {
     let mut copied = 0;
     for_each_match(text, entries, |span, write| {
         out.push_str(&text[copied..span.start]);
+        if let Some(personal) = &mut personal {
+            personal.0.push(out.len()..out.len() + write.len());
+        }
         out.push_str(write);
         copied = span.end;
     });

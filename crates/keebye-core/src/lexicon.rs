@@ -21,6 +21,7 @@
 //! When the evidence is missing the transcript is left alone: a wrong name
 //! in the middle of prose is worse than a misheard one.
 
+use crate::dictionary::{self, Boundary};
 use std::{collections::HashMap, sync::OnceLock};
 
 /// What an entry needs before it may rewrite.
@@ -345,7 +346,7 @@ fn rewrite(text: &str, user: &[(String, String)], context: bool) -> String {
     {
         return text.to_owned();
     }
-    let literals = crate::dictionary::Protected::literals(text);
+    let literals = dictionary::Protected::literals(text);
     let mut offset = 0;
     for token in &mut tokens {
         token.protected = literals.contains(offset);
@@ -353,7 +354,7 @@ fn rewrite(text: &str, user: &[(String, String)], context: bool) -> String {
     }
     protect_personal(&mut tokens, user);
     let media = about_media(&tokens);
-    let mut spelling = crate::dictionary::name_spellings(user);
+    let mut spelling = dictionary::name_spellings(user);
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     'tokens: while i < tokens.len() {
@@ -362,11 +363,16 @@ fn rewrite(text: &str, user: &[(String, String)], context: bool) -> String {
                 let Some(end) = match_at(&tokens, i, e) else {
                     continue;
                 };
+                let boundary = dictionary::boundary(&tokens[..i], &tokens[end..], |t| t.text);
                 if !tokens[i..end].iter().any(|t| t.protected)
-                    && !in_identifier(&tokens, i, end)
+                    && boundary != Boundary::Identifier
                     && allowed(&tokens, i, end, e, context, media)
                 {
-                    out.push_str(spelling(e.name).unwrap_or(e.name));
+                    out.push_str(if boundary == Boundary::Whole {
+                        spelling(e.name).unwrap_or(e.name)
+                    } else {
+                        e.name
+                    });
                     i = end;
                     continue 'tokens;
                 }
@@ -376,18 +382,6 @@ fn rewrite(text: &str, user: &[(String, String)], context: bool) -> String {
         i += 1;
     }
     out
-}
-
-/// Keep addresses, paths, extensions and terminal identifiers literal.
-/// A final period before whitespace or at end of input still ends a sentence.
-fn in_identifier(tokens: &[Token], i: usize, end: usize) -> bool {
-    let joiners = ['_', '-', '@', '#', '/', '\\', '+'];
-    if i > 0 && (tokens[i - 1].text.ends_with(joiners) || tokens[i - 1].text.ends_with('.')) {
-        return true;
-    }
-    tokens.get(end).is_some_and(|gap| {
-        gap.text.starts_with(joiners) || (gap.text == "." && end + 1 < tokens.len())
-    })
 }
 
 /// Index just past the match of `e` at word token `i`.
@@ -789,7 +783,6 @@ mod tests {
 
     #[test]
     fn history_corrections_replay_on_complete_automatically_recognized_names() {
-        use crate::dictionary;
         for (raw, heard, written) in [
             ("Deploy the service to CubaNeets.", "Kubernetes", "K8s"),
             ("Repornim serviciul din cubernetes.", "kubernetes", "K8s"),
@@ -813,7 +806,6 @@ mod tests {
 
     #[test]
     fn a_recognized_name_can_apply_only_one_personal_rule() {
-        use crate::dictionary;
         let user = [
             ("Kubernetes".into(), "Kibi".into()),
             ("Kibi".into(), "another name".into()),
@@ -832,6 +824,18 @@ mod tests {
             apply("We met CubaNeets.", &user, false),
             "We met CubaNeets."
         );
+    }
+
+    #[test]
+    fn a_personal_rule_for_a_whole_name_does_not_change_a_possessive() {
+        let raw = "Deploy to Cubanets’s cluster, then check Cubanets.";
+        let user = [("Kubernetes".into(), "K8s".into())];
+        let previous = fix(raw);
+        let preview = dictionary::preview(&previous, "Kubernetes".into(), "K8s".into())
+            .unwrap()
+            .join("K8s");
+        assert_eq!(preview, "Deploy to Kubernetes’s cluster, then check K8s.");
+        assert_eq!(apply(raw, &user, false), preview);
     }
 
     #[test]

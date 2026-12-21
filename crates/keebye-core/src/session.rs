@@ -48,7 +48,7 @@ use crate::ask::{self, Destination, QuestionId};
 use crate::gesture::Gesture;
 use crate::hotkey;
 use crate::{
-    cleanup, devtext, dictionary, gain, hints, lexicon,
+    cleanup, devtext, gain, hints, lexicon,
     metrics::{self, DictationMetrics},
     segment, snippets, voice_command,
 };
@@ -750,8 +750,7 @@ where
         let text = match snippet {
             Some(literal) => literal.to_string(),
             None => {
-                let dictionaried = dictionary::apply(&raw, &ctx.dictionary);
-                let dictionaried = hints::apply(&dictionaried, &ctx.names);
+                let dictionaried = hints::apply_with_dictionary(&raw, &ctx.names, &ctx.dictionary);
                 // Product and agent names the model has never seen; after
                 // the user's own entries, which win.
                 let dictionaried =
@@ -1786,6 +1785,45 @@ mod tests {
         assert_eq!(
             *seen.lock().expect("spy lock"),
             vec![("open the geek-bye repo".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn history_spellings_survive_project_hints_without_chaining() {
+        let raw = "Open shortcut and geek bye, then see `geek bye`.";
+        let mut s = session(
+            loud(3),
+            FakeStt::ok(raw),
+            false,
+            vec![
+                ("shortcut".into(), "geekbye".into()),
+                ("GeekBye".into(), "MyRepo".into()),
+                ("MyRepo".into(), "wrong".into()),
+            ],
+        );
+        s.policy.names = vec![hints::Hint::project("GeekBye")];
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(
+            s.injector.injected,
+            ["Open geekbye and MyRepo, then see `geek bye`."]
+        );
+    }
+
+    #[test]
+    fn project_hints_respect_a_personal_phrase_and_its_spacing() {
+        let mut s = session(
+            loud(3),
+            FakeStt::ok("Open the shortcut repo, then geek bye."),
+            true,
+            dict("shortcut", "geek bye"),
+        );
+        s.policy.names = vec![hints::Hint::project("geek-bye")];
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(
+            s.injector.injected,
+            ["Open the geek bye repo, then geek-bye."]
         );
     }
 
