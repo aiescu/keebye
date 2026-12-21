@@ -1786,6 +1786,17 @@ fn persist_settings_update(
     let mut new = new.clone();
     new.prepare_speech_change(current)?;
     new.validate_hotkey()?;
+    if !matches!(new.task_agent.as_str(), "auto" | "claude" | "codex") {
+        return Err("Choose Automatic, Claude Code or Codex for coding tasks.".into());
+    }
+    if !matches!(new.task_autonomy_cap.as_str(), "read" | "edit")
+        || new
+            .easy_start_tasks
+            .iter()
+            .any(|task| !matches!(task.autonomy.as_str(), "read" | "edit"))
+    {
+        return Err("Choose read-only access or local edits for coding tasks.".into());
+    }
     if !settings::ACCEPTED_FACTORY_MODIFIERS.contains(&new.factory_modifier.as_str()) {
         return Err(format!(
             "unknown Factory modifier: {}",

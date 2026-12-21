@@ -182,8 +182,8 @@ pub struct Settings {
     /// Routing for the additional shortcut. This never changes ordinary dictation.
     #[serde(default)]
     pub factory_destination: FactoryDestination,
-    /// The most a voice task may do without a second confirmation:
-    /// `"read"`, `"edit"` or `"edit_pr"`. Default `"edit"`.
+    /// The most a voice task may do without a second confirmation. By
+    /// default, require a second click before allowing local edits.
     #[serde(default = "default_task_autonomy_cap")]
     pub task_autonomy_cap: String,
     /// One-click tasks on the dashboard's Start tab.
@@ -285,13 +285,13 @@ pub struct EasyTask {
     pub task: String,
     #[serde(default)]
     pub project: Option<String>,
-    /// `"read"`, `"edit"` or `"edit_pr"`.
+    /// The preset can limit the task to reading or let it edit files.
     pub autonomy: String,
 }
 
 /// Serde default for [`Settings::task_autonomy_cap`].
 fn default_task_autonomy_cap() -> String {
-    "edit".to_string()
+    "read".to_string()
 }
 
 /// Serde default for [`Settings::task_agent`].
@@ -576,6 +576,27 @@ fn parse_or_default(bytes: &[u8]) -> Settings {
     let mut settings: Settings = serde_json::from_value(value).unwrap_or_default();
     strip_self_overrides(&mut settings);
     settings.normalize_stored_speech();
+    // Old profiles could offer publishing. Only local editing survives the
+    // migration. Unknown levels never grant permission to modify a file.
+    for value in std::iter::once(&mut settings.task_autonomy_cap).chain(
+        settings
+            .easy_start_tasks
+            .iter_mut()
+            .map(|task| &mut task.autonomy),
+    ) {
+        match value.as_str() {
+            "read" | "edit" => {}
+            "edit_pr" => *value = "edit".into(),
+            _ => *value = "read".into(),
+        }
+    }
+    if !matches!(settings.task_agent.as_str(), "auto" | "claude" | "codex") {
+        // Do not redirect a saved choice to another provider without review.
+        settings.task_agent = default_task_agent();
+        if settings.factory_destination == FactoryDestination::Tasks {
+            settings.factory_target = false;
+        }
+    }
     settings
 }
 
@@ -659,6 +680,31 @@ mod tests {
         b.hotkey = "Custom".into();
         assert!(b.validate_hotkey().is_err());
     }
+    #[test]
+    fn migrate_old_task_permissions_without_replacing_saved_words() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.task_autonomy_cap, "read");
+        settings.dictionary = vec![("keep eye".to_string(), "Keebye".to_string())];
+        settings.task_autonomy_cap = "edit_pr".into();
+        settings.easy_start_tasks[0].autonomy = "edit_pr".into();
+        settings.easy_start_tasks[1].autonomy = "something new".into();
+        let load = |s: &Settings| parse_or_default(&serde_json::to_vec(s).unwrap());
+        let next = load(&settings);
+        assert_eq!(next.task_autonomy_cap, "edit");
+        assert_eq!(next.easy_start_tasks[0].autonomy, "edit");
+        assert_eq!(next.easy_start_tasks[1].autonomy, "read");
+        assert_eq!(next.dictionary, settings.dictionary);
+        assert_eq!(next, load(&next));
+        settings.task_autonomy_cap = "unknown".into();
+        settings.task_agent = "unavailable".into();
+        settings.factory_target = true;
+        settings.factory_destination = FactoryDestination::Tasks;
+        let next = load(&settings);
+        assert_eq!(next.task_autonomy_cap, "read");
+        assert_eq!(next.task_agent, "auto");
+        assert!(!next.factory_target);
+    }
+
     #[test]
     fn custom_hotkey_roundtrips_and_presets_preserve_saved_chord() {
         let mut settings = with_hotkey("Custom");
