@@ -591,8 +591,8 @@ pub fn spoken_shell(text: &str) -> String {
     out.join(" ")
 }
 
-/// A spoken number from zero to ninety-nine.
-fn number(word: &str) -> Option<u32> {
+/// An unsigned integer or a spoken number from zero to ninety-nine.
+pub(crate) fn number(word: &str) -> Option<u32> {
     const ONES: [&str; 20] = [
         "zero",
         "one",

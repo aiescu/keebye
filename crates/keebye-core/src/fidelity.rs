@@ -68,7 +68,7 @@ pub fn passes(input: &str, output: &str) -> bool {
         return false;
     }
 
-    if !preserves_literals(input, output, &in_tokens) {
+    if !preserves_literals(input, output) {
         return false;
     }
 
@@ -141,7 +141,7 @@ fn is_flag(word: &str) -> bool {
 // Compare the original spellings before tokenization can strip a minus
 // sign or @, or lowercase a case-sensitive path. Use a single forward
 // scan so swapped ports and missing duplicate digits are rejected too.
-fn preserves_literals(input: &str, output: &str, tokens: &[String]) -> bool {
+fn preserves_literals(input: &str, output: &str) -> bool {
     fn literal(word: &str) -> &str {
         word.trim_start_matches(['"', '\'', '“', '„', '«', '('])
             .trim_end_matches(['"', '\'', '”', '»', ')', '.', ',', ':', ';', '!', '?'])
@@ -165,8 +165,7 @@ fn preserves_literals(input: &str, output: &str, tokens: &[String]) -> bool {
                 || crate::cleanup::looks_like_identifier(word)
         })
         .peekable();
-    // The local model can legitimately render "three hundred" as "300".
-    let spoken_numbers = tokens.iter().any(|t| NUMBER_WORDS.contains(&t.as_str()));
+    let mut rendered = Vec::new();
     let multiline = output.contains('\n');
     let mut list_index = 1;
     for line in output.lines() {
@@ -178,23 +177,22 @@ fn preserves_literals(input: &str, output: &str, tokens: &[String]) -> bool {
                 // Flag names are case-sensitive. Even an added one may change
                 // what a pasted command does.
                 return false;
-            } else if !spoken_numbers && word.contains(char::is_numeric) {
+            } else if multiline
+                && i == 0
+                && raw
+                    .strip_suffix(['.', ')'])
+                    .and_then(|n| n.parse::<usize>().ok())
+                    == Some(list_index)
+            {
                 // Sequential list markers are formatting, not new quantities.
-                if multiline
-                    && i == 0
-                    && raw
-                        .strip_suffix(['.', ')'])
-                        .and_then(|n| n.parse::<usize>().ok())
-                        == Some(list_index)
-                {
-                    list_index += 1;
-                } else {
-                    return false;
-                }
+                list_index += 1;
+                continue;
             }
+            rendered.push(word);
         }
     }
     required.next().is_none()
+        && quantities(input.split_whitespace().map(literal)) == quantities(rendered.into_iter())
 }
 
 /// Output words the speaker did not say. A word counts as said when every
@@ -250,61 +248,71 @@ fn input_overlap(in_tokens: &[String], out_tokens: &[String]) -> f64 {
                 continue;
             }
         }
-        if has_figures && NUMBER_WORDS.contains(&t.as_str()) {
+        if has_figures
+            && (crate::devtext::number(t).is_some()
+                || scale(t).is_some()
+                || matches!(t.as_str(), "dollars" | "dollar" | "percent"))
+        {
             matched += 1;
         }
     }
     matched as f64 / in_tokens.len() as f64
 }
 
-/// English number words the cleanup prompt asks the model to write as figures.
-const NUMBER_WORDS: &[&str] = &[
-    "zero",
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-    "thirteen",
-    "fourteen",
-    "fifteen",
-    "sixteen",
-    "seventeen",
-    "eighteen",
-    "nineteen",
-    "twenty",
-    "thirty",
-    "forty",
-    "fifty",
-    "sixty",
-    "seventy",
-    "eighty",
-    "ninety",
-    "hundred",
-    "thousand",
-    "million",
-    "billion",
-    "first",
-    "second",
-    "third",
-    "fourth",
-    "fifth",
-    "tenth",
-    "fifteenth",
-    "twentieth",
-    "thirtieth",
-    "dollars",
-    "dollar",
-    "percent",
-    "oh",
-];
+fn scale(word: &str) -> Option<u64> {
+    match word {
+        "hundred" => Some(100),
+        "thousand" => Some(1_000),
+        "million" => Some(1_000_000),
+        "billion" => Some(1_000_000_000),
+        _ => None,
+    }
+}
+
+// Compare quantities in order, even when the model renders a spoken number
+// as figures. Recognize conservative, common forms from the cleanup prompt.
+// Ambiguous conversions can fall back to the original words.
+fn quantities<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut words = words.map(str::to_ascii_lowercase).peekable();
+    let mut result = Vec::new();
+    while let Some(word) = words.next() {
+        let next = words.peek().map(String::as_str).unwrap_or_default();
+        let mut value = if word.contains(char::is_numeric) {
+            word
+        } else if let Some(n) = crate::devtext::number(&word) {
+            match (scale(next), crate::devtext::number(next)) {
+                (Some(multiplier), _) => {
+                    words.next();
+                    (u64::from(n) * multiplier).to_string()
+                }
+                (_, Some(ones @ 1..=9)) if n >= 20 && n % 10 == 0 => {
+                    words.next();
+                    (n + ones).to_string()
+                }
+                (_, Some(minutes @ 10..=59)) if (1..=12).contains(&n) => {
+                    words.next();
+                    format!("{n}:{minutes}")
+                }
+                _ => n.to_string(),
+            }
+        } else {
+            continue;
+        };
+        match words.peek().map(String::as_str) {
+            Some("dollar" | "dollars") => {
+                words.next();
+                value.insert(0, '$');
+            }
+            Some("percent") => {
+                words.next();
+                value.push('%');
+            }
+            _ => {}
+        }
+        result.push(value);
+    }
+    result
+}
 
 /// Whether the output loops: the same normalized sentence/clause repeated
 /// `REPEAT_LIMIT`+ times, OR any token 4-gram occurring `REPEAT_LIMIT`+ times.
@@ -502,6 +510,47 @@ mod tests {
         ] {
             assert!(!passes(spoken, edited), "{spoken} -> {edited}");
         }
+    }
+
+    #[test]
+    fn spoken_quantities_are_not_a_blank_check_for_figures() {
+        for (spoken, edited) in [
+            ("please send one copy", "Please send 10 copies."),
+            ("the rate is 5", "The rate is 5 percent."),
+            (
+                "send one copy to the team",
+                "Send one copy to the team at 9.",
+            ),
+            ("we agreed on three hundred dollars", "We agreed on $30."),
+            (
+                "retry three times on port 5000",
+                "Retry 5000 times on port 3.",
+            ),
+            (
+                "the switch is set to five percent",
+                "The switch is set to 5.",
+            ),
+            (
+                "please use twenty five credits",
+                "Please use 25 credits and 25.",
+            ),
+            (
+                "the meeting is at five thirty pm",
+                "The meeting is at 6:30 PM.",
+            ),
+            ("do this in two steps", "Do this in ten steps."),
+        ] {
+            assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+        assert!(passes(
+            "please use twenty five credits",
+            "Please use 25 credits."
+        ));
+        assert!(passes(
+            "the switch is set to five percent",
+            "The switch is set to 5%."
+        ));
+        assert!(passes("please send one copy", "Please send one copy."));
     }
 
     #[test]
