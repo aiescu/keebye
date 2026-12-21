@@ -117,7 +117,7 @@ pub fn apply(text: &str, ctx: &Context) -> (String, bool) {
     }
 }
 
-/// Only an opening "use" or "pass" instruction, with every dash spoken.
+/// Only an opening "use", "pass" or "add the flag" instruction.
 /// Require an internal dash unless the speaker explicitly says "the flag"
 /// or "the option". A clause boundary must close the name. Never use shell
 /// guesses or interpret anything after the flag.
@@ -135,11 +135,14 @@ fn agent_flag(text: &str) -> Option<(std::ops::Range<usize>, String)> {
     if verb.eq_ignore_ascii_case("please") {
         verb = word(&mut tail);
     }
-    if !verb.eq_ignore_ascii_case("use") && !verb.eq_ignore_ascii_case("pass") {
-        return None;
-    }
     let mut prefix = word(&mut tail);
     let explicit = prefix.eq_ignore_ascii_case("the");
+    if !(verb.eq_ignore_ascii_case("use")
+        || verb.eq_ignore_ascii_case("pass")
+        || (explicit && verb.eq_ignore_ascii_case("add")))
+    {
+        return None;
+    }
     if explicit {
         let noun = word(&mut tail);
         if !noun.eq_ignore_ascii_case("flag") && !noun.eq_ignore_ascii_case("option") {
@@ -1240,6 +1243,10 @@ mod tests {
                 "Use --page-size, not --limit.",
             ),
             ("Use double dash read dash only.", "Use --read-only."),
+            (
+                "Add the flag double dash skip dash network, then check the log.",
+                "Add the flag --skip-network, then check the log.",
+            ),
             ("Use the option dash dash quiet.", "Use the option --quiet."),
             (
                 "Please pass the flag double dash verbose, then check.",
@@ -1272,6 +1279,8 @@ mod tests {
         for line in [
             "What does double dash mean?",
             "Use double dash instead.",
+            "Add double dash dry dash run.",
+            "Add the words double dash dry dash run.",
             "Use the flag double dash only.",
             "Pass the option double dash itself.",
             "Pass the flag double dash again.",
