@@ -41,7 +41,7 @@ type PipelineState =
 type ModelStatus = "ready" | "downloading" | "error";
 
 const pill = document.getElementById("pill") as HTMLElement;
-const bars = pill.querySelector(".bars") as HTMLElement;
+const bars = Array.from(pill.querySelectorAll<HTMLElement>(".bars span"));
 const label = pill.querySelector(".label") as HTMLElement;
 const preview = pill.querySelector(".preview") as HTMLElement;
 
@@ -64,6 +64,7 @@ let pipeline: PipelineState = "idle";
 let model: ModelStatus = "error";
 let availability = { available: false, reason: "Checking dictation…" };
 let recordedAt = 0;
+let lastLevelAt: number | undefined;
 let recordingTimer: number | undefined;
 let pipelineGeneration = 0;
 let availabilityGeneration = 0;
@@ -109,6 +110,8 @@ function renderPipeline(state: Exclude<PipelineState, "idle">): void {
 }
 
 function updateClock(): void {
+  // Flatten a stale waveform if the device stopped producing samples.
+  if (lastLevelAt !== undefined && performance.now() - lastLevelAt > 600) clearMeter();
   if (messageTimer !== undefined) return;
   const seconds = Math.floor((performance.now() - recordedAt) / 1000);
   label.textContent = `Listening ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -182,6 +185,7 @@ function applyPipeline(state: PipelineState): void {
     window.clearInterval(recordingTimer);
     recordingTimer = undefined;
     preview.textContent = "";
+    clearMeter();
   }
   pipeline = state;
   pill.dataset.state = state;
@@ -234,9 +238,23 @@ async function queryPipeline(attempt = 0): Promise<void> {
   }
 }
 
-void listen<number>("audio-level", (event) => {
-  const level = Math.max(0, Math.min(1, event.payload));
-  bars.style.setProperty("--level", String(level));
+function clearMeter(): void {
+  lastLevelAt = undefined;
+  for (const bar of bars) bar.style.removeProperty("transform");
+}
+
+// Each bar represents one input sample (~100 ms), newest on the right.
+// The mic sends raw RMS before gain. Plot -60 to -14 dBFS so even a quiet
+// voice at -43 dBFS is legible. Never infer activity from the clock.
+void listen<number>("audio-level", ({ payload }) => {
+  if (pipeline !== "recording") return;
+  lastLevelAt = performance.now();
+  const db = Number.isFinite(payload) && payload > 0 ? 20 * Math.log10(payload) : -60;
+  const level = Math.max(0, Math.min(1, (db + 60) / 46));
+  for (let i = 0; i < bars.length - 1; i++) {
+    bars[i].style.transform = bars[i + 1].style.transform;
+  }
+  bars[bars.length - 1].style.transform = `scaleY(${(0.16 + 0.84 * level).toFixed(2)})`;
 });
 
 // --- Model lifecycle events ----------------------------------------------

@@ -127,33 +127,26 @@ body {
 /* Level meter — only while actively recording (not during messages). */
 .bars {
   display: none;
+  flex: none;
   align-items: center;
-  gap: 3px;
-  height: 16px;
-  --level: 0;
+  gap: 2px;
+  height: 18px;
 }
 .pill[data-state="recording"][data-mode="status"] .bars {
   display: flex;
 }
 .bars span {
   width: 3px;
+  height: 100%;
   border-radius: 2px;
-  background: #a9d8ff;
-  height: calc(4px + var(--level) * 12px);
-  transition: height 0.08s linear;
+  background: #e7f2ff;
+  transform: scaleY(0.16);
+  transition: transform 90ms ease-out;
 }
-.bars span:nth-child(1) { background: #69b8ff; }
-.bars span:nth-child(3) { background: #eff8ff; }
-.bars span:nth-child(4) { background: #c1c2ff; }
-.bars span:nth-child(5) { background: #f9b9ae; }
-.bars span:nth-child(1),
-.bars span:nth-child(5) {
-  height: calc(3px + var(--level) * 7px);
-}
-.bars span:nth-child(2),
-.bars span:nth-child(4) {
-  height: calc(3px + var(--level) * 11px);
-}
+.bars span:nth-child(-n+2) { background: #6abbff; }
+.bars span:nth-child(3), .bars span:nth-child(4) { background: #a4d9ff; }
+.bars span:nth-last-child(-n+3) { background: #c9caff; }
+.bars span:last-child { background: #ffc5b4; }
 
 .label {
   min-width: 0;

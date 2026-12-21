@@ -135,3 +135,41 @@ test('pipeline listener recovery reconciles a recording that ended during discon
   expect(pill().dataset.rest).toBe('mic');
   expect(label()).toBe('');
 });
+
+const meter = () => [...document.querySelectorAll<HTMLElement>('.bars span')].map(
+  (bar) => Number(bar.style.transform.match(/scaleY\(([\d.]+)\)/)?.[1] ?? 0),
+);
+const sound = (payload: number) => events['audio-level']({ payload });
+
+test('the meter tracks the recent sound envelope, making quiet speech visible without clipping', async () => {
+  await boot();
+  state('recording');
+  // Normalized RMS samples from a quiet room, quiet speech, normal speech and a loud peak.
+  [0.0007, 0.007, 0.08, 1].forEach(sound);
+  const [noise, quiet, speech, peak] = meter().slice(-4);
+  expect(noise).toBeLessThanOrEqual(0.2);
+  expect(quiet).toBeGreaterThan(0.35);
+  expect(speech).toBeGreaterThan(quiet);
+  expect(speech).toBeLessThan(peak);
+  expect(peak).toBe(1);
+  [NaN, Infinity, -0.5, 0].forEach(sound);
+  expect(meter().slice(-4)).toEqual([noise, noise, noise, noise]);
+});
+
+test('a late sample or interrupted input cannot leave a previous recording on the meter', async () => {
+  await boot();
+  sound(0.4);
+  state('recording');
+  const blank = meter();
+  expect(blank.every((bar) => bar === 0)).toBe(true);
+  sound(0.2);
+  expect(meter()).not.toEqual(blank);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(meter()).toEqual(blank);
+  sound(0.2);
+  state('transcribing');
+  sound(0.3);
+  expect(meter()).toEqual(blank);
+  state('recording');
+  expect(meter()).toEqual(blank);
+});
