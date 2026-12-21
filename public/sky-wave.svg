@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="152" viewBox="0 0 360 152" fill="none">
+  <defs>
+    <linearGradient id="wave" x1="20" y1="0" x2="351" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#98D6FF" stop-opacity="0"/>
+      <stop offset=".46" stop-color="#CAEBFF"/>
+      <stop offset=".66" stop-color="#FFF8EC"/>
+      <stop offset=".88" stop-color="#FFC2A5"/>
+      <stop offset="1" stop-color="#FFE7CC" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#wave)" stroke-linecap="round">
+    <path d="M5 97C85 114 108 31 189 60S300 113 378 9" opacity=".53"/>
+    <path d="M15 111C129 135 97 8 209 39S286 114 376 58" opacity=".28"/>
+    <path d="M0 81C93 121 152 125 216 75S310 10 365 35" opacity=".48"/>
+    <path d="M22 83.6v3.0M30.5 88.3v3.1M39 91.9v3.2M47.5 94.1v3.9M56 94.9v4.9M64.5 94.3v5.8M73 90.4v10.8M81.5 85.4v15.7M90 82.2v15.0M98.5 73.8v23.4M107 65.8v30.2M115.5 65.9v20.9M124 61.8v20.1M132.5 57.2v21.1M141 58.3v12.3M149.5 57.1v10.0M158 53.8v13.7M166.5 51.5v17.4M175 37.6v46.1M183.5 34.4v55.3M192 38.8v50.7M200.5 30.9v71.8M209 45.8v47.9M217.5 54.7v36.0M226 55.9v39.3M234.5 50.8v54.3M243 61.0v37.9M251.5 53.0v56.2M260 64.1v35.2M268.5 65.7v31.9M277 66.5v28.8M285.5 67.4v24.6M294 65.1v25.8M302.5 65.0v22.4M311 65.7v17.6M319.5 66.9v11.9M328 67.9v7.4M336.5 68.5v4.8M345 68.9v3.6M353.5 69.6v3.2" stroke-width="2.8"/>
+  </g>
+</svg>

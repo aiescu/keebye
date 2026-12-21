@@ -149,12 +149,11 @@ fn show(
     }
 
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
-        .theme(Some(tauri::Theme::Dark))
         .title(title)
         .inner_size(width, height)
         // A floor, so the flex rows (the five hotkey radios, the dictionary
         // From/To/Add row) cannot be squeezed into an unreadable stack.
-        .min_inner_size(460.0, 420.0)
+        .min_inner_size(width.min(460.0), 420.0)
         .resizable(true);
     // The dashboard draws its own rounded chrome and window controls.
     // Other windows retain their native title bars.
