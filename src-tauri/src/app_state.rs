@@ -45,11 +45,15 @@
 //! at each recording's start and delivers that recording's transcript to it.
 
 use std::path::{Path, PathBuf};
+mod utterance;
+
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use utterance::{Recognition, Utterance};
 
 use keebye_core::admission::Admission;
 use serde::Serialize;
@@ -80,6 +84,8 @@ use crate::{ask, audio, focus, injector, model_fetch, pasteboard, polish, termin
 use keebye_core::metrics::DictationMetrics;
 use keebye_core::segment::Word;
 use keebye_core::tail::{MicGate, Plan};
+
+const MISSING_SPEECH_MODEL: &str = "The selected speech model is unavailable. Open Settings → Speech to download it or choose another model.";
 
 /// How often the secure-input poll thread re-checks the fail-closed guard.
 const SECURE_INPUT_POLL: Duration = Duration::from_secs(5);
@@ -316,7 +322,7 @@ fn ax_trusted() -> bool {
 /// `audio`'s module docs.)
 struct AppRecorder {
     app: AppHandle,
-    capture_account: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+    utterance: Rc<Utterance>,
     ring: Arc<Mutex<RingBuffer>>,
     level_tx: Sender<f32>,
     /// Gates ring accumulation; shared with the capture pipe and the hotkey
@@ -344,8 +350,8 @@ impl AppRecorder {
 impl Recorder for AppRecorder {
     fn start(&mut self) -> anyhow::Result<()> {
         self.opened_at = None;
-        self.capture_account
-            .set(self.app.state::<crate::auth::AuthState>().session_epoch());
+        self.utterance
+            .begin(self.app.state::<crate::auth::AuthState>().session_epoch());
         self.history_enabled_at_start = false;
         self.clear_ring();
         if !self.gate.is_armed() {
@@ -470,6 +476,7 @@ impl Recorder for AppRecorder {
 ///   on a fetch; switching back to a Parakeet variant reloads Parakeet as usual.
 struct AppStt {
     app: AppHandle,
+    utterance: Rc<Utterance>,
     /// Shared live settings, read per-utterance for `auto_gain` + `stt_engine`.
     settings: Arc<Mutex<Settings>>,
     /// The currently-loaded local engine and the kind it was loaded for, used to
@@ -489,9 +496,10 @@ impl AppStt {
     /// Build the port, eagerly loading the currently-selected engine when its
     /// model is already on disk. A miss (model absent, or `native` selected) is
     /// non-fatal: `loaded` stays `None` and the engine loads lazily on first use.
-    fn new(app: AppHandle, settings: Arc<Mutex<Settings>>) -> Self {
+    fn new(app: AppHandle, settings: Arc<Mutex<Settings>>, utterance: Rc<Utterance>) -> Self {
         let mut stt = AppStt {
             app,
+            utterance,
             settings,
             loaded: None,
             translated: false,
@@ -622,6 +630,7 @@ impl AppStt {
         );
         tauri::async_runtime::block_on(async {
             authorize_cloud_dispatch(&self.settings)?;
+            anyhow::ensure!(self.utterance.active(&self.app), utterance::CHANGED);
             request.await.map_err(|e| anyhow::anyhow!("{e}"))
         })
     }
@@ -629,15 +638,15 @@ impl AppStt {
     fn run(&mut self, samples: &[i16]) -> anyhow::Result<String> {
         self.translated = false;
         let caps = capabilities(&self.app);
-        let (auto_gain, kind, language) = {
+        anyhow::ensure!(self.utterance.active(&self.app), utterance::CHANGED);
+        let (auto_gain, kind, mut source) = {
             let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
             let kind = speech_engine(&settings, caps).map_err(anyhow::Error::msg)?;
-            let language = if kind == SttEngineKind::Cloud {
-                cloud_language(&settings.languages)
-            } else {
-                String::new()
-            };
-            (settings.auto_gain, kind, language)
+            (
+                settings.auto_gain,
+                kind,
+                Recognition::from_engine(kind, &settings),
+            )
         };
 
         let normalized;
@@ -653,58 +662,67 @@ impl AppStt {
         // independently of the model. No-op unless the env var is set.
         maybe_dump_audio(samples);
 
-        // Resolve the currently-selected engine (read live → supports hot-swap).
-        if kind == SttEngineKind::Cloud {
-            if !capabilities(&self.app).cloud_stt {
-                anyhow::bail!(CLOUD_UNAVAILABLE);
+        let text = match kind {
+            SttEngineKind::Cloud => {
+                if !capabilities(&self.app).cloud_stt {
+                    anyhow::bail!(CLOUD_UNAVAILABLE);
+                }
+                self.transcribe_cloud(samples, &source.language)?
             }
-            return self.transcribe_cloud(samples, &language);
-        }
-        if matches!(kind, SttEngineKind::Native) {
-            // Apple Speech (Native): free, on-device, no model download. macOS
-            // delegates to the resident recognizer; off macOS it errors cleanly.
-            return self.transcribe_native(samples);
-        }
-
-        // Lazily (re)load: swaps to the selected engine when its model is
-        // present, else keeps the current engine (see `ensure_engine`).
-        self.ensure_engine(kind);
-        match self.loaded {
-            Some((loaded_kind, ref mut engine)) if loaded_kind == kind && (kind != SttEngineKind::Canary || capabilities(&self.app).canary) => {
-                let result = engine.transcribe(samples);
+            SttEngineKind::Native => self.transcribe_native(samples)?,
+            _ => {
+                self.ensure_engine(kind);
+                let Some((loaded, engine)) = self.loaded.as_mut() else {
+                    anyhow::bail!(MISSING_SPEECH_MODEL);
+                };
+                if *loaded != kind
+                    || (kind == SttEngineKind::Canary && !capabilities(&self.app).canary)
+                {
+                    anyhow::bail!(MISSING_SPEECH_MODEL);
+                }
+                let text = engine.transcribe(samples)?;
                 self.translated = engine.translated();
-                result
-            },
-            _ => Err(anyhow::anyhow!(
-                "Effective speech model is unavailable. Open Settings and explicitly download Parakeet int8 for Free dictation, or download the selected model."
-            )),
-        }
+                text
+            }
+        };
+        source.translated = self.translated;
+        self.utterance.heard(source);
+        Ok(text)
     }
-}
 
-impl AppStt {
     /// Word-timed transcription for [`Session::tick`], through the same gain
     /// stage and engine as [`AppStt::run`]. `None` when the effective engine
     /// is not loaded or cannot time its words (Apple Speech, Canary).
     fn run_words(&mut self, samples: &[i16]) -> anyhow::Result<Option<Vec<Word>>> {
         self.translated = false;
         let caps = capabilities(&self.app);
-        let (auto_gain, kind) = {
-            let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
-            let kind = speech_engine(&settings, caps).map_err(anyhow::Error::msg)?;
-            (settings.auto_gain, kind)
-        };
-        if !matches!(kind, SttEngineKind::Parakeet(_)) {
+        if !self.utterance.active(&self.app) {
             return Ok(None);
         }
+        let (auto_gain, kind, source) = {
+            let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let kind = speech_engine(&settings, caps).map_err(anyhow::Error::msg)?;
+            if !matches!(kind, SttEngineKind::Parakeet(_)) {
+                return Ok(None);
+            }
+            (
+                settings.auto_gain,
+                kind,
+                Recognition::from_engine(kind, &settings),
+            )
+        };
         self.ensure_engine(kind);
         match self.loaded {
             Some((loaded_kind, ref mut engine)) if loaded_kind == kind => {
-                if auto_gain {
-                    engine.transcribe_words(&gain::normalize(samples))
+                let words = if auto_gain {
+                    engine.transcribe_words(&gain::normalize(samples))?
                 } else {
-                    engine.transcribe_words(samples)
+                    engine.transcribe_words(samples)?
+                };
+                if words.is_some() {
+                    self.utterance.heard(source);
                 }
+                Ok(words)
             }
             _ => Ok(None),
         }
@@ -772,6 +790,7 @@ fn write_wav_16k_mono(path: &Path, samples: &[i16]) -> std::io::Result<()> {
 /// [`Injector`] port over the clipboard-paste orchestrator.
 struct AppInjector {
     app: AppHandle,
+    utterance: Rc<Utterance>,
     settings: Arc<Mutex<Settings>>,
     /// Local dictation-history store; `None` if the DB failed to open (history
     /// silently disabled — dictation still works).
@@ -810,6 +829,7 @@ impl Injector for AppInjector {
         command: keebye_core::voice_command::VoiceCommand,
         history_enabled_at_start: bool,
     ) {
+        let Some(source) = self.source() else { return };
         // The terminal was read when recording started; a key pressed after
         // the user switched apps would land somewhere else.
         let terminal_in_front = focus::frontmost_bundle_id()
@@ -844,23 +864,25 @@ impl Injector for AppInjector {
                 }
             }
         };
-        let s = lock_settings(&self.settings);
         if let Some(db) = &self.history {
             let mut record = db::NewDictation {
                 metrics: None,
                 text: keebye_core::voice_command::history_text(command),
-                engine: s.stt_engine.clone(),
-                language: s.stt_language.clone(),
+                engine: source.engine.into(),
+                language: source.language,
                 translated: false,
                 target_bundle: focus::frontmost_bundle_id(),
             };
-            match record_session_history(
+            let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let saved = record_session_history(
                 db,
                 &mut record,
                 history_enabled_at_start,
                 s.history_enabled,
                 outcome,
-            ) {
+            );
+            drop(s);
+            match saved {
                 Ok(Some(_)) => {
                     let _ = self.app.emit("history-updated", ());
                 }
@@ -872,6 +894,21 @@ impl Injector for AppInjector {
 }
 
 impl AppInjector {
+    fn source(&self) -> Option<Recognition> {
+        match self.utterance.finish(&self.app) {
+            Ok((_, source)) => Some(source),
+            Err(reason) => {
+                let _ = self.app.emit(
+                    "inject-refused",
+                    ReasonPayload {
+                        reason: reason.into(),
+                    },
+                );
+                None
+            }
+        }
+    }
+
     /// Paste `pasted` into the focused app and record `text` in history.
     fn insert(
         &mut self,
@@ -880,15 +917,10 @@ impl AppInjector {
         metrics: Option<DictationMetrics>,
         history_enabled_at_start: bool,
     ) {
-        let (restore_clipboard, insert_mode, engine, language, translate) = {
-            let s = lock_settings(&self.settings);
-            (
-                s.restore_clipboard,
-                InsertMode::parse(&s.insert_mode),
-                s.stt_engine.clone(),
-                s.stt_language.clone(),
-                s.translate_to_english,
-            )
+        let Some(source) = self.source() else { return };
+        let (restore_clipboard, insert_mode) = {
+            let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+            (s.restore_clipboard, InsertMode::parse(&s.insert_mode))
         };
         // The app the transcript is being pasted into (never Keebye — it's an
         // accessory overlay that doesn't take focus). Captured for history.
@@ -921,14 +953,14 @@ impl AppInjector {
 
         // Keep recovery history on insertion failure, but never count it as WPM.
         // Hold the settings lock through persistence so history-off cannot race a save.
-        let settings_at_end = lock_settings(&self.settings);
         if let Some(db) = &self.history {
+            let settings_at_end = self.settings.lock().unwrap_or_else(|p| p.into_inner());
             let mut record = db::NewDictation {
                 metrics,
                 text: text.to_string(),
-                engine: engine.clone(),
-                language,
-                translated: translate && SttEngineKind::parse(&engine) == SttEngineKind::Canary,
+                engine: source.engine.into(),
+                language: source.language,
+                translated: source.translated,
                 target_bundle,
             };
             let result = record_session_history(
@@ -980,9 +1012,7 @@ fn record_history(
     app: &AppHandle,
     history: Option<&Db>,
     text: &str,
-    engine: String,
-    language: String,
-    translate: bool,
+    source: Recognition,
     target_bundle: Option<String>,
 ) {
     let Some(db) = history else {
@@ -991,13 +1021,12 @@ fn record_history(
     if text.trim().is_empty() {
         return;
     }
-    let translated = translate && SttEngineKind::parse(&engine) == SttEngineKind::Canary;
     let record = db::NewDictation {
         metrics: None,
         text: text.to_string(),
-        engine,
-        language,
-        translated,
+        engine: source.engine.into(),
+        language: source.language,
+        translated: source.translated,
         target_bundle,
     };
     match db.record(&record) {
@@ -1012,38 +1041,35 @@ fn record_history(
 /// An unsuccessful handoff must never be routed to a different recipient.
 struct AppDispatcher {
     app: AppHandle,
-    capture_account: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+    utterance: Rc<Utterance>,
     settings: Arc<Mutex<Settings>>,
     history: Option<Arc<Db>>,
 }
 
 impl Dispatcher for AppDispatcher {
     fn dispatch(&mut self, text: &str, history_enabled_at_start: bool) -> Result<String, String> {
-        let account = self
-            .capture_account
-            .take()
-            .filter(|epoch| {
-                self.app.state::<crate::auth::AuthState>().session_epoch() == Some(*epoch)
-            })
-            .ok_or("Your sign-in changed. Dictate again to create a draft.")?;
+        let (account, source) = self.utterance.finish(&self.app)?;
         match plan_injection(&focus::focus_info(), text) {
             InjectPlan::Skip => return Err("No speech detected. Try again.".to_string()),
             InjectPlan::Refuse { reason } => return Err(format!("Not sent: {reason}")),
             InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
         }
-        let s = lock_settings(&self.settings);
+        let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        if !s.factory_target {
+            return Err("Factory is off. Nothing was sent.".into());
+        }
+        let destination = s.factory_destination;
         if s.history_enabled && history_enabled_at_start {
             record_history(
                 &self.app,
                 self.history.as_deref(),
                 text,
-                s.stt_engine,
-                s.stt_language,
-                s.translate_to_english,
+                source,
                 Some("Factory".to_string()),
             );
         }
-        crate::assistant::dispatch(&self.app, account, s.factory_destination, text)
+        drop(s);
+        crate::assistant::dispatch(&self.app, account, destination, text)
     }
 }
 
@@ -1064,6 +1090,7 @@ const ASK_HISTORY_TARGET: &str = "Agent question";
 /// says to tell the user and, with history on, to keep the words there.
 struct AppAnswerer {
     app: AppHandle,
+    utterance: Rc<Utterance>,
     settings: Arc<Mutex<Settings>>,
     history: Option<Arc<Db>>,
     desk: Arc<ask::Desk>,
@@ -1100,8 +1127,9 @@ impl Answerer for AppAnswerer {
             InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
         }
         let text = text.trim();
+        let (_, source) = self.utterance.finish(&self.app)?;
         let delivered = self.desk.answer(question, text);
-        let s = lock_settings(&self.settings);
+        let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
         if !delivered {
             let orphan = ask_rules::orphaned(history_enabled_at_start, s.history_enabled);
             if orphan.save {
@@ -1109,9 +1137,7 @@ impl Answerer for AppAnswerer {
                     &self.app,
                     self.history.as_deref(),
                     text,
-                    s.stt_engine,
-                    s.stt_language,
-                    s.translate_to_english,
+                    source,
                     Some(ASK_HISTORY_TARGET.to_string()),
                 );
             }
@@ -1122,9 +1148,7 @@ impl Answerer for AppAnswerer {
                 &self.app,
                 self.history.as_deref(),
                 text,
-                s.stt_engine,
-                s.stt_language,
-                s.translate_to_english,
+                source,
                 Some(ASK_HISTORY_TARGET.to_string()),
             );
         }
@@ -2681,10 +2705,10 @@ fn spawn_session_worker(
     let build = thread::Builder::new()
         .name("keebye-session".into())
         .spawn(move || {
-            let capture_account = std::rc::Rc::new(std::cell::Cell::new(None));
+            let utterance = Rc::new(Utterance::default());
             let recorder = AppRecorder {
                 app: app.clone(),
-                capture_account: capture_account.clone(),
+                utterance: utterance.clone(),
                 ring,
                 level_tx,
                 gate: mic_gate,
@@ -2693,21 +2717,23 @@ fn spawn_session_worker(
                 loss_events_at_start: 0,
                 opened_at: None,
             };
-            let stt = AppStt::new(app.clone(), Arc::clone(&settings));
+            let stt = AppStt::new(app.clone(), Arc::clone(&settings), utterance.clone());
             let injector = AppInjector {
                 app: app.clone(),
+                utterance: utterance.clone(),
                 settings: Arc::clone(&settings),
                 history: history.clone(),
             };
             let answerer = AppAnswerer {
                 app: app.clone(),
+                utterance: utterance.clone(),
                 settings: Arc::clone(&settings),
                 history: history.clone(),
                 desk: ask_desk,
             };
             let dispatcher = AppDispatcher {
                 app: app.clone(),
-                capture_account,
+                utterance,
                 settings: Arc::clone(&settings),
                 history,
             };
