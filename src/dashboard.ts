@@ -55,7 +55,9 @@ function renderSpeechRoute(): void {
   const ready = status.dataset.ready === "true" && speechAccess?.signedIn !== false;
   const label = route?.label ?? (ready ? "Speech settings" : "");
   const detail = route?.detail ?? "";
-  byId("home-instruction").hidden = !ready;
+  const instruction = byId("home-instruction");
+  instruction.hidden = !ready || !instruction.textContent;
+  renderTodayCue();
   if (effectiveSpeech?.status === "error" && effectiveSpeech.model === "canary") {
     status.textContent = savedSpeech?.translate ? "Translation unavailable" : "Set up your speech model";
   }
@@ -78,10 +80,10 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
     language: typeof settings.stt_language === "string" ? speechLanguage(settings.stt_language) : undefined,
     translate: settings.translate_to_english,
   } : undefined;
-  renderSpeechRoute();
   byId("home-hotkey").textContent = failed ? "—" : formatHotkey(settings);
-  byId("home-instruction").textContent = !failed && settings.dictation_mode === "tap"
+  byId("home-instruction").textContent = failed ? "" : settings.dictation_mode === "tap"
     ? "Tap your key in any text field, speak, then tap again." : "Hold your key in any text field and speak.";
+  renderSpeechRoute();
   byId("home-history-note").textContent = failed ? "Could not check whether history is enabled."
     : settings.history_enabled ? "History saves text on this device and discards the audio."
     : "History is paused. Dictations saved earlier stay here.";
@@ -122,8 +124,9 @@ async function refreshSavedSummary(): Promise<void> {
   } catch {
     if (generation !== summaryGeneration) return;
     savedSpeech = undefined;
-    renderSpeechRoute();
     byId("home-hotkey").textContent = "—";
+    byId("home-instruction").textContent = "";
+    renderSpeechRoute();
   }
 }
 
@@ -271,6 +274,15 @@ function copyButton(text: string): HTMLButtonElement {
   return button;
 }
 
+/** History, gesture and readiness replies can arrive in any order. */
+function renderTodayCue(): void {
+  const message = byId("home-history-message");
+  if (message.hidden || message.dataset.kind !== "empty") return;
+  const instruction = byId("home-instruction");
+  const text = "Nothing dictated yet today." + (instruction.hidden ? "" : " " + instruction.textContent);
+  if (message.textContent !== text) message.textContent = text;
+}
+
 /** Today's dictations, newest first, from the local history, and today's totals. */
 async function refreshHistory(): Promise<void> {
   const generation = ++historyGeneration;
@@ -315,7 +327,7 @@ async function refreshHistory(): Promise<void> {
     renderToday(todayStats(stats, todays, today));
     message.hidden = todays.length > 0;
     message.dataset.kind = "empty";
-    message.textContent = "Nothing dictated yet today. Hold your key in any text field and speak.";
+    renderTodayCue();
     byId("home-history-retry").hidden = true;
   } catch {
     if (generation !== historyGeneration) return;

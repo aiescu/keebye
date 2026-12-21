@@ -328,3 +328,19 @@ test('a pending refresh keeps keyboard focus and removes stale language claims u
   expect(speech.hidden).toBe(true);
   expect(document.activeElement).toBe(el('home-status-action'));
 });
+
+test('Today follows the saved gesture and drops the cue if the shortcut or dictation becomes unavailable', async () => {
+  const home = await boot();
+  const message = el('home-history-message');
+  home.renderHomeSettings({ ...spoken, dictation_mode: 'tap' }, false);
+  expect(message.textContent).toContain('Tap your key');
+  expect(message.textContent).not.toContain('Hold');
+  home.renderHomeSettings(spoken, true);
+  expect(message.textContent).toBe('Nothing dictated yet today.');
+  home.renderHomeSettings({ ...spoken, dictation_mode: 'hold' }, false);
+  expect(message.textContent).toContain('Hold your key');
+  speechReplies(() => ({ model: 'canary', status: 'error' }));
+  events['model-status'](); await settle();
+  expect(message.textContent).toBe('Nothing dictated yet today.');
+  expect(el('home-instruction').hidden).toBe(true);
+});
