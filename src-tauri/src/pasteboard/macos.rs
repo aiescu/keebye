@@ -27,6 +27,19 @@ use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString};
 use uuid::Uuid;
 
+// All unit tests exercise the production entry points on a private pasteboard.
+// The general pasteboard is unavailable to this module in test builds.
+#[cfg(test)]
+#[path = "macos_tests.rs"]
+mod tests;
+#[cfg(test)]
+use tests::clipboard;
+
+#[cfg(not(test))]
+fn clipboard() -> Retained<NSPasteboard> {
+    NSPasteboard::generalPasteboard()
+}
+
 /// UTI for plain UTF-8 text (`NSPasteboardTypeString`).
 const UTTI_PLAIN_TEXT: &str = "public.utf8-plain-text";
 /// Custom UTI carrying our per-write session UUID (ownership tag).
@@ -73,7 +86,7 @@ pub fn draft_snapshot() -> Option<PasteboardSnapshot> {
 
 fn capture(strict: bool) -> Option<PasteboardSnapshot> {
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = clipboard();
     let change_count = pb.changeCount();
     let mut budget = 16 * 1024 * 1024usize;
     let mut out = Vec::new();
@@ -121,7 +134,7 @@ pub fn write_draft(text: &str, snap: &PasteboardSnapshot) -> anyhow::Result<Writ
 fn write(text: &str, snap: Option<&PasteboardSnapshot>) -> anyhow::Result<WriteSession> {
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let uuid = Uuid::new_v4().to_string();
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = clipboard();
     let item = NSPasteboardItem::new();
     anyhow::ensure!(
         item.setData_forType(
@@ -166,7 +179,7 @@ fn write(text: &str, snap: Option<&PasteboardSnapshot>) -> anyhow::Result<WriteS
 
 pub fn owns_write(session: &WriteSession) -> bool {
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    owned(&NSPasteboard::generalPasteboard(), session)
+    owned(&clipboard(), session)
 }
 
 fn owned(pb: &NSPasteboard, session: &WriteSession) -> bool {
@@ -185,7 +198,7 @@ fn owned(pb: &NSPasteboard, session: &WriteSession) -> bool {
 /// re-written). Returns whether it restored.
 pub fn restore_if_owned(snap: &PasteboardSnapshot, session: &WriteSession) -> bool {
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = clipboard();
 
     owned(&pb, session) && replace_items(&pb, snap, session.change_count)
 }
@@ -217,7 +230,7 @@ fn replace_items(pb: &NSPasteboard, snap: &PasteboardSnapshot, before: isize) ->
 /// Test helper: replace the pasteboard with a single plain-text item.
 pub fn set_plain_text(text: &str) {
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = clipboard();
     pb.clearContents();
     let s = NSString::from_str(text);
     let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*s);
@@ -228,7 +241,7 @@ pub fn set_plain_text(text: &str) {
 /// Test helper: read the pasteboard's plain UTF-8 text, if any.
 pub fn read_plain_text() -> Option<String> {
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = clipboard();
     pb.dataForType(&NSString::from_str(UTTI_PLAIN_TEXT))
         .map(|d| String::from_utf8_lossy(&d.to_vec()).into_owned())
 }

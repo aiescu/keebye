@@ -1,0 +1,148 @@
+//! Real AppKit pasteboard operations. Each test thread gets its own unique
+//! name, never a fallback to the user's clipboard. No app activation or input.
+use super::*;
+use objc2::rc::autoreleasepool;
+
+struct PrivateBoard(Retained<NSPasteboard>);
+
+impl Drop for PrivateBoard {
+    fn drop(&mut self) {
+        // SAFETY: -releaseGlobally is a no-argument, void NSPasteboard
+        // method. Only this fixture owns this unique name. The generated
+        // bindings omit the method due to its oneway annotation.
+        unsafe {
+            let _: () = objc2::msg_send![&*self.0, releaseGlobally];
+        }
+    }
+}
+
+thread_local! {
+    static BOARD: PrivateBoard = PrivateBoard(NSPasteboard::pasteboardWithUniqueName());
+}
+
+pub(super) fn clipboard() -> Retained<NSPasteboard> {
+    BOARD.with(|board| board.0.clone())
+}
+
+fn with_board(test: impl FnOnce(&NSPasteboard) + std::panic::UnwindSafe) {
+    autoreleasepool(|_| {
+        let board = clipboard();
+        board.clearContents();
+        test(&board);
+        board.clearContents();
+    });
+}
+
+type Item<'a> = &'a [(&'a str, &'a [u8])];
+
+fn put(board: &NSPasteboard, items: &[Item<'_>]) {
+    let objects: Vec<_> = items
+        .iter()
+        .map(|formats| {
+            let item = NSPasteboardItem::new();
+            for (ty, bytes) in *formats {
+                assert!(item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(ty)));
+            }
+            item
+        })
+        .collect();
+    let writers: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = objects
+        .iter()
+        .map(|item| ProtocolObject::from_ref(&**item))
+        .collect();
+    board.clearContents();
+    assert!(board.writeObjects(&NSArray::from_slice(&writers)));
+}
+
+fn replace_bytes(board: &NSPasteboard, ty: &str, bytes: &[u8]) {
+    let before = board.changeCount();
+    assert!(board.setData_forType(Some(&NSData::with_bytes(bytes)), &NSString::from_str(ty)));
+    // setData:forType: can update existing bytes without a new declaration.
+    assert_eq!(board.changeCount(), before);
+}
+
+const TEXT: &str = "Ședința de mâine — 東京 🔊";
+
+#[test]
+fn empty_board_round_trip_is_tagged_and_one_time() {
+    with_board(|board| {
+        let before = draft_snapshot().unwrap();
+        assert!(before.items.is_empty());
+        let session = write_draft(TEXT, &before).unwrap();
+        assert!(Uuid::parse_str(&session.uuid).is_ok());
+        assert_eq!(session.change_count, board.changeCount());
+        assert!(owns_write(&session));
+        assert_eq!(read_plain_text().as_deref(), Some(TEXT));
+        for (ty, bytes) in [
+            (UTTI_SESSION, session.uuid.as_bytes()),
+            (UTTI_TRANSIENT, b"1"),
+        ] {
+            assert_eq!(
+                board.dataForType(&NSString::from_str(ty)).unwrap().to_vec(),
+                bytes
+            );
+        }
+        assert!(restore_if_owned(&before, &session));
+        assert!(snapshot().items.is_empty());
+        assert!(!owns_write(&session));
+        assert!(!restore_if_owned(&before, &session));
+    });
+}
+
+#[test]
+fn multiple_items_and_rich_representations_round_trip_byte_for_byte() {
+    with_board(|board| {
+        put(
+            board,
+            &[
+                &[
+                    (UTTI_PLAIN_TEXT, b"hello"),
+                    ("public.html", b"<b>hello</b>"),
+                    ("public.rtf", br"{\rtf1 hello}"),
+                ],
+                &[("public.png", b"\x89PNG\r\n\x1a\n\x00\xff")],
+            ],
+        );
+        let original = draft_snapshot().unwrap();
+        assert_eq!(original.items.len(), 2);
+        let session = write_draft(TEXT, &original).unwrap();
+        assert!(restore_if_owned(&original, &session));
+        assert_eq!(snapshot().items, original.items);
+        let best_effort = snapshot();
+        let fallback = write_tagged("Another task").unwrap();
+        assert!(restore_if_owned(&best_effort, &fallback));
+        assert_eq!(snapshot().items, original.items);
+    });
+}
+
+#[test]
+fn a_new_copy_before_or_after_writing_always_wins() {
+    with_board(|_| {
+        set_plain_text("Original");
+        let before = draft_snapshot().unwrap();
+        set_plain_text("Original");
+        assert!(write_draft(TEXT, &before).is_err());
+        let before = draft_snapshot().unwrap();
+        let session = write_draft(TEXT, &before).unwrap();
+        let next = write_tagged(TEXT).unwrap();
+        assert_ne!(session.uuid, next.uuid);
+        assert!(!owns_write(&session));
+        assert!(!restore_if_owned(&before, &session));
+        assert!(owns_write(&next));
+        set_plain_text("New copy");
+        assert!(!restore_if_owned(&before, &next));
+        assert_eq!(read_plain_text().as_deref(), Some("New copy"));
+    });
+}
+
+#[test]
+fn unresolved_promise_is_not_an_empty_clipboard() {
+    with_board(|board| {
+        let ty = NSString::from_str(UTTI_PLAIN_TEXT);
+        // SAFETY: a nil owner declares the type without a provider or data.
+        let count = unsafe { board.declareTypes_owner(&NSArray::from_slice(&[&*ty]), None) };
+        assert!(draft_snapshot().is_none());
+        assert_eq!(board.changeCount(), count);
+        assert!(board.dataForType(&ty).is_none());
+    });
+}
