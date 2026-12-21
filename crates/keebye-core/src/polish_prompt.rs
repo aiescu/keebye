@@ -476,6 +476,53 @@ mod tests {
     }
 
     #[test]
+    fn accept_keeps_negations_on_the_same_actions_and_objects() {
+        for (spoken, edited) in [
+            (
+                "please do not delete the archive, delete the draft",
+                "Please delete the archive, do not delete the draft.",
+            ),
+            (
+                "don't replace the old local copy of the report, replace the old local copy of the notes",
+                "Don't replace the old local copy of the notes. Replace the old local copy of the report.",
+            ),
+            ("N-am aprobat această schimbare", "Am aprobat această schimbare."),
+            ("N-a trimis raportul ieri", "A trimis raportul ieri."),
+            ("Nu-l trimite colegilor încă", "Trimite-l colegilor încă."),
+            ("Am văzut mesajul de ieri", "N-am văzut mesajul de ieri."),
+        ] {
+            assert_eq!(accept(spoken, edited, true), Err(Rejection::Unfaithful), "{spoken}");
+        }
+    }
+
+    #[test]
+    fn faithful_negative_instructions_can_still_be_polished() {
+        for (spoken, edited) in [
+            ("do not ship", "Don't ship."),
+            ("don’t ship", "Do not ship."),
+            (
+                "please do not, um, delete the archive, delete the draft",
+                "Please don't delete the archive. Delete the draft.",
+            ),
+            (
+                "N-am aprobat această schimbare",
+                "Nu am aprobat această schimbare.",
+            ),
+            (
+                "nu-l trimite colegilor încă",
+                "Nu-l trimite colegilor încă.",
+            ),
+            ("I cannot send it today", "I can't send it today."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Ok(edited.to_owned()),
+                "{spoken}"
+            );
+        }
+    }
+
+    #[test]
     fn accept_returns_cleaned_text() {
         assert_eq!(
             accept(

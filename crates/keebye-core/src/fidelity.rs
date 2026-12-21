@@ -62,9 +62,13 @@ pub fn passes(input: &str, output: &str) -> bool {
         return out_tokens.is_empty();
     }
 
-    // A single missing "not" can invert a request while still matching
-    // almost every word. Allow "do not" to contract to "don't".
-    if !negations(&in_tokens).eq(negations(&out_tokens)) {
+    // Two actions can start with the same words but refer to different
+    // objects. Preserve word order across the whole negative instruction,
+    // allowing punctuation, contractions and deterministic filler removal.
+    let content = tokenize(&crate::cleanup::strip_fillers(input));
+    if (has_negation(&content) || has_negation(&out_tokens))
+        && content != tokenize(&crate::cleanup::strip_fillers(output))
+    {
         return false;
     }
 
@@ -79,7 +83,6 @@ pub fn passes(input: &str, output: &str) -> bool {
     }
 
     // Dropped-content guard, on the input without its fillers and stutters.
-    let content = tokenize(&crate::cleanup::strip_fillers(input));
     let retained = input_overlap(&content, &out_tokens) * content.len() as f64;
     let dropped = content.len() - retained.round() as usize;
     if dropped > DROP_BASE + content.len() / DROP_PER_INPUT_WORDS {
@@ -105,30 +108,18 @@ pub fn passes(input: &str, output: &str) -> bool {
     true
 }
 
-// Keep the next two words as anchors. Counting alone lets "don't send
-// Alice, send Bob" become "send Alice, don't send Bob". Ignore hesitation
-// sounds so cleaning them up does not change the anchors.
-fn negations(tokens: &[String]) -> impl Iterator<Item = [Option<&str>; 2]> {
-    tokens.iter().enumerate().filter_map(|(i, token)| {
-        let word = token.as_str();
+fn has_negation(tokens: &[String]) -> bool {
+    tokens.iter().enumerate().any(|(i, word)| {
         // "Thursday, no wait, Friday" is a correction cue in the prompt.
         if word == "no" && i > 0 && i + 2 < tokens.len() && tokens[i + 1] == "wait" {
-            return None;
+            return false;
         }
-        if matches!(
-            word,
-            "no" | "not" | "never" | "without" | "cannot" | "nu" | "fără" | "niciodată"
-        ) || word.ends_with("n't")
-            || word.ends_with("n’t")
-        {
-            let mut next = tokens[i + 1..]
-                .iter()
-                .map(String::as_str)
-                .filter(|s| !matches!(*s, "uh" | "um" | "erm"));
-            Some([next.next(), next.next()])
-        } else {
-            None
-        }
+        matches!(
+            word.as_str(),
+            "no" | "not" | "never" | "without" | "nu" | "fără" | "niciodată"
+        ) || word
+            .strip_prefix("nu")
+            .is_some_and(|s| s.starts_with(['-', '‐', '‑']))
     })
 }
 
@@ -353,11 +344,44 @@ fn has_repetition(output: &str, out_tokens: &[String]) -> bool {
 /// Unicode letters and digits are preserved, so non-Latin scripts tokenize the
 /// same way as Latin ones.
 fn tokenize(text: &str) -> Vec<String> {
-    text.split_whitespace()
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-        .filter(|w| !w.is_empty())
-        .map(|w| w.to_lowercase())
-        .collect()
+    let mut tokens = Vec::new();
+    for token in text.split_whitespace() {
+        let word = token
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase();
+        if word.is_empty() {
+            continue;
+        }
+        // Normalize contractions before both order and overlap checks, so
+        // even short instructions ("don't ship") can be written either way.
+        if let Some(aux) = word
+            .strip_suffix("n't")
+            .or_else(|| word.strip_suffix("n’t"))
+        {
+            let aux = match aux {
+                "ca" => "can",
+                "wo" => "will",
+                "sha" => "shall",
+                other => other,
+            };
+            tokens.push(aux.to_owned());
+            tokens.push("not".into());
+        } else if word == "cannot" {
+            tokens.push("can".into());
+            tokens.push("not".into());
+        } else if let Some(aux) = word
+            .strip_prefix('n')
+            .and_then(|s| s.strip_prefix(['-', '‐', '‑']))
+            .filter(|s| matches!(*s, "am" | "ai" | "a" | "ați" | "au" | "are" | "aș" | "ar"))
+        {
+            // Romanian "n-am" = "nu am". Don't classify "n-gram" as negative.
+            tokens.push("nu".into());
+            tokens.push(aux.to_owned());
+        } else {
+            tokens.push(word);
+        }
+    }
+    tokens
 }
 
 #[cfg(test)]
