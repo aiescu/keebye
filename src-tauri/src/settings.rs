@@ -413,6 +413,45 @@ impl Settings {
         keebye_core::gesture::Modifier::parse(&self.factory_modifier)
     }
 
+    /// Legacy profiles sometimes left the translate flag armed for English
+    /// or for a different engine. Never carry that into a later language switch.
+    fn normalize_stored_speech(&mut self) {
+        if let Some(source) = crate::stt::canary::source_language(&self.stt_language) {
+            self.stt_language = source.to_string();
+        }
+        if self.stt_engine != "canary" || self.stt_language == "en" {
+            self.translate_to_english = false;
+        }
+    }
+
+    /// Apply a source/engine change and its output language in a single save.
+    /// A malformed legacy source never prevents an unrelated preference edit.
+    pub(crate) fn prepare_speech_change(&mut self, old: &Self) -> Result<(), String> {
+        if self.stt_engine == old.stt_engine
+            && self.stt_language == old.stt_language
+            && self.translate_to_english == old.translate_to_english
+        {
+            return Ok(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        if self.stt_engine == "native" && self.stt_engine != old.stt_engine {
+            return Err("Choose Parakeet or Canary on Windows.".into());
+        }
+        let enabling = self.translate_to_english && !old.translate_to_english;
+        self.normalize_stored_speech();
+        if enabling && !self.translate_to_english {
+            return Err(
+                "Select Canary and a non-English source language before translating.".into(),
+            );
+        }
+        if self.stt_engine == "canary"
+            && crate::stt::canary::source_language(&self.stt_language).is_none()
+        {
+            return Err("Choose a supported spoken language for Canary.".into());
+        }
+        Ok(())
+    }
+
     pub fn validate_hotkey(&self) -> Result<(), String> {
         if !ACCEPTED_HOTKEYS.contains(&self.hotkey.as_str()) {
             return Err(format!("unknown hotkey: {}", self.hotkey));
@@ -536,6 +575,7 @@ fn parse_or_default(bytes: &[u8]) -> Settings {
     }
     let mut settings: Settings = serde_json::from_value(value).unwrap_or_default();
     strip_self_overrides(&mut settings);
+    settings.normalize_stored_speech();
     settings
 }
 
@@ -662,6 +702,57 @@ mod tests {
         let json = serde_json::to_vec(&d).expect("serialize default");
         let back: Settings = serde_json::from_slice(&json).expect("deserialize default");
         assert_eq!(d, back);
+    }
+
+    #[test]
+    fn stored_speech_cannot_rearm_an_old_translation_after_a_switch() {
+        for (engine, source, expected, enabled) in [
+            ("canary", "rO_RO", "ro", true),
+            ("canary", "en-GB", "en", false),
+            ("parakeet_int8", "ro-RO", "ro", false),
+        ] {
+            let profile = Settings {
+                stt_engine: engine.into(),
+                stt_language: source.into(),
+                translate_to_english: true,
+                ..Settings::default()
+            };
+            let restored = parse_or_default(&serde_json::to_vec(&profile).unwrap());
+            assert_eq!(restored.stt_language, expected);
+            assert_eq!(restored.translate_to_english, enabled);
+        }
+    }
+
+    #[test]
+    fn speech_changes_are_atomic_across_source_engine_and_output() {
+        let active = Settings {
+            stt_engine: "canary".into(),
+            stt_language: "ro".into(),
+            translate_to_english: true,
+            ..Settings::default()
+        };
+        let mut next = active.clone();
+        next.stt_language = "FR-ca".into();
+        next.prepare_speech_change(&active).unwrap();
+        assert_eq!(next.stt_language, "fr");
+        assert!(next.translate_to_english);
+        next.stt_language = "en-GB".into();
+        next.prepare_speech_change(&active).unwrap();
+        assert!(!next.translate_to_english);
+        let mut bad = next.clone();
+        bad.translate_to_english = true;
+        assert!(bad.prepare_speech_change(&next).is_err());
+        let mut leaves = active.clone();
+        leaves.stt_engine = "parakeet_int8".into();
+        leaves.prepare_speech_change(&active).unwrap();
+        assert!(!leaves.translate_to_english);
+        assert_eq!(leaves.stt_language, "ro");
+        let mut bad = active.clone();
+        bad.stt_language = "ro--RO".into();
+        assert!(bad.prepare_speech_change(&active).is_err());
+        let mut unrelated = bad.clone();
+        unrelated.history_enabled = !bad.history_enabled;
+        assert!(unrelated.prepare_speech_change(&bad).is_ok());
     }
 
     #[test]
