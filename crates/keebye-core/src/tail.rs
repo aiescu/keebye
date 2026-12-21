@@ -129,6 +129,8 @@ impl Plan {
 #[derive(Debug)]
 pub struct MicGate {
     open: AtomicBool,
+    /// The callback may only reuse input from this generation.
+    input_epoch: AtomicU64,
     /// When the key came up, plus one; [`NONE`] while it is down.
     released: AtomicU64,
     /// Samples in the recording when the capture first ran after release.
@@ -159,6 +161,7 @@ impl MicGate {
     pub fn new() -> Self {
         MicGate {
             open: AtomicBool::new(false),
+            input_epoch: AtomicU64::new(0),
             released: AtomicU64::new(NONE),
             mark: AtomicUsize::new(NO_MARK),
             peak: AtomicU32::new(0f32.to_bits()),
@@ -175,6 +178,18 @@ impl MicGate {
     /// however long the worker takes to open the gate.
     pub fn begin(&self) {
         self.chorded.store(false, Ordering::SeqCst);
+    }
+
+    /// Start a gesture whose audio must exclude everything buffered before
+    /// the key press. The capture can still retain speech during mic setup.
+    pub fn begin_fresh(&self) {
+        self.begin();
+        self.input_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Changes at each fresh gesture, even if a callback missed gate closure.
+    pub fn input_epoch(&self) -> u64 {
+        self.input_epoch.load(Ordering::SeqCst)
     }
 
     /// Another key or a mouse button went down with the hotkey held: the

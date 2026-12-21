@@ -1602,13 +1602,16 @@ fn pro_switches(
     )
 }
 
-/// The live Send to Factory modifier (`None` while it is off), read without
-/// cloning the whole settings blob — this runs on the hotkey tap thread.
-fn factory_modifier(settings: &Arc<Mutex<Settings>>) -> Option<gesture::Modifier> {
-    settings
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .factory_modifier_enum()
+/// Mark the audio boundary on the hotkey thread before the worker checks the
+/// mic. A cloud gesture starts fresh even if the previous one also used cloud.
+fn begin_capture(settings: &Mutex<Settings>, gate: &MicGate) -> Option<gesture::Modifier> {
+    let settings = settings.lock().unwrap_or_else(|p| p.into_inner());
+    if SttEngineKind::parse(&settings.stt_engine) == SttEngineKind::Cloud {
+        gate.begin_fresh();
+    } else {
+        gate.begin();
+    }
+    settings.factory_modifier_enum()
 }
 
 /// Clone the current settings, recovering the guard if the lock is poisoned.
@@ -3229,31 +3232,29 @@ fn try_spawn_tap(
         // send. Only StartRecording is gated: either flag can flip while a
         // dictation is live (tray toggle, sign-out, or a background 401), and swallowing the release's StopAndInsert/Cancel would
         // leave the recorder running with the mic hot.
-        let gates_open =
-            dictation_enabled.load(Ordering::Relaxed) && auth_ok.load(Ordering::Relaxed);
+        // A start also needs the mic gate to establish its audio boundary.
+        let state = gate_app.try_state::<AppState>();
+        let gates_open = state.is_some()
+            && dictation_enabled.load(Ordering::Relaxed)
+            && auth_ok.load(Ordering::Relaxed);
         if !(gates_open || !matches!(cmd, Cmd::StartRecording)) || !admission.admit(cmd) {
             return false;
         }
-        // The gesture only matters on a start (the session latches it); read
-        // the live Factory setting then, and nowhere else.
-        let gesture = if cmd == Cmd::StartRecording {
-            gesture::select(held, factory_modifier(&settings))
-        } else {
-            Gesture::Dictate
-        };
+        let mut gesture = Gesture::Dictate;
         // The recording ends here, not when the worker gets to this command,
         // which can be a moment later if it is in the middle of transcribing
         // ahead. A stop stamps the release: the capture keeps a short tail
         // from this instant and then stops by itself. A cancel closes the
         // gate outright. Under the tap trigger the first tap's key-up sends
         // no command at all, so it never reaches this.
-        if let Some(state) = gate_app.try_state::<AppState>() {
+        if let Some(state) = state {
             match cmd {
                 Cmd::StopAndInsert => state.mic_gate.release(audio::clock_ms()),
                 Cmd::Cancel => state.mic_gate.close(),
-                // A new gesture: what the last one was used for is forgotten
-                // here, on the thread that will report this one's chords.
-                Cmd::StartRecording => state.mic_gate.begin(),
+                Cmd::StartRecording => {
+                    let modifier = begin_capture(&settings, &state.mic_gate);
+                    gesture = gesture::select(held, modifier);
+                }
                 Cmd::None => {}
             }
         }
@@ -3490,6 +3491,27 @@ mod premerge_state_tests {
         assert_eq!(cloud_language(&["ro".into()]), "ro");
         assert_eq!(cloud_language(&[]), "");
         assert_eq!(cloud_language(&["ro".into(), "en".into()]), "");
+    }
+
+    #[test]
+    fn cloud_scope_starts_fresh_on_every_cloud_press_and_preserves_local_preroll() {
+        let gate = MicGate::new();
+        let local = Settings::default();
+        let settings = Mutex::new(local.clone());
+        let before = gate.input_epoch();
+        gate.chord();
+        assert_eq!(
+            begin_capture(&settings, &gate),
+            local.factory_modifier_enum()
+        );
+        assert!(!gate.chorded());
+        assert_eq!(gate.input_epoch(), before);
+        settings.lock().unwrap().stt_engine = "cloud".into();
+        begin_capture(&settings, &gate);
+        let first = gate.input_epoch();
+        assert_ne!(first, before);
+        begin_capture(&settings, &gate);
+        assert_ne!(gate.input_epoch(), first);
     }
 
     #[test]

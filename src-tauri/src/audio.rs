@@ -619,6 +619,8 @@ struct Pipe {
     /// Samples accumulate into `ring` (and levels emit) only while this
     /// accepts them.
     gate: Arc<MicGate>,
+    /// Generation of the input, resampler overlap and rolling samples.
+    input_epoch: u64,
     /// Rolling pre-roll of the most recent [`PREROLL_SAMPLES`] samples, flushed
     /// into `ring` when the gate opens.
     preroll: VecDeque<i16>,
@@ -648,6 +650,7 @@ impl Pipe {
             level_tx,
             // Emit the first reading immediately once audio arrives.
             last_level: Instant::now() - LEVEL_INTERVAL,
+            input_epoch: gate.input_epoch(),
             gate,
             preroll: VecDeque::with_capacity(PREROLL_SAMPLES + 1),
             was_recording: false,
@@ -660,7 +663,11 @@ impl Pipe {
     /// at release lines up with what the worker later takes.
     fn push_ring(&self, samples: &[i16]) {
         let keep = |ring: &mut RingBuffer| {
-            if self.gate.accepts(clock_ms(), ring.len()) {
+            // A callback already in flight can outlast a close and reopen.
+            // Verify its generation after observing the gate under the lock.
+            if self.gate.accepts(clock_ms(), ring.len())
+                && self.input_epoch == self.gate.input_epoch()
+            {
                 ring.push_slice(samples);
             }
         };
@@ -673,7 +680,22 @@ impl Pipe {
         }
     }
 
+    /// The first device callback received after a fresh start is new input.
+    /// Device/OS buffering precedes this boundary. Drop all earlier app-side
+    /// audio, including partial frames and the FFT filter's saved overlap.
+    fn sync_input_epoch(&mut self) {
+        let epoch = self.gate.input_epoch();
+        if self.input_epoch != epoch {
+            self.input_epoch = epoch;
+            self.in_buf.clear();
+            self.resampler.reset();
+            self.preroll.clear();
+            self.was_recording = false;
+        }
+    }
+
     fn feed_f32(&mut self, data: &[f32]) {
+        self.sync_input_epoch();
         for frame in data.chunks(self.channels) {
             let sum: f32 = frame.iter().copied().sum();
             self.in_buf.push(sum / self.channels as f32);
@@ -682,6 +704,7 @@ impl Pipe {
     }
 
     fn feed_i16(&mut self, data: &[i16]) {
+        self.sync_input_epoch();
         for frame in data.chunks(self.channels) {
             let sum: f32 = frame.iter().map(|&s| s as f32 / 32_768.0).sum();
             self.in_buf.push(sum / self.channels as f32);
@@ -690,6 +713,7 @@ impl Pipe {
     }
 
     fn feed_u16(&mut self, data: &[u16]) {
+        self.sync_input_epoch();
         for frame in data.chunks(self.channels) {
             let sum: f32 = frame
                 .iter()
@@ -737,7 +761,7 @@ impl Pipe {
         // RT-safety: `push_ring` never blocks this real-time callback on the ring
         // Mutex — a mid-drain contention drops one ~10-20 ms buffer rather than
         // stalling and risking a priority-inversion dropout.
-        let recording = self.gate.is_open();
+        let recording = self.gate.is_open() && self.input_epoch == self.gate.input_epoch();
         let level = rms(&samples);
         if recording {
             if !self.was_recording {
@@ -770,6 +794,57 @@ impl Pipe {
 mod tests {
     use super::*;
     use keebye_core::session::CapturedAudio;
+
+    #[test]
+    fn fresh_gesture_excludes_old_pcm_partial_input_and_resampler_overlap() {
+        for rate in [16_000, 44_100, 48_000] {
+            let record = |warm: bool| {
+                let ring = Arc::new(Mutex::new(RingBuffer::new(32000)));
+                let gate = Arc::new(MicGate::new());
+                let (tx, _rx) = mpsc::channel();
+                let mut pipe = Pipe::new(rate, 1, ring.clone(), tx, gate.clone()).unwrap();
+                if warm {
+                    // A half-second of local audio plus an unfinished packet.
+                    pipe.feed_f32(&vec![0.9; rate + 37]);
+                    assert_eq!(pipe.preroll.len(), PREROLL_SAMPLES);
+                    assert!(!pipe.in_buf.is_empty());
+                }
+                gate.begin_fresh();
+                // Speech while the worker checks the mic must be preserved.
+                pipe.feed_i16(&vec![8000; CHUNK_IN * 3]);
+                gate.open();
+                pipe.feed_u16(&vec![32768; CHUNK_IN * 3]);
+                let samples = ring.lock().unwrap().drain_all();
+                assert!(samples.iter().any(|&v| v > 4000));
+                samples
+            };
+            let fresh = record(false);
+            let warm = record(true);
+            assert_eq!(fresh.len(), warm.len(), "{rate}");
+            assert!(fresh == warm, "stale audio at {rate} Hz");
+        }
+    }
+
+    #[test]
+    fn fresh_gesture_rejects_an_old_callback_even_across_a_rapid_reopen() {
+        let ring = Arc::new(Mutex::new(RingBuffer::new(32000)));
+        let gate = Arc::new(MicGate::new());
+        let (tx, _rx) = mpsc::channel();
+        let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
+        gate.open();
+        pipe.feed_f32(&vec![0.9; CHUNK_IN * 3]);
+        gate.close();
+        ring.lock().unwrap().drain_all();
+        gate.begin_fresh();
+        gate.open();
+        // Simulate an already-resampled chunk racing the new gate opening.
+        pipe.push_ring(&[27000]);
+        assert!(ring.lock().unwrap().is_empty());
+        pipe.feed_f32(&vec![0.0; CHUNK_IN * 3]);
+        let samples = ring.lock().unwrap().drain_all();
+        assert!(!samples.is_empty());
+        assert!(samples.iter().all(|&s| s == 0));
+    }
 
     #[test]
     fn pipe_preroll_counts_actual_pcm_and_contention_invalidates_measurement() {
