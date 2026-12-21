@@ -177,9 +177,21 @@
                     <div class="fact"><dt>Agent</dt><dd id="task-card-agent"></dd></div>
                     <div class="fact"><dt>It may</dt><dd id="task-autonomy"></dd></div>
                   </dl>
+                  <p id="task-project-path" class="hint" dir="auto" hidden></p>
                   <p id="task-project-hint" class="hint" hidden>Check the project before starting.</p>
                   <div id="task-question" class="task-question" hidden><p id="task-question-text"></p><label for="task-answer">Your answer</label><div class="row"><input id="task-answer" /><button type="button" id="task-answer-send">Answer</button></div></div>
-                  <div class="row task-actions"><button type="button" id="task-start" class="primary">Start task</button><button type="button" id="task-discard">Discard</button></div>
+                  <div class="task-options">
+                    <label class="review-setting" id="task-read-wrap" hidden>
+                      <input type="checkbox" id="task-read-only" />
+                      <span>Limit to reading<span class="hint">The agent can inspect this project and explain the changes.</span></span>
+                    </label>
+                    <label class="review-setting">
+                      <input type="checkbox" id="task-verify" aria-describedby="task-verify-detail" />
+                      <span><span id="task-verify-title">Add a review</span><span class="hint" id="task-verify-detail"></span></span>
+                    </label>
+                  </div>
+                  <p class="hint" id="task-privacy">Your coding agent can send the task and project context to its provider. Its usage limits apply.</p>
+                  <div class="row task-actions"><button type="button" id="task-start" class="primary" aria-describedby="task-privacy">Start task</button><button type="button" id="task-discard">Discard</button></div>
                 </div>
                 <div class="row task-status-row"><p id="task-status" class="status" role="status" aria-live="polite"></p><button type="button" id="task-view-tasks" class="quiet" hidden>See tasks</button></div>
               </section>

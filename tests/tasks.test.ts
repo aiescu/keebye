@@ -214,16 +214,79 @@ test("a project the Factory picked stays selectable when the project list could 
   expect([...el<HTMLSelectElement>("task-project").options].map(option => option.textContent)).toEqual(["Choose a project…", "keebye"]);
 });
 
+test("a task can be downgraded to read-only and an extra review costs a separate turn", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit", specialist: "Claude Code" });
+  await boot({ task_autonomy_cap: "read" }); await composeFromInput();
+  expect(el("task-read-wrap").hidden).toBe(false);
+  expect(el("task-verify").checked).toBe(false);
+  expect(el("task-verify-detail").textContent).toMatch(/shell tests/);
+  el("task-start").click();
+  expect(el("task-start").dataset.confirm).toBe("true");
+  el("task-verify").click();
+  expect(el("task-start").dataset.confirm).toBe("false");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(0);
+  el("task-read-only").click();
+  expect(el("task-start").dataset.confirm).toBe("false");
+  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-verify-title").textContent).not.toContain("fix");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye", autonomy: "read", verify: true }]);
+  await composeFromInput("second");
+  expect(el("task-verify").checked).toBe(false);
+  expect(el("task-read-only").checked).toBe(false);
+});
+
+test("read-only presets cannot become editable when the agent guesses edit", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit" });
+  await boot(); document.querySelector<HTMLButtonElement>("#easy-list button")!.click(); await settle();
+  expect(el("task-read-wrap").hidden).toBe(true);
+  expect(el("task-autonomy").textContent).toBe("Read only");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-site", autonomy: "read" }]);
+});
+
+test("a legacy publishing prompt always reconfirms, even on a legacy profile", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit_pr" });
+  await boot({ task_autonomy_cap: "edit_pr" }); await composeFromInput();
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(0);
+  expect(el("task-status").textContent).toContain("locally");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")[0].confirmed).toBe(true);
+});
+
+test("an empty project list cannot start an unscoped agent", async () => {
+  replies.tasks_compose = () => draft({ project: null });
+  replies.tasks_projects = () => [];
+  await boot(); await composeFromInput();
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(0);
+  expect(el("task-project-hint").textContent).toMatch(/Git/);
+});
+
+test("extra review is reported separately from completion or an unverified pass", async () => {
+  replies.tasks_list = () => [
+    job("1", "running", { verification: "pending" }), job("2", "running", { verification: "running" }),
+    job("3", "done", { verification: "reported_pass" }), job("4", "done", { verification: "unverified" }),
+    job("5", "cancelled", { verification: "skipped" }), job("6", "done"),
+  ];
+  await boot();
+  expect([...el("tasks-list").querySelectorAll(".review-state")].map(node => node.textContent)).toEqual([
+    "Review queued", "Review in progress", "Agent reported passing checks", "Checks unverified", "Review skipped",
+  ]);
+});
+
 test("a task beyond the limit needs a second, differently worded click", async () => {
   replies.tasks_compose = () => draft({ autonomy: "edit_pr" });
   await boot(); await composeFromInput();
-  expect(el("task-autonomy").textContent).toContain("Beyond your limit (Edit files)");
+  expect(el("task-autonomy").textContent).toContain("Local edits only");
   expect(el("task-start").textContent).toBe("Start task");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toHaveLength(0);
-  expect(el("task-start").textContent).toBe("Start anyway: this goes beyond your limit");
+  expect(el("task-start").textContent).toBe("Confirm local edits");
   expect(el("task-start").dataset.confirm).toBe("true");
-  expect(el("task-status").textContent).toContain("Your limit is: edit files");
+  expect(el("task-status").textContent).toContain("locally");
   // The second half of a double-click is not a decision.
   el("task-start").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })); await settle();
   expect(calls("tasks_start")).toHaveLength(0);
@@ -234,7 +297,7 @@ test("a task beyond the limit needs a second, differently worded click", async (
   expect(el("task-view-tasks").hidden).toBe(false);
 });
 
-test.each([["edit", "edit"], ["read", "edit"], ["edit_pr", "edit_pr"]] as const)("a %s task under a %s limit starts on one click", async (autonomy, cap) => {
+test.each([["edit", "edit"], ["read", "edit"], ["read", "read"]] as const)("a %s task under a %s limit starts on one click", async (autonomy, cap) => {
   replies.tasks_compose = () => draft({ autonomy });
   await boot({ task_autonomy_cap: cap }); await composeFromInput();
   el("task-start").click(); await settle();
@@ -242,17 +305,20 @@ test.each([["edit", "edit"], ["read", "edit"], ["edit_pr", "edit_pr"]] as const)
 });
 
 test("changing the task or raising the limit withdraws a pending confirmation", async () => {
-  replies.tasks_compose = () => draft({ autonomy: "edit_pr" });
-  await boot(); await composeFromInput();
+  replies.tasks_compose = () => draft({ autonomy: "edit" });
+  await boot({ task_autonomy_cap: "read" }); await composeFromInput();
   el("task-start").click(); await settle();
   expect(el("task-start").dataset.confirm).toBe("true");
   el("task-text").value = "Fix the pill and add a test"; el("task-text").dispatchEvent(new Event("input", { bubbles: true }));
   expect(el("task-start").textContent).toBe("Start task");
   el("task-start").click(); await settle();
-  await apply(next => { next.task_autonomy_cap = "edit_pr"; });
+  await apply(next => { next.task_autonomy_cap = "edit"; });
   expect(el("task-start").textContent).toBe("Start task"); expect(calls("tasks_start")).toHaveLength(0);
   el("task-start").click(); await settle();
-  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye", task: "Fix the pill and add a test" }]);
+  // Editing changes the reviewed scope even after the permission was raised.
+  expect(calls("tasks_start")).toHaveLength(0);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", confirmed: true, projectId: "p-keebye", task: "Fix the pill and add a test" }]);
 });
 
 test("a rejected start keeps the card and asks again for confirmation", async () => {

@@ -60,6 +60,7 @@ export interface Job {
   project: string;
   task: string;
   state: JobState;
+  verification?: "pending" | "running" | "reported_pass" | "unverified" | "skipped" | null;
   question: string | null;
   summary: string | null;
   updated_at: string;
@@ -72,12 +73,18 @@ const AUTONOMY: Record<Autonomy, string> = {
   edit: "Edit files",
   edit_pr: "Edit files · extra review",
 };
-const RANK: Record<string, number> = { read: 0, edit: 1, edit_pr: 2 };
-/** A level this build does not know counts as the highest: it must be confirmed. */
-const rank = (level: string): number => RANK[level] ?? 3;
+const VERIFICATION = {
+  pending: "Review queued",
+  running: "Review in progress",
+  reported_pass: "Agent reported passing checks",
+  unverified: "Checks unverified",
+  skipped: "Review skipped",
+} as const;
 export const autonomyLabel = (level: string): string =>
   AUTONOMY[level as Autonomy] ?? "More than Keebye knows how to describe";
-export const aboveCap = (level: string, cap: string): boolean => rank(level) > rank(cap);
+// Even a legacy permission cannot grant permission to publish.
+export const aboveCap = (level: string, cap: string): boolean =>
+  level !== "read" && (level !== "edit" || (cap !== "edit" && cap !== "edit_pr"));
 
 const STATE: Record<JobState, { label: string; icon: string }> = {
   queued: { label: "Queued", icon: "" },
@@ -237,8 +244,10 @@ export function createTasks(apply: Apply) {
     /** What this code last wrote into the task field, to tell edits apart. */
     written: string;
     projectChosen: boolean;
+    readOnly: boolean;
+    verify: boolean;
   }
-  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false });
+  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, verify: false });
   let card = emptyCard();
   let cardGeneration = 0;
   type Tone = "ok" | "error" | "warn" | "";
@@ -281,6 +290,11 @@ export function createTasks(apply: Apply) {
     card.written = text;
   }
 
+  function accessLevel(): Autonomy | null {
+    if (card.readOnly || card.preset?.autonomy === "read") return "read";
+    return card.draft?.autonomy ?? card.preset?.autonomy ?? null;
+  }
+
   function renderCard(): void {
     const { phase, draft, preset } = card;
     const busy = phase === "composing" || phase === "starting";
@@ -294,7 +308,7 @@ export function createTasks(apply: Apply) {
     el("task-card-label").textContent = label;
     el("task-card-label").hidden = phase === "empty" || !label;
 
-    const level = draft?.autonomy ?? preset?.autonomy ?? null;
+    const level = accessLevel();
     const cap = settings?.task_autonomy_cap ?? "read";
     const beyond = level !== null && aboveCap(level, cap);
     const autonomy = el("task-autonomy");
@@ -304,7 +318,20 @@ export function createTasks(apply: Apply) {
     const agent = el("task-card-agent");
     agent.textContent = agentLabel(draft, phase);
     agent.dataset.missing = String(noSpecialist(draft));
-    if (beyond) autonomy.append(make("span", "beyond-note", `Beyond your limit (${autonomyLabel(cap)})`));
+    if (beyond) autonomy.append(make("span", "beyond-note", level === "edit_pr"
+      ? "Local edits only" : "Extra confirmation required"));
+    el("task-read-wrap").hidden = !draft || draft.autonomy === "read" || preset?.autonomy === "read";
+    const readOnly = el<HTMLInputElement>("task-read-only");
+    readOnly.checked = card.readOnly;
+    readOnly.disabled = phase !== "ready";
+    const verify = el<HTMLInputElement>("task-verify");
+    verify.checked = card.verify;
+    verify.disabled = phase !== "ready";
+    const claude = agent.textContent === "Claude Code";
+    el("task-verify-title").textContent = level === "read" ? "Review the findings once more" : "Review and fix once more";
+    el("task-verify-detail").textContent = claude
+      ? "Uses one extra turn. Claude Code can check files here, but it can’t run shell tests."
+      : "Uses one extra turn with the same agent, project and permissions. Results come from the agent.";
 
     const select = el<HTMLSelectElement>("task-project");
     select.disabled = phase === "starting";
@@ -313,7 +340,10 @@ export function createTasks(apply: Apply) {
     el("task-project-hint").hidden = !unchosen;
     el("task-project-hint").textContent = select.options.length > 1
       ? "Choose the project this task is for."
-      : "Choose the project before starting.";
+      : "Open a Git project in your terminal and dictate from there, or put the project in your code folder.";
+    const path = el("task-project-path");
+    path.hidden = !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(select.value);
+    path.textContent = path.hidden ? "" : select.value;
 
     const question = phase === "ready" ? draft?.question ?? null : null;
     el("task-question").hidden = !question;
@@ -325,7 +355,7 @@ export function createTasks(apply: Apply) {
     start.dataset.confirm = String(card.armed);
     start.textContent = phase === "composing" ? "Composing…" : phase === "starting" ? "Starting…"
       : phase === "failed" ? "Try again"
-      : card.armed ? "Start anyway: this goes beyond your limit" : "Start task";
+      : card.armed ? "Confirm local edits" : "Start task";
     el<HTMLButtonElement>("task-discard").disabled = phase === "starting";
     el<HTMLTextAreaElement>("task-text").disabled = phase === "starting";
     el<HTMLButtonElement>("task-compose").disabled = phase === "composing";
@@ -460,14 +490,16 @@ export function createTasks(apply: Apply) {
     if (card.phase !== "ready" || !draft || noSpecialist(draft)) return;
     const select = el<HTMLSelectElement>("task-project");
     if (!text) { say("Write the task first.", true); renderCard(); el("task-text").focus(); return; }
-    if (!select.value && select.options.length > 1) {
+    if (!select.value) {
       say("Choose a project first.", true); renderCard(); select.focus(); return;
     }
     const cap = settings?.task_autonomy_cap ?? "read";
-    if (aboveCap(draft.autonomy, cap)) {
+    const level = accessLevel();
+    const revised = text !== draft.task;
+    if (level && (aboveCap(level, cap) || (revised && level !== "read"))) {
       if (!card.armed) {
         card.armed = true;
-        say(`This task may: ${autonomyLabel(draft.autonomy).toLowerCase()}. Your limit is: ${autonomyLabel(cap).toLowerCase()}. Press again to start it anyway.`, false, false, "warn");
+        say("This agent can edit files locally in the selected project. Confirm to proceed.", false, false, "warn");
         renderCard();
         return;
       }
@@ -478,11 +510,13 @@ export function createTasks(apply: Apply) {
     card.phase = "starting";
     say("Starting…");
     renderCard();
-    const args: { draftId: string; projectId?: string; task?: string; confirmed?: boolean } = { draftId: draft.draft_id };
-    // Rust checks the limit too and refuses an unconfirmed start above it.
-    if (card.armed) args.confirmed = true;
-    if (select.value) args.projectId = select.value;
-    if (text !== draft.task) args.task = text;
+    const args = {
+      draftId: draft.draft_id, projectId: select.value,
+      ...(card.armed && { confirmed: true }),
+      ...(level === "read" && draft.autonomy !== "read" && { autonomy: "read" }),
+      ...(card.verify && { verify: true }),
+      ...(revised && { task: text }),
+    };
     try {
       const started = await invoke<{ job_id: string; label: string }>("tasks_start", args);
       void refreshJobs();
@@ -924,6 +958,11 @@ export function createTasks(apply: Apply) {
     if (job.project) meta.append(make("span", "", job.project));
     meta.append(time);
     copy.append(meta);
+    if (job.verification && Object.prototype.hasOwnProperty.call(VERIFICATION, job.verification)) {
+      const review = make("p", "review-state", VERIFICATION[job.verification]);
+      review.dataset.state = job.verification;
+      copy.append(review);
+    }
     const pill = make("span", "state-pill");
     pill.dataset.state = state;
     const icon = make("span", "state-icon", STATE[state].icon);
@@ -1057,10 +1096,22 @@ export function createTasks(apply: Apply) {
     el("task-discard").addEventListener("click", discard);
     el("task-answer-send").addEventListener("click", answer);
     el("task-answer").addEventListener("keydown", event => { if (event.key === "Enter") answer(); });
-    el("task-project").addEventListener("change", () => {
-      card.projectChosen = true; card.armed = false;
-      if (cardStatus.tone === "error") say("");
+    function updateReview(): void {
+      if (card.armed || cardStatus.tone === "error") say("");
+      card.armed = false;
       renderCard();
+    }
+    el("task-project").addEventListener("change", () => {
+      card.projectChosen = true;
+      updateReview();
+    });
+    el("task-read-only").addEventListener("change", () => {
+      card.readOnly = el<HTMLInputElement>("task-read-only").checked;
+      updateReview();
+    });
+    el("task-verify").addEventListener("change", () => {
+      card.verify = el<HTMLInputElement>("task-verify").checked;
+      updateReview();
     });
     el("task-text").addEventListener("input", () => { if (card.armed) { card.armed = false; say(""); renderCard(); } });
 
@@ -1113,11 +1164,14 @@ export function createTasks(apply: Apply) {
     const first = settings === null;
     const was = turnedOn();
     const changed = settings?.factory_destination !== next.factory_destination;
+    if (card.armed && (changed || settings?.task_agent !== next.task_agent || settings?.task_autonomy_cap !== next.task_autonomy_cap)) {
+      card.armed = false;
+      say("");
+    }
     settings = next;
     renderShortcut();
     renderProjectOptions();
     renderEasy();
-    if (card.armed && card.draft && !aboveCap(card.draft.autonomy, next.task_autonomy_cap)) { card.armed = false; say(""); }
     renderCard();
     if (changed || first || was !== turnedOn()) { void refreshStatus(); void refreshJobs(true); }
   }
