@@ -485,8 +485,9 @@ where
         if !ok {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.reset()));
         }
-        admission.finished(cmd, self.state == PillState::Idle);
-        if admission.cycle_idle() {
+        // A new gesture or settings change may reserve the slot immediately.
+        // Use the completion's own transition, never a later idle snapshot.
+        if admission.finished(cmd, self.state == PillState::Idle) {
             self.admitted_start_seen = false;
         }
         ok
@@ -2064,6 +2065,31 @@ mod tests {
         assert!(a.admit(Cmd::StartRecording));
         assert!(s.handle_admitted(Cmd::StartRecording, &a));
         assert_eq!(s.state(), PillState::Recording);
+    }
+
+    #[test]
+    fn cancel_before_next_start_is_deferred_after_both_failed_and_completed_cycles() {
+        for fail_start in [false, true] {
+            let a = crate::admission::Admission::default();
+            a.release();
+            let mut s = session(loud(1), FakeStt::ok("hello"), false, vec![]);
+            s.recorder.fail_start = fail_start;
+            assert!(a.admit(Cmd::StartRecording));
+            assert!(s.handle_admitted(Cmd::StartRecording, &a));
+            if !fail_start {
+                assert!(a.admit(Cmd::StopAndInsert));
+                assert!(s.handle_admitted(Cmd::StopAndInsert, &a));
+            }
+            s.recorder.fail_start = false;
+            assert!(a.admit(Cmd::StartRecording));
+            assert!(a.admit(Cmd::Cancel));
+            assert!(s.handle_admitted(Cmd::Cancel, &a));
+            assert!(a.reserve_update().is_none());
+            assert!(s.handle_admitted(Cmd::StartRecording, &a));
+            assert_eq!(s.recorder.start_calls, 1);
+            assert_eq!(s.stt.transcribe_calls, usize::from(!fail_start));
+            assert!(a.cycle_idle());
+        }
     }
 
     #[test]

@@ -38,21 +38,22 @@ impl Admission {
             })
             .is_ok()
     }
-    /// A failed start must retain PROCESSING until its already-queued stop is consumed.
-    pub fn finished(&self, cmd: Cmd, idle: bool) {
+    /// True only when this completion released its slot. A failed start must
+    /// retain PROCESSING until its already-queued stop is consumed.
+    pub fn finished(&self, cmd: Cmd, idle: bool) -> bool {
         if !idle {
-            return;
+            return false;
         }
         let expected = match cmd {
             Cmd::StartRecording => RECORDING,
             Cmd::StopAndInsert | Cmd::Cancel => PROCESSING,
-            Cmd::None => return,
+            Cmd::None => return false,
         };
-        let _ = self
-            .0
+        self.0
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 (state & PHASE == expected).then_some(IDLE | (state & FLAGS))
-            });
+            })
+            .is_ok()
     }
     /// Native taps query active gestures separately to discard stale toggles.
     pub fn gesture_allowed(&self, active: bool) -> bool {
@@ -156,6 +157,24 @@ mod tests {
         assert!(a.admit(Cmd::StartRecording));
         assert!(a.admit(Cmd::Cancel));
     }
+    #[test]
+    fn completion_reports_its_own_release_when_another_producer_reserves_immediately() {
+        let a = Admission::default();
+        a.release();
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(a.admit(Cmd::Cancel));
+        assert!(!a.finished(Cmd::StartRecording, true)); // queued cancel owns the slot
+        let released = a.finished(Cmd::Cancel, true);
+        let next = a.reserve_update().unwrap();
+        // The worker is resuming with another reservation already in place.
+        assert!(released);
+        assert!(!a.cycle_idle());
+        drop(next);
+        assert!(!a.finished(Cmd::Cancel, true)); // already idle, no release
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(a.finished(Cmd::StartRecording, true)); // failed before key-up
+    }
+
     #[test]
     fn update_failure_or_panic_releases_idle() {
         let a = Admission::default();
