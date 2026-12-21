@@ -1907,6 +1907,7 @@ pub fn set_settings(
             &new,
             expected.as_ref(),
             capabilities(&app),
+            &state.admission,
             |value| settings::save(value).map_err(|e| format!("{e:#}")),
         )?
     };
@@ -1950,6 +1951,7 @@ fn persist_settings_update(
     new: &Settings,
     expected: Option<&Settings>,
     caps: crate::entitlements::Capabilities,
+    admission: &Admission,
     persist: impl FnOnce(&Settings) -> Result<(), String>,
 ) -> Result<Settings, String> {
     if expected.is_some_and(|expected| expected != current) {
@@ -1968,6 +1970,19 @@ fn persist_settings_update(
     dictionary::validate_update(&current.dictionary, &new.dictionary)?;
     keebye_core::snippets::validate(&new.voice_snippets)?;
     validate_premium_change(current, new, caps)?;
+    // Final transcription uses live settings. Reserve the entire transition
+    // against hotkey admission, including starts queued behind a busy worker.
+    // Switching back to a local engine must always remain possible.
+    let _activation =
+        if SttEngineKind::parse(&current.stt_engine) != SttEngineKind::Cloud
+            && SttEngineKind::parse(&new.stt_engine) == SttEngineKind::Cloud
+        {
+            Some(admission.reserve_update().ok_or(
+                "Finish or cancel the current dictation before enabling cloud transcription.",
+            )?)
+        } else {
+            None
+        };
     persist(new)?;
     Ok(std::mem::replace(current, new.clone()))
 }
@@ -3467,6 +3482,58 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn cloud_scope_blocks_activation_until_the_admitted_cycle_finishes() {
+        let pro = crate::entitlements::Capabilities::for_status_with_cloud(Some("pro"), true);
+        let admission = Admission::default();
+        admission.release();
+        let local = Settings::default();
+        let mut current = local.clone();
+        let cloud = Settings {
+            stt_engine: "cloud".into(),
+            ..local.clone()
+        };
+        for cmd in [Cmd::StartRecording, Cmd::StopAndInsert] {
+            assert!(admission.admit(cmd));
+            let result =
+                persist_settings_update(&mut current, &cloud, None, pro, &admission, |_| {
+                    panic!("an active or queued local capture must never be redirected")
+                });
+            assert!(result.unwrap_err().contains("Finish or cancel"));
+            assert_eq!(current, local);
+        }
+        admission.finished(Cmd::StopAndInsert, true);
+        assert!(
+            persist_settings_update(&mut current, &cloud, None, pro, &admission, |_| {
+                assert!(!admission.admit(Cmd::StartRecording));
+                Err("disk full".into())
+            })
+            .is_err()
+        );
+        assert_eq!(current, local);
+        assert!(admission.cycle_idle());
+        persist_settings_update(&mut current, &cloud, None, pro, &admission, |_| {
+            assert!(!admission.admit(Cmd::StartRecording));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(current, cloud);
+        assert!(admission.admit(Cmd::StartRecording));
+        // Revocation and unrelated edits stay available. Re-enabling cloud
+        // would include samples gathered after revocation, so must wait.
+        let mut edited = cloud.clone();
+        edited.auto_gain = !edited.auto_gain;
+        persist_settings_update(&mut current, &edited, None, pro, &admission, |_| Ok(())).unwrap();
+        persist_settings_update(&mut current, &local, None, pro, &admission, |_| Ok(())).unwrap();
+        assert_eq!(current, local);
+        assert!(
+            persist_settings_update(&mut current, &cloud, None, pro, &admission, |_| {
+                panic!("cannot reactivate during the same capture")
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
     fn settings_cas_conflict_preserves_latest_without_validation_or_persistence() {
         let expected = Settings::default();
         let mut latest = expected.clone();
@@ -3479,6 +3546,7 @@ mod premerge_state_tests {
             &stale_edit,
             Some(&expected),
             crate::entitlements::Capabilities::default(),
+            &Admission::default(),
             |_| panic!("conflict must not write"),
         );
         assert!(result.unwrap_err().starts_with("Settings conflict:"));
@@ -3496,6 +3564,7 @@ mod premerge_state_tests {
             &new,
             Some(&expected),
             crate::entitlements::Capabilities::default(),
+            &Admission::default(),
             |_| panic!("invalid entries must not persist")
         )
         .is_err());
@@ -3506,6 +3575,7 @@ mod premerge_state_tests {
             &new,
             Some(&expected),
             crate::entitlements::Capabilities::default(),
+            &Admission::default(),
             |_| Ok(()),
         )
         .unwrap();
@@ -3524,6 +3594,7 @@ mod premerge_state_tests {
             &new,
             Some(&expected),
             crate::entitlements::Capabilities::default(),
+            &Admission::default(),
             |value| {
                 persisted = Some(value.clone());
                 Ok(())
@@ -3561,6 +3632,7 @@ mod premerge_state_tests {
             &new,
             Some(&expected),
             crate::entitlements::Capabilities::default(),
+            &Admission::default(),
             |value| {
                 persisted = Some(value.clone());
                 Ok(())
@@ -3586,11 +3658,20 @@ mod premerge_state_tests {
             &new,
             None,
             caps,
+            &Admission::default(),
             |_| Err("disk full".into())
         )
         .is_err());
         assert_eq!(latest, original);
-        assert!(persist_settings_update(&mut latest, &new, None, caps, |_| Ok(())).is_ok());
+        assert!(persist_settings_update(
+            &mut latest,
+            &new,
+            None,
+            caps,
+            &Admission::default(),
+            |_| Ok(())
+        )
+        .is_ok());
         assert_eq!(latest, new);
     }
 
