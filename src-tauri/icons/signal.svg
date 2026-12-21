@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 96 96" role="img" aria-label="Keebye Signal">
+  <defs>
+    <linearGradient id="topA" x2="0.3" y2="1">
+      <stop stop-color="#154686"/><stop offset="1" stop-color="#081124"/>
+    </linearGradient>
+    <linearGradient id="rimA" x2="0" y2="1">
+      <stop stop-color="#FFFFFF" stop-opacity=".36"/><stop offset=".48" stop-color="#C9E2FF" stop-opacity=".08"/><stop offset="1" stop-color="#96C1FF" stop-opacity=".16"/>
+    </linearGradient>
+  </defs>
+  <path d="M48 1C70 1 81 1 88 8S95 26 95 48 95 81 88 88 70 95 48 95 15 95 8 88 1 70 1 48 1 15 8 8 26 1 48 1Z" fill="url(#topA)" stroke="url(#rimA)" stroke-width="1.25"/>
+  <g transform="translate(14.4 14.4) scale(0.7)">
+  <rect x="2" y="34" width="13" height="28" rx="6.5" fill="#6ABBFF"/>
+  <rect x="22" y="21" width="13" height="54" rx="6.5" fill="#A4D9FF"/>
+  <path d="M49 15V81 M49 53L85 15 M62 40L87 81" fill="none" stroke="#FCFDFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/></g>
+</svg>
