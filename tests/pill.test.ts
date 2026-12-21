@@ -173,3 +173,24 @@ test('a late sample or interrupted input cannot leave a previous recording on th
   state('recording');
   expect(meter()).toEqual(blank);
 });
+
+test.each(['updating', 'transcribing'])('a snapshot-only %s state clears when availability returns', async (phase) => {
+  let current = 'idle';
+  ipc.invoke.mockImplementation(async (cmd) => {
+    if (cmd === 'pipeline_snapshot') return { state: current };
+    if (cmd === 'effective_model_status') return { status: 'ready' };
+    return { available: true, reason: 'ready' };
+  });
+  await boot();
+  current = phase;
+  events['dictation-availability']({ payload: { available: false, reason: 'busy' } });
+  await settle();
+  expect(pill().dataset.state).toBe(phase);
+  // The updater never sends a pill-state event. The session worker may also
+  // have sent idle just before releasing its busy reservation.
+  current = 'idle';
+  events['dictation-availability']({ payload: { available: true, reason: 'ready' } });
+  await settle();
+  expect(pill().dataset.state).toBe('idle');
+  expect(pill().dataset.rest).toBe('mic');
+});

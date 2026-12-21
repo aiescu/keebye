@@ -67,6 +67,7 @@ let recordedAt = 0;
 let lastLevelAt: number | undefined;
 let recordingTimer: number | undefined;
 let pipelineGeneration = 0;
+let liveDictation = false;
 let availabilityGeneration = 0;
 let modelGeneration = 0;
 const RETRY_DELAYS = [250, 750];
@@ -196,6 +197,7 @@ function applyPipeline(state: PipelineState): void {
 const pipelineListening = listenWithRecovery<PipelineState>("pill-state", (event) => {
   ++pipelineGeneration;
   cancelPipelineRetry();
+  liveDictation = event.payload !== "idle" && event.payload !== "loading" && event.payload !== "updating";
   applyPipeline(event.payload);
 });
 
@@ -206,13 +208,13 @@ void listen<{ text: string }>("live-preview", (event) => {
   preview.textContent = pipeline === "recording" ? event.payload.text : "";
 });
 
-// Initialization can release its loading state with only an availability event.
-// Reconcile idle/loading via snapshots, but keep active operations event-driven:
-// an availability notification must not interrupt recording or reset its timer.
+// Initialization, updates and the final release of a busy slot may send only
+// availability events. Resync snapshot-only states on those notifications,
+// while a live dictation's own events always win.
 async function queryPipeline(attempt = 0): Promise<void> {
   const generation = ++pipelineGeneration;
   cancelPipelineRetry();
-  if (pipeline !== "idle" && pipeline !== "loading") return;
+  if (liveDictation) return;
   try {
     // Register the event listener before querying so no live transition is lost.
     await pipelineListening;
@@ -227,7 +229,7 @@ async function queryPipeline(attempt = 0): Promise<void> {
     if (attempt < RETRY_DELAYS.length) {
       pipelineRetryTimer = window.setTimeout(() => {
         pipelineRetryTimer = undefined;
-        if (generation === pipelineGeneration && (pipeline === "idle" || pipeline === "loading")) {
+        if (generation === pipelineGeneration && !liveDictation) {
           void queryPipeline(attempt + 1);
         }
       }, RETRY_DELAYS[attempt]);
