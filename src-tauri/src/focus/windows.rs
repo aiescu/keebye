@@ -19,12 +19,19 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
-use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2, UIA_IsPasswordPropertyId};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation8, IUIAutomation2, IUIAutomationTextPattern, UIA_AriaRolePropertyId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_HasKeyboardFocusPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_IsReadOnlyAttributeId, UIA_ProcessIdPropertyId,
+    UIA_TextPatternId, UIA_ValueIsReadOnlyPropertyId, UIA_CONTROLTYPE_ID, UIA_PROPERTY_ID,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowLongW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ES_PASSWORD,
-    GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindow,
+    GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+    ES_PASSWORD, GA_ROOT, GUITHREADINFO, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
+    GUI_SYSTEMMENUMODE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 fn process_id(hwnd: HWND) -> Option<u32> {
@@ -212,6 +219,7 @@ pub fn activate_assistant(bundle_ids: &[&str]) -> bool {
 struct Focus {
     window: HWND,
     control: HWND,
+    busy: bool,
 }
 
 fn focus() -> Option<Focus> {
@@ -232,6 +240,10 @@ fn focus() -> Option<Focus> {
     Some(Focus {
         window: gui.hwndActive,
         control: gui.hwndFocus,
+        busy: (gui.flags
+            & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE))
+            .0
+            != 0,
     })
 }
 
@@ -267,7 +279,11 @@ fn explicit_bool(value: &VARIANT) -> Option<bool> {
 }
 
 const PROBE_LIMIT_MS: u32 = 150;
-type Reply = mpsc::SyncSender<Option<bool>>;
+enum Probe {
+    Password,
+    AssistantEditor(u32),
+}
+type Job = (Probe, mpsc::SyncSender<Option<bool>>);
 
 fn automation_password(automation: &IUIAutomation2) -> Option<bool> {
     // SAFETY: every COM object stays on the MTA thread. No field value is requested.
@@ -280,7 +296,67 @@ fn automation_password(automation: &IUIAutomation2) -> Option<bool> {
     }
 }
 
-fn automation_thread(requests: mpsc::Receiver<Reply>) {
+fn writable_role(kind: UIA_CONTROLTYPE_ID, role: &str, read_only: Option<bool>) -> bool {
+    (kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId)
+        && (role.is_empty() || role.eq_ignore_ascii_case("textbox"))
+        && read_only == Some(false)
+}
+
+fn safe_editor(
+    expected: u32,
+    actual: u32,
+    property: impl Fn(UIA_PROPERTY_ID) -> Option<bool>,
+) -> bool {
+    actual == expected
+        && property(UIA_IsPasswordPropertyId) == Some(false)
+        && property(UIA_HasKeyboardFocusPropertyId) == Some(true)
+        && property(UIA_IsEnabledPropertyId) == Some(true)
+        && property(UIA_IsOffscreenPropertyId) == Some(false)
+}
+
+fn automation_editor(automation: &IUIAutomation2, pid: u32) -> Option<bool> {
+    // SAFETY: all interfaces remain on the MTA thread. Batch the metadata
+    // into one provider snapshot. Never request a title, value or text.
+    unsafe {
+        let cache = automation.CreateCacheRequest().ok()?;
+        for id in [
+            UIA_ProcessIdPropertyId,
+            UIA_HasKeyboardFocusPropertyId,
+            UIA_IsEnabledPropertyId,
+            UIA_IsOffscreenPropertyId,
+            UIA_IsPasswordPropertyId,
+            UIA_ControlTypePropertyId,
+            UIA_AriaRolePropertyId,
+            UIA_ValueIsReadOnlyPropertyId,
+        ] {
+            cache.AddProperty(id).ok()?;
+        }
+        let field = automation.GetFocusedElementBuildCache(&cache).ok()?;
+        let property = |id| explicit_bool(&field.GetCachedPropertyValueEx(id, true).ok()?);
+        let owner = u32::try_from(field.CachedProcessId().ok()?).ok()?;
+        if !safe_editor(pid, owner, property) {
+            return Some(false);
+        }
+        // Rich Electron composers can expose TextPattern without ValuePattern.
+        // Mixed, unavailable, or non-boolean attributes do not prove writability.
+        let read_only = property(UIA_ValueIsReadOnlyPropertyId).or_else(|| {
+            let pattern: IUIAutomationTextPattern =
+                field.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+            let range = pattern.DocumentRange().ok()?;
+            explicit_bool(&range.GetAttributeValue(UIA_IsReadOnlyAttributeId).ok()?)
+        });
+        let kind = field.CachedControlType().ok()?;
+        let role = field.CachedAriaRole().ok()?.to_string();
+        if !writable_role(kind, &role, read_only) {
+            return Some(false);
+        }
+        // A web view may move between fields without changing native HWND.
+        let current = automation.GetFocusedElement().ok()?;
+        Some(automation.CompareElements(&field, &current).ok()?.as_bool())
+    }
+}
+
+fn automation_thread(requests: mpsc::Receiver<Job>) {
     // SAFETY: a dedicated thread with no UI. Drop all interfaces before balancing
     // the successful initialization, including the S_FALSE case.
     unsafe {
@@ -292,18 +368,22 @@ fn automation_thread(requests: mpsc::Receiver<Reply>) {
         {
             let _ = automation.SetConnectionTimeout(PROBE_LIMIT_MS);
             let _ = automation.SetTransactionTimeout(PROBE_LIMIT_MS);
-            for reply in requests {
-                let _ = reply.send(automation_password(&automation));
+            for (query, reply) in requests {
+                let result = match query {
+                    Probe::Password => automation_password(&automation),
+                    Probe::AssistantEditor(pid) => automation_editor(&automation, pid),
+                };
+                let _ = reply.send(result);
             }
         }
         CoUninitialize();
     }
 }
 
-fn probe_password() -> Option<bool> {
+fn probe(query: Probe) -> Option<bool> {
     // One bounded queue and a private reply channel per request. A late reply
     // cannot validate a later insertion or spawn an unbounded pool of threads.
-    static WORKER: OnceLock<Option<mpsc::SyncSender<Reply>>> = OnceLock::new();
+    static WORKER: OnceLock<Option<mpsc::SyncSender<Job>>> = OnceLock::new();
     let worker = WORKER
         .get_or_init(|| {
             let (send, receive) = mpsc::sync_channel(1);
@@ -315,11 +395,33 @@ fn probe_password() -> Option<bool> {
         })
         .as_ref()?;
     let (reply, result) = mpsc::sync_channel(1);
-    worker.try_send(reply).ok()?;
+    worker.try_send((query, reply)).ok()?;
     result
         .recv_timeout(Duration::from_millis(PROBE_LIMIT_MS.into()))
         .ok()
         .flatten()
+}
+
+/// Run on the activation worker immediately before handing off a draft.
+/// Unknown or changing foreground, process, focus or editor state refuses it.
+pub fn assistant_input_ready(bundle_ids: &[&str]) -> bool {
+    let (Some(target), Some(before)) = (DESTINATION.get(), focus()) else {
+        return false;
+    };
+    if before.busy
+        || before.window != target.window
+        || process_id(before.control) != Some(target.pid)
+        || unsafe { GetAncestor(before.control, GA_ROOT) } != target.window
+        || native_password(before.control)
+        || destination(target.window, bundle_ids) != Some(target)
+    {
+        return false;
+    }
+    probe(Probe::AssistantEditor(target.pid)) == Some(true)
+        && process_id(target.window) == Some(target.pid)
+        && process_id(before.control) == Some(target.pid)
+        && !native_password(before.control)
+        && focus() == Some(before)
 }
 
 /// Cheap native signal for background polling. No cross-process UIA work here.
@@ -333,7 +435,7 @@ pub fn secure_field_focused() -> bool {
     };
     // Ordinary dictation retains native detection on inaccessible providers.
     // A changing target during the cross-process probe always blocks insertion.
-    if native_password(before.control) || probe_password() == Some(true) {
+    if native_password(before.control) || probe(Probe::Password) == Some(true) {
         return true;
     }
     focus() != Some(before) || native_password(before.control)
@@ -431,5 +533,53 @@ mod tests {
         assert_eq!(only_match([].into_iter()), None::<i32>);
         assert_eq!(only_match([4].into_iter()), Some(4));
         assert_eq!(only_match([4, 8].into_iter()), None);
+    }
+
+    #[test]
+    fn editor_must_be_writable_and_must_not_be_a_search_box_or_button() {
+        use windows::Win32::UI::Accessibility::UIA_ButtonControlTypeId;
+        assert!(writable_role(UIA_EditControlTypeId, "", Some(false)));
+        assert!(writable_role(
+            UIA_DocumentControlTypeId,
+            "textbox",
+            Some(false)
+        ));
+        assert!(!writable_role(UIA_EditControlTypeId, "textbox", Some(true)));
+        assert!(!writable_role(UIA_EditControlTypeId, "textbox", None));
+        assert!(!writable_role(
+            UIA_EditControlTypeId,
+            "searchbox",
+            Some(false)
+        ));
+        assert!(!writable_role(
+            UIA_ButtonControlTypeId,
+            "textbox",
+            Some(false)
+        ));
+    }
+
+    #[test]
+    fn focused_editor_needs_explicit_safe_flags_and_the_same_process() {
+        let flags = [
+            (UIA_IsPasswordPropertyId, false),
+            (UIA_HasKeyboardFocusPropertyId, true),
+            (UIA_IsEnabledPropertyId, true),
+            (UIA_IsOffscreenPropertyId, false),
+        ];
+        let property = |id| flags.iter().find(|(key, _)| id == *key).map(|p| p.1);
+        assert!(safe_editor(5, 5, property));
+        assert!(!safe_editor(5, 6, property));
+        for (flag, expected) in flags {
+            assert!(!safe_editor(5, 5, |id| if id == flag {
+                None
+            } else {
+                property(id)
+            }));
+            assert!(!safe_editor(5, 5, |id| if id == flag {
+                Some(!expected)
+            } else {
+                property(id)
+            }));
+        }
     }
 }
