@@ -18,6 +18,7 @@ import {
   LANGUAGES, MODIFIER_CODES, OTHER_PREFIX, PRESETS, USE_CASES,
   keycapsFor, matchesLanguage, practiceExample, type Keycap, type PresetHotkey,
 } from "./onboarding-data";
+import { wireSpelling } from "./onboarding-spelling";
 import { splitWords } from "./motion";
 import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
 import type { CustomHotkey, PermissionsStatus, Settings } from "./settings-types";
@@ -48,7 +49,7 @@ function note(text: string): void { $("ob-note").textContent = text; }
 // Re-read before every write so this window only changes the fields it owns,
 // and serialize writes so two quick saves cannot race each other.
 let writes: Promise<unknown> = Promise.resolve();
-function saveChange(mutate: (s: Settings) => void | false, opts: { quiet?: boolean } = {}): Promise<boolean> {
+function saveChange(mutate: (s: Settings) => void | false, opts: { quiet?: boolean; onError?: (message: string) => void } = {}): Promise<boolean> {
   const result = writes.then(async () => {
     try {
       const fresh = await invoke<Settings>("get_settings");
@@ -59,6 +60,7 @@ function saveChange(mutate: (s: Settings) => void | false, opts: { quiet?: boole
       return true;
     } catch (e) {
       if (opts.quiet) console.warn("keebye onboarding: optional save failed", e);
+      else if (opts.onError) opts.onError(uiError(e));
       else note(`Could not save: ${uiError(e)}. Try again.`);
       // Show what is really saved (another window may have changed it).
       try { current = await invoke<Settings>("get_settings"); } catch { /* keep the last known values */ }
@@ -302,6 +304,14 @@ function wireUseCases(): void {
     </label></li>`).join("");
   const other = saved.find(entry => entry.startsWith(OTHER_PREFIX));
   if (other) $<HTMLInputElement>("use-other").value = other.slice(OTHER_PREFIX.length);
+  wireSpelling($("spell"), async pair => {
+    lockProfile(true);
+    let error: string | undefined;
+    try {
+      await saveChange(s => { s.dictionary.push(pair); }, { onError: message => { error = message; } });
+    } finally { lockProfile(false); }
+    return error;
+  });
   specs.use = profileStep("use_cases", () => {
     const chosen = [...document.querySelectorAll<HTMLInputElement>("#use-list input:checked")].map(input => input.value);
     const text = $<HTMLInputElement>("use-other").value.trim();

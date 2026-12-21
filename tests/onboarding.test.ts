@@ -344,6 +344,99 @@ describe("languages and use cases", () => {
   });
 });
 
+describe("optional onboarding spelling", () => {
+  const save = () => $<HTMLButtonElement>("#spell-save");
+  const input = (part: "heard" | "written", value: string) => {
+    const field = $<HTMLInputElement>("#spell-" + part);
+    field.value = value;
+    field.dispatchEvent(new Event("input"));
+  };
+  const preview = async () => { vi.advanceTimersByTime(150); await settle(); };
+  beforeEach(async () => {
+    backend.onboarding_step = 2;
+    perms = { microphone: true, accessibility: true };
+    overrides.preview_correction = () => ["", ""];
+    await boot();
+    $<HTMLDetailsElement>("#spell").open = true;
+  });
+
+  it("requires a preview and an explicit save, leaving the clipboard and model alone", async () => {
+    input("heard", " key by ");
+    input("written", "Keebye");
+    expect(save().disabled).toBe(true);
+    expect(calls).not.toContain("preview_correction");
+    await preview();
+    expect(ipc.invoke).toHaveBeenCalledWith("preview_correction", { text: "key by", heard: "key by", written: "Keebye" });
+    expect(save().disabled).toBe(false);
+    expect($("#spell-preview").textContent).toMatch(/key by.*Keebye/);
+    $("#spell-written").dispatchEvent(new KeyboardEvent("keydown", { code: "Enter" }));
+    await clickNext();
+    expect(visibleStep()).toBe("shortcut");
+    expect(backend.dictionary).toEqual([]);
+    expect(calls).not.toContain("copy_to_clipboard");
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("discards late results and keeps the new validation error visible", async () => {
+    let finish!: (value: string[]) => void;
+    overrides.preview_correction = () => new Promise(resolve => { finish = resolve; });
+    input("heard", "key by"); input("written", "Keebye"); await preview();
+    input("heard", "?");
+    overrides.preview_correction = () => { throw "Use a word or phrase without enclosing punctuation."; };
+    await preview();
+    finish(["", ""]); await settle();
+    expect(save().disabled).toBe(true);
+    expect($("#spell-preview").textContent).toMatch(/without enclosing punctuation/);
+    expect(writes).toHaveLength(0);
+    $("#spell-clear").click();
+    expect($<HTMLInputElement>("#spell-heard").value).toBe("");
+    expect($<HTMLInputElement>("#spell-written").value).toBe("");
+    expect($("#spell-preview").textContent).not.toMatch(/punctuation/);
+  });
+
+  it("saves against fresh settings, treats the preview as text and resets only on success", async () => {
+    input("heard", " key by ");
+    input("written", "<Keebye>");
+    await preview();
+    expect($("#spell-preview").querySelector("keebye")).toBeNull();
+    backend.dictionary.push(["github", "GitHub"]);
+    backend.history_enabled = false;
+    save().click(); save().click(); await settle();
+    expect(writes).toHaveLength(1);
+    expect(backend.dictionary).toEqual([["github", "GitHub"], ["key by", "<Keebye>"]]);
+    expect(backend.history_enabled).toBe(false);
+    expect($<HTMLInputElement>("#spell-heard").value).toBe("");
+    expect(save().disabled).toBe(true);
+    expect($("#spell-preview").textContent).toContain("Saved to Dictionary");
+    expect(next().disabled).toBe(false);
+  });
+
+  it("keeps a rejected duplicate editable and blocks navigation only while saving", async () => {
+    input("heard", "key by"); input("written", "Keebye"); await preview();
+    let fail!: (e: string) => void;
+    overrides.set_settings = () => new Promise((_res, reject) => { fail = reject; });
+    save().click(); await settle();
+    expect(next().disabled).toBe(true);
+    expect($<HTMLButtonElement>("#ob-back").disabled).toBe(true);
+    fail("This phrase already has a replacement. Edit it in Dictionary."); await settle();
+    expect($("#spell-preview").textContent).toMatch(/already has a replacement/);
+    expect($<HTMLInputElement>("#spell-written").value).toBe("Keebye");
+    expect(next().disabled).toBe(false);
+    expect(save().disabled).toBe(false);
+    expect(backend.dictionary).toEqual([]);
+  });
+
+  it("rechecks an autofilled value before allowing a save", async () => {
+    input("heard", "key by"); input("written", "Keebye"); await preview();
+    $<HTMLInputElement>("#spell-written").value = "Changed";
+    save().click(); await settle();
+    expect(writes).toHaveLength(0);
+    expect(save().disabled).toBe(true);
+    await preview();
+    expect($("#spell-preview").textContent).toContain("Changed");
+  });
+});
+
 describe("shortcut", () => {
   it("saves a preset chip and the Hold/Tap mode", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
