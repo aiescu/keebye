@@ -151,4 +151,44 @@ mod tests {
         assert!(request_options("EN-US", true).is_err());
         assert!(!request_options("en-US", false).unwrap().translate);
     }
+
+    /// Generate or copy tests/fixtures/stt_eval WAVs, then run with
+    /// KEEBYE_CANARY_DIR pointing to the local v2 int8 model. The same loaded
+    /// model must switch both ways without carrying over the previous target.
+    #[test]
+    #[ignore = "requires local Canary weights and the four Romanian speech fixtures"]
+    fn canary_translates_romanian_to_english() -> anyhow::Result<()> {
+        let model = std::env::var("KEEBYE_CANARY_DIR")?;
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stt_eval");
+        let settings = Arc::new(Mutex::new(Settings {
+            stt_language: "ro-RO".into(),
+            ..Settings::default()
+        }));
+        let mut engine = CanaryOrt::load(Path::new(&model), settings.clone())?;
+        for (id, source, english) in [
+            ("ro01", "mâine", "tomorrow"),
+            ("ro02", "vineri", "friday"),
+            ("ro07", "săptămâna", "week"),
+            ("ro09", "parc", "park"),
+        ] {
+            let mut reader = hound::WavReader::open(fixtures.join(format!("{id}.wav")))?;
+            assert_eq!(reader.spec().sample_rate, 16_000);
+            assert_eq!(reader.spec().channels, 1);
+            let pcm = reader.samples::<i16>().collect::<Result<Vec<_>, _>>()?;
+            let pcm = keebye_core::gain::normalize(&pcm);
+            for (translate, expected) in [(false, source), (true, english)] {
+                settings.lock().unwrap().translate_to_english = translate;
+                let text = engine.transcribe(&pcm)?;
+                assert_eq!(engine.translated(), translate);
+                assert!(
+                    text.to_lowercase().contains(expected),
+                    "{id}: expected {expected} in {text}"
+                );
+            }
+        }
+        settings.lock().unwrap().stt_language = "auto".into();
+        assert!(engine.transcribe(&[]).is_err());
+        assert!(!engine.translated());
+        Ok(())
+    }
 }
