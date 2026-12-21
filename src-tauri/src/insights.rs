@@ -208,6 +208,7 @@ fn gb(bytes: u64) -> u64 {
 fn engine_label(engine: &str) -> &'static str {
     match engine {
         "parakeet_fp32" => "Parakeet — Max (FP32)",
+        "parakeet_int8_202612" => "Parakeet — December 2026 (Int8)",
         "canary" => "Canary — Multilingual (Int8)",
         "native" => "Native (Apple Speech)",
         _ => "Parakeet — Standard (Int8)",

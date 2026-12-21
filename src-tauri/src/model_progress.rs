@@ -127,6 +127,7 @@ pub fn model_name(kind: SttEngineKind) -> &'static str {
     match kind {
         SttEngineKind::Native => "native",
         SttEngineKind::Parakeet(Precision::Int8) => "parakeet_int8",
+        SttEngineKind::Parakeet(Precision::Int8Dec2026) => "parakeet_int8_202612",
         SttEngineKind::Parakeet(Precision::Fp32) => "parakeet_fp32",
         SttEngineKind::Canary => "canary",
         SttEngineKind::Cloud => "cloud",

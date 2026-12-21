@@ -2417,8 +2417,8 @@ fn with_dir_suffix(base: &std::path::Path, suffix: &str) -> PathBuf {
 /// Resolve the STT model directory for a specific `precision`, shared by the STT
 /// loader and the onboarding/launch/download-on-save downloader so the model
 /// lands exactly where the engine looks for it. The int8 default keeps the
-/// historical `models/parakeet-v3` layout; fp32 lands in the `-fp32` sibling so
-/// both variants can coexist and neither download clobbers the other.
+/// historical `models/parakeet-v3` layout. Other exports live in sibling
+/// directories to avoid overwriting cached models.
 pub fn model_dir_for(precision: Precision) -> PathBuf {
     let base = base_model_dir();
     match precision.dir_suffix() {
@@ -3282,6 +3282,30 @@ mod premerge_state_tests {
         assert!(!skip_history_for_isolated_auth(true, false));
         assert!(!skip_history_for_isolated_auth(false, true));
         assert!(!skip_history_for_isolated_auth(false, false));
+    }
+
+    #[test]
+    fn updated_parakeet_is_free_and_keeps_the_original_model_intact() {
+        let key = "parakeet_int8_202612";
+        let kind = requested_download_kind(key, false, false).unwrap();
+        assert_eq!(effective_engine(key, false), kind);
+        assert_eq!(crate::model_progress::model_name(kind), key);
+        let dir = model_dir_for_kind(kind).unwrap();
+        assert_ne!(dir, model_dir_for(Precision::Int8));
+        assert_ne!(dir, model_dir_for(Precision::Fp32));
+        assert_eq!(dir, with_dir_suffix(&base_model_dir(), "2026-12"));
+        let bundle = kind.download_manifest().unwrap();
+        assert_eq!(
+            bundle.files.iter().map(|f| f.size).sum::<u64>(),
+            660_162_990
+        );
+        assert!(bundle.files.iter().all(|f| f
+            .url
+            .contains("/resolve/2b137ccbd5ba5421c1e1391a227af0ab94a9beb5/")));
+        assert!(!selected_download_active(
+            &dir,
+            Some(&model_dir_for(Precision::Int8))
+        ));
     }
 
     #[test]

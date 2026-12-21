@@ -62,7 +62,7 @@ pub struct ParakeetOrt {
 impl ParakeetOrt {
     /// Load the Parakeet v3 model from `model_dir` at the requested precision.
     ///
-    /// For [`Precision::Int8`], `model_dir` must contain
+    /// For either int8 export, `model_dir` must contain
     /// `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`,
     /// `nemo128.onnx`, and `vocab.txt`. For [`Precision::Fp32`] it must contain
     /// the unsuffixed `encoder-model.onnx` (+ its `encoder-model.onnx.data`
@@ -80,7 +80,7 @@ impl ParakeetOrt {
         // Keebye's own TDT decoder (stt::parakeet_tdt) over the same ONNX
         // files: int8 picks the `.int8.onnx` pair, fp32 the unsuffixed one.
         let model =
-            TdtParakeet::load(model_dir, precision == Precision::Int8).with_context(|| {
+            TdtParakeet::load(model_dir, precision != Precision::Fp32).with_context(|| {
                 format!(
                     "loading Parakeet {precision:?} model from {}",
                     model_dir.display()

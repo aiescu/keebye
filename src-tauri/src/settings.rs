@@ -121,12 +121,9 @@ pub struct Settings {
     /// turn off to A/B the raw capture level.
     #[serde(default = "default_true")]
     pub auto_gain: bool,
-    /// STT engine selection: `"native"` (Apple Speech — reserved for Pass B,
-    /// currently stubbed), `"parakeet_int8"` (default, quantized, ~640 MB), or
-    /// `"parakeet_fp32"` (full precision, ~2.4 GB, potentially more accurate).
-    /// Selecting a not-yet-downloaded Parakeet variant triggers a background
-    /// model download; `"native"` downloads nothing. Replaces the legacy
-    /// `stt_precision` setting (migrated on load — see [`migrate_legacy_engine`]).
+    /// `parakeet_int8` is the default. The alternative `parakeet_int8_202612`
+    /// and `parakeet_fp32` bundles have separate directories. Saving a choice
+    /// does not by itself start a download. See [`migrate_legacy_engine`].
     #[serde(default = "default_stt_engine")]
     pub stt_engine: String,
     /// Final polish stage: `"rule_based"` (default — the zero-dependency

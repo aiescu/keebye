@@ -46,36 +46,36 @@ pub struct ModelManifest {
     pub files: Vec<ModelFile>,
 }
 
-/// STT model precision. Selects which Parakeet ONNX artifact set to fetch and
-/// load: the small quantized default, or the full-precision variant.
+/// Parakeet precision and export. The two int8 bundles have the same file
+/// names but different weights, so they also need distinct identities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Precision {
     /// Quantized (int8) — the shipped default: ~670 MB, fast on CPU.
     Int8,
+    /// Alternative int8 export from December 2026. A separate download
+    /// keeps the original available offline when switching between them.
+    Int8Dec2026,
     /// Full precision (fp32) — ~2.5 GB (external-data weights), slower, may
     /// transcribe more accurately. Opt-in for A/B testing.
     Fp32,
 }
 
 impl Precision {
-    /// Directory-name suffix used to keep the two precision variants side by
+    /// Directory-name suffix used to keep model variants side by
     /// side on disk (`None` for the default int8 layout).
     pub fn dir_suffix(self) -> Option<&'static str> {
         match self {
             Precision::Int8 => None,
+            Precision::Int8Dec2026 => Some("2026-12"),
             Precision::Fp32 => Some("fp32"),
         }
     }
 }
 
 /// The speech engine selected by [`crate::settings::Settings::stt_engine`].
-///
-/// Pass A ships the three Parakeet precisions; `Native` (Apple Speech) is a
-/// reserved slot for Pass B — selecting it downloads nothing and errors cleanly
-/// at transcribe time rather than crashing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SttEngineKind {
-    /// Apple Speech (native macOS). Reserved for Pass B; not yet implemented.
+    /// Apple Speech (native macOS).
     Native,
     /// Local Parakeet-TDT v3 ONNX at the given precision.
     Parakeet(Precision),
@@ -92,15 +92,14 @@ impl SttEngineKind {
     /// Map the persisted `stt_engine` string to an engine kind, defaulting to the
     /// shipped `parakeet_int8` for any unrecognized value.
     ///
-    /// Note: `parakeet_fp16` is accepted for forward-compatibility but maps to
-    /// int8 — the upstream `istupakov/parakeet-tdt-0.6b-v3-onnx` repo does not
-    /// publish fp16 artifacts, so no fp16 menu option is offered.
+    /// `parakeet_fp16` still maps to int8. Mixed precision is not exposed here.
     pub fn parse(s: &str) -> SttEngineKind {
         match s {
             "native" => SttEngineKind::Native,
             "canary" => SttEngineKind::Canary,
             "cloud" => SttEngineKind::Cloud,
             "parakeet_fp32" => SttEngineKind::Parakeet(Precision::Fp32),
+            "parakeet_int8_202612" => SttEngineKind::Parakeet(Precision::Int8Dec2026),
             _ => SttEngineKind::Parakeet(Precision::Int8),
         }
     }
@@ -327,6 +326,43 @@ pub fn default_manifest() -> ModelManifest {
     }
 }
 
+/// Keep the entire export together. The encoder, joint decoder and mel
+/// preprocessor all changed in this revision.
+pub fn december_manifest() -> ModelManifest {
+    const BASE: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/2b137ccbd5ba5421c1e1391a227af0ab94a9beb5";
+    let file = |name: &str, size, hash: &str| ModelFile {
+        url: format!("{BASE}/{name}"),
+        rel_path: name.to_string(),
+        sha256: hash.to_string(),
+        size,
+    };
+    ModelManifest {
+        name: "parakeet-tdt-0.6b-v3-onnx-2026-12".into(),
+        files: vec![
+            file(
+                "encoder-model.int8.onnx",
+                636_386_400,
+                "e8d4ad9e39f32d3fa75d7b688bd125fb9e4e471f84ef633254d8407982c80642",
+            ),
+            file(
+                "decoder_joint-model.int8.onnx",
+                23_543_873,
+                "d72f8bc415771d70a03ce0bc5cb4d585ea1affb38d6c8177b44552915e5863b6",
+            ),
+            file(
+                "nemo128.onnx",
+                138_778,
+                "52a876971ab68a567d3654ae5790234601146ca2808381204e00fdc5b99a3c07",
+            ),
+            file(
+                "vocab.txt",
+                93_939,
+                "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            ),
+        ],
+    }
+}
+
 /// Manifest for the full-precision (fp32) build of
 /// `istupakov/parakeet-tdt-0.6b-v3-onnx`. Unlike int8, the fp32 encoder stores
 /// its weights in an external-data sidecar (`encoder-model.onnx.data`, ~2.4 GB)
@@ -383,6 +419,7 @@ pub fn default_manifest_fp32() -> ModelManifest {
 pub fn manifest_for(precision: Precision) -> ModelManifest {
     match precision {
         Precision::Int8 => default_manifest(),
+        Precision::Int8Dec2026 => december_manifest(),
         Precision::Fp32 => default_manifest_fp32(),
     }
 }
@@ -568,6 +605,7 @@ mod tests {
     fn model_urls_pin_the_revision_that_matches_the_checksums() {
         for bundle in [
             default_manifest(),
+            december_manifest(),
             default_manifest_fp32(),
             canary_manifest(),
             default_llm_manifest(),
