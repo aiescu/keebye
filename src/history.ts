@@ -1,7 +1,7 @@
 // Dictation-history window. Lists saved dictations (newest first) from the local
 // SQLite store via IPC, with search, per-row copy/delete, and a two-click
 // "Clear all". Refreshes live when the session records a new dictation
-// (`history-updated`). Text only — audio is never stored server-side or locally.
+// (`history-updated`). History rows contain text and metadata only.
 
 import { correctionButton } from "./correction";
 import { appName } from "./app-name";

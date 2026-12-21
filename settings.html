@@ -62,7 +62,7 @@
                 <p id="home-history-message" class="recent-empty" data-kind="loading">Loading today’s dictations…</p>
                 <button type="button" id="home-history-retry" class="pill-button" hidden>Try again</button>
               </div>
-              <p id="home-history-note" class="today-note">Saved on this device. Audio is never stored.</p>
+              <p id="home-history-note" class="today-note">History saves text on this device and discards the audio.</p>
             </section>
             <aside class="talk-hint spot" aria-labelledby="home-talk-title">
               <h2 id="home-talk-title">Talk to AI Factory</h2>
@@ -326,7 +326,7 @@
           <section class="group" aria-labelledby="permissions-title">
             <div class="group-head"><h2 id="permissions-title" class="group-title">Permissions</h2><button id="permissions-retry" type="button" class="quiet">Check again</button></div>
             <div class="group-list">
-              <div class="set-row permission-row"><div class="set-copy"><span class="set-label">Microphone</span><p class="hint">Hear your voice</p></div><span id="permission-mic-state" class="permission-state" data-state="unknown">Checking…</span><button id="permission-mic" type="button" class="pill-button">Allow microphone</button></div>
+              <div class="set-row permission-row"><div class="set-copy"><span class="set-label">Microphone</span><p class="hint">While active, the mic keeps a rolling half-second of audio in memory. Dictation includes that lead-in.</p></div><span id="permission-mic-state" class="permission-state" data-state="unknown">Checking…</span><button id="permission-mic" type="button" class="pill-button">Allow microphone</button></div>
               <div class="set-row permission-row"><div class="set-copy"><span class="set-label">Accessibility</span><p class="hint">Insert text into your apps</p></div><span id="permission-ax-state" class="permission-state" data-state="unknown">Checking…</span><button id="permission-ax" type="button" class="pill-button">Allow Accessibility</button></div>
               <p id="permissions-status" class="hint" role="status">Checking permissions…</p>
             </div>

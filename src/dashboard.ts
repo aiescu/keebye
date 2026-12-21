@@ -21,8 +21,9 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
   byId("home-hotkey").textContent = failed ? "—" : formatHotkey(settings);
   byId("home-instruction").textContent = !failed && settings.dictation_mode === "tap"
     ? "Tap your key in any text field, speak, then tap again." : "Hold your key in any text field and speak.";
-  byId("home-history-note").textContent = !failed && !settings.history_enabled
-    ? "History is paused. Dictations saved earlier stay here." : "Saved on this device. Audio is never stored.";
+  byId("home-history-note").textContent = failed ? "Could not check whether history is enabled."
+    : settings.history_enabled ? "History saves text on this device and discards the audio."
+    : "History is paused. Dictations saved earlier stay here.";
   renderTalkHint(failed ? null : settings);
 }
 
