@@ -1031,8 +1031,11 @@ impl Dispatcher for AppDispatcher {
                 Some("Factory".to_string()),
             );
         }
-        if !s.factory_target || !s.factory_tasks {
+        if !s.factory_target {
             return Err("Turn on Factory in Keebye to review your task.".into());
+        }
+        if s.factory_destination != settings::FactoryDestination::Tasks {
+            return Err("Open the selected desktop assistant to receive a draft.".into());
         }
         if !capabilities(&self.app).ai_factory {
             return Err(crate::factory_tasks::TASKS_NEED_PRO.into());
@@ -1527,11 +1530,11 @@ impl AppState {
         lock_settings(&self.settings)
     }
 
-    /// Whether voice tasks are on: Send to Factory and its tasks option.
-    /// Read by `factory_tasks` before it polls for status.
     pub(crate) fn voice_tasks_on(&self) -> bool {
-        let s = lock_settings(&self.settings);
-        s.factory_target && s.factory_tasks
+        self.settings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .factory_target
     }
 
     /// The most a voice task may do without a second confirmation.
@@ -1775,19 +1778,27 @@ fn persist_settings_update(
     dictionary::validate_update(&current.dictionary, &new.dictionary)?;
     keebye_core::snippets::validate(&new.voice_snippets)?;
     validate_premium_change(current, new, caps)?;
-    // Final transcription uses live settings. Reserve the entire transition
-    // against hotkey admission, including starts queued behind a busy worker.
-    // Switching back to a local engine must always remain possible.
-    let _activation =
-        if SttEngineKind::parse(&current.stt_engine) != SttEngineKind::Cloud
-            && SttEngineKind::parse(&new.stt_engine) == SttEngineKind::Cloud
-        {
-            Some(admission.reserve_update().ok_or(
-                "Finish or cancel the current dictation before enabling cloud transcription.",
-            )?)
-        } else {
-            None
-        };
+    // The trigger is latched at key-down. Never change its destination or
+    // transcription mode behind the user's back between key-down and paste.
+    // Cloud consent and the handoff switch can always be revoked immediately.
+    let old_engine = SttEngineKind::parse(&current.stt_engine);
+    let next_engine = SttEngineKind::parse(&new.stt_engine);
+    let leaving_cloud = old_engine == SttEngineKind::Cloud && next_engine != SttEngineKind::Cloud;
+    let changes_speech = old_engine != next_engine
+        || current.stt_language != new.stt_language
+        || current.translate_to_english != new.translate_to_english
+        || current.languages != new.languages;
+    let changes_target = new.factory_target
+        && (!current.factory_target
+            || current.factory_destination != new.factory_destination
+            || current.task_agent != new.task_agent);
+    let _reservation = if changes_target || (changes_speech && !leaving_cloud) {
+        Some(admission.reserve_update().ok_or(
+            "Finish or cancel the current dictation before changing its language, model or destination.",
+        )?)
+    } else {
+        None
+    };
     persist(new)?;
     Ok(std::mem::replace(current, new.clone()))
 }
@@ -3314,6 +3325,52 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn a_recording_cannot_change_assistants_or_language_mid_sentence() {
+        let pro = crate::entitlements::Capabilities::for_status(Some("pro"));
+        let admission = Admission::default();
+        admission.release();
+        let mut current = Settings {
+            factory_target: true,
+            ..Default::default()
+        };
+        assert!(admission.admit(Cmd::StartRecording));
+        for change in [
+            Settings {
+                factory_destination: settings::FactoryDestination::Claude,
+                ..current.clone()
+            },
+            Settings {
+                task_agent: "claude".into(),
+                ..current.clone()
+            },
+            Settings {
+                stt_language: "ro".into(),
+                ..current.clone()
+            },
+            Settings {
+                stt_engine: "canary".into(),
+                ..current.clone()
+            },
+            Settings {
+                languages: vec!["ro".into()],
+                ..current.clone()
+            },
+        ] {
+            let err = persist_settings_update(&mut current, &change, None, pro, &admission, |_| {
+                panic!("unexpected write")
+            });
+            assert!(err.unwrap_err().contains("Finish or cancel"));
+        }
+        let disabled = Settings {
+            factory_target: false,
+            ..current.clone()
+        };
+        persist_settings_update(&mut current, &disabled, None, pro, &admission, |_| Ok(()))
+            .unwrap();
+        assert!(!current.factory_target);
+    }
+
+    #[test]
     fn cloud_scope_blocks_activation_until_the_admitted_cycle_finishes() {
         let pro = crate::entitlements::Capabilities::for_status_with_cloud(Some("pro"), true);
         let admission = Admission::default();
@@ -3459,12 +3516,14 @@ mod premerge_state_tests {
         new.use_cases = vec!["coding".into()];
         new.onboarding_step = 2;
         let mut persisted = None;
+        let admission = Admission::default();
+        admission.release();
         persist_settings_update(
             &mut latest,
             &new,
             Some(&expected),
             crate::entitlements::Capabilities::default(),
-            &Admission::default(),
+            &admission,
             |value| {
                 persisted = Some(value.clone());
                 Ok(())

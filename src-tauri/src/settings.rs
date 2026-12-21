@@ -94,6 +94,17 @@ pub fn hotkey_platform() -> keebye_core::custom_hotkey::Platform {
     }
 }
 
+/// Only an explicit desktop choice can move text into another app. Older
+/// profiles always open the task review screen, even with Factory enabled.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FactoryDestination {
+    #[default]
+    Tasks,
+    ChatGpt,
+    Claude,
+}
+
 /// User-configurable dictation settings, persisted verbatim as JSON.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -168,12 +179,9 @@ pub struct Settings {
     /// applies when a terminal app is frontmost (see `terminal`). Default on.
     #[serde(default = "default_true")]
     pub terminal_mode: bool,
-    /// Voice tasks: with Send to Factory on, the Factory gesture composes a
-    /// task (project, agent, wording) and shows it for confirmation instead of
-    /// dropping an idea. Needs a Factory that offers the tasks scope; without
-    /// one the gesture falls back to an idea. Default off.
+    /// Routing for the additional shortcut. This never changes ordinary dictation.
     #[serde(default)]
-    pub factory_tasks: bool,
+    pub factory_destination: FactoryDestination,
     /// The most a voice task may do without a second confirmation:
     /// `"read"`, `"edit"` or `"edit_pr"`. Default `"edit"`.
     #[serde(default = "default_task_autonomy_cap")]
@@ -196,9 +204,7 @@ pub struct Settings {
     /// git branch and Factory projects. Default on.
     #[serde(default = "default_true")]
     pub recognition_hints: bool,
-    /// Send to Factory: when on, holding [`Settings::factory_modifier`] with the
-    /// hotkey sends the transcript to the owner's local Aiescu Factory instead of
-    /// pasting it. Off by default — the modifier is then ignored entirely.
+    /// Enable the separate assistant gesture. Off by default.
     #[serde(default)]
     pub factory_target: bool,
     /// Modifier that selects Send to Factory; one of
@@ -352,7 +358,7 @@ impl Default for Settings {
             insert_mode: "paste".to_string(),
             factory_target: false,
             terminal_mode: true,
-            factory_tasks: false,
+            factory_destination: FactoryDestination::Tasks,
             task_autonomy_cap: default_task_autonomy_cap(),
             easy_start_tasks: default_easy_start_tasks(),
             agents_can_ask: false,
@@ -503,6 +509,12 @@ fn parse_or_default(bytes: &[u8]) -> Settings {
     migrate_legacy_engine(&mut value);
     // A malformed added field must not reset a user's unrelated preferences.
     if let Some(object) = value.as_object_mut() {
+        if object.get("factory_destination").is_some_and(|value| {
+            serde_json::from_value::<FactoryDestination>(value.clone()).is_err()
+        }) {
+            object.remove("factory_destination");
+            object.insert("factory_target".into(), serde_json::Value::Bool(false));
+        }
         let invalid = object.get("custom_hotkey").is_some_and(|v| {
             !v.is_null()
                 && serde_json::from_value::<CustomHotkey>(v.clone())
@@ -650,6 +662,37 @@ mod tests {
         let json = serde_json::to_vec(&d).expect("serialize default");
         let back: Settings = serde_json::from_slice(&json).expect("deserialize default");
         assert_eq!(d, back);
+    }
+
+    #[test]
+    fn legacy_factory_and_unknown_routes_never_enable_cross_app_paste() {
+        let mut v = serde_json::to_value(Settings::default()).unwrap();
+        v["factory_target"] = serde_json::json!(true);
+        v["factory_tasks"] = serde_json::json!(false);
+        v["history_enabled"] = serde_json::json!(false);
+        v.as_object_mut().unwrap().remove("factory_destination");
+        let s = parse_or_default(&serde_json::to_vec(&v).unwrap());
+        assert_eq!(s.factory_destination, FactoryDestination::Tasks);
+        assert!(s.factory_target && !s.history_enabled);
+        assert_eq!(
+            serde_json::to_value(s).unwrap()["factory_destination"],
+            "tasks"
+        );
+        for dest in ["chatgpt", "claude", "tasks", "unrecognized"] {
+            v["factory_destination"] = serde_json::json!(dest);
+            let restored = parse_or_default(&serde_json::to_vec(&v).unwrap());
+            assert!(!restored.history_enabled);
+            if dest == "unrecognized" {
+                assert!(!restored.factory_target);
+                assert_eq!(restored.factory_destination, FactoryDestination::Tasks);
+            } else {
+                assert!(restored.factory_target);
+                assert_eq!(
+                    serde_json::to_value(restored).unwrap()["factory_destination"],
+                    dest
+                );
+            }
+        }
     }
 
     #[test]

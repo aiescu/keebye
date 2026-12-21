@@ -83,6 +83,8 @@ export interface Settings {
   /** Send to AI Factory: holding `factory_modifier` with the hotkey sends the
    * transcript to AI Factory instead of pasting. Default off. */
   factory_target: boolean;
+  /** Desktop destinations receive a draft only. Older profiles open review. */
+  factory_destination?: "tasks" | "chatgpt" | "claude";
   /** Modifier that selects Send to Factory. Default `"Option"`. */
   factory_modifier: FactoryModifier;
   /** Which local agent AI Factory runs tasks on: `"auto"` (default: the one
