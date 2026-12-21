@@ -269,7 +269,25 @@
           <section class="group" aria-labelledby="settings-speech">
             <h2 id="settings-speech" class="group-title">Speech</h2>
             <div class="group-list">
-              <div class="set-row"><div class="set-copy"><label for="stt-engine">Speech engine</label><p class="hint" id="engine-hint" role="status"></p><p class="hint" id="system-profile" hidden></p></div><div class="set-control"><select id="stt-engine" aria-label="Speech engine"><option value="native">Native (Apple Speech) · no download</option><option value="parakeet_int8">Parakeet Standard · ~640 MB</option><option value="parakeet_fp32">Parakeet Max · ~2.4 GB</option><option value="canary">Canary Multilingual · Pro · ~1 GB</option><option value="cloud">Cloud · Pro · sends your audio to Keebye</option></select><button id="engine-download" type="button" class="pill-button" hidden></button></div></div>
+              <div class="set-row engine-row">
+                <div class="set-copy">
+                  <label for="stt-engine">Speech engine</label>
+                  <p class="hint" id="engine-build-hint"></p>
+                  <p class="hint" id="engine-hint" role="status"></p>
+                  <p class="hint" id="system-profile" hidden></p>
+                </div>
+                <div class="set-control">
+                  <select id="stt-engine" aria-describedby="engine-build-hint engine-hint">
+                    <option value="native">Native (Apple Speech) · no download</option>
+                    <option value="parakeet_int8">Parakeet Standard · ~640 MB</option>
+                    <option value="parakeet_int8_202612">Parakeet · Dec 2026 · ~630 MB</option>
+                    <option value="parakeet_fp32">Parakeet Max · ~2.4 GB</option>
+                    <option value="canary">Canary Multilingual · Pro · ~1 GB</option>
+                    <option value="cloud">Cloud · Pro · sends your audio to Keebye</option>
+                  </select>
+                  <button id="engine-download" type="button" class="pill-button" aria-describedby="engine-hint" hidden></button>
+                </div>
+              </div>
               <div class="set-row stack"><div class="set-copy"><span class="set-label" id="languages-label">Languages you speak</span><p class="hint">Pick every language you dictate in.</p></div><div id="language-chips" class="chip-picker" role="group" aria-labelledby="languages-label"></div></div>
               <div id="canary-options" hidden>
                 <div class="set-row"><div class="set-copy"><label for="stt-language">Canary language</label><p class="hint">The language Canary listens for.</p></div><select id="stt-language"><option value="en">English</option><option value="ro">Romanian</option><option value="bg">Bulgarian</option><option value="hr">Croatian</option><option value="cs">Czech</option><option value="da">Danish</option><option value="nl">Dutch</option><option value="et">Estonian</option><option value="fi">Finnish</option><option value="fr">French</option><option value="de">German</option><option value="el">Greek</option><option value="hu">Hungarian</option><option value="it">Italian</option><option value="lv">Latvian</option><option value="lt">Lithuanian</option><option value="mt">Maltese</option><option value="pl">Polish</option><option value="pt">Portuguese</option><option value="ru">Russian</option><option value="sk">Slovak</option><option value="sl">Slovenian</option><option value="es">Spanish</option><option value="sv">Swedish</option><option value="uk">Ukrainian</option></select></div>
@@ -317,7 +335,7 @@
               <div id="account-signed-in" class="set-row" hidden><div class="set-copy"><span id="account-email" class="set-label"></span><span id="account-plan" class="plan-badge"></span></div><div class="set-control"><button id="upgrade" type="button" class="primary" hidden>Upgrade to Pro</button><button id="sign-out" type="button" class="pill-button">Sign out</button></div></div>
               <div id="account-signed-out" class="set-row" hidden><p class="hint">Not signed in. Dictation is paused until you sign in.</p><button id="sign-in" type="button" class="primary">Sign in…</button></div>
               <dl class="plan-features" aria-label="Features and limits">
-                <div><dt>Free</dt><dd>Local dictation. No monthly word or minute quota. Native and both Parakeet models, dictionary, voice snippets and standard cleanup.</dd></div>
+                <div><dt>Free</dt><dd>Local dictation. No monthly word or minute quota. Native and all Parakeet models, dictionary, voice snippets and standard cleanup.</dd></div>
                 <div><dt>Pro adds</dt><dd>AI Factory on Claude Code and Codex, Terminal mode, agent voice tools, Canary multilingual speech and local AI polish. Pro access needs an online check at least every 7 days.</dd></div>
                 <div><dt>All plans</dt><dd>5-minute safety cap per recording · 100 snippets · 30-day history. Snippet phrases: 120 characters; expansions: 10,000.</dd></div>
               </dl>

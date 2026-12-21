@@ -188,6 +188,89 @@ test.each([false, true])("fresh baseline renders after no-op or rejected save (r
   expect(el("#history-enabled").checked).toBe(true);
   expect(writes).toHaveLength(reject ? 1 : 0);
 });
+test("the December build is a free, separate opt-in and switching back preserves other settings", async () => {
+  (events["auth-state-changed"] as Function)({ payload: { authenticated: true, user: null, entitlement: { status: "free" }, capabilities: { canary: false, localLlm: false } } });
+  const build = "parakeet_int8_202612";
+  const selector = el("#stt-engine");
+  expect(selector.value).toBe("parakeet_int8");
+  expect(el(`option[value="${build}"]`).disabled).toBe(false);
+  expect(el(`option[value="${build}"]`).textContent).toMatch(/Parakeet.*Dec 2026.*630 MB/);
+  backend.dictionary = [["key", "Keebye"]];
+  const before = structuredClone(backend);
+  change("#stt-engine", build); await settle();
+  expect(ipc.invoke).toHaveBeenCalledWith("set_settings", { expected: before, new: { ...before, stt_engine: build } });
+  expect(ipc.invoke).not.toHaveBeenCalledWith("start_model_download");
+  expect(el("#engine-download").hidden).toBe(true);
+  expect(el("#engine-hint").textContent).toBe("Model ready.");
+  expect(selector.getAttribute("aria-describedby")).toContain("engine-build-hint");
+  expect(el("#engine-build-hint").textContent).toMatch(/free on-device.*separate.*switch back.*Standard/i);
+  change("#stt-engine", "parakeet_int8"); await settle();
+  expect(backend).toEqual(before);
+  expect(el("#engine-build-hint").textContent).toBe("");
+});
+test("a pending engine save cannot start a download for Standard or take its stale status", async () => {
+  models = []; events["model-download-done"](); await settle();
+  models[0].resolve({ status: "missing" }); await settle();
+  const button = el("#engine-download");
+  expect(button.textContent).toContain("640 MB");
+  saveGate = deferred(); change("#stt-engine", "parakeet_int8_202612"); await settle();
+  button.click(); await settle();
+  expect(ipc.invoke).not.toHaveBeenCalledWith("start_model_download");
+  saveGate.resolve(); await settle();
+  models[1].resolve({ status: "missing" }); await settle();
+  expect(button.hidden).toBe(false);
+  expect(button.disabled).toBe(false);
+  expect(button.textContent).toContain("630 MB");
+});
+test("December download shows selected model progress, error, retry and completion", async () => {
+  const build = "parakeet_int8_202612";
+  const original = ipc.invoke.getMockImplementation()!;
+  let status: { status: string; pct?: number; message?: string } = { status: "error" };
+  ipc.invoke.mockImplementation((cmd, args) => {
+    if (cmd === "model_status") return Promise.resolve({ model: build, ...status });
+    if (cmd === "start_model_download") { status = { status: "downloading", pct: 18 }; return Promise.resolve(); }
+    return original(cmd, args);
+  });
+  change("#stt-engine", build); await settle();
+  const button = el("#engine-download");
+  button.click(); await settle();
+  expect(button.disabled).toBe(true);
+  expect(el("#engine-hint").textContent).toContain("18%");
+  status = { status: "error", message: "Model not downloaded." };
+  (events["model-download-error"] as Function)({ payload: { model: build, message: "Download interrupted." } }); await settle();
+  expect(button.disabled).toBe(false);
+  expect(button.textContent).toMatch(/Retry.*630 MB/);
+  expect(el("#engine-hint").textContent).toContain("Download interrupted.");
+  (events["model-download-error"] as Function)({ payload: { model: "parakeet_int8", message: "Standard failed." } }); await settle();
+  expect(el("#engine-hint").textContent).toContain("Download interrupted.");
+  button.click(); await settle();
+  status = { status: "ready" };
+  (events["model-download-done"] as Function)({ payload: { model: build } }); await settle();
+  expect(button.hidden).toBe(true);
+  expect(el("#engine-hint").textContent).toBe("Model ready.");
+});
+test("a busy speech download can be retried and an external selection requires a refresh", async () => {
+  const original = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation((cmd, args) => {
+    if (cmd === "model_status") return Promise.resolve({ model: backend.stt_engine, status: "error" });
+    if (cmd === "start_model_download") return Promise.reject("Another speech model is downloading.");
+    return original(cmd, args);
+  });
+  change("#stt-engine", "parakeet_int8_202612"); await settle();
+  const button = el("#engine-download");
+  button.click(); await settle();
+  expect(button.disabled).toBe(false);
+  expect(button.textContent).toMatch(/Retry.*630 MB/);
+  expect(el("#engine-hint").textContent).toContain("Another speech model is downloading.");
+  backend.stt_engine = "parakeet_int8";
+  events["model-status"](); await settle();
+  expect(button.hidden).toBe(true);
+  expect(el("#settings-retry").hidden).toBe(false);
+  el("#settings-retry").click(); await settle();
+  expect(el("#stt-engine").value).toBe("parakeet_int8");
+  expect(button.textContent).toMatch(/Download model.*640 MB/);
+  expect(el("#engine-build-hint").textContent).toBe("");
+});
 test("old model response cannot overwrite native engine state", async () => {
   models = []; events["model-download-done"](); await settle();
   change("#stt-engine", "native"); await settle();
@@ -568,7 +651,7 @@ test('Vocabulary navigation preserves both unsaved editor drafts', async () => {
 test('Account distinguishes Free features and app-wide snippet limits', () => {
   const text = el('.plan-features').textContent;
   expect(text).toContain('Local dictation'); expect(text).toContain('No monthly word or minute quota');
-  expect(text).toContain('Native and both Parakeet'); expect(text).toContain('Pro adds');
+  expect(text).toContain('Native and all Parakeet'); expect(text).toContain('Pro adds');
   expect(text).toContain('All plans'); expect(text).toContain('100 snippets');
   expect(text).toContain('5-minute safety cap per recording'); expect(text).toContain('30-day history');
 });

@@ -266,6 +266,10 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .set-copy .hint { max-width: 62ch; }
 .set-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .set-row select { width: 230px; min-height: 32px; padding: 4px 10px; font-size: 13px; background: var(--raised); border-radius: var(--radius-sm); }
+.engine-row { flex-wrap: wrap; }
+.engine-row .set-copy { flex-basis: 210px; overflow-wrap: anywhere; }
+.engine-row .set-control { width: min(100%, 252px); margin-left: auto; }
+.engine-row select { width: 100%; }
 .set-row > p { margin: 0; flex: 1; }
 .group-list > p.hint, .group-list > #account-loading, .group-list > #permissions-status, .group-list > #account-verification { margin: 0; padding: 10px 16px; }
 #canary-options > .set-row { border-top: 1px solid var(--hairline); }

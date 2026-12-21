@@ -39,8 +39,9 @@ export interface Settings {
   auto_gain: boolean;
   /** STT engine: `"native"` (Apple Speech — free, on-device, no download;
    * single system-locale language only), `"parakeet_int8"` (default, ~640 MB),
-   * `"parakeet_fp32"` (~2.4 GB), or `"canary"` (~1 GB, multilingual with an
-   * explicit language pin + optional translate-to-English). A missing
+   * `"parakeet_int8_202612"` (optional December 2026 build, ~630 MB),
+   * `"parakeet_fp32"` (~2.4 GB), `"cloud"`, or `"canary"` (~1 GB, multilingual
+   * with an explicit language pin + optional translate-to-English). A missing
    * model requires the explicit Download button; `native` never downloads. */
   stt_engine: string;
   /** Final polish stage: `"rule_based"` (default) or `"local_llm"` (on-device

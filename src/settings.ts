@@ -94,6 +94,7 @@ const CLOUD_HINT =
 /** Approximate download sizes, shown on the engine's Download button. */
 const ENGINE_SIZES: Record<string, string> = {
   parakeet_int8: "~640 MB",
+  parakeet_int8_202612: "~630 MB",
   parakeet_fp32: "~2.4 GB",
   canary: "~1 GB",
 };
@@ -674,6 +675,9 @@ function wirePerApp(): void {
 function renderSttEngine(): void {
   (document.getElementById("stt-engine") as HTMLSelectElement).value =
     pending.stt_engine;
+  document.getElementById("engine-build-hint")!.textContent = pending.stt_engine === "parakeet_int8_202612"
+    ? "This free on-device build installs separately. You can switch back to Parakeet Standard anytime."
+    : "";
   (document.getElementById("stt-language") as HTMLSelectElement).value =
     pending.stt_language;
   (document.getElementById("translate-english") as HTMLInputElement).checked =
@@ -687,14 +691,18 @@ function renderSttEngine(): void {
  * Reflect whether the selected engine's model is on disk.
  *
  * Selecting an engine only records the choice — it never starts a download.
- * That separation is what makes saving on every change safe: the Save button
- * existed precisely because a dropdown pick used to kick off a 640 MB–2.4 GB
- * fetch. Downloading is now this button.
+ * The download command targets the saved selection, so wait for both the
+ * settings write and the model status before offering that action.
  */
 let modelStateGeneration = 0;
+// Idle status only describes the missing model. Keep the specific reason for
+// the last failed download until that model is retried or becomes available.
+let downloadFailure: { engine: string; message: string } | null = null;
 async function renderEngineModelState(): Promise<void> {
   const generation = ++modelStateGeneration;
   const engine = pending.stt_engine;
+  const select = document.getElementById("stt-engine") as HTMLSelectElement;
+  if (select.value !== engine) return;
   const hint = document.getElementById("engine-hint") as HTMLElement;
   const btn = document.getElementById("engine-download") as HTMLButtonElement;
   if (engine === "native") {
@@ -707,40 +715,64 @@ async function renderEngineModelState(): Promise<void> {
     btn.hidden = true;
     return;
   }
-  const status = await invoke<{ status: string; pct?: number; message?: string }>("model_status").catch(
+  const status = await invoke<{ status: string; model?: string; pct?: number; message?: string }>("model_status").catch(
     () => null,
   );
   if (generation !== modelStateGeneration || engine !== pending.stt_engine) return;
+  if (status?.model && status.model !== engine) {
+    btn.hidden = true;
+    hint.textContent = "The speech engine changed in another window. Reload settings to check the selected model.";
+    document.getElementById("settings-retry")!.hidden = false;
+    return;
+  }
   const ready = status?.status === "ready";
   const downloading = status?.status === "downloading";
+  if ((ready || downloading) && downloadFailure?.engine === engine) downloadFailure = null;
+  const failure = downloadFailure?.engine === engine ? downloadFailure.message : undefined;
   btn.hidden = ready || (engine === "canary" && !capabilities.canary);
   btn.disabled = downloading;
-  btn.textContent = `${downloading ? "Downloading" : status ? "Download model" : "Retry download"} (${ENGINE_SIZES[engine] ?? "size unknown"})`;
+  btn.textContent = `${downloading ? "Downloading" : failure || !status ? "Retry download" : "Download model"} (${ENGINE_SIZES[engine] ?? "size unknown"})`;
   hint.textContent = ready ? "Model ready." : downloading
     ? `Downloading speech model… ${status?.pct === undefined ? "" : `${status.pct}%`}`
-    : status?.message ?? (status ? "Model unavailable. Download to start or retry." : "Could not check model. Retry or select another engine.");
-
+    : failure ?? status?.message ?? (status ? "Model unavailable. Download to start or retry." : "Could not check model. Retry or select another engine.");
 }
 
 function wireSttEngine(): void {
   const select = document.getElementById("stt-engine") as HTMLSelectElement;
+  const download = document.getElementById("engine-download") as HTMLButtonElement;
   select.addEventListener("change", () => {
     const value = select.value;
     if (value === "canary" && !capabilities.canary) { renderAll(); return; }
     if (value === "cloud" && !capabilities.cloudStt) { renderAll(); return; }
+    ++modelStateGeneration;
+    download.hidden = download.disabled = true;
+    document.getElementById("engine-build-hint")!.textContent = "";
+    document.getElementById("engine-hint")!.textContent = "Checking speech model…";
     void apply((s) => (s.stt_engine = value));
   });
 
-  const download = document.getElementById(
-    "engine-download",
-  ) as HTMLButtonElement;
-  download.addEventListener("click", () => {
+  download.addEventListener("click", async () => {
+    const engine = pending.stt_engine;
+    if (download.hidden || select.value !== engine) return;
     download.disabled = true;
-    void invoke("start_model_download").then(() => renderEngineModelState()).catch(e => { download.disabled = false; flash(`Could not download: ${uiError(e)}`, true); });
+    downloadFailure = null;
+    try { await invoke("start_model_download"); }
+    catch (e) { downloadFailure = { engine, message: `Could not download: ${uiError(e)}` }; }
+    void renderEngineModelState();
   });
-  // The pill drives the download; mirror its completion here.
+  // Older backends sent untagged events. Always query authoritative state
+  // for those instead of guessing which download succeeded or failed.
   for (const name of ["model-download-done", "model-download-error", "model-progress", "model-status"]) {
-    void listen(name, () => { void renderEngineModelState(); void renderPolishModelState(); });
+    void listen<{ model?: string; message?: string }>(name, event => {
+      const model = event?.payload?.model;
+      if (!model || model === pending.stt_engine) {
+        if (model && name === "model-download-error") {
+          downloadFailure = { engine: model, message: event.payload.message || "Download failed." };
+        }
+        void renderEngineModelState();
+      }
+      if (!model || model === "local_llm") void renderPolishModelState();
+    });
   }
 
   const language = document.getElementById("stt-language") as HTMLSelectElement;
