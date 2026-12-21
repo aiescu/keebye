@@ -29,8 +29,9 @@ const valid = (draft: Draft) => draft && typeof draft.id === "string" && isDesti
 
 /** An explicit desktop handoff always rechecks the persisted target natively.
  * No global Enter key or transcript-bearing event is needed. */
-export function createFactory(apply: Apply) {
+export function createFactory(apply: Apply, hasWork: () => boolean) {
   let current: Settings | undefined;
+  let offNote: HTMLElement | null = null;
   let owner: string | null = null;
   let generation = 0;
   let deadline: ReturnType<typeof setTimeout> | null = null;
@@ -49,6 +50,7 @@ export function createFactory(apply: Apply) {
   }
 
   function clearDrafts(): void {
+    dismissOffNote();
     generation++;
     lifetime++;
     sending = false;
@@ -225,10 +227,54 @@ export function createFactory(apply: Apply) {
     }
   }
 
+  function dismissOffNote(): void {
+    offNote?.remove();
+    offNote = null;
+  }
+
+  // Turning off Factory also terminates runs. Require an explicit action
+  // if any pending work or private drafts would be lost.
+  function confirmOff(toggle: HTMLInputElement): void {
+    toggle.checked = true;
+    dismissOffNote();
+    const inSettings = toggle.id === "factory-target";
+    const note = document.createElement(inSettings ? "li" : "section");
+    offNote = note;
+    note.id = "factory-off-note";
+    note.setAttribute("role", "group");
+    note.setAttribute("aria-labelledby", "factory-off-explain");
+    const explain = document.createElement("p");
+    explain.id = "factory-off-explain";
+    explain.textContent = "Turning off Factory stops active tasks and clears drafts and task history. Existing file edits stay.";
+    const keep = button("Keep on");
+    keep.id = "factory-off-keep";
+    const stop = button("Turn off Factory");
+    stop.id = "factory-off-confirm";
+    const close = () => {
+      if (offNote !== note) return false;
+      dismissOffNote();
+      toggle.focus({ preventScroll: true });
+      return true;
+    };
+    keep.onclick = close;
+    note.onkeydown = event => {
+      if (event.key === "Escape") { event.preventDefault(); close(); }
+    };
+    stop.onclick = () => { if (close()) void change(s => { s.factory_target = false; }); };
+    note.append(explain, keep, stop);
+    toggle.closest(inSettings ? ".int-row" : ".factory-head")!.after(note);
+    keep.focus();
+  }
+
   function wire(): void {
     for (const id of switches) input(id).addEventListener("change", () => {
       const on = input(id).checked;
       if (input(id).disabled || (on && !isDestination(mode()))) return;
+      if (!on && (drafts.length || sending || prompt().value.trim() || [...typed.values()].some(t => t.trim()) || hasWork())) {
+        confirmOff(input(id));
+        return;
+      }
+      dismissOffNote();
       void change(s => { s.factory_target = on; });
     });
     for (const radio of radios()) radio.addEventListener("change", () => {
@@ -257,6 +303,7 @@ export function createFactory(apply: Apply) {
     const enabled = next.factory_target && !current?.factory_target;
     if (current?.factory_target && !next.factory_target) clearDrafts();
     if (mode() !== next.factory_destination) {
+      dismissOffNote();
       // Never carry an edited draft to a different recipient.
       if (isDestination(mode())) typed.set(mode()!, prompt().value);
       prompt().value = typed.get(next.factory_destination ?? "tasks") ?? "";

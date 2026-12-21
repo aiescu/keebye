@@ -1346,5 +1346,10 @@ export function createTasks(apply: Apply) {
     else stopPolling();
   }
 
-  return { wire, render, viewOpened, setAccount };
+  function hasWork(): boolean {
+    return !!waitingDraft || card.phase !== "empty" || !!el<HTMLTextAreaElement>("task-input").value.trim()
+      || !!jobs?.some(active);
+  }
+
+  return { wire, render, viewOpened, setAccount, hasWork };
 }

@@ -535,6 +535,10 @@ test("disabling Factory removes voice recovery and a new sign-in forgets typed d
   await boot();
   expect(el("draft-recovery").hidden).toBe(false);
   el("draft-enabled").click(); await settle();
+  expect(backend.factory_target).toBe(true);
+  expect(el("draft-recovery").hidden).toBe(false);
+  el("factory-off-confirm").click(); await settle();
+  expect(backend.factory_target).toBe(false);
   expect(el("draft-recovery").hidden).toBe(true);
   expect(el("unsent-list").textContent).not.toContain("For one account");
   replies.factory_drafts = () => [];
@@ -545,6 +549,40 @@ test("disabling Factory removes voice recovery and a new sign-in forgets typed d
   writeDraft("Current login");
   events["auth-state-changed"]({ payload: { authenticated:false, session_revision: 3 } }); await settle();
   expect(el("desktop-prompt").value).toBe("Current login");
+});
+
+test("a running task requires an explicit stop before disabling Factory from either switch", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  replies.tasks_list = () => [{ id:"job", label:"Fix parser", project:"parser", task:"Add tests",
+    state:"running", updated_at:new Date().toISOString(), summary:null, question:null }];
+  await boot();
+  for (const id of ["factory-target", "draft-enabled"]) {
+    el(id).click(); await settle();
+    expect(el("factory-off-note").textContent).toMatch(/stop|cancel/i);
+    expect(el(id).checked).toBe(true);
+    expect(backend.factory_target).toBe(true);
+    expect(document.activeElement?.id).toBe("factory-off-keep");
+    el("factory-off-keep").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.activeElement?.id).toBe(id);
+    expect(backend.factory_target).toBe(true);
+    expect(el("factory-off-note")).toBeNull();
+  }
+  el("draft-enabled").click(); await settle();
+  el("factory-off-confirm").click(); await settle();
+  expect(backend.factory_target).toBe(false);
+  expect(el("factory-off-note")).toBeNull();
+});
+
+test("a signed-out draft confirmation cannot disable a new user's shortcut", async () => {
+  backend.factory_destination = "chatgpt";
+  await boot();
+  writeDraft("About to leave");
+  el("factory-target").click(); await settle();
+  const confirm = el("factory-off-confirm");
+  events["auth-state-changed"]({ payload: { authenticated:false, session_revision: 3 } }); await settle();
+  expect(el("factory-off-note")).toBeNull();
+  confirm.click(); await settle();
+  expect(backend.factory_target).toBe(true);
 });
 
 test("a signing-out user never sees drafts from a slow recovery response", async () => {

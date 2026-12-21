@@ -183,7 +183,7 @@ function apply(mutate: (s: Settings) => void): Promise<boolean> {
 
 const snippets = createSnippetEditor(apply);
 const tasks = createTasks(apply);
-const factory = createFactory(apply);
+const factory = createFactory(apply, tasks.hasWork);
 const openPricing = (): void => {
   void invoke("auth_open_site", { path: "/#pricing" }).catch(e => flash(`Could not open Pro: ${uiError(e)}`, true));
 };
