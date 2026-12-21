@@ -11,6 +11,7 @@ interface Draft {
   destination: Destination;
   text: string;
   reason: string;
+  expires_in_ms?: number;
 }
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (label: string, style = "quiet") => {
@@ -32,30 +33,43 @@ export function createFactory(apply: Apply) {
   let current: Settings | undefined;
   let owner: string | null = null;
   let generation = 0;
-  let polling: ReturnType<typeof setTimeout> | null = null;
+  let deadline: ReturnType<typeof setTimeout> | null = null;
+  let lifetime = 0;
   let sending = false;
   let saving = false;
-  let drafts: Draft[] = [];
-  const edits = new Map<string, string>();
-  const messages = new Map<string, string>();
+  let drafts: Array<Draft & { expiresAt: number }> = [];
   const prompt = () => el<HTMLTextAreaElement>("desktop-prompt");
   const mode = () => current?.factory_destination;
 
   function setAccount(account: string | null): void {
     if (owner === account) return;
-    generation++;
     owner = account;
+    clearDrafts();
+    if (owner && current?.factory_target) void recover(true);
+  }
+
+  function clearDrafts(): void {
+    generation++;
+    lifetime++;
+    sending = false;
     typed.clear();
-    edits.clear();
-    messages.clear();
     drafts = [];
-    if (polling !== null) clearTimeout(polling);
-    polling = null;
     prompt().value = "";
     el("desktop-status").textContent = "";
     renderDrafts();
-    refreshControls();
-    if (owner) void recover(true);
+  }
+
+  // The backend owns the lifetime. Expire the visible copy too, without
+  // polling or repeatedly transferring transcripts over IPC.
+  function scheduleExpiry(): void {
+    if (deadline !== null) clearTimeout(deadline);
+    deadline = null;
+    if (!drafts.length) return;
+    const next = Math.min(...drafts.map(d => d.expiresAt));
+    deadline = setTimeout(() => {
+      drafts = drafts.filter(d => d.expiresAt > Date.now());
+      renderDrafts();
+    }, Math.max(0, next - Date.now()));
   }
 
   function refreshControls(): void {
@@ -66,6 +80,11 @@ export function createFactory(apply: Apply) {
       || !isDestination(destination) || destination === "tasks";
     el<HTMLButtonElement>("desktop-copy").disabled = !hasText;
     el("draft-desktop").dataset.sending = String(sending);
+    prompt().readOnly = sending;
+    for (const field of document.querySelectorAll<HTMLTextAreaElement>("#unsent-list textarea")) {
+      field.readOnly = sending;
+    }
+    for (const dismiss of document.querySelectorAll<HTMLButtonElement>("#unsent-list [data-dismiss]")) dismiss.disabled = sending;
     for (const radio of radios()) radio.disabled = sending || saving || !isDestination(destination);
     for (const id of switches) input(id).disabled = saving || (!current?.factory_target && !isDestination(destination));
     el<HTMLButtonElement>("draft-quick").disabled = saving || sending;
@@ -79,12 +98,11 @@ export function createFactory(apply: Apply) {
     if (sending || saving || !owner || !text.trim() || !current?.factory_target ||
         !isDestination(destination) || destination === "tasks" ||
         (draft && draft.destination !== destination)) return;
-    const account = owner;
+    const epoch = lifetime;
     sending = true;
     const show = (message: string) => {
       if (!draft) el("desktop-status").textContent = message;
       else {
-        messages.set(draft.id, message);
         const status = el("draft-msg-" + draft.id);
         if (status) status.textContent = message;
       }
@@ -93,31 +111,27 @@ export function createFactory(apply: Apply) {
     show("Opening " + destinations[destination] + "…");
     try {
       const result = await invoke<string>("factory_paste", { destination, text, draftId: draft?.id ?? null });
-      if (account !== owner) return;
+      if (epoch !== lifetime) return;
       if (draft) {
+        generation++;
         drafts = drafts.filter(d => d.id !== draft.id);
-        edits.delete(draft.id);
-        messages.delete(draft.id);
         renderDrafts();
       }
-      el("desktop-status").textContent = result;
+      if (mode() === destination) el("desktop-status").textContent = result;
     } catch (error) {
-      if (account === owner) show(typeof error === "string" ? error : "Select the message box, then try again or copy the draft.");
+      if (epoch === lifetime && mode() === destination) show(typeof error === "string" ? error : "Select the message box, then try again or copy the draft.");
     } finally {
-      sending = false;
-      refreshControls();
+      if (epoch === lifetime) { sending = false; refreshControls(); }
     }
   }
 
   async function discard(id: string): Promise<void> {
-    const account = owner;
+    const epoch = lifetime;
     try {
       await invoke("factory_discard", { id });
-      if (owner !== account) return;
+      if (epoch !== lifetime) return;
       generation++;
       drafts = drafts.filter(d => d.id !== id);
-      edits.delete(id);
-      messages.delete(id);
       renderDrafts();
     } catch {
       const status = el("draft-msg-" + id);
@@ -126,6 +140,7 @@ export function createFactory(apply: Apply) {
   }
 
   function renderDrafts(): void {
+    scheduleExpiry();
     const list = el("unsent-list");
     el("draft-recovery").hidden = !drafts.length;
     const existing = new Map(Array.from(list.children, n => [n.id, n]));
@@ -143,8 +158,8 @@ export function createFactory(apply: Apply) {
       const text = document.createElement("textarea");
       text.id = title.htmlFor;
       text.rows = 3;
-      text.value = edits.get(draft.id) ?? draft.text;
-      text.addEventListener("input", () => edits.set(draft.id, text.value));
+      // Existing elements keep their own edits and caret across refreshes.
+      text.value = draft.text;
       const row = document.createElement("div");
       row.className = "row";
       if (draft.destination !== "tasks") {
@@ -156,12 +171,12 @@ export function createFactory(apply: Apply) {
       const copy = button("Copy");
       copy.onclick = async () => confirmCopied(copy, await copyText(text.value));
       const dismiss = button("Dismiss");
+      dismiss.dataset.dismiss = "";
       dismiss.onclick = () => void discard(draft.id);
       const message = document.createElement("p");
       message.className = "hint";
       message.id = "draft-msg-" + draft.id;
       message.setAttribute("role", "status");
-      message.textContent = messages.get(draft.id) ?? "";
       row.append(copy, dismiss, message);
       item.append(title, reason, text, row);
       list.append(item);
@@ -171,20 +186,18 @@ export function createFactory(apply: Apply) {
   }
 
   async function recover(open: boolean): Promise<void> {
-    if (!owner) return;
+    if (!owner || !current?.factory_target) return;
     const request = ++generation;
+    const requestedAt = Date.now();
     try {
       const pending = await invoke<Draft[]>("factory_drafts");
       if (request !== generation || !Array.isArray(pending)) return;
-      drafts = pending.filter(valid);
-      const live = new Set(drafts.map(draft => draft.id));
-      for (const map of [edits, messages]) for (const key of map.keys()) if (!live.has(key)) map.delete(key);
+      const max = 15 * 60_000;
+      drafts = pending.filter(valid).map(draft => ({
+        ...draft, expiresAt: requestedAt + Math.min(max, draft.expires_in_ms ?? max),
+      })).filter(d => d.expiresAt > Date.now());
       renderDrafts();
-      if (polling !== null) clearTimeout(polling);
-      polling = null;
       if (!drafts.length) return;
-      // Only a live, unclaimed draft needs expiry checks.
-      polling = setTimeout(() => void recover(false), 30_000);
       if (open) {
         el("tab-factory").click();
         el("draft-recovery").scrollIntoView?.({ block: "nearest" });
@@ -241,6 +254,8 @@ export function createFactory(apply: Apply) {
   }
 
   function render(next: Settings): void {
+    const enabled = next.factory_target && !current?.factory_target;
+    if (current?.factory_target && !next.factory_target) clearDrafts();
     if (mode() !== next.factory_destination) {
       // Never carry an edited draft to a different recipient.
       if (isDestination(mode())) typed.set(mode()!, prompt().value);
@@ -248,6 +263,7 @@ export function createFactory(apply: Apply) {
       el("desktop-status").textContent = "";
     }
     current = next;
+    if (enabled && owner) void recover(true);
     const dest = next.factory_destination;
     const known = isDestination(dest);
     const desktop = known && dest !== "tasks";

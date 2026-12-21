@@ -27,8 +27,12 @@ pub struct Draft {
     reason: String,
     #[serde(skip)]
     account: u64,
-    #[serde(skip)]
+    #[serde(rename = "expires_in_ms", serialize_with = "remaining")]
     since: Instant,
+}
+
+fn remaining<S: serde::Serializer>(since: &Instant, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u64(EXPIRY.saturating_sub(since.elapsed()).as_millis() as u64)
 }
 
 #[derive(Default)]
@@ -53,6 +57,13 @@ impl Drafts {
                 queue.pop_front();
             }
         });
+    }
+
+    fn expire(&self, now: Instant) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|d| now.saturating_duration_since(d.since) < EXPIRY);
     }
 
     pub(crate) fn clear(&self) {
@@ -184,6 +195,13 @@ pub(crate) fn dispatch(
             text: text.to_owned(),
             since: Instant::now(),
         });
+        // Expire the native copy even if the dashboard is never opened.
+        // The timer captures no transcript and cannot purge a newer session.
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(EXPIRY).await;
+            handle.state::<Drafts>().expire(Instant::now());
+        });
         crate::windows::show_settings_deferred(app);
         let _ = app.emit_to(DASHBOARD, "factory-draft-ready", ());
         return Ok("Review your draft in Keebye".into());
@@ -286,16 +304,22 @@ mod tests {
         drafts.update(1, now, |q| {
             assert_eq!(q.len(), MAX_DRAFTS);
             assert_eq!(q[0].id, "1");
-            assert!(serde_json::to_value(&q[0])
-                .unwrap()
-                .get("account")
-                .is_none());
+            let value = serde_json::to_value(&q[0]).unwrap();
+            assert!(value.get("account").is_none());
+            assert!(value.get("since").is_none());
+            assert!(value["expires_in_ms"].as_u64().unwrap() <= EXPIRY.as_millis() as u64);
         });
         let saved = drafts.update(1, now, |q| q[0].clone());
         assert!(drafts.update(2, now, |q| q.is_empty()));
         drafts.keep(saved.clone());
         assert!(drafts.update(1, now + EXPIRY, |q| q.is_empty()));
-        drafts.keep(saved);
+        drafts.keep(saved.clone());
+        drafts.keep(Draft {
+            since: now + Duration::from_secs(2),
+            ..saved
+        });
+        drafts.expire(now + EXPIRY);
+        assert_eq!(drafts.0.lock().unwrap().len(), 1);
         drafts.clear();
         assert!(drafts.update(1, now, |q| q.is_empty()));
     }

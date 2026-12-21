@@ -457,6 +457,62 @@ test("recovery fetches drafts only from the dashboard command and retries edited
   expect(el("draft-recovery").hidden).toBe(true);
 });
 
+test("the native deadline removes even an edited draft without polling or persisting it", async () => {
+  vi.useFakeTimers();
+  try {
+    Object.assign(backend, {factory_destination:"chatgpt"});
+    replies.factory_drafts = () => [{ id:"short", destination:"chatgpt", reason:"Missing field", text:"Original", expires_in_ms: 750 }];
+    await boot();
+    const before = calls("factory_drafts").length;
+    el("draft-text-short").value = "private revision";
+    await vi.advanceTimersByTimeAsync(749);
+    expect(el("draft-text-short").value).toBe("private revision");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(document.getElementById("draft-text-short")).toBeNull();
+    expect(calls("factory_drafts")).toHaveLength(before);
+    expect(el("draft-recovery").hidden).toBe(true);
+  } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+});
+
+test("a successful retry invalidates a recovery already in flight and keeps edits frozen while sending", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  const draft = { id:"held", destination:"chatgpt", reason:"Select the message box.", text:"Original" };
+  replies.factory_drafts = () => [draft];
+  await boot();
+  let resolve!: (value: unknown) => void;
+  let sent!: (value: string) => void;
+  replies.factory_drafts = () => new Promise(done => { resolve = done; });
+  replies.factory_paste = () => new Promise<string>(done => { sent = done; });
+  events["factory-draft-ready"]({ payload: null }); await settle();
+  const field = el("draft-text-held");
+  field.value = "Only this version"; field.dispatchEvent(new Event("input"));
+  document.querySelector<HTMLButtonElement>("[data-retry-draft]")!.click(); await settle();
+  expect(field.readOnly).toBe(true);
+  sent("Review in ChatGPT"); await settle();
+  resolve([draft]); await settle();
+  expect(el("draft-recovery").hidden).toBe(true);
+  expect(el("unsent-list").childElementCount).toBe(0);
+});
+
+test("disabling Factory removes voice recovery and a new sign-in forgets typed drafts for the same address", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  const draft = { id:"held", destination:"chatgpt", reason:"Missing field", text:"For one account" };
+  replies.factory_drafts = () => [draft];
+  await boot();
+  expect(el("draft-recovery").hidden).toBe(false);
+  el("draft-enabled").click(); await settle();
+  expect(el("draft-recovery").hidden).toBe(true);
+  expect(el("unsent-list").textContent).not.toContain("For one account");
+  replies.factory_drafts = () => [];
+  events["auth-state-changed"]({ payload: { ...auth("free",FREE), session_revision: 3 } }); await settle();
+  writeDraft("For this login only");
+  events["auth-state-changed"]({ payload: { ...auth("free",FREE), session_revision: 4 } }); await settle();
+  expect(el("desktop-prompt").value).toBe("");
+  writeDraft("Current login");
+  events["auth-state-changed"]({ payload: { authenticated:false, session_revision: 3 } }); await settle();
+  expect(el("desktop-prompt").value).toBe("Current login");
+});
+
 test("a signing-out user never sees drafts from a slow recovery response", async () => {
   let resolve!: (v: unknown) => void;
   replies.factory_drafts = () => new Promise(done => { resolve = done; });
