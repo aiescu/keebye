@@ -277,6 +277,7 @@ struct Token<'a> {
 }
 
 fn tokenize(text: &str) -> Vec<Token<'_>> {
+    let literals = crate::dictionary::Protected::literals(text);
     let mut tokens = Vec::new();
     let mut start = 0;
     let mut kind: Option<bool> = None;
@@ -284,7 +285,7 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
         let word = ch.is_alphanumeric();
         if kind.is_some_and(|k| k != word) {
             tokens.push(Token {
-                word: !word,
+                word: !word && !literals.contains(start),
                 text: &text[start..at],
             });
             start = at;
@@ -293,7 +294,7 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
     }
     if let Some(word) = kind {
         tokens.push(Token {
-            word,
+            word: word && !literals.contains(start),
             text: &text[start..],
         });
     }
@@ -324,7 +325,7 @@ fn run<'a>(tokens: &[Token<'a>], at: usize, count: usize) -> Option<(Vec<&'a str
     let mut end = at + 1;
     while words.len() < count {
         let (gap, next) = (tokens.get(end)?, tokens.get(end + 1)?);
-        if !gap.text.chars().all(|c| c == ' ' || c == '-' || c == '_') {
+        if !next.word || !gap.text.chars().all(|c| c == ' ' || c == '-' || c == '_') {
             return None;
         }
         words.push(next.text);
@@ -424,6 +425,15 @@ pub fn apply(text: &str, names: &[Hint]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_names_avoid_url_queries_and_code() {
+        let text = "Try geekbye, https://example.org?q=geekbye, www.geekbye.dev and `cd geekbye`.";
+        assert_eq!(
+            apply(text, &[Hint::project("GeekBye")]),
+            text.replacen("geekbye", "GeekBye", 1)
+        );
+    }
 
     fn list(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()

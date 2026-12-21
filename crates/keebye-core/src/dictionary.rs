@@ -21,6 +21,61 @@ fn key(s: &str) -> String {
         .collect()
 }
 
+/// Protected byte ranges shared by the dictionary, name hints and product
+/// corrections. An address or code example can contain many apparent words.
+#[derive(Default)]
+pub(crate) struct Protected(Vec<Range<usize>>);
+
+impl Protected {
+    pub(crate) fn literals(text: &str) -> Self {
+        let mut spans = Self::default();
+        if !text.contains(['`', ':', '?', '#']) && !text.contains("www.") {
+            return spans;
+        }
+        let mut offset = 0;
+        let mut fence = None;
+        for chunk in text.split_inclusive(char::is_whitespace) {
+            let start = offset;
+            offset += chunk.len();
+            let address = chunk.contains("://")
+                || chunk.contains("www.")
+                || chunk
+                    .split_once(['?', '#'])
+                    .is_some_and(|(host, _)| host.contains(['.', '/', ':']));
+            if fence.is_none() && address && !chunk.contains('`') {
+                spans.0.push(start..offset);
+                continue;
+            }
+
+            // Match backtick runs of the same length across words and
+            // lines. Leave the prose on either side available for correction.
+            let mut rest = chunk;
+            while let Some((_, tail)) = rest.split_once('`') {
+                rest = tail.trim_start_matches('`');
+                let length = 1 + tail.len() - rest.len();
+                let end = offset - rest.len();
+                match fence {
+                    None => fence = Some((end - length, length)),
+                    Some((from, n)) if n == length => {
+                        spans.0.push(from..end);
+                        fence = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some((start, _)) = fence {
+            spans.0.push(start..text.len());
+        }
+        spans
+    }
+
+    pub(crate) fn contains(&self, offset: usize) -> bool {
+        let i = self.0.partition_point(|span| span.end <= offset);
+        self.0.get(i).is_some_and(|span| span.contains(&offset))
+    }
+}
+
 struct Word {
     span: Range<usize>,
     key: String,
@@ -99,7 +154,9 @@ fn for_each_match(
         rules.sort_by_key(|r| std::cmp::Reverse(r.rest.len()));
     }
 
-    let tokens = words(text);
+    let literals = Protected::literals(text);
+    let mut tokens = words(text);
+    tokens.retain(|word| !literals.contains(word.span.start));
     let mut i = 0;
     while let Some(word) = tokens.get(i) {
         let found = index.get(&word.key).and_then(|rules| {
@@ -255,6 +312,33 @@ mod tests {
         assert_eq!(
             apply("node.js.org new-node @user #user", &entries),
             "node.js.org new-node @user #user"
+        );
+    }
+
+    #[test]
+    fn corrections_avoid_code_and_url_contents_in_preview_and_dictation() {
+        let rule = e("key", "changed");
+        let text = concat!(
+            "Use key, `git add key` and https://example.com/search?q=key&key=1. ",
+            "Also example.org/a?x=key, (http://localhost:3000/#/key), ",
+            "Și ```sh\necho key\n``` then KEY."
+        );
+        let expected = text
+            .replace("Use key", "Use changed")
+            .replace("then KEY", "then changed");
+        assert_eq!(apply(text, std::slice::from_ref(&rule)), expected);
+        let parts = preview(text, rule.0, rule.1).unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts.join("changed"), expected);
+        assert!(preview("Keep `key`.", "key".into(), "changed".into()).is_err());
+    }
+
+    #[test]
+    fn only_the_code_span_is_literal_even_without_word_spaces() {
+        let entries = [e("key", "changed")];
+        assert_eq!(
+            apply("key,`key`,key? ``key ` key`` key. `key", &entries),
+            "changed,`key`,changed? ``key ` key`` changed. `key"
         );
     }
 

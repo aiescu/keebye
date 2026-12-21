@@ -345,17 +345,18 @@ fn rewrite(text: &str, user: &[(String, String)], context: bool) -> String {
     {
         return text.to_owned();
     }
+    let literals = crate::dictionary::Protected::literals(text);
+    let mut offset = 0;
+    for token in &mut tokens {
+        token.protected = literals.contains(offset);
+        offset += token.text.len();
+    }
     protect_personal(&mut tokens, user);
     let media = about_media(&tokens);
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
-    let mut code = false;
     'tokens: while i < tokens.len() {
-        if !tokens[i].is_word {
-            if tokens[i].text.matches('`').count() % 2 == 1 {
-                code = !code;
-            }
-        } else if !code && !tokens[i].protected {
+        if tokens[i].is_word && !tokens[i].protected {
             for e in candidates(tokens[i].text) {
                 let Some(end) = match_at(&tokens, i, e) else {
                     continue;
@@ -802,6 +803,12 @@ mod tests {
             "Here is `kibi`, then use Keebye."
         );
         assert_eq!(fix("Kibi. Try Kibi's menu!"), "Keebye. Try Keebye's menu!");
+    }
+
+    #[test]
+    fn built_in_names_avoid_url_queries_and_code() {
+        let text = "Kibi, https://example.org?q=kibi&item=kibi and `Kibi`.";
+        assert_eq!(fix(text), text.replacen("Kibi", "Keebye", 1));
     }
 
     #[test]
