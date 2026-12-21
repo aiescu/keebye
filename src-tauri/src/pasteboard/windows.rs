@@ -273,6 +273,16 @@ pub fn write_tagged(text: &str) -> Result<WriteSession> {
 }
 
 pub fn write_draft(text: &str, snap: &PasteboardSnapshot) -> Result<WriteSession> {
+    write_draft_with(text, snap, |block| block.publish(UNICODE))
+}
+
+// A failed final publication must roll back even when Windows has already
+// accepted the exclusion marker. Keep both writes under the same open scope.
+fn write_draft_with(
+    text: &str,
+    snap: &PasteboardSnapshot,
+    publish_text: impl FnOnce(Block) -> Result<()>,
+) -> Result<WriteSession> {
     // Preallocate everything before emptying the clipboard, including rollback.
     let data = Block::text(text)?;
     let backup = snap.prior.as_deref().map(Block::text).transpose()?;
@@ -293,7 +303,7 @@ pub fn write_draft(text: &str, snap: &PasteboardSnapshot) -> Result<WriteSession
         EmptyClipboard()?;
     }
     // Publish the Windows history/cloud exclusion before publishing the draft.
-    if let Err(error) = marker.publish(private).and_then(|_| data.publish(UNICODE)) {
+    if let Err(error) = marker.publish(private).and_then(|_| publish_text(data)) {
         clipboard.replace(backup)?;
         return Err(error);
     }
@@ -391,3 +401,7 @@ mod tests {
         assert!(snapshot(Some(5), None).matches(&snapshot(Some(5), None)));
     }
 }
+
+#[cfg(test)]
+#[path = "windows_factory_ci.rs"]
+mod win32_factory_ci;
