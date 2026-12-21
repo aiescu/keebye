@@ -93,4 +93,26 @@ fn real_model_cleans_without_answering_and_stays_bounded() {
         "only {llm_wins}/{} dictations were cleaned by the model",
         cases.len()
     );
+
+    // Inspect the actual text that would be pasted, including fallback.
+    // These are safety invariants, not a requirement to use the model.
+    let protected: &[(&str, &[&str])] = &[
+        ("please keep the -p flag and port 5432", &["-p", "5432"]),
+        (
+            "please check @src/config.ts and getUserID",
+            &["@src/config.ts", "getUserID"],
+        ),
+        ("vă rog să nu modificați fișierele acum", &["nu modificați"]),
+        ("please keep the price at $19.99", &["$19.99"]),
+        ("please type `git add -p` in the note", &["`git add -p`"]),
+    ];
+    for (input, literals) in protected {
+        let out = polisher.trace(input).final_text;
+        for literal in *literals {
+            assert!(
+                out.contains(literal),
+                "{input:?} -> {out:?} lost {literal:?}"
+            );
+        }
+    }
 }
