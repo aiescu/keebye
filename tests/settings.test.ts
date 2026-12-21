@@ -839,6 +839,39 @@ test("editing a dictionary rule keeps its priority and unrelated changes", async
   expect(el("#dict-add").textContent).toBe("Add");
 });
 
+test.each(["remove", "append"])("a duplicate dictionary %s cannot transfer an edit to another identical row", async operation => {
+  await showDictionary([["same", "First"], ["same", "First"], ["other", "Other"]]);
+  el("#dict-body [data-edit]").click();
+  el("#dict-to").value = "Changed";
+  if (operation === "remove") {
+    el("#dict-body [data-remove]").click(); await settle();
+  } else {
+    backend.dictionary.push(["same", "First"]);
+  }
+  const before = structuredClone(backend.dictionary);
+  const saves = writes.length;
+  el("#dict-add").click(); await settle();
+  expect(writes).toHaveLength(saves);
+  expect(backend.dictionary).toEqual(before);
+  expect(el("#dict-from").value).toBe("same");
+  expect(el("#dict-to").value).toBe("Changed");
+  expect(el("#dict-add").textContent).toBe("Save");
+  expect(el("#dict-cancel").hidden).toBe(false);
+  expect(el("#status").textContent).toContain("changed");
+});
+
+test("continuing a draft snapshots the count of its newly saved replacement", async () => {
+  await showDictionary([["same", "First"], ["same", "First"], ["other", "Other"]]);
+  el("#dict-body [data-edit]").click();
+  el("#dict-to").value = "Changed";
+  saveGate = deferred(); el("#dict-add").click(); await settle();
+  el("#dict-to").value = "Further change";
+  saveGate.resolve(); await settle(); saveGate = undefined;
+  expect(backend.dictionary[0]).toEqual(["same", "Changed"]);
+  el("#dict-add").click(); await settle();
+  expect(backend.dictionary).toEqual([["same", "Further change"], ["same", "First"], ["other", "Other"]]);
+});
+
 test("cancel or conflicting dictionary edits never overwrite a new rule", async () => {
   await showDictionary([["open", "Open"]]);
   el("#dict-body [data-edit]").click();

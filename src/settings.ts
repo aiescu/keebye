@@ -452,9 +452,12 @@ function wireHotkey(): void {
 
 // --- Dictionary -----------------------------------------------------------
 
-// The index and original tuple are both needed because older dictionaries
-// can contain duplicate entries. Check again against the fresh IPC read.
-let editing: { index: number; from: string; to: string } | null = null;
+// Older dictionaries can contain identical entries. If one disappears, a
+// different matching row can move into the original index during an edit.
+function copiesOf(dictionary: Settings["dictionary"], from: string, to: string): number {
+  return dictionary.filter(([f, t]) => f === from && t === to).length;
+}
+let editing: { index: number; from: string; to: string; copies: number } | null = null;
 let submitting = false;
 const dictFrom = document.getElementById("dict-from") as HTMLInputElement;
 const dictTo = document.getElementById("dict-to") as HTMLInputElement;
@@ -477,7 +480,8 @@ function renderDictionary(): void {
   body.replaceChildren();
   const q = dictSearch.value.trim().toLowerCase();
   dictSearch.hidden = !pending.dictionary.length && !dictSearch.value;
-  const rows = pending.dictionary.map(([from, to]) => ({
+  const dictionary = pending.dictionary;
+  const rows = dictionary.map(([from, to]) => ({
     from, to, removed: false,
   }));
   rows.forEach((row, index) => {
@@ -502,7 +506,7 @@ function renderDictionary(): void {
         dictFrom.focus();
         return;
       }
-      editing = { index, from, to };
+      editing = { index, from, to, copies: copiesOf(dictionary, from, to) };
       dictFrom.value = from;
       dictTo.value = to;
       dictAdd.textContent = "Save";
@@ -589,7 +593,8 @@ function wireDictionary(): void {
         return;
       }
       const row = s.dictionary[edit.index];
-      if (!row || row[0] !== edit.from || row[1] !== edit.to) {
+      if (!row || row[0] !== edit.from || row[1] !== edit.to
+          || copiesOf(s.dictionary, edit.from, edit.to) !== edit.copies) {
         throw new Error("This replacement changed. Cancel and select it again.");
       }
       s.dictionary[edit.index] = [from, to];
@@ -599,7 +604,7 @@ function wireDictionary(): void {
       dictSearch.value = "";
       renderDictionary();
       if (dictFrom.value === rawFrom && dictTo.value === rawTo) resetDictionaryDraft();
-      else if (edit) editing = { index: edit.index, from, to };
+      else if (edit) editing = { index: edit.index, from, to, copies: copiesOf(pending.dictionary, from, to) };
     });
   };
   dictAdd.addEventListener("click", submit);
