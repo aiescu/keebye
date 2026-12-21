@@ -177,7 +177,8 @@
                 <div id="task-card-body" class="task-card-body" hidden>
                   <label for="task-text">Task</label><textarea id="task-text" rows="3" maxlength="4000"></textarea>
                   <dl class="task-facts">
-                    <div class="fact fact-project"><dt><label for="task-project">Project</label></dt><dd><select id="task-project" aria-describedby="task-project-hint"><option value="">Choose a project…</option></select></dd></div>
+                    <div class="fact fact-project"><dt><label for="task-project">Project</label>
+                    <button id="task-browse" type="button" class="quiet" aria-label="Browse for a local Git project">Browse…</button></dt><dd><select id="task-project" aria-describedby="task-project-path task-project-hint"><option value="">Choose a project…</option></select></dd></div>
                     <div class="fact"><dt>Agent</dt><dd id="task-card-agent"></dd></div>
                     <div class="fact"><dt>Access</dt><dd id="task-autonomy"></dd></div>
                   </dl>

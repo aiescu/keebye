@@ -62,6 +62,9 @@
 .task-card { scroll-margin-block:8px; }
 .task-card .task-facts { grid-template-columns:minmax(0,1.7fr) repeat(2,minmax(0,1fr)); gap:8px; margin-top:10px; }
 .task-facts .fact { display:flex; flex-direction:column; padding:8px 10px; }
+.fact-project dt { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px; }
+#task-browse { color:var(--accent); min-height:22px; padding:0 4px; font-size:12px; font-weight:650; }
+#task-browse:disabled { color:var(--muted); }
 .task-facts dd { flex:1; display:flex; flex-direction:column; justify-content:center; }
 .task-facts select { min-width:0; text-overflow:ellipsis; }
 .task-actions { margin-top:10px; }

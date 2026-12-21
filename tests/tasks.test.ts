@@ -208,6 +208,81 @@ test("the project is the Factory's pick, then Keebye's hint, then a clear reques
   expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-site" }]);
 });
 
+const picked = { id: "chosen:2", name: "keebye", detail: "/Volumes/QA/feature/keebye" };
+
+test("Browse pins a user-picked checkout to this draft and asks again before edits", async () => {
+  replies.tasks_choose_project = () => picked;
+  await boot({ task_autonomy_cap: "read" }); await composeFromInput();
+  el("task-start").click();
+  expect(el("task-start").dataset.confirm).toBe("true");
+  el("task-browse").click(); await settle();
+  expect(calls("tasks_choose_project")).toEqual([{ draftId: "d1" }]);
+  expect(el("task-project").value).toBe(picked.id);
+  expect(el("task-project-path").textContent).toBe(picked.detail);
+  expect(el("task-start").dataset.confirm).toBe("false");
+  expect(el<HTMLSelectElement>("easy-project").querySelector('[value="chosen:2"]')).toBeNull();
+  el("task-start").click();
+  expect(calls("tasks_start")).toEqual([]);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: picked.id, confirmed: true }]);
+});
+
+test("cancelled project selection leaves the draft and access untouched", async () => {
+  const wait = deferred<null>();
+  replies.tasks_choose_project = () => wait.promise;
+  await boot(); await composeFromInput();
+  el("task-read-only").click();
+  el("task-browse").click(); el("task-browse").click(); await settle();
+  expect(el("task-start").disabled).toBe(true);
+  expect(el("task-project").disabled).toBe(true);
+  expect(calls("tasks_choose_project")).toHaveLength(1);
+  wait.resolve(null); await settle();
+  expect(el("task-project").value).toBe("p-keebye");
+  expect(el("task-read-only").checked).toBe(true);
+  expect(el("task-start").disabled).toBe(false);
+  expect(calls("tasks_start")).toHaveLength(0);
+});
+
+test.each(["account", "discard", "destination"])("late chosen paths do not cross a change of %s", async change => {
+  const wait = deferred<typeof picked>();
+  replies.tasks_choose_project = () => wait.promise;
+  await boot(); await composeFromInput();
+  el("task-browse").click(); await settle();
+  if (change === "account") tasks.setAccount("another", true);
+  if (change === "discard") el("task-discard").click();
+  if (change === "destination") await apply(s => { s.factory_destination = "chatgpt"; });
+  wait.resolve(picked); await settle();
+  await apply(s => { s.factory_destination = "tasks"; });
+  await composeFromInput();
+  expect(el("task-project").value).toBe("p-keebye");
+  expect(el("task-browse").disabled).toBe(false);
+  expect(el("task-project-path").textContent).toBe("");
+  expect(document.body.textContent).not.toContain(picked.detail);
+  expect(calls("tasks_start")).toHaveLength(0);
+});
+
+test("a session-only project remains visible by its exact path across refreshes", async () => {
+  replies.tasks_projects = () => [{ id: "/work/keebye", name: "keebye" }, picked];
+  replies.tasks_compose = () => draft({ project: null, hint: "keebye" });
+  await boot(); await composeFromInput();
+  expect(el("task-project").value).toBe("");
+  const names = [...el<HTMLSelectElement>("task-project").options].map(option => option.text);
+  expect(names.some(name => name.includes(picked.detail))).toBe(true);
+  expect(names.some(name => name.includes("/work/keebye"))).toBe(true);
+  el("task-project").value = picked.id;
+  el("task-project").dispatchEvent(new Event("change"));
+  tasks.viewOpened("tab-factory"); await settle();
+  expect(el("task-project-path").textContent).toBe(picked.detail);
+});
+
+test("a missing saved folder never silently falls back to another repository", async () => {
+  replies.tasks_projects = () => [projects[0]];
+  await boot(); document.querySelector<HTMLButtonElement>("#easy-list button")!.click(); await settle();
+  expect(el("task-project").value).toBe("");
+  el("task-start").click();
+  expect(calls("tasks_start")).toHaveLength(0);
+});
+
 test("a project the Factory picked stays selectable when the project list could not be read", async () => {
   replies.tasks_projects = () => { throw "not available"; };
   await boot(); await composeFromInput();

@@ -26,12 +26,18 @@ import { conflictingKeys } from "./factory-route";
 import { uiError } from "./ui-error";
 import { AGENT_NAMES as SHARED_AGENT_NAMES, FACTORY_AGENTS, supportedTargets } from "./targets";
 
-export interface Project { id: string; name: string }
+export interface Project { id: string; name: string; detail?: string }
+
+const approvedPath = (project: Project): string =>
+  project.detail || (/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(project.id) ? project.id : "");
+const validProject = (p: Project): boolean => !!p && typeof p.id === "string" && !!p.id &&
+  typeof p.name === "string" && (p.detail === undefined || typeof p.detail === "string");
 
 /** The compose response, plus Keebye's own project `hint`. */
 export interface Draft {
   draft_id: string;
   project: Project | null;
+  project_detail?: string;
   /** Who would do it ("Claude Code", "Codex"). Null: Factory could not
    * pick, and it cannot start. */
   specialist?: string | null;
@@ -177,6 +183,7 @@ export function createTasks(apply: Apply) {
   let statusGeneration = 0;
   let projects: Project[] = [];
   let projectsGeneration = 0;
+  let picking: symbol | null = null;
 
   let account: string | null = null;
   let accountGeneration = 0;
@@ -209,7 +216,7 @@ export function createTasks(apply: Apply) {
     try {
       const list = await invoke<Project[]>("tasks_projects");
       if (generation !== projectsGeneration || !Array.isArray(list)) return;
-      projects = list.filter(p => p && typeof p.id === "string");
+      projects = list.filter(validProject);
     } catch (e) {
       // The card still works with the project Factory picked; it reports a
       // missing project itself when the task is started.
@@ -266,19 +273,34 @@ export function createTasks(apply: Apply) {
 
   function findProject(value: string | null | undefined): Project | undefined {
     if (!value) return undefined;
+    const exact = projects.find(p => p.id === value);
+    if (exact) return exact;
     const wanted = value.trim().toLowerCase();
-    return projects.find(p => p.id === value) ?? projects.find(p => (p.name ?? "").toLowerCase() === wanted);
+    const matches = projects.filter(p => p.name.toLowerCase() === wanted);
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
-  /** An easy task's own project, then Factory's pick, then Keebye's hint. */
   function preselectedProject(): string {
-    return findProject(card.preset?.project)?.id ?? card.draft?.project?.id ?? findProject(card.draft?.hint)?.id ?? "";
+    if (card.preset?.project) return findProject(card.preset.project)?.id ?? "";
+    return card.draft?.project?.id ?? findProject(card.draft?.hint)?.id ?? "";
   }
 
   function fillOptions(select: HTMLSelectElement, first: string, extra: Project | null, value: string): void {
     const options = [new Option(first, "")];
-    const list = extra && !projects.some(p => p.id === extra.id) ? [extra, ...projects] : projects;
-    for (const project of list) options.push(new Option(project.name || project.id, project.id));
+    // Choose a missing preset explicitly. Session-only handles are never persisted.
+    const available = select.id === "easy-project" ? projects.filter(p => !p.id.startsWith("chosen:")) : projects;
+    const list = extra && !available.some(p => p.id === extra.id) ? [extra, ...available] : available;
+    const counts = new Map<string, number>();
+    for (const project of list) {
+      const key = project.name.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    for (const project of list) {
+      const path = approvedPath(project);
+      const duplicate = counts.get(project.name.toLowerCase())! > 1;
+      const label = duplicate && path ? project.name + " · " + path : project.name || project.id;
+      options.push(new Option(label, project.id));
+    }
     select.replaceChildren(...options);
     select.value = list.some(p => p.id === value) ? value : "";
   }
@@ -287,7 +309,8 @@ export function createTasks(apply: Apply) {
     const select = el<HTMLSelectElement>("task-project");
     const previous = select.value;
     const value = card.projectChosen ? previous : preselectedProject();
-    fillOptions(select, "Choose a project…", card.draft?.project ?? null, value);
+    const extra = card.draft?.project;
+    fillOptions(select, "Choose a project…", extra ? { ...extra, detail: card.draft?.project_detail ?? extra.detail } : null, value);
     if (card.armed && select.value !== previous) { card.armed = false; say(""); }
     const form = el<HTMLSelectElement>("easy-project");
     const kept = form.value;
@@ -349,16 +372,21 @@ export function createTasks(apply: Apply) {
       : "One extra turn, up to 10 minutes. Same project, agent and permissions.";
 
     const select = el<HTMLSelectElement>("task-project");
-    select.disabled = phase === "starting";
+    select.disabled = phase === "starting" || !!picking;
+    const browse = el<HTMLButtonElement>("task-browse");
+    browse.disabled = phase !== "ready" || !drafting() || !!picking;
+    browse.textContent = picking ? "Choosing…" : "Browse…";
     const unchosen = phase === "ready" && select.value === "";
     select.dataset.empty = String(unchosen);
     el("task-project-hint").hidden = !unchosen;
     el("task-project-hint").textContent = select.options.length > 1
       ? "Choose the project this task is for."
-      : "Open a Git project in your terminal and dictate from there, or put the project in your code folder.";
+      : "Choose a local Git project with Browse.";
     const path = el("task-project-path");
-    path.hidden = !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(select.value);
-    path.textContent = path.hidden ? "" : select.value;
+    const chosen = projects.find(p => p.id === select.value);
+    const suggestion = draft?.project?.id === select.value ? draft.project_detail : "";
+    path.textContent = (chosen && approvedPath(chosen)) || suggestion || (draft?.project && draft.project.id === select.value ? approvedPath(draft.project) : "");
+    path.hidden = !path.textContent;
 
     const question = phase === "ready" ? draft?.question ?? null : null;
     el("task-question").hidden = !question;
@@ -366,7 +394,7 @@ export function createTasks(apply: Apply) {
 
     const start = el<HTMLButtonElement>("task-start");
     // A draft with nobody to do it cannot be started; Factory refuses it.
-    start.disabled = busy || (phase === "ready" && noSpecialist(draft));
+    start.disabled = busy || !!picking || (phase === "ready" && noSpecialist(draft));
     start.dataset.confirm = String(card.armed);
     start.textContent = phase === "composing" ? "Composing…" : phase === "starting" ? "Starting…"
       : phase === "failed" ? "Try again"
@@ -462,7 +490,7 @@ export function createTasks(apply: Apply) {
   }
 
   async function compose(text: string, preset: EasyTask | null, from: "input" | "card"): Promise<void> {
-    if (!drafting() || card.phase === "starting") return;
+    if (!drafting() || picking || card.phase === "starting") return;
     const source = text.trim();
     if (!source) {
       say("Say or type what should get done first.", true);
@@ -495,7 +523,35 @@ export function createTasks(apply: Apply) {
     }
   }
 
+  async function chooseProject(): Promise<void> {
+    if (picking || !drafting() || card.phase !== "ready" || !card.draft) return;
+    const request = picking = Symbol();
+    card.armed = false;
+    say("");
+    renderCard();
+    try {
+      const project = await invoke<Project | null>("tasks_choose_project", { draftId: card.draft.draft_id });
+      if (request !== picking || !project) return;
+      if (!validProject(project) || !project.detail) throw new Error("Choose a local Git project.");
+      ++projectsGeneration;
+      projects = [...projects.filter(p => p.id !== project.id), project];
+      card.projectChosen = true;
+      renderProjectOptions();
+      el<HTMLSelectElement>("task-project").value = project.id;
+      say("Project selected. Check the folder before starting.");
+    } catch (e) {
+      if (request === picking) say(taskError(e), true);
+    } finally {
+      if (request === picking) {
+        picking = null;
+        renderCard();
+        el("task-browse").focus({ preventScroll: true });
+      }
+    }
+  }
+
   function discard(): void {
+    picking = null;
     ++cardGeneration;
     card = emptyCard();
     el<HTMLTextAreaElement>("task-text").value = "";
@@ -509,7 +565,7 @@ export function createTasks(apply: Apply) {
     const text = el<HTMLTextAreaElement>("task-text").value.trim();
     if (card.phase === "failed") { await compose(text, card.preset, "card"); return; }
     const draft = card.draft;
-    if (!drafting() || card.phase !== "ready" || !draft || noSpecialist(draft)) return;
+    if (!drafting() || picking || card.phase !== "ready" || !draft || noSpecialist(draft)) return;
     const select = el<HTMLSelectElement>("task-project");
     if (!text) { say("Write the task first.", true); renderCard(); el("task-text").focus(); return; }
     if (!select.value) {
@@ -1210,6 +1266,7 @@ export function createTasks(apply: Apply) {
       card.armed = false;
       renderCard();
     }
+    el("task-browse").addEventListener("click", () => void chooseProject());
     el("task-project").addEventListener("change", () => {
       card.projectChosen = true;
       updateReview();
@@ -1269,6 +1326,7 @@ export function createTasks(apply: Apply) {
     const first = settings === null;
     const was = turnedOn();
     const changed = settings?.factory_destination !== next.factory_destination;
+    if (changed) picking = null;
     if (card.armed && (changed || settings?.task_agent !== next.task_agent || settings?.task_autonomy_cap !== next.task_autonomy_cap)) {
       card.armed = false;
       say("");
