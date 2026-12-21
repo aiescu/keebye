@@ -181,6 +181,8 @@ fn needs_refresh(expires_at_ms: i64, now_ms: i64) -> bool {
 /// Payload of `auth-state-changed` and return of `auth_get_state`.
 #[derive(Clone, Serialize)]
 pub struct AuthStateDto {
+    /// Local monotonic counter, not a credential or account identifier.
+    pub session_revision: u64,
     pub authenticated: bool,
     pub user: Option<UserProfile>,
     /// Last known server entitlement (None ⇒ unknown, treated as entitled).
@@ -381,14 +383,14 @@ impl AuthState {
     }
 
     fn dto(&self) -> AuthStateDto {
-        let _guard = lock(&self.generation);
-        self.dto_locked()
+        let generation = lock(&self.generation);
+        self.dto_locked(*generation)
     }
 
     /// Call under generation so an expiry notification cannot race a fresh login.
     fn event_dto(&self, only_changed: bool) -> Option<AuthStateDto> {
-        let _guard = lock(&self.generation);
-        let dto = self.dto_locked();
+        let generation = lock(&self.generation);
+        let dto = self.dto_locked(*generation);
         let mut published = lock(&self.published_capabilities);
         if only_changed && *published == Some(dto.capabilities) {
             return None;
@@ -397,7 +399,7 @@ impl AuthState {
         Some(dto)
     }
 
-    fn dto_locked(&self) -> AuthStateDto {
+    fn dto_locked(&self, session_revision: u64) -> AuthStateDto {
         // Release each mutex guard into a local *before* building the
         // struct. Reading `self.entitlement` in two fields of one struct
         // literal takes the lock twice in a single expression: the first
@@ -434,6 +436,7 @@ impl AuthState {
             });
         }
         AuthStateDto {
+            session_revision,
             authenticated,
             user,
             capabilities,
@@ -1025,6 +1028,7 @@ fn apply_session(app: &AppHandle, generation: u64, session: StoredSession) {
         .state::<AuthState>()
         .install(generation, session, true, keychain_save)
     {
+        crate::assistant::reset(app);
         emit_auth_state(app);
         on_signed_in(app);
     }
@@ -1112,17 +1116,26 @@ fn expire_session(app: &AppHandle) {
 
 fn expire_generation(app: &AppHandle, expected: Option<u64>) {
     if app.state::<AuthState>().clear(expected, keychain_clear) {
-        if let Some(drafts) = app.try_state::<crate::assistant::Drafts>() {
-            drafts.clear();
-        }
         emit_auth_state(app);
         show_login(app);
     }
 }
 
+fn publish_auth_state(app: &AppHandle, dto: AuthStateDto) {
+    // Includes definitive 401/403 responses in the background refresh path,
+    // which do not go through the explicit sign-out command.
+    if !dto.authenticated {
+        crate::assistant::reset(app);
+    } else if !dto.capabilities.ai_factory {
+        // Losing Pro leaves desktop drafts available on Free.
+        crate::factory_tasks::revoke(app);
+    }
+    let _ = app.emit("auth-state-changed", dto);
+}
+
 fn emit_auth_state(app: &AppHandle) {
     if let Some(dto) = app.state::<AuthState>().event_dto(false) {
-        let _ = app.emit("auth-state-changed", dto);
+        publish_auth_state(app, dto);
     }
 }
 
@@ -1293,7 +1306,7 @@ fn enforce_entitlement(app: &AppHandle) {
     }
     // Expired premium changes effective engines without closing the Free gate.
     if let Some(dto) = state.event_dto(true) {
-        let _ = app.emit("auth-state-changed", dto);
+        publish_auth_state(app, dto);
     }
 }
 
@@ -2234,11 +2247,13 @@ mod tests {
         assert_eq!(state.task_session_epoch(), None);
         state.install(0, cached_session(), true, |_| Ok(()));
         assert_eq!(state.session_epoch(), Some(1));
+        assert_eq!(state.dto().session_revision, 1);
         assert_eq!(state.task_session_epoch(), None);
         let mut valid = cached_session();
         valid.expires_at_ms = now_ms() + EXPIRY_SLACK_MS + 60_000;
         assert!(state.finish_request(1, Ok(valid.clone()), |_| Ok(())));
         assert_eq!(state.task_session_epoch(), Some(1));
+        assert_eq!(state.dto().session_revision, 1);
         let nonce = state.issue_state_nonce();
         let next = state.begin_login(&nonce).unwrap();
         assert_eq!(state.task_session_epoch(), None);

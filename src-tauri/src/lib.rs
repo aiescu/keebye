@@ -227,6 +227,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                assistant::reset(app);
                 if let Some(state) = app.try_state::<app_state::AppState>() {
                     state.stop_ask();
                 }

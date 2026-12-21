@@ -1753,6 +1753,9 @@ pub fn set_settings(
             |value| settings::save(value).map_err(|e| format!("{e:#}")),
         )?
     };
+    if old.factory_target && !new.factory_target {
+        crate::assistant::reset(&app);
+    }
     if old.agents_can_ask != new.agents_can_ask {
         state.ask.sync(new.agents_can_ask);
     }

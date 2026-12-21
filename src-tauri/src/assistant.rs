@@ -60,6 +60,15 @@ impl Drafts {
     }
 }
 
+/// Drop all account-bound drafts and stop any coding jobs before another
+/// account or another enabled period can reuse this window.
+pub(crate) fn reset(app: &AppHandle) {
+    if let Some(drafts) = app.try_state::<Drafts>() {
+        drafts.clear();
+    }
+    factory_tasks::revoke(app);
+}
+
 fn current_account(app: &AppHandle) -> Option<u64> {
     app.state::<AuthState>().session_epoch()
 }
