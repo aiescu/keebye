@@ -166,11 +166,14 @@
         <div id="panel-dictionary" role="tabpanel" aria-labelledby="tab-dictionary" tabindex="0" hidden>
           <header class="page-head"><h1 class="display">Your <em>words</em>, spelled your way</h1><p class="lede">Fix names Keebye mishears, and save phrases that insert longer text.</p></header>
           <section class="group" aria-labelledby="dict-title">
-            <h2 id="dict-title" class="group-title">Replacements</h2>
+            <div class="section-head dict-heading">
+              <h2 id="dict-title" class="group-title">Replacements</h2>
+              <input type="search" id="dict-search" aria-label="Search replacements" placeholder="Search replacements" autocomplete="off" hidden />
+            </div>
             <div class="group-list">
-              <div class="dict-add row"><input id="dict-from" placeholder="Heard as…" aria-label="Word as heard" /><span class="dict-arrow" aria-hidden="true">→</span><input id="dict-to" placeholder="Write as…" aria-label="Word as written" /><button id="dict-add" type="button" class="primary">Add</button></div>
-              <table id="dict-table"><thead id="dict-head" hidden><tr><th>Heard as</th><th>Written as</th><th><span class="visually-hidden">Remove</span></th></tr></thead><tbody id="dict-body"></tbody></table>
-              <p id="dict-empty" class="empty-note">No replacements yet. Add a name or phrase above.</p>
+              <div class="dict-add row"><input id="dict-from" placeholder="Heard as…" aria-label="Word as heard" /><span class="dict-arrow" aria-hidden="true">→</span><input id="dict-to" placeholder="Write as…" aria-label="Word as written" /><button id="dict-add" type="button" class="primary">Add</button><button id="dict-cancel" type="button" hidden>Cancel</button></div>
+              <table id="dict-table"><thead id="dict-head" hidden><tr><th>Heard as</th><th>Written as</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody id="dict-body"></tbody></table>
+              <p id="dict-empty" class="empty-note">Try “kube control” → “kubectl”, or correct a recent dictation from Home.</p>
             </div>
           </section>
           <div id="panel-snippets" aria-labelledby="voice-snippets-title">

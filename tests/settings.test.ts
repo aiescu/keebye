@@ -133,14 +133,14 @@ async function showDictionary(entries: [string, string][]) {
 test("queued removes use tuples after earlier rows shift, including duplicates", async () => {
   await showDictionary([["a", "A"], ["a", "B"], ["a", "A"], ["keep", "K"]]);
   saveGate = deferred();
-  const buttons = [...document.querySelectorAll<HTMLButtonElement>("#dict-body button")];
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>("#dict-body [data-remove]")];
   buttons[0].click(); buttons[1].click(); buttons[2].click();
   await settle(); saveGate.resolve(); await settle();
   expect(backend.dictionary).toEqual([["keep", "K"]]);
 });
 test("a repeated click on one duplicate row removes only one copy", async () => {
   await showDictionary([["a", "A"], ["a", "A"], ["keep", "K"]]);
-  const button = el("#dict-body button");
+  const button = el("#dict-body [data-remove]");
   button.click(); button.click();
   await settle();
   expect(backend.dictionary).toEqual([["a", "A"], ["keep", "K"]]);
@@ -148,7 +148,7 @@ test("a repeated click on one duplicate row removes only one copy", async () => 
 test("remove skips a tuple absent from the fresh baseline", async () => {
   await showDictionary([["a", "A"], ["keep", "K"]]);
   backend.dictionary = [["keep", "K"]];
-  el("#dict-body button").click(); await settle();
+  el("#dict-body [data-remove]").click(); await settle();
   expect(writes).toHaveLength(0);
   expect(el("#dict-body").textContent).not.toContain("a");
 });
@@ -205,14 +205,14 @@ test("latest model generation wins even for the same engine", async () => {
 
 test("removing the later duplicate preserves the earlier occurrence's position", async () => {
   await showDictionary([["a", "A"], ["middle", "M"], ["a", "A"]]);
-  document.querySelectorAll<HTMLButtonElement>("#dict-body button")[2].click();
+  document.querySelectorAll<HTMLButtonElement>("#dict-body [data-remove]")[2].click();
   await settle();
   expect(backend.dictionary).toEqual([["a", "A"], ["middle", "M"]]);
 });
 test("external duplicate count changes make removal a safe refresh", async () => {
   await showDictionary([["a", "A"], ["middle", "M"], ["a", "A"]]);
   backend.dictionary = [["middle", "M"], ["a", "A"]];
-  el("#dict-body button").click(); await settle();
+  el("#dict-body [data-remove]").click(); await settle();
   expect(writes).toHaveLength(0);
   expect(backend.dictionary).toEqual([["middle", "M"], ["a", "A"]]);
   expect(document.querySelectorAll("#dict-body tr")).toHaveLength(2);
@@ -671,4 +671,44 @@ test("both switches show what the backend saved", async () => {
   saveGate.reject("disk full"); await settle();
   expect(el("#task-voice-alerts").checked).toBe(false);
   expect(el("#voice-commands").checked).toBe(true);
+});
+
+test("editing a dictionary rule keeps its priority and unrelated changes", async () => {
+  await showDictionary([["open sky", "Sky"], ["open", "Open"]]);
+  el("#dict-body [data-edit]").click();
+  expect(el("#dict-from").value).toBe("open sky");
+  expect(el("#dict-to").value).toBe("Sky");
+  backend.hotkey = "LeftCmd";
+  el("#dict-to").value = "Open Sky";
+  el("#dict-add").click(); await settle();
+  expect(backend.dictionary).toEqual([["open sky", "Open Sky"], ["open", "Open"]]);
+  expect(backend.hotkey).toBe("LeftCmd");
+  expect(el("#dict-add").textContent).toBe("Add");
+});
+
+test("cancel or conflicting dictionary edits never overwrite a new rule", async () => {
+  await showDictionary([["open", "Open"]]);
+  el("#dict-body [data-edit]").click();
+  el("#dict-to").value = "O";
+  backend.dictionary = [["open", "OPEN"]];
+  el("#dict-add").click(); await settle();
+  expect(writes).toHaveLength(0);
+  expect(el("#dict-to").value).toBe("O");
+  expect(el("#status").textContent).toContain("changed");
+  el("#dict-cancel").click();
+  expect(el("#dict-from").value).toBe("");
+  expect(el("#dict-cancel").hidden).toBe(true);
+  expect(backend.dictionary).toEqual([["open", "OPEN"]]);
+});
+
+test("filtering dictionary rows preserves their identities and the add draft", async () => {
+  await showDictionary([["one", "Word"], ["two", "Other"]]);
+  draft("input", "Output");
+  el("#dict-search").value = "OTHE";
+  el("#dict-search").dispatchEvent(new Event("input"));
+  expect(el("#dict-body").children.length).toBe(1);
+  el("#dict-body [data-remove]").click(); await settle();
+  expect(backend.dictionary).toEqual([["one", "Word"]]);
+  expect(el("#dict-empty").textContent).toContain("No matching");
+  expect(el("#dict-from").value).toBe("input");
 });

@@ -304,14 +304,26 @@ input.switch:disabled { opacity: .4; cursor: default; }
 #account-retry { margin: 0 16px 12px; }
 
 /* --- Dictionary -------------------------------------------------------------- */
-.dict-add { padding: 11px 16px; flex-wrap: nowrap; }
-.dict-add input[id] { flex: 1; min-width: 0; width: 0; min-height: 32px; padding: 4px 10px; background: var(--bg); font-size: 13.5px; }
+.dict-heading { flex-wrap: wrap; gap: 8px; }
+.dict-heading .group-title { margin: 0; }
+#dict-search { width: 184px; min-height: 28px; padding: 4px 10px; font-size: 13px; border-radius: 999px; }
+.dict-add { padding: 11px 16px; flex-wrap: wrap; }
+@media (max-width: 650px) {
+  .dict-add.row input[id] { flex-basis: calc(50% - 18px); }
+}
+.dict-add input[id] { flex: 1; min-width: 100px; width: 0; min-height: 32px; padding: 4px 10px; background: var(--bg); font-size: 13.5px; }
 .dict-arrow { color: var(--faint); }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 #dict-table:has(#dict-head[hidden]) { display: none; }
 th { text-align: left; color: var(--faint); font-size: 12px; font-weight: 500; padding: 8px 16px 6px; }
 td { padding: 10px 16px; border-top: 1px solid var(--hairline); overflow-wrap: anywhere; font-size: 13.5px; }
-th:last-child, td:last-child { width: 100px; text-align: right; }
+th:last-child, td:last-child { width: 155px; text-align: right; }
+#dict-body button + button { margin-left: 5px; }
+@media (max-width: 580px) {
+  th, td { padding-inline: 8px; }
+  th:last-child, td:last-child { width: 90px; }
+  #dict-body button + button { margin: 5px 0 0; }
+}
 td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius: 999px; background: transparent; color: var(--muted); }
 #dict-empty, #snippet-empty { padding: 12px 16px; }
 .snippet-intro { padding: 12px 16px; margin: 0; }

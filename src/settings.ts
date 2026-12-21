@@ -450,25 +450,66 @@ function wireHotkey(): void {
 
 // --- Dictionary -----------------------------------------------------------
 
+// The index and original tuple are both needed because older dictionaries
+// can contain duplicate entries. Check again against the fresh IPC read.
+let editing: { index: number; from: string; to: string } | null = null;
+let submitting = false;
+const dictFrom = document.getElementById("dict-from") as HTMLInputElement;
+const dictTo = document.getElementById("dict-to") as HTMLInputElement;
+const dictSearch = document.getElementById("dict-search") as HTMLInputElement;
+const dictAdd = document.getElementById("dict-add") as HTMLButtonElement;
+const dictCancel = document.getElementById("dict-cancel") as HTMLButtonElement;
+
+function resetDictionaryDraft(): void {
+  editing = null;
+  dictFrom.value = dictTo.value = "";
+  dictAdd.textContent = "Add";
+  dictCancel.hidden = true;
+  dictFrom.focus();
+}
+
 function renderDictionary(): void {
   const body = document.getElementById("dict-body") as HTMLElement;
   const head = document.getElementById("dict-head") as HTMLElement;
   const empty = document.getElementById("dict-empty") as HTMLElement;
   body.replaceChildren();
-  head.hidden = pending.dictionary.length === 0;
-  empty.hidden = pending.dictionary.length > 0;
+  const q = dictSearch.value.trim().toLowerCase();
+  dictSearch.hidden = !pending.dictionary.length && !dictSearch.value;
   const rows = pending.dictionary.map(([from, to]) => ({
     from, to, removed: false,
   }));
   rows.forEach((row, index) => {
     const { from, to } = row;
+    if (q && !from.toLowerCase().includes(q) && !to.toLowerCase().includes(q)) return;
     const tr = document.createElement("tr");
     const fromTd = document.createElement("td");
     fromTd.textContent = from;
     const toTd = document.createElement("td");
     toTd.textContent = to;
     const rmTd = document.createElement("td");
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.dataset.edit = "";
+    edit.textContent = "Edit";
+    edit.setAttribute("aria-label", `Edit "${from}" → "${to}"`);
+    edit.addEventListener("click", () => {
+      if (submitting) return;
+      if (dictFrom.value || dictTo.value) {
+        dictCancel.hidden = false;
+        flash("Finish or cancel the current replacement first.", true);
+        dictFrom.focus();
+        return;
+      }
+      editing = { index, from, to };
+      dictFrom.value = from;
+      dictTo.value = to;
+      dictAdd.textContent = "Save";
+      dictCancel.hidden = false;
+      dictTo.focus();
+      dictTo.select();
+    });
     const rm = document.createElement("button");
+    rm.dataset.remove = "";
     rm.type = "button";
     rm.textContent = "Remove";
     rm.setAttribute("aria-label", `Remove "${from}" → "${to}"`);
@@ -494,39 +535,60 @@ function renderDictionary(): void {
         rm.disabled = saved;
       });
     });
-    rmTd.append(rm);
+    rmTd.append(edit, rm);
     tr.append(fromTd, toTd, rmTd);
     body.append(tr);
   });
+  head.hidden = !body.childElementCount;
+  empty.hidden = !head.hidden;
+  empty.textContent = q ? "No matching replacements." : "Try “kube control” → “kubectl”, or correct a recent dictation from Home.";
 }
 
 function wireDictionary(): void {
-  const from = document.getElementById("dict-from") as HTMLInputElement;
-  const to = document.getElementById("dict-to") as HTMLInputElement;
-  const add = document.getElementById("dict-add") as HTMLButtonElement;
-  let submitting = false;
+  dictSearch.addEventListener("input", renderDictionary);
+  dictCancel.addEventListener("click", () => { resetDictionaryDraft(); flash(""); });
   const submit = (): void => {
     if (submitting) return;
-    const rawFrom = from.value;
-    const rawTo = to.value;
-    const f = rawFrom.trim();
-    const t = rawTo.trim();
-    if (f === "" || t === "") return;
-    submitting = true;
-    void apply((s) => s.dictionary.push([f, t])).then((saved) => {
-      submitting = false;
-      if (saved && from.value === rawFrom && to.value === rawTo) {
-        from.value = "";
-        to.value = "";
+    const rawFrom = dictFrom.value;
+    const rawTo = dictTo.value;
+    const from = rawFrom.trim();
+    const to = rawTo.trim();
+    if (!from || !to) {
+      flash("Enter both spellings to save a replacement.", true);
+      (!from ? dictFrom : dictTo).focus();
+      return;
+    }
+    const edit = editing;
+    if (edit?.from === from && edit.to === to) {
+      resetDictionaryDraft();
+      return;
+    }
+    submitting = dictAdd.disabled = dictCancel.disabled = true;
+    void apply((s) => {
+      if (!edit) {
+        s.dictionary.push([from, to]);
+        return;
       }
+      const row = s.dictionary[edit.index];
+      if (!row || row[0] !== edit.from || row[1] !== edit.to) {
+        throw new Error("This replacement changed. Cancel and select it again.");
+      }
+      s.dictionary[edit.index] = [from, to];
+    }).then((saved) => {
+      submitting = dictAdd.disabled = dictCancel.disabled = false;
+      if (!saved) return;
+      dictSearch.value = "";
+      renderDictionary();
+      if (dictFrom.value === rawFrom && dictTo.value === rawTo) resetDictionaryDraft();
+      else if (edit) editing = { index: edit.index, from, to };
     });
   };
-  add.addEventListener("click", submit);
-  // There is no <form>, so Enter would otherwise do nothing and the user would
-  // have to reach for the mouse after typing.
-  for (const field of [from, to]) {
+  dictAdd.addEventListener("click", submit);
+  for (const field of [dictFrom, dictTo]) {
     field.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
       if (e.key === "Enter") submit();
+      if (e.key === "Escape" && editing && !submitting) resetDictionaryDraft();
     });
   }
 }
