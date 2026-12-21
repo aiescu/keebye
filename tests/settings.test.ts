@@ -98,6 +98,11 @@ const controls = [
   ["#voice-commands", true, "voice_commands"],
 ] as const;
 test.each(controls)("captures %s before an earlier save re-renders", async (selector, value, field) => {
+  if (selector === "#stt-language" || selector === "#translate-english") {
+    backend.stt_engine = "canary";
+    if (selector === "#translate-english") backend.stt_language = "ro";
+    events["settings-changed"](); await settle();
+  }
   saveGate = deferred();
   change('input[value="LeftCmd"]', true);
   await settle();

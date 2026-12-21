@@ -1,12 +1,13 @@
 import { createFactory } from "./factory";
-import { renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
+import { isWindows, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
 import { createSnippetEditor } from "./voice-snippets";
 import { createTasks } from "./tasks";
 import { createIntegrations } from "./integrations";
 import { wireRefer } from "./refer";
 import { wireSearch } from "./search";
-import { LANGUAGES } from "./onboarding-data";
+import { LANGUAGES, speechLanguage } from "./onboarding-data";
+import { canTranslate, selectSpeechEngine } from "./speech-language";
 import { AGENT_NAMES, agentName } from "./targets";
 import { uiError } from "./ui-error";
 // Settings window controller. Every control saves immediately: the change is
@@ -257,8 +258,9 @@ function renderAccount(auth: AuthState): void {
   void renderPolishModelState();
   void renderEngineModelState();
 }
+const canUseCanary = () => capabilities.canary && !premiumVerificationRequired;
 function renderPremium(): void {
-  (document.querySelector('#stt-engine option[value="canary"]') as HTMLOptionElement).disabled = !capabilities.canary;
+  (document.querySelector('#stt-engine option[value="canary"]') as HTMLOptionElement).disabled = !canUseCanary();
   // The cloud engine is listed only for an account that can use it.
   const engines = document.getElementById("stt-engine") as HTMLSelectElement;
   if (capabilities.cloudStt || pending.stt_engine === "cloud") {
@@ -266,14 +268,14 @@ function renderPremium(): void {
   } else cloudOption.remove();
   cloudOption.disabled = !capabilities.cloudStt;
   (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !capabilities.localLlm;
-  (document.getElementById("stt-language") as HTMLSelectElement).disabled = !capabilities.canary;
-  (document.getElementById("translate-english") as HTMLInputElement).disabled = !capabilities.canary;
+  renderCanaryControls();
+  document.getElementById("languages-hint")!.textContent = languageProfileHint();
   document.getElementById("polish-download")!.hidden = !capabilities.localLlm || pending.polish_mode !== "local_llm";
   document.getElementById("speech-upgrade")!.hidden = premiumVerificationRequired || (capabilities.canary && capabilities.localLlm);
   document.getElementById("premium-hint")!.textContent = premiumVerificationRequired
     ? "Check Pro access online in Account. Free dictation remains available." :
     (!capabilities.canary && pending.stt_engine === "canary") || (!capabilities.localLlm && pending.polish_mode === "local_llm")
-    ? "Your Pro preferences are kept. Free uses a free engine and standard cleanup. Select Native or download Parakeet if needed."
+    ? "Your Pro preferences are kept. You can use a free engine and standard cleanup. Download Parakeet if needed."
     : capabilities.canary && capabilities.localLlm ? ""
     : "Canary multilingual speech and local AI polish require Pro.";
 }
@@ -680,20 +682,57 @@ function wirePerApp(): void {
 
 // --- Speech engine --------------------------------------------------------
 
+let choosingCanarySource = false;
+let savingSpeech = false;
+function renderCanaryControls(): void {
+  const language = document.getElementById("stt-language") as HTMLSelectElement;
+  const translate = document.getElementById("translate-english") as HTMLInputElement;
+  const panel = document.getElementById("canary-options")!;
+  const source = speechLanguage(pending.stt_language);
+  const selected = pending.stt_engine === "canary";
+  const allowed = canUseCanary();
+  if (selected || source || !allowed) choosingCanarySource = false;
+  panel.hidden = !selected && !choosingCanarySource;
+  language.value = source?.code ?? "";
+  language.disabled = panel.hidden || !allowed || savingSpeech || loadFailed;
+  translate.disabled = language.disabled || !canTranslate(pending);
+  translate.checked = allowed && canTranslate(pending) && pending.translate_to_english;
+  if (panel.hidden) return;
+  const output = !allowed ? "—" : translate.checked ? "English" : source?.name ?? "—";
+  panel.dataset.mode = !allowed ? "paused" : !source ? "choose" : translate.checked ? "translate" : "dictate";
+  document.getElementById("canary-spoken")!.textContent = source?.name ?? "Choose a language";
+  document.getElementById("canary-written")!.textContent = output;
+  document.getElementById("canary-mode")!.textContent = !allowed ? "Paused" : !source ? "Choose source"
+    : translate.checked ? "Translation" : "Dictation";
+  document.getElementById("canary-cancel")!.hidden = !choosingCanarySource;
+  document.getElementById("source-hint")!.textContent = choosingCanarySource
+    ? "Choose the language you’ll speak to switch to Canary."
+    : !source ? "Pick a supported language to resume dictation."
+    : "Canary listens for one language at a time.";
+  document.getElementById("translate-hint")!.textContent = !allowed
+    ? "Your Canary preferences are saved. Translation requires Pro access."
+    : !source || source.code === "en" ? "Choose a non-English spoken language to translate."
+    : translate.checked ? `Speak in ${source.name}. Keebye types in English.`
+    : `Keebye types in ${source.name}. Turn this on for English text.`;
+}
+
+function languageProfileHint(): string {
+  const engine = pending.stt_engine;
+  if (engine === "canary" && canUseCanary()) return "Your list is saved for other engines. Canary uses the spoken language above.";
+  if (engine === "native" && !isWindows()) return "Apple Speech uses the system language. This list is saved for other engines.";
+  if (engine === "cloud") return "Select one language as a hint for cloud dictation, or several for automatic detection.";
+  return "Parakeet detects the language as you speak. Your choices help it use the right writing system.";
+}
+
 function renderSttEngine(): void {
-  (document.getElementById("stt-engine") as HTMLSelectElement).value =
-    pending.stt_engine;
+  const selected = document.getElementById("stt-engine") as HTMLSelectElement;
+  selected.value = isWindows() && pending.stt_engine === "native" ? "" : pending.stt_engine;
   document.getElementById("engine-build-hint")!.textContent = pending.stt_engine === "parakeet_int8_202612"
     ? "This free on-device model installs separately. Switch back to Standard anytime."
     : pending.stt_engine === "parakeet_int8" && chosenLanguages().includes("ro")
       ? "For Romanian, try the optional December build. It made fewer errors on our Romanian speech test."
       : "";
-  (document.getElementById("stt-language") as HTMLSelectElement).value =
-    pending.stt_language;
-  (document.getElementById("translate-english") as HTMLInputElement).checked =
-    pending.translate_to_english;
-  (document.getElementById("canary-options") as HTMLElement).hidden =
-    pending.stt_engine !== "canary";
+  selected.disabled = savingSpeech || loadFailed;
   void renderEngineModelState();
 }
 
@@ -712,9 +751,19 @@ async function renderEngineModelState(): Promise<void> {
   const generation = ++modelStateGeneration;
   const engine = pending.stt_engine;
   const select = document.getElementById("stt-engine") as HTMLSelectElement;
-  if (select.value !== engine) return;
   const hint = document.getElementById("engine-hint") as HTMLElement;
   const btn = document.getElementById("engine-download") as HTMLButtonElement;
+  if (engine === "native" && isWindows()) {
+    hint.textContent = "Apple Speech requires macOS. Choose Parakeet to dictate on this PC.";
+    btn.hidden = true;
+    return;
+  }
+  if (select.value !== engine) return;
+  if (engine === "canary" && !canUseCanary()) {
+    hint.textContent = "Canary is paused. Dictation uses Parakeet Standard while Pro access is unavailable.";
+    btn.hidden = true;
+    return;
+  }
   if (engine === "native") {
     hint.textContent = "Uses Apple Speech — nothing to download.";
     btn.hidden = true;
@@ -739,7 +788,7 @@ async function renderEngineModelState(): Promise<void> {
   const downloading = status?.status === "downloading";
   if ((ready || downloading) && downloadFailure?.engine === engine) downloadFailure = null;
   const failure = downloadFailure?.engine === engine ? downloadFailure.message : undefined;
-  btn.hidden = ready || (engine === "canary" && !capabilities.canary);
+  btn.hidden = ready || (engine === "canary" && !canUseCanary());
   btn.disabled = downloading;
   btn.textContent = `${downloading ? "Downloading" : failure || !status ? "Retry download" : "Download model"} (${ENGINE_SIZES[engine] ?? "size unknown"})`;
   hint.textContent = ready ? "Model ready." : downloading
@@ -750,6 +799,18 @@ async function renderEngineModelState(): Promise<void> {
 function wireSttEngine(): void {
   const select = document.getElementById("stt-engine") as HTMLSelectElement;
   const download = document.getElementById("engine-download") as HTMLButtonElement;
+  const language = document.getElementById("stt-language") as HTMLSelectElement;
+  const translate = document.getElementById("translate-english") as HTMLInputElement;
+  const cancel = document.getElementById("canary-cancel") as HTMLButtonElement;
+  for (const { code, name, native } of LANGUAGES) {
+    language.add(new Option(name === native ? name : `${name} · ${native}`, code));
+  }
+  if (isWindows()) {
+    select.querySelector('option[value="native"]')?.remove();
+    const placeholder = new Option("Choose a Windows engine", "");
+    placeholder.hidden = placeholder.disabled = true;
+    select.prepend(placeholder);
+  }
   // Native and Cloud switches can happen without any model event. Serialize
   // the read with local writes and leave unrelated controls and drafts alone.
   let speechRevision = 0;
@@ -796,16 +857,52 @@ function wireSttEngine(): void {
     refreshSpeech();
     void loadAccount();
   });
+  // A queued request must still match the source, engine and access the user
+  // saw. A tray change or downgrade may have landed during the fresh read.
+  function saveSpeech(change: (s: Settings) => void): void {
+    const view = pending;
+    const focused = document.activeElement;
+    ++speechRevision;
+    savingSpeech = select.disabled = language.disabled = translate.disabled = cancel.disabled = true;
+    void apply(s => {
+      if (s.stt_engine !== view.stt_engine || s.stt_language !== view.stt_language
+          || s.translate_to_english !== view.translate_to_english) {
+        throw new Error("Speech settings changed in another window. Review the current language and try again.");
+      }
+      change(s);
+    }).finally(() => {
+      savingSpeech = cancel.disabled = false;
+      select.disabled = loadFailed;
+      renderCanaryControls();
+      if (focused instanceof HTMLElement && document.activeElement === document.body && !focused.matches(":disabled")) {
+        focused.focus({ preventScroll: true });
+      }
+    });
+  }
   select.addEventListener("change", () => {
     const value = select.value;
-    if (value === "canary" && !capabilities.canary) { renderAll(); return; }
-    if (value === "cloud" && !capabilities.cloudStt) { renderAll(); return; }
-    ++speechRevision;
+    if (savingSpeech || !value || select.selectedOptions[0]?.disabled || (value === "native" && isWindows())) {
+      renderSttEngine();
+      return;
+    }
+    choosingCanarySource = value === "canary" && !speechLanguage(pending.stt_language);
+    if (choosingCanarySource) {
+      // A legacy unsupported locale is recoverable without choosing English
+      // on the user's behalf. Commit the new source and engine together.
+      select.value = pending.stt_engine;
+      renderCanaryControls();
+      language.focus();
+      return;
+    }
     ++modelStateGeneration;
     download.hidden = download.disabled = true;
     document.getElementById("engine-build-hint")!.textContent = "";
     document.getElementById("engine-hint")!.textContent = "Checking speech model…";
-    void apply((s) => (s.stt_engine = value));
+    saveSpeech(s => {
+      if (value === "canary" && !canUseCanary()) throw new Error("Canary requires Pro.");
+      if (value === "cloud" && !capabilities.cloudStt) throw new Error("Cloud dictation requires Pro.");
+      selectSpeechEngine(s, value);
+    });
   });
 
   download.addEventListener("click", async () => {
@@ -833,20 +930,31 @@ function wireSttEngine(): void {
     });
   }
 
-  const language = document.getElementById("stt-language") as HTMLSelectElement;
-  language.addEventListener("change", () => {
-    ++speechRevision;
-    const value = language.value;
-    void apply((s) => (s.stt_language = value));
+  cancel.addEventListener("click", () => {
+    choosingCanarySource = false;
+    renderCanaryControls();
+    select.focus();
   });
-
-  const translate = document.getElementById(
-    "translate-english",
-  ) as HTMLInputElement;
+  language.addEventListener("change", () => {
+    const source = speechLanguage(language.value);
+    if (language.disabled || !source || (!choosingCanarySource && pending.stt_engine !== "canary")) {
+      renderCanaryControls();
+      return;
+    }
+    if (source.code === "en") translate.checked = false;
+    saveSpeech(s => {
+      if (!canUseCanary()) throw new Error("Canary requires Pro.");
+      selectSpeechEngine(s, "canary", source.code);
+    });
+  });
   translate.addEventListener("change", () => {
-    ++speechRevision;
+    if (translate.disabled || !canTranslate(pending)) { renderCanaryControls(); return; }
     const value = translate.checked;
-    void apply((s) => (s.translate_to_english = value));
+    saveSpeech(s => {
+      if (!canUseCanary()) throw new Error("Canary requires Pro.");
+      selectSpeechEngine(s, "canary");
+      s.translate_to_english = value;
+    });
   });
 }
 
@@ -1052,7 +1160,8 @@ function wireControls(): void {
 const LANGUAGE_PREVIEW = 6;
 let languagesExpanded = false;
 
-const chosenLanguages = (): string[] => pending.languages?.length ? pending.languages : ["en"];
+const chosenLanguages = (s = pending): string[] =>
+  (s.languages?.length ? s.languages : ["en"]).map(code => speechLanguage(code)?.code ?? code);
 
 function renderLanguages(): void {
   const root = document.getElementById("language-chips");
@@ -1098,7 +1207,7 @@ function wireLanguages(): void {
     if (!code) return;
     const on = button.getAttribute("aria-pressed") !== "true";
     void apply(s => {
-      const current = s.languages?.length ? [...s.languages] : ["en"];
+      const current = chosenLanguages(s);
       const next = on ? [...current.filter(c => c !== code), code] : current.filter(c => c !== code);
       // Keebye needs at least one language; the last one stays.
       if (next.length === 0) return;
@@ -1115,6 +1224,14 @@ async function renderSystemProfile(): Promise<void> {
   try {
     const profile = await invoke<SystemProfile>("system_profile");
     if (!profile || typeof profile.chip !== "string" || typeof profile.memory_gb !== "number") throw new Error("unreadable");
+    if (isWindows()) {
+      const { chip, memory_gb, recommended } = profile;
+      const info = [chip !== "Unknown" && chip, memory_gb > 0 && `${memory_gb} GB`,
+        recommended?.label && `Suggested for this PC · ${recommended.label}`].filter(Boolean);
+      node.textContent = info.join(" · ");
+      node.hidden = !info.length;
+      return;
+    }
     const suggested = typeof profile.recommended?.label === "string" && profile.recommended.label ? ` Suggested: ${profile.recommended.label}.` : "";
     node.textContent = `This Mac: ${profile.chip}, ${profile.memory_gb} GB.${suggested}`;
     node.hidden = false;

@@ -1,0 +1,238 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Settings } from "../src/settings-types";
+
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), emit: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen, emit: ipc.emit }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({}) }));
+const html = readFileSync("settings.html", "utf8");
+const el = (id: string) => document.getElementById(id) as HTMLInputElement;
+const calls = (command: string) => ipc.invoke.mock.calls.filter(([name]) => name === command);
+const account = (pro: boolean) => ({
+  authenticated: true, user: null, entitlement: { status: pro ? "pro" : "free" },
+  capabilities: { canary: pro, localLlm: pro, cloudStt: pro },
+});
+let backend: Settings;
+let events: Record<string, (event: { payload?: unknown }) => void>;
+let replies: Record<string, (args: { new: Settings }) => unknown>;
+async function settle() { for (let i = 0; i < 60; i++) await Promise.resolve(); }
+async function boot() { await import("../src/settings"); await settle(); }
+async function change(id: string, value: string | boolean) {
+  const input = el(id);
+  if (typeof value === "boolean") input.checked = value;
+  else input.value = value;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+}
+
+beforeEach(() => {
+  vi.resetModules(); vi.resetAllMocks(); vi.useFakeTimers();
+  document.documentElement.innerHTML = html;
+  backend = {
+    hotkey: "RightCmd", engine: "auto", dictionary: [["key by", "Keebye"]], voice_snippets: [],
+    enhancement_default: true, per_app_enhancement: {}, restore_clipboard: true, onboarding_done: true,
+    auto_gain: true, stt_engine: "canary", polish_mode: "rule_based", stt_language: "ro-RO",
+    translate_to_english: false, languages: ["en", "ro"], history_enabled: true, history_encrypted: true,
+    insert_mode: "paste", terminal_mode: true, task_autonomy_cap: "edit", easy_start_tasks: [],
+    agents_can_ask: false, dictation_mode: "hold", live_preview: true, recognition_hints: true,
+    factory_target: false, factory_modifier: "Option", factory_destination: "tasks",
+  } as Settings;
+  events = {};
+  replies = {
+    get_settings: () => structuredClone(backend),
+    set_settings: ({ new: value }) => { backend = structuredClone(value); },
+    auth_get_state: () => account(true),
+    model_status: () => ({ status: "ready", model: backend.stt_engine }),
+    effective_model_status: () => ({ status: "ready", model: backend.stt_engine }),
+    permissions_status: () => ({ microphone: true, accessibility: true }),
+    update_status: () => ({ status: "idle" }), get_autostart: () => false,
+    history_list: () => [], tasks_list: () => [], tasks_projects: () => [],
+    llm_model_status: () => ({ status: "missing" }),
+  };
+  ipc.listen.mockImplementation(async (name, callback) => { events[name] = callback; return () => {}; });
+  ipc.invoke.mockImplementation(async (command, args) => {
+    if (!replies[command]) throw new Error("Unmocked " + command);
+    return replies[command](args);
+  });
+});
+afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
+
+it("shows one source and the actual output, preserving the profile and changing no setting at startup", async () => {
+  await boot();
+  expect(el("stt-language").value).toBe("ro");
+  expect(el("canary-spoken").textContent).toBe("Romanian");
+  expect(el("canary-written").textContent).toBe("Romanian");
+  expect(el("canary-mode").textContent).toBe("Dictation");
+  expect(el("translate-english").disabled).toBe(false);
+  expect(calls("set_settings")).toHaveLength(0);
+  const old = structuredClone(backend);
+  await change("translate-english", true);
+  expect(ipc.invoke).toHaveBeenCalledWith("set_settings", {
+    expected: old, new: { ...old, stt_language: "ro", translate_to_english: true },
+  });
+  expect(el("canary-mode").textContent).toBe("Translation");
+  expect(el("canary-written").textContent).toBe("English");
+  await change("stt-language", "fr");
+  expect(el("canary-spoken").textContent).toBe("French");
+  expect(backend.translate_to_english).toBe(true);
+  expect(backend.languages).toEqual(["en", "ro"]);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+it("choosing English clears translation in the same write and another source stays off until explicitly enabled", async () => {
+  backend.translate_to_english = true;
+  await boot();
+  await change("stt-language", "en");
+  expect(backend.stt_language).toBe("en");
+  expect(backend.translate_to_english).toBe(false);
+  expect(el("translate-english").checked).toBe(false);
+  expect(el("translate-english").disabled).toBe(true);
+  expect(el("translate-hint").textContent).toMatch(/non-English/);
+  await change("translate-english", true); // synthetic event on disabled input
+  expect(calls("set_settings")).toHaveLength(1);
+  expect(el("translate-english").checked).toBe(false);
+  await change("stt-language", "ro");
+  expect(el("translate-english").disabled).toBe(false);
+  expect(el("translate-english").checked).toBe(false);
+});
+
+it.each(["EN-GB", "auto", "ja-JP", "ro-"])("gates an imported impossible translation from %s", async code => {
+  backend.stt_language = code;
+  backend.translate_to_english = true;
+  await boot();
+  expect(el("stt-language").value).toBe(code === "EN-GB" ? "en" : "");
+  expect(el("translate-english").checked).toBe(false);
+  expect(el("translate-english").disabled).toBe(true);
+  await change("translate-english", true);
+  expect(calls("set_settings")).toHaveLength(0);
+  await change("stt-language", "de");
+  expect(backend.stt_language).toBe("de");
+  expect(backend.translate_to_english).toBe(false);
+});
+
+it("asks for a valid source before switching to Canary from a legacy unsupported locale", async () => {
+  backend.stt_language = "ja";
+  backend.stt_engine = "parakeet_int8";
+  await boot();
+  await change("stt-engine", "canary");
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(el("canary-options").hidden).toBe(false);
+  expect(el("stt-language").value).toBe("");
+  expect(el("translate-english").disabled).toBe(true);
+  el("canary-cancel").click();
+  expect(el("canary-options").hidden).toBe(true);
+  await change("stt-engine", "canary");
+  await change("stt-language", "uk");
+  expect(backend.stt_engine).toBe("canary");
+  expect(backend.stt_language).toBe("uk");
+  expect(calls("set_settings")).toHaveLength(1);
+});
+
+it.each(["native", "parakeet_int8", "cloud"])("remembers the last source but clears translation on switching to %s", async engine => {
+  backend.translate_to_english = true;
+  await boot();
+  await change("stt-engine", engine);
+  expect(el("canary-options").hidden).toBe(true);
+  expect(el("translate-english").disabled).toBe(true);
+  expect(el("stt-language").disabled).toBe(true);
+  expect(backend.translate_to_english).toBe(false);
+  await change("stt-language", "fi");
+  await change("translate-english", true);
+  expect(calls("set_settings")).toHaveLength(1);
+  await change("stt-engine", "canary");
+  expect(el("stt-language").value).toBe("ro");
+  expect(el("translate-english").checked).toBe(false);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+it("rolls back both settings and the output preview after native rejection", async () => {
+  backend.translate_to_english = true;
+  await boot();
+  replies.set_settings = () => { throw "Wait for dictation to finish"; };
+  await change("stt-language", "en");
+  expect(el("stt-language").value).toBe("ro");
+  expect(el("canary-written").textContent).toBe("English");
+  expect(el("canary-spoken").textContent).toBe("Romanian");
+  expect(el("translate-english").checked).toBe(true);
+  expect(el("translate-english").disabled).toBe(false);
+  expect(el("status").textContent).toContain("Wait for dictation");
+});
+
+it("a late account downgrade pauses translation and download controls without dropping the saved preference", async () => {
+  backend.translate_to_english = true;
+  await boot();
+  let resolve!: (value: { model: string; status: string }) => void;
+  replies.model_status = () => new Promise(finish => { resolve = finish; });
+  events["model-status"]({});
+  events["auth-state-changed"]({ payload: account(false) });
+  resolve({ model: "canary", status: "missing" }); await settle();
+  expect(el("engine-download").hidden).toBe(true);
+  expect(el("stt-language").disabled).toBe(true);
+  expect(el("translate-english").disabled).toBe(true);
+  expect(el("translate-english").checked).toBe(false);
+  expect(el("canary-mode").textContent).toContain("Paused");
+  expect(el("engine-hint").textContent).toContain("Parakeet");
+  await change("stt-language", "en"); await change("translate-english", false);
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(backend.translate_to_english).toBe(true);
+  events["auth-state-changed"]({ payload: account(true) }); await settle();
+  expect(el("translate-english").checked).toBe(true);
+  expect(el("translate-english").disabled).toBe(false);
+});
+
+it("rejects a translation request if a newer tray change picked another source first", async () => {
+  await boot();
+  backend.stt_language = "de";
+  await change("translate-english", true);
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(el("stt-language").value).toBe("de");
+  expect(el("translate-english").checked).toBe(false);
+  expect(el("status").textContent).toContain("changed");
+});
+
+it("blocks a queued edit when capability expires while the native read is pending", async () => {
+  await boot();
+  let resolve!: (value: Settings) => void;
+  replies.get_settings = () => new Promise(finish => { resolve = finish; });
+  await change("translate-english", true);
+  events["auth-state-changed"]({ payload: account(false) });
+  resolve(structuredClone(backend)); await settle();
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(backend.translate_to_english).toBe(false);
+  expect(el("translate-english").disabled).toBe(true);
+});
+
+it("reconciles an external language change and ignores an older, slower refresh", async () => {
+  await boot();
+  let resolve!: (value: Settings) => void;
+  replies.get_settings = () => new Promise(finish => { resolve = finish; });
+  events["settings-changed"]({}); await settle();
+  backend.stt_language = "PT_br";
+  backend.translate_to_english = true;
+  replies.get_settings = () => structuredClone(backend);
+  events["settings-changed"]({});
+  resolve({ ...backend, stt_language: "en", translate_to_english: false }); await settle();
+  expect(el("stt-language").value).toBe("pt");
+  expect(el("canary-spoken").textContent).toBe("Portuguese");
+  expect(el("canary-written").textContent).toBe("English");
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
+it("does not offer or silently replace Apple Speech on Windows", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  backend.stt_engine = "native";
+  replies.system_profile = () => ({ chip: "Unknown", memory_gb: 0, recommended: { label: "Parakeet" } });
+  await boot();
+  expect(document.querySelector('#stt-engine option[value="native"]')).toBeNull();
+  expect(el("stt-engine").querySelector("option:checked")?.textContent).toContain("Windows");
+  expect(el("engine-hint").textContent).toMatch(/macOS.*Parakeet/);
+  expect(el("system-profile").textContent).not.toMatch(/Mac|Unknown|0 GB/);
+  expect(el("engine-download").hidden).toBe(true);
+  await change("stt-engine", "native");
+  expect(calls("set_settings")).toHaveLength(0);
+  await change("stt-engine", "parakeet_int8");
+  expect(backend.stt_engine).toBe("parakeet_int8");
+  expect(calls("start_model_download")).toHaveLength(0);
+});
