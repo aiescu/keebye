@@ -647,9 +647,11 @@ where
             return;
         }
 
-        // Parts are positions into the capture, so they are only trusted when
-        // the capture is whole. Otherwise transcribe everything in one pass.
-        let (mut texts, rest) = if capture.complete && live.consumed <= samples.len() {
+        // A stopping tap can trim its click *after* a look has heard it.
+        // Trust neither the kept sentences nor the preview unless the
+        // entire look is still in the final, lossless capture.
+        let keep_live = capture.complete && live.consumed + live.examined <= samples.len();
+        let (mut texts, rest) = if keep_live {
             (live.texts, &samples[live.consumed..])
         } else {
             (Vec::new(), &samples[..])
@@ -660,7 +662,7 @@ where
         // stayed quiet after it.
         let ahead = live
             .ahead
-            .filter(|_| capture.complete && segment::quiet_after(rest, live.examined));
+            .filter(|_| keep_live && segment::quiet_after(rest, live.examined));
         if let Some(text) = ahead {
             texts.push(text);
         } else if texts.is_empty() || rest.iter().any(|&s| s != 0) {
@@ -1406,6 +1408,41 @@ mod tests {
 
         assert_eq!(s.stt.seen_lens, vec![LOOK, LOOK]);
         assert_eq!(s.injector.injected, vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn a_stopping_tap_that_cuts_into_a_look_never_pastes_discarded_audio() {
+        // The stopping press can arrive while a look is due. It cuts back
+        // through its own click even though the capture reports no losses.
+        let mut s = live_session(FakeStt::ok("First one."));
+        let keep = crate::tail::Plan::Back { end: None, ms: 160 }.keep(LOOK);
+        s.recorder.samples[keep..].fill(6_000);
+        s.stt.words = Some(timed(&[
+            ("First", 0, 56_000),
+            ("one.", 56_000, keep),
+            ("Extra.", keep, LOOK),
+        ]));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.recorder.samples.truncate(keep);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, vec![LOOK, keep]);
+        assert_eq!(s.injector.injected, ["First one."]);
+        assert_eq!(s.injector.metrics[0].unwrap().capture_samples, keep as u64);
+    }
+
+    #[test]
+    fn a_trimmed_preview_cannot_trigger_a_voice_command() {
+        let mut s = live_session(FakeStt::ok("Review the plan."));
+        s.policy.command_target = Some(devtext::Target::Shell);
+        s.recorder.samples[LOOK - 960..].fill(6_000);
+        s.stt.words = Some(timed(&[("Enter.", LOOK - 900, LOOK)]));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.recorder.samples.truncate(LOOK - 960);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.pressed.is_empty());
+        assert_eq!(s.injector.injected, ["Review the plan."]);
     }
 
     #[test]
