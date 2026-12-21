@@ -149,9 +149,49 @@ fn trim_punct(word: &str) -> (&str, &str, &str) {
     (&word[..start], core, &rest[core.len()..])
 }
 
+/// A possible piece of a file name. Keep byte positions in the original
+/// transcript so only the matched name changes, including in multiline text.
+struct FileWord<'a> {
+    core: &'a str,
+    start: usize,
+    end: usize,
+    leading: bool,
+    trailing: bool,
+    blocked: bool,
+}
+
+fn file_words(text: &str) -> Vec<FileWord<'_>> {
+    let protected = crate::dictionary::Protected::literals(text);
+    let mut offset = 0;
+    text.split_inclusive(char::is_whitespace)
+        .filter_map(|chunk| {
+            let start = offset;
+            offset += chunk.len();
+            let word = chunk.trim_end();
+            if word.is_empty() {
+                return None;
+            }
+            let (lead, core, trail) = trim_punct(word);
+            Some(FileWord {
+                core,
+                start: start + lead.len(),
+                end: start + word.len() - trail.len(),
+                leading: !lead.is_empty(),
+                trailing: !trail.is_empty(),
+                // Paths, literal code, addresses, flags and bare symbols are
+                // already meaningful. Never reinterpret them as spoken names.
+                blocked: protected.contains(start)
+                    || word.contains(['/', '\\', '@', '`', '='])
+                    || core.starts_with('-')
+                    || !core.chars().any(char::is_alphanumeric),
+            })
+        })
+        .collect()
+}
+
 /// Replace spoken file names with the real ones.
 ///
-/// A run of up to four words is a candidate when it names an extension
+/// A run of up to six words is a candidate when it names an extension
 /// ("appstate.rs", "app state dot rs", "read me dot md") and its [`key`]
 /// equals the key of a real file's name. A name that exists once becomes its
 /// path relative to the working directory, prefixed with `prefix`; a name that
@@ -161,6 +201,15 @@ pub fn resolve_files(text: &str, files: &[String], prefix: &str) -> String {
     if files.is_empty() {
         return text.to_string();
     }
+    // Most agent prompts name no file. Avoid indexing up to 20,000
+    // project paths unless a word could actually introduce an extension.
+    if !text.split_whitespace().any(|word| {
+        let (_, core, _) = trim_punct(word);
+        core.eq_ignore_ascii_case("dot") || has_inner_dot(core)
+    }) {
+        return text.to_string();
+    }
+
     let mut by_key: HashMap<String, Vec<&str>> = HashMap::new();
     for path in files {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -171,39 +220,35 @@ pub fn resolve_files(text: &str, files: &[String], prefix: &str) -> String {
         }
     }
 
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    let words = file_words(text);
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
     let mut i = 0;
     'words: while i < words.len() {
         for len in (1..=MAX_NAME_WORDS.min(words.len() - i)).rev() {
             let run = &words[i..i + len];
-            let (lead, _, _) = trim_punct(run[0]);
-            let (_, _, trail) = trim_punct(run[len - 1]);
-            let cores: Vec<&str> = run.iter().map(|w| trim_punct(w).1).collect();
-            // Punctuation inside the run means it spans a clause boundary.
-            let inner_clean = run.iter().enumerate().all(|(n, w)| {
-                let (l, _, t) = trim_punct(w);
-                (n == 0 || l.is_empty()) && (n == len - 1 || t.is_empty())
-            });
-            let names_extension = cores
-                .iter()
-                .enumerate()
-                .any(|(n, c)| (n > 0 && c.eq_ignore_ascii_case("dot")) || has_inner_dot(c));
-            // A bare symbol ("|", "&&") is never part of a name.
-            let all_words = cores.iter().all(|c| c.chars().any(char::is_alphanumeric));
-            if !inner_clean || !names_extension || !all_words {
+            // Internal punctuation and line breaks delimit separate clauses.
+            let span = run[0].start..run[len - 1].end;
+            if run.iter().enumerate().any(|(n, word)| {
+                word.blocked || (n > 0 && word.leading) || (n + 1 < len && word.trailing)
+            }) || text[span.clone()].contains(['\r', '\n'])
+            {
                 continue;
             }
-            // "dot" is dropped wherever it is said; a spoken separator
-            // ("app underscore state") is dropped between two words.
-            let spoken: String = cores
+            if !run.iter().enumerate().any(|(n, word)| {
+                (n > 0 && word.core.eq_ignore_ascii_case("dot")) || has_inner_dot(word.core)
+            }) {
+                continue;
+            }
+            // Drop spoken separators only inside a name.
+            let spoken: String = run
                 .iter()
                 .enumerate()
-                .filter(|(n, c)| {
-                    !c.eq_ignore_ascii_case("dot")
-                        && !(*n > 0 && *n < len - 1 && spoken_separator(c))
+                .filter(|(n, w)| {
+                    !w.core.eq_ignore_ascii_case("dot")
+                        && !(*n > 0 && *n < len - 1 && spoken_separator(w.core))
                 })
-                .map(|(_, c)| key(c))
+                .map(|(_, w)| key(w.core))
                 .collect();
             // The name as spoken, then the same with a misheard name
             // ("Ridmi" for README) and a misheard extension ("dot ars" for
@@ -245,17 +290,23 @@ pub fn resolve_files(text: &str, files: &[String], prefix: &str) -> String {
                     if !same || !is_plain(name) {
                         continue;
                     }
-                    name.to_string()
+                    if prefix.is_empty() {
+                        shell_quote(name)
+                    } else {
+                        name.to_string()
+                    }
                 }
             };
-            out.push(format!("{lead}{real}{trail}"));
+            out.push_str(&text[copied..span.start]);
+            out.push_str(&real);
+            copied = span.end;
             i += len;
             continue 'words;
         }
-        out.push(words[i].to_string());
         i += 1;
     }
-    out.join(" ")
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// The longest run of words tried as one file name: "app underscore state
@@ -278,9 +329,11 @@ fn is_plain(path: &str) -> bool {
 
 /// `path` as one shell word: unchanged when plain, single-quoted otherwise.
 fn shell_quote(path: &str) -> String {
+    // Quoting alone does not stop a leading hyphen being parsed as a flag.
+    let prefix = if path.starts_with('-') { "./" } else { "" };
     match is_plain(path) {
-        true => path.to_string(),
-        false => format!("'{}'", path.replace('\'', "'\\''")),
+        true => format!("{prefix}{path}"),
+        false => format!("{prefix}'{}'", path.replace('\'', "'\\''")),
     }
 }
 
@@ -733,6 +786,56 @@ mod tests {
                 "@"
             ),
             "Look at @crates/keebye-core/src/session.rs, then update @package.json."
+        );
+    }
+
+    #[test]
+    fn prose_without_a_file_name_keeps_spacing_between_lines() {
+        let prompt = "Check the last two commits.\n  Then add a test.";
+        assert_eq!(resolve_files(prompt, &files(), "@"), prompt);
+    }
+
+    #[test]
+    fn explicit_paths_addresses_and_mentions_are_not_spoken_file_names() {
+        let files = vec![
+            "lib/tmp-session.rs".into(),
+            "public/example.com".into(),
+            "lib/session.rs".into(),
+            "lib/sessionrs.rs".into(),
+            "dist/aexample.com".into(),
+        ];
+        for text in [
+            "Review /tmp/session.rs, then ./session.rs",
+            "Review @session.rs",
+            "Review session\n  dot rs",
+            "Open https://example.com",
+            "Email a@example.com",
+            "Explain `cat session.rs --help`",
+            "Explain `session.rs`",
+            "Keep --session.rs",
+        ] {
+            assert_eq!(resolve_files(text, &files, "@"), text);
+        }
+        assert_eq!(
+            resolve_files("Line one.\n  Fix  session.rs,\tthen test.", &files, "@"),
+            "Line one.\n  Fix  @lib/session.rs,\tthen test."
+        );
+        assert_eq!(
+            resolve_files("Compare @session.rs with session dot rs", &files, "@"),
+            "Compare @session.rs with @lib/session.rs"
+        );
+    }
+
+    #[test]
+    fn resolved_shell_paths_never_start_with_an_option_marker() {
+        let files = vec!["-report.csv".into(), "-data/log.txt".into()];
+        assert_eq!(
+            resolve_files("cat report.csv", &files, ""),
+            "cat ./-report.csv"
+        );
+        assert_eq!(
+            resolve_files("cat log.txt", &files, ""),
+            "cat ./-data/log.txt"
         );
     }
 
