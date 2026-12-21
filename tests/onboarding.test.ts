@@ -511,6 +511,68 @@ describe("setup and downloads", () => {
     expect(next().disabled).toBe(false);
   });
 
+  it("does not start a newly selected model or optional cleanup just because setup reopened on downloads", async () => {
+    backend.polish_mode = "local_llm";
+    overrides.effective_model_status = () => ({ status: "error", model: december });
+    await resume();
+    const speech = $<HTMLButtonElement>('[data-model="dictation"] .dl-retry');
+    const cleanup = $<HTMLButtonElement>('[data-model="cleanup"] .dl-retry');
+    expect(speech.hidden).toBe(false);
+    expect(speech.textContent).toMatch(/Download.*Parakeet.*Dec.*2026/);
+    expect(cleanup.textContent).toContain("Download Local AI polish");
+    expect($("#t-download").textContent).not.toContain("Downloading");
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(calls).not.toContain("start_llm_download");
+    speech.click(); await settle();
+    expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: december });
+    events["model-download-done"]({ payload: { model: december } }); await settle();
+    expect(calls).not.toContain("start_llm_download");
+    cleanup.click(); await settle();
+    expect(calls.filter(name => name === "start_llm_download")).toHaveLength(1);
+  });
+
+  it("Back from a resumed practice page shows the current engine and waits for explicit consent", async () => {
+    await resume(december, 6);
+    backend.stt_engine = "parakeet_fp32";
+    overrides.effective_model_status = () => ({ status: "error", model: "parakeet_fp32" });
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("download");
+    const button = $<HTMLButtonElement>('[data-model="dictation"] .dl-retry');
+    expect(button.hidden).toBe(false);
+    expect(button.textContent).toMatch(/Download.*Parakeet Max/);
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(calls).not.toContain("start_llm_download");
+    button.click(); await settle();
+    expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: "parakeet_fp32" });
+  });
+
+  it("reconciles an older download plan on Back without reusing its consent", async () => {
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    await resume(); await clickNext();
+    overrides.effective_model_status = () => ({ status: "error", model: "parakeet_int8" });
+    events["settings-changed"]({ payload: null }); await settle();
+    $("#ob-back").click(); await settle();
+    expect($('[data-model="dictation"] .dl-retry').textContent).toContain("Download Parakeet Standard");
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("observes active speech and cleanup downloads without reissuing either request", async () => {
+    backend.polish_mode = "local_llm";
+    overrides.effective_model_status = () => ({ status: "downloading", model: december });
+    overrides.llm_model_status = () => ({ status: "downloading" });
+    await resume();
+    events["model-download-done"]({ payload: null });
+    expect($('[data-model="dictation"]').dataset.state).toBe("downloading");
+    expect($('[data-model="cleanup"]').dataset.state).toBe("downloading");
+    events["model-download-done"]({ payload: { model: "local_llm" } });
+    expect($('[data-model="cleanup"]').dataset.state).toBe("ready");
+    expect($('[data-model="dictation"]').dataset.state).toBe("downloading");
+    events["model-download-done"]({ payload: { model: december } });
+    expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(calls).not.toContain("start_llm_download");
+  });
+
   it("resumes the December model without accepting progress or completion from another build", async () => {
     overrides.effective_model_status = () => ({ status: "downloading", model: december, pct: 26 });
     overrides.model_download_status = () => ({ model: "parakeet_int8", pct: 87, bytes: 554 * MB, total: 640 * MB });
@@ -547,6 +609,7 @@ describe("setup and downloads", () => {
   it("keeps a failed speech download actionable all the way to the dashboard", async () => {
     overrides.start_effective_model_download = () => { throw new Error("Another download is running."); };
     await resume();
+    $(".dl-retry").click(); await settle();
     expect($("#t-download").textContent).toContain("Retry");
     expect($("#dl-help").textContent).toContain("Settings");
     expect($(".dl-eta").textContent).toBe("Another download is running.");
@@ -577,6 +640,7 @@ describe("setup and downloads", () => {
 
   it("keeps dictation ready and reports an optional polish failure separately", async () => {
     backend.polish_mode = "local_llm";
+    overrides.llm_model_status = () => ({ status: "downloading" });
     overrides.effective_model_status = () => ({ status: "ready", model: december });
     await resume();
     events["model-download-error"]({ payload: { model: "local_llm", message: "Disk full" } });
@@ -610,6 +674,7 @@ describe("setup and downloads", () => {
 
   it("a delayed catch-up cannot replace more recent progress for the same model", async () => {
     let reply!: (result: unknown) => void;
+    overrides.effective_model_status = () => ({ status: "downloading", model: december });
     overrides.model_download_status = () => new Promise(resolve => { reply = resolve; });
     await resume();
     events["model-progress"]({ payload: { model: december, pct: 60, bytes: 396 * MB, total: 660 * MB } });
@@ -628,7 +693,7 @@ describe("setup and downloads", () => {
 
   it("ignores duplicate dictation completion while the cleanup model is downloading", async () => {
     backend.polish_mode = "local_llm";
-    await resume();
+    await resume(december, 4); await clickNext();
     events["model-download-done"]({ payload: { model: december } }); await settle();
     events["model-download-done"]({ payload: { model: december } });
     events["model-download-error"]({ payload: { model: december, message: "Late error" } });
@@ -786,6 +851,7 @@ describe("setup and downloads", () => {
   });
 
   it("catches up from model_download_status when it exists", async () => {
+    overrides.effective_model_status = () => ({ status: "downloading" });
     overrides.model_download_status = () => ({ pct: 40, bytes: 256 * MB, total: 640 * MB });
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 5;
     await boot();

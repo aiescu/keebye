@@ -584,6 +584,7 @@ function wireSetup(): void {
         if (shown.engine === "cloud" && !setup.cloudStt) return;
       }
       const need = needsDownload();
+      planJustChosen = true;
       planDownloads([
         { id: "dictation", model: shown.engine, title: "Dictation", name: shown.label, size: shown.size_mb * MB, state: need.dictation ? "waiting" : "ready" },
         ...(usePolish
@@ -597,7 +598,8 @@ function wireSetup(): void {
 
 // --- 6. Downloads -----------------------------------------------------------
 
-type DownloadState = "waiting" | "downloading" | "ready" | "error";
+// Only an explicit user action can move a missing model into the queue.
+type DownloadState = "missing" | "waiting" | "downloading" | "ready" | "error";
 interface Download {
   id: "dictation" | "cleanup";
   model: string;
@@ -616,12 +618,14 @@ interface ProgressPayload { pct?: number; bytes?: number; total?: number; model?
 let downloads: Download[] = [];
 let active: Download | null = null;
 let progressRevision = 0;
-let planned = false;
+let planJustChosen = false;
+let planGeneration = 0;
 
 function planDownloads(list: Download[]): void {
-  active = null;
+  ++progressRevision;
   downloads = list.map(item => ({ ...item, meter: createRateMeter() }));
-  planned = true;
+  active = downloads.find(item => item.state === "downloading") ?? null;
+  $("dl-list").hidden = false;
   $("dl-list").innerHTML = downloads.map(item => `
     <li class="dl-row" data-model="${item.id}">
       <div class="dl-head"><strong>${item.title}</strong><span class="dl-name" id="dl-${item.id}-name"></span><span class="dl-pct tabular"></span><span class="dl-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg></span></div>
@@ -632,6 +636,7 @@ function planDownloads(list: Download[]): void {
   downloads.forEach(item => {
     row(item).querySelector(".dl-name")!.textContent = item.name;
     row(item).querySelector(".dl-retry")!.addEventListener("click", () => {
+      if (item.state !== "missing" && item.state !== "error") return;
       if (item.model === "cloud") {
         go(STEPS.indexOf("setup"));
         return;
@@ -712,10 +717,13 @@ function updateDownloadGuide(): void {
   const dictation = downloads.find(item => item.id === "dictation")?.state;
   const complete = downloads.every(item => item.state === "ready");
   const failed = downloads.some(item => item.state === "error");
+  const missing = downloads.some(item => item.state === "missing");
   $("t-download").innerHTML = complete ? "Your models are <em>ready</em>"
-    : failed ? "Retry your <em>download</em>" : "Downloading your <em>models</em>";
+    : failed ? "Retry your <em>download</em>" : missing ? "Choose your <em>downloads</em>" : "Downloading your <em>models</em>";
   $("dl-help").textContent = complete ? "Try your first dictation on the next screen."
     : dictation === "error" ? "Retry here or finish later in Settings → Speech. You need a speech model to dictate."
+    : dictation === "missing" ? "Download your speech model to dictate, or finish later in Settings → Speech."
+    : missing ? "Local AI polish is optional. You can continue with standard cleanup."
     : failed ? "Standard cleanup is available while local AI polish is offline."
     : "You can continue while your models download.";
   renderNav();
@@ -738,12 +746,15 @@ function renderDownload(item: Download): void {
   }
   const total = item.total || item.size;
   const pct = item.state === "ready" ? 100 : Math.round(item.pct ?? (total ? ((item.bytes ?? 0) / total) * 100 : 0));
-  el.querySelector(".dl-pct")!.textContent = item.state === "waiting" ? "" : `${pct}%`;
+  const missing = item.state === "missing";
+  el.querySelector(".dl-pct")!.textContent = missing || item.state === "waiting" ? "" : `${pct}%`;
   const bar = el.querySelector<HTMLElement>(".dl-bar")!;
+  bar.hidden = missing;
   bar.setAttribute("aria-valuenow", String(pct));
   bar.querySelector<HTMLElement>("span")!.style.width = `${pct}%`;
   const now = item.state === "ready" ? total : item.bytes ?? 0;
-  el.querySelector(".dl-bytes")!.textContent = item.state === "waiting" ? `Waiting, ${formatBytes(total)}`
+  el.querySelector(".dl-bytes")!.textContent = missing ? formatBytes(total)
+    : item.state === "waiting" ? `Waiting, ${formatBytes(total)}`
     : item.state === "downloading" && item.pct && item.bytes === undefined ? `${formatBytes(total)} total` : formatBytesPair(now, total);
   const downloading = item.state === "downloading";
   el.querySelector(".dl-speed")!.textContent = downloading ? formatSpeed(item.meter?.speed() ?? null) : "";
@@ -753,7 +764,17 @@ function renderDownload(item: Download): void {
   eta.textContent = downloading
     ? formatEta(item.meter?.secondsLeft(item.bytes ?? 0, total) ?? null)
     : item.state === "ready" ? "Ready" : item.state === "error" ? item.message ?? "Download failed." : "";
-  el.querySelector<HTMLElement>(".dl-retry")!.hidden = item.state !== "error";
+  const action = el.querySelector<HTMLButtonElement>(".dl-retry")!;
+  action.hidden = !missing && item.state !== "error";
+  if (missing) {
+    const name = item.model === "parakeet_int8" ? "Parakeet Standard" : item.model === "parakeet_fp32" ? "Parakeet Max"
+      : item.model === "canary" ? "Canary" : item.name;
+    action.removeAttribute("aria-label");
+    action.textContent = `Download ${name}`;
+  } else {
+    action.setAttribute("aria-label", `Retry ${item.id} download`);
+    action.textContent = "Retry";
+  }
 }
 
 async function startNext(): Promise<void> {
@@ -777,10 +798,11 @@ async function startNext(): Promise<void> {
   }
 }
 
-/** Downloads run in order. Never let a notification for another build or a
- * previous row advance the queue. Legacy events did not carry a model key. */
+/** Other windows may already have started both downloads. Only an observed
+ * or requested download can accept events. Legacy events have no model key. */
 function targetOf(payload: { model?: string }): Download | null {
-  return active && (!payload.model || payload.model === active.model) ? active : null;
+  if (!payload.model) return downloads.some(item => item !== active && item.state === "downloading") ? null : active;
+  return downloads.find(item => item.state === "downloading" && item.model === payload.model) ?? null;
 }
 
 function applyProgress(payload: ProgressPayload): void {
@@ -799,9 +821,12 @@ function finishActive(state: "ready" | "error", payload: { model?: string; messa
   const item = targetOf(payload);
   if (!item) return;
   item.state = state; item.message = payload.message;
-  if (state === "ready" && setup) { if (item.id === "dictation") setup.dictReady = true; else setup.llmReady = true; }
+  if (state === "ready" && setup) {
+    if (item.id === "cleanup") setup.llmReady = true;
+    else if (item.model === setup.dictModel) setup.dictReady = true;
+  }
   renderDownload(item);
-  active = null;
+  active = downloads.find(entry => entry.state === "downloading") ?? null;
   void startNext();
 }
 
@@ -824,33 +849,50 @@ async function catchUp(): Promise<void> {
   }
 }
 
+function observedState(status: ModelStatus): DownloadState {
+  return status.status === "ready" || status.status === "downloading" ? status.status : "missing";
+}
+
 async function planFromStatus(): Promise<void> {
-  // Resumed straight onto this step (after a restart): rebuild the plan from
-  // what is on disk, and resume anything not yet downloaded.
-  const [dict, llm, auth] = await Promise.all([
+  // Restoring a saved step or going Back is not a request to download. Read
+  // the current engine again in case another window changed the selection.
+  const generation = ++planGeneration;
+  $("dl-list").hidden = true;
+  $("t-download").innerHTML = "Checking your <em>models</em>";
+  $("dl-help").textContent = "";
+  const [dict, llm, auth, settings] = await Promise.all([
     quiet<ModelStatus>("effective_model_status", {}),
     quiet<ModelStatus>("llm_model_status", {}),
     quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean; cloudStt?: boolean } }>("auth_get_state", {}),
+    quiet<Settings | undefined>("get_settings", current),
   ]);
-  const engine = knownEngine(dict.model) ?? savedEngine() ?? "parakeet_int8";
+  if (generation !== planGeneration || STEPS[step] !== "download") return;
+  const engine = knownEngine(dict.model) ?? knownEngine(settings?.stt_engine) ?? "parakeet_int8";
   const list: Download[] = [{
     id: "dictation", model: engine, title: "Dictation", name: engine === "cloud" ? "Cloud" : ENGINES[engine].label,
     size: ENGINES[engine].size_mb * MB, state: engine === "cloud"
       ? (auth.authenticated && auth.capabilities?.cloudStt && dict.status === "ready" ? "ready" : "error")
-      : dict.status === "ready" ? "ready" : "waiting",
+      : engine === "native" ? "ready" : observedState(dict),
     pct: dict.status === "downloading" ? dict.pct : undefined,
   }];
-  if (auth.authenticated && auth.capabilities?.localLlm && current?.polish_mode === "local_llm") list.push({ id: "cleanup", model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: llm.status === "ready" ? "ready" : "waiting" });
-  if (!planned) planDownloads(list);
+  if (auth.authenticated && auth.capabilities?.localLlm && settings?.polish_mode === "local_llm") {
+    list.push({ id: "cleanup", model: "local_llm", title: "Cleanup", name: "Local AI polish",
+      size: LLM_SIZE_MB * MB, state: observedState(llm), pct: llm.pct });
+  }
+  planDownloads(list);
+  void catchUp();
 }
 
 function wireDownloads(): void {
   specs.download = {
-    label: () => downloads.some(item => item.id === "dictation" && item.state === "error") ? "Set up later" : "Continue",
+    label: () => downloads.some(item => item.id === "dictation" && (item.state === "error" || item.state === "missing")) ? "Set up later" : "Continue",
     enter: () => {
-      if (planned) updateDownloadGuide();
-      void (planned ? Promise.resolve() : planFromStatus()).then(catchUp);
+      if (!planJustChosen) { void planFromStatus(); return; }
+      planJustChosen = false;
+      updateDownloadGuide();
+      void catchUp();
     },
+    leave: () => { ++planGeneration; },
   };
 }
 
