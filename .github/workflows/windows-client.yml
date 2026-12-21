@@ -63,3 +63,15 @@ jobs:
           cargo test --locked -p keebye --lib --tests --no-fail-fast -- --test-threads=2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked -p keebye --bins
+      - name: Verify the two Parakeet models and Canary on Windows CPU
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $env:KEEBYE_FRESH_DIR = Join-Path $env:RUNNER_TEMP "keebye-speech-$env:GITHUB_RUN_ATTEMPT"
+          $env:KEEBYE_CHECK_MODELS = "parakeet,december,canary"
+          cargo test --locked -p keebye --test model_download_live -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:KEEBYE_MODEL_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'parakeet'
+          $env:KEEBYE_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'december'
+          $env:KEEBYE_CANARY_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary'
+          cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1
