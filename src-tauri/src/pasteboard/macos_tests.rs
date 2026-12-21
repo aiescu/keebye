@@ -146,3 +146,44 @@ fn unresolved_promise_is_not_an_empty_clipboard() {
         assert!(board.dataForType(&ty).is_none());
     });
 }
+#[test]
+fn an_in_place_text_change_loses_ownership_even_if_the_tag_survives() {
+    with_board(|board| {
+        let original = draft_snapshot().unwrap();
+        let session = write_draft(TEXT, &original).unwrap();
+        replace_bytes(board, UTTI_PLAIN_TEXT, b"new content");
+        assert!(!owns_write(&session));
+        assert!(!restore_if_owned(&original, &session));
+        assert_eq!(read_plain_text().as_deref(), Some("new content"));
+    });
+}
+
+#[test]
+fn an_in_place_change_to_rich_content_invalidates_the_snapshot() {
+    with_board(|board| {
+        put(
+            board,
+            &[&[
+                (UTTI_PLAIN_TEXT, b"hello"),
+                ("public.html", b"<b>hello</b>"),
+            ]],
+        );
+        let original = draft_snapshot().unwrap();
+        replace_bytes(board, "public.html", b"<em>hello</em>");
+        let newer = snapshot();
+        assert!(write_draft(TEXT, &original).is_err());
+        assert_eq!(snapshot().items, newer.items);
+    });
+}
+
+#[test]
+fn replacing_or_removing_the_tag_also_prevents_restore() {
+    with_board(|board| {
+        let before = draft_snapshot().unwrap();
+        let session = write_draft(TEXT, &before).unwrap();
+        replace_bytes(board, UTTI_SESSION, Uuid::new_v4().to_string().as_bytes());
+        assert!(!owns_write(&session));
+        assert!(!restore_if_owned(&before, &session));
+        assert_eq!(read_plain_text().as_deref(), Some(TEXT));
+    });
+}

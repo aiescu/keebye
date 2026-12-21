@@ -11,9 +11,9 @@
 //! - **Tagged, transient write.** [`write_tagged`] stamps a fresh UUID under
 //!   `com.keebye.session` and marks the write `org.nspasteboard.TransientType`
 //!   so well-behaved clipboard managers skip it (see nspasteboard.org).
-//! - **Guarded restore.** [`restore_if_owned`] restores only when both the
-//!   pasteboard's `changeCount` is unchanged since our write *and* our session
-//!   UUID is still present — i.e. the user has not copied anything in between.
+//! - **Guarded restore.** [`restore_if_owned`] checks the pasteboard's
+//!   `changeCount`, our session UUID and the actual bytes. AppKit allows a
+//!   writer to replace data without changing ownership or the count.
 //!
 //! Threading: `NSPasteboard` is not `MainThreadOnly` in objc2-app-kit, so this
 //! runs on any thread (tests use worker threads). A module `Mutex` serializes
@@ -57,7 +57,8 @@ static PB_LOCK: Mutex<()> = Mutex::new(());
 /// consumes it.
 pub struct PasteboardSnapshot {
     items: Vec<Vec<(String, Vec<u8>)>>,
-    change_count: isize,
+    /// Only a complete snapshot authorizes a directed replacement.
+    draft_count: Option<isize>,
 }
 
 /// Records what [`write_tagged`] put on the pasteboard so [`restore_if_owned`]
@@ -65,8 +66,35 @@ pub struct PasteboardSnapshot {
 pub struct WriteSession {
     /// The UUID written under [`UTTI_SESSION`].
     pub uuid: String,
-    /// `changeCount()` observed immediately after our write.
+    /// Ownership generation returned by `clearContents`.
     pub change_count: isize,
+    written: String,
+}
+
+fn same_data(item: &NSPasteboardItem, ty: &str, expected: &[u8]) -> bool {
+    item.dataForType(&NSString::from_str(ty))
+        .is_some_and(|data| data.len() == expected.len() && data.to_vec() == expected)
+}
+
+impl PasteboardSnapshot {
+    /// A second generation check alone misses setData:forType: updates.
+    /// Compare one representation at a time to avoid a second full snapshot.
+    fn matches(&self, pb: &NSPasteboard) -> bool {
+        self.draft_count == Some(pb.changeCount())
+            && pb.pasteboardItems().is_some_and(|items| {
+                items.count() == self.items.len()
+                    && self.items.iter().enumerate().all(|(i, expected)| {
+                        let item = items.objectAtIndex(i);
+                        let types = item.types();
+                        types.count() == expected.len()
+                            && expected.iter().enumerate().all(|(t, (ty, bytes))| {
+                                types.objectAtIndex(t).to_string() == *ty
+                                    && same_data(&item, ty, bytes)
+                            })
+                    })
+            })
+            && self.draft_count == Some(pb.changeCount())
+    }
 }
 
 /// Capture the current pasteboard, reading every type's bytes eagerly.
@@ -111,13 +139,16 @@ fn capture(strict: bool) -> Option<PasteboardSnapshot> {
             }
             out.push(entries);
         }
+    } else if strict {
+        // AppKit returns an empty array for an empty board, nil on error.
+        return None;
     }
     if strict && pb.changeCount() != change_count {
         return None;
     }
     Some(PasteboardSnapshot {
         items: out,
-        change_count,
+        draft_count: strict.then_some(change_count),
     })
 }
 
@@ -161,20 +192,25 @@ fn write(text: &str, snap: Option<&PasteboardSnapshot>) -> anyhow::Result<WriteS
     let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
     let objects = NSArray::from_slice(&[writer]);
     if let Some(snap) = snap {
-        anyhow::ensure!(pb.changeCount() == snap.change_count, "Clipboard changed");
+        anyhow::ensure!(snap.matches(&pb), "Clipboard changed");
     }
     let cleared = pb.clearContents();
     if !pb.writeObjects(&objects) {
         if let Some(snap) = snap {
             if pb.changeCount() == cleared {
-                replace_items(&pb, snap, cleared);
+                replace_items(&pb, snap, || pb.changeCount() == cleared);
             }
         }
         anyhow::bail!("Could not write clipboard item");
     }
 
-    let change_count = pb.changeCount();
-    Ok(WriteSession { uuid, change_count })
+    let session = WriteSession {
+        uuid,
+        change_count: cleared,
+        written: text.to_owned(),
+    };
+    anyhow::ensure!(owned(&pb, &session), "Clipboard changed");
+    Ok(session)
 }
 
 pub fn owns_write(session: &WriteSession) -> bool {
@@ -184,11 +220,16 @@ pub fn owns_write(session: &WriteSession) -> bool {
 
 fn owned(pb: &NSPasteboard, session: &WriteSession) -> bool {
     pb.changeCount() == session.change_count
-        && pb
-            .dataForType(&NSString::from_str(UTTI_SESSION))
-            .is_some_and(|data| {
-                data.len() == session.uuid.len() && data.to_vec() == session.uuid.as_bytes()
-            })
+        && pb.pasteboardItems().is_some_and(|items| {
+            if items.count() != 1 {
+                return false;
+            }
+            let item = items.objectAtIndex(0);
+            item.types().count() == 3
+                && same_data(&item, UTTI_SESSION, session.uuid.as_bytes())
+                && same_data(&item, UTTI_TRANSIENT, b"1")
+                && same_data(&item, UTTI_PLAIN_TEXT, session.written.as_bytes())
+        })
         && pb.changeCount() == session.change_count
 }
 
@@ -200,10 +241,14 @@ pub fn restore_if_owned(snap: &PasteboardSnapshot, session: &WriteSession) -> bo
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let pb = clipboard();
 
-    owned(&pb, session) && replace_items(&pb, snap, session.change_count)
+    owned(&pb, session) && replace_items(&pb, snap, || owned(&pb, session))
 }
 
-fn replace_items(pb: &NSPasteboard, snap: &PasteboardSnapshot, before: isize) -> bool {
+fn replace_items(
+    pb: &NSPasteboard,
+    snap: &PasteboardSnapshot,
+    still_owned: impl FnOnce() -> bool,
+) -> bool {
     let items: Vec<Retained<NSPasteboardItem>> = snap
         .items
         .iter()
@@ -220,7 +265,7 @@ fn replace_items(pb: &NSPasteboard, snap: &PasteboardSnapshot, before: isize) ->
         .map(|i| ProtocolObject::from_ref(&**i))
         .collect();
     let objects = NSArray::from_slice(&writers);
-    if pb.changeCount() != before {
+    if !still_owned() {
         return false;
     }
     pb.clearContents();
