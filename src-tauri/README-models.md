@@ -38,7 +38,9 @@ The default is the int8 Parakeet model. Set `KEEBYE_CHECK_MODELS` to a
 comma-separated list of `parakeet`, `december`, `fp32`, `canary` or `qwen` to check other
 bundles. Downloading all five takes about 6.2 GB.
 
-The full int8 set is about 640 MB on disk, nearly all of it the encoder.
+Standard takes 670,619,706 bytes (671 MB, about 640 MiB). The optional December
+export takes 660,162,990 bytes (660 MB). Choosing that export keeps the
+Standard files available for switching back. See the [recognition results](../docs/dictation-quality.md).
 
 ## Running the fixture test
 

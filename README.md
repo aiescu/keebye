@@ -7,7 +7,7 @@
 <p align="center">
   <strong>Voice dictation for Mac and Windows, built for the terminal and coding agents. The source code is public.</strong><br>
   Hold a key, speak, release: the text is typed into whatever app has focus.<br>
-  Speech-to-text runs on your computer with NVIDIA Parakeet. Audio never leaves it.
+  NVIDIA Parakeet transcribes your speech on your computer.
 </p>
 
 <p align="center">
@@ -68,7 +68,8 @@ A walkthrough of setup, the dashboard, local AI cleanup and starting an agent by
 - **Terminal mode.** Say "git push dash dash force with lease" and get `git push --force-with-lease`. Say a file name and get its real path. Works over SSH and inside tmux, and never presses Enter for you.
 - **Voice for coding agents.** Dictate prompts into Claude Code, Codex, Gemini CLI and others; a file name you say, such as "session dot r s", becomes an `@path` when a file with that name exists in the project. Agents can also ask you a question and take a spoken answer through an MCP tool.
 - **Start an agent by voice (beta).** Speak a task and Keebye hands it to Claude Code or Codex running on your own machine and subscription.
-- **Your vocabulary.** A custom dictionary for names and project terms, voice snippets, and optional cleanup by a small language model that also runs locally.
+- **Your vocabulary.** In Home or History, choose **Correct** on a recent dictation. Preview every match, copy the corrected text once or save the spelling to Dictionary. The original entry stays intact.
+- **A choice of local models.** Keep Standard or try the December 2026 Parakeet export in **Settings → Speech**. Each has its own files. [Compare recognition on English, Romanian and technical speech](docs/dictation-quality.md).
 - **Private history.** Dictations are kept as text in an encrypted local database and deleted after 30 days. Password fields are refused on a Mac.
 
 Every supported terminal and agent, with what has been tested: [docs/compatibility.md](docs/compatibility.md).
@@ -118,20 +119,20 @@ Measured on a MacBook Air (M2, 16 GB) with the default engine, on 25 short test 
 | Same, limited to the efficiency cores | 0.7 to 1.6 s |
 | English word errors | about 3 to 4 in 100 words |
 
-The clips are synthetic voices, which are easier than real speech. Real speech has more errors: 20 recordings of one speaker, full of technical terms, came out at about 21 word errors in 100. Method and the full numbers: [docs/stt-accuracy.md](docs/stt-accuracy.md).
+The [short-clip benchmark](docs/stt-accuracy.md) uses synthetic voices. For results from 1,531 human recordings, see [Dictation quality](docs/dictation-quality.md). Results vary by recording, language and vocabulary.
 
 ## FAQ
 
 <details>
 <summary><b>Does my audio leave my computer?</b></summary>
 
-No. Speech-to-text runs on your machine. The network is used to download models, check for updates and confirm your plan. The complete list of network calls is in [History and privacy](https://keebye.com/docs/history-and-privacy).
+The default Parakeet engine processes audio locally. While the microphone is active, local dictation can include up to half a second of audio held in memory before the shortcut. Sign-in, plan checks, updates and model downloads use the network. The app you dictate into receives the resulting text. Developer builds with Cloud explicitly enabled send dictation audio for transcription. See [History and privacy](https://keebye.com/docs/history-and-privacy).
 </details>
 
 <details>
 <summary><b>Does it work offline?</b></summary>
 
-Yes, once a speech model is downloaded.
+Yes, with a downloaded local model and a valid sign-in session.
 </details>
 
 <details>
@@ -149,13 +150,13 @@ Keebye works in every app and every agent, not one session, and it works when th
 <details>
 <summary><b>Which languages does it understand?</b></summary>
 
-English by default. The Canary engine adds 25 European languages, including Spanish, French, German, Portuguese, Romanian, Polish and Ukrainian. On a Mac you can also use Apple's own speech engine in your system language. See [Languages and engines](https://keebye.com/docs/languages-and-engines).
+Parakeet detects the language from speech, including English and Romanian. Canary lets you specify one of 25 source languages and can translate speech into English. On a Mac you can also use Apple's own speech engine in your system language. See [Languages and engines](https://keebye.com/docs/languages-and-engines).
 </details>
 
 <details>
 <summary><b>Does it need a GPU or a fast machine?</b></summary>
 
-No. The default model runs on the CPU and needs about 640 MB of disk ([what is downloaded and from where](src-tauri/README-models.md)). It has been measured on an M2 MacBook Air; older and slower machines have not been measured yet.
+No. The default model runs on the CPU and needs about 671 MB of disk ([what is downloaded and from where](src-tauri/README-models.md)). It has been measured on an M2 MacBook Air; older and slower machines have not been measured yet.
 </details>
 
 <details>
