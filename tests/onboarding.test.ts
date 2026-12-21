@@ -346,6 +346,15 @@ describe("languages and use cases", () => {
     expect(backend.onboarding_step).toBe(3);
   });
 
+  it("shows a dictionary count on resume without replaying personal spellings", async () => {
+    backend.dictionary = [["dana", "Dana Smith"]];
+    await profile(2);
+    expect($("#spell-count").textContent).toBe("1 saved");
+    expect($<HTMLDetailsElement>("#spell").open).toBe(false);
+    expect(document.body.textContent).not.toContain("Dana Smith");
+    expect(calls).not.toContain("preview_correction");
+  });
+
   it("does not overwrite a newer language setting if the user left it untouched", async () => {
     backend.languages = ["ro"];
     await profile(1);
@@ -421,7 +430,7 @@ describe("languages and use cases", () => {
 
 describe("optional onboarding spelling", () => {
   const save = () => $<HTMLButtonElement>("#spell-save");
-  const input = (part: "heard" | "written", value: string) => {
+  const input = (part: "heard" | "written" | "example", value: string) => {
     const field = $<HTMLInputElement>("#spell-" + part);
     field.value = value;
     field.dispatchEvent(new Event("input"));
@@ -450,6 +459,54 @@ describe("optional onboarding spelling", () => {
     expect(backend.dictionary).toEqual([]);
     expect(calls).not.toContain("copy_to_clipboard");
     expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("highlights each native match as literal text and saves just the spelling pair", async () => {
+    expect($("#spell-count").textContent).toBe("Optional");
+    expect($("#spell-example-row").hidden).toBe(true);
+    input("heard", "key by"); input("written", "<Keebye>");
+    expect($("#spell-example-row").hidden).toBe(false);
+    expect($("#spell-count").textContent).toBe("Unsaved");
+    const text = "În <b>text</b> key by, apoi KEY BY.";
+    input("example", text);
+    overrides.preview_correction = () => ["În <b>text</b> ", ", apoi ", "."];
+    await preview();
+    expect(calls.filter(c => c === "preview_correction")).toHaveLength(1);
+    expect(ipc.invoke).toHaveBeenCalledWith("preview_correction", { text, heard: "key by", written: "<Keebye>" });
+    expect($("#spell-preview bdi").textContent).toBe("În <b>text</b> <Keebye>, apoi <Keebye>.");
+    expect($("#spell-preview").querySelectorAll("mark")).toHaveLength(2);
+    expect($("#spell-preview").querySelector("b, keebye")).toBeNull();
+    save().click(); await settle();
+    expect($("#spell-count").textContent).toBe("1 saved");
+    expect(backend.dictionary).toEqual([["key by", "<Keebye>"]]);
+    expect($<HTMLInputElement>("#spell-example").value).toBe("");
+    expect(JSON.stringify(writes)).not.toContain("apoi");
+    expect($("#ob-sky").textContent).not.toContain("apoi");
+  });
+
+  it("waits for composition, explains unmatched sentences, and resumes with the pair intact", async () => {
+    input("heard", "key by");
+    const written = $<HTMLInputElement>("#spell-written");
+    written.value = "Keebye";
+    written.dispatchEvent(new InputEvent("input", { isComposing: true }));
+    await preview();
+    expect(calls).not.toContain("preview_correction");
+    written.dispatchEvent(new Event("compositionend")); await preview();
+    expect(save().disabled).toBe(false);
+    overrides.preview_correction = () => { throw "Choose a whole word or phrase and a different spelling."; };
+    input("example", "A different name."); await preview();
+    expect(save().disabled).toBe(true);
+    expect($("#spell-preview").textContent).toContain("clear the example");
+    await clickNext(); $("#ob-back").click(); await settle();
+    expect(written.value).toBe("Keebye");
+    expect($<HTMLInputElement>("#spell-example").value).toBe("A different name.");
+    expect(backend.dictionary).toEqual([]);
+    overrides.preview_correction = () => ["", ""];
+    input("example", ""); await preview();
+    expect(save().disabled).toBe(false);
+    $("#spell-clear").click();
+    expect($("#spell-example-row").hidden).toBe(true);
+    expect($("#spell-count").textContent).toBe("Optional");
   });
 
   it("discards late results and keeps the new validation error visible", async () => {

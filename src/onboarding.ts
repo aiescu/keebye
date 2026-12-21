@@ -368,7 +368,7 @@ function wireUseCases(): void {
     </label></li>`).join("");
   const other = saved.find(entry => entry.startsWith(OTHER_PREFIX));
   if (other) $<HTMLInputElement>("use-other").value = other.slice(OTHER_PREFIX.length);
-  wireSpelling($("spell"), async pair => {
+  wireSpelling($("spell"), () => current?.dictionary?.length ?? 0, async pair => {
     lockProfile(true);
     let error: string | undefined;
     try {

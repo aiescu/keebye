@@ -99,15 +99,19 @@
               <input type="text" id="use-other" maxlength="140" placeholder="Optional" autocomplete="off" />
             </label>
             <details class="ob-spelling" id="spell">
-              <summary>Remember a spelling <span>Optional</span></summary>
-              <p class="ob-fine">Teach Keebye a name or phrase. Saved replacements apply to future dictations.</p>
+              <summary>Remember a spelling <span id="spell-count">Optional</span></summary>
+              <p class="ob-fine">Save a name or phrase to Dictionary to use it in future dictations.</p>
               <div class="ob-spell-fields">
-                <label>Heard as<input type="text" id="spell-heard" placeholder="key by" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>
+                <label>Heard as<input type="text" id="spell-heard" placeholder="key by" dir="auto" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>
                 <span aria-hidden="true">→</span>
-                <label>Write instead<input type="text" id="spell-written" placeholder="Keebye" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>
+                <label>Write instead<input type="text" id="spell-written" placeholder="Keebye" dir="auto" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>
               </div>
+              <label class="ob-spell-example" id="spell-example-row" hidden>
+                Try it in a sentence <span>Optional · preview only</span>
+                <input type="text" id="spell-example" maxlength="180" placeholder="Include the phrase from “Heard as”" dir="auto" autocomplete="off" spellcheck="false" autocapitalize="off" />
+              </label>
               <div class="ob-spell-actions">
-                <p id="spell-preview" role="status" dir="auto"></p>
+                <p id="spell-preview" role="status" aria-atomic="true" dir="auto"></p>
                 <button type="button" class="ob-link" id="spell-clear" hidden>Clear</button>
                 <button type="button" id="spell-save" aria-describedby="spell-preview" disabled>Save to Dictionary</button>
               </div>

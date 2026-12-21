@@ -169,11 +169,20 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-spelling summary::after { color: var(--muted); }
 .ob-spelling .ob-fine { margin: -3px 0 10px; max-width: none; }
 .ob-spell-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 12px; }
-.ob-spell-fields label { font-size: 13px; font-weight: 550; }
-.ob-spell-fields input { display: block; width: 100%; margin-top: 4px; font-size: 14px; font-weight: 400; }
+.ob-spelling label { font-size: 13px; font-weight: 550; min-width: 0; }
+.ob-spelling input { display: block; width: 100%; margin-top: 4px; font-size: 14px; font-weight: 400; }
+.ob-spell-example { display: block; margin-top: 10px; }
+.ob-spell-example span { margin-left: 4px; color: var(--muted); font-weight: 450; font-size: 12px; }
 .ob-spell-fields > span { color: var(--muted); line-height: 40px; font-size: 20px; }
 .ob-spell-actions { display: flex; gap: 14px; align-items: center; margin: 12px 0; font-size: 13px; }
-#spell-preview { color: var(--accent); margin: 0 auto 0 0; min-width: 0; }
+#spell-preview { color: var(--muted); margin: 0 auto 0 0; min-width: 0; max-height: 7em; overflow-y: auto; }
+#spell-preview bdi { color: var(--ink); }
+#spell-preview mark { color: var(--accent); font-weight: 625; border-radius: 4px; background: var(--accent-soft); }
+.ob-spell-actions:has(bdi) { flex-wrap: wrap; }
+.ob-spell-actions:has(bdi) #spell-clear { margin-left: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .ob-spell-example, #spell-preview mark { animation: ob-word-in .2s var(--ease-out) both; }
+}
 #spell-preview.failed { color: var(--error); }
 #spell-clear, #spell-save { flex-shrink: 0; }
 #spell-save { border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
