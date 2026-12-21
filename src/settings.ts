@@ -207,6 +207,7 @@ function renderAll(): void {
   (document.getElementById("auto-gain") as HTMLInputElement).checked = pending.auto_gain;
   (document.getElementById("polish-mode") as HTMLSelectElement).value = pending.polish_mode;
   renderLanguages();
+  void renderSystemProfile();
   integrations.render();
   void renderPolishModelState();
 }
@@ -876,6 +877,7 @@ function wireSttEngine(): void {
         void renderPolishModelState();
       }
       if (languagesChanged) renderLanguages();
+      void renderSystemProfile();
     });
   }
   void listen("settings-changed", refreshSpeech).catch(() => {
@@ -1204,7 +1206,7 @@ function renderLanguages(): void {
   const root = document.getElementById("language-chips");
   if (!root) return;
   const chosen = new Set(chosenLanguages());
-  const known = LANGUAGES.filter(lang => chosen.has(lang.code));
+  const known = Array.from(chosen).flatMap(code => LANGUAGES.filter(lang => lang.code === code));
   const others = LANGUAGES.filter(lang => !chosen.has(lang.code));
   const shown = [...known, ...(languagesExpanded ? others : others.slice(0, LANGUAGE_PREVIEW))];
   const chips = shown.map(lang => {
@@ -1248,35 +1250,46 @@ function wireLanguages(): void {
       const next = on ? [...current.filter(c => c !== code), code] : current.filter(c => c !== code);
       // Keebye needs at least one language; the last one stays.
       if (next.length === 0) return;
-      s.languages = LANGUAGES.map(lang => lang.code).filter(c => next.includes(c)).concat(next.filter(c => !LANGUAGES.some(lang => lang.code === c)));
+      // The first choice also selects the practice language. Keep that
+      // preference when another language is added or removed.
+      s.languages = [...new Set(next)];
     }).then(() => root.querySelector<HTMLButtonElement>(`[data-lang="${code}"]`)?.focus());
   });
 }
 
 interface SystemProfile { chip: string; memory_gb: number; recommended?: { label?: string } }
-/** "This Mac: …" under the speech engine; hidden when the backend has no answer. */
+let suggestionKey: string | undefined;
+let suggestionRequest = 0;
+/** Speech suggestions depend on preferences. Avoid a new hardware read for unrelated settings. */
 async function renderSystemProfile(): Promise<void> {
   const node = document.getElementById("system-profile");
-  if (!node) return;
+  if (!node || loadFailed) return;
+  const key = JSON.stringify([pending.languages, pending.use_cases]);
+  if (key === suggestionKey) return;
+  suggestionKey = key;
+  const request = ++suggestionRequest;
   try {
     const profile = await invoke<SystemProfile>("system_profile");
+    if (request !== suggestionRequest) return;
     if (!profile || typeof profile.chip !== "string" || typeof profile.memory_gb !== "number") throw new Error("unreadable");
-    if (isWindows()) {
-      const { chip, memory_gb, recommended } = profile;
-      const info = [chip !== "Unknown" && chip, memory_gb > 0 && `${memory_gb} GB`,
-        recommended?.label && `Suggested for this PC · ${recommended.label}`].filter(Boolean);
-      node.textContent = info.join(" · ");
-      node.hidden = !info.length;
-      return;
+    const { chip, memory_gb, recommended } = profile;
+    const label = typeof recommended?.label === "string" ? recommended.label : "";
+    const hardware = [chip !== "Unknown" && chip, memory_gb > 0 && `${memory_gb} GB`].filter(Boolean).join(", ");
+    const device = isWindows() ? "PC" : "Mac";
+    node.textContent = [
+      hardware && `This ${device} · ${hardware}`,
+      label && `Suggested model · ${label}`,
+    ].filter(Boolean).join("   /   ");
+    node.hidden = !node.textContent;
+  } catch {
+    if (request === suggestionRequest) {
+      node.hidden = true;
+      suggestionKey = undefined;
     }
-    const suggested = typeof profile.recommended?.label === "string" && profile.recommended.label ? ` Suggested: ${profile.recommended.label}.` : "";
-    node.textContent = `This Mac: ${profile.chip}, ${profile.memory_gb} GB.${suggested}`;
-    node.hidden = false;
-  } catch { node.hidden = true; }
+  }
 }
 
 function wireSetup(): void {
-  void renderSystemProfile();
   const button = document.getElementById("rerun-setup") as HTMLButtonElement;
   button.addEventListener("click", async () => {
     button.disabled = true;

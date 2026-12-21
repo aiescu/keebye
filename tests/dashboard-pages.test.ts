@@ -365,11 +365,45 @@ test("Speech shows what this Mac is and the engine it suits, and nothing without
   replies.system_profile = () => ({ chip: "Apple M3 Pro", memory_gb: 36, cores: 12, recommended: { engine: "parakeet_fp32", label: "Parakeet Max", size_mb: 2400, reason: "Plenty of memory for the most accurate model." } });
   await boot();
   expect(el("system-profile").hidden).toBe(false);
-  expect(el("system-profile").textContent).toBe("This Mac: Apple M3 Pro, 36 GB. Suggested: Parakeet Max.");
+  expect(el("system-profile").textContent).toBe("This Mac · Apple M3 Pro, 36 GB   /   Suggested model · Parakeet Max");
   vi.resetModules(); document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
   delete replies.system_profile;
   await boot();
   expect(el("system-profile").hidden).toBe(true);
+});
+
+test("model advice follows the chosen languages and work without changing the saved model", async () => {
+  backend.languages = ["ro-RO", "de"];
+  replies.system_profile = () => ({ chip: "Apple M2", memory_gb: 16, recommended: { label:
+    backend.languages?.some(lang => lang.startsWith("ro")) || backend.use_cases?.includes("terminal")
+      ? "December" : "Standard" } });
+  await boot();
+  expect(el("system-profile").textContent).toContain("December");
+  const language = (code: string) => document.querySelector<HTMLButtonElement>('#language-chips [data-lang="' + code + '"]')!;
+  language("en").click(); await settle();
+  expect(backend.languages).toEqual(["ro", "de", "en"]);
+  language("ro").click(); await settle();
+  expect(backend.languages).toEqual(["de", "en"]);
+  expect(el("system-profile").textContent).toContain("Standard");
+  backend.use_cases = ["terminal"];
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(el("system-profile").textContent).toContain("December");
+  expect(backend.stt_engine).toBe("parakeet_int8");
+  expect(calls("start_model_download")).toHaveLength(0);
+  const hits = calls("system_profile").length;
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(calls("system_profile")).toHaveLength(hits);
+});
+
+test("a delayed model recommendation cannot overwrite newer advice", async () => {
+  let resolve!: (p: unknown) => void;
+  replies.system_profile = () => new Promise(done => { resolve = done; });
+  await boot();
+  replies.system_profile = () => ({ chip: "Apple M2", memory_gb: 16, recommended: { label: "December" } });
+  backend.languages = ["ro"];
+  events["settings-changed"]({ payload: null }); await settle();
+  resolve({ chip: "Unknown", memory_gb: 0, recommended: { label: "Old" } }); await settle();
+  expect(el("system-profile").textContent).toContain("December");
 });
 
 test("reconciling identical history keeps a user's click and keyboard focus", async () => {
