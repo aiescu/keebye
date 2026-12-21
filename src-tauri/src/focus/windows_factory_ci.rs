@@ -57,6 +57,7 @@ fn check_controls(handles: [usize; 3]) -> Result<Coverage> {
         api.SetConnectionTimeout(1500)?;
         api.SetTransactionTimeout(1500)?;
         let pid = std::process::id();
+        let mut ids = Vec::new();
         for (index, handle) in handles.into_iter().enumerate() {
             let hwnd = HWND(handle as *mut _);
             ensure!(process_id(hwnd) == Some(pid));
@@ -124,6 +125,29 @@ fn check_controls(handles: [usize; 3]) -> Result<Coverage> {
                 value.SetValue(&BSTR::from(UPDATED))?;
                 ensure!(value.CurrentValue()?.to_string() == UPDATED);
             }
+            // Repeat the lookup through a fresh COM reference. Runtime IDs
+            // must match across checks and differ for adjacent controls.
+            let id = runtime_id(&field.GetCurrentPropertyValueEx(UIA_RuntimeIdPropertyId, true)?);
+            let Some(id) = id else {
+                continue;
+            };
+            let cache = api.CreateCacheRequest()?;
+            cache.AddProperty(UIA_RuntimeIdPropertyId)?;
+            let again = api.ElementFromHandleBuildCache(hwnd, &cache)?;
+            ensure!(
+                runtime_id(&again.GetCachedPropertyValueEx(UIA_RuntimeIdPropertyId, true)?)
+                    .as_ref()
+                    == Some(&id)
+            );
+            ensure!(
+                !ids.contains(&id),
+                "Separate EDIT controls share an identity"
+            );
+            ids.push(id);
+        }
+        // Both non-password editors should have exposed a stable ID.
+        if ids.len() != 2 {
+            return Ok(Coverage::Unavailable("EDIT runtime identity"));
         }
         Ok(Coverage::Verified)
     }
