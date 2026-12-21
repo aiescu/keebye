@@ -523,17 +523,21 @@ where
             live.stopped = true;
             return;
         };
+        if fresh.is_empty() {
+            return;
+        }
+        if live.pending.len() + fresh.len() > segment::MAX_PART {
+            // Check before scanning for pauses: uninterrupted speech would
+            // otherwise copy and rescan the entire capture on every tick.
+            // Release can still check the last look against the recorder.
+            live.stopped = true;
+            live.pending = Vec::new();
+            return;
+        }
         live.pending.extend_from_slice(&fresh);
         match segment::pause_start(&live.pending) {
             Some(pause) if pause >= live.examined => {}
             _ => return,
-        }
-        if live.pending.len() > segment::MAX_PART {
-            // Too much speech without a sentence end to keep re-reading it.
-            // What is already kept stays; the rest waits for release.
-            live.stopped = true;
-            live.ahead = None;
-            return;
         }
         let words = match self.stt.transcribe_words(&live.pending) {
             Ok(Some(words)) => words,
@@ -1498,6 +1502,50 @@ mod tests {
         assert!(s.stt.seen_lens.is_empty());
         s.handle(Cmd::StopAndInsert);
         assert_eq!(s.stt.transcribe_calls, 1);
+    }
+
+    #[test]
+    fn uninterrupted_speech_stops_copying_and_scanning_at_the_look_limit() {
+        let mut s = live_session(FakeStt::ok("Full transcript."));
+        s.recorder.samples = (0..segment::MAX_PART).map(tone).collect();
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        assert!(!s.live.stopped);
+        s.recorder.samples.extend((0..4_000).map(tone));
+        s.tick();
+        assert!(s.live.stopped);
+        assert_eq!(s.live.pending.capacity(), 0);
+        keep_talking(&mut s);
+        s.tick();
+        let total = s.recorder.samples.len();
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, [total]);
+        assert_eq!(s.injector.injected, ["Full transcript."]);
+    }
+
+    #[test]
+    fn a_long_hold_after_a_look_still_checks_for_new_speech_on_release() {
+        for resumed in [false, true] {
+            let mut s = live_session(FakeStt::ok("Second one and more."));
+            s.handle(Cmd::StartRecording);
+            s.tick();
+            s.recorder
+                .samples
+                .resize(CUT + segment::MAX_PART + 4_000, 40);
+            s.tick();
+            assert!(s.live.stopped);
+            if resumed {
+                keep_talking(&mut s);
+            }
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.stt.transcribe_calls, usize::from(resumed));
+            let expected = if resumed {
+                "First one. Second one and more."
+            } else {
+                "First one. Second one."
+            };
+            assert_eq!(s.injector.injected, [expected]);
+        }
     }
 
     fn terminal(target: devtext::Target) -> Option<devtext::Context> {
