@@ -239,19 +239,69 @@ struct FileWord<'a> {
     blocked: bool,
 }
 
-fn file_words(text: &str) -> Vec<FileWord<'_>> {
+/// Keep quoted arguments together, including spaces, before either shell
+/// punctuation cleanup or file matching can strip their delimiters. Unclosed
+/// quotes protect the remaining text. Keep splitting at tabs and newlines.
+fn terminal_words(text: &str) -> impl Iterator<Item = (usize, &str, bool)> {
     let protected = crate::dictionary::Protected::literals(text);
+    let mut quote = None;
+    let mut code = false;
+    let mut start = 0;
     let mut offset = 0;
     text.split_inclusive(char::is_whitespace)
-        .filter_map(|chunk| {
-            let start = offset;
+        .filter_map(move |chunk| {
+            // A quote inside backticks is code. A quote around an address
+            // still delimits a real argument, even though URLs are protected.
+            code |= chunk.contains('`');
+            let mut literal = quote.is_some() || code || protected.contains(offset);
+            let mut chars = chunk.char_indices();
+            while let Some((i, c)) = chars.next() {
+                if c == '\\' {
+                    chars.next();
+                    continue;
+                }
+                if !matches!(c, '"' | '\'' | '“' | '„' | '”' | '‘' | '’' | '«' | '»')
+                    || (code && protected.contains(offset + i))
+                {
+                    continue;
+                }
+                // Apostrophes in "don't", "that's" and "users'" are not
+                // delimiters, including inside single-quoted prose.
+                if matches!(c, '\'' | '’' | '‘')
+                    && chunk[..i].ends_with(char::is_alphanumeric)
+                    && (quote.is_none() || chars.as_str().starts_with(char::is_alphanumeric))
+                {
+                    continue;
+                }
+                literal = true;
+                quote = match quote {
+                    Some(end) if c == end => None,
+                    Some(end) => Some(end),
+                    None => match c {
+                        '"' | '\'' => Some(c),
+                        '“' | '„' => Some('”'),
+                        '‘' => Some('’'),
+                        '«' => Some('»'),
+                        _ => None,
+                    },
+                };
+            }
             offset += chunk.len();
-            let word = chunk.trim_end();
-            if word.is_empty() {
+            code = code && protected.contains(offset - 1);
+            if (quote.is_some() || code) && chunk.ends_with(' ') && offset < text.len() {
                 return None;
             }
+            let from = std::mem::replace(&mut start, offset);
+            let word = text[from..offset].trim_end();
+            (!word.is_empty()).then_some((from, word, literal))
+        })
+}
+
+fn file_words(text: &str) -> Vec<FileWord<'_>> {
+    terminal_words(text)
+        .map(|(start, word, literal)| {
             let (lead, core, trail) = trim_punct(word);
-            Some(FileWord {
+            FileWord {
                 core,
                 start: start + lead.len(),
                 end: start + word.len() - trail.len(),
@@ -259,11 +309,11 @@ fn file_words(text: &str) -> Vec<FileWord<'_>> {
                 trailing: !trail.is_empty(),
                 // Paths, literal code, addresses, flags and bare symbols are
                 // already meaningful. Never reinterpret them as spoken names.
-                blocked: protected.contains(start)
-                    || word.contains(['/', '\\', '@', '`', '='])
+                blocked: literal
+                    || word.contains(['/', '\\', '@', '=', '\'', '’', '‘', 'ʼ'])
                     || core.starts_with('-')
                     || !core.chars().any(char::is_alphanumeric),
-            })
+            }
         })
         .collect()
 }
@@ -551,6 +601,8 @@ enum Glue {
     None,
     /// Joins the word before and the word after: `a/b`.
     Both,
+    /// Closes an argument without attaching the next one.
+    Previous,
     /// Joins only the word after: `~/x`, `$HOME`.
     Next,
 }
@@ -567,9 +619,13 @@ pub fn spoken_shell(text: &str) -> String {
     // Each word without the model's punctuation, and whether it closed a
     // sentence (the word after it then starts a new command). A token that is
     // nothing but symbols ("..", "|") was meant as written and is kept whole.
-    let (words, closes): (Vec<String>, Vec<bool>) = text
-        .split_whitespace()
-        .map(|w| {
+    let mut raw = Vec::new();
+    let (words, closes): (Vec<String>, Vec<bool>) = terminal_words(text)
+        .map(|(_, w, literal)| {
+            raw.push((w, literal));
+            if literal {
+                return (w.to_string(), false);
+            }
             let (_, core, trail) = trim_punct(w);
             match core.is_empty() {
                 true => (w.to_string(), false),
@@ -596,10 +652,12 @@ pub fn spoken_shell(text: &str) -> String {
             .is_none_or(|t| matches!(t.as_str(), "&&" | "|" | ";"))
             || (i > 0 && closes[i - 1]);
 
-        let (symbol, used, glue): (String, usize, Glue) = if in_quote && w != "unquote" {
+        let (original, literal) = raw[i];
+        let (symbol, used, glue): (String, usize, Glue) = if literal || (in_quote && w != "unquote")
+        {
             // Between "quote" and "unquote" every word is what it says:
             // a commit message about a pipe is not a pipeline.
-            (words[i].clone(), 1, Glue::None)
+            (original.to_string(), 1, Glue::None)
         } else if let Some((flag, used)) = heard_long_flag(&lower[i..]) {
             (flag, used, Glue::None)
         } else if spoken_dash(&w) && next.as_deref().is_some_and(spoken_dash) {
@@ -682,9 +740,9 @@ pub fn spoken_shell(text: &str) -> String {
             (
                 "\"".into(),
                 1,
-                if opening { Glue::Next } else { Glue::Both },
+                if opening { Glue::Next } else { Glue::Previous },
             )
-        } else if w == "capital" && next.is_some() {
+        } else if w == "capital" && next.is_some() && !raw[i + 1].1 {
             i += 1;
             (words[i].to_ascii_uppercase(), 1, Glue::None)
         } else {
@@ -712,7 +770,7 @@ pub fn spoken_shell(text: &str) -> String {
             (word, 1, Glue::None)
         };
 
-        let attach = glue_next || (glue == Glue::Both && !out.is_empty());
+        let attach = glue_next || matches!(glue, Glue::Both | Glue::Previous);
         match out.last_mut() {
             Some(last) if attach => last.push_str(&symbol),
             _ => out.push(symbol),
@@ -903,6 +961,81 @@ mod tests {
             resolve_files("Compare @session.rs with session dot rs", &files, "@"),
             "Compare @session.rs with @lib/session.rs"
         );
+    }
+
+    #[test]
+    fn quoted_arguments_and_messages_do_not_resolve_file_names() {
+        let ctx = Context {
+            target: Target::Shell,
+            files: vec![
+                "user files/app_state_data_report.csv".into(),
+                "data/report.csv".into(),
+            ],
+        };
+        for (spoken, expected) in [
+            (
+                "cat quote app state data report dot csv unquote",
+                r#"cat "app state data report dot csv""#,
+            ),
+            (
+                "git commit dash m quote update report.csv unquote",
+                r#"git commit -m "update report.csv""#,
+            ),
+            (
+                "cat app state data report dot csv",
+                "cat 'user files/app_state_data_report.csv'",
+            ),
+            (
+                "grep quote update report.csv unquote report.csv",
+                r#"grep "update report.csv" data/report.csv"#,
+            ),
+            (
+                r#"grep "keep  pipe report.csv" report.csv"#,
+                r#"grep "keep  pipe report.csv" data/report.csv"#,
+            ),
+            (
+                "cat 'user files/app_state_data_report.csv' report.csv",
+                "cat 'user files/app_state_data_report.csv' data/report.csv",
+            ),
+            (
+                "grep `echo  pipe report.csv` report.csv",
+                "grep `echo  pipe report.csv` data/report.csv",
+            ),
+            (
+                "grep quote don't change, report.csv! unquote ./report.csv",
+                r#"grep "don't change, report.csv!" ./report.csv"#,
+            ),
+        ] {
+            assert_eq!(apply(spoken, &ctx), (expected.into(), false), "{spoken}");
+        }
+    }
+
+    #[test]
+    fn agent_mentions_remain_available_outside_literal_spans() {
+        let agent = Context {
+            target: Target::Agent,
+            files: vec!["data/report.csv".into()],
+        };
+        for literal in [
+            r#""don't edit report.csv""#,
+            "'that's report.csv'",
+            "“leave report.csv alone”",
+            "‘don’t change report.csv’",
+            "«keep report.csv»",
+            r#"("update report.csv")"#,
+            r#"--message="say \"hello\" report.csv""#,
+            r#""https://example.com and report.csv here""#,
+            r#""visit https://example.com""#,
+            "`echo \"report.csv`",
+            "./tmp/report.csv",
+            "@data/report.csv",
+        ] {
+            let prompt = format!("Don't change {literal}, then review report.csv");
+            let expected = format!("Don't change {literal}, then review @data/report.csv");
+            assert_eq!(apply(&prompt, &agent), (expected, true), "{literal}");
+        }
+        let unfinished = r#"Keep "report.csv and report.csv"#;
+        assert_eq!(apply(unfinished, &agent).0, unfinished);
     }
 
     #[test]
