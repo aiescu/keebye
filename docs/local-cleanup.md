@@ -11,7 +11,7 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
 | Part | File |
 | --- | --- |
 | Prompt, budgets, output stripping and validation (model-free, unit tested) | `crates/keebye-core/src/polish_prompt.rs` |
-| Fidelity guard (word overlap, expansion, loops, invented words) | `crates/keebye-core/src/fidelity.rs` |
+| Fidelity guard (word overlap, negation, flags, quantities, loops) | `crates/keebye-core/src/fidelity.rs` |
 | llama.cpp runtime, resident context, prefix reuse | `src-tauri/src/polish/llm.rs` |
 | Load state for the UI (`off`, `loading`, `ready`, `failed`) | `src-tauri/src/polish/mod.rs` |
 | Selection by setting, background load | `AppPolisher` in `src-tauri/src/app_state.rs` |
@@ -44,6 +44,16 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    speaker never said (so "what's the capital of france" → "The capital of
    France is Paris." is rejected). Joined forms (`parse_config`,
    `src/config.rs`) and figures for spoken numbers are not counted as new.
+   Additional checks reject changes to recognized negation, command flags and
+   quantities, including signs, scales, AM/PM markers, units, rates and
+   direction words close to a number. For example, "5 ms" becoming "5 s"
+   or "increase" becoming "decrease" beside an amount triggers fallback.
+   Supported spellings include "five milliseconds" and "5 ms".
+   A spoken "do not"
+   can become "don’t" if the instruction still matches. Moving the negation
+   from deleting one file to another triggers the rule-based fallback.
+   These are conservative text checks. Read the result before submitting a
+   command or a message, especially when the recognizer misheard the input.
 5. An accepted output gets the rule-based filler/stutter strip (and, on a
    single line, a capital and full stop), so it is never less clean than the
    rule-based cleanup.
