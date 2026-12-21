@@ -709,7 +709,14 @@ where
         }
 
         let ctx = self.policy.context();
-        let snippet = snippets::expand(&raw, &ctx.voice_snippets);
+        // A dropped chunk can leave only "send" from a longer sentence.
+        // Keep recoverable dictation, but only an intact utterance can
+        // trigger a snippet or a key press.
+        let snippet = if capture.complete {
+            snippets::expand(&raw, &ctx.voice_snippets)
+        } else {
+            None
+        };
         let metrics = metrics::measure(
             &raw,
             samples.len(),
@@ -720,7 +727,8 @@ where
         // A dictation that is only a command word, into a terminal program
         // that takes it, presses its key instead. A snippet the user defined
         // for the same word wins; an idea or an answer is never a command.
-        if snippet.is_none()
+        if capture.complete
+            && snippet.is_none()
             && self.gesture == Gesture::Dictate
             && self.destination == Destination::Paste
         {
@@ -1664,6 +1672,43 @@ mod tests {
         s.handle(Cmd::StopAndInsert);
         assert!(s.injector.pressed.is_empty());
         assert_eq!(s.injector.injected, vec!["Send it to bob.".to_string()]);
+    }
+
+    #[test]
+    fn an_incomplete_capture_never_presses_a_terminal_key() {
+        for (target, heard) in [
+            (devtext::Target::Shell, "send"),
+            (devtext::Target::Agent, "approve"),
+            (devtext::Target::Agent, "stop"),
+        ] {
+            let mut s = session(loud(16_000), FakeStt::ok(heard), false, vec![]);
+            s.policy.command_target = Some(target);
+            s.policy.terminal = terminal(target);
+            s.recorder.incomplete = true;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.injector.pressed.is_empty(), "{heard}");
+            assert_eq!(s.injector.injected, [heard]);
+            assert_eq!(s.injector.metrics, [None]);
+        }
+    }
+
+    #[test]
+    fn a_voice_snippet_needs_an_intact_recording_even_if_it_overrides_send() {
+        for complete in [false, true] {
+            let mut s = session(loud(16_000), FakeStt::ok("send"), false, vec![]);
+            s.policy.command_target = Some(devtext::Target::Shell);
+            s.policy.terminal = terminal(devtext::Target::Shell);
+            s.policy.snippets = dict("send", "git status\n");
+            s.recorder.incomplete = !complete;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.injector.pressed.is_empty());
+            assert_eq!(
+                s.injector.injected,
+                [if complete { "git status\n" } else { "send" }]
+            );
+        }
     }
 
     #[test]
