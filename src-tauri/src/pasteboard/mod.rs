@@ -10,9 +10,9 @@
 //!
 //! - **macOS** ([`macos`]): full `NSPasteboard` multi-item snapshot with a
 //!   per-write UUID ownership tag and `changeCount` guard.
-//! - **Windows** ([`windows`]): `arboard` plain-text snapshot/restore. Simpler —
-//!   ownership is proven by comparing the current clipboard text to what we
-//!   wrote. Non-text clipboard contents are not preserved (see `docs/WINDOWS.md`).
+//! - **Windows** ([`windows`]): each operation holds the clipboard open.
+//!   Check the OS sequence number and contents before restoring text.
+//!   Directed drafts decline a backup that cannot be restored faithfully.
 
 #[cfg(target_os = "macos")]
 mod macos;

@@ -190,6 +190,4 @@ windows = { version = "0.61", features = [
 ] }
 # Synthetic keystrokes (SendInput). Cross-platform, but only used on Windows here.
 enigo = "0.3"
-# Cross-platform clipboard used for the Windows snapshot/write/restore path.
-arboard = "3"
 
