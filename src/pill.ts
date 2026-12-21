@@ -64,6 +64,7 @@ let pipeline: PipelineState = "idle";
 let model: ModelStatus = "error";
 let availability = { available: false, reason: "Checking dictation…" };
 let recordedAt = 0;
+let recordingTimer: number | undefined;
 let pipelineGeneration = 0;
 let availabilityGeneration = 0;
 let modelGeneration = 0;
@@ -77,7 +78,6 @@ let messageTimer: number | undefined;
 
 /** Render the model resting state (idle pipeline, no active message). */
 function renderResting(): void {
-  pill.dataset.state = "idle";
   pill.dataset.mode = "status";
   delete pill.dataset.tone;
   if (!availability.available) {
@@ -101,18 +101,22 @@ function renderResting(): void {
 
 /** Render an active pipeline state (recording/transcribing/injecting). */
 function renderPipeline(state: Exclude<PipelineState, "idle">): void {
-  pill.dataset.state = state;
   pill.dataset.mode = "status";
   pill.dataset.rest = "active";
   delete pill.dataset.tone;
-  const seconds = Math.floor((Date.now() - recordedAt) / 1000);
-  label.textContent = state === "recording" ? `Listening ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : PIPELINE_LABEL[state];
+  if (state === "recording") updateClock();
+  else label.textContent = PIPELINE_LABEL[state];
+}
+
+function updateClock(): void {
+  if (messageTimer !== undefined) return;
+  const seconds = Math.floor((performance.now() - recordedAt) / 1000);
+  label.textContent = `Listening ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 /** Render the current persistent (non-message) state. */
 function render(): void {
   if ((pipeline === "idle" || pipeline === "loading") && (failedListeners.size > 0 || pipelineQueryFailed)) {
-    pill.dataset.state = pipeline;
     pill.dataset.mode = "status";
     pill.dataset.rest = "error";
     pill.dataset.tone = "error";
@@ -166,13 +170,29 @@ function cancelPipelineRetry(): void {
   pipelineRetryTimer = undefined;
 }
 
+/** A new recording must always be visible, even just after a failed paste.
+ * The idle event after an error, on the other hand, keeps its explanation. */
+function applyPipeline(state: PipelineState): void {
+  if (state === "recording" && pipeline !== "recording") {
+    window.clearTimeout(messageTimer);
+    messageTimer = undefined;
+    recordedAt = performance.now();
+    recordingTimer = window.setInterval(updateClock, 1000);
+  } else if (state !== "recording" && pipeline === "recording") {
+    window.clearInterval(recordingTimer);
+    recordingTimer = undefined;
+    preview.textContent = "";
+  }
+  pipeline = state;
+  pill.dataset.state = state;
+  pipelineQueryFailed = false;
+  refresh();
+}
+
 const pipelineListening = listenWithRecovery<PipelineState>("pill-state", (event) => {
   ++pipelineGeneration;
-  cancelPipelineRetry(); pipelineQueryFailed = false;
-  if (event.payload === "recording" && pipeline !== "recording") recordedAt = Date.now();
-  pipeline = event.payload;
-  if (pipeline !== "recording") preview.textContent = "";
-  refresh();
+  cancelPipelineRetry();
+  applyPipeline(event.payload);
 });
 
 // The words heard so far, while recording only. Plain text: a transcript is
@@ -194,11 +214,10 @@ async function queryPipeline(attempt = 0): Promise<void> {
     await pipelineListening;
     if (generation !== pipelineGeneration) return;
     const snapshot = await invoke<{ state: PipelineState }>("pipeline_snapshot");
-    if (generation !== pipelineGeneration) return;
-    if (snapshot.state === "recording") recordedAt = Date.now();
-    pipeline = snapshot.state;
-    pipelineQueryFailed = false;
-    refresh();
+    // An active snapshot without a listener could strand the pill on
+    // Listening forever. Recovery takes a fresh snapshot after it connects.
+    if (generation !== pipelineGeneration || failedListeners.has("pill-state")) return;
+    applyPipeline(snapshot.state);
   } catch {
     if (generation !== pipelineGeneration) return;
     if (attempt < RETRY_DELAYS.length) {
@@ -237,7 +256,6 @@ const availabilityListening = listenWithRecovery<{ available: boolean; reason: s
   ++availabilityGeneration; availability = event.payload; refresh();
   void queryPipeline();
 });
-window.setInterval(() => { if (pipeline === "recording") refresh(); }, 1000);
 
 // --- Transient messages ---------------------------------------------------
 
