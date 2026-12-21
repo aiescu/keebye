@@ -1,7 +1,8 @@
-# Where Keebye works: terminals and coding agents
+# Terminals and coding agents
 
-Keebye's terminal mode, voice commands and AI Factory recognise the apps
-below. The lists are the ones detection uses
+For a desktop draft in ChatGPT or Claude, or a reviewed task in a local project, see [Factory](voice-tasks.md). Neither requires an open terminal.
+
+For ordinary dictation into an open terminal, Keebye looks up the apps below
 (`keebye_core::inject_plan::TERMINAL_APPS` and `keebye_core::devtext::AGENT_CLIS`),
 and the dashboard's "Works with" panel shows them through `supported_targets()`.
 
@@ -16,23 +17,25 @@ and the dashboard's "Works with" panel shows them through `supported_targets()`.
 | kitty | macOS | Recognised | Recognised, not tested |
 | Ghostty | macOS | Recognised | Recognised, not tested |
 | Alacritty | macOS | Recognised | Recognised, not tested |
-| Windows Terminal | Windows | Recognised | Not yet: reading the terminal is macOS-only |
+| Windows Terminal, Command Prompt, Windows PowerShell, PowerShell | Windows | Plain dictation with terminal paste handling | No |
 
-## Coding agents (detected by the process running in the terminal)
+On Windows, Keebye recognises the foreground executable for paste handling. It cannot infer the active shell project, process or agent. Choose a project in Factory to start a coding task.
 
-| Agent | Process | Spoken file names become `@paths` | Voice commands | AI Factory runs it |
+## Coding agents in a Mac terminal
+
+| Agent | Process | Spoken file names become `@paths` | Voice commands | Can start from Factory on Mac or Windows |
 |---|---|---|---|---|
 | Claude Code | `claude` | Yes | Yes (tested with a stand-in process) | Yes (headless `claude -p`) |
-| Codex | `codex` | Yes | Yes | Yes (headless `codex exec`; tested with real runs) |
+| Codex | `codex` | Yes | Yes | Yes (headless `codex exec`) |
 | Gemini CLI | `gemini` | Yes | Yes | No |
 | opencode | `opencode` | Yes | Yes | No |
 | Aider | `aider` | Yes | Yes | No |
 | Amp | `amp` | Yes | Yes | No |
 | Droid | `droid` | Yes | Yes | No |
 
-## Voice commands (off by default: Integrations → Agent tools → "Voice commands in coding agents")
+## Optional voice commands
 
-A transcript that is only one of these words becomes a key press:
+Under **Integrations → Agent tools**, choose **Voice commands in coding agents** to enable this feature on a Mac. It starts off. A complete ordinary dictation containing only one of these words can become a key press. A saved snippet with the same trigger takes precedence. Translated text, Factory drafts and answers to agent questions cannot press these keys.
 
 | Said | Key | Where |
 |---|---|---|
@@ -51,11 +54,9 @@ secure-input checks run first, as for dictation.
   Escape, "Send" pressed Return, and "send it to bob" pressed nothing. The
   process received exactly `0d 1b 0d`.
 - At a zsh prompt, "send" maps to Return and "approve" to nothing.
-- AI Factory with a real Codex run: the task ended on a question and waited
+- A previous task runner test with a real Codex session ended on a question and waited
   as "Needs you", the spoken alert played, and "tell demo repo, yes, apply it"
   was routed to the same task. Codex applied the fix and verified it, and the
   task ended Done with a second alert.
 
-Not yet tested: the other terminals, real Claude Code and Codex approval
-prompts (Return is assumed to accept the highlighted "Yes", and Escape to
-decline), and everything on Windows.
+These results apply to the terminals and prompts described above. An agent's highlighted option determines what Return will do. Check the selection before speaking. For current native Windows tests and their limits, see the [Windows build guide](WINDOWS.md).

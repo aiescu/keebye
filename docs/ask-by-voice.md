@@ -1,6 +1,6 @@
 # Ask by voice: let a local agent ask you a question
 
-A coding agent (Claude Code, Codex, a Factory agent) can call one MCP tool,
+A coding agent configured for MCP (for example, Claude Code or Codex) can call one tool,
 `ask_user_by_voice`, with a question. Keebye shows the question above the
 pill; you hold your dictation key, speak, release, and what you said goes back
 to the agent as the tool's result. It is not typed into the app in front.
@@ -64,8 +64,9 @@ A question that is refused for one of the last three reasons is never shown.
   the question while speaking, or the agent is stopped, the answer has nowhere
   to go. It is not typed into the app in front. The pill says "That question
   is no longer waiting", and with history on the words are saved there.
-- A Send to Factory press (the Factory modifier held) is still sent to Factory
-  and does not answer the question.
+- A [Factory shortcut](voice-tasks.md) still prepares a desktop draft or a
+  coding task and leaves the question unanswered. The built-in task runner
+  uses its own review and reply controls. You can use those without MCP.
 - Cancelling a recording (Esc) discards that recording only. The question
   stays until it is answered, dismissed or timed out.
 - If the agent is stopped while its question is waiting, the question goes away.
