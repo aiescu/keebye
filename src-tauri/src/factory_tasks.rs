@@ -75,6 +75,19 @@ pub fn ai_factory_pro(app: &AppHandle) -> bool {
     work_scope(app).is_some()
 }
 
+fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::Context {
+    let access = app.clone();
+    let events = app.clone();
+    local_agents::Context {
+        scope,
+        permitted: Box::new(move || feature_on(&access) && work_scope(&access) == Some(scope)),
+        changed: Box::new(move || {
+            let _ = events.emit("tasks-changed", ());
+        }),
+        alert: crate::speak::say,
+    }
+}
+
 /// Called on sign-out, feature disable and app exit. A new enabled period
 /// never inherits pending drafts, project history or agent conversations.
 pub fn revoke(app: &AppHandle) {
@@ -316,7 +329,7 @@ pub async fn tasks_start(
         validate_task_text(text)?;
     }
     let (job_id, label) = local_agents::start(
-        scope,
+        runner_context(&app, scope),
         local_agents::Start {
             draft_id: &draft_id,
             project_id: project_id
@@ -355,7 +368,7 @@ pub async fn tasks_respond(
 ) -> Result<Job, String> {
     let scope = gate_work(&app, &webview)?;
     validate_task_text(&text)?;
-    let job = local_agents::respond(scope, &job_id, &text)?;
+    let job = local_agents::respond(runner_context(&app, scope), &job_id, &text)?;
     kick_poller(&app);
     Ok(job)
 }

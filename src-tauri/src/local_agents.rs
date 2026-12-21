@@ -3,12 +3,9 @@
 //! Compose only prepares a draft. Start and follow-up are explicit requests.
 
 use std::collections::VecDeque;
-use std::io::{BufReader, Write};
 use std::path::Path;
-#[cfg(any(test, windows))]
+#[cfg(test)]
 use std::path::PathBuf;
-#[cfg(windows)]
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -268,17 +265,22 @@ pub fn terminal_project(cwd: &Path) -> Option<Project> {
 }
 
 /// Read one line of `agent`'s JSON event stream.
-pub fn parse_event(agent: Agent, line: &str) -> Event {
+#[cfg(test)]
+fn parse_event(agent: Agent, line: &str) -> Event {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
         return Event::Nothing;
     };
+    event_for(agent, &v)
+}
+
+fn event_for(agent: Agent, v: &serde_json::Value) -> Event {
     let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
     let text_of =
         |v: &serde_json::Value, k: &str| v.get(k).and_then(|t| t.as_str()).map(str::to_string);
     match agent {
         Agent::Claude => match kind {
             "system" if v.get("subtype").and_then(|s| s.as_str()) == Some("init") => {
-                text_of(&v, "session_id").map_or(Event::Nothing, Event::Session)
+                text_of(v, "session_id").map_or(Event::Nothing, Event::Session)
             }
             "assistant" => {
                 let content = v.pointer("/message/content").and_then(|c| c.as_array());
@@ -306,14 +308,14 @@ pub fn parse_event(agent: Agent, line: &str) -> Event {
                 Event::Nothing
             }
             "result" => Event::Finished {
-                text: text_of(&v, "result"),
+                text: text_of(v, "result"),
                 error: v.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false)
                     || v.get("subtype").and_then(|s| s.as_str()) != Some("success"),
             },
             _ => Event::Nothing,
         },
         Agent::Codex => match kind {
-            "thread.started" => text_of(&v, "thread_id").map_or(Event::Nothing, Event::Session),
+            "thread.started" => text_of(v, "thread_id").map_or(Event::Nothing, Event::Session),
             "item.started" | "item.completed" => {
                 let Some(item) = v.get("item") else {
                     return Event::Nothing;
@@ -594,10 +596,15 @@ fn is_codex_warning(message: &str) -> bool {
 
 /// What one line of `agent`'s JSON event stream adds to the activity log:
 /// zero or more lines. `dir` is the job's folder, for shorter paths.
-pub fn parse_activity(agent: Agent, line: &str, dir: &Path) -> Vec<Activity> {
+#[cfg(test)]
+fn parse_activity(agent: Agent, line: &str, dir: &Path) -> Vec<Activity> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
         return Vec::new();
     };
+    activity_for(agent, &v, dir)
+}
+
+fn activity_for(agent: Agent, v: &serde_json::Value, dir: &Path) -> Vec<Activity> {
     let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
     let str_of = |v: &serde_json::Value, k: &str| {
         v.get(k).and_then(|t| t.as_str()).unwrap_or("").to_string()
@@ -651,7 +658,7 @@ pub fn parse_activity(agent: Agent, line: &str, dir: &Path) -> Vec<Activity> {
                 let error = v.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false)
                     || v.get("subtype").and_then(|s| s.as_str()) != Some("success");
                 if error {
-                    let text = str_of(&v, "result");
+                    let text = str_of(v, "result");
                     let title = if text.trim().is_empty() {
                         "The agent stopped with an error".to_string()
                     } else {
@@ -777,7 +784,7 @@ pub fn parse_activity(agent: Agent, line: &str, dir: &Path) -> Vec<Activity> {
             }
             // A stream-level notice, such as a reconnect.
             "error" => {
-                let message = str_of(&v, "message");
+                let message = str_of(v, "message");
                 if !message.trim().is_empty() {
                     out.push(Activity::new("info", first_line(&message), None));
                 }
@@ -926,7 +933,7 @@ struct Run {
     scope: Scope,
     autonomy: String,
     session: Option<String>,
-    pid: Option<u32>,
+    child: Option<process::Cancellation>,
     cancelled: bool,
     /// Bumped on every launch; a follow thread only updates the run it
     /// started, so a killed run can never overwrite its successor.
@@ -1241,7 +1248,7 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
         scope,
         autonomy: level.into(),
         session: None,
-        pid: None,
+        child: None,
         cancelled: false,
         generation: 0,
         alive: true,
@@ -1254,9 +1261,9 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
     Ok((id, label, prompt))
 }
 
-pub fn start(scope: Scope, request: Start<'_>) -> Result<(String, String), String> {
-    let (job_id, label, prompt) = reserve(scope, request)?;
-    launch(&job_id, &prompt)?;
+pub fn start(context: Context, request: Start<'_>) -> Result<(String, String), String> {
+    let (job_id, label, prompt) = reserve(context.scope, request)?;
+    runner::launch(context, &job_id, prompt)?;
     Ok((job_id, label))
 }
 
@@ -1333,7 +1340,8 @@ fn agents_info_for(task_agent: &str, claude: bool, codex: bool) -> AgentsInfo {
 
 /// Answer a job: the same conversation continues with `text`, at the level
 /// the task was started with. Only a task waiting for an answer can resume.
-pub fn respond(scope: Scope, job_id: &str, text: &str) -> Result<Job, String> {
+pub fn respond(context: Context, job_id: &str, text: &str) -> Result<Job, String> {
+    let scope = context.scope;
     {
         let mut store = store();
         let run = store
@@ -1359,13 +1367,13 @@ pub fn respond(scope: Scope, job_id: &str, text: &str) -> Result<Job, String> {
         run.info("Continued with your answer");
         touch(&mut run.job);
     }
-    launch(job_id, text)?;
+    runner::launch(context, job_id, text.to_owned())?;
     job(scope, job_id)
 }
 
 /// Stop a job's agent. Idempotent.
 pub fn cancel(scope: Scope, job_id: &str) -> Result<Job, String> {
-    let pid = {
+    let child = {
         let mut store = store();
         let run = store
             .runs
@@ -1379,11 +1387,10 @@ pub fn cancel(scope: Scope, job_id: &str) -> Result<Job, String> {
             touch(&mut run.job);
             run.info("Cancelled");
         }
-        run.pid.take()
+        run.child.take()
     };
-    if let Some(pid) = pid {
-        // The CLI's own children (shells, test runners) are in its group.
-        kill_group(pid);
+    if let Some(child) = child {
+        child.stop();
     }
     job(scope, job_id)
 }
@@ -1398,214 +1405,16 @@ pub fn revoke() {
         store.last_project = None;
         std::mem::take(&mut store.runs)
     };
-    for pid in runs.into_iter().filter_map(|run| run.pid) {
-        kill_group(pid);
+    for child in runs.into_iter().filter_map(|run| run.child) {
+        child.stop();
     }
 }
 
 mod command;
 
-fn update(job_id: &str, f: impl FnOnce(&mut Run)) {
-    let mut store = store();
-    if let Some(run) = store.runs.iter_mut().find(|r| r.job.id == job_id) {
-        f(run);
-        touch(&mut run.job);
-    }
-}
-
-/// [`update`], but only while `generation` is still the job's current run.
-fn update_run(job_id: &str, generation: u64, f: impl FnOnce(&mut Run)) {
-    update(job_id, |run| {
-        if run.generation == generation {
-            f(run);
-        }
-    });
-}
-
-#[cfg(unix)]
-fn kill_group(pid: u32) {
-    if let Ok(pid) = i32::try_from(pid) {
-        if pid > 1 {
-            // SAFETY: every tracked child leads a distinct process group.
-            unsafe {
-                libc::kill(-pid, libc::SIGTERM);
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-fn kill_group(pid: u32) {
-    use std::os::windows::process::CommandExt;
-    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
-    let mut system = [0u16; 32768];
-    // SAFETY: Win32 writes within the supplied system directory buffer.
-    let len = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
-    if len == 0 || len >= system.len() || pid == 0 {
-        return;
-    }
-    let exe = PathBuf::from(String::from_utf16_lossy(&system[..len])).join("taskkill.exe");
-    let _ = Command::new(exe)
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .creation_flags(0x0800_0000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-/// Spawn the agent for `job_id` with `prompt` and follow it on a thread.
-fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
-    let (mut cmd, agent, generation, input) = {
-        let mut store = store();
-        let run = store
-            .runs
-            .iter_mut()
-            .find(|r| r.job.id == job_id)
-            .ok_or_else(|| "That task can't be found".to_string())?;
-        run.generation += 1;
-        let generation = run.generation;
-        let command = command::command_for(run, &run.binary)?;
-        (
-            command,
-            run.agent,
-            generation,
-            command::input(&run.autonomy, prompt),
-        )
-    };
-    let mut child = cmd.spawn().map_err(|e| {
-        let why = format!("Couldn't start {}: {e}", agent.label());
-        update(job_id, |run| {
-            run.job.state = JobState::Failed;
-            run.job.summary = Some(why.clone());
-            run.log(Activity::new("error", &why, None));
-        });
-        why
-    })?;
-    let pid = child.id();
-    let mut cancelled_meanwhile = true;
-    update_run(job_id, generation, |run| {
-        run.pid = Some(pid);
-        run.alive = true;
-        cancelled_meanwhile = run.cancelled;
-    });
-    if cancelled_meanwhile {
-        // Cancelled between the spawn and storing the pid: stop it now.
-        kill_group(pid);
-    }
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let job_id = job_id.to_string();
-    let dir = store()
-        .runs
-        .iter()
-        .find(|r| r.job.id == job_id)
-        .map(|r| r.project.dir.clone())
-        .unwrap_or_default();
-    std::thread::Builder::new()
-        .name("keebye-agent-run".into())
-        .spawn(move || {
-            // Drain output concurrently, even when the prompt exceeds the OS pipe size.
-            let write = std::thread::spawn(move || {
-                stdin.is_some_and(|mut pipe| pipe.write_all(input.as_bytes()).is_ok())
-            });
-            let diagnostics = std::thread::spawn(move || stderr.map(command::failure_hint));
-            let mut last_message: Option<String> = None;
-            let mut finished: Option<(Option<String>, bool)> = None;
-            if let Some(out) = stdout {
-                let mut reader = BufReader::new(out);
-                let mut scratch = Vec::new();
-                while let Ok(true) = command::next_event(&mut reader, &mut scratch) {
-                    let Ok(line) = std::str::from_utf8(&scratch) else {
-                        continue;
-                    };
-                    let lines = parse_activity(agent, line, &dir);
-                    if !lines.is_empty() {
-                        update_run(&job_id, generation, |run| {
-                            lines.into_iter().for_each(|l| run.log(l))
-                        });
-                    }
-                    match parse_event(agent, line) {
-                        Event::Session(id) => {
-                            if command::session_id(&id) {
-                                update_run(&job_id, generation, |run| run.session = Some(id));
-                            }
-                        }
-                        Event::Step(step) => update_run(&job_id, generation, |run| {
-                            if run.job.state == JobState::Running {
-                                run.job.summary = Some(shorten(&step, MAX_SHOWN));
-                            }
-                        }),
-                        Event::Message(text) => {
-                            update_run(&job_id, generation, |run| {
-                                if run.job.state == JobState::Running {
-                                    run.job.summary = Some(shorten(&text, MAX_SHOWN));
-                                }
-                            });
-                            last_message = Some(text);
-                        }
-                        Event::Finished { text, error } => {
-                            finished = Some((text.or_else(|| last_message.clone()), error));
-                        }
-                        Event::Nothing => {}
-                    }
-                }
-            }
-            let status = child.wait();
-            let written = write.join().unwrap_or(false);
-            let failure = diagnostics
-                .join()
-                .ok()
-                .flatten()
-                .unwrap_or("The agent stopped.");
-            let ok = written && status.as_ref().is_ok_and(|s| s.success());
-            let mut alert = None;
-            update_run(&job_id, generation, |run| {
-                run.pid = None;
-                run.alive = false;
-                if run.cancelled {
-                    run.job.state = JobState::Cancelled;
-                    return;
-                }
-                // A zero exit with no completion event is not evidence of success.
-                let (text, error) = match finished.take() {
-                    Some((text, true)) => (text.or_else(|| Some(failure.into())), true),
-                    Some(done) if ok => done,
-                    _ => (Some(failure.into()), true),
-                };
-                let (state, question, summary) = settle(text.as_deref(), error);
-                match state {
-                    JobState::NeedsYou => run.info("Finished: waiting for your answer"),
-                    JobState::Failed => run.log(Activity::new(
-                        "error",
-                        summary
-                            .as_deref()
-                            .unwrap_or("The agent stopped with an error"),
-                        None,
-                    )),
-                    _ => run.info("Finished"),
-                }
-                alert = keebye_core::task_alerts::alert_line(
-                    run.job.state,
-                    state,
-                    &keebye_core::task_alerts::spoken_name(
-                        run.job.project.as_deref(),
-                        &run.job.label,
-                    ),
-                );
-                run.job.state = state;
-                run.job.question = question;
-                run.job.summary = summary;
-            });
-            // Outside the store's lock; the voice runs on its own thread.
-            if let Some(line) = alert.filter(|_| VOICE_ALERTS.load(Ordering::SeqCst)) {
-                crate::speak::say(line);
-            }
-        })
-        .map_err(|e| format!("Couldn't follow the agent: {e}"))?;
-    Ok(())
-}
+mod process;
+mod runner;
+pub use runner::Context;
 
 #[cfg(test)]
 mod runner_tests;
@@ -2048,7 +1857,7 @@ mod tests {
             scope: scope(0),
             autonomy: "edit".into(),
             session: None,
-            pid: None,
+            child: None,
             cancelled: false,
             activity: VecDeque::new(),
             next_seq: 0,
