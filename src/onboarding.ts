@@ -10,6 +10,7 @@
 // `onboarding_step` (and mirrored locally) because granting Accessibility can
 // restart the app; on load the wizard resumes where the user left off.
 
+import { conflictingKeys, quickPair, isDestination } from "./factory-route";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -392,9 +393,6 @@ interface ShortcutCapture {
 }
 let capture: ShortcutCapture | undefined;
 let hotkeySaving = 0;
-const quickPair: Pick<Settings, "hotkey" | "factory_modifier"> = isWindows()
-  ? { hotkey: "Fn", factory_modifier: "RightShift" }
-  : { hotkey: "RightCmd", factory_modifier: "RightOption" };
 
 const hotkeyOf = (): Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifier"> => ({
   hotkey: current?.hotkey ?? "RightCmd", custom_hotkey: current?.custom_hotkey ?? null, factory_modifier: current?.factory_modifier ?? "Option",
@@ -441,9 +439,6 @@ function renderShortcut(): void {
 
 type Destination = NonNullable<Settings["factory_destination"]>;
 const destinations: Record<Destination, string> = { tasks: "Factory", chatgpt: "ChatGPT", claude: "Claude" };
-const isDestination = (value?: string): value is Destination =>
-  Boolean(value && Object.prototype.hasOwnProperty.call(destinations, value));
-
 function draftNote(destination?: string): string {
   if (!isDestination(destination)) return "Update Keebye to choose a draft destination.";
   if (destination === "tasks") return "Review a coding task in Factory. Running a coding agent requires Pro.";
@@ -460,9 +455,7 @@ function renderDrafts(settings: ReturnType<typeof hotkeyOf>): void {
   const destination = current?.factory_destination;
   const on = current?.factory_target === true;
   const supported = isDestination(destination);
-  const conflict = (settings.hotkey === "RightOption" && settings.factory_modifier === "RightOption")
-    || (settings.hotkey.endsWith("Option") && settings.factory_modifier === "Option")
-    || (isWindows() && settings.hotkey === "Fn" && settings.factory_modifier === "Control");
+  const conflict = conflictingKeys(settings);
   const usable = settings.hotkey !== "Custom" && !conflict;
   const altGr = isWindows() && settings.hotkey === "RightOption";
   quick.hidden = settings.hotkey === quickPair.hotkey && settings.factory_modifier === quickPair.factory_modifier;
