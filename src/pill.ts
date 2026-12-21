@@ -63,6 +63,7 @@ const RECORDING_LIMIT_SECONDS = 300;
 let pipeline: PipelineState = "idle";
 // Distinguish the initial status check from a failed model load.
 let model: ModelStatus | undefined;
+let cloudBlocked = false;
 let availability = { available: false, reason: "Checking dictation…" };
 let recordedAt = 0;
 let lastLevelAt: number | undefined;
@@ -97,11 +98,10 @@ function renderResting(): void {
     pill.dataset.rest = "downloading";
     label.textContent = `Downloading speech model…${downloadPct === undefined ? "" : ` ${downloadPct}%`}`;
   } else if (model === "error") {
-    // `error` is emitted only after retries are exhausted (the backend keeps the
-    // status at `downloading` while it retries with backoff), so this final
-    // resting copy must not imply an automatic retry is still in progress.
     pill.dataset.rest = "error";
-    label.textContent = "Speech model unavailable — open Settings to download or retry";
+    label.textContent = cloudBlocked
+      ? "Cloud unavailable. Choose an on-device engine in Settings → Speech."
+      : "Speech model unavailable — open Settings to download or retry";
   } else {
     // Ready: compact, glanceable mic. No text — the glyph is the whole widget.
     pill.dataset.rest = "mic";
@@ -295,10 +295,11 @@ void listenWithRecovery<number>("audio-level", ({ payload }) => {
 async function queryModel(): Promise<void> {
   const generation = ++modelGeneration;
   try {
-    const status = await invoke<{ status: ModelStatus; pct?: number }>("effective_model_status");
+    const status = await invoke<{ model?: string; status: ModelStatus; pct?: number }>("effective_model_status");
     if (generation !== modelGeneration) return;
+    cloudBlocked = status.model === "cloud" && status.status === "error";
     model = status.status; downloadPct = status.pct; refresh();
-  } catch { if (generation === modelGeneration) { model = "error"; refresh(); } }
+  } catch { if (generation === modelGeneration) { cloudBlocked = false; model = "error"; refresh(); } }
 }
 const modelListening = Promise.all([
   "auth-state-changed", "settings-changed", "model-status",

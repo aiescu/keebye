@@ -694,9 +694,7 @@ impl AppStt {
         if kind == SttEngineKind::Cloud {
             if own_audio {
                 if !capabilities(&self.app).cloud_stt {
-                    return Err(anyhow::anyhow!(
-                        "cloud transcription needs Keebye Pro. Pick an on-device engine in Settings, or upgrade."
-                    ));
+                    anyhow::bail!(CLOUD_UNAVAILABLE);
                 }
                 return self.transcribe_cloud(samples, &language);
             }
@@ -2201,8 +2199,12 @@ fn requested_download_kind(
 
 fn start_download_for_kind(app: AppHandle, kind: SttEngineKind) -> Result<(), String> {
     // Recheck a premium snapshot in case capabilities changed before dispatch.
-    if kind == SttEngineKind::Canary && !capabilities(&app).canary {
+    let caps = capabilities(&app);
+    if kind == SttEngineKind::Canary && !caps.canary {
         return Err("Canary requires Pro. Retry to use the current Free fallback.".into());
+    }
+    if kind == SttEngineKind::Cloud && !caps.cloud_stt {
+        return Err(CLOUD_UNAVAILABLE.into());
     }
     if model_status_for_kind(kind).status == "ready" {
         let _ = app.emit("model-status", model_status());
@@ -2247,23 +2249,32 @@ pub fn model_status() -> ModelStatusPayload {
     model_status_for_kind(current_engine_kind())
 }
 
-/// Dictation/onboarding readiness follows capabilities, not stored premium intent.
+const CLOUD_UNAVAILABLE: &str =
+    "Cloud dictation is unavailable. Choose an on-device engine in Settings → Speech.";
+
+/// Dictation/onboarding readiness follows the same access checks as inference.
 #[tauri::command]
 pub fn effective_model_status(app: AppHandle) -> ModelStatusPayload {
     let selected = app.state::<AppState>().current_settings();
     effective_status_with(
         &selected.stt_engine,
-        capabilities(&app).canary,
+        capabilities(&app),
         model_status_for_kind,
     )
 }
 
 fn effective_status_with(
     setting: &str,
-    canary: bool,
+    caps: crate::entitlements::Capabilities,
     query: impl FnOnce(SttEngineKind) -> ModelStatusPayload,
 ) -> ModelStatusPayload {
-    query(effective_engine(setting, canary))
+    let kind = effective_engine(setting, caps.canary);
+    // Cloud has no local files. Losing access must neither report "ready"
+    // nor silently select a different processing location.
+    if kind == SttEngineKind::Cloud && !caps.cloud_stt {
+        return ModelStatusPayload::error(model_name(kind), CLOUD_UNAVAILABLE);
+    }
+    query(kind)
 }
 
 fn model_status_for_kind(kind: SttEngineKind) -> ModelStatusPayload {
@@ -3415,6 +3426,25 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn cloud_readiness_requires_both_build_availability_and_current_access() {
+        use crate::entitlements::Capabilities;
+        for (plan, offered) in [(None, true), (Some("free"), true), (Some("pro"), false)] {
+            let denied = Capabilities::for_status_with_cloud(plan, offered);
+            let status = effective_status_with("cloud", denied, |_| {
+                panic!("a blocked selection must not query or fall back to another engine")
+            });
+            assert_eq!(status.model, "cloud");
+            assert_eq!(status.status, "error");
+            assert_eq!(status.message.as_deref(), Some(CLOUD_UNAVAILABLE));
+        }
+        let allowed = Capabilities::for_status_with_cloud(Some("pro"), true);
+        let status = effective_status_with("cloud", allowed, model_status_for_kind);
+        assert_eq!(status.model, "cloud");
+        assert_eq!(status.status, "ready");
+        assert!(status.message.is_none());
+    }
+
+    #[test]
     fn effective_model_status_uses_free_fallback_presence_not_cached_canary() {
         let selected = Settings {
             stt_engine: "canary".into(),
@@ -3432,10 +3462,14 @@ mod premerge_state_tests {
                     false,
                 )
             };
-            let free = effective_status_with(&selected.stt_engine, false, query);
+            let free = effective_status_with(&selected.stt_engine, Default::default(), query);
             assert_eq!(free.model, "parakeet_int8");
             assert_eq!(free.status, if int8_present { "ready" } else { "error" });
-            let pro = effective_status_with(&selected.stt_engine, true, query);
+            let pro = effective_status_with(
+                &selected.stt_engine,
+                crate::entitlements::Capabilities::for_status(Some("pro")),
+                query,
+            );
             assert_eq!(pro.model, "canary");
             assert_eq!(pro.status, if canary_present { "ready" } else { "error" });
             assert_eq!(selected.stt_engine, "canary");

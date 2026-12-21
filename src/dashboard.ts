@@ -105,12 +105,13 @@ async function refreshReadiness(): Promise<void> {
   try {
     const [availability, model] = await Promise.all([
       invoke<{ available: boolean; reason: string }>("dictation_availability"),
-      invoke<{ status: string }>("effective_model_status"),
+      invoke<{ model?: string; status: string }>("effective_model_status"),
     ]);
     if (generation !== readinessGeneration) return;
     const ready = availability.available && model.status === "ready";
     const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating", busy: "Dictation is in progress" };
     status.textContent = ready ? "Ready to dictate" : !availability.available ? reasons[availability.reason] ?? "Dictation unavailable"
+      : model.model === "cloud" && model.status === "error" ? "Cloud unavailable. Choose an on-device engine."
       : model.status === "downloading" ? "Speech model is downloading" : "Set up your speech model";
     status.dataset.ready = String(ready);
     action.textContent = ready ? "Change hotkey" : availability.reason === "signed_out" ? "Open account" : availability.reason === "permissions" ? "Review permissions" : availability.reason === "disabled" ? "Open settings" : model.status !== "ready" ? "Open speech settings" : "Open settings";

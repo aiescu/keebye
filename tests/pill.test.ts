@@ -289,3 +289,23 @@ test('the model is pending rather than failed until the first status query retur
   state('idle');
   expect(pill().dataset.rest).toBe('mic');
 });
+
+test('blocked cloud access calls for a local choice and clears on engine change', async () => {
+  let speech = { model: 'cloud', status: 'error' };
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'effective_model_status') return speech;
+    if (cmd === 'pipeline_snapshot') return { state: 'idle' };
+    return { available: true, reason: 'ready' };
+  });
+  await boot();
+  expect(label()).toContain('Choose an on-device engine');
+  expect(label()).not.toContain('download');
+  speech = { model: 'parakeet_int8', status: 'error' };
+  events['settings-changed']({ payload: null });
+  await settle();
+  expect(label()).toContain('download');
+  speech = { model: 'cloud', status: 'ready' };
+  events['auth-state-changed']({ payload: null });
+  await settle();
+  expect(pill().dataset.rest).toBe('mic');
+});

@@ -193,3 +193,15 @@ test('the AI Factory switches for spoken alerts and voice commands are labelled 
   expect(document.querySelector('label[for="task-voice-alerts"]')!.textContent).toBe('Speak when a task finishes');
   expect(document.querySelector('label[for="voice-commands"]')!.textContent).toBe('Voice commands');
 });
+
+test('blocked cloud setup opens the engine picker without proposing a download', async () => {
+  ipc.invoke.mockImplementation(async cmd => cmd === 'dictation_availability'
+    ? { available: true, reason: 'ready' }
+    : cmd === 'effective_model_status' ? { model: 'cloud', status: 'error' } : []);
+  await boot();
+  expect(el('home-status').textContent).toContain('Choose an on-device engine');
+  expect(el('home-status').dataset.ready).toBe('false');
+  expect(el('home-status-action').textContent).toBe('Open speech settings');
+  el('home-status-action').click();
+  expect(document.activeElement?.id).toBe('stt-engine');
+});
