@@ -63,6 +63,8 @@ function renderHeatmap(all: InsightsDay[]): void {
     blank.setAttribute("aria-hidden", "true");
     cells.push(blank);
   }
+  const dayFormat = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
+  const monthFormat = new Intl.DateTimeFormat(undefined, { month: "short" });
   const labels: HTMLElement[] = [];
   let lastLabelColumn = -3;
   list.forEach((day, index) => {
@@ -71,7 +73,7 @@ function renderHeatmap(all: InsightsDay[]): void {
     cell.className = "heat-cell";
     cell.dataset.level = String(heatLevel(day.words, max));
     if (day.date === today) cell.dataset.today = "true";
-    const when = date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    const when = dayFormat.format(date);
     cell.title = `${when}: ${day.words.toLocaleString()} words, ${day.dictations.toLocaleString()} ${day.dictations === 1 ? "dictation" : "dictations"}`;
     cell.setAttribute("role", "listitem");
     cell.setAttribute("aria-label", cell.title);
@@ -81,7 +83,7 @@ function renderHeatmap(all: InsightsDay[]): void {
     if (date.getDate() === 1 && labels.length === 1 && labels[0].dataset.first && column - lastLabelColumn < 3) { labels.pop(); lastLabelColumn = -3; }
     if ((date.getDate() === 1 || index === 0) && column - lastLabelColumn >= 3) {
       const label = document.createElement("span");
-      label.textContent = date.toLocaleDateString(undefined, { month: "short" });
+      label.textContent = monthFormat.format(date);
       label.style.gridColumn = String(column + 1);
       if (index === 0) label.dataset.first = "true";
       labels.push(label);

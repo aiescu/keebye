@@ -201,6 +201,7 @@ async function refreshHistory(): Promise<void> {
     if (generation !== historyGeneration) return;
     const today = new Date();
     const todays = (Array.isArray(items) ? items : []).filter(item => sameDay(new Date(item.created_at), today));
+    const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
     list.replaceChildren(...todays.map(item => {
       const row = document.createElement("li");
       row.className = "recent-card";
@@ -208,7 +209,7 @@ async function refreshHistory(): Promise<void> {
       const time = document.createElement("time");
       const date = new Date(item.created_at);
       time.dateTime = date.toISOString();
-      time.textContent = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+      time.textContent = clock.format(date);
       head.append(time);
       const app = typeof item.target_bundle === "string" ? appName(item.target_bundle) : "";
       if (app) { const chip = document.createElement("span"); chip.className = "recent-app"; chip.textContent = app; head.append(chip); }
