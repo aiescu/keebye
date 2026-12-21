@@ -1,11 +1,11 @@
-// What Keebye works with, shared by the AI Factory page and Integrations:
+// What Keebye works with, shared by the Factory page and Integrations:
 // the coding agents' display names and one read of `supported_targets`.
 
 import { invoke } from "@tauri-apps/api/core";
 
 export interface SupportedTargets { terminals: string[]; agents: string[] }
 
-/** The agents AI Factory runs tasks on, in the order they are offered. */
+/** The agents Factory runs tasks on, in the order they are offered. */
 export const FACTORY_AGENTS = ["claude", "codex"] as const;
 export const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
 

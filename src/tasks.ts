@@ -1,4 +1,4 @@
-// The AI Factory page of the dashboard: hand a task to AI Factory by voice
+// The Factory page of the dashboard: hand a task to Factory by voice
 // or by typing, check it on a card, start it on the user's Claude Code or
 // Codex, and follow it, live, in the task list below.
 //
@@ -10,7 +10,7 @@
 // Three rules shape this file:
 //
 //   * Nothing runs without a click on "Start task". Composing only asks
-//     AI Factory to word the task. A task that would do more than the user's
+//     Factory to word the task. A task that would do more than the user's
 //     limit (`task_autonomy_cap`) needs a second, differently worded click.
 //   * Replies are matched to the request that asked. Each kind of read has a
 //     generation counter; a reply from an older generation is dropped, so a
@@ -21,7 +21,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
-import { factoryKeys } from "./custom-hotkey";
+import { factoryKeys, isWindows } from "./custom-hotkey";
+import { conflictingKeys } from "./factory-route";
 import { uiError } from "./ui-error";
 import { AGENT_NAMES as SHARED_AGENT_NAMES, FACTORY_AGENTS, supportedTargets } from "./targets";
 
@@ -31,7 +32,7 @@ export interface Project { id: string; name: string }
 export interface Draft {
   draft_id: string;
   project: Project | null;
-  /** Who would do it ("Claude Code", "Codex"). Null: AI Factory could not
+  /** Who would do it ("Claude Code", "Codex"). Null: Factory could not
    * pick, and it cannot start. */
   specialist?: string | null;
   task: string;
@@ -69,7 +70,7 @@ type Apply = (mutate: (settings: Settings) => void) => Promise<boolean>;
 const AUTONOMY: Record<Autonomy, string> = {
   read: "Read only",
   edit: "Edit files",
-  edit_pr: "Edit and commit",
+  edit_pr: "Edit files · extra review",
 };
 const RANK: Record<string, number> = { read: 0, edit: 1, edit_pr: 2 };
 /** A level this build does not know counts as the highest: it must be confirmed. */
@@ -94,25 +95,22 @@ const MAX_FEED_NODES = 500;
 /** How close to the bottom still counts as following the feed, in pixels. */
 const STICK_SLACK = 24;
 const MAX_EASY = 12;
-/** Shown for a draft AI Factory composed without picking who does it. */
-const NO_SPECIALIST = "AI Factory could not pick Claude Code or Codex for this, so it cannot be started. Reword the task and compose it again.";
+/** Shown for a draft Factory composed without picking who does it. */
+const NO_SPECIALIST = "Factory could not pick Claude Code or Codex for this, so it cannot be started. Reword the task and compose it again.";
 /** Shown for a task that waits with no question: a plan to approve. */
 const APPROVE_IN_FACTORY = "Approve the plan where the agent runs. It cannot be answered from here.";
 const AGENT_NAMES: Record<string, string> = { ...SHARED_AGENT_NAMES, auto: "Automatic" };
-/** How long a "Sent to …" notice and its card highlight stay. */
-export const ROUTED_NOTICE_MS = 4000;
-
 /** What `supported_targets` answers: where voice commands and tasks work. */
 export type { SupportedTargets } from "./targets";
 
-/** Whether AI Factory said outright that nobody fits this draft. */
+/** Whether Factory said outright that nobody fits this draft. */
 const noSpecialist = (draft: Draft | null | undefined): boolean => !!draft && draft.specialist === null;
 
 /** What a Free account's refusal (`entitlements::NEEDS_PRO` wording) says here. */
-export const NEEDS_PRO_TEXT = "AI Factory is part of Pro. Unlock it to run tasks on Claude Code or Codex.";
+export const NEEDS_PRO_TEXT = "Running coding tasks requires a Keebye trial or Keebye Pro.";
 /** Whether the backend refused because the account is not Pro. Shows the page's upsell. */
 function needsPro(error: unknown): boolean {
-  const refused = /needs Keebye Pro/i.test(String(error instanceof Error ? error.message : error));
+  const refused = /needs Keebye Pro|need a Keebye trial or Keebye Pro/i.test(String(error instanceof Error ? error.message : error));
   if (refused) { const banner = document.getElementById("factory-locked"); if (banner) banner.hidden = false; }
   return refused;
 }
@@ -169,11 +167,11 @@ export function createTasks(apply: Apply) {
   let projects: Project[] = [];
   let projectsGeneration = 0;
 
-  const turnedOn = (): boolean => !!settings && settings.factory_target && settings.factory_tasks;
+  const turnedOn = (): boolean => !!settings && settings.factory_target;
 
   async function refreshStatus(showLoading = false): Promise<void> {
     const generation = ++statusGeneration;
-    if (!turnedOn()) { availability = { kind: "loading" }; renderStart(); return; }
+    if (!turnedOn() || (settings?.factory_destination && settings.factory_destination !== "tasks")) { availability = { kind: "loading" }; renderStart(); return; }
     // Keep a working page on screen while re-checking; only a first look or an
     // explicit "Check again" shows the placeholder.
     if (showLoading || availability.kind === "loading") { availability = { kind: "loading" }; renderStart(); }
@@ -182,9 +180,7 @@ export function createTasks(apply: Apply) {
       if (generation !== statusGeneration) return;
       availability = status?.available
         ? { kind: "ok" }
-        : { kind: "down", message: status?.name
-          ? `${status.name} is running but does not take tasks yet. Update it, then check again.`
-          : "AI Factory found neither Claude Code nor Codex on this Mac. Install one, then check again." };
+        : { kind: "down", message: "Install Claude Code or Codex to run a coding task. ChatGPT and Claude desktop drafts work without either CLI." };
     } catch (e) {
       if (generation !== statusGeneration) return;
       availability = { kind: "down", message: `Tasks are not ready: ${taskError(e)}` };
@@ -200,10 +196,10 @@ export function createTasks(apply: Apply) {
       if (generation !== projectsGeneration || !Array.isArray(list)) return;
       projects = list.filter(p => p && typeof p.id === "string");
     } catch (e) {
-      // The card still works with the project AI Factory picked; it reports a
+      // The card still works with the project Factory picked; it reports a
       // missing project itself when the task is started.
       if (generation !== projectsGeneration) return;
-      console.error("Keebye could not list AI Factory projects", taskError(e));
+      console.error("Keebye could not list Factory projects", taskError(e));
     }
     renderProjectOptions();
     renderEasy();
@@ -220,11 +216,8 @@ export function createTasks(apply: Apply) {
     el("start-workspace").hidden = state !== "ready";
     el("start-notice").hidden = state !== "off" && state !== "down";
     if (state === "off" && settings) {
-      el("start-notice-text").textContent = !settings.factory_target
-        ? "Tasks go to AI Factory, and Send to AI Factory is turned off."
-        : "Voice tasks are turned off.";
-      el("start-notice-action").textContent = !settings.factory_target
-        ? "Turn on Send to AI Factory and voice tasks" : "Turn on voice tasks";
+      el("start-notice-text").textContent = "Turn on Factory to create a coding task and review it here.";
+      el("start-notice-action").textContent = "Turn on Factory";
     } else if (state === "down" && availability.kind === "down") {
       el("start-notice-text").textContent = availability.message;
       el("start-notice-action").textContent = "Check again";
@@ -259,7 +252,7 @@ export function createTasks(apply: Apply) {
     return projects.find(p => p.id === value) ?? projects.find(p => (p.name ?? "").toLowerCase() === wanted);
   }
 
-  /** An easy task's own project, then AI Factory's pick, then Keebye's hint. */
+  /** An easy task's own project, then Factory's pick, then Keebye's hint. */
   function preselectedProject(): string {
     return findProject(card.preset?.project)?.id ?? card.draft?.project?.id ?? findProject(card.draft?.hint)?.id ?? "";
   }
@@ -278,7 +271,7 @@ export function createTasks(apply: Apply) {
     fillOptions(select, "Choose a project…", card.draft?.project ?? null, value);
     const form = el<HTMLSelectElement>("easy-project");
     const kept = form.value;
-    fillOptions(form, "Let AI Factory choose", kept && !findProject(kept) ? { id: kept, name: kept } : null, kept);
+    fillOptions(form, "Suggest a project", kept && !findProject(kept) ? { id: kept, name: kept } : null, kept);
   }
 
   function writeTask(text: string): void {
@@ -320,14 +313,14 @@ export function createTasks(apply: Apply) {
     el("task-project-hint").hidden = !unchosen;
     el("task-project-hint").textContent = select.options.length > 1
       ? "Choose the project this task is for."
-      : "No project chosen. AI Factory will say if it needs one.";
+      : "Choose the project before starting.";
 
     const question = phase === "ready" ? draft?.question ?? null : null;
     el("task-question").hidden = !question;
     el("task-question-text").textContent = question ?? "";
 
     const start = el<HTMLButtonElement>("task-start");
-    // A draft with nobody to do it cannot be started; AI Factory refuses it.
+    // A draft with nobody to do it cannot be started; Factory refuses it.
     start.disabled = busy || (phase === "ready" && noSpecialist(draft));
     start.dataset.confirm = String(card.armed);
     start.textContent = phase === "composing" ? "Composing…" : phase === "starting" ? "Starting…"
@@ -354,22 +347,19 @@ export function createTasks(apply: Apply) {
     return choice === "auto" ? "Claude Code or Codex" : AGENT_NAMES[choice] ?? choice;
   }
 
-  /** The AI Factory gesture as keycaps on Start, or why there is none. */
+  /** The Factory gesture as keycaps on Start, or why there is none. */
   function renderShortcut(): void {
     const keys = el("start-shortcut");
-    const note = el("start-shortcut-note");
-    if (!keys || !note || !settings) return;
-    const usable = settings.factory_target && settings.hotkey !== "Custom";
+    if (!keys || !settings) return;
+    const usable = settings.hotkey !== "Custom" && !conflictingKeys(settings);
     keys.hidden = !usable;
     if (usable) {
       const [modifier, hotkey] = factoryKeys(settings);
       keys.replaceChildren(make("kbd", "", modifier), make("span", "plus", "+"), make("kbd", "", hotkey));
       keys.setAttribute("aria-label", `${modifier} plus ${hotkey}`);
     } else keys.replaceChildren();
-    note.textContent = !settings.factory_target ? "Turn on Send to AI Factory in Integrations → AI Factory to speak tasks with your hotkey."
-      : settings.hotkey === "Custom" ? "Speaking a task needs one of the preset hotkeys. You can still type it here."
-      : "Hold both keys anywhere on your Mac and say the task.";
-    renderTalkHelp(usable);
+    renderTalkHelp(usable && settings.factory_target);
+    el("task-input-hint").textContent = (isWindows() ? "Ctrl + Enter" : "⌘ + Return") + " drafts it. Nothing runs until you press Start.";
   }
 
   /** The spoken-commands card on Start: the same keycaps as the hero. */
@@ -385,7 +375,7 @@ export function createTasks(apply: Apply) {
       keys.setAttribute("aria-label", `${modifier} plus ${hotkey}`);
       text.replaceChildren("Hold ", keys, " and say a task.");
     } else {
-      text.replaceChildren(!settings.factory_target ? "Turn on Send to AI Factory in Integrations → AI Factory, then hold your keys and say a task."
+      text.replaceChildren(!settings.factory_target ? "Turn on Factory, then hold your keys and describe the task."
         : "Type a task above. Speaking one needs a preset hotkey.");
     }
     el("talk-help-commands").hidden = !(settings.voice_commands ?? false);
@@ -393,7 +383,7 @@ export function createTasks(apply: Apply) {
 
   // --- Works with -----------------------------------------------------------
 
-  /** The agents AI Factory runs and the terminals it types into, as chips; hidden without the command. */
+  /** The agents Factory runs and the terminals it types into, as chips; hidden without the command. */
   async function refreshTargets(): Promise<void> {
     const panel = el("works-with");
     const targets = await supportedTargets();
@@ -417,7 +407,7 @@ export function createTasks(apply: Apply) {
     el<HTMLInputElement>("task-answer").value = "";
     renderProjectOptions();
     if (noSpecialist(draft)) say(NO_SPECIALIST, false, false, "warn");
-    else say(draft.question ? "AI Factory has a question. Answer it, or start the task as it is." : "Ready. Check it, then start.");
+    else say(draft.question ? "Factory has a question. Answer it, or start the task as it is." : "Ready. Check it, then start.");
     renderCard();
   }
 
@@ -440,7 +430,7 @@ export function createTasks(apply: Apply) {
     try {
       const draft = await invoke<Draft>("tasks_compose", { text: source });
       if (generation !== cardGeneration) return;
-      if (!draft || typeof draft.draft_id !== "string") throw "AI Factory sent back something Keebye could not read.";
+      if (!draft || typeof draft.draft_id !== "string") throw "Keebye could not read this task.";
       const input = el<HTMLTextAreaElement>("task-input");
       if (from === "input" && input.value.trim() === source) input.value = "";
       adopt(draft, source, preset);
@@ -517,7 +507,7 @@ export function createTasks(apply: Apply) {
     const question = card.draft?.question;
     if (card.phase !== "ready" || !question) return;
     if (!reply) { field.focus(); return; }
-    // The answer changes what the task is, so AI Factory's new wording
+    // The answer changes what the task is, so Factory's new wording
     // replaces the text on the card.
     card.written = el<HTMLTextAreaElement>("task-text").value;
     void compose(`${card.source}\n\nQuestion: ${question}\nAnswer: ${reply}`, card.preset, "card");
@@ -689,15 +679,6 @@ export function createTasks(apply: Apply) {
   /** No `tasks_activity` in this backend: show no feeds at all. */
   let activityMissing = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
-
-  /** The job a spoken sentence was just sent to, highlighted for a moment. */
-  let routed: string | null = null;
-  let routedTimer: ReturnType<typeof setTimeout> | null = null;
-  let toastTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Bring the routed card into view once, on the first render that has it. */
-  let scrollToRouted = false;
-  const jobNode = (id: string): HTMLElement | undefined =>
-    [...el("tasks-list").children].find((node): node is HTMLElement => node instanceof HTMLElement && node.dataset.job === id);
 
   const isOpen = (job: Job): boolean => opened.get(job.id) ?? job.state === "running";
   const active = (job: Job): boolean => ACTIVE.includes(job.state);
@@ -893,7 +874,7 @@ export function createTasks(apply: Apply) {
     try {
       const list = await invoke<Job[]>("tasks_list");
       if (generation !== jobsGeneration) return;
-      if (!Array.isArray(list)) throw "AI Factory sent back something Keebye could not read.";
+      if (!Array.isArray(list)) throw "Keebye could not read this task.";
       jobs = newestFirst(list.filter(job => job && typeof job.id === "string"));
       jobsError = null;
     } catch (e) {
@@ -931,7 +912,6 @@ export function createTasks(apply: Apply) {
     const row = make("li", "task-row");
     row.dataset.state = state;
     row.dataset.job = job.id;
-    if (routed === job.id) row.dataset.routed = "true";
     row.setAttribute("aria-busy", String(busy));
     const control = <T extends HTMLElement>(node: T, role: string): T => { node.dataset.role = role; node.dataset.job = job.id; return node; };
 
@@ -1023,6 +1003,7 @@ export function createTasks(apply: Apply) {
     const list = el("tasks-list");
     const message = el("tasks-message");
     const action = el<HTMLButtonElement>("tasks-message-action");
+    el("factory-jobs").hidden = settings?.factory_destination !== "tasks" && !jobs?.length;
     const waiting = turnedOn() && jobs === null && jobsError === null;
     const needs = (jobs ?? []).filter(job => job.state === "needs_you").length;
     const badge = el("tasks-badge");
@@ -1053,43 +1034,16 @@ export function createTasks(apply: Apply) {
     const live = new Set(jobs.map(job => job.id));
     for (const store of [answers, rowErrors]) for (const id of store.keys()) if (!live.has(id)) store.delete(id);
     for (const id of confirming) if (!live.has(id)) confirming.delete(id);
-    // A routed job may not be in this list yet; keep its card open for when it is.
-    for (const store of [feeds, opened]) for (const id of store.keys()) if (!live.has(id) && id !== routed) store.delete(id);
+    for (const store of [feeds, opened]) for (const id of store.keys()) if (!live.has(id)) store.delete(id);
     message.hidden = true; list.hidden = false;
     list.replaceChildren(...jobs.map(jobRow));
     // A moved feed forgets where it was scrolled to.
     for (const feed of feeds.values()) if (list.contains(feed.node)) feed.log.scrollTop = feed.stuck ? feed.log.scrollHeight : feed.top;
     kickActivity();
-    if (routed && scrollToRouted && live.has(routed)) { scrollToRouted = false; jobNode(routed)?.scrollIntoView?.({ block: "nearest" }); }
     if (held) {
       const node = focusControl(held.job, held.role);
       if (node instanceof HTMLInputElement && held.at !== null) node.setSelectionRange(held.at, held.at);
     }
-  }
-
-  /** A spoken sentence went to a running task: say so and show it working. */
-  function showRouted(payload: { job_id?: unknown; label?: unknown } | null | undefined): void {
-    if (!payload || typeof payload.job_id !== "string" || !payload.job_id) return;
-    const id = payload.job_id;
-    const label = typeof payload.label === "string" && payload.label.trim() ? payload.label.trim() : "your running task";
-    const toast = el("tasks-routed");
-    toast.textContent = `Sent to ${label}`;
-    toast.hidden = false;
-    if (toastTimer !== null) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastTimer = null; toast.hidden = true; toast.textContent = ""; }, ROUTED_NOTICE_MS);
-    if (routedTimer !== null) clearTimeout(routedTimer);
-    routed = id;
-    scrollToRouted = true;
-    routedTimer = setTimeout(() => {
-      routedTimer = null;
-      if (routed !== id) return;
-      routed = null;
-      jobNode(id)?.removeAttribute("data-routed");
-    }, ROUTED_NOTICE_MS);
-    // Expanded, so its live feed shows the agent carrying on.
-    opened.set(id, true);
-    go("factory");
-    void refreshJobs(true);
   }
 
   // --- Wiring -----------------------------------------------------------------
@@ -1112,7 +1066,7 @@ export function createTasks(apply: Apply) {
 
     el("start-notice-action").addEventListener("click", () => {
       if (turnedOn()) { void refreshStatus(true); return; }
-      void apply(next => { next.factory_target = true; next.factory_tasks = true; });
+      void apply(next => { next.factory_target = true; });
     });
 
     el("easy-edit").addEventListener("click", () => {
@@ -1150,8 +1104,6 @@ export function createTasks(apply: Apply) {
       .catch(() => console.error("Keebye could not listen for task drafts"));
     void listen("tasks-changed", () => void refreshJobs())
       .catch(e => console.error("Keebye could not listen for task updates", e));
-    void listen<{ job_id: string; label: string }>("task-routed", event => showRouted(event.payload))
-      .catch(e => console.error("Keebye could not listen for routed tasks", e));
     void refreshTargets();
     window.addEventListener("focus", () => { if (settings) { void refreshStatus(); void refreshJobs(); } });
   }
@@ -1160,13 +1112,14 @@ export function createTasks(apply: Apply) {
   function render(next: Settings): void {
     const first = settings === null;
     const was = turnedOn();
+    const changed = settings?.factory_destination !== next.factory_destination;
     settings = next;
     renderShortcut();
     renderProjectOptions();
     renderEasy();
     if (card.armed && card.draft && !aboveCap(card.draft.autonomy, next.task_autonomy_cap)) { card.armed = false; say(""); }
     renderCard();
-    if (first || was !== turnedOn()) { void refreshStatus(); void refreshJobs(true); }
+    if (changed || first || was !== turnedOn()) { void refreshStatus(); void refreshJobs(true); }
   }
 
   function viewOpened(tabId: string): void {

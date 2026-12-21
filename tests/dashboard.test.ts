@@ -28,7 +28,7 @@ afterEach(()=>{ removeWindowListeners(); vi.restoreAllMocks(); });
 let views: string[];
 async function boot() { views=[]; const module=await import('../src/dashboard'); module.wireDashboard(report, id=>views.push(id)); await settle(); return module; }
 
-test('Home opens first, its AI Factory hint navigates and keyboard Home returns there', async()=>{
+test('Home opens first, its Factory hint navigates and keyboard Home returns there', async()=>{
   await boot(); expect(el('panel-home').hidden).toBe(false); expect(el('panel-settings').hidden).toBe(true);
   expect(el('tab-home').getAttribute('aria-selected')).toBe('true');
   expect(el('home-status').textContent).toBe('Ready to dictate');
@@ -171,7 +171,7 @@ test('each page tells its owner it was opened, in the order clicked', async () =
 });
 test('every capability switch and select has a label and a one-sentence description', async () => {
   await boot();
-  const ids = ['terminal-mode','factory-target','factory-tasks','task-agent','task-autonomy-cap','agents-can-ask','dictation-mode','live-preview','recognition-hints','history-enabled','history-encrypted','restore-clipboard'];
+  const ids = ['terminal-mode','factory-target','task-agent','task-autonomy-cap','agents-can-ask','dictation-mode','live-preview','recognition-hints','history-enabled','history-encrypted','restore-clipboard'];
   for (const id of ids) {
     expect(document.querySelectorAll(`#${id}`)).toHaveLength(1);
     expect(['panel-settings', 'panel-integrations']).toContain(el(id).closest('[role="tabpanel"]')?.id);
@@ -181,7 +181,7 @@ test('every capability switch and select has a label and a one-sentence descript
     expect(hint.endsWith('.')).toBe(true); expect(hint.slice(0, -1)).not.toMatch(/[.!?] /);
   }
 });
-test('the AI Factory switches for spoken alerts and voice commands are labelled and described', async () => {
+test('the Factory switches for spoken alerts and voice commands are labelled and described', async () => {
   await boot();
   for (const id of ['task-voice-alerts', 'voice-commands']) {
     expect(document.querySelectorAll(`#${id}`)).toHaveLength(1);

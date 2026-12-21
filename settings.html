@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="stylesheet" href="/src/settings.css" />
+    <link rel="stylesheet" href="/src/factory.css" />
     <title>Keebye</title>
     <script type="module" src="/src/settings.ts" defer></script>
   </head>
@@ -18,7 +19,7 @@
           <nav class="tabs" role="tablist" aria-label="Dashboard" aria-orientation="vertical" aria-owns="tab-account">
             <button type="button" id="tab-home" role="tab" aria-label="Home" title="Home" aria-controls="panel-home" aria-selected="true" tabindex="0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1Z"/></svg><span class="nav-label">Home</span></button>
             <button type="button" id="tab-insights" role="tab" aria-label="Insights" title="Insights" aria-controls="panel-insights" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11m7 9V5m7 15v-6"/></svg><span class="nav-label">Insights</span></button>
-            <button type="button" id="tab-factory" role="tab" aria-label="AI Factory" title="AI Factory" aria-controls="panel-factory" aria-selected="false" tabindex="-1" aria-describedby="tasks-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6Z"/></svg><span class="nav-label">AI Factory</span><span id="tasks-badge" class="nav-badge" hidden></span></button>
+            <button type="button" id="tab-factory" role="tab" aria-label="Factory" title="Factory" aria-controls="panel-factory" aria-selected="false" tabindex="-1" aria-describedby="tasks-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6Z"/></svg><span class="nav-label">Factory</span><span id="tasks-badge" class="nav-badge" hidden></span></button>
             <button type="button" id="tab-dictionary" role="tab" aria-label="Dictionary" title="Dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5Zm0 15A1.5 1.5 0 0 0 6.5 21H19M9 7.5h6"/></svg><span class="nav-label">Dictionary</span></button>
             <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" title="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="M16.75 13.5v6.5M13.5 16.75H20"/></svg><span class="nav-label">Integrations</span></button>
             <button type="button" id="tab-settings" role="tab" aria-label="Settings" title="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="nav-label">Settings</span></button>
@@ -26,7 +27,7 @@
           <div class="sidebar-foot">
             <section id="upgrade-card" class="upgrade-card" aria-labelledby="upgrade-title" hidden>
               <p id="upgrade-title" class="upgrade-title">Upgrade to <em>Pro</em></p>
-              <ul class="upgrade-list"><li>AI Factory on Claude Code and Codex</li><li>Terminal mode</li><li>Agent voice tools</li><li>Autonomous tasks</li></ul>
+              <ul class="upgrade-list"><li>Coding tasks with Claude Code or Codex</li><li>Terminal mode</li><li>Agent voice tools</li><li>Autonomous tasks</li></ul>
               <button type="button" id="upgrade-plans" class="primary">See plans</button>
             </section>
             <button type="button" id="refer-open" class="refer-open" aria-labelledby="refer-label" aria-haspopup="dialog" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="9" width="16" height="11" rx="1.5"/><path d="M3 9h18v-.5M12 9v11M12 9c-1.5-3-5-3.5-5-1.2C7 9 9.5 9 12 9Zm0 0c1.5-3 5-3.5 5-1.2C17 9 14.5 9 12 9Z"/></svg><span class="nav-label" id="refer-label">Invite friends<span class="nav-preview"> · Preview</span></span></button>
@@ -65,9 +66,9 @@
               <p id="home-history-note" class="today-note">History saves text on this device and discards the audio.</p>
             </section>
             <aside class="talk-hint spot" aria-labelledby="home-talk-title">
-              <h2 id="home-talk-title">Talk to AI Factory</h2>
-              <p id="home-talk-text">Hold <span id="home-factory-keys" class="key-combo compact" role="img"></span> and say a task. You check the draft; nothing runs until you press Start.</p>
-              <button type="button" class="pill-button" data-navigate="factory">Open AI Factory</button>
+              <h2 id="home-talk-title">Dictate to a desktop app</h2>
+              <p id="home-talk-text">Hold <span id="home-factory-keys" class="key-combo compact" role="img"></span> to draft a message or coding task.</p>
+              <button type="button" class="pill-button" data-navigate="factory">Open Factory</button>
             </aside>
           </div>
         </div>
@@ -95,13 +96,53 @@
           <p class="foot-note">Calculated on this device.</p>
         </div>
 
-        <!-- AI Factory -->
+        <!-- Factory -->
         <div id="panel-factory" role="tabpanel" aria-labelledby="tab-factory" tabindex="0" hidden>
-          <header class="page-head factory-head">
-            <div><h1 class="display">Say a task. <em>AI Factory runs it</em> on Claude Code or Codex.</h1><p class="lede">Speak or type what you want done. You check the draft first; once you start it, your agent works on its own.</p></div>
-            <div class="hero-shortcut" aria-labelledby="start-shortcut-label"><span class="hero-shortcut-label" id="start-shortcut-label">Speak a task</span><span class="key-combo" id="start-shortcut" role="img" hidden></span><p class="hero-shortcut-note" id="start-shortcut-note">Hold both keys anywhere on your Mac and say the task.</p></div>
+          <header class="factory-head">
+            <div class="factory-intro">
+              <div class="factory-eyebrow"><svg viewBox="0 0 25 20" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" aria-hidden="true"><path d="M2 8v4M7 5v10M12 2v16M17 7v6M22 4v12"/></svg> Factory</div>
+              <h1 class="display">Where should your words go?</h1>
+              <p class="lede" id="factory-lede">Choose a destination for your second shortcut.</p>
+            </div>
+            <div class="factory-switch"><label for="draft-enabled" id="draft-enabled-label">Factory</label><input id="draft-enabled" class="switch" type="checkbox" role="switch" aria-describedby="factory-lede" aria-label="Enable Factory" /></div>
           </header>
-          <section id="factory-locked" class="locked-note" aria-labelledby="factory-locked-title" hidden><div><h2 id="factory-locked-title">AI Factory is part of Pro</h2><p>Hand tasks to Claude Code and Codex by voice, and follow them here while they work.</p></div><button type="button" id="factory-unlock" class="primary">Unlock with Pro</button></section>
+          <fieldset id="draft-modes" class="draft-modes">
+            <legend class="visually-hidden">Draft destination</legend>
+            <label><input type="radio" name="destination" value="chatgpt" /><span class="destination-card">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 3.5h14.8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9l-6 4v-4h.2a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z"/><path d="M7 9.9h.1m4.8 0h.1m4.8 0h.1" stroke-width="2.7"/></svg>
+              <span><strong>ChatGPT</strong><small>Desktop draft</small></span></span></label>
+            <label><input type="radio" name="destination" value="claude" /><span class="destination-card">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2m0-14.2L4.9 19.1M8.2 2.8l7.6 18.4M2.8 15.8l18.4-7.6M2.8 8.2l18.4 7.6M8.2 21.2l7.6-18.4"/></svg>
+              <span><strong>Claude</strong><small>Desktop draft</small></span></span></label>
+            <label><input type="radio" name="destination" value="tasks" /><span class="destination-card">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+              <span><strong>Coding task</strong><small>Local agent</small></span></span></label>
+          </fieldset>
+          <div class="draft-shortcut">
+            <div class="draft-keys">
+              <span id="start-shortcut-label">Hold in order</span><span class="key-combo" id="start-shortcut" role="img"></span>
+              <span aria-hidden="true" class="draft-path"><svg viewBox="0 0 126 36" preserveAspectRatio="none"><path pathLength="100" d="M0 18h28c18 0 10-22 29-12s-2 34-13 19S61 18 76 18h50" /></svg></span>
+              <strong id="draft-output">Draft</strong>
+            </div>
+            <p class="hero-shortcut-note" id="start-shortcut-note"></p>
+            <button type="button" class="pill-button" id="draft-quick"></button>
+          </div>
+          <section class="draft-recovery" id="draft-recovery" aria-labelledby="unsent-title" hidden>
+            <h2 class="section-title" id="unsent-title">Unsent drafts</h2>
+            <p class="hint">Keebye keeps the last eight here for 15 minutes or until you sign out or quit. Copy anything you want to keep.</p>
+            <div id="unsent-list"></div>
+          </section>
+          <section id="draft-desktop" class="draft-desktop" aria-labelledby="draft-title" hidden>
+            <label for="desktop-prompt" class="block-title" id="draft-title">Write a draft</label>
+            <textarea id="desktop-prompt" rows="4" maxlength="16000" aria-describedby="desktop-note" placeholder="Summarize what changed in the last release and list the open questions."></textarea>
+            <p id="desktop-note" class="hint"></p>
+            <div class="row"><button id="desktop-paste" type="button" class="primary" disabled>Paste draft</button>
+              <button id="desktop-copy" type="button" class="quiet" disabled>Copy</button>
+              <p id="desktop-status" role="status" class="hint"></p>
+            </div>
+          </section>
+          <div id="coding-setup">
+          <section id="factory-locked" class="locked-note" aria-labelledby="factory-locked-title" hidden><div><h2 id="factory-locked-title">Run a coding agent with Pro</h2><p>Your trial includes local coding tasks. You can also paste drafts into ChatGPT or Claude on the free plan.</p></div><button type="button" id="factory-unlock" class="primary">Unlock with Pro</button></section>
           <div id="start-tasks" class="start-tasks" data-state="loading">
             <div id="start-loading" class="start-skeleton" role="status"><span class="visually-hidden">Checking tasks…</span><span class="skeleton"></span><span class="skeleton"></span></div>
             <section id="start-notice" class="start-notice" aria-labelledby="start-notice-title" hidden><h2 id="start-notice-title">Hand off a task by voice</h2><p id="start-notice-text"></p><button type="button" id="start-notice-action" class="primary"></button></section>
@@ -114,8 +155,8 @@
                     <form id="easy-form" class="easy-form" novalidate><h3 id="easy-form-heading">Add an easy task</h3>
                       <label for="easy-label">Button name</label><input id="easy-label" maxlength="40" placeholder="Review my changes" />
                       <label for="easy-task">What it asks for</label><textarea id="easy-task" rows="2" maxlength="4000" placeholder="Review my uncommitted changes and list real problems"></textarea>
-                      <label for="easy-project">Project</label><select id="easy-project"><option value="">Let AI Factory choose</option></select>
-                      <label for="easy-autonomy">It may</label><select id="easy-autonomy"><option value="read">Read only</option><option value="edit">Edit files</option><option value="edit_pr">Edit and commit</option></select>
+                      <label for="easy-project">Project</label><select id="easy-project"><option value="">Suggest a project</option></select>
+                      <label for="easy-autonomy">It may</label><select id="easy-autonomy"><option value="read">Read only</option><option value="edit">Edit files</option><option value="edit_pr">Edit files · extra review</option></select>
                       <div class="row"><button id="easy-save" type="submit">Add task</button><button id="easy-cancel" type="button" hidden>Cancel edit</button></div>
                     </form><p id="easy-status" class="status" role="status" aria-live="polite"></p></div>
                 </section>
@@ -129,7 +170,7 @@
                     <div class="fact"><dt>Agent</dt><dd id="task-card-agent"></dd></div>
                     <div class="fact"><dt>It may</dt><dd id="task-autonomy"></dd></div>
                   </dl>
-                  <p id="task-project-hint" class="hint" hidden>Choose the project this task is for.</p>
+                  <p id="task-project-hint" class="hint" hidden>Check the project before starting.</p>
                   <div id="task-question" class="task-question" hidden><p id="task-question-text"></p><label for="task-answer">Your answer</label><div class="row"><input id="task-answer" /><button type="button" id="task-answer-send">Answer</button></div></div>
                   <div class="row task-actions"><button type="button" id="task-start" class="primary">Start task</button><button type="button" id="task-discard">Discard</button></div>
                 </div>
@@ -137,22 +178,21 @@
               </section>
             </div>
           </div>
+          </div>
 
-          <section class="jobs" aria-labelledby="jobs-title">
+          <section class="jobs" id="factory-jobs" aria-labelledby="jobs-title">
             <div class="section-head"><h2 id="jobs-title" class="section-title">Tasks</h2><button type="button" id="tasks-refresh" class="quiet">Refresh</button></div>
-            <p id="tasks-routed" class="routed-toast" role="status" aria-live="polite" hidden></p>
             <ul id="tasks-list" class="tasks-list" aria-busy="true"><li class="task-row skeleton-row" aria-hidden="true"><span class="skeleton"></span><span class="skeleton short"></span></li><li class="task-row skeleton-row" aria-hidden="true"><span class="skeleton"></span><span class="skeleton short"></span></li></ul>
             <div id="tasks-message" class="empty-note tasks-message" hidden><p id="tasks-message-text" role="status"></p><button type="button" id="tasks-message-action" class="pill-button"></button></div>
           </section>
 
-          <div class="factory-guide">
-            <section id="talk-help" class="guide-card" aria-labelledby="talk-help-title"><h2 id="talk-help-title" class="block-title">How to talk to AI Factory</h2>
-              <ul class="talk-list">
-                <li id="talk-help-hold"><span class="talk-glyph" aria-hidden="true">●</span><span id="talk-help-hold-text">Hold <span id="talk-help-keys" class="key-combo compact" role="img"></span> and say a task.</span></li>
-                <li><span class="talk-glyph" aria-hidden="true">→</span><span>Say <q>tell <em>task name</em>, …</q> to add to a running task.</span></li>
-                <li><span class="talk-glyph" aria-hidden="true">+</span><span>Say <q>new task …</q> to always start fresh.</span></li>
-                <li><span class="talk-glyph" aria-hidden="true">?</span><span>When a task needs you, just answer: it goes to that task.</span></li>
-                <li id="talk-help-commands" hidden><span class="talk-glyph" aria-hidden="true">↵</span><span>Say only <kbd>send</kbd> to press Return; at a shell prompt that runs the typed command. In Claude Code or Codex, <kbd>approve</kbd> <kbd>deny</kbd> and <kbd>stop</kbd> press the matching key.</span></li>
+          <div class="factory-guide" id="factory-guide">
+            <section id="talk-help" class="guide-card" aria-labelledby="talk-help-title"><h2 id="talk-help-title" class="block-title">From speech to a task</h2>
+              <ul class="talk-lines">
+                <li id="talk-help-hold"><span aria-hidden="true">1</span><span id="talk-help-hold-text">Hold <span id="talk-help-keys" class="key-combo compact" role="img"></span> and say a task.</span></li>
+                <li><span aria-hidden="true">2</span><span>Check the wording, agent and project. Choose what the agent may change.</span></li>
+                <li><span aria-hidden="true">3</span><span>Press <strong>Start task</strong>. Follow progress here, answer a question or stop the run.</span></li>
+                <li id="talk-help-commands" hidden><span aria-hidden="true">↵</span><span>Voice commands apply only during regular dictation. A Factory draft never presses Return.</span></li>
               </ul>
             </section>
             <section id="works-with" class="guide-card works-with" aria-labelledby="works-with-title" hidden><h2 id="works-with-title" class="block-title">Works with</h2>
@@ -203,17 +243,17 @@
           <header class="page-head"><h1 class="display">Connect Keebye to your <em>tools</em></h1></header>
           <div class="int-layout">
             <nav class="int-cats" aria-label="Integration categories">
-              <button type="button" class="int-cat" data-cat="factory" aria-controls="int-factory" aria-current="true">AI Factory</button>
+              <button type="button" class="int-cat" data-cat="factory" aria-controls="int-factory" aria-current="true">Factory</button>
               <button type="button" class="int-cat" data-cat="terminal" aria-controls="int-terminal" aria-current="false">Terminal mode</button>
               <button type="button" class="int-cat" data-cat="agents" aria-controls="int-agents" aria-current="false">Agent tools</button>
               <button type="button" class="int-cat" data-cat="developer" aria-controls="int-developer" aria-current="false">Developer</button>
             </nav>
             <div class="int-lists">
               <section id="int-factory" class="int-section" aria-labelledby="int-factory-title">
-                <h2 id="int-factory-title" class="group-title">AI Factory</h2>
+                <h2 id="int-factory-title" class="group-title">Factory</h2>
                 <ul class="group-list int-list">
-                  <li class="int-row" data-pro="aiFactory"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6Z"/></svg></span><div class="int-copy"><label class="int-title" id="factory-target-title" for="factory-target">Send to AI Factory</label><p class="hint" id="factory-target-hint">Hold an extra key with your hotkey to send what you say to AI Factory instead of pasting it.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="factory-target" aria-describedby="factory-target-hint" /><button type="button" class="int-unlock" aria-describedby="factory-target-title" hidden>Unlock with Pro</button></li>
-                  <li class="int-row" data-pro="aiFactory"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg></span><div class="int-copy"><label class="int-title" id="factory-tasks-title" for="factory-tasks">Voice tasks</label><p class="hint" id="factory-tasks-hint">Turns what you send to AI Factory into a task that you check before anything runs.</p><p class="hint blocked" id="factory-tasks-blocked" hidden>Turn on Send to AI Factory first.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="factory-tasks" aria-describedby="factory-tasks-hint factory-tasks-blocked" /><button type="button" class="int-unlock" aria-describedby="factory-tasks-title" hidden>Unlock with Pro</button></li>
+                  <li class="int-row"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6Z"/></svg></span><div class="int-copy"><label class="int-title" id="factory-target-title" for="factory-target">Factory drafts</label><p class="hint" id="factory-target-hint">Hold the extra key first to create a draft in your chosen app.</p></div><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="factory-target" aria-describedby="factory-target-hint" /></li>
+                  <li class="int-row"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span><div class="int-copy"><span class="int-title">Destination</span><p class="hint" id="int-destination">Choose a desktop app or a coding task.</p></div><button type="button" class="pill-button" data-navigate="factory">Choose</button></li>
                   <li class="int-row" data-pro="aiFactory" data-agent="claude"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.9 2.9m7 7 2.9 2.9m0-12.8-2.9 2.9m-7 7-2.9 2.9"/></svg></span><div class="int-copy"><span class="int-title">Claude Code</span><p class="hint">Anthropic’s coding agent, run on this Mac.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span></li>
                   <li class="int-row" data-pro="aiFactory" data-agent="codex"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m8 9-3 3 3 3m8-6 3 3-3 3m-3-9-2 12"/></svg></span><div class="int-copy"><span class="int-title">Codex</span><p class="hint">OpenAI’s coding agent, run on this Mac.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span></li>
                 </ul>
@@ -260,7 +300,7 @@
               <div class="set-row"><div class="set-copy"><label for="dictation-mode">How you dictate</label><p class="hint" id="dictation-mode-hint">Hold the key while you speak, or tap it once to start and again to stop.</p></div><select id="dictation-mode" aria-describedby="dictation-mode-hint"><option value="hold">Hold the key</option><option value="tap">Tap to start and stop</option></select></div>
               <div class="set-row"><div class="set-copy"><label for="insert-mode">Insert by</label><p class="hint" id="insert-mode-hint">Typing sends keystrokes, useful over SSH. If typing fails, Keebye tries to copy the text to your clipboard.</p></div><select id="insert-mode" aria-describedby="insert-mode-hint"><option value="paste">Paste (fast)</option><option value="type">Typing</option></select></div>
               <div class="set-row"><div class="set-copy"><label for="live-preview">Show words as you speak</label><p class="hint" id="live-preview-hint">Shows the words heard so far in the pill while you are still talking.</p></div><input type="checkbox" class="switch" role="switch" id="live-preview" aria-describedby="live-preview-hint" /></div>
-              <div class="set-row"><div class="set-copy"><label for="recognition-hints">Spell project names right</label><p class="hint" id="recognition-hints-hint">Uses the names in your project, git branch and AI Factory projects to correct what it hears.</p></div><input type="checkbox" class="switch" role="switch" id="recognition-hints" aria-describedby="recognition-hints-hint" /></div>
+              <div class="set-row"><div class="set-copy"><label for="recognition-hints">Spell project names right</label><p class="hint" id="recognition-hints-hint">Uses the names in your project, git branch and Factory projects to correct what it hears.</p></div><input type="checkbox" class="switch" role="switch" id="recognition-hints" aria-describedby="recognition-hints-hint" /></div>
               <div class="set-row"><div class="set-copy"><label for="restore-clipboard">Give back your clipboard</label><p class="hint" id="restore-clipboard-hint">Puts back what you had copied after Keebye pastes your words.</p></div><input type="checkbox" class="switch" role="switch" id="restore-clipboard" aria-describedby="restore-clipboard-hint" /></div>
               <div class="set-row"><div class="set-copy"><label for="mic-idle-release">Release the microphone when idle</label><p class="hint" id="mic-idle-release-hint">After 5 minutes without dictation Keebye stops using the microphone, so macOS no longer shows it as in use. The first word after a pause may be cut slightly.</p></div><input type="checkbox" class="switch" role="switch" id="mic-idle-release" aria-describedby="mic-idle-release-hint" /></div>
               <div class="set-row"><div class="set-copy"><label for="autostart">Launch at login</label><p class="hint" id="autostart-hint">Starts Keebye in the menu bar when you log in.</p></div><input type="checkbox" class="switch" role="switch" id="autostart" aria-describedby="autostart-hint" /></div>
@@ -300,11 +340,11 @@
             </div>
           </section>
           <section class="group" aria-labelledby="settings-factory">
-            <h2 id="settings-factory" class="group-title">AI Factory</h2>
+            <h2 id="settings-factory" class="group-title">Factory</h2>
             <div class="group-list">
-              <div class="set-row"><div class="set-copy"><label for="factory-modifier">Hold with the hotkey</label><p class="hint" id="factory-shortcut"></p></div><div class="set-control"><select id="factory-modifier"><option value="Option">Option ⌥</option><option value="Control">Control ⌃</option><option value="Shift">Shift ⇧</option></select><button type="button" id="factory-open-controls" class="pill-button" data-navigate="integrations">Open Integrations</button></div></div>
+              <div class="set-row"><div class="set-copy"><label for="factory-modifier">Hold with the hotkey</label><p class="hint" id="factory-shortcut"></p></div><div class="set-control"><select id="factory-modifier"><option value="Option">Option ⌥</option><option value="Control">Control ⌃</option><option value="Shift">Shift ⇧</option><option value="RightOption">Right Option ⌥</option><option value="RightShift">Right Shift ⇧</option></select><button type="button" id="factory-open-controls" class="pill-button" data-navigate="factory">Open Factory</button></div></div>
               <div class="set-row"><div class="set-copy"><label for="task-agent">Run tasks on</label><p class="hint" id="task-agent-hint">Automatic picks the agent you name when you speak, else Claude Code, else Codex.</p></div><select id="task-agent" aria-describedby="task-agent-hint"><option value="auto">Automatic</option><option value="claude">Claude Code</option><option value="codex">Codex</option></select></div>
-              <div class="set-row"><div class="set-copy"><label for="task-autonomy-cap">Most a task may do</label><p class="hint" id="task-autonomy-cap-hint">A task that would do more than this asks you to confirm a second time.</p></div><select id="task-autonomy-cap" aria-describedby="task-autonomy-cap-hint"><option value="read">Read only</option><option value="edit">Edit files</option><option value="edit_pr">Edit and commit</option></select></div>
+              <div class="set-row"><div class="set-copy"><label for="task-autonomy-cap">Most a task may do</label><p class="hint" id="task-autonomy-cap-hint">A task that would do more than this asks you to confirm a second time.</p></div><select id="task-autonomy-cap" aria-describedby="task-autonomy-cap-hint"><option value="read">Read only</option><option value="edit">Edit files</option><option value="edit_pr">Edit files · extra review</option></select></div>
               <div class="set-row"><div class="set-copy"><label for="task-voice-alerts">Speak when a task finishes</label><p class="hint" id="task-voice-alerts-hint">Keebye says out loud when a task is done or fails, and “Task in <em>project</em> needs you” when it waits for you. It does not read the question. Uses your computer's built-in voice.</p></div><input type="checkbox" class="switch" role="switch" id="task-voice-alerts" aria-describedby="task-voice-alerts-hint" /></div>
               <p class="hint" id="factory-detect">Looking for installed coding agents…</p>
             </div>
@@ -336,7 +376,7 @@
               <div id="account-signed-out" class="set-row" hidden><p class="hint">Not signed in. Dictation is paused until you sign in.</p><button id="sign-in" type="button" class="primary">Sign in…</button></div>
               <dl class="plan-features" aria-label="Features and limits">
                 <div><dt>Free</dt><dd>Local dictation. No monthly word or minute quota. Native and all Parakeet models, dictionary, voice snippets and standard cleanup.</dd></div>
-                <div><dt>Pro adds</dt><dd>AI Factory on Claude Code and Codex, Terminal mode, agent voice tools, Canary multilingual speech and local AI polish. Pro access needs an online check at least every 7 days.</dd></div>
+                <div><dt>Pro adds</dt><dd>Coding tasks with Claude Code or Codex, Terminal mode, agent voice tools, Canary multilingual speech and local AI polish. Pro access needs an online check at least every 7 days.</dd></div>
                 <div><dt>All plans</dt><dd>5-minute safety cap per recording · 100 snippets · 30-day history. Snippet phrases: 120 characters; expansions: 10,000.</dd></div>
               </dl>
             </div>

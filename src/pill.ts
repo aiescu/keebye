@@ -52,7 +52,7 @@ const PIPELINE_LABEL: Record<Exclude<PipelineState, "idle">, string> = {
   recording: "Listening. Press Escape to cancel.",
   transcribing: "Transcribing…",
   injecting: "Inserting…",
-  dispatching: "Sending to AI Factory…",
+  dispatching: "Preparing your draft…",
 };
 
 /** How long a transient message stays up before reverting to the live state. */

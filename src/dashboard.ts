@@ -1,5 +1,6 @@
 import { correctionButton } from "./correction";
 import { appName } from "./app-name";
+import { conflictingKeys, destinations, isDestination } from "./factory-route";
 import { factoryKeys, formatHotkey } from "./custom-hotkey";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
 import { copyText } from "./copy";
@@ -27,24 +28,29 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
   renderTalkHint(failed ? null : settings);
 }
 
-/** Home's AI Factory hint: the gesture as keycaps, or what to do instead. */
+/** Home's Factory hint: the gesture as keycaps, or what to do instead. */
 // Held here: the fallback wording takes the keycaps out of the page.
 let homeKeys: HTMLElement | null = null;
 function renderTalkHint(settings: Settings | null): void {
   const keys = homeKeys ??= byId("home-factory-keys");
   const text = byId("home-talk-text");
-  const usable = !!settings && settings.factory_target && settings.hotkey !== "Custom";
+  const dest = settings?.factory_destination;
+  const target = isDestination(dest) ? destinations[dest] : "Factory";
+  const usable = !!settings && settings.factory_target && settings.hotkey !== "Custom" && !conflictingKeys(settings);
+  byId("home-talk-title").textContent = dest === "tasks" ? "Start a coding task" : "Draft in " + target;
   if (usable) {
     const [modifier, hotkey] = factoryKeys(settings);
     const kbd = (label: string) => { const node = document.createElement("kbd"); node.textContent = label; return node; };
     const plus = document.createElement("span"); plus.className = "plus"; plus.textContent = "+";
     keys.replaceChildren(kbd(modifier), plus, kbd(hotkey));
     keys.setAttribute("aria-label", `${modifier} plus ${hotkey}`);
-    text.replaceChildren("Hold ", keys, " and say a task. You check the draft; nothing runs until you press Start.");
+    text.replaceChildren("Hold ", keys, dest === "tasks"
+      ? " and describe the task. Review it before you press Start."
+      : " and speak. Check the draft in " + target + " before sending.");
   } else {
     text.replaceChildren(settings && !settings.factory_target
-      ? "Turn on Send to AI Factory in Integrations → AI Factory, then hold your keys and say a task."
-      : "Type or speak a task, check the draft, and AI Factory runs it on Claude Code or Codex.");
+      ? "Choose ChatGPT, Claude or a coding task and turn on the Factory shortcut."
+      : "Choose two different keys in Factory to dictate a draft.");
   }
 }
 
@@ -304,7 +310,7 @@ export const openPage = (page: string, focusId?: string): boolean => navigate(pa
 /**
  * Wire the window chrome, the sidebar views and the dictation summaries.
  * `onView` is told which view was just opened so its owner can re-read what it
- * shows (the AI Factory page lives in `tasks.ts`).
+ * shows (the Factory page lives in `tasks.ts`).
  */
 export function wireDashboard(reportError: (message: string) => void, onView?: (tabId: string) => void): void {
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];

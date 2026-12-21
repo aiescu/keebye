@@ -1,4 +1,5 @@
-import { factoryShortcut, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
+import { createFactory } from "./factory";
+import { renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
 import { createSnippetEditor } from "./voice-snippets";
 import { createTasks } from "./tasks";
@@ -67,7 +68,7 @@ const DEFAULT_SETTINGS: Settings = {
   history_encrypted: true,
   insert_mode: "paste",
   terminal_mode: true,
-  factory_tasks: false,
+  factory_destination: "tasks",
   task_autonomy_cap: "edit",
   easy_start_tasks: [
     { label: "Review my changes", task: "Review my uncommitted changes and list real problems", project: null, autonomy: "read" },
@@ -181,6 +182,7 @@ function apply(mutate: (s: Settings) => void): Promise<boolean> {
 
 const snippets = createSnippetEditor(apply);
 const tasks = createTasks(apply);
+const factory = createFactory(apply);
 const openPricing = (): void => {
   void invoke("auth_open_site", { path: "/#pricing" }).catch(e => flash(`Could not open Pro: ${uiError(e)}`, true));
 };
@@ -228,6 +230,7 @@ let accountGeneration = 0;
 let shownStorageError: string | null = null;
 function renderAccount(auth: AuthState): void {
   renderHomeAccount(auth);
+  factory.setAccount(auth.authenticated ? auth.user?.email || "active" : null);
   document.getElementById("account-loading")!.hidden = true;
   document.getElementById("account-error")!.hidden = true;
   premiumVerificationRequired = auth.authenticated && auth.premium_verification_required === true;
@@ -929,65 +932,13 @@ function wireBehavior(): void {
     .catch(() => {});
 }
 
-// --- Send to AI Factory ---------------------------------------------------
+// --- Desktop drafts and coding tools ----------------------------------------
 
 function renderFactory(): void {
-  (document.getElementById("factory-target") as HTMLInputElement).checked =
-    pending.factory_target;
-  const modifier = document.getElementById(
-    "factory-modifier",
-  ) as HTMLSelectElement;
-  modifier.value = pending.factory_modifier;
-  modifier.disabled = !pending.factory_target;
-  document.getElementById("factory-open-controls")!.hidden = pending.factory_target;
-  (document.getElementById("factory-shortcut") as HTMLElement).textContent =
-    !pending.factory_target
-      ? "Off: every press of the hotkey dictates as usual. Turn it on in Integrations → AI Factory."
-      : pending.hotkey === "Custom"
-        ? "Send to AI Factory needs one of the preset hotkeys; a custom shortcut always dictates."
-        : `Hold ${factoryShortcut(pending)} and speak a task. AI Factory sends it to your project’s coding agent.${pending.stt_engine === "cloud" ? " Cloud dictation sends audio for transcription." : ""}`;
+  factory.render(pending);
 }
-
-/** Reflect whether AI Factory can take tasks on this Mac (no network). */
-async function renderFactoryDetection(): Promise<void> {
-  const el = document.getElementById("factory-detect") as HTMLElement;
-  const status = await invoke<{ found: boolean; name: string | null }>(
-    "factory_status",
-  ).catch(() => null);
-  el.textContent = status?.found
-    ? `Found ${status.name ?? "AI Factory"} ✓`
-    : "Not found: install Claude Code or Codex, then check again.";
-}
-
-function wireFactory(): void {
-  const target = document.getElementById("factory-target") as HTMLInputElement;
-  target.addEventListener("change", () => {
-    const value = target.checked;
-    void apply((s) => (s.factory_target = value)).then(
-      () => void renderFactoryDetection(),
-    );
-  });
-  const modifier = document.getElementById(
-    "factory-modifier",
-  ) as HTMLSelectElement;
-  modifier.addEventListener("change", () => {
-    const value = modifier.value as Settings["factory_modifier"];
-    void apply((s) => (s.factory_modifier = value));
-  });
-  // `factory keebye on` may run while this window is open.
-  window.addEventListener("focus", () => void renderFactoryDetection());
-  void renderFactoryDetection();
-}
-
-// --- Capability switches ----------------------------------------------------
-//
-// Integrations (AI Factory, Terminal mode, Agent tools) and Settings hold one
-// switch or select per capability. The ones that
-// predate it (terminal mode, clipboard, history, Send to Factory) kept their
-// ids and their own render/wire functions above; these are the rest.
 
 const SWITCHES = [
-  ["factory-tasks", "factory_tasks"],
   ["agents-can-ask", "agents_can_ask"],
   ["live-preview", "live_preview"],
   ["recognition-hints", "recognition_hints"],
@@ -1004,11 +955,6 @@ function renderControls(): void {
   for (const [id, field] of SWITCHES) {
     (document.getElementById(id) as HTMLInputElement).checked = pending[field];
   }
-  // Voice tasks ride on the AI Factory gesture, so they cannot be on without it.
-  (document.getElementById("factory-tasks") as HTMLInputElement).disabled =
-    !pending.factory_target;
-  document.getElementById("factory-tasks-blocked")!.hidden =
-    pending.factory_target;
   (document.getElementById("task-autonomy-cap") as HTMLSelectElement).value =
     pending.task_autonomy_cap;
   (document.getElementById("dictation-mode") as HTMLSelectElement).value =
@@ -1040,11 +986,14 @@ function renderTaskAgent(): void {
   select.value = choice;
   const hint = document.getElementById("task-agent-hint")!;
   const using = agentName(agents?.using);
+  document.getElementById("factory-detect")!.textContent = agents && (agents.claude || agents.codex)
+    ? "Available agents · " + [agents.claude && "Claude Code", agents.codex && "Codex"].filter(Boolean).join(" and ")
+    : "Desktop drafts work without a coding agent.";
   hint.textContent = agents && !agents.claude && !agents.codex
-    ? "Neither Claude Code nor Codex is installed on this Mac, so tasks cannot run yet."
+    ? "Install Claude Code or Codex to run a coding task on this computer."
     : choice === "auto"
-      ? using ? `Automatic: uses ${using}, or the agent you name when you speak.` : "Automatic picks the agent you name when you speak, else Claude Code, else Codex."
-      : `AI Factory starts every task on ${AGENT_NAMES[choice]} unless you name the other agent.`;
+      ? using ? `Automatic uses ${using} unless you start with an agent’s name.` : "Start the prompt with an agent’s name, or let Keebye choose an installed agent."
+      : `Keebye uses ${AGENT_NAMES[choice]} unless you explicitly request the other agent.`;
 }
 
 async function refreshTaskAgents(): Promise<void> {
@@ -1211,6 +1160,7 @@ async function boot(): Promise<void> {
   const sections: [string, () => void][] = [
     ["dashboard", () => wireDashboard(message => flash(message, true), id => {
       tasks.viewOpened(id);
+      if (id === "tab-factory") factory.viewOpened();
       if (id === "tab-dictionary") refreshDictionary();
     })],
     ["updates", wireUpdates],
@@ -1225,7 +1175,7 @@ async function boot(): Promise<void> {
     ["speech engine", wireSttEngine],
     ["history", wireHistory],
     ["behavior", wireBehavior],
-    ["send to factory", wireFactory],
+    ["Factory", factory.wire],
     ["controls", wireControls],
     ["tasks", tasks.wire],
     ["integrations", integrations.wire],

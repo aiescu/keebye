@@ -76,11 +76,11 @@ beforeEach(() => {
   document.documentElement.innerHTML = html;
   events = {}; saves = 0;
   settings = {
-    factory_target: true, factory_tasks: true, task_autonomy_cap: "edit", easy_start_tasks: structuredClone(easy),
+    factory_target: true, factory_destination: "tasks", task_autonomy_cap: "edit", easy_start_tasks: structuredClone(easy),
     hotkey: "RightCmd", dictionary: [], voice_snippets: [], history_enabled: true,
   } as unknown as Settings;
   replies = {
-    tasks_status: () => ({ available: true, name: "AI Factory" }),
+    tasks_status: () => ({ available: true, name: "Factory" }),
     tasks_projects: () => projects,
     tasks_compose: () => draft(),
     tasks_start: () => ({ job_id: "j9", label: "keebye · builder" }),
@@ -98,7 +98,7 @@ beforeEach(() => {
 });
 afterEach(() => { removeWindowListeners(); vi.restoreAllMocks(); });
 
-// --- AI Factory: compose and start ----------------------------------------------------------------
+// --- Factory: compose and start ----------------------------------------------------------------
 
 test("Start shows the workspace once tasks are available, with one button per easy task", async () => {
   await boot();
@@ -141,7 +141,7 @@ test("composing typed text shows the task, its label and what it may do in plain
   expect(el("task-question").hidden).toBe(true);
   expect(el("task-input").value).toBe("");
   expect(el("task-status").textContent).toContain("Ready");
-  for (const [level, words] of [["read", "Read only"], ["edit_pr", "Edit and commit"]] as const) {
+  for (const [level, words] of [["read", "Read only"], ["edit_pr", "Edit files · extra review"]] as const) {
     replies.tasks_compose = () => draft({ autonomy: level, draft_id: level }); await composeFromInput("again");
     expect(el("task-autonomy").firstChild!.textContent).toBe(words);
   }
@@ -155,10 +155,10 @@ test("empty text is not sent to the Factory", async () => {
 });
 
 test("a rejected compose keeps the words, says why and can be tried again", async () => {
-  replies.tasks_compose = () => { throw "AI Factory is busy. Try again in a moment."; };
+  replies.tasks_compose = () => { throw "Factory is busy. Try again in a moment."; };
   await boot(); await composeFromInput("fix the pill");
   expect(el("task-card").dataset.state).toBe("failed");
-  expect(el("task-status").textContent).toBe("Could not compose the task: AI Factory is busy. Try again in a moment.");
+  expect(el("task-status").textContent).toBe("Could not compose the task: Factory is busy. Try again in a moment.");
   expect(el("task-status").dataset.tone).toBe("error");
   expect(el("task-input").value).toBe("fix the pill"); expect(el("task-text").value).toBe("fix the pill");
   expect(el("task-start").textContent).toBe("Try again"); expect(el("task-start").disabled).toBe(false);
@@ -286,7 +286,7 @@ test("only the newest compose reply reaches the card", async () => {
   expect(calls("tasks_start")[0].draftId).toBe("new");
 });
 
-test("a task-draft event fills the card and opens AI Factory", async () => {
+test("a task-draft event fills the card and opens Factory", async () => {
   await boot();
   el("tab-settings").click();
   expect(el("panel-factory").hidden).toBe(true);
@@ -306,30 +306,30 @@ test("a task-draft event fills the card and opens AI Factory", async () => {
   expect(el("task-card").dataset.state).toBe("empty");
 });
 
-test.each([
-  [{ factory_target: false, factory_tasks: false }, "Send to AI Factory is turned off", "Turn on Send to AI Factory and voice tasks"],
-  [{ factory_target: true, factory_tasks: false }, "Voice tasks are turned off", "Turn on voice tasks"],
-])("with %j Start explains what is off and turns it on from there", async (over, sentence, button) => {
+test("Factory offers one activation switch for coding tasks", async () => {
+  const over = {factory_target: false};
+  const sentence = "Turn on Factory to create a coding task";
+  const button = "Turn on Factory";
   await boot(over);
   expect(calls("tasks_status")).toHaveLength(0);
   expect(el("start-workspace").hidden).toBe(true); expect(el("start-notice").hidden).toBe(false);
   expect(el("start-notice-text").textContent).toContain(sentence);
   expect(el("start-notice-action").textContent).toBe(button);
   el("start-notice-action").click(); await settle();
-  expect(settings.factory_target).toBe(true); expect(settings.factory_tasks).toBe(true);
+  expect(settings.factory_target).toBe(true);
   expect(el("start-workspace").hidden).toBe(false); expect(el("start-notice").hidden).toBe(true);
 });
 
-test("AI Factory with no agent is explained, and Check again recovers", async () => {
+test("Factory with no agent is explained, and Check again recovers", async () => {
   replies.tasks_status = () => ({ available: false, name: null });
   await boot();
   expect(el("start-workspace").hidden).toBe(true);
-  expect(el("start-notice-text").textContent).toContain("found neither Claude Code nor Codex");
+  expect(el("start-notice-text").textContent).toContain("Install Claude Code or Codex");
   expect(el("start-notice-action").textContent).toBe("Check again");
-  replies.tasks_status = () => ({ available: false, name: "AI Factory" });
+  replies.tasks_status = () => ({ available: false, name: "Factory" });
   el("start-notice-action").click(); await settle();
-  expect(el("start-notice-text").textContent).toContain("AI Factory is running but does not take tasks yet");
-  replies.tasks_status = () => ({ available: true, name: "AI Factory" });
+  expect(el("start-notice-text").textContent).toContain("desktop drafts work without either CLI");
+  replies.tasks_status = () => ({ available: true, name: "Factory" });
   el("start-notice-action").click(); await settle();
   expect(el("start-workspace").hidden).toBe(false);
   expect(saves).toBe(0);
@@ -354,8 +354,8 @@ test("a late status reply cannot hide the notice after tasks were turned off", a
   const slow = deferred<{ available: boolean; name: string | null }>(); replies.tasks_status = () => slow.promise;
   await boot();
   expect(el("start-loading").hidden).toBe(false);
-  await apply(next => { next.factory_tasks = false; });
-  slow.resolve({ available: true, name: "AI Factory" }); await settle();
+  await apply(next => { next.factory_target = false; });
+  slow.resolve({ available: true, name: "Factory" }); await settle();
   expect(el("start-notice").hidden).toBe(false); expect(el("start-workspace").hidden).toBe(true);
 });
 
@@ -376,7 +376,7 @@ test("easy tasks can be added, changed and deleted, and are saved through settin
   expect(settings.easy_start_tasks[2]).toEqual({ label: "Ship it", task: "Open a pull request for my branch", project: "p-keebye", autonomy: "edit_pr" });
   expect(el("easy-label").value).toBe(""); expect(el("easy-status").textContent).toBe("Saved");
   expect(document.querySelectorAll("#easy-list button")).toHaveLength(3);
-  expect(document.querySelectorAll("#easy-list button")[2].textContent).toContain("Edit and commit · keebye");
+  expect(document.querySelectorAll("#easy-list button")[2].textContent).toContain("Edit files · extra review · keebye");
 
   document.querySelector<HTMLButtonElement>('#easy-manage button[aria-label="Change easy task Review my changes"]')!.click();
   expect(el("easy-task").value).toBe(easy[0].task); expect(el("easy-project").value).toBe("p-site"); expect(el("easy-save").textContent).toBe("Save task");
@@ -514,9 +514,9 @@ test("an empty list and a list that will not load each say what to do next", asy
   expect(el("tasks-message-action").textContent).toBe("Draft a task");
   el("tasks-message-action").click();
   expect(el("panel-factory").hidden).toBe(false); expect(document.activeElement?.id).toBe("task-input");
-  replies.tasks_list = () => { throw "AI Factory is not running."; };
+  replies.tasks_list = () => { throw "Factory is not running."; };
   el("tab-factory").click(); await settle();
-  expect(el("tasks-message-text").textContent).toBe("Could not load your tasks: AI Factory is not running.");
+  expect(el("tasks-message-text").textContent).toBe("Could not load your tasks: Factory is not running.");
   replies.tasks_list = () => [job("a", "running")];
   el("tasks-message-action").click(); await settle();
   expect(el("tasks-message").hidden).toBe(true); expect(row("a")).not.toBeNull();
@@ -531,7 +531,7 @@ test("the placeholder rows stay until the first answer, so nothing jumps", async
 });
 
 test("with voice tasks off the list is not requested and points at Integrations", async () => {
-  await boot({ factory_tasks: false }); el("tab-factory").click(); await settle();
+  await boot({ factory_target: false }); el("tab-factory").click(); await settle();
   expect(calls("tasks_list")).toHaveLength(0);
   expect(el("tasks-message-text").textContent).toBe("Voice tasks are turned off.");
   expect(el("tasks-message-action").textContent).toBe("Open Integrations");
@@ -570,7 +570,7 @@ test("a draft with no specialist says so in words and cannot be started", async 
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toHaveLength(0);
 
-  // Reworded, AI Factory picks an agent and the card can be started.
+  // Reworded, Factory picks an agent and the card can be started.
   replies.tasks_compose = () => draft({ specialist: "Codex", draft_id: "d2" });
   await composeFromInput("fix the stuck pill in keebye");
   expect(el<HTMLButtonElement>("task-start").disabled).toBe(false);
@@ -601,18 +601,18 @@ test("a plan waiting for approval points at the agent instead of asking for an a
   expect(calls("tasks_respond")).toHaveLength(0);
 });
 
-// --- Start: the AI Factory gesture ------------------------------------------
+// --- Start: the Factory gesture ------------------------------------------
 
-test("Start shows the AI Factory gesture as keys, or says why there is none", async () => {
+test("Start shows the Factory gesture as keys, or says why there is none", async () => {
   await boot({ factory_modifier: "Option" } as Partial<Settings>);
-  expect(el("panel-factory").textContent).toContain("AI Factory runs it on Claude Code or Codex");
+  expect(el("panel-factory").textContent).toContain("Choose a destination for your second shortcut.");
   expect(el("start-shortcut").hidden).toBe(false);
   expect([...el("start-shortcut").querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["⌥ Option", "Right ⌘"]);
   await apply(next => { next.hotkey = "Custom"; });
   expect(el("start-shortcut").hidden).toBe(true);
-  expect(el("start-shortcut-note").textContent).toContain("preset hotkeys");
+  expect(el("talk-help-hold-text").textContent).toContain("preset hotkey");
   await apply(next => { next.factory_target = false; });
-  expect(el("start-shortcut-note").textContent).toContain("Turn on Send to AI Factory");
+  expect(el("talk-help-hold-text").textContent).toContain("Turn on Factory");
 });
 
 test("the card names the agent the setting asks for until a draft names one", async () => {
@@ -741,76 +741,28 @@ test("a feed that rejects is hidden for that task only", async () => {
 
 // --- Spoken routing, help and supported targets --------------------------------
 
-test("task-routed says where the sentence went, opens Tasks and expands that card for a moment", async () => {
-  vi.useFakeTimers();
-  replies.tasks_activity = () => ({ lines: [line(0, "say", "Carrying on with the custom hotkeys.")], next: 1, running: true });
-  replies.tasks_list = () => [job("other", "running"), job("asked", "needs_you", { label: "keebye · builder", updated_at: "2026-11-23T09:00:00Z" })];
+test("legacy automatic routing events cannot take over a task or send a reply", async () => {
   await boot();
-  el("tab-settings").click();
-  expect(el("tasks-routed").hidden).toBe(true);
-
-  events["task-routed"]({ payload: { job_id: "asked", label: "keebye · builder" } }); await settle();
-  expect(el("tab-factory").getAttribute("aria-selected")).toBe("true");
-  expect(el("panel-factory").hidden).toBe(false);
-  expect(el("tasks-routed").hidden).toBe(false);
-  expect(el("tasks-routed").textContent).toBe("Sent to keebye · builder");
-  expect(el("tasks-routed").getAttribute("role")).toBe("status");
-  expect(row("asked").dataset.routed).toBe("true");
-  expect(row("other").dataset.routed).toBeUndefined();
-  // A waiting card is closed by default; a routed one opens to show the agent continuing.
-  expect(part("asked", "activity-toggle").getAttribute("aria-expanded")).toBe("true");
-  expect(calls("tasks_activity")).toContainEqual({ jobId: "asked", since: 0 });
-  expect(feedOf("asked")!.textContent).toContain("Carrying on with the custom hotkeys.");
-
-  await vi.advanceTimersByTimeAsync(4000);
-  expect(el("tasks-routed").hidden).toBe(true);
-  expect(row("asked").dataset.routed).toBeUndefined();
-  // The card stays open after the highlight fades.
-  expect(part("asked", "activity-toggle").getAttribute("aria-expanded")).toBe("true");
-  vi.useRealTimers();
+  expect(events["task-routed"]).toBeUndefined();
+  expect(calls("tasks_respond")).toHaveLength(0);
+  expect(calls("tasks_start")).toHaveLength(0);
 });
 
-test("task-routed without a label still says something, and junk payloads are ignored", async () => {
-  vi.useFakeTimers();
-  replies.tasks_list = () => [job("r", "running")];
-  await boot();
-  events["task-routed"]({ payload: null }); events["task-routed"]({ payload: { label: "x" } }); await settle();
-  expect(el("tasks-routed").hidden).toBe(true); expect(el("tab-home").getAttribute("aria-selected")).toBe("true");
-  events["task-routed"]({ payload: { job_id: "r", label: "" } }); await settle();
-  expect(el("tasks-routed").textContent).toBe("Sent to your running task");
-  expect(el("tasks-routed").querySelector("*")).toBeNull();
-  vi.useRealTimers();
-});
-
-test("a routed job that is not in the list yet is expanded once it arrives", async () => {
-  vi.useFakeTimers();
-  let list = [job("old", "done")];
-  replies.tasks_list = () => list;
-  replies.tasks_activity = () => ({ lines: [], next: 0, running: true });
-  await boot(); el("tab-factory").click(); await settle();
-  events["task-routed"]({ payload: { job_id: "late", label: "Website · fixer" } }); await settle();
-  list = [job("late", "needs_you"), job("old", "done")];
-  events["tasks-changed"]({ payload: null }); await settle();
-  expect(part("late", "activity-toggle").getAttribute("aria-expanded")).toBe("true");
-  expect(row("late").dataset.routed).toBe("true");
-  vi.useRealTimers();
-});
-
-test("How to talk to AI Factory shows the gesture keys, and the voice-command words only when they are on", async () => {
+test("How to talk to Factory shows the gesture keys, and the voice-command words only when they are on", async () => {
   await boot({ factory_modifier: "Option" } as Partial<Settings>);
   const help = el("talk-help");
   expect(help.closest('[role="tabpanel"]')?.id).toBe("panel-factory");
   expect([...el("talk-help-keys").querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["⌥ Option", "Right ⌘"]);
   expect(el("talk-help-hold-text").textContent).toBe("Hold ⌥ Option+Right ⌘ and say a task.");
-  expect(help.textContent).toContain("tell task name, …");
-  expect(help.textContent).toContain("new task …");
-  expect(help.textContent).toContain("When a task needs you, just answer: it goes to that task.");
+  expect(help.textContent).toContain("Check the wording, agent and project");
+  expect(help.textContent).toContain("Press Start task");
+  expect(help.textContent).not.toContain("just answer");
   expect(el("talk-help-commands").hidden).toBe(true);
   await apply(next => { next.voice_commands = true; });
   expect(el("talk-help-commands").hidden).toBe(false);
-  expect([...el("talk-help-commands").querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["send", "approve", "deny", "stop"]);
+  expect(el("talk-help-commands").textContent).toContain("never presses Return");
   await apply(next => { next.factory_target = false; });
-  expect(el("talk-help-hold-text").textContent).toContain("Turn on Send to AI Factory");
+  expect(el("talk-help-hold-text").textContent).toContain("Turn on Factory");
   await apply(next => { next.factory_target = true; next.hotkey = "Custom"; });
   expect(el("talk-help-hold-text").textContent).toContain("needs a preset hotkey");
   await apply(next => { next.hotkey = "RightCmd"; });
@@ -828,7 +780,7 @@ test("Works with lists supported agents and terminals as chips", async () => {
   expect(el("works-with").querySelector("b")).toBeNull();
 });
 
-test("Works with lists only the agents AI Factory runs, not every terminal-mode agent", async () => {
+test("Works with lists only the agents Factory runs, not every terminal-mode agent", async () => {
   replies.supported_targets = () => ({ terminals: ["Terminal"], agents: ["claude", "gemini", "codex", "aider", "opencode", "cursor", "amp"] });
   await boot();
   expect([...el("works-with-agents").querySelectorAll("li")].map(chip => chip.textContent)).toEqual(["Claude Code", "Codex"]);
@@ -859,11 +811,11 @@ test.each([
 });
 
 test("a Free account's refusal reads as the Pro upsell, not an error", async () => {
-  replies.tasks_compose = () => { throw "AI Factory needs Keebye Pro."; };
+  replies.tasks_compose = () => { throw "Factory needs Keebye Pro."; };
   await boot();
   expect(el("factory-locked").hidden).toBe(true);
   await composeFromInput();
-  expect(el("task-status").textContent).toBe("AI Factory is part of Pro. Unlock it to run tasks on Claude Code or Codex.");
+  expect(el("task-status").textContent).toBe("Running coding tasks requires a Keebye trial or Keebye Pro.");
   expect(el("task-status").dataset.tone).toBe("warn");
   expect(el("factory-locked").hidden).toBe(false);
 });

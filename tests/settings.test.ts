@@ -28,7 +28,6 @@ let saveGate: ReturnType<typeof deferred> | undefined;
 let readGate: ReturnType<typeof deferred<Settings>> | undefined;
 let models: ReturnType<typeof deferred<{ status: string }>>[] | undefined;
 let events: Record<string, () => void>;
-let factory: { found: boolean; name: string | null };
 beforeEach(async () => {
   vi.resetModules();
   ipc.invoke.mockClear();
@@ -41,11 +40,10 @@ beforeEach(async () => {
     onboarding_done: false, auto_gain: true, stt_engine: "parakeet_int8",
     polish_mode: "rule_based", stt_language: "en", translate_to_english: false,
     history_enabled: true, history_encrypted: true, insert_mode: "paste", terminal_mode: true,
-    factory_tasks: false, task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
+    factory_destination: "tasks", task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
     dictation_mode: "hold", live_preview: true, recognition_hints: true,
     factory_target: false, factory_modifier: "Option",
   };
-  factory = { found: false, name: null };
   writes = []; events = {}; saveGate = undefined; readGate = undefined; models = undefined;
   ipc.listen.mockImplementation(async (name, callback) => { events[name] = callback; return () => {}; });
   ipc.invoke.mockImplementation(async (command, args) => {
@@ -64,7 +62,8 @@ beforeEach(async () => {
       }
       case "auth_get_state": return { authenticated: true, user: null, entitlement: { status: "pro" }, capabilities: { canary: true, localLlm: true }, entitled: true };
       case "get_autostart": return false;
-      case "factory_status": return factory;
+      case "factory_drafts": case "tasks_list": return [];
+      case "tasks_status": return { available: false };
       case "llm_model_status": return {status:"error"};
       case "permissions_status": return {microphone:true, accessibility:true};
       case "update_status": return {status:"idle", version:null, body:null, error:null};
@@ -87,7 +86,7 @@ const controls = [
   ["#restore-clipboard", false, "restore_clipboard"],
   ["#terminal-mode", false, "terminal_mode"],
   ["#factory-target", true, "factory_target"],
-  ["#factory-tasks", true, "factory_tasks"],
+  ["#draft-enabled", true, "factory_target"],
   ["#task-autonomy-cap", "edit_pr", "task_autonomy_cap"],
   ["#agents-can-ask", true, "agents_can_ask"],
   ["#dictation-mode", "tap", "dictation_mode"],
@@ -418,45 +417,43 @@ test("Capability switches render what the backend holds, not what was clicked", 
   expect(el("#live-preview").checked).toBe(false);
   expect(el("#agents-can-ask").checked).toBe(true);
 });
-test("voice tasks are locked with a reason until Send to AI Factory is on", async () => {
-  expect(el("#factory-tasks").disabled).toBe(true);
-  expect(el("#factory-tasks-blocked").hidden).toBe(false);
-  expect(el("#factory-tasks-blocked").textContent).toContain("Send to AI Factory");
-  expect(el("#factory-open-controls").hidden).toBe(false);
+test("the dashboard and Integrations share a single Factory choice", async () => {
+  expect(el("#draft-enabled").checked).toBe(false);
   change("#factory-target", true); await settle();
-  expect(el("#factory-tasks").disabled).toBe(false);
-  expect(el("#factory-tasks-blocked").hidden).toBe(true);
-  expect(el("#factory-open-controls").hidden).toBe(true);
+  expect(el("#draft-enabled").checked).toBe(true);
+  expect(backend.factory_destination).toBe("tasks");
+  change("#draft-enabled", false); await settle();
+  expect(el("#factory-target").checked).toBe(false);
+  expect(backend.factory_target).toBe(false);
 });
 test("Start offers to turn voice tasks on instead of showing a button that does nothing", async () => {
   expect(el("#start-workspace").hidden).toBe(true);
   expect(el("#start-notice").hidden).toBe(false);
-  expect(el("#start-notice-text").textContent).toContain("Send to AI Factory is turned off");
+  expect(el("#start-notice-text").textContent).toContain("Turn on Factory");
   const original = ipc.invoke.getMockImplementation()!;
-  ipc.invoke.mockImplementation(async (command, args) => command === "tasks_status" ? { available: true, name: "AI Factory" }
+  ipc.invoke.mockImplementation(async (command, args) => command === "tasks_status" ? { available: true, name: "Factory" }
     : command === "tasks_projects" || command === "tasks_list" ? [] : original(command, args));
   el("#start-notice-action").click(); await settle();
-  expect(backend.factory_target).toBe(true); expect(backend.factory_tasks).toBe(true);
-  expect(el("#factory-tasks").checked).toBe(true);
+  expect(backend.factory_target).toBe(true);
+  expect(el("#draft-enabled").checked).toBe(true);
   expect(el("#start-notice").hidden).toBe(true);
   expect(el("#start-workspace").hidden).toBe(false);
 });
 
-test("Send to AI Factory is off by default and says no agent was found", async () => {
+test("Factory is off by default and says no agent was found", async () => {
   expect(el("#factory-target").checked).toBe(false);
   expect(el("#factory-modifier").disabled).toBe(true);
-  expect(el("#factory-shortcut").textContent).toContain("every press of the hotkey dictates");
-  expect(el("#factory-detect").textContent).toBe("Not found: install Claude Code or Codex, then check again.");
+  expect(el("#factory-shortcut").textContent).toContain("regular dictation key stays the same");
+  expect(el("#factory-detect").textContent).toBe("Desktop drafts work without a coding agent.");
 });
 
-test("turning Send to AI Factory on saves it, shows the gesture and re-detects", async () => {
-  factory = { found: true, name: "AI Factory (Claude Code, Codex)" };
+test("turning Factory on saves it, shows the gesture and re-detects", async () => {
   change("#factory-target", true);
   await settle();
   expect(backend.factory_target).toBe(true);
   expect(el("#factory-modifier").disabled).toBe(false);
   expect(el("#factory-shortcut").textContent).toContain("⌥ Option + Right ⌘");
-  expect(el("#factory-detect").textContent).toBe("Found AI Factory (Claude Code, Codex) ✓");
+  expect(el("#factory-detect").textContent).toBe("Desktop drafts work without a coding agent.");
 
   change("#factory-modifier", "Shift");
   await settle();
@@ -464,7 +461,7 @@ test("turning Send to AI Factory on saves it, shows the gesture and re-detects",
   expect(el("#factory-shortcut").textContent).toContain("⇧ Shift + Right ⌘");
 });
 
-test("Send to AI Factory explains that a custom shortcut always dictates", async () => {
+test("Factory explains that a custom shortcut always dictates", async () => {
   backend.hotkey = "Custom";
   backend.custom_hotkey = { code: "KeyK", ctrl: true, alt: false, shift: true, meta: false };
   change("#factory-target", true);
@@ -805,15 +802,15 @@ test("Run tasks on offers only installed agents and says what Automatic uses", a
   expect(options.map(option => [option.value, option.disabled, option.textContent])).toEqual([
     ["auto", false, "Automatic"], ["claude", false, "Claude Code"], ["codex", true, "Codex (not installed)"],
   ]);
-  expect(el("#task-agent-hint").textContent).toContain("Automatic: uses Claude Code");
+  expect(el("#task-agent-hint").textContent).toContain("Automatic uses Claude Code");
 
   change("#task-agent", "claude"); await settle();
   expect(backend.task_agent).toBe("claude");
-  expect(el("#task-agent-hint").textContent).toContain("every task on Claude Code");
+  expect(el("#task-agent-hint").textContent).toContain("Keebye uses Claude Code");
 
   agents = { claude: false, codex: false, chosen: "claude", using: null };
   window.dispatchEvent(new Event("focus")); await settle();
-  expect(el("#task-agent-hint").textContent).toContain("Neither Claude Code nor Codex is installed");
+  expect(el("#task-agent-hint").textContent).toContain("Install Claude Code or Codex");
 });
 
 test("spoken task alerts default on and voice commands default off for settings that predate them", async () => {

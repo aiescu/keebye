@@ -48,7 +48,7 @@ beforeEach(() => {
     per_app_enhancement: {}, restore_clipboard: true, onboarding_done: false, auto_gain: true,
     stt_engine: "parakeet_int8", polish_mode: "rule_based", stt_language: "en", translate_to_english: false,
     history_enabled: true, history_encrypted: true, insert_mode: "paste", terminal_mode: true,
-    factory_tasks: false, task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
+    task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
     dictation_mode: "hold", live_preview: true, recognition_hints: true, factory_target: false,
     factory_modifier: "Option",
   };

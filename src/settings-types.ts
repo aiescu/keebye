@@ -65,9 +65,6 @@ export interface Settings {
   /** Shape dictation for the focused terminal: commands and real paths at a
    * shell prompt, `@path` mentions inside a coding agent. Default on. */
   terminal_mode: boolean;
-  /** Voice tasks: the Factory gesture composes a task for confirmation
-   * instead of dropping an idea. Default off. */
-  factory_tasks: boolean;
   /** The most a voice task may do without a second confirmation. */
   task_autonomy_cap: Autonomy;
   /** One-click tasks on the dashboard's Start tab. */
@@ -80,14 +77,13 @@ export interface Settings {
   live_preview: boolean;
   /** Correct names against the project, git branch and Factory projects. */
   recognition_hints: boolean;
-  /** Send to AI Factory: holding `factory_modifier` with the hotkey sends the
-   * transcript to AI Factory instead of pasting. Default off. */
+  /** Enables the optional draft shortcut and reviewed local coding tasks. */
   factory_target: boolean;
   /** Desktop destinations receive a draft only. Older profiles open review. */
   factory_destination?: "tasks" | "chatgpt" | "claude";
   /** Modifier that selects Send to Factory. Default `"Option"`. */
   factory_modifier: FactoryModifier;
-  /** Which local agent AI Factory runs tasks on: `"auto"` (default: the one
+  /** Which local agent Keebye runs tasks on: `"auto"` (default: the one
    * named in the speech, else Claude Code, else Codex), `"claude"` or
    * `"codex"`. Optional: older settings files predate it. */
   task_agent?: TaskAgent;
