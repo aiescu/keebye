@@ -347,6 +347,22 @@ describe("languages and use cases", () => {
     expect(visibleStep()).toBe("languages");
   });
 
+  it("brings focused language chips and their full checkbox labels into the visible area", async () => {
+    backend.languages = ["en", "ro", "fr", "it", "de"];
+    await profile(1);
+    const chip = $('#lang-picked button[data-code="de"]');
+    const option = $<HTMLInputElement>('#lang-list input[value="uk"]');
+    const label = option.closest("label")!;
+    chip.scrollIntoView = vi.fn();
+    label.scrollIntoView = vi.fn();
+    chip.focus();
+    option.focus();
+    expect(chip.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(label.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(option.checked).toBe(false);
+    expect(writes).toHaveLength(0);
+  });
+
   it("saves an explicit edit and the resume step together and allows retry", async () => {
     await profile(1);
     $('#lang-list input[value="ro"]').click();
@@ -1414,6 +1430,7 @@ describe("setup and downloads", () => {
     overrides.effective_model_status = () => ({ status: "error", model: "parakeet_int8" });
     events["settings-changed"]({ payload: null }); await settle();
     $("#ob-back").click(); await settle();
+    expect($('[data-model="dictation"] .dl-name').textContent).toBe("Parakeet Standard");
     expect($('[data-model="dictation"] .dl-retry').textContent).toContain("Download Parakeet Standard");
     expect(calls).not.toContain("start_effective_model_download");
   });

@@ -113,7 +113,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ob-picked {
   display: flex; align-items: center; gap: 7px; min-height: 34px;
-  overflow-x: auto; padding: 3px 3px 5px; margin: -3px -3px 5px;
+  overflow-x: auto; scroll-padding-inline: 3px; padding: 3px 3px 5px; margin: -3px 0 5px;
   scrollbar-width: thin;
 }
 .ob-picked button {
@@ -333,7 +333,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .dl-row + .dl-row { border-top: 1px solid var(--hairline); }
 .dl-head { display: flex; align-items: center; gap: 12px; }
 .dl-head strong { font-weight: 600; font-size: 14.5px; }
-.dl-name { flex: 1; color: var(--muted); font-size: var(--fs-base); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-name { flex: 1; color: var(--muted); font-size: var(--fs-base); overflow-wrap: anywhere; }
+.dl-pct:empty { display: none; }
 .dl-pct { font-family: var(--font-display); font-size: 24px; font-variant-numeric: lining-nums tabular-nums; line-height: 1; color: var(--ink); min-width: 3ch; text-align: right; }
 .dl-check { display: none; width: 26px; height: 26px; border-radius: 50%; place-items: center; background: var(--accent); }
 .dl-check svg { width: 15px; height: 15px; fill: none; stroke: var(--accent-ink); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
@@ -404,6 +405,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-plus { font-size: 14px; }
   .ob-mac { padding: 10px 12px; }
   .ob-spell-actions { flex-wrap: wrap; gap: 8px 14px; }
+  #spell-preview:not(:empty) { flex-basis: 100%; }
   #spell-clear { margin-left: auto; }
 }
 @media (max-height: 620px), (max-width: 600px) {
@@ -417,7 +419,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-nav { padding-block: 7px 12px; }
   .ob-step h1 { font-size: 27px; }
   .ob-lede { font-size: 14px; margin-bottom: 13px; }
-  .ob-lang-list { height: clamp(92px, 100vh - 340px, 210px); }
+  .ob-lang-list { height: clamp(92px, 100vh - 354px, 200px); }
   .ob-card.ob-rows .ob-row { padding-block: 10px; min-height: 60px; }
   .ob-chat { padding: 14px; }
   .ob-factory { margin-top: 9px; }
@@ -450,6 +452,9 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-other span, .ob-spelling summary { font-size: 13px; }
   .ob-other input[type="text"] { min-height: 32px !important; padding-block: 5px; font-size: 13px; }
   .ob-spelling { margin-top: 7px; }
+  .ob-spelling input[type="text"] { min-height: 34px; padding: 5px 10px; }
+  .ob-spell-fields > span { line-height: 34px; }
+  .ob-spell-actions { margin-block: 8px; }
   .ob-spelling summary, .ob-factory summary { padding-block: 6px; }
   .ob-factory { padding-inline: 10px; }
   .ob-factory summary > span, .ob-draft-controls { font-size: 12px; }
@@ -486,4 +491,12 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-dots { gap: 3px; }
   .ob-dots li { width: 5px; }
   .ob-dots li[data-state="current"] { width: 13px; }
+}
+@media (max-width: 640px) and (max-height: 520px) {
+  .ob-mac { padding-block: 5px; }
+  .ob-mac-glyph { display: none; }
+  .ob-mac-text strong { font-size: 14px; }
+  .ob-mac-specs span { padding: 0; border: 0; background: none; }
+  .ob-mac-specs span + span:not(:empty)::before { content: "· "; }
+  .ob-mac-specs span:empty + span::before { content: none; }
 }

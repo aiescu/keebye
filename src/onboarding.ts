@@ -167,6 +167,14 @@ function go(index: number): void {
 function wireNav(): void {
   const stage = $("ob-stage");
   stage.addEventListener("scroll", showScrollHint, { passive: true });
+  // WebKit can leave the edge of a focused chip or its label outside nested
+  // scrollers. Keep the whole option visible as the keyboard moves through it.
+  stage.addEventListener("focusin", event => {
+    const target = event.target as HTMLElement;
+    if (target.matches(":active:not(:focus-visible)")) return;
+    target.closest<HTMLElement>(".ob-picked button, .ob-lang, .ob-use, .ob-spelling label, .ob-spell-actions button")
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  });
   if (typeof ResizeObserver !== "undefined") {
     const observer = new ResizeObserver(showScrollHint);
     observer.observe(stage);
@@ -721,6 +729,15 @@ const ENGINES: Record<string, { label: string; size_mb: number }> = {
   cloud: { label: "Each dictation is sent to Keebye's servers and a speech provider. You need an internet connection.", size_mb: 0 },
 };
 const LLM_SIZE_MB = 1282;
+// Keep transfer rows and retry buttons consistent on first setup and resume.
+const downloadNames: Record<string, string> = {
+  parakeet_int8: "Parakeet Standard",
+  parakeet_int8_202612: ENGINES.parakeet_int8_202612.label,
+  parakeet_fp32: "Parakeet Max",
+  canary: "Canary",
+  native: "Apple Speech",
+  cloud: "Cloud",
+};
 const CLOUD_UNAVAILABLE = "Cloud dictation is unavailable. Choose an on-device engine in Settings → Speech.";
 
 const APPLE_UNAVAILABLE = "Apple Speech needs macOS. Choose Parakeet in Settings → Speech.";
@@ -967,7 +984,7 @@ function wireSetup(): void {
       pickedEngine = null;
       planJustChosen = true;
       planDownloads([
-        { id: "dictation", model: shown.engine, title: "Dictation", name: shown.label, size: shown.size_mb * MB, state: need.dictation ? "waiting" : "ready" },
+        { id: "dictation", model: shown.engine, title: "Dictation", name: downloadNames[shown.engine] ?? shown.label, size: shown.size_mb * MB, state: need.dictation ? "waiting" : "ready" },
         ...(usePolish
           ? [{ id: "cleanup" as const, model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: (need.cleanup ? "waiting" : "ready") as DownloadState }]
           : []),
@@ -1172,10 +1189,8 @@ function renderDownload(item: Download): void {
   const action = el.querySelector<HTMLButtonElement>(".dl-retry")!;
   action.hidden = !missing && item.state !== "error";
   if (missing) {
-    const name = item.model === "parakeet_int8" ? "Parakeet Standard" : item.model === "parakeet_fp32" ? "Parakeet Max"
-      : item.model === "canary" ? "Canary" : item.name;
     action.removeAttribute("aria-label");
-    action.textContent = `Download ${name}`;
+    action.textContent = `Download ${item.name}`;
   } else {
     action.setAttribute("aria-label", `Retry ${item.id} download`);
     action.textContent = "Retry";
@@ -1330,7 +1345,7 @@ async function planFromStatus(external = false, account?: SetupAuth): Promise<vo
   restoring = null;
   const engine = knownEngine(dict.model) ?? knownEngine(settings?.stt_engine) ?? "parakeet_int8";
   const list: Download[] = [{
-    id: "dictation", model: engine, title: "Dictation", name: engine === "cloud" ? "Cloud" : ENGINES[engine].label,
+    id: "dictation", model: engine, title: "Dictation", name: downloadNames[engine] ?? ENGINES[engine].label,
     size: ENGINES[engine].size_mb * MB, state: engine === "cloud"
       ? (auth.authenticated && auth.capabilities?.cloudStt && dict.status === "ready" ? "ready" : "error")
       : unsupported(engine) ? "error" : engine === "native" ? "ready" : observedState(dict),
