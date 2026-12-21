@@ -111,6 +111,15 @@ describe("step navigation", () => {
     expect(next().disabled).toBe(true);
   });
 
+  it("moves keyboard focus to the next requested permission and then Continue", async () => {
+    await boot();
+    $("#perm-mic-btn").focus();
+    $("#perm-mic-btn").click(); await settle();
+    expect(document.activeElement).toBe($("#perm-ax-btn"));
+    $("#perm-ax-btn").click(); await settle();
+    expect(document.activeElement).toBe(next());
+  });
+
   it("explains the current step, keeps illustrative words decorative and resets the scrolling stage", async () => {
     await boot();
     expect($("#ob-sky").getAttribute("aria-hidden")).toBe("true");
@@ -229,6 +238,23 @@ describe("languages and use cases", () => {
     backend.onboarding_step = step;
     await boot();
   }
+
+  it("persists the accepted default language on a new profile with an empty native list", async () => {
+    backend.languages = [];
+    await profile(1);
+    await clickNext();
+    expect(backend.languages).toEqual(["en"]);
+    expect(backend.onboarding_step).toBe(2);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("leaves a language set elsewhere intact when accepting a previously empty profile", async () => {
+    backend.languages = [];
+    await profile(1);
+    backend.languages = ["ro"];
+    await clickNext();
+    expect(backend.languages).toEqual(["ro"]);
+  });
 
   it("keeps chosen languages visible across searches and leaves translation off until configured", async () => {
     backend.languages = ["en", "ro", "zz"];
@@ -464,6 +490,18 @@ describe("shortcut", () => {
     expect(backend.dictation_mode).toBe("tap");
   });
 
+  it("focuses a recorder opened by pointer so keys reach it and Escape releases the lease", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    const box = $("#hk-capture");
+    box.click(); await settle();
+    expect(document.activeElement).toBe(box);
+    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape" }));
+    await settle();
+    expect(ipc.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: false, lease: 7 });
+    expect(writes).toHaveLength(0);
+  });
+
   it("captures a single modifier press as a preset and pauses the live hotkey meanwhile", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
     await boot();
@@ -632,6 +670,28 @@ describe("platform shortcuts and setup", () => {
     box.dispatchEvent(new KeyboardEvent("keydown", { code: "ControlRight", ctrlKey: true }));
     box.dispatchEvent(new KeyboardEvent("keyup", { code: "ControlRight" })); await settle();
     expect(backend.hotkey).toBe("Fn");
+  });
+
+  it("replaces a legacy Mac-only recommendation reason on Windows", async () => {
+    overrides.system_profile = () => ({
+      chip: "Unknown", memory_gb: 0, cores: 4,
+      recommended: { engine: "parakeet_int8", label: "Parakeet", size_mb: 671, reason: "On an Intel Mac the compact model keeps dictation fast." },
+    });
+    await windows(4);
+    expect($("#setup-dictation-reason").textContent).not.toContain("Mac");
+    expect($("#setup-dictation-reason").textContent).toContain("compact");
+    expect($("#mac-chip").textContent).toContain("PC");
+    expect($("#mac-cores").textContent).toContain("4");
+  });
+
+  it.each(["native", "cloud"])("ignores stale download events for a blocked %s engine", async engine => {
+    backend.stt_engine = engine;
+    overrides.effective_model_status = () => ({ status: "error", model: engine });
+    await windows(5);
+    events["model-download-done"]({ payload: { model: engine } }); await settle();
+    expect($('[data-model="dictation"]').dataset.state).toBe("error");
+    expect(next().textContent).toBe("Set up later");
+    expect(calls).not.toContain("start_effective_model_download");
   });
 
   it("Windows setup describes the current device without an Apple Speech path", async () => {

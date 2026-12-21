@@ -65,7 +65,7 @@ function saveChange(mutate: (s: Settings) => void | false, opts: { quiet?: boole
     } catch (e) {
       if (opts.quiet) console.warn("keebye onboarding: optional save failed", e);
       else if (opts.onError) opts.onError(uiError(e));
-      else note(`Could not save: ${uiError(e)}. Try again.`);
+      else note(`Could not save your changes. ${uiError(e)}`);
       // Show what is really saved (another window may have changed it).
       try { current = await invoke<Settings>("get_settings"); } catch { /* keep the last known values */ }
       return false;
@@ -159,14 +159,21 @@ let axOk = false;
 let permissionGeneration = 0;
 
 function renderPermissions(): void {
+  let advanceFocus = false;
   for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
     const button = $<HTMLButtonElement>(`perm-${name}-btn`);
-    if (ok && document.activeElement === button) nextBtn.focus();
+    if (ok && document.activeElement === button) advanceFocus = true;
     button.hidden = ok;
     $(`perm-${name}-ok`).hidden = !ok;
   }
   $("perm-help").hidden = isWindows() || axOk;
-  if (STEPS[step] === "permissions") renderNav();
+  if (STEPS[step] !== "permissions") return;
+  renderNav();
+  if (advanceFocus) {
+    if (!micOk) $("perm-mic-btn").focus();
+    else if (!axOk && !isWindows()) $("perm-ax-btn").focus();
+    else nextBtn.focus();
+  }
 }
 
 /** Resolves true when the status was read, false when the check failed. */
@@ -227,16 +234,23 @@ function profileStep(field: "languages" | "use_cases", selected: () => string[],
     next: async () => {
       const chosen = selected();
       const signature = JSON.stringify(chosen);
-      if (saved === signature) { go(step + 1); return; }
+      const edited = saved !== signature;
+      // The native default is an empty language list. Accepting the visibly
+      // selected English default should persist it, unless another window
+      // already supplied a language. Older clients may lack the field.
+      if (!edited && (field !== "languages" || current?.languages?.length)) {
+        go(step + 1);
+        return;
+      }
       const target = step + 1;
       $("ob-discard").hidden = true;
       lockProfile(true);
       const ok = await saveChange(s => {
-        s[field] = [...chosen, ...(s[field] ?? []).filter(entry => !editable(entry))];
+        if (edited || !s[field]?.length) s[field] = [...chosen, ...(s[field] ?? []).filter(entry => !editable(entry))];
         s.onboarding_step = target;
-      });
+      }, { quiet: !edited });
       lockProfile(false);
-      if (!ok) {
+      if (!ok && edited) {
         $("ob-discard").hidden = false;
         nextBtn.focus();
         return;
@@ -395,7 +409,9 @@ function renderShortcut(): void {
     factory.textContent = "Choose different keys for dictation and the Factory modifier.";
   } else {
     factory.dataset.tone = "";
-    factory.textContent = `To draft a task, enable the shortcut in Factory and hold ${factoryShortcut(settings)} in that order.`;
+    factory.textContent = current?.factory_target
+      ? `For a Factory draft, hold ${factoryShortcut(settings)} in that order.`
+      : `Enable Factory for drafts, then hold ${factoryShortcut(settings)} in that order.`;
   }
   if (STEPS[step] === "shortcut") renderNav();
 }
@@ -465,7 +481,7 @@ async function useChord(request: ShortcutCapture, chord: CustomHotkey): Promise<
 }
 
 function wireShortcut(): void {
-  $("hk-quick").textContent = `Use ${factoryShortcut(quickPair)} for Factory`;
+  $("hk-quick").textContent = `Use ${formatHotkey(quickPair)} for speech and ${factoryShortcut(quickPair)} for drafts`;
   $("hk-quick").addEventListener("click", () => {
     void saveHotkey(s => { Object.assign(s, quickPair); });
   });
@@ -482,7 +498,13 @@ function wireShortcut(): void {
     void saveHotkey(s => { s.dictation_mode = mode; });
   }));
   const box = $<HTMLButtonElement>("hk-capture");
-  box.addEventListener("click", () => { if (capture) void endCapture(); else void startCapture(); });
+  box.addEventListener("click", () => {
+    if (capture) { void endCapture(); return; }
+    // A pointer click in WKWebView can leave focus on the preceding control.
+    // Keydown and keyup belong to this button while capture is active.
+    box.focus({ preventScroll: true });
+    if (document.activeElement === box) void startCapture();
+  });
   box.addEventListener("keydown", event => {
     const request = capture;
     if (!request) return;
@@ -632,6 +654,9 @@ async function loadSetup(): Promise<void> {
   current = settings;
   const recommended = unsupported(raw?.recommended?.engine)
     ? fallback.recommended : { ...fallback.recommended, ...(raw?.recommended ?? {}) };
+  if (isWindows() && recommended.engine === "parakeet_int8") {
+    recommended.reason = "The compact model uses less memory than full precision.";
+  }
   if (!raw?.recommended?.size_mb && ENGINES[recommended.engine]) recommended.size_mb = ENGINES[recommended.engine].size_mb;
   setup = {
     account: accountOf(auth),
@@ -1024,6 +1049,7 @@ function targetOf(payload: { model?: string }): Download | null {
 }
 
 async function observeTransfer(payload: ProgressPayload): Promise<void> {
+  if (needsChoice(payload.model)) return;
   if (payload.model) {
     const { model, pct, bytes, total } = payload;
     const item = downloads.find(row => row.model === model);
@@ -1060,6 +1086,9 @@ function applyProgress(payload: ProgressPayload): void {
 function finishActive(state: "ready" | "error", payload: { model?: string; message?: string }): void {
   // Even a model started in another window can make dictation available.
   void showSpeechReadiness();
+  // Cloud and an unsupported system engine have no installable speech files.
+  // A stale event cannot grant access or make either one ready on its own.
+  if (needsChoice(payload.model)) return;
   if (payload.model) restoring?.set(payload.model, { state, message: payload.message });
   // A cached install can complete without emitting progress. Never regress an
   // installed row on a late failure, or infer a model from an untagged event.
