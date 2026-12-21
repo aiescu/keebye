@@ -1,5 +1,5 @@
 // The invite dialog: "Get a free month" once the programme is live, and
-// "Invite friends · coming soon" while `referral_info` says it is a preview.
+// "Invite friends · Preview" while `referral_info` says it is a preview.
 // `referral_info` may be missing on an older backend; then the sidebar entry is hidden, quietly. Nothing here
 // sends invitations: the user copies the link and shares it themselves.
 
@@ -29,10 +29,10 @@ export function wireRefer(): void {
     link.value = info?.link ?? "";
     copy.disabled = !info;
     byId("refer-preview").hidden = !info?.poc;
-    // A preview promises nothing: no terms, no reward steps, "coming soon".
+    // Preview links can be copied, but only a live program advertises rewards.
     const live = info !== null && !info.poc;
-    const soon = document.createElement("span"); soon.className = "nav-soon"; soon.textContent = " · coming soon";
-    byId("refer-label").replaceChildren(...(live ? ["Get a free month"] : ["Invite friends", soon]));
+    const badge = document.createElement("span"); badge.className = "nav-preview"; badge.textContent = " · Preview";
+    byId("refer-label").replaceChildren(...(live ? ["Get a free month"] : ["Invite friends", badge]));
     byId("refer-title").textContent = live ? "Refer and earn" : "Invite friends";
     byId("refer-terms").hidden = !live;
     dialog.querySelector<HTMLElement>(".refer-steps")!.hidden = !live;

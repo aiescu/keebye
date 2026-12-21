@@ -197,9 +197,10 @@ test("Free users see the upgrade card; See plans opens pricing; Pro users see a 
 
 // --- Refer -------------------------------------------------------------------
 
-test("the invite preview promises nothing: it says coming soon, keeps the link to copy and locks the page behind it", async () => {
+test("the invite preview is labelled, allows copying and locks the page behind it", async () => {
   await boot();
-  expect(el("refer-open").textContent).toBe("Invite friends · coming soon");
+  expect(el("refer-open").hidden).toBe(false);
+  expect(el("refer-open").textContent).toBe("Invite friends · Preview");
   expect(el("refer-dialog").hidden).toBe(true);
   el("refer-open").click(); await settle();
   expect(el("refer-dialog").hidden).toBe(false);
