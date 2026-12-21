@@ -34,9 +34,9 @@
 //!
 //! A recording that gives nothing to insert says why, through [`Ui::error`]:
 //! the microphone delivered only silence ([`NO_SOUND`]), there was sound but
-//! the engine recognised no words ([`NO_WORDS`]), or the engine failed. A
-//! recording that was not meant as a dictation is the exception and shows
-//! no error ([`meant`]): one too short to hold an utterance, or one made
+//! the engine recognised no words ([`NO_WORDS`]), cleanup left no text,
+//! or the engine failed. A recording that was not meant as a dictation
+//! shows no error ([`meant`]): one too short to hold an utterance, or one made
 //! while the hotkey was being used as a modifier for a shortcut.
 //!
 //! Side effects are expressed through PORT traits (implemented natively in the
@@ -80,6 +80,9 @@ pub const NO_SOUND: &str =
 
 /// Shown when there was sound but the engine wrote nothing.
 pub const NO_WORDS: &str = "No words recognised. Try again, closer to the microphone.";
+
+/// Speech was recognised, but all of it was removed during cleanup.
+const NO_TEXT: &str = "No words left after cleanup. Try dictating again.";
 
 /// What the user is told when the speech engine fails on a capture.
 pub fn engine_failed(error: &anyhow::Error) -> String {
@@ -633,6 +636,18 @@ where
         }
     }
 
+    /// Keep the user's words if an optional polisher produces a blank
+    /// response. A recording containing only fillers can still clean to
+    /// nothing, which the session handles before routing the result.
+    fn polish(&mut self, text: &str, enabled: bool) -> String {
+        let polished = self.polisher.polish(text, enabled);
+        if polished.trim().is_empty() {
+            RuleBasedPolisher.polish(text, enabled)
+        } else {
+            polished
+        }
+    }
+
     fn on_stop_and_insert(&mut self) {
         if self.state != PillState::Recording {
             return;
@@ -742,17 +757,25 @@ where
                     Some(terminal) => {
                         let (shaped, still_prose) = devtext::apply(&dictionaried, &terminal);
                         if still_prose {
-                            let polished = self.polisher.polish(&shaped, ctx.enhancement_enabled);
+                            let polished = self.polish(&shaped, ctx.enhancement_enabled);
                             devtext::finish(&polished, &terminal)
                         } else {
                             prose = false;
                             shaped
                         }
                     }
-                    None => self.polisher.polish(&dictionaried, ctx.enhancement_enabled),
+                    None => self.polish(&dictionaried, ctx.enhancement_enabled),
                 }
             }
         };
+
+        if text.trim().is_empty() {
+            if meant {
+                self.ui.error(NO_TEXT);
+            }
+            self.set_state(PillState::Idle);
+            return;
+        }
 
         if let Destination::Answer(question) = self.destination {
             let delivered = self
@@ -2110,6 +2133,70 @@ mod tests {
         );
         // SpyPolisher returns the input verbatim, so that is what gets injected.
         assert_eq!(s.injector.injected, vec!["hello World".to_string()]);
+    }
+
+    #[test]
+    fn a_blank_polisher_result_falls_back_to_the_users_words() {
+        struct Blank;
+        impl Polisher for Blank {
+            fn polish(&mut self, _: &str, _: bool) -> String {
+                " \t\n".into()
+            }
+        }
+        let mut s = session_with(
+            loud(16_000),
+            FakeStt::ok("review the project file"),
+            true,
+            dict("project file", "appstate.rs"),
+            Blank,
+        );
+        s.policy.terminal = terminal(devtext::Target::Agent);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, ["Review the @src/app_state.rs"]);
+        assert!(s.ui.errors.is_empty());
+    }
+
+    #[test]
+    fn only_fillers_do_not_paste_press_keys_or_answer_an_agent() {
+        for destination in [Destination::Paste, Destination::Answer(QuestionId(1))] {
+            let mut s = session(three_seconds(900), FakeStt::ok("um"), true, vec![]);
+            s.policy.command_target = Some(devtext::Target::Agent);
+            s.handle(Cmd::StartRecording);
+            s.destination = destination;
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.injector.injected.is_empty());
+            assert!(s.injector.pressed.is_empty());
+            assert_eq!(s.ui.errors, [NO_TEXT]);
+            assert_eq!(s.state(), PillState::Idle);
+        }
+    }
+
+    #[test]
+    fn only_fillers_do_not_dispatch_an_empty_idea() {
+        let (mut s, sent) = factory_session(FakeStt::ok("um"), vec![], Ok("Sent".into()));
+        s.recorder.samples = three_seconds(900);
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert!(sent.lock().unwrap().is_empty());
+        assert!(s.ui.notices.is_empty());
+        assert!(!s.ui.states.contains(&PillState::Dispatching));
+        assert_eq!(s.state(), PillState::Idle);
+    }
+
+    #[test]
+    fn a_blank_replacement_does_not_paste_whitespace_into_a_shell() {
+        let mut s = session(
+            three_seconds(900),
+            FakeStt::ok("omit"),
+            false,
+            dict("omit", "  "),
+        );
+        s.policy.terminal = terminal(devtext::Target::Shell);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(s.ui.errors, [NO_TEXT]);
     }
 
     #[test]
