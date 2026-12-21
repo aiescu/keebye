@@ -3,6 +3,10 @@
 //! whole process group. Never issue a late kill against a recycled PID.
 use std::io;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -48,6 +52,17 @@ impl Cancellation {
 
 pub(super) struct Process(Arc<Mutex<ChildState>>);
 
+pub(super) struct Budget {
+    _done: mpsc::Sender<()>,
+    expired: Arc<AtomicBool>,
+}
+
+impl Budget {
+    pub fn expired(&self) -> bool {
+        self.expired.load(Ordering::Acquire)
+    }
+}
+
 impl Process {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         Ok(Self(Arc::new(Mutex::new(ChildState {
@@ -59,6 +74,30 @@ impl Process {
 
     pub fn cancellation(&self) -> Cancellation {
         Cancellation(Arc::downgrade(&self.0))
+    }
+
+    /// An extra review has a wall-clock bound even if its CLI never closes
+    /// stdout. Dropping the sender wakes the timer immediately on early exit.
+    pub fn limit(&self, duration: Duration) -> io::Result<Budget> {
+        let (_done, receiver) = mpsc::channel();
+        let budget = Budget {
+            _done,
+            expired: Arc::new(AtomicBool::new(false)),
+        };
+        let expired = Arc::clone(&budget.expired);
+        let child = self.cancellation();
+        std::thread::Builder::new()
+            .name("keebye-agent-limit".into())
+            .spawn(move || {
+                if matches!(
+                    receiver.recv_timeout(duration),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    expired.store(true, Ordering::Release);
+                    child.stop();
+                }
+            })?;
+        Ok(budget)
     }
 
     pub fn pipes(&self) -> Option<(ChildStdin, ChildStdout, ChildStderr)> {

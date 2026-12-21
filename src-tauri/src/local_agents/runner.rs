@@ -2,16 +2,22 @@
 //! written until the process is registered for cancellation and access is
 //! rechecked. Only the supervisor can publish a final result.
 use super::{
-    activity_for, command, event_for, process::Process, settle, shorten, store, touch, Activity,
-    Agent, Event, JobState, Repository, Run, Scope, MAX_SHOWN, VOICE_ALERTS,
+    activity_for, command, event_for,
+    process::Process,
+    settle, shorten, store, touch,
+    verification::{asks_for_input, Evidence},
+    Activity, Agent, Event, JobState, Repository, Run, Scope, Verification, MAX_SHOWN,
+    VOICE_ALERTS,
 };
 use serde_json::Value;
 use std::io::{BufReader, Write};
 use std::sync::{atomic::Ordering, Arc};
 use std::thread;
+use std::time::Duration;
 
 const STOPPED: &str = "The task was stopped before the agent could continue.";
 const IO_FAILED: &str = "Keebye couldn't read the agent's response.";
+const REVIEW_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 pub struct Context {
     pub scope: Scope,
@@ -49,7 +55,7 @@ pub(super) fn launch(context: Context, id: &str, prompt: String) -> Result<(), S
         .name("keebye-agent-run".into())
         .spawn(move || {
             let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.turn(&prompt)));
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(&prompt)));
             worker.finish(result.unwrap_or_else(|_| Err(IO_FAILED.into())));
         })
         .is_err()
@@ -82,7 +88,39 @@ impl Ticket {
         Ok(())
     }
 
-    fn turn(&self, prompt: &str) -> Result<Outcome, String> {
+    /// There is exactly one call site for an automatic second turn and no
+    /// retry loop. Replies clear verification before launching.
+    fn run(&self, prompt: &str) -> Result<Outcome, String> {
+        let mut first = self.turn(Some(prompt), Evidence::default())?;
+        if first.session.is_none()
+            || first.evidence.blocked
+            || first.evidence.incomplete
+            || asks_for_input(&first.text)
+            || self.check().is_err()
+        {
+            return Ok(first);
+        }
+        let review = self.with_run(|run| {
+            if run.cancelled || run.job.verification != Some(Verification::Pending) {
+                return false;
+            }
+            run.child = None;
+            run.session = first.session.clone();
+            run.job.verification = Some(Verification::Running);
+            run.job.summary = Some("Reviewing the completed task…".into());
+            run.info("Started one verification pass in the same session");
+            touch(&mut run.job);
+            true
+        });
+        if review != Some(true) {
+            return Ok(first);
+        }
+        (self.context.changed)();
+        first.evidence.begin_review();
+        self.turn(None, first.evidence)
+    }
+
+    fn turn(&self, prompt: Option<&str>, mut evidence: Evidence) -> Result<Outcome, String> {
         self.check()?;
         let (agent, project, autonomy, expected, cmd) = self
             .with_run(|r| {
@@ -96,6 +134,9 @@ impl Ticket {
             })
             .ok_or(STOPPED)?;
         let mut cmd = cmd?;
+        if prompt.is_none() && expected.is_none() {
+            return Err("The agent did not provide a session for review.".into());
+        }
         project.check()?;
         self.check()?;
         let process = Process::spawn(&mut cmd).map_err(|_| {
@@ -114,13 +155,21 @@ impl Ticket {
         if registered != Some(true) {
             return Err(STOPPED.into());
         }
+        let budget = if prompt.is_none() {
+            Some(process.limit(REVIEW_LIMIT).map_err(|_| IO_FAILED)?)
+        } else {
+            None
+        };
         let (mut stdin, stdout, stderr) = process.pipes().ok_or(IO_FAILED)?;
         let diagnostics = thread::Builder::new()
             .name("keebye-agent-err".into())
             .spawn(move || command::failure_hint(stderr))
             .map_err(|_| IO_FAILED)?;
         self.check()?;
-        let input = command::input(&autonomy, prompt);
+        let input = match prompt {
+            Some(text) => command::input(&autonomy, text),
+            None => command::review_input(agent, &autonomy),
+        };
         // Keep draining both output streams even when the prompt exceeds
         // the OS pipe buffer. The process guard reaps on every early return.
         let writer = thread::Builder::new()
@@ -130,11 +179,15 @@ impl Ticket {
         let mut transcript = Transcript::default();
         let mut reader = BufReader::new(stdout);
         let mut scratch = Vec::new();
-        while command::next_event(&mut reader, &mut scratch).map_err(|_| IO_FAILED)? {
-            let Ok(value) = serde_json::from_slice::<Value>(&scratch) else {
+        while command::next_event(&mut reader, &mut scratch, &mut evidence.incomplete)
+            .map_err(|_| IO_FAILED)?
+        {
+            let Ok(mut value) = serde_json::from_slice::<Value>(&scratch) else {
+                evidence.incomplete = true;
                 continue;
             };
             check_edits(&value, agent, &project, &autonomy)?;
+            evidence.observe(agent, &mut value);
             let event = event_for(agent, &value);
             let activity = activity_for(agent, &value, &project.dir);
             if self.with_run(|run| {
@@ -158,16 +211,24 @@ impl Ticket {
         let status = process.wait().map_err(|_| IO_FAILED)?;
         let written = writer.join().is_ok_and(|written| written.is_ok());
         let failure = diagnostics.join().unwrap_or(IO_FAILED);
+        if budget.is_some_and(|budget| budget.expired()) {
+            return Err("The extra review reached its ten-minute limit.".into());
+        }
         if !status.success() || !written {
             return Err(failure.into());
         }
-        transcript.outcome(expected.as_deref(), failure)
+        transcript.outcome(expected.as_deref(), failure, evidence)
     }
 
     fn finish(&self, result: Result<Outcome, String>) {
-        let (text, session, failed) = match result {
-            Ok(outcome) => (outcome.text, outcome.session, false),
-            Err(error) => (error, None, true),
+        let (text, session, failed, passed) = match result {
+            Ok(outcome) => (
+                outcome.text,
+                outcome.session,
+                false,
+                outcome.evidence.passed(),
+            ),
+            Err(error) => (error, None, true, false),
         };
         let (state, question, summary) = settle(Some(&text), failed);
         let alert = self.with_run(|run| {
@@ -175,6 +236,21 @@ impl Ticket {
             run.alive = false;
             if run.cancelled {
                 return None;
+            }
+            match run.job.verification {
+                Some(Verification::Pending) => {
+                    run.job.verification = Some(Verification::Skipped);
+                    run.info("Extra review skipped");
+                }
+                Some(Verification::Running) if passed && state == JobState::Done => {
+                    run.job.verification = Some(Verification::ReportedPass);
+                    run.info("Agent reported passing checks");
+                }
+                Some(Verification::Running) => {
+                    run.job.verification = Some(Verification::Unverified);
+                    run.info("Checks remain unverified");
+                }
+                _ => {}
             }
             match state {
                 JobState::NeedsYou => run.info("Waiting for your answer"),
@@ -206,6 +282,7 @@ impl Ticket {
 struct Outcome {
     text: String,
     session: Option<String>,
+    evidence: Evidence,
 }
 
 #[derive(Default)]
@@ -244,7 +321,12 @@ impl Transcript {
         Ok(())
     }
 
-    fn outcome(self, expected: Option<&str>, failure: &str) -> Result<Outcome, String> {
+    fn outcome(
+        self,
+        expected: Option<&str>,
+        failure: &str,
+        evidence: Evidence,
+    ) -> Result<Outcome, String> {
         if self.failed || (expected.is_some() && self.session.as_deref() != expected) {
             return Err(failure.into());
         }
@@ -263,7 +345,11 @@ impl Transcript {
                 "The agent asked a question without a resumable session. Start a new task.".into(),
             );
         }
-        Ok(Outcome { text, session })
+        Ok(Outcome {
+            text,
+            session,
+            evidence,
+        })
     }
 }
 

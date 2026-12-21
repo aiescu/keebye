@@ -311,6 +311,7 @@ pub async fn tasks_compose(
 
 /// Start a confirmed draft, then follow its status.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // The webview sends flat, individually optional fields.
 pub async fn tasks_start(
     app: AppHandle,
     webview: tauri::Webview,
@@ -319,6 +320,7 @@ pub async fn tasks_start(
     task: Option<String>,
     confirmed: Option<bool>,
     autonomy: Option<String>,
+    verify: Option<bool>,
 ) -> Result<Started, String> {
     let scope = gate_work(&app, &webview)?;
     let cap = app
@@ -340,6 +342,7 @@ pub async fn tasks_start(
             autonomy: autonomy.as_deref(),
             confirmed: confirmed.unwrap_or(false),
             cap: &cap,
+            verify: verify.unwrap_or(false),
         },
     )?;
     let started = Started { job_id, label };

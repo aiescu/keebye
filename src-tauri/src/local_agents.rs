@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use keebye_core::tasks::{Draft, Job, JobState, Project};
+use keebye_core::tasks::{Draft, Job, JobState, Project, Verification};
 use serde::Serialize;
 
 /// The name the dashboard shows for this target.
@@ -1161,6 +1161,7 @@ pub struct Start<'a> {
     pub autonomy: Option<&'a str>,
     pub confirmed: bool,
     pub cap: &'a str,
+    pub verify: bool,
 }
 
 impl Start<'_> {
@@ -1233,7 +1234,7 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
         project: Some(name.clone()),
         task: prompt.clone(),
         state: JobState::Running,
-        verification: None,
+        verification: request.verify.then_some(Verification::Pending),
         question: None,
         summary: Some(format!("Starting {}…", agent.label())),
         updated_at: None,
@@ -1384,6 +1385,12 @@ pub fn cancel(scope: Scope, job_id: &str) -> Result<Job, String> {
             run.cancelled = true;
             run.job.state = JobState::Cancelled;
             run.job.question = None;
+            run.job.summary = Some("Cancelled".into());
+            run.job.verification = match run.job.verification {
+                Some(Verification::Pending) => Some(Verification::Skipped),
+                Some(Verification::Running) => Some(Verification::Unverified),
+                other => other,
+            };
             touch(&mut run.job);
             run.info("Cancelled");
         }
@@ -1411,9 +1418,9 @@ pub fn revoke() {
 }
 
 mod command;
-
 mod process;
 mod runner;
+mod verification;
 pub use runner::Context;
 
 #[cfg(test)]

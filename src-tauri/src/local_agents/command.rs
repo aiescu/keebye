@@ -19,6 +19,22 @@ pub(super) fn input(level: &str, task: &str) -> String {
     format!("{SCOPE}\n{instructions}\n\n{task}\n")
 }
 
+pub(super) fn review_input(agent: Agent, level: &str) -> String {
+    let instructions = if editable(level) {
+        "Fix only defects in the previous change. If a check fails, correct the cause and rerun that check."
+    } else {
+        READ
+    };
+    let checks = match agent {
+        Agent::Claude => "Inspect the relevant files using only the allowed file tools. Shell tests are unavailable. Explain what you inspected and which checks remain unrun.".to_owned(),
+        Agent::Codex => format!(
+            "Run focused local tests or checks using existing tools, after the last edit. Report the exact commands, results and any blockers. Only if all relevant checks actually ran and passed, finish with {} on its own line.",
+            super::verification::MARKER
+        ),
+    };
+    format!("{SCOPE}\nOne verification pass on the preceding task in this session. Do not start another task, delegate or install tools. {instructions}\n{checks}\n")
+}
+
 // Both CLIs also accept names and other selectors. Never resume by name,
 // relative path, or a switch such as --last.
 pub(super) fn session_id(id: &str) -> bool {
@@ -123,7 +139,11 @@ pub(super) fn command_for(run: &Run, binary: &Binary) -> Result<Command, String>
 
 /// Drain even malformed or very long events. A command can produce megabytes
 /// of output in one event. Ignore it without losing the next result.
-pub(super) fn next_event(reader: &mut impl BufRead, scratch: &mut Vec<u8>) -> io::Result<bool> {
+pub(super) fn next_event(
+    reader: &mut impl BufRead,
+    scratch: &mut Vec<u8>,
+    incomplete: &mut bool,
+) -> io::Result<bool> {
     loop {
         scratch.clear();
         let count = reader.take(LIMIT as u64 + 1).read_until(b'\n', scratch)?;
@@ -133,6 +153,7 @@ pub(super) fn next_event(reader: &mut impl BufRead, scratch: &mut Vec<u8>) -> io
         if count <= LIMIT {
             return Ok(true);
         }
+        *incomplete = true;
         if !scratch.ends_with(b"\n") {
             reader.skip_until(b'\n')?;
         }
@@ -238,9 +259,11 @@ mod tests {
         bytes.extend_from_slice(b"\n{\"type\":\"turn.completed\"}\n");
         let mut reader = Cursor::new(bytes);
         let mut scratch = vec![];
-        assert!(next_event(&mut reader, &mut scratch).unwrap());
+        let mut incomplete = false;
+        assert!(next_event(&mut reader, &mut scratch, &mut incomplete).unwrap());
+        assert!(incomplete);
         assert_eq!(scratch, b"{\"type\":\"turn.completed\"}\n");
-        assert!(!next_event(&mut reader, &mut scratch).unwrap());
+        assert!(!next_event(&mut reader, &mut scratch, &mut incomplete).unwrap());
         assert!(!failure_hint(&b"failed: very-private-content"[..]).contains("very-private"));
         assert!(failure_hint(&b"unknown option --restricted"[..]).contains("Update"));
     }
