@@ -133,6 +133,7 @@ pub(super) fn installed() -> Installed {
         "/usr/bin",
         "/bin",
         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin",
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS",
         "/Applications/Codex.app/Contents/Resources",
     ] {
         paths.push(PathBuf::from(path));
