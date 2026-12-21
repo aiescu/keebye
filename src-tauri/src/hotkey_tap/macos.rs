@@ -195,7 +195,7 @@ impl Shared {
     /// Feed one hotkey down/up to the machine; `held` are the other modifiers
     /// down with it (see [`held_modifiers`]). Returns whether to swallow it.
     fn gesture(&self, down: bool, now: u64, held: HeldModifiers) -> bool {
-        let (was_active, cmd, note, is_active) = {
+        let (was_active, cmd, note) = {
             let mut machine = self.machine.borrow_mut();
             if machine.is_active() && !(self.armed)(true) {
                 machine.escape();
@@ -206,11 +206,11 @@ impl Shared {
             }
             machine.set_trigger((self.trigger)());
             let cmd = if down {
-                machine.key_down(now)
+                machine.preset_down(now, held != HeldModifiers::default())
             } else {
                 machine.key_up(now)
             };
-            (was_active, cmd, machine.take_note(), machine.is_active())
+            (was_active, cmd, machine.take_note())
         };
         // The note first: a stopping press has to be known before the stop
         // it leads to.
@@ -218,7 +218,7 @@ impl Shared {
             (self.on_note)(note);
         }
         self.emit(cmd, held);
-        was_active || is_active
+        was_active || self.machine.borrow().is_active()
     }
 
     /// A key other than the hotkey and Escape went down, or a mouse button,
@@ -235,11 +235,23 @@ impl Shared {
     }
 
     fn emit(&self, cmd: Cmd, held: HeldModifiers) {
-        if cmd != Cmd::None {
-            if !(self.on_cmd)(cmd, held) && cmd == Cmd::StartRecording {
-                self.machine.borrow_mut().escape();
-            }
+        if cmd == Cmd::None {
+            return;
         }
+        if !(self.on_cmd)(cmd, held) && cmd == Cmd::StartRecording {
+            self.machine.borrow_mut().escape();
+        }
+    }
+
+    fn cancel(&self) -> bool {
+        if let Some(custom) = &self.custom {
+            return custom
+                .borrow_mut()
+                .cancel(|cmd| (self.on_cmd)(cmd, HeldModifiers::default()));
+        }
+        let cmd = self.machine.borrow_mut().escape();
+        self.emit(cmd, HeldModifiers::default());
+        cmd == Cmd::Cancel
     }
 }
 
@@ -560,14 +572,6 @@ fn handle_event(
     event: &core_graphics::event::CGEvent,
 ) -> CallbackResult {
     if let Some(custom) = &shared.custom {
-        if matches!(
-            etype,
-            CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
-        ) {
-            custom
-                .borrow_mut()
-                .cancel(|cmd| (shared.on_cmd)(cmd, HeldModifiers::default()));
-        }
         if matches!(etype, CGEventType::KeyDown | CGEventType::KeyUp) {
             // Events synthesized by a process are not physical shortcut input.
             if event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) != 0 {
@@ -605,10 +609,7 @@ fn handle_event(
                 };
             }
             if matches!(etype, CGEventType::KeyDown) && code == ESCAPE_KEYCODE {
-                return if custom
-                    .borrow_mut()
-                    .cancel(|cmd| (shared.on_cmd)(cmd, HeldModifiers::default()))
-                {
+                return if shared.cancel() {
                     CallbackResult::Drop
                 } else {
                     CallbackResult::Keep
@@ -624,6 +625,9 @@ fn handle_event(
         // The system disables taps that stall or (for active taps) on user
         // input events it deems protected. Never let the tap die silently.
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
+            // A disabled tap can miss the release. Never leave a partial
+            // recording running until the automatic insertion deadline.
+            shared.cancel();
             if let Some(tap) = tap_cell.borrow().as_ref() {
                 tap.enable();
             }
@@ -655,17 +659,11 @@ fn handle_event(
                 }
                 return CallbackResult::Keep;
             }
-            let cmd = {
-                let mut machine = shared.machine.borrow_mut();
-                if !machine.is_active() {
-                    // Escape outside a gesture is none of our business.
-                    return CallbackResult::Keep;
-                }
-                machine.escape()
-            };
-            shared.emit(cmd, HeldModifiers::default());
-            // This Escape cancelled a recording; swallow it.
-            CallbackResult::Drop
+            if shared.cancel() {
+                CallbackResult::Drop
+            } else {
+                CallbackResult::Keep
+            }
         }
         _ => CallbackResult::Keep,
     }
@@ -747,10 +745,43 @@ mod tests {
             armed: Box::new(|_| true),
             on_cmd: Box::new(|_, _| false),
         };
-        shared.gesture(true, 0, HeldModifiers::default());
+        assert!(!shared.gesture(true, 0, HeldModifiers::default()));
         assert!(!shared.machine.borrow().is_active());
-        shared.gesture(false, 100, HeldModifiers::default());
+        assert!(!shared.gesture(false, 100, HeldModifiers::default()));
         assert!(!shared.machine.borrow().is_active());
+    }
+
+    #[test]
+    fn a_keyboard_shortcut_on_a_modified_hold_cancels_before_release() {
+        let (tap, admission, rx) = harness();
+        admission.release();
+        let held = held_modifiers(
+            HotKey::RightCmd,
+            NX_DEVICERCMDKEYMASK | NX_DEVICERALTKEYMASK | CGEventFlags::CGEventFlagAlternate.bits(),
+        );
+        assert!(tap.gesture(true, 0, held));
+        tap.other_key();
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        assert_eq!(rx.try_recv(), Ok(Cmd::Cancel));
+        admission.finished(Cmd::Cancel, true);
+        assert!(!tap.gesture(false, 900, HeldModifiers::default()));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn interrupted_preset_never_submits_on_a_late_release_or_timer() {
+        let (tap, admission, rx) = harness();
+        admission.release();
+        assert!(tap.gesture(true, 0, HeldModifiers::default()));
+        assert!(tap.cancel());
+        assert!(!tap.cancel());
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        assert_eq!(rx.try_recv(), Ok(Cmd::Cancel));
+        admission.finished(Cmd::Cancel, true);
+        assert_eq!(tap.machine.borrow_mut().tick(300_001), Cmd::None);
+        assert!(!tap.gesture(false, 300_002, HeldModifiers::default()));
+        assert!(tap.gesture(true, 300_003, HeldModifiers::default()));
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
     }
 
     /// A tap on a hotkey worked by tapping, recording every command sent on.

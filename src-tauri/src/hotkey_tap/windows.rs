@@ -111,10 +111,11 @@ impl HookState {
     }
 
     fn emit(&mut self, cmd: Cmd, held: HeldModifiers) {
-        if cmd != Cmd::None {
-            if !(self.on_cmd)(cmd, held) && cmd == Cmd::StartRecording {
-                self.machine.escape();
-            }
+        if cmd == Cmd::None {
+            return;
+        }
+        if !(self.on_cmd)(cmd, held) && cmd == Cmd::StartRecording {
+            self.machine.escape();
         }
     }
 
@@ -195,11 +196,12 @@ impl HookState {
                 self.held = true;
                 let was_active = self.machine.is_active();
                 let now = self.now_ms();
-                let cmd = self.machine.key_down(now);
-                let is_active = self.machine.is_active();
+                let cmd = self
+                    .machine
+                    .preset_down(now, modifiers != HeldModifiers::default());
                 self.tell();
                 self.emit(cmd, modifiers);
-                return was_active || is_active;
+                return was_active || self.machine.is_active();
             }
             if is_up {
                 // A pass-through AltGr press (or a key held before the hook
@@ -578,6 +580,31 @@ mod tests {
         assert!(press(&mut hook, WM_KEYUP, &[]));
         assert_eq!(rx.try_recv().unwrap().0, Cmd::StopAndInsert);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn modified_shortcut_passes_the_letter_through_and_cancels() {
+        let (mut hook, rx) = harness(HotKey::Fn);
+        hook.trigger = Box::new(|| Trigger::Hold);
+        assert!(press(&mut hook, WM_KEYDOWN, &[VK_RSHIFT.0]));
+        let letter = KBDLLHOOKSTRUCT {
+            vkCode: u32::from(b'K'),
+            ..Default::default()
+        };
+        assert!(!hook.process_key(WM_KEYDOWN, &letter, |_| false));
+        assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
+        assert_eq!(rx.try_recv().unwrap().0, Cmd::Cancel);
+        assert!(!press(&mut hook, WM_KEYUP, &[]));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn rejected_press_stays_with_the_frontmost_app() {
+        let (mut hook, _) = harness(HotKey::RightCmd);
+        hook.on_cmd = Box::new(|_, _| false);
+        assert!(!press(&mut hook, WM_KEYDOWN, &[]));
+        assert!(!press(&mut hook, WM_KEYUP, &[]));
+        assert!(!hook.machine.is_active());
     }
 
     #[test]

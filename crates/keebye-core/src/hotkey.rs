@@ -5,7 +5,9 @@
 //!
 //! **Hold** (the default): press starts recording, release inserts. A press
 //! shorter than [`HOLD_THRESHOLD`] instead leaves the recording running, and
-//! the next press-and-release ends it.
+//! the next press-and-release ends it. If a modified press turns into a
+//! keyboard shortcut, cancel the accidental start. A shortcut during a
+//! modified toggle must never submit a partially spoken request.
 //!
 //! **Tap**: one tap starts recording, the next tap inserts. A tap is the key
 //! going down and up with nothing else in between. That matters because the
@@ -97,8 +99,16 @@ impl Trigger {
 enum Mode {
     Idle,
     // Hold trigger.
-    PressedUndecided,
-    Toggled,
+    PressedUndecided {
+        modified: bool,
+    },
+    Toggled {
+        modified: bool,
+    },
+    ToggleEnding {
+        modified: bool,
+        ending_modified: bool,
+    },
     // Tap trigger.
     /// The tap that started the recording is still down.
     TapStarting,
@@ -112,7 +122,6 @@ pub struct HotkeyMachine {
     mode: Mode,
     pressed_at_ms: u64,
     started_at_ms: u64,
-    ending_toggle: bool,
     /// The trigger the gesture in flight started under.
     trigger: Trigger,
     /// The trigger the next gesture will start under.
@@ -135,7 +144,6 @@ impl HotkeyMachine {
             mode: Mode::Idle,
             pressed_at_ms: 0,
             started_at_ms: 0,
-            ending_toggle: false,
             trigger: Trigger::Hold,
             wanted: Trigger::Hold,
             note: None,
@@ -176,27 +184,36 @@ impl HotkeyMachine {
     pub fn is_held(&self) -> bool {
         matches!(
             self.mode,
-            Mode::PressedUndecided | Mode::TapStarting | Mode::TapEnding
+            Mode::PressedUndecided { .. }
+                | Mode::ToggleEnding { .. }
+                | Mode::TapStarting
+                | Mode::TapEnding
         )
     }
 
     pub fn key_down(&mut self, now_ms: u64) -> Cmd {
+        self.preset_down(now_ms, false)
+    }
+
+    /// Begin a preset press without waiting for a chord timeout. Only
+    /// modifiers held before this press count, even if the key repeats.
+    pub fn preset_down(&mut self, now_ms: u64, modified: bool) -> Cmd {
         match self.mode {
             Mode::Idle => {
                 self.trigger = self.wanted;
                 self.mode = match self.trigger {
-                    Trigger::Hold => Mode::PressedUndecided,
+                    Trigger::Hold => Mode::PressedUndecided { modified },
                     Trigger::Tap => Mode::TapStarting,
                 };
                 self.pressed_at_ms = now_ms;
                 self.started_at_ms = now_ms;
-                self.ending_toggle = false;
                 Cmd::StartRecording
             }
-            Mode::Toggled => {
-                self.mode = Mode::PressedUndecided;
-                self.pressed_at_ms = now_ms;
-                self.ending_toggle = true;
+            Mode::Toggled { modified: started } => {
+                self.mode = Mode::ToggleEnding {
+                    modified: started,
+                    ending_modified: modified,
+                };
                 Cmd::None
             }
             Mode::TapOn => {
@@ -205,24 +222,21 @@ impl HotkeyMachine {
                 Cmd::None
             }
             // Already down: a repeat, or a press whose release was missed.
-            Mode::PressedUndecided | Mode::TapStarting | Mode::TapEnding => Cmd::None,
+            Mode::PressedUndecided { .. }
+            | Mode::ToggleEnding { .. }
+            | Mode::TapStarting
+            | Mode::TapEnding => Cmd::None,
         }
     }
 
     pub fn key_up(&mut self, now_ms: u64) -> Cmd {
         match self.mode {
-            Mode::PressedUndecided => {
-                if self.ending_toggle {
-                    self.mode = Mode::Idle;
-                    self.ending_toggle = false;
-                    Cmd::StopAndInsert
-                } else if now_ms.saturating_sub(self.pressed_at_ms)
-                    >= HOLD_THRESHOLD.as_millis() as u64
-                {
+            Mode::PressedUndecided { modified } => {
+                if now_ms.saturating_sub(self.pressed_at_ms) >= HOLD_THRESHOLD.as_millis() as u64 {
                     self.mode = Mode::Idle;
                     Cmd::StopAndInsert
                 } else {
-                    self.mode = Mode::Toggled;
+                    self.mode = Mode::Toggled { modified };
                     Cmd::None
                 }
             }
@@ -241,7 +255,7 @@ impl HotkeyMachine {
                 self.mode = Mode::TapOn;
                 Cmd::None
             }
-            Mode::TapEnding => {
+            Mode::TapEnding | Mode::ToggleEnding { .. } => {
                 self.mode = Mode::Idle;
                 Cmd::StopAndInsert
             }
@@ -249,19 +263,24 @@ impl HotkeyMachine {
         }
     }
 
-    /// Another key or a mouse button went down (or the wheel turned). Only
-    /// the tap trigger cares, and only while the hotkey is held: the press is
-    /// then a shortcut, not a tap. A recording that the shortcut's first key
-    /// started is cancelled; one already running carries on, and that press
-    /// will not end it.
+    /// Another key, button or wheel event turned the press into a shortcut.
+    /// For taps and modified holds, cancel an accidental start or leave the
+    /// current recording running. Plain holds keep their normal behavior.
     pub fn other_key(&mut self) -> Cmd {
         if self.is_held() {
             self.note = Some(Note::Chord);
         }
         match self.mode {
-            Mode::TapStarting => {
+            Mode::TapStarting | Mode::PressedUndecided { modified: true } => {
                 self.mode = Mode::Idle;
                 Cmd::Cancel
+            }
+            Mode::ToggleEnding {
+                modified,
+                ending_modified,
+            } if modified || ending_modified => {
+                self.mode = Mode::Toggled { modified };
+                Cmd::None
             }
             Mode::TapEnding => {
                 self.mode = Mode::TapOn;
@@ -276,7 +295,6 @@ impl HotkeyMachine {
             Mode::Idle => Cmd::None,
             _ => {
                 self.mode = Mode::Idle;
-                self.ending_toggle = false;
                 Cmd::Cancel
             }
         }
@@ -359,6 +377,58 @@ mod tests {
         m.key_down(2_000);
         assert_eq!(m.other_key(), Cmd::None);
         assert_eq!(m.key_up(2_100), Cmd::StopAndInsert);
+    }
+
+    #[test]
+    fn a_modified_hold_that_becomes_a_shortcut_never_inserts_or_latches() {
+        for release in [120, 650] {
+            let mut m = HotkeyMachine::new();
+            assert_eq!(m.preset_down(0, true), Cmd::StartRecording);
+            assert_eq!(m.key_down(20), Cmd::None); // repeat cannot change the initial press
+            assert_eq!(m.other_key(), Cmd::Cancel);
+            assert_eq!(m.take_note(), Some(Note::Chord));
+            assert_eq!(m.other_key(), Cmd::None);
+            assert_eq!(m.take_note(), None);
+            assert_eq!(m.key_up(release), Cmd::None);
+            assert_eq!(m.tick(300_001), Cmd::None);
+            assert!(!m.is_active());
+            assert_eq!(m.key_down(310_000), Cmd::StartRecording);
+            assert_eq!(m.other_key(), Cmd::None);
+            assert_eq!(m.key_up(311_000), Cmd::StopAndInsert);
+        }
+    }
+
+    #[test]
+    fn a_shortcut_cannot_finish_a_modified_toggle_or_start_another_one() {
+        for (start, end) in [(true, false), (true, true), (false, true)] {
+            let mut m = HotkeyMachine::new();
+            assert_eq!(m.preset_down(0, start), Cmd::StartRecording);
+            assert_eq!(m.key_up(100), Cmd::None);
+            assert_eq!(m.preset_down(200, end), Cmd::None);
+            assert_eq!(m.other_key(), Cmd::None);
+            assert_eq!(m.key_up(400), Cmd::None);
+            assert!(m.is_active());
+            assert_eq!(m.key_down(900), Cmd::None);
+            assert_eq!(m.key_up(1_000), Cmd::StopAndInsert);
+        }
+    }
+
+    #[test]
+    fn modified_hold_and_tap_start_immediately_and_can_be_canceled() {
+        for trigger in [Trigger::Hold, Trigger::Tap] {
+            let mut m = HotkeyMachine::new();
+            m.set_trigger(trigger);
+            assert_eq!(m.preset_down(0, true), Cmd::StartRecording);
+            assert_eq!(m.escape(), Cmd::Cancel);
+            assert_eq!(m.key_up(500), Cmd::None);
+            assert_eq!(m.preset_down(600, true), Cmd::StartRecording);
+            if trigger == Trigger::Tap {
+                assert_eq!(m.key_up(700), Cmd::None);
+                assert_eq!(m.key_down(1_000), Cmd::None);
+            }
+            assert_eq!(m.key_up(1_100), Cmd::StopAndInsert);
+            assert!(!m.is_active());
+        }
     }
 
     #[test]
