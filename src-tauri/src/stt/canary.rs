@@ -21,12 +21,42 @@ use super::SttEngine;
 use crate::settings::Settings;
 
 /// Source languages supported by Canary 1B v2 (BCP-47), mirroring transcribe-rs's
-/// private `V2_LANGUAGES`. An `stt_language` outside this set is clamped to
-/// English rather than handed to the model as a token it cannot map.
+/// private `V2_LANGUAGES`.
 const CANARY_V2_LANGUAGES: &[&str] = &[
     "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
     "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
 ];
+
+/// Canary expects a primary language token, including when a system or
+/// imported preference uses a locale such as `ro-RO` or `pt_BR`.
+pub fn source_language(code: &str) -> Option<&'static str> {
+    let mut parts = code.trim().split(['-', '_']);
+    let primary = parts.next()?;
+    if parts.any(|part| {
+        part.is_empty() || part.len() > 8 || !part.bytes().all(|c| c.is_ascii_alphanumeric())
+    }) {
+        return None;
+    }
+    CANARY_V2_LANGUAGES
+        .iter()
+        .copied()
+        .find(|lang| lang.eq_ignore_ascii_case(primary))
+}
+
+fn request_options(code: &str, translate: bool) -> anyhow::Result<TranscribeOptions> {
+    let language =
+        source_language(code).context("Choose a supported Canary source language in Settings.")?;
+    anyhow::ensure!(
+        !translate || language != "en",
+        "Choose a non-English source language in Settings or turn off translation."
+    );
+    // Canary maps translate=true to an English target in the same pass.
+    Ok(TranscribeOptions {
+        language: Some(language.to_owned()),
+        translate,
+        ..Default::default()
+    })
+}
 
 /// Canary 1B v2 model running on ONNX Runtime (CPU, int8). Reads the source
 /// language + translate flag from the shared live settings per utterance.
@@ -60,15 +90,10 @@ impl SttEngine for CanaryOrt {
     fn transcribe(&mut self, samples_16k_mono: &[i16]) -> anyhow::Result<String> {
         // Read the source language + translate flag live so a Settings change
         // applies on the next utterance without reloading the model.
-        let (language, translate) = {
+        self.translated = false;
+        let options = {
             let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
-            (s.stt_language.clone(), s.translate_to_english)
-        };
-        self.translated = translate;
-        let language = if CANARY_V2_LANGUAGES.contains(&language.as_str()) {
-            language
-        } else {
-            "en".to_string()
+            request_options(&s.stt_language, s.translate_to_english)?
         };
 
         // transcribe-rs wants f32 samples in [-1, 1] at 16 kHz mono.
@@ -77,20 +102,53 @@ impl SttEngine for CanaryOrt {
             .map(|&s| f32::from(s) / 32768.0)
             .collect();
 
-        let options = TranscribeOptions {
-            language: Some(language),
-            translate,
-            ..Default::default()
-        };
         let result = self
             .model
             .transcribe(&samples, &options)
             .context("Canary transcription failed")?;
 
-        Ok(result.text.trim().to_string())
+        let text = result.text.trim();
+        self.translated = options.translate && !text.is_empty();
+        Ok(text.to_owned())
     }
 
     fn name(&self) -> &'static str {
         "canary-v2-int8"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locale_pins_the_actual_source_for_transcription_and_translation() {
+        for code in ["ro", "RO", "ro-RO", " ro_MD "] {
+            assert_eq!(source_language(code), Some("ro"));
+            for translate in [false, true] {
+                let options = request_options(code, translate).unwrap();
+                assert_eq!(options.language.as_deref(), Some("ro"));
+                assert_eq!(options.translate, translate);
+            }
+        }
+        for &code in CANARY_V2_LANGUAGES {
+            assert_eq!(source_language(code), Some(code));
+            let options = request_options(code, false).unwrap();
+            assert_eq!(options.language.as_deref(), Some(code));
+            assert!(!options.translate);
+        }
+    }
+
+    #[test]
+    fn invalid_sources_and_english_translation_never_silently_decode_in_english() {
+        for code in ["", "auto", "ja-JP", "ro-", "ro--RO", "ro en", "en/ro"] {
+            assert_eq!(source_language(code), None);
+            for translate in [false, true] {
+                let error = request_options(code, translate).unwrap_err();
+                assert!(error.to_string().contains("Settings"));
+            }
+        }
+        assert!(request_options("EN-US", true).is_err());
+        assert!(!request_options("en-US", false).unwrap().translate);
     }
 }
