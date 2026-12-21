@@ -188,6 +188,16 @@ test.each([false, true])("fresh baseline renders after no-op or rejected save (r
   expect(el("#history-enabled").checked).toBe(true);
   expect(writes).toHaveLength(reject ? 1 : 0);
 });
+test("the Romanian suggestion follows the selected languages without switching or downloading", async () => {
+  const language = () => document.querySelector<HTMLButtonElement>('#language-chips [data-lang="ro"]')!;
+  expect(el("#engine-build-hint").textContent).toBe("");
+  language().click(); await settle();
+  expect(el("#engine-build-hint").textContent).toMatch(/Romanian.*December/);
+  expect(backend.stt_engine).toBe("parakeet_int8");
+  expect(ipc.invoke.mock.calls.some(([cmd]) => cmd === "start_model_download")).toBe(false);
+  language().click(); await settle();
+  expect(el("#engine-build-hint").textContent).toBe("");
+});
 test("the December build is a free, separate opt-in and switching back preserves other settings", async () => {
   (events["auth-state-changed"] as Function)({ payload: { authenticated: true, user: null, entitlement: { status: "free" }, capabilities: { canary: false, localLlm: false } } });
   const build = "parakeet_int8_202612";

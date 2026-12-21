@@ -15,7 +15,7 @@
 //   pill-state          : "idle" | "loading" | "recording" | "transcribing" | "injecting"
 //                         | "dispatching" | "updating"
 //   audio-level         : number (f32, ~0.0..1.0)
-//   model-status        : { status: "ready" | "downloading" | "error", pct?, message? }
+//   model-status        : { model: string, status: "ready" | "downloading" | "error", pct?, message? }
 //   model-progress      : { model: string, pct: number, bytes: number, total: number }
 //   model-download-done : { model: string }
 //   model-download-error: { model: string, message: string }

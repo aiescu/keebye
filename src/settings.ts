@@ -676,8 +676,10 @@ function renderSttEngine(): void {
   (document.getElementById("stt-engine") as HTMLSelectElement).value =
     pending.stt_engine;
   document.getElementById("engine-build-hint")!.textContent = pending.stt_engine === "parakeet_int8_202612"
-    ? "This free on-device build installs separately. You can switch back to Parakeet Standard anytime."
-    : "";
+    ? "This free on-device model installs separately. Switch back to Standard anytime."
+    : pending.stt_engine === "parakeet_int8" && chosenLanguages().includes("ro")
+      ? "For Romanian, try the optional December build. It made fewer errors on our Romanian speech test."
+      : "";
   (document.getElementById("stt-language") as HTMLSelectElement).value =
     pending.stt_language;
   (document.getElementById("translate-english") as HTMLInputElement).checked =
@@ -734,7 +736,7 @@ async function renderEngineModelState(): Promise<void> {
   btn.textContent = `${downloading ? "Downloading" : failure || !status ? "Retry download" : "Download model"} (${ENGINE_SIZES[engine] ?? "size unknown"})`;
   hint.textContent = ready ? "Model ready." : downloading
     ? `Downloading speech model… ${status?.pct === undefined ? "" : `${status.pct}%`}`
-    : failure ?? status?.message ?? (status ? "Model unavailable. Download to start or retry." : "Could not check model. Retry or select another engine.");
+    : failure ?? (status ? "Download once to dictate on this device." : "Could not check the model. Retry or select another engine.");
 }
 
 function wireSttEngine(): void {
@@ -757,7 +759,7 @@ function wireSttEngine(): void {
     download.disabled = true;
     downloadFailure = null;
     try { await invoke("start_model_download", { model: engine }); }
-    catch (e) { downloadFailure = { engine, message: `Could not download: ${uiError(e)}` }; }
+    catch (e) { downloadFailure = { engine, message: uiError(e) }; }
     void renderEngineModelState();
   });
   // Older backends sent untagged events. Always query authoritative state
