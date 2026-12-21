@@ -317,6 +317,18 @@ impl AuthState {
         (self.is_authenticated() && !self.login_in_progress()).then_some(*generation)
     }
 
+    /// Starting a coding task requires a usable session, even if ordinary
+    /// offline dictation is still available. Keep the token inside auth and
+    /// check it under the same generation lock as account replacement.
+    pub(crate) fn task_session_epoch(&self) -> Option<u64> {
+        let generation = lock(&self.generation);
+        if !self.is_authenticated() || self.login_in_progress() {
+            return None;
+        }
+        let usable = lock(&self.session).as_ref().is_some_and(session_usable);
+        usable.then_some(*generation)
+    }
+
     /// Recompute core access; legacy trial deadlines never close this gate.
     fn sync_gate(&self) -> bool {
         let entitled = compute_entitled(lock(&self.entitlement).as_ref(), now_ms());
@@ -2214,6 +2226,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn coding_tasks_require_a_usable_session_in_the_current_login() {
+        let state = bare_state();
+        assert_eq!(state.task_session_epoch(), None);
+        state.install(0, cached_session(), true, |_| Ok(()));
+        assert_eq!(state.session_epoch(), Some(1));
+        assert_eq!(state.task_session_epoch(), None);
+        let mut valid = cached_session();
+        valid.expires_at_ms = now_ms() + EXPIRY_SLACK_MS + 60_000;
+        assert!(state.finish_request(1, Ok(valid.clone()), |_| Ok(())));
+        assert_eq!(state.task_session_epoch(), Some(1));
+        let nonce = state.issue_state_nonce();
+        let next = state.begin_login(&nonce).unwrap();
+        assert_eq!(state.task_session_epoch(), None);
+        assert!(state.install(next, valid, true, |_| Ok(())));
+        assert_ne!(state.task_session_epoch().unwrap(), 1);
+        state.clear(None, || Ok(()));
+        assert_eq!(state.task_session_epoch(), None);
     }
 
     #[test]
