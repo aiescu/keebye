@@ -594,29 +594,42 @@ impl AppStt {
     }
 }
 
+/// A cloud selection may be revoked while preparing the WAV. Check again
+/// at dispatch and release the lock before the HTTP request starts.
+fn authorize_cloud_dispatch(settings: &Mutex<Settings>) -> anyhow::Result<()> {
+    let current = settings.lock().unwrap_or_else(|p| p.into_inner());
+    anyhow::ensure!(
+        SttEngineKind::parse(&current.stt_engine) == SttEngineKind::Cloud,
+        "Cloud transcription was turned off. Dictate again with the selected local engine."
+    );
+    Ok(())
+}
+
 impl AppStt {
     /// Send the utterance to Keebye's cloud transcription and wait for the
     /// text. Blocks the session thread, like every engine; the wait is bounded
     /// by [`stt::cloud::timeout_for`].
-    fn transcribe_cloud(
-        &mut self,
-        samples: &[i16],
-        language: &str,
-    ) -> Result<String, stt::cloud::CloudError> {
+    fn transcribe_cloud(&mut self, samples: &[i16], language: &str) -> anyhow::Result<String> {
         use stt::cloud;
         let (base_url, token) = self
             .app
             .state::<crate::auth::AuthState>()
             .backend_session()
-            .ok_or_else(|| cloud::CloudError::Unavailable("not signed in".into()))?;
-        tauri::async_runtime::block_on(cloud::transcribe(
+            .ok_or_else(|| anyhow::anyhow!("Sign in to use cloud transcription."))?;
+        // Building the future prepares the WAV, but sends nothing until
+        // the first poll, after the final consent check.
+        let request = cloud::transcribe(
             cloud::client(),
             &base_url,
             &token,
             cloud::wav_16k_mono(samples),
             cloud::language_param(language),
             cloud::timeout_for(samples.len()),
-        ))
+        );
+        tauri::async_runtime::block_on(async {
+            authorize_cloud_dispatch(&self.settings)?;
+            request.await.map_err(|e| anyhow::anyhow!("{e}"))
+        })
     }
 
     /// Transcribe a Factory phone recording through the same engine path as
@@ -685,9 +698,7 @@ impl AppStt {
                         "cloud transcription needs Keebye Pro. Pick an on-device engine in Settings, or upgrade."
                     ));
                 }
-                return self
-                    .transcribe_cloud(samples, &language)
-                    .map_err(|e| anyhow::anyhow!("{e}"));
+                return self.transcribe_cloud(samples, &language);
             }
             // Someone else's recording (AI Factory phone) never leaves the machine.
             kind = on_device(kind);
@@ -3479,6 +3490,19 @@ mod premerge_state_tests {
         assert_eq!(cloud_language(&["ro".into()]), "ro");
         assert_eq!(cloud_language(&[]), "");
         assert_eq!(cloud_language(&["ro".into(), "en".into()]), "");
+    }
+
+    #[test]
+    fn cloud_scope_rechecks_consent_after_preparing_audio_without_holding_the_lock() {
+        let settings = Mutex::new(Settings {
+            stt_engine: "cloud".into(),
+            ..Settings::default()
+        });
+        authorize_cloud_dispatch(&settings).unwrap();
+        // A local selection after the initial engine snapshot wins.
+        settings.try_lock().unwrap().stt_engine = "native".into();
+        assert!(authorize_cloud_dispatch(&settings).is_err());
+        assert!(settings.try_lock().is_ok());
     }
 
     #[test]
