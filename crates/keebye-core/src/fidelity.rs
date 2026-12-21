@@ -5,16 +5,14 @@
 //! wording, or fall into a repetition loop. Those outputs are worse than doing
 //! nothing — they silently replace what the user actually said.
 //!
-//! [`passes`] is a pure, language-agnostic check that decides whether an LLM
+//! [`passes`] is a pure check that decides whether an LLM
 //! output is a *plausible cleaned-up version* of the input. The caller uses it
 //! as a safety net: if the polished text does not pass, it is discarded and the
-//! deterministic rule-based cleanup is used instead. The guard therefore
-//! guarantees the LLM can never emit unrelated/garbage text — worst case it
-//! silently degrades to the rule-based pass.
+//! deterministic rule-based cleanup is used instead. These checks catch
+//! common failures but cannot prove two sentences mean the same thing.
 //!
-//! The checks operate on lowercased word tokens (split on whitespace, stripping
-//! surrounding punctuation, keeping unicode letters/digits), so they work for
-//! any script (Latin, Cyrillic, …) and any of the user's languages.
+//! The overlap checks use lowercased word tokens across scripts. Extra
+//! safeguards recognize common English and Romanian negations.
 
 use std::collections::HashMap;
 
@@ -59,10 +57,15 @@ pub fn passes(input: &str, output: &str) -> bool {
     let in_tokens = tokenize(input);
     let out_tokens = tokenize(output);
 
-    // An all-punctuation / empty tokenization of the input can't meaningfully
-    // constrain the output; accept (the caller already handled empty output).
+    // Nothing was spoken to support an invented answer.
     if in_tokens.is_empty() {
-        return true;
+        return out_tokens.is_empty();
+    }
+
+    // A single missing "not" can invert a request while still matching
+    // almost every word. Allow "do not" to contract to "don't".
+    if negations(&in_tokens) != negations(&out_tokens) {
+        return false;
     }
 
     // Overlap guard: at least MIN_INPUT_RETAINED of the input's word
@@ -96,6 +99,26 @@ pub fn passes(input: &str, output: &str) -> bool {
     }
 
     true
+}
+
+fn negations(tokens: &[String]) -> usize {
+    let mut count = 0;
+    for (i, token) in tokens.iter().enumerate() {
+        let word = token.as_str();
+        // "Thursday, no wait, Friday" is a correction cue in the prompt.
+        if word == "no" && i > 0 && i + 2 < tokens.len() && tokens[i + 1] == "wait" {
+            continue;
+        }
+        if matches!(
+            word,
+            "no" | "not" | "never" | "without" | "cannot" | "nu" | "fără" | "niciodată"
+        ) || word.ends_with("n't")
+            || word.ends_with("n’t")
+        {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Output words the speaker did not say. A word counts as said when every
@@ -295,6 +318,40 @@ mod tests {
     #[test]
     fn multilingual_faithful_passes() {
         assert!(passes("bună dimineața soare", "Bună dimineața, soare."));
+    }
+
+    #[test]
+    fn refuses_model_edits_that_reverse_instructions() {
+        for (spoken, edited) in [
+            ("do not edit any files yet", "Edit any files yet."),
+            ("don’t delete the local branch", "Delete the local branch."),
+            (
+                "please publish the change",
+                "Please don't publish the change.",
+            ),
+            ("never commit the draft", "Commit the draft."),
+            ("make no changes to the code", "Make changes to the code."),
+            ("nu modifica fișierele acum", "Modifică fișierele acum."),
+            (
+                "trimite raportul fără date personale",
+                "Trimite raportul cu date personale.",
+            ),
+        ] {
+            assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+        assert!(passes(
+            "do not change these files yet",
+            "Don't change these files yet."
+        ));
+        assert!(passes(
+            "nu modifica fișierele acum",
+            "Nu modifica fișierele acum."
+        ));
+    }
+
+    #[test]
+    fn punctuation_alone_does_not_authorize_an_invented_sentence() {
+        assert!(!passes("...", "I can help with that."));
     }
 
     #[test]
