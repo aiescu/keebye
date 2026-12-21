@@ -339,6 +339,49 @@ describe("setup and downloads", () => {
     expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: december });
   });
 
+  it("remembers turning off local polish even when its model is already installed", async () => {
+    backend.polish_mode = "local_llm";
+    overrides.llm_model_status = () => ({ status: "ready" });
+    await resume(december, 4);
+    const cleanup = $<HTMLInputElement>("#setup-cleanup");
+    expect(cleanup.checked).toBe(true);
+    cleanup.click();
+    await clickNext();
+    expect(backend.polish_mode).toBe("rule_based");
+    expect(calls).not.toContain("start_llm_download");
+    expect(document.querySelector('[data-model="cleanup"]')).toBeNull();
+  });
+
+  it("requires a saved polish choice before requesting its large download", async () => {
+    await resume(december, 4);
+    overrides.set_settings = () => { throw "disk full"; };
+    await clickNext();
+    expect(visibleStep()).toBe("setup");
+    expect($("#ob-note").textContent).toContain("disk full");
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(calls).not.toContain("start_llm_download");
+  });
+
+  it("retains a saved Pro polish preference when the switch is disabled", async () => {
+    backend.polish_mode = "local_llm";
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { localLlm: false } });
+    await resume(december, 4);
+    expect($<HTMLInputElement>("#setup-cleanup").disabled).toBe(true);
+    await clickNext();
+    expect(backend.polish_mode).toBe("local_llm");
+    expect(document.querySelector('[data-model="cleanup"]')).toBeNull();
+  });
+
+  it("does not restart a Pro-only polish download on a free account", async () => {
+    backend.polish_mode = "local_llm";
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { localLlm: false } });
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    await resume();
+    expect(calls).not.toContain("start_llm_download");
+    expect(document.querySelector('[data-model="cleanup"]')).toBeNull();
+    expect(backend.polish_mode).toBe("local_llm");
+  });
+
   it("waits for the new selection to be saved before starting its download", async () => {
     await resume(december, 4);
     let finish!: () => void;

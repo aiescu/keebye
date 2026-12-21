@@ -424,7 +424,7 @@ interface ModelStatus { model?: string; status?: string; pct?: number }
 interface SetupState { profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; llmReady: boolean }
 let setup: SetupState | null = null;
 let setupLoading: Promise<void> | null = null;
-let savingEngine = false;
+let savingSetup = false;
 /** The engine the user picked on this step; null until they pick one. */
 let pickedEngine: string | null = null;
 
@@ -540,31 +540,36 @@ function wireSetup(): void {
     nextBtn.focus();
   });
   specs.setup = {
-    ready: () => setup !== null && !savingEngine,
+    ready: () => setup !== null && !savingSetup,
     label: () => { const need = needsDownload(); return need.dictation || need.cleanup ? "Download models" : "Continue"; },
     enter: () => { void loadSetup(); },
     next: async () => {
       if (!setup) return;
       const shown = shownEngine();
-      // The download command reads persisted settings. A pending or rejected
-      // engine change must never trigger a download for the previous model.
-      if ((pickedEngine || !savedEngine()) && current && shown.engine !== current.stt_engine) {
-        const engine = shown.engine;
-        savingEngine = true;
+      const cleanup = $<HTMLInputElement>("setup-cleanup");
+      const usePolish = setup.localLlm && cleanup.checked;
+      const polish = usePolish ? "local_llm" : "rule_based";
+      // Persist both choices together before requesting either download.
+      // A disabled switch does not overwrite a retained Pro preference.
+      const changeEngine = (pickedEngine || !savedEngine()) && shown.engine !== current?.stt_engine;
+      const changePolish = setup.localLlm && current?.polish_mode !== polish;
+      if (changeEngine || changePolish) {
+        savingSetup = true;
         renderNav();
-        const saved = await saveChange(s => { s.stt_engine = engine; });
-        savingEngine = false;
+        const saved = await saveChange(s => {
+          if (changeEngine) s.stt_engine = shown.engine;
+          if (changePolish) s.polish_mode = polish;
+        });
+        savingSetup = false;
         renderNav();
-        if (!saved || STEPS[step] !== "setup" || shownEngine().engine !== engine) return;
-        setup.dictModel = engine;
+        if (!saved || STEPS[step] !== "setup" || shownEngine().engine !== shown.engine || cleanup.checked !== usePolish) return;
+        setup.dictModel = shown.engine;
         setup.dictReady = shown.ready;
       }
       const need = needsDownload();
-      // The switch decides the mode whether or not the model is already on disk.
-      if ($<HTMLInputElement>("setup-cleanup").checked) void saveChange(s => { s.polish_mode = "local_llm"; }, { quiet: true });
       planDownloads([
         { id: "dictation", model: shown.engine, title: "Dictation", name: shown.label, size: shown.size_mb * MB, state: need.dictation ? "waiting" : "ready" },
-        ...(need.cleanup || (setup.llmReady && $<HTMLInputElement>("setup-cleanup").checked)
+        ...(usePolish
           ? [{ id: "cleanup" as const, model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: (need.cleanup ? "waiting" : "ready") as DownloadState }]
           : []),
       ]);
@@ -714,9 +719,10 @@ async function catchUp(): Promise<void> {
 async function planFromStatus(): Promise<void> {
   // Resumed straight onto this step (after a restart): rebuild the plan from
   // what is on disk, and resume anything not yet downloaded.
-  const [dict, llm] = await Promise.all([
+  const [dict, llm, auth] = await Promise.all([
     quiet<ModelStatus>("effective_model_status", {}),
-    quiet<{ status?: string }>("llm_model_status", {}),
+    quiet<ModelStatus>("llm_model_status", {}),
+    quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean } }>("auth_get_state", {}),
   ]);
   const engine = knownEngine(dict.model) ?? savedEngine() ?? "parakeet_int8";
   const list: Download[] = [{
@@ -724,7 +730,7 @@ async function planFromStatus(): Promise<void> {
     size: ENGINES[engine].size_mb * MB, state: dict.status === "ready" ? "ready" : "waiting",
     pct: dict.status === "downloading" ? dict.pct : undefined,
   }];
-  if (current?.polish_mode === "local_llm") list.push({ id: "cleanup", model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: llm.status === "ready" ? "ready" : "waiting" });
+  if (auth.authenticated && auth.capabilities?.localLlm && current?.polish_mode === "local_llm") list.push({ id: "cleanup", model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: llm.status === "ready" ? "ready" : "waiting" });
   if (!planned) planDownloads(list);
 }
 
