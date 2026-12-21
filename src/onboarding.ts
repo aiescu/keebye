@@ -412,6 +412,7 @@ interface SystemProfile {
 }
 const ENGINES: Record<string, { label: string; size_mb: number }> = {
   parakeet_int8: { label: "Parakeet, fast and accurate on-device speech", size_mb: 640 },
+  parakeet_int8_202612: { label: "Parakeet · December 2026", size_mb: 630 },
   parakeet_fp32: { label: "Parakeet full precision", size_mb: 2400 },
   canary: { label: "Canary, multilingual with translation", size_mb: 1000 },
   native: { label: "Apple Speech, built into macOS", size_mb: 0 },
@@ -419,35 +420,38 @@ const ENGINES: Record<string, { label: string; size_mb: number }> = {
 };
 const LLM_SIZE_MB = 1280;
 
-interface SetupState { profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictReady: boolean; llmReady: boolean }
+interface ModelStatus { model?: string; status?: string; pct?: number }
+interface SetupState { profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; llmReady: boolean }
 let setup: SetupState | null = null;
 let setupLoading: Promise<void> | null = null;
+let savingEngine = false;
 /** The engine the user picked on this step; null until they pick one. */
 let pickedEngine: string | null = null;
 
 /** The engine already in settings, if it is one this step knows. */
-const savedEngine = (): string | null => current?.stt_engine && ENGINES[current.stt_engine] ? current.stt_engine : null;
+const knownEngine = (model?: string): string | null => model && Object.prototype.hasOwnProperty.call(ENGINES, model) ? model : null;
+const savedEngine = (): string | null => knownEngine(current?.stt_engine);
 
 /**
  * The engine this step shows and downloads: the one the user picked, else the
- * one already saved, else the recommendation. Setup never replaces a saved
- * engine on its own; the recommendation is offered as a button.
+ * effective model (which can differ from a saved Pro preference), else the
+ * recommendation. Showing a Free fallback does not replace a Pro preference.
  */
 function shownEngine(): { engine: string; label: string; size_mb: number; reason: string; ready: boolean } {
   const { recommended } = setup!.profile;
-  let engine = pickedEngine ?? savedEngine() ?? recommended.engine;
+  let engine = pickedEngine ?? setup!.dictModel ?? recommended.engine;
   // The cloud engine is a Pro choice. An account without it gets the
   // recommendation, and that is saved so dictation works.
   if (engine === "cloud" && !setup!.cloudStt) engine = pickedEngine = recommended.engine;
   // Nothing to download and no on-device model behind it.
   if (engine === "cloud") return { engine, ...ENGINES.cloud, reason: "", ready: false };
-  const ready = engine === savedEngine() && setup!.dictReady;
+  const ready = engine === setup!.dictModel && setup!.dictReady;
   if (engine === recommended.engine) return { ...recommended, ready };
   return { engine, ...ENGINES[engine], reason: "", ready };
 }
 
 function fallbackProfile(): SystemProfile {
-  const engine = current?.stt_engine && ENGINES[current.stt_engine] ? current.stt_engine : "parakeet_int8";
+  const engine = savedEngine() ?? "parakeet_int8";
   return { chip: "Your Mac", memory_gb: null, cores: null, recommended: { engine, ...ENGINES[engine], reason: "" } };
 }
 
@@ -457,7 +461,7 @@ function loadSetup(): Promise<void> {
     const [raw, auth, dict, llm] = await Promise.all([
       quiet<Partial<SystemProfile> | null>("system_profile", null),
       quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean; cloudStt?: boolean } } | null>("auth_get_state", null),
-      quiet<{ status?: string }>("effective_model_status", {}),
+      quiet<ModelStatus>("effective_model_status", {}),
       quiet<{ status?: string }>("llm_model_status", {}),
     ]);
     const recommended = { ...fallback.recommended, ...(raw?.recommended ?? {}) };
@@ -471,6 +475,7 @@ function loadSetup(): Promise<void> {
       },
       localLlm: Boolean(auth?.authenticated && auth.capabilities?.localLlm),
       cloudStt: Boolean(auth?.authenticated && auth.capabilities?.cloudStt),
+      dictModel: knownEngine(dict.model) ?? savedEngine(),
       dictReady: dict.status === "ready",
       llmReady: llm.status === "ready",
     };
@@ -535,24 +540,32 @@ function wireSetup(): void {
     nextBtn.focus();
   });
   specs.setup = {
-    ready: () => setup !== null,
+    ready: () => setup !== null && !savingEngine,
     label: () => { const need = needsDownload(); return need.dictation || need.cleanup ? "Download models" : "Continue"; },
     enter: () => { void loadSetup(); },
-    next: () => {
+    next: async () => {
       if (!setup) return;
       const shown = shownEngine();
-      // Saved only when the user picked it, or when nothing was saved before.
+      // The download command reads persisted settings. A pending or rejected
+      // engine change must never trigger a download for the previous model.
       if ((pickedEngine || !savedEngine()) && current && shown.engine !== current.stt_engine) {
         const engine = shown.engine;
-        void saveChange(s => { s.stt_engine = engine; }, { quiet: true });
+        savingEngine = true;
+        renderNav();
+        const saved = await saveChange(s => { s.stt_engine = engine; });
+        savingEngine = false;
+        renderNav();
+        if (!saved || STEPS[step] !== "setup" || shownEngine().engine !== engine) return;
+        setup.dictModel = engine;
+        setup.dictReady = shown.ready;
       }
       const need = needsDownload();
       // The switch decides the mode whether or not the model is already on disk.
       if ($<HTMLInputElement>("setup-cleanup").checked) void saveChange(s => { s.polish_mode = "local_llm"; }, { quiet: true });
       planDownloads([
-        { id: "dictation", title: "Dictation", name: shown.label, size: shown.size_mb * MB, state: need.dictation ? "waiting" : "ready" },
+        { id: "dictation", model: shown.engine, title: "Dictation", name: shown.label, size: shown.size_mb * MB, state: need.dictation ? "waiting" : "ready" },
         ...(need.cleanup || (setup.llmReady && $<HTMLInputElement>("setup-cleanup").checked)
-          ? [{ id: "cleanup" as const, title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: (need.cleanup ? "waiting" : "ready") as DownloadState }]
+          ? [{ id: "cleanup" as const, model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: (need.cleanup ? "waiting" : "ready") as DownloadState }]
           : []),
       ]);
       go(step + 1);
@@ -565,6 +578,7 @@ function wireSetup(): void {
 type DownloadState = "waiting" | "downloading" | "ready" | "error";
 interface Download {
   id: "dictation" | "cleanup";
+  model: string;
   title: string;
   name: string;
   size: number;
@@ -575,25 +589,29 @@ interface Download {
   message?: string;
   meter?: RateMeter;
 }
-interface ProgressPayload { pct?: number; bytes?: number; total?: number; model?: string }
+interface ProgressPayload { pct?: number; bytes?: number; total?: number; model?: string; done?: boolean }
 
 let downloads: Download[] = [];
 let active: Download | null = null;
+let progressRevision = 0;
 let planned = false;
 
 function planDownloads(list: Download[]): void {
+  active = null;
   downloads = list.map(item => ({ ...item, meter: createRateMeter() }));
   planned = true;
   $("dl-list").innerHTML = downloads.map(item => `
     <li class="dl-row" data-model="${item.id}">
-      <div class="dl-head"><strong>${item.title}</strong><span class="dl-name">${item.name}</span><span class="dl-pct tabular"></span><span class="dl-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg></span></div>
-      <div class="dl-bar" role="progressbar" aria-label="${item.title} download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+      <div class="dl-head"><strong>${item.title}</strong><span class="dl-name" id="dl-${item.id}-name"></span><span class="dl-pct tabular"></span><span class="dl-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg></span></div>
+      <div class="dl-bar" role="progressbar" aria-label="${item.title} download" aria-describedby="dl-${item.id}-name" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
       <div class="dl-meta tabular"><span class="dl-bytes"></span><span class="dl-speed"></span><span class="dl-eta"></span></div>
-      <button type="button" class="dl-retry" hidden>Retry</button>
+      <button type="button" class="dl-retry" aria-label="Retry ${item.id} download" aria-describedby="dl-${item.id}-name" hidden>Retry</button>
     </li>`).join("");
   downloads.forEach(item => {
+    row(item).querySelector(".dl-name")!.textContent = item.name;
     row(item).querySelector(".dl-retry")!.addEventListener("click", () => {
       item.state = "waiting"; item.message = undefined; item.meter = createRateMeter();
+      item.bytes = item.pct = item.total = undefined;
       renderDownload(item);
       if (!active) startNext();
     });
@@ -615,10 +633,14 @@ function renderDownload(item: Download): void {
   bar.setAttribute("aria-valuenow", String(pct));
   bar.querySelector<HTMLElement>("span")!.style.width = `${pct}%`;
   const now = item.state === "ready" ? total : item.bytes ?? 0;
-  el.querySelector(".dl-bytes")!.textContent = item.state === "waiting" ? `Waiting, ${formatBytes(total)}` : formatBytesPair(now, total);
+  el.querySelector(".dl-bytes")!.textContent = item.state === "waiting" ? `Waiting, ${formatBytes(total)}`
+    : item.state === "downloading" && item.pct && item.bytes === undefined ? `${formatBytes(total)} total` : formatBytesPair(now, total);
   const downloading = item.state === "downloading";
   el.querySelector(".dl-speed")!.textContent = downloading ? formatSpeed(item.meter?.speed() ?? null) : "";
-  el.querySelector(".dl-eta")!.textContent = downloading
+  const eta = el.querySelector(".dl-eta")!;
+  if (item.state === "error") eta.setAttribute("role", "alert");
+  else eta.removeAttribute("role");
+  eta.textContent = downloading
     ? formatEta(item.meter?.secondsLeft(item.bytes ?? 0, total) ?? null)
     : item.state === "ready" ? "Ready" : item.state === "error" ? item.message ?? "Download failed." : "";
   el.querySelector<HTMLElement>(".dl-retry")!.hidden = item.state !== "error";
@@ -629,11 +651,13 @@ async function startNext(): Promise<void> {
   active = downloads.find(item => item.state === "waiting") ?? null;
   if (!active) return;
   const item = active;
+  ++progressRevision;
   item.state = "downloading";
   renderDownload(item);
   try {
     await invoke(item.id === "dictation" ? "start_effective_model_download" : "start_llm_download");
   } catch (e) {
+    if (item !== active) return;
     item.state = "error"; item.message = `Could not start: ${uiError(e)}`;
     renderDownload(item);
     active = null;
@@ -641,29 +665,26 @@ async function startNext(): Promise<void> {
   }
 }
 
-/** Which row a progress payload belongs to. Untagged payloads go to the active
- * download: they run one at a time, so there is never more than one. */
-function targetOf(payload: ProgressPayload): Download | null {
-  const model = payload.model?.toLowerCase() ?? "";
-  if (/llm|qwen|polish|cleanup/.test(model)) return downloads.find(item => item.id === "cleanup") ?? null;
-  if (/parakeet|canary|stt|speech|dictation/.test(model)) return downloads.find(item => item.id === "dictation") ?? null;
-  return active ?? downloads.find(item => item.state === "downloading") ?? null;
+/** Downloads run in order. Never let a notification for another build or a
+ * previous row advance the queue. Legacy events did not carry a model key. */
+function targetOf(payload: { model?: string }): Download | null {
+  return active && (!payload.model || payload.model === active.model) ? active : null;
 }
 
 function applyProgress(payload: ProgressPayload): void {
   const item = targetOf(payload);
-  if (!item || item.state === "ready") return;
-  if (item.state === "waiting" || item.state === "error") { item.state = "downloading"; active ??= item; }
+  if (!item) return;
+  ++progressRevision;
   if (typeof payload.total === "number" && payload.total > 0) item.total = payload.total;
   if (typeof payload.bytes === "number") { item.bytes = payload.bytes; item.meter?.sample(payload.bytes, Date.now()); }
   if (typeof payload.pct === "number") item.pct = payload.pct;
   renderDownload(item);
 }
 
-function finishActive(state: "ready" | "error", message?: string): void {
-  const item = active ?? downloads.find(entry => entry.state === "downloading");
+function finishActive(state: "ready" | "error", payload: { model?: string; message?: string }): void {
+  const item = targetOf(payload);
   if (!item) return;
-  item.state = state; item.message = message;
+  item.state = state; item.message = payload.message;
   if (state === "ready" && setup) { if (item.id === "dictation") setup.dictReady = true; else setup.llmReady = true; }
   renderDownload(item);
   active = null;
@@ -671,23 +692,38 @@ function finishActive(state: "ready" | "error", message?: string): void {
 }
 
 async function catchUp(): Promise<void> {
+  if (!active) return;
+  const revision = progressRevision;
   const status = await quiet<unknown>("model_download_status", null);
+  // A retry or a live update may have overtaken this snapshot.
+  if (revision !== progressRevision) return;
   const entries = Array.isArray(status) ? status
     : status && typeof status === "object" && Array.isArray((status as { downloads?: unknown }).downloads) ? (status as { downloads: unknown[] }).downloads
     : status ? [status] : [];
-  for (const entry of entries) if (entry && typeof entry === "object") applyProgress(entry as ProgressPayload);
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const snapshot = entry as ProgressPayload;
+    if (!targetOf(snapshot)) continue;
+    applyProgress(snapshot);
+    if (snapshot.done) finishActive("ready", snapshot);
+    break;
+  }
 }
 
 async function planFromStatus(): Promise<void> {
   // Resumed straight onto this step (after a restart): rebuild the plan from
   // what is on disk, and resume anything not yet downloaded.
   const [dict, llm] = await Promise.all([
-    quiet<{ status?: string }>("effective_model_status", {}),
+    quiet<ModelStatus>("effective_model_status", {}),
     quiet<{ status?: string }>("llm_model_status", {}),
   ]);
-  const engine = current?.stt_engine && ENGINES[current.stt_engine] ? current.stt_engine : "parakeet_int8";
-  const list: Download[] = [{ id: "dictation", title: "Dictation", name: ENGINES[engine].label, size: ENGINES[engine].size_mb * MB, state: dict.status === "ready" ? "ready" : "waiting" }];
-  if (current?.polish_mode === "local_llm") list.push({ id: "cleanup", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: llm.status === "ready" ? "ready" : "waiting" });
+  const engine = knownEngine(dict.model) ?? savedEngine() ?? "parakeet_int8";
+  const list: Download[] = [{
+    id: "dictation", model: engine, title: "Dictation", name: ENGINES[engine].label,
+    size: ENGINES[engine].size_mb * MB, state: dict.status === "ready" ? "ready" : "waiting",
+    pct: dict.status === "downloading" ? dict.pct : undefined,
+  }];
+  if (current?.polish_mode === "local_llm") list.push({ id: "cleanup", model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: llm.status === "ready" ? "ready" : "waiting" });
   if (!planned) planDownloads(list);
 }
 
@@ -702,8 +738,8 @@ async function listenDownloads(): Promise<void> {
   try {
     await Promise.all([
       listen<ProgressPayload>("model-progress", event => applyProgress(event.payload ?? {})),
-      listen("model-download-done", () => finishActive("ready")),
-      listen<{ message?: string }>("model-download-error", event => finishActive("error", event.payload?.message ?? "Download failed.")),
+      listen<{ model?: string }>("model-download-done", event => finishActive("ready", event.payload ?? {})),
+      listen<{ model?: string; message?: string }>("model-download-error", event => finishActive("error", event.payload ?? {})),
     ]);
   } catch (e) { console.warn("keebye onboarding: download events unavailable", e); }
 }

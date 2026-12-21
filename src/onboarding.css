@@ -197,7 +197,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .dl-meta .dl-eta { margin-left: auto; }
 .dl-meta span:empty { display: none; }
 .dl-row[data-state="ready"] .dl-eta { color: var(--accent); font-weight: 600; }
-.dl-row[data-state="error"] .dl-eta { color: var(--error); }
+.dl-row[data-state="error"] .dl-eta { color: var(--error); min-width: 0; overflow-wrap: anywhere; }
+.dl-row[data-state="error"] .dl-bytes { flex-shrink: 0; }
 .dl-row[data-state="error"] .dl-bar span { background: var(--error); box-shadow: none; }
 .dl-row[data-state="waiting"] .dl-pct { color: var(--faint); }
 .dl-retry { margin-top: 12px; border-radius: 999px; }

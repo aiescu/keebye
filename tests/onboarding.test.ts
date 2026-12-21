@@ -319,6 +319,139 @@ describe("first dictation", () => {
 });
 
 describe("setup and downloads", () => {
+  const december = "parakeet_int8_202612";
+  async function resume(engine = december, step = 5) {
+    perms = { microphone: true, accessibility: true };
+    backend.stt_engine = engine; backend.onboarding_step = step;
+    await boot();
+  }
+
+  it("keeps the saved December build on setup without changing the machine recommendation", async () => {
+    overrides.effective_model_status = () => ({ status: "error", model: december });
+    await resume(december, 4);
+    expect($("#setup-dictation-label").textContent).toMatch(/Parakeet.*Dec.*2026/);
+    expect($("#setup-dictation-size").textContent).toBe("630 MB");
+    expect($("#setup-use-recommended").hidden).toBe(false);
+    expect(calls).not.toContain("start_effective_model_download");
+    await clickNext();
+    expect($('[data-model="dictation"] .dl-name').textContent).toMatch(/Dec.*2026/);
+    expect(writes.every(s => s.stt_engine === december)).toBe(true);
+    expect(calls).toContain("start_effective_model_download");
+  });
+
+  it("waits for the new selection to be saved before starting its download", async () => {
+    await resume(december, 4);
+    let finish!: () => void;
+    const saved = new Promise<void>(resolve => { finish = resolve; });
+    overrides.set_settings = async args => {
+      await saved;
+      backend = structuredClone((args as { new: typeof backend }).new);
+    };
+    $("#setup-use-recommended").click(); await clickNext();
+    expect(calls).not.toContain("start_effective_model_download");
+    finish(); await settle();
+    expect(backend.stt_engine).toBe("parakeet_int8");
+    expect(calls).toContain("start_effective_model_download");
+  });
+
+  it("does not download the previous build when a selection change fails", async () => {
+    await resume(december, 4);
+    overrides.set_settings = () => { throw "Settings conflict: changed elsewhere"; };
+    $("#setup-use-recommended").click(); await clickNext();
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(visibleStep()).toBe("setup");
+    expect($("#ob-note").textContent).toContain("Could not save");
+    expect(next().disabled).toBe(false);
+  });
+
+  it("resumes the December model without accepting progress or completion from another build", async () => {
+    overrides.effective_model_status = () => ({ status: "downloading", model: december, pct: 26 });
+    overrides.model_download_status = () => ({ model: "parakeet_int8", pct: 87, bytes: 554 * MB, total: 640 * MB });
+    await resume();
+    const row = $('[data-model="dictation"]');
+    expect(row.querySelector(".dl-name")!.textContent).toMatch(/Dec.*2026/);
+    expect(row.querySelector(".dl-pct")!.textContent).toBe("26%");
+    expect(row.querySelector(".dl-bytes")!.textContent).toContain("630 MB");
+    events["model-progress"]({ payload: { model: december, pct: 50, bytes: 330 * MB, total: 660 * MB } });
+    for (const model of ["parakeet_int8", "parakeet_fp32", "unknown", "local_llm"]) {
+      events["model-progress"]({ payload: { model, pct: 92 } });
+      events["model-download-error"]({ payload: { model, message: "Other download failed" } });
+      events["model-download-done"]({ payload: { model } });
+    }
+    expect(row.dataset.state).toBe("downloading");
+    expect(row.querySelector(".dl-pct")!.textContent).toBe("50%");
+    expect(row.querySelector(".dl-bytes")!.textContent).toBe("330 MB of 660 MB");
+    events["model-download-error"]({ payload: { model: december, message: "Disk full" } });
+    events["model-progress"]({ payload: { model: december, pct: 52 } });
+    expect(row.dataset.state).toBe("error");
+    expect(row.querySelector(".dl-eta")!.textContent).toContain("Disk full");
+    const retry = row.querySelector<HTMLButtonElement>(".dl-retry")!;
+    expect(retry.hidden).toBe(false);
+    expect(retry.getAttribute("aria-label")).toMatch(/Retry dictation/i);
+    retry.click(); await settle();
+    expect(row.dataset.state).toBe("downloading");
+    expect(row.querySelector(".dl-pct")!.textContent).toBe("0%");
+    expect(retry.hidden).toBe(true);
+    events["model-download-done"]({ payload: { model: december } });
+    expect(row.dataset.state).toBe("ready");
+    expect(row.querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow")).toBe("100");
+  });
+
+  it("resumes a ready December model without requesting another download", async () => {
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    await resume();
+    expect($('[data-model="dictation"] .dl-name').textContent).toMatch(/Dec.*2026/);
+    expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(writes).toHaveLength(0);
+  });
+
+  it("a delayed catch-up cannot replace more recent progress for the same model", async () => {
+    let reply!: (result: unknown) => void;
+    overrides.model_download_status = () => new Promise(resolve => { reply = resolve; });
+    await resume();
+    events["model-progress"]({ payload: { model: december, pct: 60, bytes: 396 * MB, total: 660 * MB } });
+    reply({ model: december, pct: 50, bytes: 330 * MB, total: 660 * MB });
+    await settle();
+    expect($('[data-model="dictation"] .dl-pct').textContent).toBe("60%");
+    expect($('[data-model="dictation"] .dl-bytes').textContent).toBe("396 MB of 660 MB");
+  });
+
+  it("recovers a matching completion missed before the download step opened", async () => {
+    overrides.effective_model_status = () => ({ status: "downloading", model: december, pct: 95 });
+    overrides.model_download_status = () => ({ model: december, pct: 100, done: true });
+    await resume();
+    expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+  });
+
+  it("ignores duplicate dictation completion while the cleanup model is downloading", async () => {
+    backend.polish_mode = "local_llm";
+    await resume();
+    events["model-download-done"]({ payload: { model: december } }); await settle();
+    events["model-download-done"]({ payload: { model: december } });
+    events["model-download-error"]({ payload: { model: december, message: "Late error" } });
+    expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+    expect($('[data-model="cleanup"]').dataset.state).toBe("downloading");
+    events["model-download-done"]({ payload: { model: "local_llm" } });
+    expect($('[data-model="cleanup"]').dataset.state).toBe("ready");
+  });
+
+  it.each(["canary", "cloud"])("tracks the effective Free model without replacing saved %s on setup or resume", async saved => {
+    overrides.effective_model_status = () => ({ status: "error", model: "parakeet_int8" });
+    await resume(saved, 4);
+    expect($("#setup-dictation-size").textContent).toBe("640 MB");
+    await clickNext();
+    expect(backend.stt_engine).toBe(saved);
+    events["model-download-done"]({ payload: { model: saved } });
+    expect($('[data-model="dictation"]').dataset.state).toBe("downloading");
+    events["model-download-done"]({ payload: { model: "parakeet_int8" } });
+    expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+    vi.resetModules(); document.documentElement.innerHTML = html;
+    await resume(saved);
+    expect($('[data-model="dictation"] .dl-name').textContent).toContain("Parakeet");
+    expect(backend.stt_engine).toBe(saved);
+  });
+
   it("explains the audio transfer for a saved cloud choice", async () => {
     backend.stt_engine = "cloud";
     backend.onboarding_step = 4;
