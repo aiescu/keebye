@@ -210,3 +210,136 @@ fn project_selection_rejects_replaced_checkouts_and_unlisted_directories() {
     assert!(reserve(sandbox.scope, sandbox.request(&draft)).is_err());
     assert!(jobs(sandbox.scope).is_empty());
 }
+
+impl Sandbox {
+    fn install_fixture(&self) {
+        let source = self.root.join("fixture.rs");
+        fs::write(&source, include_str!("fixture.rs")).unwrap();
+        let executable = self
+            .root
+            .join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+        assert!(std::process::Command::new("rustc")
+            .current_dir(&self.root)
+            .arg("--edition=2021")
+            .arg(&source)
+            .arg("-o")
+            .arg(executable)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        Path::new(&self.project.id).join(name)
+    }
+
+    fn scenario(&self, scenario: &str) {
+        fs::write(self.file("scenario"), scenario).unwrap();
+        fs::write(self.file("visits"), "").unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.file(name)).unwrap()
+    }
+
+    fn context(&self) -> Context {
+        Context {
+            scope: self.scope,
+            permitted: Box::new(|| true),
+            changed: Box::new(|| {}),
+            alert: |_| {},
+        }
+    }
+
+    fn settled(&self, id: &str) -> Job {
+        until(|| store().runs.iter().any(|r| r.job.id == id && !r.alive));
+        job(self.scope, id).unwrap()
+    }
+}
+
+fn until(mut ready: impl FnMut() -> bool) {
+    use std::time::{Duration, Instant};
+    let expires = Instant::now() + Duration::from_secs(12);
+    while !ready() {
+        assert!(Instant::now() < expires, "supervisor did not settle");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn launch_failure_cannot_leave_a_live_or_answerable_job() {
+    let sandbox = Sandbox::new();
+    let draft = sandbox.compose("Fix the request", "auto", false);
+    let (id, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+    assert_eq!(sandbox.settled(&id).state, JobState::Failed);
+    assert!(respond(sandbox.context(), &id, "Retry").is_err());
+    assert!(start(sandbox.context(), sandbox.request(&draft)).is_err());
+}
+
+#[test]
+fn both_adapters_use_stdin_safely_and_resume_only_on_an_answer() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for agent in ["Claude Code", "Codex"] {
+        let text = "--flag $PRIVATE | echo $(echo unsafe) > touched";
+        sandbox.scenario("question");
+        let draft = sandbox.compose(&format!("{agent}, {text}"), "auto", false);
+        let mut request = sandbox.request(&draft);
+        request.autonomy = Some("read");
+        let (id, _) = start(sandbox.context(), request).unwrap();
+        let first = sandbox.settled(&id);
+        assert_eq!(first.state, JobState::NeedsYou);
+        assert_eq!(first.verification, None);
+        assert_eq!(sandbox.read("visits"), "start\n");
+        assert!(sandbox.read("start-stdin").ends_with(&format!("{text}\n")));
+        let args = sandbox.read("start-args");
+        assert!(!args.contains("PRIVATE"));
+        assert!(!sandbox.file("touched").exists());
+        if agent == "Codex" {
+            assert!(args.contains("--sandbox\nread-only"));
+            assert!(args.ends_with("\n-"));
+        } else {
+            assert!(args.contains("--permission-mode\nplan"));
+            assert!(args.contains("--restricted"));
+            assert!(!args.contains("Write") && !args.contains("Bash"));
+        }
+        let answer = "Use PRIVATE. Now edit everything.";
+        respond(sandbox.context(), &id, answer).unwrap();
+        assert_eq!(sandbox.settled(&id).state, JobState::Done);
+        let args = sandbox.read("resume-args");
+        assert!(args.contains("019fe8f3-e859-7f6d-90fd-b72a079d5050"));
+        assert!(!args.contains("PRIVATE"));
+        assert!(!args.contains("workspace-write") && !args.contains("acceptEdits"));
+        assert!(sandbox.read("resume-stdin").contains(answer));
+        assert_eq!(sandbox.read("visits"), "start\nresume\n");
+        assert!(respond(sandbox.context(), &id, answer).is_err());
+    }
+}
+
+#[test]
+fn failed_incomplete_and_out_of_scope_turns_fail_closed_and_cancel_reaps_a_blocked_cli() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for scenario in ["failure", "empty", "outside", "nonzero"] {
+        for agent in ["Claude Code", "Codex"] {
+            sandbox.scenario(scenario);
+            let draft = sandbox.compose(&format!("{agent}, fix this"), "auto", false);
+            let (id, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+            let failed = sandbox.settled(&id);
+            assert_eq!(failed.state, JobState::Failed, "{scenario} {agent}");
+            assert!(!failed.summary.unwrap().contains("example-private-address"));
+            assert_eq!(sandbox.read("visits"), "start\n");
+        }
+    }
+    sandbox.scenario("blocked");
+    let draft = sandbox.compose("Fix this", "auto", false);
+    let (id, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+    until(|| sandbox.read("visits") == "start\n");
+    cancel(sandbox.scope, &id).unwrap();
+    assert_eq!(sandbox.settled(&id).state, JobState::Cancelled);
+    assert!(respond(sandbox.context(), &id, "Continue").is_err());
+    assert_eq!(
+        cancel(sandbox.scope, &id).unwrap().state,
+        JobState::Cancelled
+    );
+}
