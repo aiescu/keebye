@@ -1,13 +1,13 @@
-//! Voice tasks: the decisions Keebye makes around a task it hands to the
-//! owner's local Factory. The contract is `docs/voice-tasks.md`; the HTTP side
-//! is `src-tauri/src/factory_tasks.rs`.
+//! Project hints, job state and shared data for coding task review.
+//! The desktop client composes a draft in `src-tauri/src/factory_tasks.rs`.
+//! The local runner validates the chosen checkout and permissions at start.
 //!
 //! Three decisions live here, all pure.
 //!
-//! **Which project was meant** ([`project_hint`]). Before composing, Keebye
-//! offers the Factory a guess, in this order: a project named in the speech,
+//! **Which project was meant** ([`project_hint`]). Keebye suggests a project
+//! for review. In order of preference it uses a project named in the speech,
 //! the folder the focused terminal is in, the last project a task was started
-//! in. The guess is a hint and the Factory decides, so every rule below
+//! in. The user can change it before starting, and every rule below
 //! prefers no hint over a wrong one:
 //!
 //! - Speech is compared on a normalised key (lower case, letters and digits
@@ -32,10 +32,10 @@
 //!   terminal in `~/code/keebye/src-tauri` finds `keebye` without touching the
 //!   disk. Everyday names are tried last: `~/keebye/docs` is `keebye` even
 //!   when a `docs` project exists.
-//! - The last project is offered only while the Factory still lists it.
+//! - The last project is offered only while it is still available.
 //!
-//! **Whether to ask twice** ([`needs_second_confirmation`]): a task that would
-//! do more than the user's cap (`read < edit < edit_pr`).
+//! **Legacy cap comparison** ([`needs_second_confirmation`]) is preserved for
+//! callers of the earlier contract. The desktop runner enforces its own checks.
 //!
 //! **Whether to keep asking for status** ([`should_poll`]): only while a job
 //! is queued, running or waiting for the user.
@@ -49,29 +49,27 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
-/// A project the Factory can start a task in.
+/// A project available for review.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
 }
 
-/// What the Factory composed from a spoken task. Nothing has started.
+/// A draft for review. Nothing has started.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub draft_id: String,
-    /// `None` when the Factory could not choose a project.
+    /// `None` when the user still needs to choose a project.
     pub project: Option<Project>,
-    /// Who would do the task. `None` when the Factory could not pick a
-    /// role (it sends `null`): such a draft cannot be started, and `start`
-    /// answers 409 for it. Sent on to the dashboard as it came.
+    /// The chosen coding agent. Older drafts can omit it or send `null`.
     #[serde(default)]
     pub specialist: Option<String>,
     pub task: String,
     #[serde(default)]
     pub label: String,
-    /// `read`, `edit` or `edit_pr`: the most this task would do. Kept as the
-    /// Factory sent it; [`needs_second_confirmation`] ranks it.
+    /// Suggested review level. The desktop runner treats `edit_pr` as an
+    /// edit requiring extra review. It never grants publication rights.
     pub autonomy: String,
     /// A clarifying question, or `None`.
     pub question: Option<String>,
@@ -148,8 +146,9 @@ fn autonomy_rank(level: &str) -> u8 {
     }
 }
 
-/// Whether a task that would do `task_autonomy` needs a second confirmation
-/// under the user's `cap` (`read < edit < edit_pr`).
+/// Compare legacy levels under a user's `cap` (`read < edit < edit_pr`).
+/// The desktop runner independently checks both draft and edited prompt,
+/// and requires confirmation for an `edit_pr` request even at the highest cap.
 pub fn needs_second_confirmation(task_autonomy: &str, cap: &str) -> bool {
     autonomy_rank(task_autonomy) > autonomy_rank(cap)
 }
@@ -397,7 +396,7 @@ fn folder_project(cwd: &Path, projects: &[Project]) -> Option<String> {
 /// Keebye's guess at the project a spoken task is for, as a project id: a
 /// project named in `spoken`, else the project `cwd` (the focused terminal's
 /// folder) sits in, else `last` (the project of the last task started) while
-/// the Factory still lists it. `None` when nothing points at one project.
+/// it is still listed. `None` when nothing points at one project.
 pub fn project_hint(
     spoken: &str,
     projects: &[Project],
@@ -895,8 +894,7 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_the_factory_could_not_pick_a_specialist_for_still_parses() {
-        // What the real Factory sends when no role fits.
+    fn a_legacy_draft_with_no_specialist_still_parses() {
         let json = r#"{"draft_id": "d3", "project": {"id": "p1", "name": "keebye"},
             "specialist": null, "task": "do the thing", "label": "keebye",
             "autonomy": "read", "question": null}"#;

@@ -7,8 +7,8 @@
 //!
 //! - [`route`]: where a recording's transcript goes. It is called once, when
 //!   the recording starts, and the session keeps the result: a plain dictation
-//!   answers the question that was waiting at that moment, a Send to Factory
-//!   gesture never does, and a question that arrives mid-recording has to wait
+//!   answers the question that was waiting at that moment, an explicit draft
+//!   shortcut never does, and a question that arrives mid-recording has to wait
 //!   for the next one. A question takes a recording only once it has been
 //!   showing for [`MIN_SHOWN_MS`]: a key already on its way down when the
 //!   question appeared was a dictation, and must not be captured by it.
@@ -81,7 +81,7 @@ pub enum Destination {
     /// Paste into the focused app.
     #[default]
     Paste,
-    /// Hand to the local Factory.
+    /// Hand the draft to the configured desktop app or coding task review.
     Factory,
     /// Return to the agent that asked this question. Nothing is pasted.
     Answer(QuestionId),

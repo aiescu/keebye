@@ -214,7 +214,7 @@ struct NoDispatcher;
 
 impl Dispatcher for NoDispatcher {
     fn dispatch(&mut self, _text: &str, _history_enabled_at_start: bool) -> Result<String, String> {
-        Err("Send to Factory is not available".to_string())
+        Err("Draft handoff is unavailable. Check your destination in Settings.".to_string())
     }
 }
 
@@ -261,7 +261,7 @@ impl Answerer for NoAnswerer {
 pub trait Ui {
     fn set_state(&mut self, s: PillState);
     fn error(&mut self, msg: &str);
-    /// A brief, non-error confirmation (e.g. "Sent to Factory ✓").
+    /// A brief confirmation such as "Review your draft in Keebye".
     fn notice(&mut self, _msg: &str) {}
     /// The end of what has been heard so far in the recording in flight, to
     /// show while it goes on. An empty `text` takes the preview away.
@@ -798,9 +798,8 @@ where
                 // the user's own entries, which win.
                 let dictionaried =
                     lexicon::apply(&dictionaried, &ctx.dictionary, ctx.terminal.is_some());
-                // Only a dictation is typed into the terminal; an idea sent to
-                // Factory, or an answer to an agent, stays the sentence it was
-                // spoken as.
+                // Only a plain dictation can become a terminal command.
+                // Drafts and answers keep their original wording.
                 match ctx
                     .terminal
                     .as_ref()
@@ -2522,14 +2521,14 @@ mod tests {
         let (mut s, sent) = factory_session(
             FakeStt::ok("hello world"),
             dict("world", "World"),
-            Ok("Sent to Factory ✓".to_string()),
+            Ok("Review your draft in Keebye".to_string()),
         );
         s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
         s.handle_for(Cmd::StopAndInsert, Gesture::Dictate);
 
         assert_eq!(*sent.lock().unwrap(), vec!["Hello World.".to_string()]);
         assert!(s.injector.injected.is_empty(), "nothing is pasted");
-        assert_eq!(s.ui.notices, vec!["Sent to Factory ✓".to_string()]);
+        assert_eq!(s.ui.notices, vec!["Review your draft in Keebye"]);
         assert!(s.ui.errors.is_empty());
         assert_eq!(
             s.ui.states,
@@ -2547,7 +2546,7 @@ mod tests {
         let (mut s, sent) = factory_session(
             FakeStt::ok("an idea"),
             vec![],
-            Err("Factory isn't running. Start it with: factory start".to_string()),
+            Err("Factory is off or its destination changed.".to_string()),
         );
         s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
         s.handle(Cmd::StopAndInsert);
@@ -2556,7 +2555,7 @@ mod tests {
         assert!(s.injector.injected.is_empty());
         assert_eq!(
             s.ui.errors,
-            vec!["Factory isn't running. Start it with: factory start".to_string()]
+            vec!["Factory is off or its destination changed."]
         );
         assert!(s.ui.notices.is_empty());
         assert_eq!(s.state(), PillState::Idle);

@@ -1,4 +1,4 @@
-//! What Keebye says out loud when an AI Factory task settles (the
+//! What Keebye says out loud when a coding task settles (the
 //! `task_voice_alerts` setting).
 //!
 //! Only a run that ends on its own is announced: Running to Done, Needs you

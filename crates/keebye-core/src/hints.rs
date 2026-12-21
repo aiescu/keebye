@@ -3,7 +3,7 @@
 //! A speech model has never seen the name of the project in front of the
 //! user. It writes "geek bye" for `geek-bye` and "Keeby" for `keebye`. The
 //! app does know those names: the folder the focused terminal is working in,
-//! its git branch, and (later) the owner's Factory projects. [`names`] turns
+//! its git branch and any extra project names supplied by the caller. [`names`] turns
 //! them into a short list, and [`apply`] rewrites a run of one to three
 //! spoken words to a name on that list.
 //!
@@ -124,7 +124,7 @@ pub struct Hint {
 }
 
 impl Hint {
-    /// A project's name (a repository folder, a Factory project).
+    /// A project's name, often taken from its repository folder.
     pub fn project(text: &str) -> Hint {
         Hint {
             text: text.to_string(),
@@ -170,13 +170,12 @@ fn eligible(name: &str) -> bool {
 /// `projects` are folder names (the repository the terminal is in, and the
 /// repository a worktree belongs to). `branch` is the current git branch; it
 /// is split into its words, because a branch is spoken a word at a time.
-/// `factory` is where the owner's Factory project names go; the app does not
-/// read them yet and passes an empty slice.
+/// `extra_projects` optionally supplies additional project names.
 ///
 /// Names that are too short or too ordinary are dropped, as are repeats, and
 /// the list stops at [`MAX_NAMES`]. Branch words come last so they are the
 /// first to go.
-pub fn names(projects: &[String], branch: Option<&str>, factory: &[String]) -> Vec<Hint> {
+pub fn names(projects: &[String], branch: Option<&str>, extra_projects: &[String]) -> Vec<Hint> {
     let branch_words = branch
         .into_iter()
         .flat_map(|b| b.split(|c: char| !c.is_alphanumeric()))
@@ -185,7 +184,7 @@ pub fn names(projects: &[String], branch: Option<&str>, factory: &[String]) -> V
     let mut out = Vec::new();
     for hint in projects
         .iter()
-        .chain(factory)
+        .chain(extra_projects)
         .map(|n| Hint::project(n.trim()))
         .chain(branch_words)
     {
@@ -508,7 +507,7 @@ mod tests {
     // -- which names are hints ----------------------------------------------
 
     #[test]
-    fn names_come_from_the_folder_factory_and_the_words_of_the_branch() {
+    fn names_come_from_folders_extra_projects_and_the_words_of_the_branch() {
         let names = names(
             &list(&["geek-bye"]),
             Some("fix/overlay-click-through-desync"),
