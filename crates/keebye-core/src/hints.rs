@@ -87,7 +87,7 @@ const COMMON: &[&str] = &[
     "stable", "legacy", "backup", "archive", "scratch", "sandbox", "example", "examples",
     "sample", "samples", "demo", "tests", "test", "testing", "notes", "note", "docs",
     "document", "documents", "project", "projects", "code", "source", "sources", "build",
-    "builds", "tools", "tool", "utils", "common", "shared", "config", "settings", "default",
+    "builds", "tools", "tool", "utils", "common", "shared", "config", "settings", "default", "factory",
     "data", "files", "file", "images", "image", "assets", "public", "private", "personal",
     "website", "site", "server", "client", "backend", "frontend", "mobile", "desktop",
     "android", "windows", "linux", "service", "services", "system", "library", "package",
@@ -529,7 +529,7 @@ mod tests {
     #[test]
     fn ordinary_short_and_numeric_names_are_not_hints() {
         for name in [
-            "notes", "test", "Tests", "main", "docs", "app", "v2", "2024", "12345",
+            "notes", "test", "Tests", "Factory", "main", "docs", "app", "v2", "2024", "12345",
         ] {
             assert!(
                 names(&list(&[name]), Some(name), &list(&[name])).is_empty(),

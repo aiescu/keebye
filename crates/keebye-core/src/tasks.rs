@@ -17,7 +17,8 @@
 //! - A near miss counts only for keys of six characters or more that start
 //!   with the same letter, within one edit (two from twelve characters). So
 //!   "keeby" finds `keebye`, and "key buy" (three edits away) does not. A
-//!   project's id is matched too, but only exactly.
+//!   project's id is matched too, but only exactly. A short prefix on a
+//!   common noun also requires an exact match ("my note" vs `my-notes`).
 //! - A project whose name is an everyday word ("test", "notes", "docs") is
 //!   only taken as named when the speech points at it: "in notes", "the docs
 //!   project". Otherwise "add a test for the pill" would pick a project called
@@ -306,11 +307,22 @@ fn window_score(
     if !loose || max == 0 || is_everyday(project_key) || is_everyday(window) {
         return None;
     }
-    let (w, k): (Vec<char>, Vec<char>) = (window.chars().collect(), project_key.chars().collect());
-    if w.first() != k.first() {
+    if window.chars().next() != project_key.chars().next()
+        || window.chars().count().abs_diff(len) > max
+    {
         return None;
     }
-    edits_within(&w, &k, max).map(|_| (0, len))
+    let (w, k): (Vec<char>, Vec<char>) = (window.chars().collect(), project_key.chars().collect());
+    edits_within(&w, &k, max)?;
+    // With only one or two distinctive letters, a small recognition
+    // error can make an ordinary phrase look like a project. Check the
+    // normalized key so spaces, hyphens and joined spellings agree.
+    let short_prefix = project_key
+        .char_indices()
+        .skip(1)
+        .take(2)
+        .any(|(start, _)| is_everyday(&project_key[start..]));
+    (!short_prefix).then_some((0, len))
 }
 
 /// The one project the speech names, if it names exactly one.
@@ -524,6 +536,48 @@ mod tests {
             project_hint("deploy the observer app", &list, None, None),
             None
         );
+    }
+
+    #[test]
+    fn short_prefixes_on_common_nouns_need_an_exact_project_name() {
+        let list = vec![project("p1", "AI-Factory"), project("p2", "my-notes")];
+        let hint = |spoken: &str| project_hint(spoken, &list, None, None);
+        for spoken in [
+            "Create a factory method.",
+            "Write tests for a factory.",
+            "The AI factor in hiring matters.",
+            "Look up the Air Factory brand.",
+            "Update my note about the parser.",
+        ] {
+            assert_eq!(hint(spoken), None, "{spoken}");
+        }
+        assert_eq!(hint("Open the AI Factory repo.").as_deref(), Some("p1"));
+        assert_eq!(hint("Review my-notes.").as_deref(), Some("p2"));
+        assert_eq!(
+            project_hint(
+                "Create a factory method.",
+                &list,
+                Some(Path::new("projects/my-notes/src")),
+                None,
+            )
+            .as_deref(),
+            Some("p2"),
+        );
+        // A familiar spoken nickname should win over the generic phrase.
+        let mut list = list;
+        list.extend(projects());
+        for (spoken, expected) in [
+            ("Add a factory in Keeby.", "p-keebye"),
+            ("Check the AI factor in geek bie.", "p-geekbye"),
+            ("Update the geek bye backend.", "p-backend"),
+            ("Review aiescu factori.", "p-factory"),
+        ] {
+            assert_eq!(
+                project_hint(spoken, &list, None, None).as_deref(),
+                Some(expected),
+                "{spoken}"
+            );
+        }
     }
 
     #[test]
