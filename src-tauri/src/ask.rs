@@ -62,7 +62,7 @@
 //! whether a card had been displayed long enough at key-down and, if so,
 //! hands that recording's transcript to [`Desk::answer`] instead of pasting it
 //! (see `Answerer` in `keebye_core::session`). A question ends when it is
-//! answered, dismissed from the pill, timed out, or when its caller hangs up;
+//! answered, dismissed from the pill or tray, timed out, or when its caller hangs up;
 //! cancelling a recording does not end it.
 //!
 //! **An answer in flight.** The destination is fixed when the recording
@@ -982,6 +982,7 @@ fn watch_card(app: tauri::AppHandle, shown: u64) {
 fn set_pill_asking(app: &tauri::AppHandle, asking: bool) {
     use std::sync::atomic::Ordering;
     use tauri::Manager;
+    crate::tray::set_question_pending(app, asking);
     let Some(window) = app.get_webview_window(crate::windows::PILL) else {
         return;
     };

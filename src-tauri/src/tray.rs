@@ -8,7 +8,9 @@
 
 use tauri::{
     image::Image,
-    menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
+    menu::{
+        CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItem, MenuItemBuilder, SubmenuBuilder,
+    },
     tray::TrayIconBuilder,
     AppHandle, Emitter, Listener, Manager, Wry,
 };
@@ -35,6 +37,16 @@ const TRAY_LANGUAGES: &[(&str, &str)] = &[
     ("uk", "Ukrainian"),
 ];
 
+/// The pill is deliberately non-activating. Keep the same action available
+/// from the native menu without exposing the question in another window.
+struct DismissQuestion(MenuItem<Wry>);
+
+pub(crate) fn set_question_pending(app: &AppHandle, pending: bool) {
+    if let Some(item) = app.try_state::<DismissQuestion>() {
+        let _ = item.0.set_enabled(pending);
+    }
+}
+
 /// Build the menu-bar tray icon and wire its menu actions.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     // Reflect the live dictation-enabled flag (default on).
@@ -43,6 +55,10 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let enable_item = CheckMenuItemBuilder::with_id("enable_dictation", "Enable Dictation")
         .checked(enabled)
         .build(app)?;
+    let dismiss = MenuItemBuilder::with_id("dismiss_question", "Dismiss Agent Question")
+        .enabled(app.state::<AppState>().ask_desk().pending().is_some())
+        .build(app)?;
+    app.manage(DismissQuestion(dismiss.clone()));
     let recover_item =
         MenuItemBuilder::with_id("recover_last", "Copy Last Dictation").build(app)?;
     let history_item = MenuItemBuilder::with_id("history", "Dictation History…").build(app)?;
@@ -73,6 +89,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .item(&availability_item)
         .item(&enable_item)
+        .item(&dismiss)
         .separator()
         .item(&recover_item)
         .item(&history_item)
@@ -126,6 +143,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 for item in &lang_for_events {
                     let _ = item.set_checked(item.id().as_ref() == id);
                 }
+            }
+            "dismiss_question" => {
+                app.state::<AppState>().ask_desk().dismiss();
             }
             "recover_last" => {
                 // Re-copy the most recent dictation to the clipboard.
