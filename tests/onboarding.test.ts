@@ -209,6 +209,90 @@ describe("permissions polling", () => {
 });
 
 describe("languages and use cases", () => {
+  async function profile(step: number) {
+    perms = { microphone: true, accessibility: true };
+    backend.onboarding_step = step;
+    await boot();
+  }
+
+  it("keeps chosen languages visible across searches and leaves translation off until configured", async () => {
+    backend.languages = ["en", "ro", "zz"];
+    await profile(1);
+    const search = $<HTMLInputElement>("#lang-search");
+    search.value = "French"; search.dispatchEvent(new Event("input"));
+    $('#lang-list input[value="fr"]').click();
+    expect($("#lang-picked").textContent).toMatch(/English.*Romanian.*French/);
+    $('#lang-picked button[data-code="en"]').click();
+    expect($<HTMLInputElement>('#lang-list input[value="en"]').checked).toBe(false);
+    expect($("#lang-hint").textContent).toContain("Canary");
+    await clickNext();
+    expect(backend.languages).toEqual(["ro", "fr", "zz"]);
+    expect(backend.translate_to_english).toBe(false);
+    expect(backend.stt_language).toBe("en");
+    expect(backend.onboarding_step).toBe(2);
+    expect(writes).toHaveLength(1);
+    expect(localStorage.getItem("keebye.onboarding_step")).toBe("2");
+  });
+
+  it("saves an explicit edit and the resume step together and allows retry", async () => {
+    await profile(1);
+    $('#lang-list input[value="ro"]').click();
+    let fail!: (e: Error) => void;
+    overrides.set_settings = () => new Promise((_res, reject) => { fail = reject; });
+    await clickNext();
+    expect(visibleStep()).toBe("languages");
+    expect(next().disabled).toBe(true);
+    expect($<HTMLButtonElement>("#ob-back").disabled).toBe(true);
+    expect($('#lang-list input[value="ro"]').matches(":disabled")).toBe(true);
+    fail(new Error("disk full")); await settle();
+    expect(visibleStep()).toBe("languages");
+    expect($("#ob-note").textContent).toContain("disk full");
+    expect(next().disabled).toBe(false);
+    expect($<HTMLButtonElement>("#ob-back").disabled).toBe(false);
+    expect(backend.onboarding_step).toBe(1);
+    delete overrides.set_settings;
+    await clickNext();
+    expect(backend.languages).toEqual(["en", "ro"]);
+    expect(backend.onboarding_step).toBe(2);
+    expect(visibleStep()).toBe("use");
+  });
+
+  it("retains a custom use and unshown preferences saved elsewhere when choosing a new use", async () => {
+    backend.use_cases = ["write", "other:Résumé"];
+    await profile(2);
+    expect($<HTMLInputElement>("#use-other").value).toBe("Résumé");
+    $('#use-list input[value="agents"]').click();
+    backend.use_cases.push("legacy-custom");
+    backend.history_enabled = false;
+    await clickNext();
+    expect(backend.use_cases).toEqual(["write", "agents", "other:Résumé", "legacy-custom"]);
+    expect(backend.history_enabled).toBe(false);
+    expect(backend.factory_target).toBe(false);
+    expect(backend.onboarding_step).toBe(3);
+  });
+
+  it("does not overwrite a newer language setting if the user left it untouched", async () => {
+    backend.languages = ["ro"];
+    await profile(1);
+    backend.languages = ["de"];
+    await clickNext();
+    expect(backend.languages).toEqual(["de"]);
+    expect(visibleStep()).toBe("use");
+  });
+
+  it("offers an explicit way to skip a failed optional profile edit", async () => {
+    await profile(2);
+    overrides.set_settings = () => { throw "Cannot save"; };
+    $('#use-list input[value="terminal"]').click();
+    await clickNext();
+    expect(visibleStep()).toBe("use");
+    expect($("#ob-discard").hidden).toBe(false);
+    $("#ob-discard").click(); await settle();
+    expect(visibleStep()).toBe("shortcut");
+    expect($("#ob-discard").hidden).toBe(true);
+    expect(backend.use_cases).toBeUndefined();
+  });
+
   it("lists English and Romanian first, filters by search and saves ISO codes", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
     await boot();
@@ -471,6 +555,22 @@ describe("platform shortcuts and setup", () => {
 });
 
 describe("first dictation", () => {
+  it.each([
+    { languages: ["ro"], use_cases: ["agents"], phrase: /testele/, lang: "ro" },
+    { languages: ["en"], use_cases: ["terminal"], phrase: /sign-in/, lang: "en" },
+    { languages: ["fr"], use_cases: [], phrase: /vendredi/, lang: "fr" },
+  ])("offers a practice phrase for a saved $lang profile", async ({ languages, use_cases, phrase, lang }) => {
+    backend.languages = languages;
+    backend.use_cases = use_cases;
+    backend.onboarding_step = 6;
+    perms = { microphone: true, accessibility: true };
+    overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
+    await boot();
+    expect($("#try-example").textContent).toMatch(phrase);
+    expect($("#try-example").lang).toBe(lang);
+    expect($<HTMLTextAreaElement>("#try-field").value).toBe("");
+  });
+
   it("celebrates when dictated text arrives", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 6;
     overrides.effective_model_status = () => ({ status: "ready" });

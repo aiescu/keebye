@@ -16,7 +16,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chordFromEvent, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
 import {
   LANGUAGES, MODIFIER_CODES, OTHER_PREFIX, PRESETS, USE_CASES,
-  keycapsFor, matchesLanguage, type Keycap, type PresetHotkey,
+  keycapsFor, matchesLanguage, practiceExample, type Keycap, type PresetHotkey,
 } from "./onboarding-data";
 import { splitWords } from "./motion";
 import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
@@ -69,8 +69,11 @@ function saveChange(mutate: (s: Settings) => void | false, opts: { quiet?: boole
   return result;
 }
 
-function saveStep(index: number): Promise<boolean> {
+function rememberStep(index: number): void {
   try { localStorage.setItem(STEP_KEY, String(index)); } catch { /* storage is a convenience */ }
+}
+function saveStep(index: number): Promise<boolean> {
+  rememberStep(index);
   return saveChange(s => { s.onboarding_step = index; }, { quiet: true });
 }
 
@@ -115,6 +118,7 @@ function show(index: number): void {
   const id = STEPS[step];
   document.querySelectorAll<HTMLElement>(".ob-step").forEach(section => { section.hidden = section.dataset.step !== id; });
   note("");
+  $("ob-discard").hidden = true;
   specs[id]?.enter?.();
   renderNav();
   const target = specs[id]?.focus?.() ?? document.querySelector<HTMLElement>(`[data-step="${id}"] h1`);
@@ -133,6 +137,9 @@ function wireNav(): void {
     if (spec.ready && !spec.ready()) return;
     if (spec.next) void spec.next();
     else go(step + 1);
+  });
+  $("ob-discard").addEventListener("click", () => {
+    if (!$("ob-discard").hidden && !profileBusy) go(step + 1);
   });
   backBtn.addEventListener("click", () => { if (step > 0) go(step - 1); });
 }
@@ -196,12 +203,47 @@ function stopPermissionPolling(): void {
   permissionTimer = undefined;
 }
 
+// Commit a deliberate profile edit and the resume step together. An untouched
+// form only moves the wizard forward, so it cannot overwrite another window.
+let profileBusy = false;
+function lockProfile(busy: boolean): void {
+  profileBusy = backBtn.disabled = busy;
+  $<HTMLFieldSetElement>(STEPS[step] + "-controls").disabled = busy;
+  renderNav();
+}
+
+function profileStep(field: "languages" | "use_cases", selected: () => string[], editable: (entry: string) => boolean): StepSpec {
+  let saved = JSON.stringify(selected());
+  return {
+    ready: () => !profileBusy && (field !== "languages" || selected().length > 0),
+    next: async () => {
+      const chosen = selected();
+      const signature = JSON.stringify(chosen);
+      if (saved === signature) { go(step + 1); return; }
+      const target = step + 1;
+      $("ob-discard").hidden = true;
+      lockProfile(true);
+      const ok = await saveChange(s => {
+        s[field] = [...chosen, ...(s[field] ?? []).filter(entry => !editable(entry))];
+        s.onboarding_step = target;
+      });
+      lockProfile(false);
+      if (!ok) {
+        $("ob-discard").hidden = false;
+        nextBtn.focus();
+        return;
+      }
+      saved = signature;
+      rememberStep(target);
+      show(target);
+    },
+  };
+}
+
 // --- 2. Languages -----------------------------------------------------------
 
-const languages = new Set<string>();
-
 function wireLanguages(): void {
-  for (const code of current?.languages?.length ? current.languages : ["en"]) languages.add(code);
+  const languages = new Set(current?.languages?.length ? current.languages : ["en"]);
   const list = $("lang-list");
   list.innerHTML = LANGUAGES.map(lang => `
     <li><label class="ob-lang">
@@ -209,12 +251,33 @@ function wireLanguages(): void {
       <span class="ob-lang-name">${lang.name}</span>
       ${lang.native !== lang.name ? `<span class="ob-lang-native" lang="${lang.code}">${lang.native}</span>` : ""}
     </label></li>`).join("");
+  const selected = () => LANGUAGES.filter(lang => languages.has(lang.code));
+  const search = $<HTMLInputElement>("lang-search");
+  const picked = $("lang-picked");
+  function showSelected(): void {
+    const choices = selected();
+    picked.innerHTML = choices.map(lang => `<button type="button" data-code="${lang.code}"
+      aria-label="Remove ${lang.name}">${lang.name}<span aria-hidden="true">×</span></button>`).join("");
+    $("lang-hint").textContent = !choices.length ? "Select at least one language to continue."
+      : choices.some(lang => lang.code !== "en")
+        ? "To translate into English, choose Canary (Pro) and a source language in Settings → Speech."
+        : "You can change these languages in Settings → Speech.";
+  }
   list.addEventListener("change", event => {
     const input = event.target as HTMLInputElement;
     if (input.checked) languages.add(input.value); else languages.delete(input.value);
+    showSelected();
     renderNav();
   });
-  const search = $<HTMLInputElement>("lang-search");
+  picked.addEventListener("click", event => {
+    const chip = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-code]");
+    if (!chip?.dataset.code) return;
+    const index = Array.from(picked.children).indexOf(chip);
+    const input = list.querySelector<HTMLInputElement>(`[value="${chip.dataset.code}"]`)!;
+    input.click();
+    (picked.querySelectorAll("button")[Math.min(index, picked.children.length - 1)] ?? search).focus();
+  });
+  showSelected();
   search.addEventListener("input", () => {
     let shown = 0;
     list.querySelectorAll<HTMLLIElement>("li").forEach((li, i) => {
@@ -223,14 +286,8 @@ function wireLanguages(): void {
     });
     $("lang-empty").hidden = shown > 0;
   });
-  specs.languages = {
-    ready: () => languages.size > 0,
-    next: () => {
-      const chosen = LANGUAGES.map(lang => lang.code).filter(code => languages.has(code));
-      void saveChange(s => { s.languages = chosen; }, { quiet: true });
-      go(step + 1);
-    },
-  };
+  specs.languages = profileStep("languages", () => selected().map(lang => lang.code),
+    entry => LANGUAGES.some(lang => lang.code === entry));
 }
 
 // --- 3. Use cases -----------------------------------------------------------
@@ -245,15 +302,12 @@ function wireUseCases(): void {
     </label></li>`).join("");
   const other = saved.find(entry => entry.startsWith(OTHER_PREFIX));
   if (other) $<HTMLInputElement>("use-other").value = other.slice(OTHER_PREFIX.length);
-  specs.use = {
-    next: () => {
-      const chosen = [...document.querySelectorAll<HTMLInputElement>("#use-list input:checked")].map(input => input.value);
-      const text = $<HTMLInputElement>("use-other").value.trim();
-      if (text) chosen.push(OTHER_PREFIX + text);
-      void saveChange(s => { s.use_cases = chosen; }, { quiet: true });
-      go(step + 1);
-    },
-  };
+  specs.use = profileStep("use_cases", () => {
+    const chosen = [...document.querySelectorAll<HTMLInputElement>("#use-list input:checked")].map(input => input.value);
+    const text = $<HTMLInputElement>("use-other").value.trim();
+    if (text) chosen.push(OTHER_PREFIX + text);
+    return chosen;
+  }, entry => entry.startsWith(OTHER_PREFIX) || USE_CASES.some(use => !use.soon && use.id === entry));
 }
 
 // --- 4. Shortcut ------------------------------------------------------------
@@ -461,7 +515,7 @@ function wireTry(): void {
     if (field.disabled || celebrated || !field.value.trim()) return;
     celebrated = true;
     document.querySelector('[data-step="try"]')!.classList.add("is-celebrating");
-    $("try-cheer").textContent = "That’s your voice, typed. Nicely done.";
+    $("try-cheer").textContent = "Your words are here. Try another sentence or continue.";
     $("try-model").hidden = true;
     renderNav();
   });
@@ -806,6 +860,9 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
     : model.status === "error" ? "Open Settings → Speech to retry your download before dictating."
     : "Keebye couldn’t check dictation. Check your model in Settings → Speech.";
   if (page === "try") {
+    const example = practiceExample(settings, model.model);
+    $("try-example").textContent = example.text;
+    $("try-example").lang = example.lang;
     const field = $<HTMLTextAreaElement>("try-field");
     const retry = model.status === "error" && !unavailable && model.model !== "cloud" && downloads.some(item =>
       item.id === "dictation" && item.state === "error" && (!model.model || item.model === model.model));

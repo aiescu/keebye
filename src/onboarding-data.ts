@@ -55,6 +55,39 @@ export const USE_CASES: UseCase[] = [
 
 export const OTHER_PREFIX = "other:";
 
+// Keep examples local. A profile containing a private free-text answer never
+// needs to be interpolated into a prompt, or sent to a service to create one.
+const examples: Record<string, string> = {
+  en: "Can we meet on Friday?", ro: "Ne putem întâlni vineri?",
+  bg: "Може ли да се срещнем в петък?", hr: "Možemo li se naći u petak?",
+  cs: "Můžeme se sejít v pátek?", da: "Kan vi mødes på fredag?",
+  nl: "Kunnen we vrijdag afspreken?", et: "Kas saame reedel kohtuda?",
+  fi: "Voimmeko tavata perjantaina?", fr: "On peut se voir vendredi ?",
+  de: "Können wir uns am Freitag treffen?", el: "Μπορούμε να συναντηθούμε την Παρασκευή;",
+  hu: "Találkozhatunk pénteken?", it: "Possiamo vederci venerdì?",
+  lv: "Vai varam tikties piektdien?", lt: "Ar galime susitikti penktadienį?",
+  mt: "Nistgħu niltaqgħu l-Ġimgħa?", pl: "Możemy się spotkać w piątek?",
+  pt: "Podemos encontrar-nos na sexta-feira?", ru: "Можем встретиться в пятницу?",
+  sk: "Môžeme sa stretnúť v piatok?", sl: "Se lahko dobimo v petek?",
+  es: "¿Podemos vernos el viernes?", sv: "Kan vi ses på fredag?",
+  uk: "Можемо зустрітися в п’ятницю?",
+};
+
+export function practiceExample(settings?: Settings, engine?: string): { lang: string; text: string } {
+  const preferred = engine === "canary" ? settings?.stt_language : settings?.languages?.[0];
+  const lang = preferred && Object.prototype.hasOwnProperty.call(examples, preferred) ? preferred : "en";
+  const uses = settings?.use_cases;
+  let text = examples[lang];
+  if (uses?.includes("agents")) {
+    if (lang === "en") text = "Review my changes and run the tests.";
+    if (lang === "ro") text = "Verifică modificările și rulează testele.";
+  } else if (uses?.includes("terminal")) {
+    if (lang === "en") text = "Compare the old and new sign-in flows.";
+    if (lang === "ro") text = "Compară cele două metode de autentificare.";
+  }
+  return { lang, text };
+}
+
 export type PresetHotkey = Exclude<Hotkey, "Custom">;
 export interface Keycap { glyph: string; label: string }
 

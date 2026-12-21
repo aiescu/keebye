@@ -43,25 +43,31 @@
         <section class="ob-step" data-step="languages" aria-labelledby="t-languages" hidden>
           <h1 id="t-languages" tabindex="-1">Which languages do <em>you speak?</em></h1>
           <p class="ob-lede">Pick every language you will dictate in.</p>
-          <div class="ob-card ob-langs">
-            <label class="ob-search">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
-              <input type="search" id="lang-search" placeholder="Search languages" aria-label="Search languages" autocomplete="off" spellcheck="false" />
-            </label>
-            <ul class="ob-lang-list" id="lang-list" aria-label="Languages"></ul>
-            <p class="ob-empty" id="lang-empty" hidden>No language matches that search.</p>
-          </div>
+          <fieldset id="languages-controls" class="ob-controls" aria-labelledby="t-languages">
+            <div class="ob-picked" id="lang-picked" role="group" aria-label="Selected languages"></div>
+            <div class="ob-card ob-langs">
+              <label class="ob-search">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
+                <input type="search" id="lang-search" placeholder="Search languages" aria-label="Search languages" autocomplete="off" spellcheck="false" />
+              </label>
+              <ul class="ob-lang-list" id="lang-list" aria-label="Languages"></ul>
+              <p class="ob-empty" id="lang-empty" hidden>No language matches that search.</p>
+            </div>
+            <p class="ob-fine" id="lang-hint" role="status"></p>
+          </fieldset>
         </section>
 
         <!-- 3. Use cases -->
         <section class="ob-step" data-step="use" aria-labelledby="t-use" hidden>
           <h1 id="t-use" tabindex="-1">How will you use <em>Keebye?</em></h1>
           <p class="ob-lede">Pick all that apply.</p>
-          <ul class="ob-uses" id="use-list" aria-label="Use cases"></ul>
-          <label class="ob-other">
-            <span>Anything else?</span>
-            <input type="text" id="use-other" maxlength="140" placeholder="Optional" autocomplete="off" />
-          </label>
+          <fieldset id="use-controls" class="ob-controls" aria-labelledby="t-use">
+            <ul class="ob-uses" id="use-list" aria-label="Use cases"></ul>
+            <label class="ob-other">
+              <span>Anything else?</span>
+              <input type="text" id="use-other" maxlength="140" placeholder="Optional" autocomplete="off" />
+            </label>
+          </fieldset>
         </section>
 
         <!-- 4. Shortcut -->
@@ -88,7 +94,7 @@
           <h1 id="t-try" tabindex="-1">Try your first <em>dictation</em></h1>
           <p class="ob-lede" id="try-how"></p>
           <div class="ob-chat" id="try-practice" hidden>
-            <p class="ob-bubble">What would you like to write with Keebye?</p>
+            <p class="ob-bubble">Try saying <q id="try-example"></q></p>
             <div class="ob-reply">
               <textarea id="try-field" rows="3" aria-label="Your first dictation" aria-describedby="try-how" placeholder="Your words appear here…" disabled></textarea>
               <span class="ob-burst" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
@@ -159,7 +165,10 @@
         <ol class="ob-dots" id="ob-dots" aria-label="Setup progress"></ol>
         <button type="button" class="primary ob-next" id="ob-next">Continue</button>
       </footer>
-      <p class="ob-note" id="ob-note" role="status"></p>
+      <div class="ob-feedback">
+        <p class="ob-note" id="ob-note" role="status"></p>
+        <button type="button" class="ob-link" id="ob-discard" hidden>Continue without saving</button>
+      </div>
     </div>
   </body>
 </html>
