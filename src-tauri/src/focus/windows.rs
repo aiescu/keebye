@@ -193,7 +193,7 @@ fn background_destination(requested: &[&str]) -> Option<Destination> {
 /// Prefer the already focused desktop. Otherwise ask Windows to activate
 /// one unambiguous running window. Never launch, restore, or force focus.
 pub fn activate_assistant(bundle_ids: &[&str]) -> bool {
-    DESTINATION.set(None);
+    finish_assistant();
     let initial = unsafe { GetForegroundWindow() };
     if initial.is_invalid() {
         return false;
@@ -213,6 +213,11 @@ pub fn activate_assistant(bundle_ids: &[&str]) -> bool {
     }
     DESTINATION.set(Some(target));
     true
+}
+
+/// Clear the selected window at the end of one handoff, including failures.
+pub fn finish_assistant() {
+    DESTINATION.set(None);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -533,6 +538,17 @@ mod tests {
         assert_eq!(only_match([].into_iter()), None::<i32>);
         assert_eq!(only_match([4].into_iter()), Some(4));
         assert_eq!(only_match([4, 8].into_iter()), None);
+    }
+
+    #[test]
+    fn finishing_a_handoff_forgets_the_selected_window() {
+        DESTINATION.set(Some(Destination {
+            window: HWND::default(),
+            pid: 7,
+        }));
+        finish_assistant();
+        finish_assistant();
+        assert!(DESTINATION.get().is_none());
     }
 
     #[test]
