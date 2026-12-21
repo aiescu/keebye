@@ -1743,6 +1743,25 @@ describe("shortcut saves", () => {
 });
 
 describe("done", () => {
+  it("locks navigation during handoff and lets the user retry a failed dashboard open", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 7;
+    let fail!: (e: string) => void;
+    ipc.emit.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    await boot();
+    await clickNext();
+    const back = $<HTMLButtonElement>("#ob-back");
+    expect(next().disabled && back.disabled).toBe(true);
+    back.click(); await clickNext();
+    expect(visibleStep()).toBe("done");
+    fail("Window unavailable"); await settle();
+    expect(backend.onboarding_done).toBe(true);
+    expect(ipc.close).not.toHaveBeenCalled();
+    expect($("#ob-note").textContent).toContain("dashboard");
+    expect(back.disabled || next().disabled).toBe(false);
+    await clickNext();
+    expect(ipc.close).toHaveBeenCalledOnce();
+  });
+
   it("finishes onboarding and opens the dashboard", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 7;
     await boot();

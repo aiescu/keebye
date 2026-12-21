@@ -1361,14 +1361,18 @@ function wireDone(): void {
     enter: () => { void showSpeechReadiness(true); },
     next: async () => {
       if (finishing) return;
-      finishing = true; renderNav();
+      backBtn.disabled = finishing = true; renderNav();
       try {
         if (!await saveChange(s => { s.onboarding_done = true; })) return;
-        try { await emit("open-settings"); } catch (e) { console.warn("keebye onboarding: could not open the dashboard", e); }
+        try { await emit("open-settings"); }
+        catch (e) {
+          note(`Setup saved. Could not open the dashboard. ${uiError(e)} Try again.`);
+          return;
+        }
         await getCurrentWindow().close();
       } catch (e) {
         note(`Could not close setup: ${uiError(e)}. Try again.`);
-      } finally { finishing = false; renderNav(); }
+      } finally { backBtn.disabled = finishing = false; renderNav(); }
     },
   };
 }
