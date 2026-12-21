@@ -15,6 +15,9 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 65
     env:
+      # ort-sys rc.12 finds the DLL output by walking three parents of OUT_DIR.
+      # Cargo 1.100 added a level, making it copy to debug/build, not debug.
+      RUSTUP_TOOLCHAIN: "1.97.1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
@@ -28,7 +31,12 @@ jobs:
       - name: Check build prerequisites
         shell: pwsh
         run: |
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustc -Vv
+          cargo -V
+          # Include the parent for hosts where ONNX cannot link into deps/.
+          "$env:GITHUB_WORKSPACE\target\debug" >> $env:GITHUB_PATH
           node -v
           cmake --version
           perl -v
