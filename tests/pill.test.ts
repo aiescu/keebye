@@ -227,3 +227,25 @@ test('the widget gives a warning near the five-minute recording limit', async ()
   state('recording');
   expect(label()).toBe('Listening 0:00');
 });
+
+test('a dropped meter or preview registration recovers without blocking the status indicator', async () => {
+  let meterAttempts = 0;
+  let previewAttempts = 0;
+  ipc.listen.mockImplementation(async (name, fn) => {
+    if (name === 'audio-level' && ++meterAttempts === 1) throw new Error('Try again');
+    if (name === 'live-preview' && ++previewAttempts === 1) throw new Error('Try again');
+    events[name] = fn;
+    return () => {};
+  });
+  await boot();
+  expect(pill().dataset.rest).toBe('mic');
+  state('recording');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(meterAttempts).toBe(2);
+  expect(previewAttempts).toBe(2);
+  sound(0.1);
+  expect(meter().some((bar) => bar > 0.5)).toBe(true);
+  events['live-preview']({ payload: { text: 'Recovered words' } });
+  expect(preview().textContent).toBe('Recovered words');
+  expect(label()).toBe('Listening 0:00');
+});

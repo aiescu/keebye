@@ -15,7 +15,7 @@ async function settle() { for (let i = 0; i < 50; i++) await Promise.resolve(); 
 async function boot(pending: unknown = null) {
   document.documentElement.innerHTML = readFileSync('pill.html', 'utf8');
   ipc.invoke.mockImplementation(async (cmd: string) => {
-    if (cmd === 'ask_pending') return pending;
+    if (cmd === 'ask_pending') return typeof pending === 'function' ? pending() : pending;
     if (cmd === 'ask_dismiss') return true;
     if (cmd === 'effective_model_status') return { status: 'ready' };
     if (cmd === 'pipeline_snapshot') return { state: 'idle' };
@@ -95,4 +95,40 @@ test('the question card does not disturb the pill itself', async () => {
   events['ask-question']({ payload: { question: 'Which branch?' } });
   expect({ state: pill.dataset.state, mode: pill.dataset.mode, rest: pill.dataset.rest }).toEqual(before);
   expect(pill.querySelector('.label')?.textContent).toBe('');
+});
+
+test('a question arriving while the card listener connects is recovered after registration', async () => {
+  let connect!: () => void;
+  const connected = new Promise<void>((resolve) => { connect = resolve; });
+  let question: string | null = null;
+  ipc.listen.mockImplementation(async (name, fn) => {
+    if (name === 'ask-question') await connected;
+    events[name] = fn;
+    return () => {};
+  });
+  await boot(() => question);
+  question = 'Which branch should I use?';
+  expect(events['ask-question']).toBeUndefined();
+  connect();
+  await settle();
+  expect(shown().textContent).toBe(question);
+  expect(card().hidden).toBe(false);
+});
+
+test('a late pending check cannot hide the question recovered after a retry', async () => {
+  let finish!: (value: null) => void;
+  const old = new Promise<null>((resolve) => { finish = resolve; });
+  let registrations = 0;
+  let checks = 0;
+  ipc.listen.mockImplementation(async (name, fn) => {
+    if (name === 'ask-question' && ++registrations === 1) throw new Error('Try again');
+    events[name] = fn;
+    return () => {};
+  });
+  await boot(() => ++checks === 1 ? old : 'Where should I save it?');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(shown().textContent).toBe('Where should I save it?');
+  finish(null);
+  await settle();
+  expect(shown().textContent).toBe('Where should I save it?');
 });

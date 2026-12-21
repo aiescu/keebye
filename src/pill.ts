@@ -168,24 +168,35 @@ function refresh(): void {
 // --- Pipeline events ------------------------------------------------------
 
 // Resolve after the first registration attempt, even on failure, so snapshots
-// remain usable. Retry registration twice; a recovered listener reconciles any
-// transitions missed while disconnected. Each chain has only one timer.
-async function listenWithRecovery<T>(name: string, handler: (event: { payload: T }) => void, attempt = 0): Promise<void> {
+// remain usable. Losing the meter or preview must not hide a live recording.
+async function listenWithRecovery<T>(
+  name: string,
+  handler: (event: { payload: T }) => void,
+  onRecovered?: () => void,
+  attempt = 0,
+): Promise<void> {
+  const critical = name === "pill-state" || name === "dictation-availability";
   try {
     await listen<T>(name, handler);
+  } catch {
+    if (critical) {
+      failedListeners.add(name);
+      refresh();
+    }
+    if (attempt < RETRY_DELAYS.length) {
+      window.setTimeout(() => void listenWithRecovery(name, handler, onRecovered, attempt + 1), RETRY_DELAYS[attempt]);
+    }
+    return;
+  }
+  if (critical) {
     failedListeners.delete(name);
     if (attempt > 0) {
       void queryAvailability();
       void queryPipeline();
     }
     refresh();
-  } catch {
-    failedListeners.add(name);
-    refresh();
-    if (attempt < RETRY_DELAYS.length) {
-      window.setTimeout(() => void listenWithRecovery(name, handler, attempt + 1), RETRY_DELAYS[attempt]);
-    }
   }
+  if (attempt > 0) onRecovered?.();
 }
 
 function cancelPipelineRetry(): void {
@@ -223,7 +234,7 @@ const pipelineListening = listenWithRecovery<PipelineState>("pill-state", (event
 // The words heard so far, while recording only. Plain text: a transcript is
 // never markup. Anything arriving outside a recording is dropped, so a late
 // event cannot leave words on an idle pill.
-void listen<{ text: string }>("live-preview", (event) => {
+void listenWithRecovery<{ text: string }>("live-preview", (event) => {
   preview.textContent = pipeline === "recording" ? event.payload.text : "";
 });
 
@@ -267,7 +278,7 @@ function clearMeter(): void {
 // Each bar represents one input sample (~100 ms), newest on the right.
 // The mic sends raw RMS before gain. Plot -60 to -14 dBFS so even a quiet
 // voice at -43 dBFS is legible. Never infer activity from the clock.
-void listen<number>("audio-level", ({ payload }) => {
+void listenWithRecovery<number>("audio-level", ({ payload }) => {
   if (pipeline !== "recording") return;
   lastLevelAt = performance.now();
   const db = Number.isFinite(payload) && payload > 0 ? 20 * Math.log10(payload) : -60;
@@ -289,7 +300,7 @@ async function queryModel(): Promise<void> {
   } catch { if (generation === modelGeneration) { model = "error"; refresh(); } }
 }
 for (const name of ["auth-state-changed", "settings-changed", "model-status", "model-progress", "model-download-done", "model-download-error"]) {
-  void listen(name, () => void queryModel());
+  void listenWithRecovery(name, queryModel, queryModel);
 }
 const availabilityListening = listenWithRecovery<{ available: boolean; reason: string }>("dictation-availability", event => {
   ++availabilityGeneration; availability = event.payload; refresh();
@@ -298,23 +309,23 @@ const availabilityListening = listenWithRecovery<{ available: boolean; reason: s
 
 // --- Transient messages ---------------------------------------------------
 
-void listen<{ message: string }>("session-error", (event) => {
+void listenWithRecovery<{ message: string }>("session-error", (event) => {
   showMessage(event.payload.message, "error");
 });
 
-void listen<{ reason: string }>("inject-refused", (event) => {
+void listenWithRecovery<{ reason: string }>("inject-refused", (event) => {
   showMessage(`Couldn't insert: ${event.payload.reason}`, "warn");
 });
 
-void listen<{ message: string }>("factory-sent", (event) => {
+void listenWithRecovery<{ message: string }>("factory-sent", (event) => {
   showMessage(event.payload.message, "ok");
 });
 
-void listen("inject-fallback", () => {
+void listenWithRecovery("inject-fallback", () => {
   showMessage("Text left on clipboard — paste manually", "warn");
 });
 
-void listen<{ culprit: string | null }>("secure-input-active", (event) => {
+void listenWithRecovery<{ culprit: string | null }>("secure-input-active", (event) => {
   const who = event.payload.culprit ? ` (${event.payload.culprit})` : "";
   showMessage(`Dictation paused: secure input on${who}`, "warn");
 });
@@ -368,10 +379,12 @@ function showQuestion(question: unknown): void {
   ask.hidden = text === "";
 }
 
-void listen<{ question: string | null }>("ask-question", (event) => {
+// Subscribe before checking for a waiting question, or one arriving while
+// registration is in progress could silently redirect the next dictation.
+void listenWithRecovery<{ question: string | null }>("ask-question", (event) => {
   ++askGeneration;
   showQuestion(event.payload?.question);
-});
+}, queryQuestion).then(queryQuestion);
 
 ask?.querySelector(".ask-dismiss")?.addEventListener("click", () => {
   void (async () => {
@@ -383,13 +396,12 @@ ask?.querySelector(".ask-dismiss")?.addEventListener("click", () => {
   })();
 });
 
-// A question asked before this webview was listening.
-void (async () => {
-  const generation = askGeneration;
+async function queryQuestion(): Promise<void> {
+  const generation = ++askGeneration;
   try {
     const question = await invoke<string | null>("ask_pending");
     if (generation === askGeneration) showQuestion(question);
   } catch {
     // No snapshot; events still arrive.
   }
-})();
+}
