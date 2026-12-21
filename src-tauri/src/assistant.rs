@@ -15,6 +15,7 @@ use crate::{factory_tasks, focus, injector};
 const DASHBOARD: &str = "settings";
 const EXPIRED: &str = "Sign in again before opening a draft.";
 const CHANGED: &str = "Factory is off or its destination changed.";
+const DISMISSED: &str = "This draft expired or was dismissed. Copy your edits before leaving.";
 const MAX_DRAFTS: usize = 8;
 const EXPIRY: Duration = Duration::from_secs(15 * 60);
 const MAX_BYTES: usize = 64 * 1024;
@@ -57,6 +58,34 @@ impl Drafts {
                 queue.pop_front();
             }
         });
+    }
+
+    // A delayed retry must never purge another session's drafts.
+    fn check(
+        &self,
+        account: u64,
+        dest: FactoryDestination,
+        id: &str,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        let queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        queue
+            .iter()
+            .any(|d| {
+                d.account == account
+                    && d.destination == dest
+                    && d.id == id
+                    && now.saturating_duration_since(d.since) < EXPIRY
+            })
+            .then_some(())
+            .ok_or(DISMISSED)
+    }
+
+    fn discard(&self, account: u64, id: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|d| d.account != account || d.id != id);
     }
 
     fn expire(&self, now: Instant) {
@@ -128,33 +157,60 @@ fn paste(
     account: u64,
     dest: FactoryDestination,
     text: &str,
+    draft_id: Option<&str>,
 ) -> Result<String, String> {
     validate(text)?;
     let (name, ids) = receiver(dest).ok_or("Open the coding task editor to review this task.")?;
-    let allowed = || draft_ready(app, account, dest);
-    if !allowed() {
-        return Err(CHANGED.into());
-    }
+    let drafts = app.state::<Drafts>();
     let _target = Target;
-    if !focus::activate_assistant(ids) {
+    handoff(
+        name,
+        || {
+            if !draft_ready(app, account, dest) {
+                return Err(CHANGED);
+            }
+            if let Some(id) = draft_id {
+                drafts.check(account, dest, id, Instant::now())?;
+            }
+            Ok(())
+        },
+        || focus::activate_assistant(ids),
+        || focus::assistant_input_ready(ids),
+        |ready| injector::paste_draft(text, ready),
+    )
+}
+
+fn handoff(
+    name: &str,
+    check: impl Fn() -> Result<(), &'static str>,
+    activate: impl FnOnce() -> bool,
+    focused: impl Fn() -> bool,
+    inject: impl FnOnce(&mut dyn FnMut() -> bool) -> bool,
+) -> Result<String, String> {
+    check()?;
+    if !activate() {
+        check()?;
         return Err(format!(
             "Open {name} and place the cursor in its message box."
         ));
     }
     let deadline = Instant::now() + Duration::from_millis(1400);
     loop {
-        if !allowed() {
-            return Err(CHANGED.into());
-        }
-        if focus::assistant_input_ready(ids) {
-            break;
-        }
+        check()?;
+        let ready = focused();
+        check()?;
         if Instant::now() >= deadline {
             return Err(format!("Select the message box in {name}, then try again."));
         }
+        if ready {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(45));
     }
-    if !injector::paste_draft(text, || focus::assistant_input_ready(ids) && allowed()) {
+    // Focus checks and materializing the clipboard can block. An expired
+    // or discarded retry must stop even between the write and the shortcut.
+    if !inject(&mut || focused() && check().is_ok()) {
+        check()?;
         return Err(format!(
             "Check the {name} message box and clipboard, then try again."
         ));
@@ -181,7 +237,7 @@ pub(crate) fn dispatch(
             Err(factory_tasks::TASKS_NEED_PRO.into())
         }
     } else {
-        paste(app, account, destination, text)
+        paste(app, account, destination, text, None)
     };
     if let Err(reason) = result {
         if !draft_ready(app, account, destination) {
@@ -225,8 +281,7 @@ pub fn factory_drafts(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Dra
 #[tauri::command]
 pub fn factory_discard(app: AppHandle, webview: tauri::Webview, id: String) -> Result<(), String> {
     let account = dashboard(&app, &webview)?;
-    app.state::<Drafts>()
-        .update(account, Instant::now(), |q| q.retain(|d| d.id != id));
+    app.state::<Drafts>().discard(account, &id);
     Ok(())
 }
 
@@ -245,22 +300,9 @@ pub async fn factory_paste(
             .admission
             .reserve_update()
             .ok_or("Finish dictating first.")?;
-        let drafts = app.state::<Drafts>();
-        if let Some(id) = draft_id.as_ref() {
-            let exists = drafts.update(account, Instant::now(), |queue| {
-                queue
-                    .iter()
-                    .any(|d| &d.id == id && d.destination == destination)
-            });
-            if !exists {
-                return Err(
-                    "This draft expired or was dismissed. Copy your edits before leaving.".into(),
-                );
-            }
-        }
-        let result = paste(&app, account, destination, &text)?;
+        let result = paste(&app, account, destination, &text, draft_id.as_deref())?;
         if let Some(id) = draft_id {
-            drafts.update(account, Instant::now(), |q| q.retain(|d| d.id != id));
+            app.state::<Drafts>().discard(account, &id);
         }
         Ok(result)
     })
@@ -271,6 +313,88 @@ pub async fn factory_paste(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_recovered_draft_must_survive_activation_and_each_paste_check() {
+        let drafts = Drafts::default();
+        let now = Instant::now();
+        let dest = FactoryDestination::ChatGpt;
+        let draft = Draft {
+            id: "retry".into(),
+            destination: dest,
+            account: 1,
+            text: "private".into(),
+            reason: "no window".into(),
+            since: now,
+        };
+        let check = || drafts.check(1, dest, "retry", now);
+        drafts.keep(draft.clone());
+        assert!(check().is_ok());
+        assert!(drafts.check(2, dest, "retry", now).is_err());
+        assert!(drafts.check(1, dest, "retry", now + EXPIRY).is_err());
+        assert!(drafts
+            .check(1, FactoryDestination::Claude, "retry", now)
+            .is_err());
+        drafts.discard(2, "retry");
+        assert!(check().is_ok(), "an old session must not clear a new one");
+
+        for cancel_at in 1..=3 {
+            let probes = Cell::new(0);
+            let result = handoff(
+                "ChatGPT",
+                check,
+                || true,
+                || {
+                    probes.set(probes.get() + 1);
+                    if probes.get() == cancel_at {
+                        drafts.discard(1, "retry");
+                    }
+                    true
+                },
+                |ready| ready() && ready(),
+            );
+            assert_eq!(result, Err(DISMISSED.into()));
+            assert_eq!(probes.get(), cancel_at);
+            drafts.keep(draft.clone());
+        }
+        assert!(handoff(
+            "ChatGPT",
+            check,
+            || true,
+            || true,
+            |ready| ready() && ready()
+        )
+        .is_ok());
+        drafts.clear();
+        assert!(handoff("ChatGPT", check, || panic!("stale"), || false, |_| false).is_err());
+    }
+
+    #[test]
+    fn failed_activation_and_focus_loss_never_finish_a_handoff() {
+        let check = || Ok(());
+        let result = handoff(
+            "Claude",
+            check,
+            || false,
+            || panic!("no app"),
+            |_| panic!("no app"),
+        );
+        assert!(result.is_err());
+        let focused = Cell::new(true);
+        let result = handoff(
+            "Claude",
+            check,
+            || true,
+            || focused.get(),
+            |ready| {
+                assert!(ready());
+                focused.set(false);
+                ready()
+            },
+        );
+        assert!(result.is_err());
+    }
 
     #[test]
     fn only_a_desktop_selection_can_activate_a_named_target() {
