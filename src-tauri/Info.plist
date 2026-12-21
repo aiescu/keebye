@@ -13,7 +13,7 @@
 <plist version="1.0">
   <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Keebye uses the microphone for dictation. While the mic is active, it keeps the last half-second in memory so your first word is included when you press the shortcut.</string>
+    <string>Keebye uses the microphone for dictation. While the mic is active, local dictation can include up to half a second of audio held in memory before you press the shortcut.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Keebye uses on-device speech recognition to turn your dictation into text. Audio stays on your Mac.</string>
   </dict>
