@@ -21,6 +21,8 @@
 //! When the evidence is missing the transcript is left alone: a wrong name
 //! in the middle of prose is worse than a misheard one.
 
+use std::{collections::HashMap, sync::OnceLock};
+
 /// What an entry needs before it may rewrite.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Guard {
@@ -189,35 +191,40 @@ const AFTER_KEY_BY: &[&str] = &[
     "and", "or", "but", "so", "is", "was", "works", "app", "now", "today", "to", "please",
 ];
 
-/// Correct the product and agent names in `text`. `user_dictionary` is the
-/// user's own entries (already applied); `tech_context` is true when the
-/// dictation goes into a terminal.
-pub fn apply(text: &str, user_dictionary: &[(String, String)], tech_context: bool) -> String {
-    let owned: Vec<String> = user_dictionary
-        .iter()
-        .flat_map(|(k, v)| [phrase(k), phrase(v)])
-        .collect();
-    let mut list: Vec<Entry> = entries()
-        .into_iter()
-        .filter(|e| !owned.contains(&e.heard.join(" ")))
-        .collect();
-    list.sort_by_key(|e| std::cmp::Reverse(e.heard.len()));
-
-    // Names fixed on their own evidence first; their presence is then
-    // context for the rest.
-    let first = rewrite(text, &list, tech_context);
-    let context = tech_context || has_context(&first);
-    match context {
-        true => rewrite(&first, &list, true),
-        false => first,
-    }
+/// The shipped list is immutable. Compile it once, with the most specific
+/// forms first. Every heard form in this list starts with an ASCII word.
+fn candidates(word: &str) -> &'static [Entry] {
+    static INDEX: OnceLock<HashMap<&str, Vec<Entry>>> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        let mut map: HashMap<_, Vec<_>> = HashMap::new();
+        for entry in entries() {
+            map.entry(entry.heard[0]).or_default().push(entry);
+        }
+        for forms in map.values_mut() {
+            forms.sort_by_key(|e| std::cmp::Reverse(e.heard.len()));
+        }
+        map
+    });
+    let lower;
+    let key = if word.bytes().any(|b| b.is_ascii_uppercase()) {
+        lower = word.to_ascii_lowercase();
+        &lower
+    } else {
+        word
+    };
+    index.get(key).map_or(&[], Vec::as_slice)
 }
 
-fn phrase(s: &str) -> String {
-    s.split_whitespace()
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>()
-        .join(" ")
+/// Correct product and agent names. The user's own spellings always win.
+pub fn apply(text: &str, user_dictionary: &[(String, String)], tech_context: bool) -> String {
+    // Names fixed on their own evidence first; their presence is then
+    // context for the rest. A terminal already supplies that context.
+    let first = rewrite(text, user_dictionary, tech_context);
+    if !tech_context && has_context(&first) {
+        rewrite(&first, user_dictionary, true)
+    } else {
+        first
+    }
 }
 
 fn has_context(text: &str) -> bool {
@@ -233,28 +240,102 @@ fn about_media(tokens: &[Token]) -> bool {
         .any(|t| t.is_word && MEDIA_WORDS.contains(&t.text.to_lowercase().as_str()))
 }
 
-fn rewrite(text: &str, list: &[Entry], context: bool) -> String {
-    let tokens = tokenize(text);
+/// Protect only the occurrence covered by a personal rule. For example
+/// "Kibi Jones" should neither become "Keebye Jones" nor prevent a separate
+/// mention of "Kibi" elsewhere in this sentence from being fixed.
+fn protect_personal(tokens: &mut [Token], user: &[(String, String)]) {
+    if user.is_empty() {
+        return;
+    }
+    let mut positions: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, token) in tokens.iter().enumerate().filter(|(_, t)| t.is_word) {
+        positions
+            .entry(token.text.to_ascii_lowercase())
+            .or_default()
+            .push(i);
+    }
+    for value in user.iter().flat_map(|(k, v)| [k, v]) {
+        // Filter on both ends before testing each occurrence. Many rules
+        // can share their first word (for example a list of team names).
+        let mut words = value
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty());
+        let Some(first) = words.next() else { continue };
+        let Some(starts) = positions.get(&first.to_ascii_lowercase()) else {
+            continue;
+        };
+        if words
+            .next_back()
+            .is_some_and(|last| !positions.contains_key(&last.to_ascii_lowercase()))
+        {
+            continue;
+        }
+        let phrase = tokenize(value.trim_matches(|c: char| !c.is_alphanumeric()));
+        for &start in starts {
+            let Some(span) = tokens.get_mut(start..start + phrase.len()) else {
+                continue;
+            };
+            if span.iter().zip(&phrase).all(|(a, b)| {
+                a.text.eq_ignore_ascii_case(b.text)
+                    || (a.text.trim().is_empty() && b.text.trim().is_empty())
+            }) {
+                for token in span {
+                    token.protected = true;
+                }
+            }
+        }
+    }
+}
+
+fn rewrite(text: &str, user: &[(String, String)], context: bool) -> String {
+    let mut tokens = tokenize(text);
+    if !tokens
+        .iter()
+        .any(|t| t.is_word && !candidates(t.text).is_empty())
+    {
+        return text.to_owned();
+    }
+    protect_personal(&mut tokens, user);
     let media = about_media(&tokens);
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
+    let mut code = false;
     'tokens: while i < tokens.len() {
-        if tokens[i].is_word {
-            for e in list {
+        if !tokens[i].is_word {
+            if tokens[i].text.matches('`').count() % 2 == 1 {
+                code = !code;
+            }
+        } else if !code && !tokens[i].protected {
+            for e in candidates(tokens[i].text) {
                 let Some(end) = match_at(&tokens, i, e) else {
                     continue;
                 };
-                if allowed(&tokens, i, end, e, context, media) {
+                if !tokens[i..end].iter().any(|t| t.protected)
+                    && !in_identifier(&tokens, i, end)
+                    && allowed(&tokens, i, end, e, context, media)
+                {
                     out.push_str(e.name);
                     i = end;
                     continue 'tokens;
                 }
             }
         }
-        out.push_str(&tokens[i].text);
+        out.push_str(tokens[i].text);
         i += 1;
     }
     out
+}
+
+/// Keep addresses, paths, extensions and terminal identifiers literal.
+/// A final period before whitespace or at end of input still ends a sentence.
+fn in_identifier(tokens: &[Token], i: usize, end: usize) -> bool {
+    let joiners = ['_', '-', '@', '#', '/', '\\', '+'];
+    if i > 0 && (tokens[i - 1].text.ends_with(joiners) || tokens[i - 1].text.ends_with('.')) {
+        return true;
+    }
+    tokens.get(end).is_some_and(|gap| {
+        gap.text.starts_with(joiners) || (gap.text == "." && end + 1 < tokens.len())
+    })
 }
 
 /// Index just past the match of `e` at word token `i`.
@@ -338,23 +419,35 @@ fn sentence_start(tokens: &[Token], i: usize) -> bool {
 }
 
 /// A run of alphanumeric characters or a run of everything else.
-struct Token {
+struct Token<'a> {
     is_word: bool,
-    text: String,
+    text: &'a str,
+    protected: bool,
 }
 
-fn tokenize(text: &str) -> Vec<Token> {
-    let mut tokens: Vec<Token> = Vec::new();
-    for ch in text.chars() {
-        let is_word = ch.is_alphanumeric();
-        match tokens.last_mut() {
-            Some(t) if t.is_word == is_word => t.text.push(ch),
-            _ => tokens.push(Token {
+fn tokenize(text: &str) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let Some(first) = text.chars().next() else {
+        return tokens;
+    };
+    let mut is_word = first.is_alphanumeric();
+    for (i, c) in text.char_indices().skip(1) {
+        if c.is_alphanumeric() != is_word {
+            tokens.push(Token {
                 is_word,
-                text: ch.to_string(),
-            }),
+                text: &text[start..i],
+                protected: false,
+            });
+            start = i;
+            is_word = !is_word;
         }
     }
+    tokens.push(Token {
+        is_word,
+        text: &text[start..],
+        protected: false,
+    });
     tokens
 }
 
@@ -624,6 +717,45 @@ mod tests {
         // An unrelated user entry does not switch the lexicon off.
         let user = vec![("geek bye".to_string(), "GeekBye".to_string())];
         assert_eq!(apply("using kibi", &user, false), "using Keebye");
+    }
+
+    #[test]
+    fn built_in_names_do_not_change_paths_addresses_or_inline_code() {
+        for text in [
+            "Send mail to kibi@example.com or support@kibi.net.",
+            "See https://kibi.dev/cli and /tmp/kibi/main.rs.",
+            "My key is kibi_id on the kibi-tools branch.",
+            "Set @kibi and #kibi in the notes.",
+            "Keep `echo kibi --help` and `cloud code` as written.",
+            "Keep `kibi` as written.",
+        ] {
+            assert_eq!(apply(text, &[], true), text);
+        }
+        assert_eq!(
+            fix("Here is `kibi`, then use Kibi."),
+            "Here is `kibi`, then use Keebye."
+        );
+        assert_eq!(fix("Kibi. Try Kibi's menu!"), "Keebye. Try Keebye's menu!");
+    }
+
+    #[test]
+    fn a_personal_spelling_can_contain_an_apparent_product_name() {
+        let user = [
+            ("kitty".into(), "Kibi Jones".into()),
+            ("studio".into(), "Kibi, Inc.".into()),
+        ];
+        assert_eq!(
+            apply("Kibi, Inc. uses Kibi.", &user, false),
+            "Kibi, Inc. uses Keebye."
+        );
+        assert_eq!(
+            apply("Kibi Jones uses Kibi.", &user, false),
+            "Kibi Jones uses Keebye."
+        );
+        assert_eq!(
+            apply("Ask Kibi Jones about Cloud Code.", &user, false),
+            "Ask Kibi Jones about Claude Code."
+        );
     }
 
     #[test]
