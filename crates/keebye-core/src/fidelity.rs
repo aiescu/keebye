@@ -68,6 +68,10 @@ pub fn passes(input: &str, output: &str) -> bool {
         return false;
     }
 
+    if !preserves_literals(input, output, &in_tokens) {
+        return false;
+    }
+
     // Overlap guard: at least MIN_INPUT_RETAINED of the input's word
     // occurrences must be matchable against the output's token multiset.
     if input_overlap(&in_tokens, &out_tokens) < MIN_INPUT_RETAINED {
@@ -119,6 +123,49 @@ fn negations(tokens: &[String]) -> usize {
         }
     }
     count
+}
+
+// Compare the original spellings before tokenization can strip a minus
+// sign or @, or lowercase a case-sensitive path. Use a single forward
+// scan so swapped ports and missing duplicate digits are rejected too.
+fn preserves_literals(input: &str, output: &str, tokens: &[String]) -> bool {
+    fn literal(word: &str) -> &str {
+        word.trim_start_matches(['"', '\'', '“', '„', '«', '('])
+            .trim_end_matches(['"', '\'', '”', '»', ')', '.', ',', ':', ';', '!', '?'])
+    }
+    let mut required = input
+        .split_whitespace()
+        .map(literal)
+        .filter(|word| {
+            word.contains(char::is_numeric) || crate::cleanup::looks_like_identifier(word)
+        })
+        .peekable();
+    // The local model can legitimately render "three hundred" as "300".
+    let spoken_numbers = tokens.iter().any(|t| NUMBER_WORDS.contains(&t.as_str()));
+    let multiline = output.contains('\n');
+    let mut list_index = 1;
+    for line in output.lines() {
+        for (i, raw) in line.split_whitespace().enumerate() {
+            let word = literal(raw);
+            if required.peek() == Some(&word) {
+                required.next();
+            } else if !spoken_numbers && word.contains(char::is_numeric) {
+                // Sequential list markers are formatting, not new quantities.
+                if multiline
+                    && i == 0
+                    && raw
+                        .strip_suffix(['.', ')'])
+                        .and_then(|n| n.parse::<usize>().ok())
+                        == Some(list_index)
+                {
+                    list_index += 1;
+                } else {
+                    return false;
+                }
+            }
+        }
+    }
+    required.next().is_none()
 }
 
 /// Output words the speaker did not say. A word counts as said when every
@@ -352,6 +399,56 @@ mod tests {
     #[test]
     fn punctuation_alone_does_not_authorize_an_invented_sentence() {
         assert!(!passes("...", "I can help with that."));
+    }
+
+    #[test]
+    fn refuses_changed_or_invented_literal_values() {
+        for (spoken, edited) in [
+            ("set the timeout to 500 ms", "Set the timeout to 50 ms."),
+            ("the delta was -5", "The delta was 5."),
+            ("the price is $19.99", "The price is $199.99."),
+            (
+                "move from port 3000 to 8080",
+                "Move from port 8080 to 3000.",
+            ),
+            ("send the job ID", "Send the job ID 42."),
+            (
+                "please look at @src/config.ts",
+                "Please look at @Src/config.ts.",
+            ),
+            (
+                "please look at @src/config.ts",
+                "Please look at src/config.ts.",
+            ),
+            (
+                "rename getUserID in this method",
+                "Rename getUserId in this method.",
+            ),
+            ("check the --dry-run flag", "Check the dry-run flag."),
+        ] {
+            assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+    }
+
+    #[test]
+    fn allows_spoken_numbers_and_surrounding_punctuation() {
+        assert!(passes(
+            "three retries on port 5000",
+            "3 retries on port 5000."
+        ));
+        assert!(passes(
+            "check @src/config.ts again",
+            "Check @src/config.ts, again."
+        ));
+        assert!(passes("the price is $19.99", "The price is $19.99."));
+        assert!(passes(
+            "deploy steps build the app test the app release the app",
+            "Deploy steps:\n1. Build the app.\n2. Test the app.\n3. Release the app."
+        ));
+        assert!(!passes(
+            "deploy steps build the app test the app release the app",
+            "Deploy steps:\n1. Build the app.\n2. Test the app.\n3. Release the app at 9."
+        ));
     }
 
     #[test]

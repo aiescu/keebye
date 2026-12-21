@@ -29,9 +29,10 @@ pub fn cleanup(text: &str) -> String {
 
 // Dictionary replacements, file mentions and product names arrive here
 // already spelled as intended. Don't turn iCloud into ICloud or @src into @Src.
-fn looks_like_identifier(word: &str) -> bool {
+pub(crate) fn looks_like_identifier(word: &str) -> bool {
     let word = word.trim_end_matches('.');
-    word.contains(['@', '_', '/', '\\', '.', '(', '='])
+    word.starts_with("--")
+        || word.contains(['@', '_', '/', '\\', '.', '(', '='])
         || (word.starts_with(char::is_lowercase)
             && word.chars().any(|c| c.is_uppercase() || c.is_ascii_digit()))
 }
