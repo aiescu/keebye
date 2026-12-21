@@ -146,6 +146,7 @@ struct Destination {
 thread_local! {
     // Activation and the final pre-paste checks run on the same worker.
     static DESTINATION: Cell<Option<Destination>> = const { Cell::new(None) };
+    static ORIGIN: Cell<Option<HWND>> = const { Cell::new(None) };
     static EDITOR: RefCell<Option<(HWND, Vec<i32>)>> = const { RefCell::new(None) };
 }
 
@@ -220,13 +221,33 @@ pub fn activate_assistant(bundle_ids: &[&str]) -> bool {
     {
         return false;
     }
-    DESTINATION.set(Some(target));
+    begin_handoff(initial, target);
     true
+}
+
+fn begin_handoff(initial: HWND, target: Destination) {
+    ORIGIN.set((initial != target.window).then_some(initial));
+    DESTINATION.set(Some(target));
+}
+
+fn selected_window(current: HWND) -> Option<Destination> {
+    let target = DESTINATION.get()?;
+    if current == target.window {
+        ORIGIN.set(None);
+        return Some(target);
+    }
+    // The source may remain focused until Windows applies the request.
+    // Any other selection, even a return to the source, cancels it.
+    if ORIGIN.get() != Some(current) {
+        finish_assistant();
+    }
+    None
 }
 
 /// Clear the selected window at the end of one handoff, including failures.
 pub fn finish_assistant() {
     DESTINATION.set(None);
+    ORIGIN.set(None);
     EDITOR.take();
 }
 
@@ -480,14 +501,28 @@ fn probe(query: Probe) -> Option<Metadata> {
 /// Run on the activation worker immediately before handing off a draft.
 /// Unknown or changing foreground, process, focus or editor state refuses it.
 pub fn assistant_input_ready(bundle_ids: &[&str]) -> bool {
-    let (Some(target), Some(before)) = (DESTINATION.get(), focus()) else {
+    // A window can take the foreground without owning an editable control.
+    // Observe the detour even if GetGUIThreadInfo cannot return keyboard focus.
+    let active = unsafe { GetForegroundWindow() };
+    if active.is_invalid() {
+        return false;
+    }
+    let Some(target) = selected_window(active) else {
         return false;
     };
+    let Some(before) = focus() else {
+        return false;
+    };
+    if before.window != target.window
+        || process_id(target.window) != Some(target.pid)
+        || native_password(before.control)
+    {
+        finish_assistant();
+        return false;
+    }
     if before.busy
-        || before.window != target.window
         || process_id(before.control) != Some(target.pid)
         || unsafe { GetAncestor(before.control, GA_ROOT) } != target.window
-        || native_password(before.control)
         || destination(target.window, bundle_ids) != Some(target)
     {
         return false;
@@ -649,6 +684,32 @@ mod tests {
         finish_assistant();
         finish_assistant();
         assert!(DESTINATION.get().is_none());
+    }
+
+    #[test]
+    fn a_detour_while_windows_is_activating_cancels_the_whole_handoff() {
+        let mut handles = [0_u8; 3];
+        let from = HWND(std::ptr::addr_of_mut!(handles[0]).cast());
+        let to = HWND(std::ptr::addr_of_mut!(handles[1]).cast());
+        let other = HWND(std::ptr::addr_of_mut!(handles[2]).cast());
+        let target = Destination { window: to, pid: 7 };
+        begin_handoff(from, target);
+        assert!(selected_window(from).is_none());
+        assert!(selected_window(other).is_none());
+        assert!(
+            selected_window(to).is_none(),
+            "must not resume after a detour"
+        );
+        begin_handoff(from, target);
+        assert!(selected_window(from).is_none());
+        assert!(selected_window(to) == Some(target));
+        assert!(selected_window(to) == Some(target));
+        assert!(selected_window(from).is_none());
+        assert!(
+            selected_window(to).is_none(),
+            "returning to the source cancels"
+        );
+        finish_assistant();
     }
 
     #[test]
