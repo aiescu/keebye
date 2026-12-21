@@ -165,6 +165,20 @@ fn replacement_at_the_same_path_never_reuses_an_approved_id() {
 }
 
 #[test]
+fn replacing_only_the_git_directory_invalidates_an_approved_choice() {
+    let sandbox = Sandbox::new();
+    let path = extra(&sandbox, "checkout");
+    let other = extra(&sandbox, "another");
+    let who = sandbox.scope;
+    let pick = || picker::remember(who, None, picker::validate(&path).unwrap()).unwrap();
+    let old = pick();
+    fs::rename(path.join(".git"), path.join("original")).unwrap();
+    fs::rename(other.join(".git"), path.join(".git")).unwrap();
+    assert!(picker::snapshots(who, std::slice::from_ref(&old.project)).is_empty());
+    assert_ne!(pick().project.id, old.project.id);
+}
+
+#[test]
 fn require_an_actual_top_level_git_checkout() {
     let sandbox = Sandbox::new();
     let nested = Path::new(&sandbox.project.id).join("nested");
@@ -221,4 +235,10 @@ fn linked_worktree_stays_distinct_from_its_main_checkout() {
     let second = picker::remember(who, None, picker::validate(&linked).unwrap()).unwrap();
     assert_ne!(first.project.id, second.project.id);
     assert_eq!(Path::new(&second.detail), linked);
+    // Rewrite the same file without replacing its inode.
+    let marker = linked.join(".git");
+    let mut contents = fs::read(&marker).unwrap();
+    contents.extend_from_slice(b"\n");
+    fs::write(marker, contents).unwrap();
+    assert!(picker::snapshots(who, &[second.project]).is_empty());
 }

@@ -70,6 +70,10 @@ pub(in super::super) fn directory_or_file(path: &Path) -> bool {
     matches!(inspect(path), Ok(Some(_)))
 }
 
+pub(super) fn local_or_deleted(path: &Path) -> bool {
+    inspect(path).is_ok()
+}
+
 /// A worktree's .git file can point anywhere. Validate both the gitdir
 /// and its optional commondir before starting Git.
 fn pointer(file: &Path, prefix: &str) -> Option<PathBuf> {
@@ -105,11 +109,24 @@ fn local_gitdir(marker: &Path, metadata: Metadata) -> Option<()> {
         return None;
     };
     let common = dir.join("commondir");
-    if let Some(meta) = inspect(&common).ok()? {
+    let shared = if let Some(meta) = inspect(&common).ok()? {
         if !meta.is_file() {
             return None;
         }
-        pointer(&common, "")?;
+        pointer(&common, "")?
+    } else {
+        dir.clone()
+    };
+    // Git reads these while resolving the checkout. Refuse links or
+    // placeholders before querying the CLI, including in the shared repo.
+    for (parent, name) in [
+        (&dir, "HEAD"),
+        (&dir, "config.worktree"),
+        (&shared, "config"),
+        (&shared, "objects"),
+        (&shared, "refs"),
+    ] {
+        inspect(&parent.join(name)).ok()?;
     }
     Some(())
 }

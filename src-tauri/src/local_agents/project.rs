@@ -1,8 +1,10 @@
 //! A project ID is a selection from a native snapshot, never a free-form cwd.
 //! Recheck the checkout before the first turn and before every resume.
 use super::{command, install};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 
 #[cfg(windows)]
 #[path = "picker_paths.rs"]
@@ -27,10 +29,13 @@ fn local_volume(dir: &Path) -> bool {
 pub(super) struct Repository {
     pub dir: PathBuf,
     canonical: PathBuf,
+    // Both the chosen folder and its .git entry identify the checkout.
+    // A linked worktree's file can also be retargeted in place.
+    git_pointer: Option<Arc<[u8]>>,
     #[cfg(unix)]
-    identity: (u64, u64),
+    identity: [(u64, u64); 2],
     #[cfg(windows)]
-    created: u64,
+    created: [u64; 2],
 }
 
 impl Repository {
@@ -43,10 +48,11 @@ impl Repository {
         Self {
             canonical: dir.clone(),
             dir,
+            git_pointer: None,
             #[cfg(unix)]
-            identity: (0, 0),
+            identity: [(0, 0); 2],
             #[cfg(windows)]
-            created: 0,
+            created: [0; 2],
         }
     }
 
@@ -78,18 +84,36 @@ impl Repository {
         if home.starts_with(&canonical) || canonical.parent().is_none() {
             return None;
         }
+        let git_pointer = if marker.is_file() {
+            let mut contents = Vec::new();
+            std::fs::File::open(path.join(".git"))
+                .ok()?
+                .take(4097)
+                .read_to_end(&mut contents)
+                .ok()?;
+            if contents.len() > 4096 || !contents.starts_with(b"gitdir: ") {
+                return None;
+            }
+            Some(contents.into())
+        } else {
+            None
+        };
         Some(Self {
             dir: path.to_owned(),
             canonical,
+            git_pointer,
             #[cfg(unix)]
             identity: {
                 use std::os::unix::fs::MetadataExt;
-                (metadata.dev(), metadata.ino())
+                [
+                    (metadata.dev(), metadata.ino()),
+                    (marker.dev(), marker.ino()),
+                ]
             },
             #[cfg(windows)]
             created: {
                 use std::os::windows::fs::MetadataExt;
-                metadata.creation_time()
+                [metadata.creation_time(), marker.creation_time()]
             },
         })
     }
@@ -129,6 +153,10 @@ impl Repository {
             return false;
         }
         let full = self.dir.join(path);
+        #[cfg(windows)]
+        if !local::local_or_deleted(&full) {
+            return false;
+        }
         for ancestor in full.ancestors() {
             match ancestor.symlink_metadata() {
                 Ok(_) => {
