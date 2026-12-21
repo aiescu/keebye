@@ -1,38 +1,6 @@
-//! AI Factory, local: voice tasks run on the coding agents already installed
-//! on this Mac (Claude Code, Codex) instead of a separate Factory service.
-//!
-//! **Proof of concept.** This module answers the same calls as the Factory's
-//! tasks routes (`factory_tasks::Endpoint`), so the dashboard's Start and
-//! Tasks views work unchanged: compose a draft, confirm it, follow the job,
-//! answer it, cancel it.
-//!
-//! - **Compose** needs no model. The agent is the one named in the speech
-//!   ("…with Codex") when it is installed, else the `task_agent` setting's
-//!   choice when that is installed, else Claude Code, else Codex. The project
-//!   is Keebye's hint (a folder), else the git root of the focused terminal.
-//! - **Start** runs the agent's own CLI headless in the project folder
-//!   (`claude -p … --output-format stream-json`, `codex exec --json …`) with
-//!   the autonomy the draft carries: `read` cannot change files, `edit` may
-//!   edit files, `edit_pr` runs without asking (above the user's cap, the
-//!   dashboard asks twice before that).
-//! - **Status** is read from the CLI's event stream: the latest step while it
-//!   runs, the agent's last message when it ends. A run whose last message is
-//!   a question waits as "Needs you"; an answer resumes the same conversation.
-//! - **Cancel** stops the CLI's whole process group.
-//! - **Activity** ([`activity`]): every job keeps the last [`MAX_ACTIVITY`]
-//!   lines of what its agent did (said, ran, read, edited, and the output it
-//!   got back), parsed from the same event stream by [`parse_activity`], for
-//!   the dashboard's live view. Lines are numbered; older ones are dropped
-//!   but the numbering goes on, so a reader asks for "everything from N".
-//!
-//! - **Spoken alerts**: when a run ends on its own (Done, Needs you or
-//!   Failed; never Cancelled) and `task_voice_alerts` is on, a short line is
-//!   spoken with the system voice ([`crate::speak`]); the words are
-//!   `keebye_core::task_alerts::alert_line`.
-//!
-//! Which account runs the task: the CLI's own default, or the folder named by
-//! `KEEBYE_CLAUDE_CONFIG_DIR` / `KEEBYE_CODEX_HOME` when set. Task text is
-//! never logged. Jobs live in memory and are gone when Keebye quits.
+//! Coding tasks use the selected agent's own CLI and account in a reviewed
+//! project. Keebye keeps a bounded activity feed in memory for the dashboard.
+//! Compose only prepares a draft. Start and follow-up are explicit requests.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
@@ -46,7 +14,7 @@ use keebye_core::tasks::{Draft, Job, JobState, Project};
 use serde::Serialize;
 
 /// The name the dashboard shows for this target.
-pub const NAME: &str = "AI Factory";
+pub const NAME: &str = "Factory";
 /// Most characters kept for a step or summary shown on the dashboard.
 const MAX_SHOWN: usize = 600;
 /// Most projects listed.
@@ -104,38 +72,20 @@ pub fn normalized_task_agent(setting: &str) -> &'static str {
     }
 }
 
-/// The agent a task is for: one named in the speech when it is installed,
-/// else `preferred` (the setting) when it is installed, else Claude Code,
-/// else Codex. `None` when neither is installed.
+/// Resolve an explicit, leading request first. Mentioning an assistant in the
+/// body never reroutes the text, and a missing choice never changes providers.
 pub fn choose_agent(
     text: &str,
     claude: bool,
     codex: bool,
     preferred: Option<Agent>,
 ) -> Option<Agent> {
-    let lower = text.to_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let says = |w: &str| words.contains(&w);
-    if codex && says("codex") {
-        return Some(Agent::Codex);
-    }
-    if claude && (says("claude") || says("clod")) {
-        return Some(Agent::Claude);
-    }
-    match preferred {
-        Some(Agent::Claude) if claude => return Some(Agent::Claude),
-        Some(Agent::Codex) if codex => return Some(Agent::Codex),
-        _ => {}
-    }
-    if claude {
-        Some(Agent::Claude)
-    } else if codex {
-        Some(Agent::Codex)
-    } else {
-        None
+    let choice = addressed_task(text).map(|(agent, _)| agent).or(preferred);
+    match choice {
+        Some(Agent::Claude) => claude.then_some(Agent::Claude),
+        Some(Agent::Codex) => codex.then_some(Agent::Codex),
+        None if claude => Some(Agent::Claude),
+        None => codex.then_some(Agent::Codex),
     }
 }
 
@@ -256,48 +206,55 @@ fn describe_tool(name: &str, input: &serde_json::Value) -> String {
     }
 }
 
-/// The task without the words that only picked the agent: "with Codex, fix
-/// it" is "Fix it". Only a leading address is removed.
-pub fn strip_agent(text: &str) -> String {
-    let trimmed = text.trim();
-    const LEADS: [&str; 12] = [
-        "with codex",
-        "with claude code",
-        "with claude",
-        "ask codex to",
-        "ask claude code to",
-        "ask claude to",
-        "hey codex",
-        "hey claude",
-        "codex",
-        "claude code",
-        "claude",
-        "use codex to",
+/// Recognition and stripping share exactly the same prefix and word boundary.
+fn addressed_task(text: &str) -> Option<(Agent, &str)> {
+    let text = text.trim();
+    const LEADS: &[(&str, Agent)] = &[
+        ("with codex", Agent::Codex),
+        ("with claude code", Agent::Claude),
+        ("with claude", Agent::Claude),
+        ("ask codex to", Agent::Codex),
+        ("ask claude code to", Agent::Claude),
+        ("ask claude to", Agent::Claude),
+        ("use codex to", Agent::Codex),
+        ("use claude code to", Agent::Claude),
+        ("use claude to", Agent::Claude),
+        ("hey codex", Agent::Codex),
+        ("hey claude code", Agent::Claude),
+        ("hey claude", Agent::Claude),
+        ("codex", Agent::Codex),
+        ("claude code", Agent::Claude),
+        ("claude", Agent::Claude),
     ];
-    for lead in LEADS {
-        // The leads are ASCII, so compare the original's first bytes
-        // case-insensitively and slice the original itself (lowercasing can
-        // change byte lengths, e.g. "İ").
-        let matched = trimmed
-            .get(..lead.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(lead));
-        if matched {
-            let rest = &trimmed[lead.len()..];
-            if rest.starts_with(|c: char| c.is_alphanumeric()) {
-                continue;
+    for &(prefix, agent) in LEADS {
+        if text
+            .get(..prefix.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        {
+            let tail = &text[prefix.len()..];
+            let rest = tail.trim_start_matches(|c: char| c == ',' || c == ':' || c.is_whitespace());
+            if rest.len() != tail.len() && !rest.is_empty() {
+                return Some((agent, rest));
             }
-            let rest = rest.trim_start_matches(|c: char| c == ',' || c == ':' || c.is_whitespace());
-            if rest.is_empty() {
-                break;
-            }
-            let mut chars = rest.chars();
-            return chars
-                .next()
-                .map(|f| f.to_uppercase().collect::<String>() + chars.as_str())
-                .unwrap_or_default();
         }
     }
-    trimmed.to_string()
+    None
+}
+
+pub fn strip_agent(text: &str) -> String {
+    let Some((_, rest)) = addressed_task(text) else {
+        return text.trim().to_owned();
+    };
+    let mut chars = rest.chars();
+    // An address usually precedes a sentence. Keep paths, flags and identifiers
+    // case-sensitive if the first word contains punctuation.
+    let first = rest.split_whitespace().next().unwrap_or_default();
+    if first.chars().all(char::is_alphabetic) {
+        if let Some(ch) = chars.next() {
+            return ch.to_uppercase().collect::<String>() + chars.as_str();
+        }
+    }
+    rest.to_string()
 }
 
 /// The project for the focused terminal's folder, when it is in a git repo.
@@ -1158,7 +1115,18 @@ pub fn compose(
         i.codex.is_some(),
         preferred_agent(task_agent),
     )
-    .ok_or_else(|| "Install Claude Code or Codex to run tasks".to_string())?;
+    .ok_or_else(|| {
+        let requested = addressed_task(text)
+            .map(|(agent, _)| agent)
+            .or_else(|| preferred_agent(task_agent));
+        match requested {
+            Some(agent) => format!(
+                "{} is unavailable. Choose a different agent or install it and try again.",
+                agent.label()
+            ),
+            None => "Connect Claude Code or Codex to run a coding task.".into(),
+        }
+    })?;
     let project = hint
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
@@ -1683,6 +1651,37 @@ mod tests {
     }
 
     #[test]
+    fn mentioning_an_assistant_in_the_task_does_not_change_the_recipient() {
+        for text in [
+            "Check the Codex integration",
+            "Compare Claude and Codex",
+            "Fix clod detection",
+            "Do not use Codex",
+        ] {
+            assert_eq!(
+                choose_agent(text, true, true, Some(Agent::Claude)),
+                Some(Agent::Claude),
+                "{text}"
+            );
+            assert_eq!(strip_agent(text), text);
+        }
+        assert_eq!(
+            choose_agent("Use Claude Code to review it", false, true, None),
+            None
+        );
+        assert_eq!(strip_agent("Use Claude Code to review it"), "Review it");
+        assert_eq!(
+            strip_agent("Claude, fix the Codex parser"),
+            "Fix the Codex parser"
+        );
+        assert_eq!(
+            choose_agent("Claude, fix the Codex parser", true, true, None),
+            Some(Agent::Claude)
+        );
+        assert_eq!(strip_agent("Codex.exe must open"), "Codex.exe must open");
+    }
+
+    #[test]
     fn agent_named_in_speech_wins_when_installed() {
         for preferred in [None, Some(Agent::Claude), Some(Agent::Codex)] {
             assert_eq!(
@@ -1696,7 +1695,7 @@ mod tests {
         }
         assert_eq!(
             choose_agent("ask codex to add a test", true, false, None),
-            Some(Agent::Claude)
+            None
         );
         assert_eq!(
             choose_agent("fix the pill", false, true, None),
@@ -1729,15 +1728,9 @@ mod tests {
             choose_agent("fix the pill", true, true, None),
             Some(Agent::Claude)
         );
-        // The chosen agent is not installed: fall back like auto.
-        assert_eq!(
-            choose_agent("fix the pill", true, false, codex),
-            Some(Agent::Claude)
-        );
-        assert_eq!(
-            choose_agent("fix the pill", false, true, claude),
-            Some(Agent::Codex)
-        );
+        // An unavailable named agent must never select a different provider.
+        assert_eq!(choose_agent("fix the pill", true, false, codex), None);
+        assert_eq!(choose_agent("fix the pill", false, true, claude), None);
         assert_eq!(choose_agent("fix the pill", false, false, codex), None);
         // The speech still wins over the setting.
         assert_eq!(
@@ -1758,7 +1751,7 @@ mod tests {
         assert_eq!(info.chosen, "codex");
         assert_eq!(info.using.as_deref(), Some("Codex"));
         let info = agents_info_for("codex", true, false);
-        assert_eq!(info.using.as_deref(), Some("Claude Code"));
+        assert_eq!(info.using, None);
         let info = agents_info_for("weird", false, false);
         assert_eq!(info.chosen, "auto");
         assert_eq!(info.using, None);
