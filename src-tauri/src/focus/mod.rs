@@ -8,8 +8,8 @@
 //!   (macOS bundle id, e.g. `com.apple.Terminal`; Windows exe name, e.g.
 //!   `WindowsTerminal.exe`). `inject_plan` matches both id styles.
 //! - `secure_input_active` / `secure_field_focused` / `secure_input_culprit` —
-//!   the secure-context guards. Fully implemented on macOS; **stubbed** on
-//!   Windows (no direct equivalent — see the Windows arm and `docs/WINDOWS.md`).
+//!   guard ordinary insertion. Directed assistant drafts also require a
+//!   verified desktop process and a stable, writable, non-password control.
 //!
 //! [`focus_info`] is platform-agnostic: it just calls the four probes.
 
@@ -28,6 +28,11 @@ mod windows;
 pub use windows::{
     frontmost_bundle_id, secure_field_focused, secure_input_active, secure_input_culprit,
 };
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::assistant::{activate_assistant, assistant_input_ready, finish_assistant};
+#[cfg(target_os = "windows")]
+pub(crate) use windows::{activate_assistant, assistant_input_ready, finish_assistant};
 
 /// Assemble the full [`FocusInfo`] for the current insertion target.
 pub fn focus_info() -> FocusInfo {

@@ -18,14 +18,14 @@
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    read_plain_text, restore_if_owned, set_plain_text, snapshot, write_tagged, PasteboardSnapshot,
-    WriteSession,
+    draft_snapshot, owns_write, read_plain_text, restore_if_owned, set_plain_text, snapshot,
+    write_draft, write_tagged, PasteboardSnapshot, WriteSession,
 };
 
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{
-    read_plain_text, restore_if_owned, set_plain_text, snapshot, write_tagged, PasteboardSnapshot,
-    WriteSession,
+    draft_snapshot, owns_write, read_plain_text, restore_if_owned, set_plain_text, snapshot,
+    write_draft, write_tagged, PasteboardSnapshot, WriteSession,
 };

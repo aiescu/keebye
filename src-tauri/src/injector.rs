@@ -16,7 +16,8 @@ use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan};
 
 use crate::paste_key::{press_cmd_v, type_text};
 use crate::pasteboard::{
-    restore_if_owned, snapshot, write_tagged, PasteboardSnapshot, WriteSession,
+    draft_snapshot, owns_write, restore_if_owned, snapshot, write_draft, write_tagged,
+    PasteboardSnapshot, WriteSession,
 };
 
 /// Delay before restoring the user's clipboard, giving the target app time to
@@ -141,6 +142,44 @@ fn write_then_paste<T>(
     }
 }
 
+/// Drafts may switch apps. Recheck the intended receiver after materializing
+/// promises, and once more between the transient write and the paste shortcut.
+/// Never synthesize Return, type into an unknown app, or fall back to Copy.
+pub(crate) fn paste_draft(text: &str, ready: impl FnMut() -> bool) -> bool {
+    let Some(snap) = draft_snapshot() else {
+        return false;
+    };
+    let (pasted, session) = guarded_paste(
+        ready,
+        || write_draft(text, &snap).ok(),
+        owns_write,
+        || press_cmd_v().is_ok(),
+    );
+    if let Some(session) = session {
+        if pasted {
+            spawn_restore(snap, session, RESTORE_DELAY);
+        } else {
+            restore_if_owned(&snap, &session);
+        }
+    }
+    pasted
+}
+
+fn guarded_paste<T>(
+    mut ready: impl FnMut() -> bool,
+    write: impl FnOnce() -> Option<T>,
+    owned: impl FnOnce(&T) -> bool,
+    paste: impl FnOnce() -> bool,
+) -> (bool, Option<T>) {
+    if !ready() {
+        return (false, None);
+    }
+    let Some(session) = write() else {
+        return (false, None);
+    };
+    (ready() && owned(&session) && paste(), Some(session))
+}
+
 fn paste_whole(
     text: &str,
     restore_clipboard: bool,
@@ -222,6 +261,35 @@ fn chunk_utf8(text: &str, max_chunk: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assistant_handoff_checks_the_receiver_and_clipboard_before_one_paste() {
+        for mask in 0u8..32 {
+            let [initial, writable, focused, owns, succeeds] =
+                [1, 2, 4, 8, 16].map(|bit| mask & bit != 0);
+            let mut checks = [initial, focused].into_iter();
+            let mut presses = 0;
+            let (ok, session) = guarded_paste(
+                || checks.next().unwrap(),
+                || {
+                    assert!(initial);
+                    writable.then_some(10)
+                },
+                |id| {
+                    assert!(focused && *id == 10);
+                    owns
+                },
+                || {
+                    presses += 1;
+                    succeeds
+                },
+            );
+            let may_paste = initial && writable && focused && owns;
+            assert_eq!(presses, usize::from(may_paste));
+            assert_eq!(ok, may_paste && succeeds);
+            assert_eq!(session, (initial && writable).then_some(10));
+        }
+    }
 
     #[test]
     fn clipboard_failure_never_pastes_and_paste_failure_is_fallback() {

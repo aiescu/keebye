@@ -5,6 +5,7 @@
 // `docs/WINDOWS.md` for what is implemented vs stubbed on Windows.
 pub mod app_state;
 pub mod ask;
+mod assistant;
 pub mod audio;
 pub mod auth;
 pub mod db;
@@ -81,6 +82,7 @@ pub fn run() {
 
             app.manage(app_state::launch(&handle, auth_gate));
             app.manage(factory_tasks::TasksState::default());
+            app.manage(assistant::Drafts::default());
 
             // No dock icon on macOS: Keebye lives in the menu bar. Set before the
             // launch finishes so the app never briefly shows in the dock. Windows
@@ -188,7 +190,6 @@ pub fn run() {
             app_state::effective_model_status,
             app_state::model_status,
             app_state::llm_polish_status,
-            app_state::factory_status,
             insights::insights_stats,
             insights::system_profile,
             insights::referral_info,
@@ -196,6 +197,9 @@ pub fn run() {
             ask::ask_pending,
             ask::ask_visibility,
             ask::ask_dismiss,
+            assistant::factory_drafts,
+            assistant::factory_discard,
+            assistant::factory_paste,
             factory_tasks::tasks_status,
             factory_tasks::tasks_projects,
             factory_tasks::tasks_compose,

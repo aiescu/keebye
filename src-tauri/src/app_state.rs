@@ -316,6 +316,7 @@ fn ax_trusted() -> bool {
 /// `audio`'s module docs.)
 struct AppRecorder {
     app: AppHandle,
+    capture_account: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     ring: Arc<Mutex<RingBuffer>>,
     level_tx: Sender<f32>,
     /// Gates ring accumulation; shared with the capture pipe and the hotkey
@@ -343,6 +344,15 @@ impl AppRecorder {
 impl Recorder for AppRecorder {
     fn start(&mut self) -> anyhow::Result<()> {
         self.opened_at = None;
+        self.capture_account
+            .set(self.app.state::<crate::auth::AuthState>().session_epoch());
+        self.history_enabled_at_start = self.app.try_state::<AppState>().is_some_and(|state| {
+            state
+                .settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .history_enabled
+        });
         self.clear_ring();
         if !self.gate.is_armed() {
             // The gesture ended in the queue. Its pending stop will receive
@@ -388,10 +398,6 @@ impl Recorder for AppRecorder {
                 anyhow::bail!(audio::NO_MICROPHONE);
             }
         }
-        self.history_enabled_at_start = self
-            .app
-            .try_state::<AppState>()
-            .is_some_and(|state| lock_settings(&state.settings).history_enabled);
         self.loss_events_at_start = self
             .ring
             .lock()
@@ -1008,12 +1014,20 @@ fn record_history(
 /// An unsuccessful handoff must never be routed to a different recipient.
 struct AppDispatcher {
     app: AppHandle,
+    capture_account: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     settings: Arc<Mutex<Settings>>,
     history: Option<Arc<Db>>,
 }
 
 impl Dispatcher for AppDispatcher {
     fn dispatch(&mut self, text: &str, history_enabled_at_start: bool) -> Result<String, String> {
+        let account = self
+            .capture_account
+            .take()
+            .filter(|epoch| {
+                self.app.state::<crate::auth::AuthState>().session_epoch() == Some(*epoch)
+            })
+            .ok_or("Your sign-in changed. Dictate again to create a draft.")?;
         match plan_injection(&focus::focus_info(), text) {
             InjectPlan::Skip => return Err("No speech detected. Try again.".to_string()),
             InjectPlan::Refuse { reason } => return Err(format!("Not sent: {reason}")),
@@ -1031,16 +1045,7 @@ impl Dispatcher for AppDispatcher {
                 Some("Factory".to_string()),
             );
         }
-        if !s.factory_target {
-            return Err("Turn on Factory in Keebye to review your task.".into());
-        }
-        if s.factory_destination != settings::FactoryDestination::Tasks {
-            return Err("Open the selected desktop assistant to receive a draft.".into());
-        }
-        if !capabilities(&self.app).ai_factory {
-            return Err(crate::factory_tasks::TASKS_NEED_PRO.into());
-        }
-        crate::factory_tasks::draft_from_gesture(&self.app, text)
+        crate::assistant::dispatch(&self.app, account, s.factory_destination, text)
     }
 }
 
@@ -1530,6 +1535,14 @@ impl AppState {
         lock_settings(&self.settings)
     }
 
+    pub(crate) fn allows_destination(&self, destination: settings::FactoryDestination) -> bool {
+        if !self.auth_ok.load(Ordering::Acquire) || !self.dictation_enabled() || !ax_trusted() {
+            return false;
+        }
+        let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        settings.factory_target && settings.factory_destination == destination
+    }
+
     pub(crate) fn voice_tasks_on(&self) -> bool {
         self.settings
             .lock()
@@ -1742,14 +1755,6 @@ pub fn set_settings(
     // The settings mutex was dropped above; listeners may immediately re-query.
     let _ = app.emit("settings-changed", ());
     Ok(())
-}
-
-/// Report installed coding tools without starting an agent or opening a socket.
-#[tauri::command]
-pub async fn factory_status(webview: tauri::Webview) -> Result<serde_json::Value, String> {
-    crate::factory_tasks::admit(webview.label(), false, false)?;
-    let status = crate::factory_tasks::status();
-    Ok(serde_json::json!({"found": status.available, "name": status.name}))
 }
 
 /// Caller holds the settings mutex across comparison, validation, and persistence.
@@ -2623,8 +2628,10 @@ fn spawn_session_worker(
     let build = thread::Builder::new()
         .name("keebye-session".into())
         .spawn(move || {
+            let capture_account = std::rc::Rc::new(std::cell::Cell::new(None));
             let recorder = AppRecorder {
                 app: app.clone(),
+                capture_account: capture_account.clone(),
                 ring,
                 level_tx,
                 gate: mic_gate,
@@ -2647,6 +2654,7 @@ fn spawn_session_worker(
             };
             let dispatcher = AppDispatcher {
                 app: app.clone(),
+                capture_account,
                 settings: Arc::clone(&settings),
                 history,
             };

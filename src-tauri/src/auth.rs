@@ -310,6 +310,13 @@ impl AuthState {
         self.authenticated.load(Ordering::Relaxed)
     }
 
+    /// Identifies a sign-in flight without exposing credentials. Refreshes stay
+    /// in the same epoch. Signing out or beginning a fresh login invalidates it.
+    pub(crate) fn session_epoch(&self) -> Option<u64> {
+        let generation = lock(&self.generation);
+        (self.is_authenticated() && !self.login_in_progress()).then_some(*generation)
+    }
+
     /// Recompute core access; legacy trial deadlines never close this gate.
     fn sync_gate(&self) -> bool {
         let entitled = compute_entitled(lock(&self.entitlement).as_ref(), now_ms());
@@ -1093,6 +1100,9 @@ fn expire_session(app: &AppHandle) {
 
 fn expire_generation(app: &AppHandle, expected: Option<u64>) {
     if app.state::<AuthState>().clear(expected, keychain_clear) {
+        if let Some(drafts) = app.try_state::<crate::assistant::Drafts>() {
+            drafts.clear();
+        }
         emit_auth_state(app);
         show_login(app);
     }
