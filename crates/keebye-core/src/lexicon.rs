@@ -34,6 +34,8 @@ enum Guard {
     Capital,
     /// Said next to another product (or in a terminal).
     Context,
+    /// A related word within this sentence, even in a terminal.
+    Near(&'static [&'static str]),
     /// "key by": only where "by" cannot be starting a phrase of its own.
     KeyBy,
     /// "codecs": [`Guard::Cue`], and the dictation is not about media.
@@ -109,6 +111,54 @@ fn entries() -> Vec<Entry> {
         entry(&["open", "code"], "opencode", Context),
         entry(&["aider"], "Aider", Cue),
     ];
+    // These are recognition errors heard across English and Romanian
+    // speakers. Ordinary phrases such as "Cuba needs" are not aliases.
+    let cluster = Near(&[
+        "cluster",
+        "clusters",
+        "pod",
+        "pods",
+        "kubectl",
+        "deploy",
+        "deployment",
+        "container",
+        "containers",
+        "namespace",
+        "aplicația",
+        "aplicatia",
+        "serviciul",
+    ]);
+    for name in [
+        "kubernetes",
+        "cubernetes",
+        "cubaneets",
+        "cubanets",
+        "cubanates",
+    ] {
+        list.push(entry(&[name], "Kubernetes", cluster));
+    }
+    let database = Near(&[
+        "database",
+        "databases",
+        "db",
+        "query",
+        "migration",
+        "migrations",
+        "server",
+        "backup",
+        "table",
+        "schema",
+        "baza",
+        "datele",
+        "migrare",
+        "interogare",
+        "tabel",
+    ]);
+    list.push(entry(&["postgresql"], "PostgreSQL", database));
+    for first in ["postgre", "postgres", "postgur", "postgar", "postgare"] {
+        list.push(entry(&[first, "sql"], "PostgreSQL", database));
+    }
+
     // Claude, only in front of one of its products.
     for first in [
         "cloud", "clod", "clawed", "claud", "clawd", "clode", "claude",
@@ -396,6 +446,22 @@ fn allowed(tokens: &[Token], i: usize, end: usize, e: &Entry, context: bool, med
         Guard::Cue => cued || context,
         Guard::Capital => capital(words[0]) && mid_sentence,
         Guard::Context => context,
+        Guard::Near(cues) => {
+            let nearby = |t: &Token| t.is_word && cues.contains(&t.text.to_lowercase().as_str());
+            let same_sentence = |t: &&Token| !t.text.contains(['.', '!', '?', '\n', '`']);
+            // Separators alternate with words. Stop after six words on either side.
+            tokens[..i]
+                .iter()
+                .rev()
+                .take(12)
+                .take_while(same_sentence)
+                .any(nearby)
+                || tokens[end..]
+                    .iter()
+                    .take(12)
+                    .take_while(same_sentence)
+                    .any(nearby)
+        }
         Guard::Codecs => (cued || context) && !media,
         Guard::NotCamel => !words[0].text.chars().skip(1).any(char::is_uppercase),
         Guard::KeyBy => match (tokens.get(end), tokens.get(end + 1)) {
@@ -755,6 +821,71 @@ mod tests {
         assert_eq!(
             apply("Ask Kibi Jones about Cloud Code.", &user, false),
             "Ask Kibi Jones about Claude Code."
+        );
+    }
+
+    #[test]
+    fn infrastructure_names_need_a_local_cue() {
+        for (spoken, expected) in [
+            (
+                "Check the Cubanets pod logs.",
+                "Check the Kubernetes pod logs.",
+            ),
+            ("Deploy to CubaNeets.", "Deploy to Kubernetes."),
+            (
+                "Am pus aplicația pe Cubernetes.",
+                "Am pus aplicația pe Kubernetes.",
+            ),
+            (
+                "Repornim serviciul din cubernetes.",
+                "Repornim serviciul din Kubernetes.",
+            ),
+            (
+                "Restart the cubanates cluster.",
+                "Restart the Kubernetes cluster.",
+            ),
+            (
+                "Use the PostGur SQL database.",
+                "Use the PostgreSQL database.",
+            ),
+            (
+                "Back up Postgare SQL before migration.",
+                "Back up PostgreSQL before migration.",
+            ),
+            (
+                "Connect to the postgar sql server.",
+                "Connect to the PostgreSQL server.",
+            ),
+            (
+                "What version of postgres sql runs this query?",
+                "What version of PostgreSQL runs this query?",
+            ),
+        ] {
+            assert_eq!(fix(spoken), expected, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn avoid_guessing_from_unrelated_or_ambiguous_context() {
+        for spoken in [
+            "Cuba needs deployment assistance.",
+            "The Cuban needs water.",
+            "Do you know Cubanets?",
+            "Deploy now. Introduce me to Cubanets.",
+            "Migrations finished. Who is Postgar SQL?",
+            "The server is online. What do you think about Cubanets?",
+            "Send your query to Postgar SQL@example.org.",
+            "Deploy to cubernetes.internal or /opt/cubanets.",
+            "Set `kubectl get cubernetes` as the example.",
+            "Compute the Post SQL score for this table.",
+            "Keep the original word comic in this Git commit.",
+        ] {
+            assert_eq!(apply(spoken, &[], true), spoken);
+        }
+        let personal = [("Cubanets".into(), "Cubanets".into())];
+        assert_eq!(
+            apply("Deploy Cubanets.", &personal, true),
+            "Deploy Cubanets."
         );
     }
 
