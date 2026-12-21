@@ -194,3 +194,36 @@ test.each(['updating', 'transcribing'])('a snapshot-only %s state clears when av
   expect(pill().dataset.state).toBe('idle');
   expect(pill().dataset.rest).toBe('mic');
 });
+
+test('status changes are announced once, without the running clock or dictated words', async () => {
+  await boot();
+  const status = document.querySelector('[role="status"]') as HTMLElement;
+  expect(status?.textContent).toBe('Ready to dictate');
+  state('recording');
+  expect(status.textContent).toBe('Listening. Press Escape to cancel.');
+  const announcement = status.firstChild;
+  events['live-preview']({ payload: { text: 'a private dictation' } });
+  events['dictation-availability']({ payload: { available: false, reason: 'busy' } });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(label()).toBe('Listening 0:03');
+  expect(status.firstChild).toBe(announcement);
+  expect(status.textContent).toBe('Listening. Press Escape to cancel.');
+  state('transcribing');
+  expect(status.textContent).toBe('Transcribing…');
+  events['inject-fallback']({ payload: null });
+  state('idle');
+  expect(status.textContent).toBe('Text left on clipboard — paste manually');
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(status.textContent).toBe('Dictation is busy');
+});
+
+test('the widget gives a warning near the five-minute recording limit', async () => {
+  await boot();
+  state('recording');
+  await vi.advanceTimersByTimeAsync(270_000);
+  expect(label()).toBe('Listening 4:30 / 5:00');
+  expect(document.querySelector('[role="status"]')?.textContent).toMatch(/five minutes/);
+  state('idle');
+  state('recording');
+  expect(label()).toBe('Listening 0:00');
+});

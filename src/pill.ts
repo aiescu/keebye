@@ -41,6 +41,7 @@ type PipelineState =
 type ModelStatus = "ready" | "downloading" | "error";
 
 const pill = document.getElementById("pill") as HTMLElement;
+const status = document.getElementById("pill-status") as HTMLElement;
 const bars = Array.from(pill.querySelectorAll<HTMLElement>(".bars span"));
 const label = pill.querySelector(".label") as HTMLElement;
 const preview = pill.querySelector(".preview") as HTMLElement;
@@ -48,7 +49,7 @@ const preview = pill.querySelector(".preview") as HTMLElement;
 const PIPELINE_LABEL: Record<Exclude<PipelineState, "idle">, string> = {
   loading: "Preparing dictation…",
   updating: "Installing update…",
-  recording: "Listening…",
+  recording: "Listening. Press Escape to cancel.",
   transcribing: "Transcribing…",
   injecting: "Inserting…",
   dispatching: "Sending to AI Factory…",
@@ -56,6 +57,8 @@ const PIPELINE_LABEL: Record<Exclude<PipelineState, "idle">, string> = {
 
 /** How long a transient message stays up before reverting to the live state. */
 const MESSAGE_MS = 2600;
+/** Mirrors hotkey::MAX_UTTERANCE. The native hotkey still decides when to stop. */
+const RECORDING_LIMIT_SECONDS = 300;
 
 let pipeline: PipelineState = "idle";
 // Assume the model is still setting up until told otherwise: the boot query
@@ -77,6 +80,10 @@ const failedListeners = new Set<string>();
 const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is turned off", permissions: "Allow access in Settings", busy: "Dictation is busy" };
 let downloadPct: number | undefined;
 let messageTimer: number | undefined;
+
+function announce(text: string): void {
+  if (status.textContent !== text) status.textContent = text;
+}
 
 /** Render the model resting state (idle pipeline, no active message). */
 function renderResting(): void {
@@ -110,12 +117,20 @@ function renderPipeline(state: Exclude<PipelineState, "idle">): void {
   else label.textContent = PIPELINE_LABEL[state];
 }
 
+function clockText(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 function updateClock(): void {
   // Flatten a stale waveform if the device stopped producing samples.
   if (lastLevelAt !== undefined && performance.now() - lastLevelAt > 600) clearMeter();
   if (messageTimer !== undefined) return;
   const seconds = Math.floor((performance.now() - recordedAt) / 1000);
-  label.textContent = `Listening ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  const nearLimit = seconds >= RECORDING_LIMIT_SECONDS - 30;
+  pill.classList.toggle("near-limit", nearLimit);
+  const limit = nearLimit ? ` / ${clockText(RECORDING_LIMIT_SECONDS)}` : "";
+  label.textContent = `Listening ${clockText(seconds)}${limit}`;
+  announce(nearLimit ? "Recording stops at five minutes. Press Escape to cancel." : PIPELINE_LABEL.recording);
 }
 
 /** Render the current persistent (non-message) state. */
@@ -127,6 +142,9 @@ function render(): void {
     label.textContent = "Live dictation status unavailable — reopen Keebye";
   } else if (pipeline === "idle") renderResting();
   else renderPipeline(pipeline);
+  if (pipeline !== "recording") {
+    announce(pill.dataset.rest === "downloading" ? "Downloading speech model." : label.textContent || "Ready to dictate");
+  }
 }
 
 /** Show a brief message, then revert to whatever the persistent state is. */
@@ -135,6 +153,7 @@ function showMessage(text: string, tone: "error" | "warn" | "ok"): void {
   pill.dataset.mode = "message";
   pill.dataset.tone = tone;
   label.textContent = text;
+  announce(text);
   messageTimer = window.setTimeout(() => {
     messageTimer = undefined;
     render();

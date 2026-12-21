@@ -1,8 +1,10 @@
-/* Floating pill overlay. The window itself is transparent and click-through
- * (see src-tauri/src/overlay.rs); everything visible is this one pill element.
- * It starts hidden (opacity 0) so there is no launch flash, then pill.ts adds
- * `.visible` after resolving the initial state and keeps it visible: the widget
- * is persistent (Wispr-Flow style), not a hide-on-idle toast. */
+/* Transparent 560 × 44 click-through window (src-tauri/src/overlay/mod.rs). */
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-normal.woff2") format("woff2");
+  font-weight: 300 900;
+  font-display: swap;
+}
 
 :root {
   color-scheme: dark;
@@ -23,33 +25,46 @@ body {
   cursor: default;
 }
 
+#pill-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .pill {
   position: absolute;
   left: 50%;
   top: 50%;
   /* Slightly lowered + faded when hidden; settles into place on show. */
-  transform: translate(-50%, calc(-50% + 8px));
+  transform: translate(-50%, calc(-50% + 4px));
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  height: 34px;
+  /* With left: 50%, automatic shrink-to-fit can truncate status text at
+   * half the panel width. Let the full panel hold the live transcript. */
+  width: max-content;
   max-width: calc(100vw - 16px);
-  padding: 0 14px;
+  padding: 0 12px;
   box-sizing: border-box;
-  border-radius: 16px;
-  background: linear-gradient(115deg, #102457f7, #10182bfa 65%, #232344f7);
-  border: 1px solid #a2c3ff50;
+  border-radius: 18px;
+  background: linear-gradient(115deg, #112c5ef7, #0d182efc 58%, #222346fa);
+  border: 1px solid #a2c3ff70;
+  font-family: "Figtree", -apple-system, "Segoe UI", system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 3px 10px #02061b45, inset 0 1px 0 #ffffff09;
+  box-shadow: 0 2px 4px #02061b40, inset 0 1px 0 #ffffff10;
   color: #fff;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
   white-space: nowrap;
   opacity: 0;
   transition:
-    opacity 0.4s ease,
-    transform 0.4s ease;
+    opacity 160ms ease,
+    transform 180ms ease-out;
   pointer-events: none;
 }
 
@@ -96,9 +111,18 @@ body {
   background: #ff907a;
   animation: pulse 1.2s ease-in-out infinite;
 }
-.pill[data-state="transcribing"] .dot {
-  background: #c7b1ff;
+.pill[data-state="transcribing"] .dot,
+.pill[data-state="loading"] .dot,
+.pill[data-state="updating"] .dot {
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  background: transparent;
+  border: 2px solid #a4d9ff60;
+  border-top-color: #e7f2ff;
+  animation: processing 750ms linear infinite;
 }
+@keyframes processing { to { transform: rotate(1turn); } }
 .pill[data-state="injecting"] .dot,
 .pill[data-state="dispatching"] .dot {
   background: #7ee8c3;
@@ -119,8 +143,8 @@ body {
     transform: scale(1);
   }
   50% {
-    opacity: 0.4;
-    transform: scale(0.7);
+    opacity: 0.7;
+    transform: scale(0.85);
   }
 }
 
@@ -152,41 +176,74 @@ body {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 260px;
 }
 .label:empty {
   display: none;
 }
+.pill[data-state="recording"][data-mode="status"] .label {
+  flex: none;
+}
+.pill[data-state="recording"][data-mode="status"].near-limit .label {
+  color: #ffcd8e;
+}
+
+.cancel-hint {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: #c7d7f0;
+  font-size: 12px;
+  font-weight: 500;
+}
+.cancel-hint kbd {
+  padding: 1px 4px;
+  border: 1px solid #d5e5ff55;
+  border-radius: 5px;
+  background: #d5e5ff10;
+  font: inherit;
+}
+@media (min-width: 400px) {
+  .pill[data-state="recording"][data-mode="status"] .cancel-hint { display: flex; }
+}
 
 /* The last words heard while recording: one line, secondary to the label.
  * The text is already cut to its tail; if it is still wider than the box,
- * the end stays visible and the start is clipped. No animation: the text
- * simply changes, so reduced motion needs nothing special. */
+ * the end stays visible and the start is clipped. Flex only the preview so
+ * the timer and keyboard hint remain readable even at the recording limit. */
 .preview {
   display: none;
   justify-content: flex-end;
   min-width: 0;
-  max-width: 400px;
+  max-width: 280px;
   overflow: hidden;
   padding-left: 8px;
   border-left: 1px solid rgba(255, 255, 255, 0.18);
-  color: #c6d6ef;
-  font-weight: 400;
+  color: #dfedff;
+  font-weight: 500;
   white-space: nowrap;
 }
 .pill[data-state="recording"][data-mode="status"] .preview:not(:empty) {
   display: flex;
+  animation: reveal-preview 160ms ease-out;
 }
+@keyframes reveal-preview { from { max-width: 0; opacity: 0; } }
 
-/* Transient message mode: hide the meter/dot decoration, tint by tone. */
-.pill[data-mode="message"] .dot,
+/* Keep the recording dot visible if a warning arrives while listening. */
+.pill[data-mode="message"]:not([data-state="recording"]) .dot,
 .pill[data-mode="message"] .bars {
   display: none;
 }
-/* A message is a sentence, not a status word: give it the room the window
- * has, so an error is read whole instead of ending in an ellipsis. */
+/* Long errors have room for two lines within the native window. */
 .pill[data-mode="message"] .label {
+  display: -webkit-box;
   max-width: 500px;
+  font-size: 12px;
+  line-height: 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .pill[data-mode="message"][data-tone="error"] {
   background: rgba(90, 22, 22, 0.94);
@@ -257,4 +314,15 @@ body {
 
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid #94c8ff; outline-offset: 3px; }
+@media (prefers-contrast: more) {
+  .pill.visible { border-color: #fff; opacity: 1 !important; }
+  .cancel-hint, .preview, .ask-hint { color: #fff; }
+}
+@media (forced-colors: active) {
+  .pill, .ask { border: 1px solid CanvasText; }
+  .bars span, .dot {
+    forced-color-adjust: none;
+    background: CanvasText !important;
+  }
+}
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
