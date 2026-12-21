@@ -205,9 +205,18 @@
           <h1 id="t-try" tabindex="-1">Try your first <em>dictation</em></h1>
           <p class="ob-lede" id="try-how"></p>
           <div class="ob-chat" id="try-practice" hidden>
-            <p class="ob-bubble"><span>Try saying</span><q id="try-example"></q></p>
+            <div class="ob-bubble">
+              <div class="ob-prompt">
+                <span id="try-label">Try saying</span>
+                <button class="ob-link" type="button" id="try-another" aria-controls="try-example">
+                  Next example
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5m5 0A8 8 0 1 0 18 17" /></svg>
+                </button>
+              </div>
+              <q id="try-example" aria-live="polite"></q>
+            </div>
             <div class="ob-reply">
-              <textarea id="try-field" rows="3" aria-label="Your first dictation" aria-describedby="try-how" placeholder="Your words appear here…" disabled></textarea>
+              <textarea id="try-field" rows="3" aria-label="Your first dictation" aria-describedby="try-how try-example" placeholder="Your words appear here…" disabled></textarea>
               <span class="ob-burst" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
             </div>
             <p class="ob-cheer" id="try-cheer" role="status"></p>

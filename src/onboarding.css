@@ -266,8 +266,15 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   text-align: left; border: 1px solid var(--hairline); border-radius: 20px;
   background: var(--card); padding: 20px; box-shadow: var(--shadow);
 }
-.ob-bubble { margin: 0; font-size: 21px; font-weight: 575; line-height: 1.35; letter-spacing: -.023em; }
-.ob-bubble > span { display: block; color: var(--accent); font-size: 13px; font-weight: 640; letter-spacing: normal; margin-bottom: 4px; }
+.ob-bubble { margin: 0; font-size: 21px; font-weight: 575; line-height: 1.35; letter-spacing: -.023em; overflow-wrap: anywhere; }
+.ob-prompt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 3px 8px; color: var(--accent); font-size: 13px; font-weight: 640; letter-spacing: normal; margin-bottom: 4px; }
+#try-another { display: inline-flex; align-items: center; gap: 4px; margin: 0; min-height: 28px; text-decoration: none; }
+#try-another:hover { text-decoration: underline; }
+#try-another svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (prefers-reduced-motion: no-preference) {
+  #try-another svg { transition: transform .26s var(--ease-out); }
+  #try-another:is(:focus-visible, :hover) svg { transform: rotate(45deg); }
+}
 .ob-reply { position: relative; }
 .ob-reply textarea {
   display: block; width: 100%; min-height: clamp(100px, 17vh, 156px);
@@ -469,6 +476,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-card.ob-rows .ob-row { padding-block: 7px; }
   .ob-chat { gap: 7px; padding: 10px 12px; }
   .ob-bubble { font-size: 17px; }
+  .ob-prompt { margin-bottom: 1px; }
+  #try-another { min-height: 24px; }
   .ob-reply textarea { padding: 8px 11px; min-height: 90px; font-size: 16px; }
   .ob-cheer { font-size: 13px; }
 }

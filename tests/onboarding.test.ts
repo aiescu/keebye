@@ -953,6 +953,73 @@ describe("platform shortcuts and setup", () => {
 });
 
 describe("first dictation", () => {
+  it("offers a local prompt and compact illustration in each supported language for each goal", async () => {
+    const { LANGUAGES, practiceExamples } = await import("../src/onboarding-data");
+    for (const { code } of LANGUAGES) {
+      const topics = ["agents", "terminal", "write"].map(goal => {
+        const options = practiceExamples({ ...backend, languages: [code], use_cases: [goal, "other:private-data"] });
+        expect(options.length).toBeGreaterThan(1);
+        for (const option of options) {
+          expect(option.lang).toBe(code);
+          expect(option.text.length).toBeGreaterThan(2);
+          expect(option.ribbon.length).toBeLessThanOrEqual(22);
+          expect(option.text).not.toContain("private-data");
+        }
+        return options[0].text;
+      });
+      expect(new Set(topics).size).toBe(3);
+    }
+  });
+
+  it("cycles saved languages locally without losing text, stealing the cursor or resetting on status", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 6;
+    backend.languages = ["ro-RO", "fr", "ro", "legacy"];
+    backend.use_cases = ["agents", "other:private term"];
+    overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
+    await boot();
+    const field = $<HTMLTextAreaElement>("#try-field"), example = $("#try-example");
+    expect(example.lang).toBe("ro");
+    field.value = "My real draft"; field.dispatchEvent(new Event("input"));
+    field.setSelectionRange(3, 7);
+    const requests = calls.length;
+    $("#try-another").click(); await settle();
+    expect(calls).toHaveLength(requests);
+    expect(example.lang).toBe("fr");
+    expect(example.textContent).toContain("tests");
+    expect($("#try-label").textContent).toContain("French");
+    expect($("#ob-typed-text").textContent).toContain("Lance les tests");
+    expect($("#ob-sky").textContent).not.toMatch(/private term|draft/);
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([3, 7]);
+    events["model-status"]({ payload: null }); await settle();
+    expect(example.lang).toBe("fr");
+    expect(field.value).toBe("My real draft");
+    expect(writes).toHaveLength(0);
+    field.value = ""; field.dispatchEvent(new Event("input"));
+    expect($("#try-cheer").textContent).toBe("");
+    expect(next().textContent).toBe("Skip for now");
+  });
+
+  it("pins translated examples to the configured source only on an effective Canary engine", async () => {
+    perms = { microphone: true, accessibility: true };
+    Object.assign(backend, { onboarding_step: 6, languages: ["fr", "en"], stt_engine: "canary",
+      stt_language: " RO-md ", translate_to_english: true });
+    overrides.effective_model_status = () => ({ status: "ready", model: "canary" });
+    await boot();
+    expect($("#try-how").textContent).toContain("writes in English");
+    const example = $("#try-example"), first = example.textContent;
+    expect(example.lang).toBe("ro");
+    $("#try-another").click();
+    expect(example.lang).toBe("ro");
+    expect(example.textContent).not.toBe(first);
+    overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
+    events["auth-state-changed"]({ payload: null }); await settle();
+    expect(example.lang).toBe("fr");
+    expect($("#try-how").textContent).not.toContain("English");
+    expect(backend.translate_to_english).toBe(true);
+    expect(writes).toHaveLength(0);
+  });
+
   it.each([
     { languages: ["ro"], use_cases: ["agents"], phrase: /testele/, lang: "ro" },
     { languages: ["en"], use_cases: ["terminal"], phrase: /sign-in/, lang: "en" },

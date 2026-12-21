@@ -91,19 +91,65 @@ const examples: Record<string, string> = {
   uk: "Можемо зустрітися в п’ятницю?",
 };
 
-export function practiceExample(settings?: Settings, engine?: string): { lang: string; text: string } {
-  const preferred = (engine ?? settings?.stt_engine) === "canary" ? settings?.stt_language : settings?.languages?.[0];
-  const lang = speechLanguage(preferred)?.code ?? "en";
-  const uses = settings?.use_cases;
-  let text = examples[lang];
-  if (uses?.includes("agents")) {
-    if (lang === "en") text = "Review my changes and run the tests.";
-    if (lang === "ro") text = "Verifică modificările și rulează testele.";
-  } else if (uses?.includes("terminal")) {
-    if (lang === "en") text = "Compare the old and new sign-in flows.";
-    if (lang === "ro") text = "Compară cele două metode de autentificare.";
+// These short phrases also fit the decorative speech curve. Never copy a
+// user's dictation, dictionary or free-text profile into this illustration.
+const short: Record<string, [message: string, assistant: string, terminal: string]> = {
+  en: ["See you soon!", "Run the tests.", "Check sign-in."],
+  ro: ["Pe curând!", "Rulează testele.", "Verifică accesul."],
+  bg: ["До скоро!", "Пусни тестовете.", "Провери кода."],
+  hr: ["Vidimo se!", "Pokreni testove.", "Provjeri kod."],
+  cs: ["Brzy na viděnou!", "Spusť testy.", "Zkontroluj kód."],
+  da: ["Vi ses snart!", "Kør testene.", "Tjek koden."],
+  nl: ["Tot snel!", "Voer de tests uit.", "Bekijk de code."],
+  et: ["Kohtumiseni!", "Käivita testid.", "Kontrolli koodi."],
+  fi: ["Nähdään pian!", "Aja testit.", "Tarkista koodi."],
+  fr: ["À bientôt !", "Lance les tests.", "Vérifie le code."],
+  de: ["Bis bald!", "Starte die Tests.", "Prüfe den Code."],
+  el: ["Τα λέμε!", "Τρέξε τα τεστ.", "Δες τον κώδικα."],
+  hu: ["Viszlát!", "Futtasd a tesztet.", "Nézd át a kódot."],
+  it: ["A presto!", "Esegui i test.", "Verifica il codice."],
+  lv: ["Uz drīzu redzēšanos!", "Palaid testus.", "Pārbaudi kodu."],
+  lt: ["Iki greito!", "Paleisk testus.", "Patikrink kodą."],
+  mt: ["Sa dalwaqt!", "Ħaddem it-testijiet.", "Iċċekkja l-kodiċi."],
+  pl: ["Do zobaczenia!", "Uruchom testy.", "Sprawdź kod."],
+  pt: ["Até breve!", "Executa os testes.", "Verifica o código."],
+  ru: ["До встречи!", "Запусти тесты.", "Проверь код."],
+  sk: ["Do skorého videnia!", "Spusti testy.", "Skontroluj kód."],
+  sl: ["Se vidimo!", "Zaženi teste.", "Preveri kodo."],
+  es: ["¡Hasta pronto!", "Haz las pruebas.", "Revisa el código."],
+  sv: ["Vi ses snart!", "Kör testerna.", "Granska koden."],
+  uk: ["До зустрічі!", "Запусти тести.", "Перевір код."],
+};
+
+export interface PracticeExample { lang: string; text: string; ribbon: string }
+
+export function practiceExamples(settings?: Settings, engine?: string): PracticeExample[] {
+  // Canary has one configured source. The multilingual engines can offer
+  // examples in all chosen languages, in the order the user picked them.
+  const canary = (engine ?? settings?.stt_engine) === "canary";
+  const languages = selectedLanguages(canary ? [settings?.stt_language ?? ""] : settings?.languages);
+  if (!languages.size) languages.add(LANGUAGES[0]);
+  const tasks: PracticeExample[] = [], messages: PracticeExample[] = [], replies: PracticeExample[] = [];
+  for (const { code: lang } of languages) {
+    const [signOff, agent, terminal] = short[lang];
+    if (settings?.use_cases?.includes("agents")) {
+      const text = lang === "en" ? "Review my changes and run the tests."
+        : lang === "ro" ? "Verifică modificările și rulează testele." : agent;
+      tasks.push({ lang, text, ribbon: agent });
+    }
+    if (settings?.use_cases?.includes("terminal")) {
+      const text = lang === "en" ? "Compare the old and new sign-in flows."
+        : lang === "ro" ? "Compară cele două metode de autentificare." : terminal;
+      tasks.push({ lang, text, ribbon: terminal });
+    }
+    messages.push({ lang, text: examples[lang], ribbon: lang === "en" ? examples.en : signOff });
+    replies.push({ lang, text: signOff, ribbon: signOff });
   }
-  return { lang, text };
+  return tasks.length ? [...tasks, ...messages] : [...messages, ...replies];
+}
+
+export function practiceExample(settings?: Settings, engine?: string): PracticeExample {
+  return practiceExamples(settings, engine)[0];
 }
 
 export type PresetHotkey = Exclude<Hotkey, "Custom">;

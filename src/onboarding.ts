@@ -17,9 +17,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chordFromEvent, factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
 import {
   LANGUAGES, MODIFIER_CODES, OTHER_PREFIX, PRESETS, USE_CASES,
-  keycapsFor, matchesLanguage, practiceExample, selectedLanguages, speechLanguage, type Keycap, type PresetHotkey,
+  keycapsFor, matchesLanguage, practiceExample, practiceExamples, selectedLanguages, speechLanguage,
+  type Keycap, type PracticeExample, type PresetHotkey,
 } from "./onboarding-data";
-import { selectSpeechEngine } from "./speech-language";
+import { canTranslate, selectSpeechEngine } from "./speech-language";
 import { wireSpelling } from "./onboarding-spelling";
 import { prefersMotion, splitWords } from "./motion";
 import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
@@ -119,17 +120,13 @@ function renderNav(): void {
 
 // Keep each example short enough for the speech curve. The personal note,
 // dictionary and actual dictated text are never replayed in the header.
-function showRibbon(profile?: Settings): void {
-  const { lang, text } = practiceExample(profile, profile?.stt_engine);
-  const uses = profile?.use_cases;
-  const phrase = uses?.includes("agents") ? (lang === "ro" ? "Rulează testele." : "Run the tests.")
-    : uses?.includes("terminal") ? (lang === "ro" ? "Verifică accesul." : "Check sign-in.")
-    : text.length <= 20 || lang === "en" ? text : "Can we meet on Friday?";
+function showRibbon(example?: PracticeExample): void {
+  const phrase = example?.ribbon ?? "Can we meet on Friday?";
   const typed = $("ob-typed-text");
+  $("ob-sky").classList.toggle("tailored", Boolean(example));
   if (typed.textContent === phrase) return;
   typed.textContent = phrase;
-  $("ob-said-text").textContent = phrase.replace(/[.?!¿]/gu, "").trim().toLowerCase();
-  $("ob-sky").classList.toggle("tailored", Boolean(profile));
+  $("ob-said-text").textContent = phrase.replace(/[.?!¿¡]/gu, "").trim().toLowerCase();
 }
 
 function showScrollHint(): void {
@@ -151,7 +148,7 @@ function show(index: number): void {
   const id = STEPS[step];
   $("ob-progress").textContent = `${STEP_NAMES[id]} · ${step + 1} of ${STEPS.length}`;
   $("ob-stage").scrollTop = 0;
-  showRibbon(step > STEPS.indexOf("use") ? current : undefined);
+  showRibbon(step > STEPS.indexOf("use") ? practiceExample(current) : undefined);
   document.querySelectorAll<HTMLElement>(".ob-step").forEach(section => { section.hidden = section.dataset.step !== id; });
   note("");
   $("ob-discard").hidden = true;
@@ -670,14 +667,34 @@ function wireShortcut(): void {
 // --- First dictation -----------------------------------------------------
 
 let celebrated = false;
+let practice: PracticeExample[] = [];
+let exampleIndex = 0;
+
+function showExample(): void {
+  const item = practice[exampleIndex];
+  const example = $("try-example");
+  showRibbon(item);
+  if (example.lang === item.lang && example.textContent === item.text) return;
+  $("try-label").textContent = `Try saying · ${speechLanguage(item.lang)?.name}`;
+  example.lang = item.lang;
+  example.textContent = item.text;
+  if (prefersMotion()) example.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 220 });
+}
 
 function wireTry(): void {
   const field = $<HTMLTextAreaElement>("try-field");
+  $("try-another").addEventListener("click", () => {
+    if (STEPS[step] !== "try" || field.disabled || !practice.length) return;
+    exampleIndex = (exampleIndex + 1) % practice.length;
+    showExample();
+    field.focus();
+  });
   field.addEventListener("input", () => {
-    if (field.disabled || celebrated || !field.value.trim()) return;
-    celebrated = true;
-    document.querySelector('[data-step="try"]')!.classList.add("is-celebrating");
-    $("try-cheer").textContent = "Your words are here. Try another sentence or continue.";
+    const hasText = Boolean(field.value.trim());
+    if (field.disabled || celebrated === hasText) return;
+    celebrated = hasText;
+    document.querySelector('[data-step="try"]')!.classList.toggle("is-celebrating", hasText);
+    $("try-cheer").textContent = hasText ? "Your words are here. Try another sentence or continue." : "";
     $("try-model").hidden = true;
     renderNav();
   });
@@ -1057,17 +1074,25 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
     : model.status === "error" ? "Open Settings → Speech to retry your download before dictating."
     : "Keebye couldn’t check dictation. Check your model in Settings → Speech.";
   if (page === "try") {
-    const example = practiceExample(settings, model.model);
-    $("try-example").textContent = example.text;
-    $("try-example").lang = example.lang;
+    const engine = model.model ?? settings?.stt_engine;
+    if (ready) {
+      const options = practiceExamples(settings, engine);
+      if (practice.length !== options.length || options.some((item, i) =>
+        item.lang !== practice[i].lang || item.text !== practice[i].text)) exampleIndex = 0;
+      practice = options;
+      showExample();
+    }
     const field = $<HTMLTextAreaElement>("try-field");
     const retry = model.status === "error" && !unavailable && model.model !== "cloud" && downloads.some(item =>
       item.id === "dictation" && item.state === "error" && (!model.model || item.model === model.model));
     $("try-model").hidden = ready;
     $("try-model").textContent = ready ? "" : retry
       ? "Go back to retry the speech download, or finish later in Settings → Speech." : help;
-    $("try-how").textContent = !ready ? "" : tap
-      ? `Tap ${key}, speak, then tap it again.` : `Hold ${key}, speak, then let go.`;
+    const how = tap ? `Tap ${key}, speak, then tap it again.` : `Hold ${key}, speak, then let go.`;
+    const context = engine === "canary" && settings?.translate_to_english && canTranslate(settings)
+      ? " Canary writes in English." : engine === "native" ? " Use your Mac’s speech language."
+      : engine === "cloud" ? " Cloud dictation sends audio for processing." : "";
+    $("try-how").textContent = ready ? how + context : "";
     $("try-practice").hidden = field.disabled = !ready;
     if (ready && document.activeElement === $("t-try")) field.focus({ preventScroll: true });
     return;
