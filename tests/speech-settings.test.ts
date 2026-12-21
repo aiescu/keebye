@@ -220,6 +220,42 @@ it("reconciles an external language change and ignores an older, slower refresh"
   expect(calls("set_settings")).toHaveLength(0);
 });
 
+it("shows the physical Windows keys without changing the saved hotkey ids", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  await boot();
+  const presets = Array.from(document.querySelectorAll<HTMLInputElement>('#hotkey-group input'));
+  expect(presets.map(key => [key.value, key.parentElement?.textContent?.trim()])).toEqual([
+    ["Fn", "Right Ctrl"], ["LeftCmd", "Left Win"], ["RightCmd", "Right Win"],
+    ["LeftOption", "Left Alt"], ["RightOption", "Right Alt"],
+  ]);
+  expect(calls("set_settings")).toHaveLength(0);
+  presets[0].click(); await settle();
+  expect(backend.hotkey).toBe("Fn");
+  expect(el("home-hotkey").textContent).toBe("Right Ctrl");
+});
+
+it("refreshes the saved onboarding shortcut and keeps typed text with its destination", async () => {
+  backend.factory_target = true;
+  backend.factory_destination = "claude";
+  await boot();
+  const editor = el("desktop-prompt");
+  editor.value = "Only for Claude";
+  editor.dispatchEvent(new Event("input"));
+  Object.assign(backend, { hotkey: "RightOption", factory_modifier: "RightShift", dictation_mode: "tap", factory_destination: "chatgpt" });
+  events["settings-changed"]({}); await settle();
+  expect(el("home-hotkey").textContent).toBe("Right ⌥");
+  expect(el("home-instruction").textContent).toMatch(/Tap/);
+  expect(el("desktop-paste").textContent).toContain("ChatGPT");
+  expect(el("factory-modifier").value).toBe("RightShift");
+  expect(el("draft-output").textContent).toBe("ChatGPT");
+  expect(el("start-shortcut").textContent).toContain("Right ⇧");
+  expect(editor.value).toBe("");
+  backend.factory_destination = "claude";
+  events["settings-changed"]({}); await settle();
+  expect(editor.value).toBe("Only for Claude");
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
 it("does not offer or silently replace Apple Speech on Windows", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   backend.stt_engine = "native";

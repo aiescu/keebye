@@ -1,5 +1,5 @@
 import { createFactory } from "./factory";
-import { isWindows, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
+import { formatHotkey, isWindows, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
 import { createSnippetEditor } from "./voice-snippets";
 import { createTasks } from "./tasks";
@@ -426,6 +426,12 @@ function renderHotkey(): void {
 
 function wireHotkey(): void {
   for (const radio of hotkeyRadios()) {
+    if (isWindows()) {
+      // The persisted identifiers are shared. Present the physical key that
+      // the Windows hook actually reserves, just as Home and setup do.
+      const key = formatHotkey({ hotkey: radio.value as Settings["hotkey"] });
+      radio.parentElement!.replaceChildren(radio, " " + key);
+    }
     radio.addEventListener("change", () => {
       if (radio.checked) {
         const value = radio.value as Settings["hotkey"];
@@ -834,11 +840,25 @@ function wireSttEngine(): void {
       }
       const languagesChanged = JSON.stringify(fresh.languages) !== JSON.stringify(pending.languages);
       const polishChanged = fresh.polish_mode !== pending.polish_mode;
-      pending.polish_mode = fresh.polish_mode;
-      pending.stt_engine = fresh.stt_engine;
-      pending.stt_language = fresh.stt_language;
-      pending.translate_to_english = fresh.translate_to_english;
-      pending.languages = fresh.languages;
+      // Setup and the tray can change the active shortcut and destination.
+      // Factory needs the previous object intact to park text with its owner.
+      // Avoid reconstructing editable rows while the user is typing in one.
+      const gesturesChanged = fresh.hotkey !== pending.hotkey
+        || JSON.stringify(fresh.custom_hotkey) !== JSON.stringify(pending.custom_hotkey)
+        || fresh.dictation_mode !== pending.dictation_mode
+        || fresh.factory_modifier !== pending.factory_modifier
+        || fresh.factory_target !== pending.factory_target
+        || fresh.factory_destination !== pending.factory_destination
+        || fresh.task_agent !== pending.task_agent
+        || fresh.task_autonomy_cap !== pending.task_autonomy_cap;
+      pending = fresh;
+      if (gesturesChanged) {
+        renderHotkey();
+        renderCustomHotkey(pending);
+        renderHomeSettings(pending, false);
+        renderControls();
+        tasks.render(pending);
+      }
       renderPremium();
       renderSttEngine();
       renderFactory();
