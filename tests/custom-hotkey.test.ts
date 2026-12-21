@@ -14,7 +14,9 @@ beforeEach(() => {
   removeListeners = () => { for (const [name, handler, options] of registrations.mock.calls) window.removeEventListener(name, handler, options); };
   mocked.listen.mockReset().mockResolvedValue(() => {});
   vi.resetModules();
-  mocked.invoke.mockReset().mockImplementation(async (command: string) => command === "hotkey_status" ? { requested: "RightCmd", armed: "RightCmd" } : undefined);
+  mocked.invoke.mockReset().mockImplementation(async (command: string, args) => command === "hotkey_status"
+    ? { requested: "RightCmd", armed: "RightCmd" }
+    : command === "set_hotkey_capture" && args.active ? 37 : undefined);
   document.body.innerHTML = '<section role="tabpanel"><div id="custom-hotkey-controls"></div></section>';
 });
 
@@ -70,7 +72,7 @@ describe("custom shortcut recorder", () => {
     button("custom-hotkey-record").dispatchEvent(new KeyboardEvent("keydown", { code: "KeyK", ctrlKey: true, shiftKey: true, bubbles: true }));
     await settle();
     expect(mocked.invoke).toHaveBeenCalledWith("validate_custom_hotkey", { hotkey: { code: "KeyK", ctrl: true, shift: true, alt: false, meta: false } });
-    expect(mocked.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: false });
+    expect(mocked.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: false, lease: 37 });
     expect(apply).not.toHaveBeenCalled();
     button("custom-hotkey-save").click(); await settle();
     expect(settings.hotkey).toBe("Custom");
@@ -83,7 +85,7 @@ describe("custom shortcut recorder", () => {
     button("custom-hotkey-record").click(); await settle();
     button("custom-hotkey-record").dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
     await settle();
-    expect(mocked.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: false });
+    expect(mocked.invoke).toHaveBeenCalledWith("set_hotkey_capture", { active: false, lease: 37 });
     expect(button("custom-hotkey-save").disabled).toBe(true);
     expect(apply).not.toHaveBeenCalled();
   });
@@ -94,32 +96,64 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 const chord = {code:'KeyK', ctrl:true, alt:false, shift:true, meta:false};
 const press = () => button('custom-hotkey-record').dispatchEvent(new KeyboardEvent('keydown', {code:'KeyK', ctrlKey:true, shiftKey:true, bubbles:true}));
 it.each(['blur','pagehide'])('cancels pending admission on %s and releases a late admission', async event => {
-  await setup(); const admission = deferred<void>();
+  await setup(); const admission = deferred<number>();
   mocked.invoke.mockImplementation((cmd,args) => cmd === 'set_hotkey_capture' && args.active ? admission.promise : Promise.resolve());
   button('custom-hotkey-record').click(); window.dispatchEvent(new Event(event));
-  admission.resolve(); await settle();
+  expect(mocked.invoke.mock.calls.filter(([cmd, args]) => cmd === 'set_hotkey_capture' && !args.active)).toEqual([]);
+  admission.resolve(81); await settle();
   expect(button('custom-hotkey-record').textContent).toBe('Record shortcut');
   expect(button('custom-hotkey-save').disabled).toBe(true);
-  expect(mocked.invoke).toHaveBeenLastCalledWith('set_hotkey_capture', {active:false});
+  expect(mocked.invoke).toHaveBeenLastCalledWith('set_hotkey_capture', {active:false, lease:81});
 });
 it.each(['blur','navigation'])('invalidates pending validation on %s', async event => {
   await setup(); const validation = deferred<void>();
-  mocked.invoke.mockImplementation(cmd => cmd === 'validate_custom_hotkey' ? validation.promise : Promise.resolve());
+  mocked.invoke.mockImplementation(cmd => cmd === 'validate_custom_hotkey' ? validation.promise : Promise.resolve(37));
   button('custom-hotkey-record').click(); await settle(); press();
   if (event === 'blur') button('custom-hotkey-record').dispatchEvent(new Event('blur'));
   else document.querySelector('section')!.hidden = true;
   await settle(); validation.resolve(); await settle();
   expect(button('custom-hotkey-save').disabled).toBe(true);
   expect(button('custom-hotkey-status').textContent).not.toContain('Ready to save');
-  expect(mocked.invoke).toHaveBeenCalledWith('set_hotkey_capture', {active:false});
+  expect(mocked.invoke).toHaveBeenCalledWith('set_hotkey_capture', {active:false,lease:37});
 });
 it('keeps cancellation effective while capture release is pending', async () => {
   await setup(); const release = deferred<void>();
-  mocked.invoke.mockImplementation((cmd,args) => cmd === 'set_hotkey_capture' && !args.active ? release.promise : Promise.resolve());
+  mocked.invoke.mockImplementation((cmd,args) => cmd === 'set_hotkey_capture' && !args.active ? release.promise : Promise.resolve(37));
   button('custom-hotkey-record').click(); await settle(); press(); await settle();
   button('custom-hotkey-cancel').click(); release.resolve(); await settle();
   expect(button('custom-hotkey-save').disabled).toBe(true);
   expect(button('custom-hotkey-status').textContent).not.toContain('Ready to save');
+});
+
+it("ignores an invalid reservation and never sends an unscoped release", async () => {
+  await setup();
+  mocked.invoke.mockResolvedValueOnce(null);
+  button("custom-hotkey-record").click(); await settle(); press(); await settle();
+  expect(button("custom-hotkey-status").textContent).toContain("Could not pause");
+  expect(mocked.invoke.mock.calls.filter(([cmd]) => cmd === "set_hotkey_capture")).toHaveLength(1);
+  expect(mocked.invoke.mock.calls.some(([cmd]) => cmd === "validate_custom_hotkey")).toBe(false);
+});
+
+it("releases the correct reservation exactly once on timeout", async () => {
+  await setup();
+  button("custom-hotkey-record").click(); await settle();
+  vi.advanceTimersByTime(25000); await settle();
+  window.dispatchEvent(new Event("blur"));
+  const releases = mocked.invoke.mock.calls.filter(([cmd,args]) => cmd === "set_hotkey_capture" && !args.active);
+  expect(releases).toEqual([["set_hotkey_capture", { active: false, lease: 37 }]]);
+  expect(button("custom-hotkey-save").disabled).toBe(true);
+});
+
+it("never opens capture for a reservation returned after the local deadline", async () => {
+  await setup();
+  const delayed = deferred<number>();
+  mocked.invoke.mockImplementationOnce(() => delayed.promise);
+  button("custom-hotkey-record").click();
+  vi.advanceTimersByTime(25001);
+  delayed.resolve(42); await settle(); press(); await settle();
+  expect(mocked.invoke).toHaveBeenLastCalledWith("set_hotkey_capture", { active: false, lease: 42 });
+  expect(button("custom-hotkey-status").textContent).toContain("timed out");
+  expect(button("custom-hotkey-save").disabled).toBe(true);
 });
 it('keeps failed saves retryable and blocks cancellation during persistence', async () => {
   const {apply} = await setup(); const save = deferred<boolean>(); apply.mockImplementationOnce(() => save.promise);

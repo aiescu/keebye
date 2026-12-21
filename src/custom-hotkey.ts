@@ -70,20 +70,25 @@ export function wireCustomHotkey(apply: (mutate: (settings: Settings) => void) =
   const root = get("custom-hotkey-controls");
   if (!root) return;
   root.innerHTML = `<div class="custom-shortcut"><h3>Custom shortcut</h3><p id="custom-hotkey-value"></p><div class="row"><button type="button" id="custom-hotkey-record">Record shortcut</button><button type="button" id="custom-hotkey-save" disabled>Use shortcut</button><button type="button" id="custom-hotkey-cancel" hidden>Cancel</button></div><p class="hint">Combine Control, ${isWindows() ? "left Alt or Windows" : "Option/Alt or Command"} with a letter, number, function key or Space.</p><p id="custom-hotkey-status" class="hint" role="status"></p></div>`;
+  let lease: number | undefined;
   const release = async () => {
+    if (lease === undefined) return;
+    const id = lease;
+    lease = undefined;
     const request = generation;
     ++releases;
     capturing = false; rightAlt = false;
     clearTimeout(timer);
     controls();
-    try { await invoke("set_hotkey_capture", { active: false }); }
+    try { await invoke("set_hotkey_capture", { active: false, lease: id }); }
     catch { if (request === generation) status("Shortcut recording ended. Dictation will resume shortly."); }
     finally { --releases; controls(); }
   };
   const cancel = () => {
     if (saving) return;
     ++generation; candidate = null; rightAlt = false;
-    if (capturing || starting) void release();
+    clearTimeout(timer);
+    if (capturing) void release();
     status(""); controls();
   };
   const record = get("custom-hotkey-record") as HTMLButtonElement;
@@ -91,12 +96,16 @@ export function wireCustomHotkey(apply: (mutate: (settings: Settings) => void) =
     if (busy || capturing || releases > 0) return;
     const request = ++generation;
     candidate = null; rightAlt = false; busy = true; starting = true; controls();
+    // Include a delayed native reply in the local deadline. The native lease
+    // lasts 30 seconds from acquisition and will be released on focus loss.
+    timer = setTimeout(() => { cancel(); status("Recording timed out. Try again."); }, 25000);
     try {
-      await invoke("set_hotkey_capture", { active: true });
+      const id = await invoke<number>("set_hotkey_capture", { active: true });
+      if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Could not pause dictation. Try again.");
+      lease = id;
       if (request !== generation || root.closest("[hidden]")) { await release(); return; }
       capturing = true; status("Press a combination. Escape cancels.");
-      timer = setTimeout(() => { cancel(); status("Recording timed out. Try again."); }, 25000);
-    } catch (error) { if (request === generation) status(uiError(error)); }
+    } catch (error) { clearTimeout(timer); if (request === generation) status(uiError(error)); }
     finally { starting = false; busy = false; controls(); if (capturing) record.focus(); }
   });
   record.addEventListener("keydown", async event => {

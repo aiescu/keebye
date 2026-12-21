@@ -8,6 +8,7 @@
 //! revert to Accessory once the last one closes. The pill overlay is an
 //! `NSPanel` and is unaffected by the policy change.
 
+use keebye_core::hotkey_capture::CaptureOwner;
 #[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -23,6 +24,14 @@ pub const LOGIN: &str = "login";
 
 /// Window label of the pill overlay (created in `overlay`).
 pub(crate) const PILL: &str = "pill";
+
+pub(crate) fn capture_owner(label: &str) -> Option<CaptureOwner> {
+    match label {
+        SETTINGS => Some(CaptureOwner::Settings),
+        ONBOARDING => Some(CaptureOwner::Onboarding),
+        _ => None,
+    }
+}
 
 /// Whether a command invoked from the webview labelled `caller` may run,
 /// when it is meant for the window labelled `window` alone. `Err` carries
@@ -172,18 +181,19 @@ fn show(
 
     // When the last of these windows closes, drop back to the dock-less policy.
     let app_for_close = app.clone();
-    let is_settings = label == SETTINGS;
+    let owner = capture_owner(label);
     win.on_window_event(move |event| {
-        if is_settings
-            && matches!(
-                event,
-                WindowEvent::Focused(false)
-                    | WindowEvent::Destroyed
-                    | WindowEvent::CloseRequested { .. }
-            )
-        {
-            if let Some(state) = app_for_close.try_state::<crate::app_state::AppState>() {
-                state.end_hotkey_capture();
+        if matches!(
+            event,
+            WindowEvent::Focused(false)
+                | WindowEvent::Destroyed
+                | WindowEvent::CloseRequested { .. }
+        ) {
+            if let (Some(owner), Some(state)) = (
+                owner,
+                app_for_close.try_state::<crate::app_state::AppState>(),
+            ) {
+                state.end_hotkey_capture(owner);
             }
         }
         if matches!(event, WindowEvent::Destroyed) {
@@ -253,6 +263,15 @@ fn revert_policy_if_idle(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_shortcut_editors_can_reserve_capture() {
+        assert_eq!(capture_owner(SETTINGS), Some(CaptureOwner::Settings));
+        assert_eq!(capture_owner(ONBOARDING), Some(CaptureOwner::Onboarding));
+        for label in [PILL, HISTORY, LOGIN, "", "onboarding ", "SETTINGS"] {
+            assert_eq!(capture_owner(label), None);
+        }
+    }
 
     #[test]
     fn a_command_for_one_window_refuses_every_other_label() {

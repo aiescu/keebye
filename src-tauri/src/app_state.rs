@@ -1708,8 +1708,8 @@ impl AppState {
         self.ask.desk()
     }
 
-    pub(crate) fn end_hotkey_capture(&self) {
-        self.capture_lease.end(&self.admission);
+    pub(crate) fn end_hotkey_capture(&self, owner: keebye_core::hotkey_capture::CaptureOwner) {
+        self.capture_lease.blur(owner, &self.admission);
     }
     fn expire_hotkey_capture(&self) {
         self.capture_lease.expire(
@@ -1858,39 +1858,43 @@ pub fn hotkey_status(state: tauri::State<'_, AppState>) -> HotkeyArmedPayload {
     }
 }
 
-/// A Settings-only, idle-only lease, independent of the enabled preference.
+/// Reserve idle shortcut capture for a focused Settings or setup window.
+/// Release requires its returned ID, even after losing focus.
 #[tauri::command]
 pub fn set_hotkey_capture(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     active: bool,
-) -> Result<(), String> {
-    if window.label() != "settings" {
-        return Err("Shortcut capture is available only in Settings".into());
-    }
+    lease: Option<u32>,
+) -> Result<Option<u32>, String> {
+    let owner = crate::windows::capture_owner(window.label())
+        .ok_or("Shortcut capture is available only in Settings or setup")?;
     if !active {
-        state.end_hotkey_capture();
-        return Ok(());
+        let id = lease.ok_or("A shortcut capture ID is required")?;
+        state.capture_lease.end(owner, id, &state.admission);
+        return Ok(None);
     }
     if !window
         .is_focused()
-        .map_err(|_| "Could not check Settings focus")?
+        .map_err(|_| "Could not check window focus")?
     {
-        return Err("Focus Settings before recording a shortcut".into());
+        return Err("Focus this window before recording a shortcut".into());
     }
     state.expire_hotkey_capture();
-    if !state.capture_lease.begin(
-        state.capture_clock.elapsed().as_millis() as u64,
-        &state.admission,
-    ) {
-        return Err("Wait until dictation is idle before recording a shortcut".into());
-    }
+    let id = state
+        .capture_lease
+        .begin(
+            owner,
+            state.capture_clock.elapsed().as_millis() as u64,
+            &state.admission,
+        )
+        .ok_or("Wait until dictation is idle before recording a shortcut")?;
     // A blur can arrive between the first focus check and reserving admission.
     if !window.is_focused().unwrap_or(false) {
-        state.end_hotkey_capture();
-        return Err("Focus Settings before recording a shortcut".into());
+        state.capture_lease.end(owner, id, &state.admission);
+        return Err("Focus this window before recording a shortcut".into());
     }
-    Ok(())
+    Ok(Some(id))
 }
 
 /// Whether the global hotkey tap is installed (Accessibility trust granted).
