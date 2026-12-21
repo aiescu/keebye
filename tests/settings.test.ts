@@ -712,3 +712,15 @@ test("filtering dictionary rows preserves their identities and the add draft", a
   expect(el("#dict-empty").textContent).toContain("No matching");
   expect(el("#dict-from").value).toBe("input");
 });
+
+test("reopening Dictionary shows corrections from another window and preserves the add draft", async () => {
+  await showDictionary([["open", "Open"]]);
+  draft("input", "Output");
+  backend.dictionary = [...backend.dictionary, ["even", "Evin"]];
+  el("#tab-dictionary").click();
+  await settle();
+  expect(el("#dict-body").textContent).toContain("Evin");
+  expect(el("#dict-from").value).toBe("input");
+  expect(el("#dict-to").value).toBe("Output");
+  expect(writes).toHaveLength(0);
+});

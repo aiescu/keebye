@@ -544,7 +544,24 @@ function renderDictionary(): void {
   empty.textContent = q ? "No matching replacements." : "Try “kube control” → “kubectl”, or correct a recent dictation from Home.";
 }
 
+// A correction can be saved on Home or in the separate History window.
+// Serialize reads with writes and leave an in-progress edit alone.
+function refreshDictionary(): void {
+  chain = chain.then(async () => {
+    if (loadFailed) return;
+    try {
+      const latest = await invoke<Settings>("get_settings");
+      if (JSON.stringify(pending.dictionary) !== JSON.stringify(latest.dictionary)) {
+        pending.dictionary = latest.dictionary;
+        renderDictionary();
+      }
+    } catch { flash("Could not refresh Dictionary. Reopen this tab to retry.", true); }
+  });
+}
+
 function wireDictionary(): void {
+  const panel = document.getElementById("panel-dictionary")!;
+  window.addEventListener("focus", () => { if (!panel.hidden) refreshDictionary(); });
   dictSearch.addEventListener("input", renderDictionary);
   dictCancel.addEventListener("click", () => { resetDictionaryDraft(); flash(""); });
   const submit = (): void => {
@@ -1115,7 +1132,10 @@ async function boot(): Promise<void> {
   // rest of the page dead, which is how a single throw used to make the whole
   // window inert with nothing on screen to say why.
   const sections: [string, () => void][] = [
-    ["dashboard", () => wireDashboard(message => flash(message, true), tasks.viewOpened)],
+    ["dashboard", () => wireDashboard(message => flash(message, true), id => {
+      tasks.viewOpened(id);
+      if (id === "tab-dictionary") refreshDictionary();
+    })],
     ["updates", wireUpdates],
     ["voice", wireVoice],
     ["permissions", wirePermissions],
