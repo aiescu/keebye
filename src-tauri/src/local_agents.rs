@@ -3,7 +3,7 @@
 //! Compose only prepares a draft. Start and follow-up are explicit requests.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -819,7 +819,7 @@ pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Opt
 // --- What is installed ------------------------------------------------------
 
 mod install;
-use install::{installed, Binary};
+use install::installed;
 
 pub fn available() -> bool {
     let i = installed();
@@ -1274,77 +1274,7 @@ pub fn cancel(job_id: &str) -> Result<Job, String> {
     job(job_id)
 }
 
-/// The command line for one run.
-/// What a Claude Code task below the "edit_pr" level is told: it has no
-/// shell. Headless runs cannot answer approval prompts, and any shell access
-/// (even "read-only" commands, which take writing flags, or test runners,
-/// which run code the agent just edited) would make the level meaningless.
-const NO_SHELL_NOTE: &str = "You are running headless for Keebye without shell access. \
-Use your file tools (Read, Grep, Glob, Edit, Write) only; do not try to run commands.";
-
-fn command_for(run: &Run, binary: &Binary, prompt: &str) -> Command {
-    let mut cmd = binary.command();
-    match run.agent {
-        Agent::Claude => {
-            // Unknown levels fail closed to read-only planning.
-            let mode = match run.autonomy.as_str() {
-                "edit" => "acceptEdits",
-                "edit_pr" => "bypassPermissions",
-                _ => "plan",
-            };
-            cmd.args([
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--permission-mode",
-                mode,
-            ]);
-            if run.autonomy != "edit_pr" {
-                cmd.args([
-                    "--disallowedTools",
-                    "Bash",
-                    "--append-system-prompt",
-                    NO_SHELL_NOTE,
-                ]);
-            }
-            if let Some(session) = &run.session {
-                cmd.args(["--resume", session]);
-            }
-            // `--` so a prompt starting with "-" is never read as an option.
-            cmd.args(["--", prompt]);
-            if let Ok(dir) = std::env::var("KEEBYE_CLAUDE_CONFIG_DIR") {
-                cmd.env("CLAUDE_CONFIG_DIR", dir);
-            }
-        }
-        Agent::Codex => {
-            cmd.args(["exec", "--json", "--skip-git-repo-check"]);
-            // Unknown levels fail closed to the read-only sandbox.
-            match run.autonomy.as_str() {
-                "edit" => cmd.args(["-s", "workspace-write"]),
-                "edit_pr" => cmd.arg("--dangerously-bypass-approvals-and-sandbox"),
-                _ => cmd.args(["-s", "read-only"]),
-            };
-            match &run.session {
-                Some(session) => cmd.args(["resume", session, "--", prompt]),
-                None => cmd.args(["--", prompt]),
-            };
-            if let Ok(dir) = std::env::var("KEEBYE_CODEX_HOME") {
-                cmd.env("CODEX_HOME", dir);
-            }
-        }
-    }
-    cmd.current_dir(&run.dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    cmd
-}
+mod command;
 
 fn update(job_id: &str, f: impl FnOnce(&mut Run)) {
     let mut store = store();
@@ -1363,19 +1293,41 @@ fn update_run(job_id: &str, generation: u64, f: impl FnOnce(&mut Run)) {
     });
 }
 
-/// Most bytes of an agent's stderr kept for the failure message.
-const MAX_STDERR: u64 = 64 * 1024;
-
+#[cfg(unix)]
 fn kill_group(pid: u32) {
-    let _ = Command::new("/bin/kill")
-        .args(["-TERM", &format!("-{pid}")])
+    if let Ok(pid) = i32::try_from(pid) {
+        if pid > 1 {
+            // SAFETY: every tracked child leads a distinct process group.
+            unsafe {
+                libc::kill(-pid, libc::SIGTERM);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn kill_group(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut system = [0u16; 32768];
+    // SAFETY: Win32 writes within the supplied system directory buffer.
+    let len = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
+    if len == 0 || len >= system.len() || pid == 0 {
+        return;
+    }
+    let exe = PathBuf::from(String::from_utf16_lossy(&system[..len])).join("taskkill.exe");
+    let _ = Command::new(exe)
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .creation_flags(0x0800_0000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
 }
 
 /// Spawn the agent for `job_id` with `prompt` and follow it on a thread.
 fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
-    let (mut cmd, agent, generation) = {
+    let (mut cmd, agent, generation, input) = {
         let mut store = store();
         let run = store
             .runs
@@ -1390,11 +1342,16 @@ fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
             Agent::Codex => i.codex.clone(),
         }
         .ok_or_else(|| format!("{} is not installed", run.agent.label()))?;
-        let mut command = command_for(run, &binary, prompt);
+        let mut command = command::command_for(run, &binary)?;
         if let Some(path) = i.path {
             command.env("PATH", path);
         }
-        (command, run.agent, generation)
+        (
+            command,
+            run.agent,
+            generation,
+            command::input(&run.autonomy, prompt),
+        )
     };
     let mut child = cmd.spawn().map_err(|e| {
         let why = format!("Couldn't start {}: {e}", agent.label());
@@ -1416,6 +1373,7 @@ fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
         // Cancelled between the spawn and storing the pid: stop it now.
         kill_group(pid);
     }
+    let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let job_id = job_id.to_string();
@@ -1428,26 +1386,31 @@ fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
     std::thread::Builder::new()
         .name("keebye-agent-run".into())
         .spawn(move || {
-            let err_tail = std::thread::spawn(move || {
-                let mut text = String::new();
-                if let Some(e) = stderr {
-                    let _ = e.take(MAX_STDERR).read_to_string(&mut text);
-                }
-                text
+            // Drain output concurrently, even when the prompt exceeds the OS pipe size.
+            let write = std::thread::spawn(move || {
+                stdin.is_some_and(|mut pipe| pipe.write_all(input.as_bytes()).is_ok())
             });
+            let diagnostics = std::thread::spawn(move || stderr.map(command::failure_hint));
             let mut last_message: Option<String> = None;
             let mut finished: Option<(Option<String>, bool)> = None;
             if let Some(out) = stdout {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    let lines = parse_activity(agent, &line, &dir);
+                let mut reader = BufReader::new(out);
+                let mut scratch = Vec::new();
+                while let Ok(true) = command::next_event(&mut reader, &mut scratch) {
+                    let Ok(line) = std::str::from_utf8(&scratch) else {
+                        continue;
+                    };
+                    let lines = parse_activity(agent, line, &dir);
                     if !lines.is_empty() {
                         update_run(&job_id, generation, |run| {
                             lines.into_iter().for_each(|l| run.log(l))
                         });
                     }
-                    match parse_event(agent, &line) {
+                    match parse_event(agent, line) {
                         Event::Session(id) => {
-                            update_run(&job_id, generation, |run| run.session = Some(id))
+                            if command::session_id(&id) {
+                                update_run(&job_id, generation, |run| run.session = Some(id));
+                            }
                         }
                         Event::Step(step) => update_run(&job_id, generation, |run| {
                             if run.job.state == JobState::Running {
@@ -1470,7 +1433,13 @@ fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
                 }
             }
             let status = child.wait();
-            let err_text = err_tail.join().unwrap_or_default();
+            let written = write.join().unwrap_or(false);
+            let failure = diagnostics
+                .join()
+                .ok()
+                .flatten()
+                .unwrap_or("The agent stopped.");
+            let ok = written && status.as_ref().is_ok_and(|s| s.success());
             let mut alert = None;
             update_run(&job_id, generation, |run| {
                 run.pid = None;
@@ -1479,17 +1448,11 @@ fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
                     run.job.state = JobState::Cancelled;
                     return;
                 }
+                // A zero exit with no completion event is not evidence of success.
                 let (text, error) = match finished.take() {
-                    Some(done) => done,
-                    None => {
-                        let ok = status.as_ref().is_ok_and(|s| s.success());
-                        let tail = err_text
-                            .lines()
-                            .rev()
-                            .find(|l| !l.trim().is_empty())
-                            .map(str::to_string);
-                        (last_message.clone().or(tail), !ok)
-                    }
+                    Some((text, true)) => (text.or_else(|| Some(failure.into())), true),
+                    Some(done) if ok => done,
+                    _ => (Some(failure.into()), true),
                 };
                 let (state, question, summary) = settle(text.as_deref(), error);
                 match state {
@@ -1942,7 +1905,7 @@ mod tests {
         }
     }
 
-    fn test_run() -> Run {
+    pub(super) fn test_run() -> Run {
         Run {
             job: Job {
                 id: "j".into(),
