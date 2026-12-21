@@ -7,9 +7,8 @@
   box-shadow: var(--shadow-pop); font: 14px/1.45 var(--font-text);
 }
 .correction::backdrop { background: #02091e7a; }
-@supports not selector(dialog:modal) {
-  .correction[open] { display: block; box-shadow: var(--shadow-pop), 0 0 0 100vmax #02091e7a; }
-}
+.correction-backdrop { position: fixed; inset: 0; z-index: 19; background: #02091e7a; }
+.correction-backdrop + .correction[open] { display: block; }
 .correction form { padding: 22px; }
 .correction h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 18px; font-size: 21px; letter-spacing: -.025em; }
 .correction h2::before { content: ''; width: 30px; height: 30px; background: url("../src-tauri/icons/signal.svg") center / contain no-repeat; }

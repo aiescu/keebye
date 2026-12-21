@@ -108,3 +108,30 @@ test("shows each changed match safely and saves only on an explicit button press
   await vi.runAllTimersAsync();
   expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["preview_correction"]);
 });
+
+test("the legacy dialog contains focus and shields History until it closes", () => {
+  el("#cancel-correction").click();
+  const opener = el(".correct");
+  const background = document.createElement("button");
+  const clear = vi.fn();
+  background.addEventListener("click", clear);
+  document.body.append(background);
+  const old = HTMLDialogElement.prototype.showModal;
+  try {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    opener.click();
+    expect(document.querySelector(".correction-backdrop")).not.toBeNull();
+    expect(el("dialog").getAttribute("aria-modal")).toBe("true");
+    background.focus();
+    expect(document.activeElement).toBe(el("#heard"));
+    background.click();
+    expect(clear).not.toHaveBeenCalled();
+    el("#heard").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.querySelector(".correction-backdrop")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    background.click();
+    expect(clear).toHaveBeenCalledTimes(1);
+  } finally {
+    HTMLDialogElement.prototype.showModal = old;
+  }
+});

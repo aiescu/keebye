@@ -43,7 +43,7 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
   const cancel = dialog.querySelector<HTMLButtonElement>("#cancel-correction")!;
   const save = dialog.querySelector<HTMLButtonElement>("#save-correction")!;
   quote.value = text;
-  const hint = "Saving changes future matches regardless of capitalization. History stays unchanged.";
+  const hint = "Rules match recognized speech, ignoring case. Edit previous replacements in Dictionary. History stays unchanged.";
   function status(label: string, error = false) {
     message.textContent = label;
     message.classList.toggle("failed", error);
@@ -121,8 +121,20 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
     }
   });
 
+  let backdrop: HTMLDivElement | undefined;
+  function keepInside(event: Event) {
+    if (event.target instanceof Node && dialog.contains(event.target)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.type === "focusin") (heard.disabled ? cancel.disabled ? dialog : cancel : heard).focus();
+  }
   function dispose() {
     ++generation;
+    if (backdrop) {
+      document.removeEventListener("focusin", keepInside, true);
+      document.removeEventListener("click", keepInside, true);
+      backdrop.remove();
+    }
     clearTimeout(timer);
     dialog.remove();
     opener.focus();
@@ -134,7 +146,14 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
   document.body.append(dialog);
   if (native) dialog.showModal();
   else {
-    // Older WKWebView versions have no native dialog support.
+    // Older WKWebViews lack showModal and inert. Block the background
+    // visually and for keyboard and pointer users until the dialog closes.
+    backdrop = document.createElement("div");
+    backdrop.className = "correction-backdrop";
+    dialog.before(backdrop);
+    document.addEventListener("focusin", keepInside, true);
+    document.addEventListener("click", keepInside, true);
+    dialog.tabIndex = -1;
     dialog.setAttribute("open", "");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
