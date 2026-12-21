@@ -39,3 +39,15 @@ test('older reads cannot replace newer search results or their empty state', asy
   expect(empty.textContent).toContain('No matching');
   expect(list.childElementCount).toBe(0);
 });
+
+test('history distinguishes the December build from Standard and Max', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  invoke.mockResolvedValueOnce(['parakeet_int8', 'parakeet_int8_202612', 'parakeet_fp32'].map(
+    (engine, id) => ({ id, engine, created_at: 1700000000000, text: 'Recent note' }),
+  ));
+  await import('../src/history');
+  await vi.waitFor(() => expect(document.querySelectorAll('#list .badge')).toHaveLength(3));
+  expect(Array.from(document.querySelectorAll('#list .badge'), badge => badge.textContent))
+    .toEqual(['Parakeet', 'Parakeet · Dec 2026', 'Parakeet FP32']);
+});

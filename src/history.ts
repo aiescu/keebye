@@ -45,6 +45,8 @@ function engineLabel(engine: string, language: string, translated: boolean): str
       return "Apple Speech";
     case "cloud":
       return "Cloud";
+    case "parakeet_int8_202612":
+      return "Parakeet · Dec 2026";
     case "parakeet_fp32":
       return "Parakeet FP32";
     default:
