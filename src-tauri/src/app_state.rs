@@ -81,6 +81,7 @@ use crate::db_key;
 use crate::hotkey_tap::{self, HotKey, TapError, TapHandle};
 use crate::injector::{InjectEvent, InjectionOutcome, InsertMode};
 use crate::model_fetch::{ModelManifest, Precision, SttEngineKind};
+use crate::model_progress::{model_name, LLM_MODEL};
 use crate::settings::{self, Settings};
 use crate::stt::{self, SttEngine};
 use crate::transcriber::{self, Transcriber};
@@ -145,10 +146,12 @@ struct CulpritPayload {
 }
 
 /// High-level model lifecycle for the persistent pill widget, sent as the
-/// `model-status` payload and returned by [`model_status`]. Mirrored in
-/// `src/pill.ts`: `{ status: "ready" | "downloading" | "error", pct?, message? }`.
+/// `model-status` payload and returned by [`model_status`]. Completion and
+/// error events use the same identifier as progress, even after switching
+/// the selected engine or losing access to a paid model.
 #[derive(Clone, Serialize)]
 pub struct ModelStatusPayload {
+    model: &'static str,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pct: Option<u8>,
@@ -157,24 +160,27 @@ pub struct ModelStatusPayload {
 }
 
 impl ModelStatusPayload {
-    fn ready() -> Self {
+    fn ready(model: &'static str) -> Self {
         ModelStatusPayload {
+            model,
             status: "ready",
             pct: None,
             message: None,
         }
     }
 
-    fn downloading() -> Self {
+    fn downloading(model: &'static str) -> Self {
         ModelStatusPayload {
+            model,
             status: "downloading",
             pct: None,
             message: None,
         }
     }
 
-    fn error(message: &str) -> Self {
+    fn error(model: &'static str, message: &str) -> Self {
         ModelStatusPayload {
+            model,
             status: "error",
             pct: None,
             message: Some(message.to_string()),
@@ -2155,7 +2161,10 @@ fn start_download_for_kind(app: AppHandle, kind: SttEngineKind) -> Result<(), St
     }
     if model_status_for_kind(kind).status == "ready" {
         let _ = app.emit("model-status", model_status());
-        let _ = app.emit("model-download-done", ());
+        let _ = app.emit(
+            "model-download-done",
+            ModelStatusPayload::ready(model_name(kind)),
+        );
         return Ok(());
     }
     spawn_download_if_needed(app, kind)
@@ -2166,11 +2175,12 @@ fn start_download_for_kind(app: AppHandle, kind: SttEngineKind) -> Result<(), St
 pub fn llm_model_status() -> ModelStatusPayload {
     let present = model_fetch::llm_model_present(&resolve_llm_model_dir());
     if present {
-        ModelStatusPayload::ready()
+        ModelStatusPayload::ready(LLM_MODEL)
     } else if LLM_DOWNLOADING.load(Ordering::Acquire) {
-        ModelStatusPayload::downloading()
+        ModelStatusPayload::downloading(LLM_MODEL)
     } else {
         ModelStatusPayload::error(
+            LLM_MODEL,
             "Polish model is not downloaded. Click Download polish model to start or retry.",
         )
     }
@@ -2213,11 +2223,15 @@ fn effective_status_with(
 
 fn model_status_for_kind(kind: SttEngineKind) -> ModelStatusPayload {
     let (Some(dir), Some(manifest)) = (model_dir_for_kind(kind), kind.download_manifest()) else {
-        return ModelStatusPayload::ready();
+        return ModelStatusPayload::ready(model_name(kind));
     };
     let present = model_fetch::manifest_present(&dir, &manifest);
     let active = MODEL_DOWNLOADING.lock().unwrap_or_else(|p| p.into_inner());
-    let mut status = model_status_for(present, selected_download_active(&dir, active.as_deref()));
+    let mut status = model_status_for(
+        model_name(kind),
+        present,
+        selected_download_active(&dir, active.as_deref()),
+    );
     if status.status == "downloading" {
         status.pct = selected_progress(
             &dir,
@@ -2244,13 +2258,13 @@ fn selected_download_active(selected: &Path, active: Option<&Path>) -> bool {
     active == Some(selected)
 }
 
-fn model_status_for(present: bool, downloading: bool) -> ModelStatusPayload {
+fn model_status_for(model: &'static str, present: bool, downloading: bool) -> ModelStatusPayload {
     if present {
-        ModelStatusPayload::ready()
+        ModelStatusPayload::ready(model)
     } else if downloading {
-        ModelStatusPayload::downloading()
+        ModelStatusPayload::downloading(model)
     } else {
-        ModelStatusPayload::error("Selected speech model is not downloaded. Open Settings and click Download to start or retry.")
+        ModelStatusPayload::error(model, "Selected speech model is not downloaded. Open Settings and click Download to start or retry.")
     }
 }
 
@@ -2276,24 +2290,29 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
         return Ok(());
     };
     *MODEL_PROGRESS.lock().unwrap_or_else(|p| p.into_inner()) = Some((dest.clone(), 0));
-    crate::model_progress::TRACKER.begin(crate::model_progress::model_name(kind));
+    crate::model_progress::TRACKER.begin(model_name(kind));
     tauri::async_runtime::spawn(async move {
         // Keep the slot across retries and release it even if the task unwinds.
         let guard = guard;
 
         for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
             if kind == SttEngineKind::Canary && !capabilities(&app).canary {
-                crate::model_progress::TRACKER.fail(crate::model_progress::model_name(kind));
+                drop(guard);
+                crate::model_progress::TRACKER.fail(model_name(kind));
+                let _ = app.emit(
+                    "model-download-error",
+                    ModelStatusPayload::error(
+                        model_name(kind),
+                        "Canary requires Pro. Retry with a free model.",
+                    ),
+                );
                 return;
             }
             // Keep the pill in "downloading" (not dead) at the start of every
             // attempt — including retries after a transient failure.
             let _ = app.emit("model-status", model_status());
             let progress_dest = dest.clone();
-            let report = crate::model_progress::reporter(
-                app.clone(),
-                crate::model_progress::model_name(kind),
-            );
+            let report = crate::model_progress::reporter(app.clone(), model_name(kind));
             let on_progress = move |pct, bytes, total| {
                 *MODEL_PROGRESS.lock().unwrap_or_else(|p| p.into_inner()) =
                     Some((progress_dest.clone(), pct));
@@ -2302,9 +2321,12 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
             match model_fetch::download_model(&manifest, &dest, on_progress).await {
                 Ok(()) => {
                     drop(guard);
-                    crate::model_progress::TRACKER.finish(crate::model_progress::model_name(kind));
+                    crate::model_progress::TRACKER.finish(model_name(kind));
                     let _ = app.emit("model-status", model_status());
-                    let _ = app.emit("model-download-done", ());
+                    let _ = app.emit(
+                        "model-download-done",
+                        ModelStatusPayload::ready(model_name(kind)),
+                    );
                     return;
                 }
                 Err(e) => {
@@ -2312,10 +2334,12 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
                         // All attempts exhausted: surface the honest final error.
                         let message = format!("{e:#}");
                         drop(guard);
-                        crate::model_progress::TRACKER
-                            .fail(crate::model_progress::model_name(kind));
+                        crate::model_progress::TRACKER.fail(model_name(kind));
                         let _ = app.emit("model-status", model_status());
-                        let _ = app.emit("model-download-error", MessagePayload { message });
+                        let _ = app.emit(
+                            "model-download-error",
+                            ModelStatusPayload::error(model_name(kind), &message),
+                        );
                         return;
                     }
                     // Transient: wait out the backoff, then resume the partial.
@@ -2464,31 +2488,38 @@ fn spawn_llm_download_if_needed(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let guard = DownloadGuard(&LLM_DOWNLOADING);
         let manifest = model_fetch::default_llm_manifest();
-        crate::model_progress::TRACKER.begin(crate::model_progress::LLM_MODEL);
+        crate::model_progress::TRACKER.begin(LLM_MODEL);
 
         for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
             if !capabilities(&app).local_llm {
-                crate::model_progress::TRACKER.fail(crate::model_progress::LLM_MODEL);
+                drop(guard);
+                crate::model_progress::TRACKER.fail(LLM_MODEL);
+                let _ = app.emit(
+                    "model-download-error",
+                    ModelStatusPayload::error(LLM_MODEL, "Local AI cleanup requires Pro."),
+                );
                 return;
             }
             let _ = app.emit("model-status", model_status());
-            let on_progress =
-                crate::model_progress::reporter(app.clone(), crate::model_progress::LLM_MODEL);
+            let on_progress = crate::model_progress::reporter(app.clone(), LLM_MODEL);
             match model_fetch::download_model(&manifest, &dest, on_progress).await {
                 Ok(()) => {
                     drop(guard);
-                    crate::model_progress::TRACKER.finish(crate::model_progress::LLM_MODEL);
-                    let _ = app.emit("model-download-done", ());
+                    crate::model_progress::TRACKER.finish(LLM_MODEL);
+                    let _ = app.emit("model-download-done", ModelStatusPayload::ready(LLM_MODEL));
                     let _ = app.emit("model-status", model_status());
                     return;
                 }
                 Err(e) => {
                     if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
                         drop(guard);
-                        crate::model_progress::TRACKER.fail(crate::model_progress::LLM_MODEL);
+                        crate::model_progress::TRACKER.fail(LLM_MODEL);
                         let message = format!("polish model download failed: {e:#}");
                         let _ = app.emit("model-status", model_status());
-                        let _ = app.emit("model-download-error", MessagePayload { message });
+                        let _ = app.emit(
+                            "model-download-error",
+                            ModelStatusPayload::error(LLM_MODEL, &message),
+                        );
                         return;
                     }
                     let backoff = Duration::from_secs(1 << attempt).min(MODEL_DOWNLOAD_BACKOFF_CAP);
@@ -2515,7 +2546,7 @@ pub fn start_llm_download(app: AppHandle) -> Result<(), String> {
     // save that came with it has not landed yet (onboarding sends both at
     // once, and waiting on the setting left the download at 0 %).
     if model_fetch::llm_model_present(&resolve_llm_model_dir()) {
-        let _ = app.emit("model-download-done", ());
+        let _ = app.emit("model-download-done", ModelStatusPayload::ready(LLM_MODEL));
         return Ok(());
     }
     spawn_llm_download_if_needed(app);
@@ -3288,11 +3319,25 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn download_results_identify_the_model_that_completed() {
+        let done = ModelStatusPayload::ready("parakeet_int8_202612");
+        let failed = ModelStatusPayload::error(LLM_MODEL, "Download interrupted");
+        assert_eq!(
+            serde_json::to_value(done).unwrap(),
+            serde_json::json!({"model":"parakeet_int8_202612","status":"ready"})
+        );
+        assert_eq!(
+            serde_json::to_value(failed).unwrap(),
+            serde_json::json!({"model":"local_llm","status":"error","message":"Download interrupted"})
+        );
+    }
+
+    #[test]
     fn updated_parakeet_is_free_and_keeps_the_original_model_intact() {
         let key = "parakeet_int8_202612";
         let kind = requested_download_kind(key, false, false).unwrap();
         assert_eq!(effective_engine(key, false), kind);
-        assert_eq!(crate::model_progress::model_name(kind), key);
+        assert_eq!(model_name(kind), key);
         let dir = model_dir_for_kind(kind).unwrap();
         assert_ne!(dir, model_dir_for(Precision::Int8));
         assert_ne!(dir, model_dir_for(Precision::Fp32));
@@ -3320,6 +3365,7 @@ mod premerge_state_tests {
         for (canary_present, int8_present) in [(true, false), (false, true)] {
             let query = |kind| {
                 model_status_for(
+                    model_name(kind),
                     match kind {
                         SttEngineKind::Canary => canary_present,
                         SttEngineKind::Parakeet(Precision::Int8) => int8_present,
@@ -3329,8 +3375,10 @@ mod premerge_state_tests {
                 )
             };
             let free = effective_status_with(&selected.stt_engine, false, query);
+            assert_eq!(free.model, "parakeet_int8");
             assert_eq!(free.status, if int8_present { "ready" } else { "error" });
             let pro = effective_status_with(&selected.stt_engine, true, query);
+            assert_eq!(pro.model, "canary");
             assert_eq!(pro.status, if canary_present { "ready" } else { "error" });
             assert_eq!(selected.stt_engine, "canary");
         }
@@ -3648,7 +3696,7 @@ mod premerge_state_tests {
 
     #[test]
     fn absent_idle_model_reports_actionable_error_not_download_progress() {
-        let status = model_status_for(false, false);
+        let status = model_status_for("parakeet_int8", false, false);
         assert_eq!(status.status, "error");
         assert!(status.message.unwrap().contains("Download"));
         assert_eq!(status.pct, None);
@@ -3688,9 +3736,18 @@ mod premerge_state_tests {
 
     #[test]
     fn only_active_missing_model_reports_downloading() {
-        assert_eq!(model_status_for(false, true).status, "downloading");
-        assert_eq!(model_status_for(true, true).status, "ready");
-        assert_eq!(model_status_for(true, false).status, "ready");
+        assert_eq!(
+            model_status_for("parakeet_int8", false, true).status,
+            "downloading"
+        );
+        assert_eq!(
+            model_status_for("parakeet_int8", true, true).status,
+            "ready"
+        );
+        assert_eq!(
+            model_status_for("parakeet_int8", true, false).status,
+            "ready"
+        );
     }
 }
 
