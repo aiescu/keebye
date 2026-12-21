@@ -240,6 +240,44 @@ fn send_to_factory_is_never_routed_into_an_answer() {
 }
 
 #[test]
+fn task_like_words_never_choose_the_destination() {
+    // The destination is locked in at key-down. Neither a spoken address
+    // nor an apparent approval may claim the transcript after recognition.
+    for (heard, expected) in [
+        (
+            "Yes, tell demo repo to use a factory.",
+            "Yes, tell demo repo to use a factory.",
+        ),
+        (
+            "Tell demo repo, keep A factory.",
+            "Tell demo repo, keep A factory.",
+        ),
+        (
+            "New task: ask chat G P T to review it.",
+            "New task: ask ChatGPT to review it.",
+        ),
+        (
+            "Hey Factory, ask Cloud Code.",
+            "Hey Factory, ask Claude Code.",
+        ),
+    ] {
+        let (mut s, seen) = session(heard);
+        dictate(&mut s);
+        seen.borrow_mut().pending = Some(QuestionId(42));
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(seen.borrow().pending, Some(QuestionId(42)));
+        dictate(&mut s);
+
+        let seen = seen.borrow();
+        assert_eq!(seen.pasted, [expected]);
+        assert_eq!(seen.sent_to_factory, [expected]);
+        assert_eq!(seen.answers, [(QuestionId(42), expected.to_owned(), true)]);
+        assert!(seen.errors.is_empty());
+    }
+}
+
+#[test]
 fn cancelling_the_recording_leaves_the_question_waiting() {
     let (mut s, seen) = session("never mind");
     seen.borrow_mut().pending = Some(QuestionId(3));
