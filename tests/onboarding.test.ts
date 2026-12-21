@@ -440,6 +440,57 @@ describe("setup and downloads", () => {
     expect(row.querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow")).toBe("100");
   });
 
+  it("keeps a failed speech download actionable all the way to the dashboard", async () => {
+    overrides.start_effective_model_download = () => { throw new Error("Another download is running."); };
+    await resume();
+    expect($("#t-download").textContent).toContain("Retry");
+    expect($("#dl-help").textContent).toContain("Settings");
+    expect($(".dl-eta").textContent).toBe("Another download is running.");
+    expect(next().textContent).toBe("Set up later");
+    await clickNext();
+    expect($("#try-model").hidden).toBe(false);
+    expect($("#try-model").textContent).toMatch(/back.*retry/i);
+    await clickNext();
+    expect($("#t-done").textContent).not.toContain("You’re set");
+    expect($("#done-how").textContent).toContain("Settings");
+    expect($("#done-how").textContent).not.toContain("downloading");
+    expect(next().textContent).toBe("Open dashboard");
+  });
+
+  it("updates the practice step when its speech model arrives in the background", async () => {
+    await resume();
+    await clickNext();
+    expect($("#try-model").textContent).toMatch(/download/i);
+    expect($("#try-model").textContent).not.toContain("later step");
+    events["model-download-done"]({ payload: { model: december } }); await settle();
+    expect($("#try-model").hidden).toBe(true);
+    await clickNext();
+    expect($("#done-how").textContent).toContain("Hold");
+    expect($("#done-how").textContent).not.toContain("downloading");
+  });
+
+  it("keeps dictation ready and reports an optional polish failure separately", async () => {
+    backend.polish_mode = "local_llm";
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    await resume();
+    events["model-download-error"]({ payload: { model: "local_llm", message: "Disk full" } });
+    expect($("#dl-help").textContent).toContain("Standard cleanup");
+    await clickNext();
+    expect($("#try-model").hidden).toBe(true);
+    await clickNext();
+    expect($("#done-how").textContent).toContain("Standard cleanup");
+    expect($("#done-how").textContent).toContain("Hold");
+  });
+
+  it("clears a stale finish message when the in-flight model completes", async () => {
+    await resume();
+    await clickNext(); await clickNext();
+    expect($("#done-how").textContent).toMatch(/downloading/i);
+    events["model-download-done"]({ payload: { model: december } });
+    expect($("#done-how").textContent).not.toMatch(/downloading/i);
+    expect($("#done-how").textContent).toContain("Hold");
+  });
+
   it("resumes a ready December model without requesting another download", async () => {
     overrides.effective_model_status = () => ({ status: "ready", model: december });
     await resume();

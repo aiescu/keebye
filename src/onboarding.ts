@@ -1,7 +1,7 @@
 // First-run onboarding: one focused step per screen.
 //
-//   permissions → languages → use cases → shortcut → first dictation
-//   → setup (machine + recommended models) → downloads → done
+//   permissions → languages → use cases → shortcut
+//   → setup (machine + recommended models) → downloads → first dictation → done
 //
 // Required: both permissions (Continue stays disabled; Escape never skips).
 // Everything else is best-effort: a command the native side does not have yet
@@ -373,7 +373,7 @@ function wireShortcut(): void {
   specs.shortcut = { ready: () => !capturing && hotkeySaving === 0, enter: renderShortcut };
 }
 
-// --- 5. First dictation -----------------------------------------------------
+// --- First dictation -----------------------------------------------------
 
 let celebrated = false;
 
@@ -395,14 +395,12 @@ function wireTry(): void {
       $("try-how").textContent = current?.dictation_mode === "tap"
         ? `Tap ${key}, speak, then tap it again.`
         : `Hold ${key}, speak, then let go.`;
-      void quiet<{ status?: string }>("effective_model_status", {}).then(status => {
-        $("try-model").hidden = celebrated || status.status === "ready" || status.status === undefined;
-      });
+      void showSpeechReadiness();
     },
   };
 }
 
-// --- 6. Setup ---------------------------------------------------------------
+// --- 5. Setup ---------------------------------------------------------------
 
 interface SystemProfile {
   chip: string;
@@ -578,7 +576,7 @@ function wireSetup(): void {
   };
 }
 
-// --- 7. Downloads -----------------------------------------------------------
+// --- 6. Downloads -----------------------------------------------------------
 
 type DownloadState = "waiting" | "downloading" | "ready" | "error";
 interface Download {
@@ -627,9 +625,56 @@ function planDownloads(list: Download[]): void {
 
 const row = (item: Download) => document.querySelector<HTMLElement>(`#dl-list [data-model="${item.id}"]`)!;
 
+/** Setup can finish while a download runs. Keep the next two screens
+ * accurate if it finishes or fails while the user is already there. */
+async function showSpeechReadiness(): Promise<void> {
+  const page = STEPS[step];
+  if (page !== "try" && page !== "done") return;
+  const speech = downloads.find(item => item.id === "dictation");
+  // A relaunch may resume at either step with no in-memory download plan.
+  const status = speech?.state ?? (await quiet<ModelStatus>("effective_model_status", {})).status;
+  if (page !== STEPS[step]) return;
+  const missing = status === "error";
+  const busy = status === "waiting" || status === "downloading";
+  if (page === "try") {
+    $("try-model").hidden = celebrated || !(missing || busy);
+    $("try-model").textContent = missing
+      ? "Go back to retry the speech download, or finish later in Settings → Speech."
+      : busy ? "Your speech model is downloading. You can try it here when it’s ready." : "";
+    return;
+  }
+  $("t-done").innerHTML = missing ? "Finish setup <em>later</em>" : busy ? "Almost <em>ready</em>" : "You’re <em>set.</em>";
+  const key = formatHotkey(hotkeyOf());
+  const instructions = current?.dictation_mode === "tap"
+    ? `Tap ${key} in any app, speak, and tap it again. Keebye types where your cursor is.`
+    : `Hold ${key} in any app and speak. Let go, and Keebye types where your cursor is.`;
+  const polishFailed = downloads.some(item => item.id === "cleanup" && item.state === "error");
+  $("done-how").textContent = missing ? "Open Settings → Speech to retry your download before dictating."
+    : busy ? "Your speech model is downloading. The dashboard will show when it’s ready."
+    : instructions + (polishFailed ? " Standard cleanup is on. Retry local AI polish in Settings → Speech." : "");
+}
+
+function updateDownloadGuide(): void {
+  if (STEPS[step] !== "download") {
+    void showSpeechReadiness();
+    return;
+  }
+  const dictation = downloads.find(item => item.id === "dictation")?.state;
+  const complete = downloads.every(item => item.state === "ready");
+  const failed = downloads.some(item => item.state === "error");
+  $("t-download").innerHTML = complete ? "Your models are <em>ready</em>"
+    : failed ? "Retry your <em>download</em>" : "Downloading your <em>models</em>";
+  $("dl-help").textContent = complete ? "Try your first dictation on the next screen."
+    : dictation === "error" ? "Retry here or finish later in Settings → Speech. You need a speech model to dictate."
+    : failed ? "Standard cleanup is available while local AI polish is offline."
+    : "You can continue while your models download.";
+  renderNav();
+}
+
 function renderDownload(item: Download): void {
   const el = row(item);
   if (!el) return;
+  if (el.dataset.state !== item.state) updateDownloadGuide();
   el.dataset.state = item.state;
   const total = item.total || item.size;
   const pct = item.state === "ready" ? 100 : Math.round(item.pct ?? (total ? ((item.bytes ?? 0) / total) * 100 : 0));
@@ -664,7 +709,7 @@ async function startNext(): Promise<void> {
     else await invoke("start_llm_download");
   } catch (e) {
     if (item !== active) return;
-    item.state = "error"; item.message = `Could not start: ${uiError(e)}`;
+    item.state = "error"; item.message = uiError(e);
     renderDownload(item);
     active = null;
     void startNext();
@@ -736,8 +781,11 @@ async function planFromStatus(): Promise<void> {
 
 function wireDownloads(): void {
   specs.download = {
-    label: () => "Proceed",
-    enter: () => { void (planned ? Promise.resolve() : planFromStatus()).then(catchUp); },
+    label: () => downloads.some(item => item.id === "dictation" && item.state === "error") ? "Set up later" : "Continue",
+    enter: () => {
+      if (planned) updateDownloadGuide();
+      void (planned ? Promise.resolve() : planFromStatus()).then(catchUp);
+    },
   };
 }
 
@@ -760,14 +808,8 @@ function wireDone(): void {
     label: () => "Open dashboard",
     ready: () => !finishing,
     enter: () => {
-      const settings = hotkeyOf();
-      const key = formatHotkey(settings);
-      const pending = downloads.some(item => item.state !== "ready");
-      $("done-how").textContent = (current?.dictation_mode === "tap"
-        ? `Tap ${key} in any app, speak, and tap it again. Keebye types where your cursor is.`
-        : `Hold ${key} in any app and speak. Let go, and Keebye types where your cursor is.`)
-        + (pending ? " Your models are still downloading; dictation turns on when they are ready." : "");
-      $("done-keys").innerHTML = keycapHtml(keycapsFor(settings));
+      $("done-keys").innerHTML = keycapHtml(keycapsFor(hotkeyOf()));
+      void showSpeechReadiness();
     },
     next: async () => {
       if (finishing) return;

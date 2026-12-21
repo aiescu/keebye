@@ -92,7 +92,7 @@
             </div>
             <p class="ob-cheer" id="try-cheer" role="status"></p>
           </div>
-          <p class="ob-fine" id="try-model" hidden>Your speech model downloads in a later step. Skip this for now and try it from anywhere once it is ready.</p>
+          <p class="ob-fine" id="try-model" role="status" hidden></p>
         </section>
 
         <!-- 6. Setup -->
@@ -137,14 +137,14 @@
         <!-- 7. Downloads -->
         <section class="ob-step" data-step="download" aria-labelledby="t-download" hidden>
           <h1 id="t-download" tabindex="-1">Downloading your <em>models</em></h1>
-          <p class="ob-lede">You can carry on. Downloads continue in the background and turn on when ready.</p>
+          <p class="ob-lede" id="dl-help" role="status">You can continue while your models download.</p>
           <ul class="ob-card ob-downloads" id="dl-list"></ul>
         </section>
 
         <!-- 8. Done -->
         <section class="ob-step" data-step="done" aria-labelledby="t-done" hidden>
           <h1 id="t-done" tabindex="-1">You’re <em>set.</em></h1>
-          <p class="ob-lede" id="done-how"></p>
+          <p class="ob-lede" id="done-how" role="status"></p>
           <div class="ob-keys ob-keys-done" id="done-keys" aria-hidden="true"></div>
         </section>
       </main>
