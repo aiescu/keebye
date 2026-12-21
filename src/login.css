@@ -41,9 +41,14 @@ h2 { margin: 0 0 6px; font: 710 27px/1.13 var(--font-display); letter-spacing: -
   #choices #email:hover:not(:disabled) { background: var(--accent-strong); }
 }
 #email:hover:not(:disabled) { background: var(--raised); }
-#waiting p { margin: 0; }
-#waiting p:first-child { font-weight: 620; }
-.status { color: var(--error); margin-top: 12px; }
+#waiting h2, #waiting p { margin: 0; }
+#instructions { min-height: 3em; text-wrap: balance; }
+#deadline { display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 13px; }
+#deadline svg { color: var(--accent); }
+#retry { margin-top: 6px; background: var(--card); }
+#retry:hover:not(:disabled) { background: var(--raised); }
+.status { color: var(--muted); margin-top: 12px; font-size: 13px; line-height: 1.4; text-wrap: balance; }
+.status[data-tone="error"] { color: var(--error); }
 .status:empty { display: none; }
 .legal { margin: 24px auto 0; max-width: 33ch; color: var(--faint); font-size: 12.5px; text-wrap: balance; }
 .legal a { color: var(--muted); white-space: nowrap; }
@@ -53,5 +58,8 @@ h2 { margin: 0 0 6px; font: 710 27px/1.13 var(--font-display); letter-spacing: -
   .sign-in { padding-block: 14px; }
   .tagline { margin-bottom: 14px; }
   #choices button, #retry { min-height: 42px; }
+  #waiting { gap: 7px; }
+  #retry { margin-top: 4px; }
+  .status { margin-top: 8px; }
   .legal { margin-top: 14px; }
 }
