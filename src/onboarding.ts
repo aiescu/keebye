@@ -655,7 +655,8 @@ async function startNext(): Promise<void> {
   item.state = "downloading";
   renderDownload(item);
   try {
-    await invoke(item.id === "dictation" ? "start_effective_model_download" : "start_llm_download");
+    if (item.id === "dictation") await invoke("start_effective_model_download", { model: item.model });
+    else await invoke("start_llm_download");
   } catch (e) {
     if (item !== active) return;
     item.state = "error"; item.message = `Could not start: ${uiError(e)}`;

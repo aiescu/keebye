@@ -756,7 +756,7 @@ function wireSttEngine(): void {
     if (download.hidden || select.value !== engine) return;
     download.disabled = true;
     downloadFailure = null;
-    try { await invoke("start_model_download"); }
+    try { await invoke("start_model_download", { model: engine }); }
     catch (e) { downloadFailure = { engine, message: `Could not download: ${uiError(e)}` }; }
     void renderEngineModelState();
   });

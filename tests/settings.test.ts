@@ -199,7 +199,7 @@ test("the December build is a free, separate opt-in and switching back preserves
   const before = structuredClone(backend);
   change("#stt-engine", build); await settle();
   expect(ipc.invoke).toHaveBeenCalledWith("set_settings", { expected: before, new: { ...before, stt_engine: build } });
-  expect(ipc.invoke).not.toHaveBeenCalledWith("start_model_download");
+  expect(ipc.invoke.mock.calls.some(([cmd]) => cmd === "start_model_download")).toBe(false);
   expect(el("#engine-download").hidden).toBe(true);
   expect(el("#engine-hint").textContent).toBe("Model ready.");
   expect(selector.getAttribute("aria-describedby")).toContain("engine-build-hint");
@@ -215,7 +215,7 @@ test("a pending engine save cannot start a download for Standard or take its sta
   expect(button.textContent).toContain("671 MB");
   saveGate = deferred(); change("#stt-engine", "parakeet_int8_202612"); await settle();
   button.click(); await settle();
-  expect(ipc.invoke).not.toHaveBeenCalledWith("start_model_download");
+  expect(ipc.invoke.mock.calls.some(([cmd]) => cmd === "start_model_download")).toBe(false);
   saveGate.resolve(); await settle();
   models[1].resolve({ status: "missing" }); await settle();
   expect(button.hidden).toBe(false);
@@ -234,6 +234,7 @@ test("December download shows selected model progress, error, retry and completi
   change("#stt-engine", build); await settle();
   const button = el("#engine-download");
   button.click(); await settle();
+  expect(ipc.invoke).toHaveBeenCalledWith("start_model_download", { model: build });
   expect(button.disabled).toBe(true);
   expect(el("#engine-hint").textContent).toContain("18%");
   status = { status: "error", message: "Model not downloaded." };

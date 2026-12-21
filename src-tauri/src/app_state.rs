@@ -2123,18 +2123,28 @@ pub fn get_autostart(app: AppHandle) -> Result<bool, String> {
 /// duplicate downloads. Pill/onboarding use the effective-model APIs instead.
 /// When the selected model is present, emits `model-download-done` immediately.
 #[tauri::command]
-pub fn start_model_download(app: AppHandle) -> Result<(), String> {
+pub fn start_model_download(app: AppHandle, model: String) -> Result<(), String> {
     let selected = app.state::<AppState>().current_settings();
-    let kind = requested_download_kind(&selected.stt_engine, capabilities(&app).canary, false)?;
+    let kind = requested_download_kind(
+        &selected.stt_engine,
+        capabilities(&app).canary,
+        false,
+        &model,
+    )?;
     start_download_for_kind(app, kind)
 }
 
 /// Explicit onboarding download for the engine dictation will actually execute.
 /// A retained premium preference is never changed by this command.
 #[tauri::command]
-pub fn start_effective_model_download(app: AppHandle) -> Result<(), String> {
+pub fn start_effective_model_download(app: AppHandle, model: String) -> Result<(), String> {
     let selected = app.state::<AppState>().current_settings();
-    let kind = requested_download_kind(&selected.stt_engine, capabilities(&app).canary, true)?;
+    let kind = requested_download_kind(
+        &selected.stt_engine,
+        capabilities(&app).canary,
+        true,
+        &model,
+    )?;
     start_download_for_kind(app, kind)
 }
 
@@ -2142,6 +2152,7 @@ fn requested_download_kind(
     setting: &str,
     canary: bool,
     effective: bool,
+    requested: &str,
 ) -> Result<SttEngineKind, String> {
     let kind = if effective {
         effective_engine(setting, canary)
@@ -2150,6 +2161,11 @@ fn requested_download_kind(
     };
     if kind == SttEngineKind::Canary && !canary {
         return Err("Canary requires Pro. Select Parakeet to download a Free model.".into());
+    }
+    // A window can still show the previous selection when a preference
+    // or entitlement has just changed. Consent belongs to the shown model.
+    if requested != model_name(kind) {
+        return Err("Your speech model changed. Check your selection and try again.".into());
     }
     Ok(kind)
 }
@@ -3319,6 +3335,18 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn download_consent_cannot_follow_a_stale_engine_or_entitlement() {
+        for effective in [true, false] {
+            assert!(
+                requested_download_kind("parakeet_fp32", true, effective, "parakeet_int8").is_err()
+            );
+        }
+        assert!(requested_download_kind("canary", false, true, "canary").is_err());
+        assert!(requested_download_kind("canary", true, true, "parakeet_int8").is_err());
+        assert!(requested_download_kind("parakeet_int8", true, true, "unknown").is_err());
+    }
+
+    #[test]
     fn download_results_identify_the_model_that_completed() {
         let done = ModelStatusPayload::ready("parakeet_int8_202612");
         let failed = ModelStatusPayload::error(LLM_MODEL, "Download interrupted");
@@ -3335,7 +3363,7 @@ mod premerge_state_tests {
     #[test]
     fn updated_parakeet_is_free_and_keeps_the_original_model_intact() {
         let key = "parakeet_int8_202612";
-        let kind = requested_download_kind(key, false, false).unwrap();
+        let kind = requested_download_kind(key, false, false, key).unwrap();
         assert_eq!(effective_engine(key, false), kind);
         assert_eq!(model_name(kind), key);
         let dir = model_dir_for_kind(kind).unwrap();
@@ -3390,29 +3418,30 @@ mod premerge_state_tests {
             stt_engine: "canary".into(),
             ..Settings::default()
         };
-        let kind = requested_download_kind(&selected.stt_engine, false, true).unwrap();
+        let kind =
+            requested_download_kind(&selected.stt_engine, false, true, "parakeet_int8").unwrap();
         assert_eq!(kind, SttEngineKind::Parakeet(Precision::Int8));
         assert_eq!(
             model_dir_for_kind(kind),
             Some(model_dir_for(Precision::Int8))
         );
         assert_eq!(selected.stt_engine, "canary");
-        assert!(requested_download_kind(&selected.stt_engine, false, false).is_err());
+        assert!(requested_download_kind(&selected.stt_engine, false, false, "canary").is_err());
         assert_eq!(
-            requested_download_kind(&selected.stt_engine, true, true).unwrap(),
+            requested_download_kind(&selected.stt_engine, true, true, "canary").unwrap(),
             SttEngineKind::Canary
         );
         assert_eq!(
-            requested_download_kind("parakeet_fp32", false, true).unwrap(),
+            requested_download_kind("parakeet_fp32", false, true, "parakeet_fp32").unwrap(),
             SttEngineKind::Parakeet(Precision::Fp32)
         );
         assert_eq!(
-            requested_download_kind("native", false, true).unwrap(),
+            requested_download_kind("native", false, true, "native").unwrap(),
             SttEngineKind::Native
         );
         // The cloud engine has no model: nothing is ever requested for it.
         assert_eq!(
-            requested_download_kind("cloud", false, true).unwrap(),
+            requested_download_kind("cloud", false, true, "cloud").unwrap(),
             SttEngineKind::Cloud
         );
         assert!(SttEngineKind::Cloud.download_manifest().is_none());

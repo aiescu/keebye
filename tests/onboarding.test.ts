@@ -336,7 +336,7 @@ describe("setup and downloads", () => {
     await clickNext();
     expect($('[data-model="dictation"] .dl-name').textContent).toMatch(/Dec.*2026/);
     expect(writes.every(s => s.stt_engine === december)).toBe(true);
-    expect(calls).toContain("start_effective_model_download");
+    expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: december });
   });
 
   it("waits for the new selection to be saved before starting its download", async () => {
