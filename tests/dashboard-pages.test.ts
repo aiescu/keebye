@@ -369,3 +369,19 @@ test("Speech shows what this Mac is and the engine it suits, and nothing without
   await boot();
   expect(el("system-profile").hidden).toBe(true);
 });
+
+test("reconciling identical history keeps a user's click and keyboard focus", async () => {
+  const item = { id: 8, text: "Check the spelling", created_at: Date.now(), target_bundle: null };
+  replies.history_list = () => [{ ...item }];
+  await boot();
+  const correct = el("home-recent").querySelector<HTMLButtonElement>(".correct")!;
+  correct.focus();
+  events["history-updated"]({ payload: null });
+  await settle();
+  expect(document.activeElement).toBe(correct);
+  item.text = "Different text at the same id";
+  events["history-updated"]({ payload: null });
+  await settle();
+  expect(el("home-recent").textContent).toContain(item.text);
+  expect(correct.isConnected).toBe(false);
+});

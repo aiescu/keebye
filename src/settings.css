@@ -200,7 +200,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .recent-head { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .recent-list time { color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .recent-app { padding: 0 7px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 550; line-height: 18px; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recent-copy { margin-left: auto; display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--faint); opacity: 0; transition: opacity .15s, background-color .15s, color .15s; }
+.recent-copy { margin-left: auto; display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--faint); opacity: .8; transition: opacity .15s, background-color .15s, color .15s; }
 .recent-head .correct { margin-left: auto; padding: 2px 8px; min-height: 24px; font-size: 12px; background: transparent; border: 0; color: var(--accent); }
 .recent-head .correct:hover { background: var(--accent-soft); }
 .recent-head .correct + .recent-copy { margin-left: 0; }

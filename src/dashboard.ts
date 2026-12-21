@@ -203,8 +203,18 @@ async function refreshHistory(): Promise<void> {
     const today = new Date();
     const todays = (Array.isArray(items) ? items : []).filter(item => sameDay(new Date(item.created_at), today));
     const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-    list.replaceChildren(...todays.map(item => {
+    // A window focus event can fire between pointer-down and click. Keep
+    // unchanged buttons mounted so the first click and keyboard focus survive.
+    const unchanged = list.children.length === todays.length && todays.every((item, index) => {
+      const row = list.children[index] as HTMLElement;
+      return row.dataset.id === String(item.id)
+        && row.querySelector("time")?.dateTime === new Date(item.created_at).toISOString()
+        && row.querySelector(".recent-text")?.textContent === item.text
+        && (row.querySelector(".recent-app")?.textContent ?? "") === (item.target_bundle ? appName(item.target_bundle) : "");
+    });
+    if (!unchanged) list.replaceChildren(...todays.map(item => {
       const row = document.createElement("li");
+      row.dataset.id = String(item.id);
       row.className = "recent-card";
       const head = document.createElement("div"); head.className = "recent-head";
       const time = document.createElement("time");
