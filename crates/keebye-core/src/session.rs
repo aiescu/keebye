@@ -717,11 +717,17 @@ where
         let ahead = live
             .ahead
             .filter(|_| keep_live && segment::quiet_after(rest, live.examined));
+        // The timed preview is always a transcription. Only a new batch
+        // result may carry the engine's translation flag on this gesture.
+        let mut translated = false;
         if let Some(text) = ahead {
             texts.push(text);
         } else if texts.is_empty() || rest.iter().any(|&s| s != 0) {
             match self.stt.transcribe(rest) {
-                Ok(text) => texts.push(text),
+                Ok(text) => {
+                    translated = self.stt.translated();
+                    texts.push(text);
+                }
                 Err(err) => {
                     self.ui.error(&engine_failed(&err));
                     self.set_state(PillState::Idle);
@@ -739,6 +745,14 @@ where
             return;
         }
 
+        // The translation is already written prose. Its wording was chosen
+        // by the model, so "approve" cannot authorize Return, expand a
+        // snippet, or be interpreted as spoken shell syntax.
+        if translated {
+            self.deliver(&raw, true, None, capture.history_enabled_at_start);
+            return;
+        }
+
         let ctx = self.policy.context();
         // A dropped chunk can leave only "send" from a longer sentence.
         // Keep recoverable dictation, but only an intact utterance can
@@ -753,7 +767,7 @@ where
             samples.len(),
             capture.complete,
             snippet.is_some(),
-            self.stt.translated(),
+            translated,
         );
         // A dictation that is only a command word, into a terminal program
         // that takes it, presses its key instead. A snippet the user defined
@@ -824,10 +838,20 @@ where
             return;
         }
 
+        self.deliver(&text, prose, metrics, capture.history_enabled_at_start);
+    }
+
+    fn deliver(
+        &mut self,
+        text: &str,
+        prose: bool,
+        metrics: Option<DictationMetrics>,
+        history_enabled_at_start: bool,
+    ) {
         if let Destination::Answer(question) = self.destination {
             let delivered = self
                 .answerer
-                .answer(question, &text, capture.history_enabled_at_start);
+                .answer(question, text, history_enabled_at_start);
             match delivered {
                 Ok(confirmation) => self.ui.notice(&confirmation),
                 Err(reason) => self.ui.error(&reason),
@@ -841,15 +865,15 @@ where
                 self.set_state(PillState::Injecting);
                 if prose {
                     self.injector
-                        .inject_prose(&text, metrics, capture.history_enabled_at_start);
+                        .inject_prose(text, metrics, history_enabled_at_start);
                 } else {
                     self.injector
-                        .inject(&text, metrics, capture.history_enabled_at_start);
+                        .inject(text, metrics, history_enabled_at_start);
                 }
             }
             Gesture::SendToFactory => {
                 self.set_state(PillState::Dispatching);
-                match self.dispatcher.dispatch(&text) {
+                match self.dispatcher.dispatch(text) {
                     Ok(confirmation) => self.ui.notice(&confirmation),
                     Err(reason) => self.ui.error(&reason),
                 }
@@ -1220,6 +1244,63 @@ mod tests {
         s.handle(Cmd::StopAndInsert);
         assert_eq!(s.injector.injected, vec!["hello world"]);
         assert_eq!(s.injector.metrics, vec![None]);
+    }
+
+    #[test]
+    fn a_translation_cannot_authorize_a_key_or_expand_a_spoken_shortcut() {
+        for word in ["Approve!", "Send."] {
+            let mut stt = FakeStt::ok(word);
+            stt.translated = true;
+            let mut s = session(loud(16_000), stt, true, vec![]);
+            s.policy.command_target = Some(devtext::Target::Agent);
+            s.policy.snippets = dict("send", "git status\n");
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.injector.pressed.is_empty());
+            assert_eq!(s.injector.injected, [word]);
+            assert_eq!(s.injector.metrics, [None]);
+        }
+    }
+
+    #[test]
+    fn translations_preserve_the_models_prose_even_in_a_shell() {
+        let text = "Save dash one dot two.";
+        let mut stt = FakeStt::ok(text);
+        stt.translated = true;
+        let spy = SpyPolisher::default();
+        let seen = spy.seen.clone();
+        let mut s = session_with(loud(16_000), stt, true, dict("Save", "Replace"), spy);
+        s.policy.terminal = terminal(devtext::Target::Shell);
+        s.recorder.history_off = true;
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, [text]);
+        assert_eq!(s.injector.history, [false]);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_explicit_factory_gesture_keeps_the_translation_as_its_draft() {
+        let mut stt = FakeStt::ok("Send.");
+        stt.translated = true;
+        let (mut s, sent) = factory_session(stt, dict("Send", "changed"), Ok("Ready".into()));
+        s.policy.snippets = dict("send", "shortcut");
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(*sent.lock().unwrap(), ["Send."]);
+        assert!(s.injector.injected.is_empty());
+    }
+
+    #[test]
+    fn a_quiet_release_reusing_a_timed_preview_does_not_inherit_translation() {
+        let mut s = live_session(FakeStt::ok("unused"));
+        s.stt.translated = true; // Previous batch transcription.
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.transcribe_calls, 0);
+        assert_eq!(s.injector.injected, ["First one. Second one."]);
+        assert!(s.injector.metrics[0].is_some());
     }
 
     #[test]
