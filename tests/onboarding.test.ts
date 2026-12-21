@@ -667,6 +667,20 @@ describe("setup and downloads", () => {
     expect(calls).not.toContain("start_llm_download");
   });
 
+  it("replaces a stale Downloads plan when the selected engine or access changes there", async () => {
+    backend.polish_mode = "local_llm";
+    overrides.effective_model_status = () => ({ status: "error", model: backend.stt_engine });
+    await resume();
+    backend.stt_engine = "parakeet_fp32";
+    events["settings-changed"]({ payload: null }); await settle();
+    expect($('[data-model="dictation"] .dl-retry').textContent).toContain("Download Parakeet Max");
+    overrides.auth_get_state = () => ({ authenticated: false });
+    events["auth-state-changed"]({ payload: null }); await settle();
+    expect(document.querySelector('[data-model="cleanup"]')).toBeNull();
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(calls).not.toContain("start_llm_download");
+  });
+
   it("observes active speech and cleanup downloads without reissuing either request", async () => {
     backend.polish_mode = "local_llm";
     overrides.effective_model_status = () => ({ status: "downloading", model: december });

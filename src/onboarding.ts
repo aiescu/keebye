@@ -927,14 +927,17 @@ function observedState(status: ModelStatus): DownloadState {
   return status.status === "ready" || status.status === "downloading" ? status.status : "missing";
 }
 
-async function planFromStatus(): Promise<void> {
+async function planFromStatus(external = false): Promise<void> {
   // Restoring a saved step or going Back is not a request to download. Read
   // the current engine again in case another window changed the selection.
-  const updates = new Map<string, Partial<Download>>();
+  const refresh = external && !$("dl-list").hidden;
+  const updates = new Map<string, Partial<Download>>(restoring ?? []);
   restoring = updates;
-  $("dl-list").hidden = true;
-  $("t-download").innerHTML = "Checking your <em>models</em>";
-  $("dl-help").textContent = "";
+  if (!refresh) {
+    $("dl-list").hidden = true;
+    $("t-download").innerHTML = "Checking your <em>models</em>";
+    $("dl-help").textContent = "";
+  }
   const [dict, llm, auth, settings] = await Promise.all([
     quiet<ModelStatus>("effective_model_status", {}),
     quiet<ModelStatus>("llm_model_status", {}),
@@ -956,6 +959,10 @@ async function planFromStatus(): Promise<void> {
       size: LLM_SIZE_MB * MB, state: observedState(llm), pct: llm.pct });
   }
   const same = samePlan(accountOf(auth), settings) && downloads[0]?.model === engine;
+  // Saving the current onboarding step also emits settings-changed. Keep
+  // progress, rate history and keyboard focus when the choices are unchanged.
+  if (refresh && same && list.length === downloads.length
+      && (engine !== "cloud" || list[0].state === downloads[0].state)) return;
   for (const item of list) {
     Object.assign(item, updates.get(item.model));
     if (same && item.state === "missing") {
@@ -993,6 +1000,7 @@ async function listenDownloads(): Promise<void> {
       ...["settings-changed", "auth-state-changed", "model-status"].map(name =>
         listen(name, () => {
           if (STEPS[step] === "setup" && (name === "auth-state-changed" || !savingSetup)) void loadSetup();
+          if (STEPS[step] === "download" && name !== "model-status") void planFromStatus(true);
           void showSpeechReadiness();
         })),
     ]);
