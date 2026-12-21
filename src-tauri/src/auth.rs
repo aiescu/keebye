@@ -766,11 +766,13 @@ fn classify_status(status: u16) -> Option<AuthError> {
     }
 }
 
+const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
+
 fn http() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
+            .timeout(AUTH_TIMEOUT)
             .build()
             .expect("reqwest client")
     })
@@ -786,10 +788,13 @@ fn unwrap_envelope(mut v: serde_json::Value) -> serde_json::Value {
 }
 
 async fn request_json(req: reqwest::RequestBuilder) -> Result<serde_json::Value, AuthError> {
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| AuthError::Transient(format!("network error: {e}")))?;
+    read_response(req.send().await).await
+}
+
+async fn read_response(
+    response: reqwest::Result<reqwest::Response>,
+) -> Result<serde_json::Value, AuthError> {
+    let resp = response.map_err(|e| AuthError::Transient(format!("network error: {e}")))?;
     if let Some(err) = classify_status(resp.status().as_u16()) {
         return Err(err);
     }
@@ -873,7 +878,22 @@ async fn fetch_profile_at(
     base: &str,
     token: &str,
 ) -> Result<(UserProfile, Option<Entitlement>), AuthError> {
-    let data = request_json(http().get(format!("{base}/api/user/me")).bearer_auth(token)).await?;
+    // Mobile hotspots and local servers can drop idle keep-alive sockets.
+    // Retry just a failed transport on this idempotent read, once, inside the
+    // existing timeout. HTTP statuses, refresh POSTs and timeouts never replay.
+    let get = || http().get(format!("{base}/api/user/me")).bearer_auth(token);
+    let start = Instant::now();
+    let mut response = get().send().await;
+    if response
+        .as_ref()
+        .is_err_and(|e| e.is_request() && !e.is_timeout() && !e.is_connect())
+    {
+        let remaining = AUTH_TIMEOUT.saturating_sub(start.elapsed());
+        if !remaining.is_zero() {
+            response = get().timeout(remaining).send().await;
+        }
+    }
+    let data = read_response(response).await?;
     let user: UserProfile = serde_json::from_value(data["user"].clone())
         .map_err(|e| AuthError::Transient(format!("profile response missing user: {e}")))?;
     Ok((user, parse_entitlement(&data)))
@@ -2021,6 +2041,10 @@ mod tests {
                     let _ = seen_tx.send(());
                     release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
                 }
+                // Simulate an idle connection closed by the peer before headers.
+                if status == 0 {
+                    continue;
+                }
                 write!(socket, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
@@ -2114,6 +2138,39 @@ mod tests {
         let serialized = serde_json::to_string(&state.dto()).unwrap();
         assert!(!serialized.contains("signature"));
         assert!(!serialized.contains("token"));
+    }
+
+    #[tokio::test]
+    async fn stale_connection_retries_the_profile_read_once_and_applies_revocation() {
+        let path = "GET /api/user/me ";
+        let (base, _, release, worker) = mock_http_sequence(vec![
+            (0, "", path),
+            (
+                200,
+                r#"{"user":{"email":"old@example.test"},"entitlement":{"app":"keebye","status":"free"}}"#,
+                path,
+            ),
+        ]);
+        release.send(()).unwrap();
+        let state = bare_state();
+        state.install(0, cached_session(), true, |_| Ok(()));
+        assert!(state.capabilities().ai_factory);
+        let (generation, session) = state.snapshot().unwrap();
+        let result = profiled_session(&base, session).await;
+        assert!(state.finish_request(generation, result, |_| Ok(())));
+        assert!(state.is_authenticated());
+        assert!(!state.capabilities().ai_factory);
+        worker.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_returns_unauthorized_cannot_reuse_the_cached_plan() {
+        let path = "GET /api/user/me ";
+        let (base, _, release, worker) = mock_http_sequence(vec![(0, "", path), (401, "{}", path)]);
+        release.send(()).unwrap();
+        let reply = profiled_session(&base, cached_session()).await;
+        assert!(matches!(reply, Err(AuthError::Unauthorized)));
+        worker.join().unwrap();
     }
 
     #[tokio::test]
