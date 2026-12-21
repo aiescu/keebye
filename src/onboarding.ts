@@ -638,7 +638,9 @@ let downloads: Download[] = [];
 let active: Download | null = null;
 let progressRevision = 0;
 let planJustChosen = false;
-let planGeneration = 0;
+// Tagged events can arrive after an individual status read but before
+// account and settings reads settle. Retain only the newest update per model.
+let restoring: Map<string, Partial<Download>> | null = null;
 
 function planDownloads(list: Download[]): void {
   ++progressRevision;
@@ -824,6 +826,20 @@ function targetOf(payload: { model?: string }): Download | null {
   return downloads.find(item => item.state === "downloading" && item.model === payload.model) ?? null;
 }
 
+function observeTransfer(payload: ProgressPayload): void {
+  if (payload.model) {
+    const { model, pct, bytes, total } = payload;
+    restoring?.set(model, { state: "downloading", pct, bytes, total });
+    // A transfer started in Settings can take over a missing or waiting row.
+    const item = downloads.find(row => row.model === model);
+    if (item && (item.state === "missing" || item.state === "waiting")) {
+      item.state = "downloading";
+      active ??= item;
+    }
+  }
+  applyProgress(payload);
+}
+
 function applyProgress(payload: ProgressPayload): void {
   const item = targetOf(payload);
   if (!item) return;
@@ -837,8 +853,13 @@ function applyProgress(payload: ProgressPayload): void {
 function finishActive(state: "ready" | "error", payload: { model?: string; message?: string }): void {
   // Even a model started in another window can make dictation available.
   void showSpeechReadiness();
-  const item = targetOf(payload);
+  if (payload.model) restoring?.set(payload.model, { state, message: payload.message });
+  // A cached install can complete without emitting progress. Never regress an
+  // installed row on a late failure, or infer a model from an untagged event.
+  const item = targetOf(payload) ?? downloads.find(entry => entry.model === payload.model
+    && (entry.state === "missing" || entry.state === "waiting" || (state === "ready" && entry.state === "error")));
   if (!item) return;
+  ++progressRevision;
   item.state = state; item.message = payload.message;
   if (state === "ready" && setup) {
     if (item.id === "cleanup") setup.llmReady = true;
@@ -875,7 +896,8 @@ function observedState(status: ModelStatus): DownloadState {
 async function planFromStatus(): Promise<void> {
   // Restoring a saved step or going Back is not a request to download. Read
   // the current engine again in case another window changed the selection.
-  const generation = ++planGeneration;
+  const updates = new Map<string, Partial<Download>>();
+  restoring = updates;
   $("dl-list").hidden = true;
   $("t-download").innerHTML = "Checking your <em>models</em>";
   $("dl-help").textContent = "";
@@ -885,7 +907,8 @@ async function planFromStatus(): Promise<void> {
     quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean; cloudStt?: boolean } }>("auth_get_state", {}),
     quiet<Settings | undefined>("get_settings", current),
   ]);
-  if (generation !== planGeneration || STEPS[step] !== "download") return;
+  if (updates !== restoring || STEPS[step] !== "download") return;
+  restoring = null;
   const engine = knownEngine(dict.model) ?? knownEngine(settings?.stt_engine) ?? "parakeet_int8";
   const list: Download[] = [{
     id: "dictation", model: engine, title: "Dictation", name: engine === "cloud" ? "Cloud" : ENGINES[engine].label,
@@ -898,6 +921,7 @@ async function planFromStatus(): Promise<void> {
     list.push({ id: "cleanup", model: "local_llm", title: "Cleanup", name: "Local AI polish",
       size: LLM_SIZE_MB * MB, state: observedState(llm), pct: llm.pct });
   }
+  for (const item of list) Object.assign(item, updates.get(item.model));
   planDownloads(list);
   void catchUp();
 }
@@ -911,14 +935,14 @@ function wireDownloads(): void {
       updateDownloadGuide();
       void catchUp();
     },
-    leave: () => { ++planGeneration; },
+    leave: () => { restoring = null; },
   };
 }
 
 async function listenDownloads(): Promise<void> {
   try {
     await Promise.all([
-      listen<ProgressPayload>("model-progress", event => applyProgress(event.payload ?? {})),
+      listen<ProgressPayload>("model-progress", event => observeTransfer(event.payload ?? {})),
       listen<{ model?: string }>("model-download-done", event => finishActive("ready", event.payload ?? {})),
       listen<{ model?: string; message?: string }>("model-download-error", event => finishActive("error", event.payload ?? {})),
       ...["settings-changed", "auth-state-changed", "model-status"].map(name =>

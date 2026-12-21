@@ -597,6 +597,42 @@ describe("setup and downloads", () => {
     expect(calls).not.toContain("start_effective_model_download");
   });
 
+  it("tracks external downloads from a missing row, including completion without any progress", async () => {
+    backend.polish_mode = "local_llm";
+    await resume();
+    const speech = $('[data-model="dictation"]');
+    expect(speech.dataset.state).toBe("missing");
+    events["model-progress"]({ payload: { model: december, pct: 61 } });
+    expect(speech.dataset.state).toBe("downloading");
+    expect(speech.querySelector(".dl-pct")!.textContent).toBe("61%");
+    events["model-download-done"]({ payload: { model: december } });
+    events["model-download-done"]({ payload: { model: "local_llm" } });
+    expect(speech.dataset.state).toBe("ready");
+    expect($('[data-model="cleanup"]').dataset.state).toBe("ready");
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(calls).not.toContain("start_llm_download");
+  });
+
+  it.each(["error", "done"])("does not lose an early %s while restoring a plan with delayed auth", async outcome => {
+    backend.polish_mode = "local_llm";
+    let resolve!: (value: unknown) => void;
+    const pending = new Promise(finish => { resolve = finish; });
+    overrides.auth_get_state = () => pending;
+    overrides.effective_model_status = () => ({ status: "downloading", model: december });
+    await resume();
+    overrides.effective_model_status = () => ({ status: outcome === "done" ? "ready" : "error", model: december });
+    events["model-download-" + outcome]({ payload: { model: december, message: "Disk full" } });
+    resolve({ authenticated: true, capabilities: { localLlm: true } });
+    await settle();
+    expect($('[data-model="dictation"]').dataset.state).toBe(outcome === "done" ? "ready" : "error");
+    if (outcome === "error") {
+      expect($('[data-model="dictation"] .dl-retry').hidden).toBe(false);
+      expect($('[data-model="dictation"] .dl-eta').textContent).toContain("Disk full");
+    }
+    $('[data-model="cleanup"] .dl-retry').click(); await settle();
+    expect(calls).toContain("start_llm_download");
+  });
+
   it("observes active speech and cleanup downloads without reissuing either request", async () => {
     backend.polish_mode = "local_llm";
     overrides.effective_model_status = () => ({ status: "downloading", model: december });
