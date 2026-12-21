@@ -20,6 +20,8 @@
 //! This is the macOS arm; [`super::focus_info`] assembles these into the
 //! platform-agnostic `FocusInfo`.
 
+pub(crate) mod assistant;
+
 use accessibility_sys::{
     kAXErrorSuccess, kAXFocusedUIElementAttribute, kAXSecureTextFieldSubrole, kAXSubroleAttribute,
     AXUIElementCopyAttributeValue, AXUIElementCreateSystemWide, AXUIElementRef,
