@@ -63,7 +63,14 @@ jobs:
           cargo test --locked -p keebye --lib --tests --no-fail-fast -- --test-threads=2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked -p keebye --bins
-      - name: Verify the two Parakeet models and Canary on Windows CPU
+      - name: Exercise paste and editor safeguards in disposable Windows controls
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $env:KEEBYE_WIN32_FIXTURE = 'ephemeral'
+          cargo test --locked -p keebye --lib win32_factory_ci -- --ignored --test-threads=1 --nocapture
+      - name: Check both Parakeet models, Romanian speech and Canary translation on Windows CPU
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
