@@ -5,7 +5,8 @@ body { min-height: 100vh; display: grid; background: var(--haze), var(--bg); tex
   display: grid;
   place-items: center;
   overflow: hidden;
-  height: clamp(118px, 32vh, 232px);
+  /* Keep room for both providers, a two-line error and the legal links. */
+  height: clamp(118px, min(32vh, 100vh - 340px), 232px);
   grid-template-rows: 52% 48%;
   border-radius: 0 0 22px 22px;
   background: var(--sky);
@@ -53,7 +54,7 @@ h2 { margin: 0 0 6px; font: 710 27px/1.13 var(--font-display); letter-spacing: -
 .legal { margin: 24px auto 0; max-width: 33ch; color: var(--faint); font-size: 12.5px; text-wrap: balance; }
 .legal a { color: var(--muted); white-space: nowrap; }
 @media (max-height: 480px) {
-  .sky { height: 118px; border-radius: 0 0 16px 16px; }
+  .sky { border-radius: 0 0 16px 16px; }
   .example { width: min(100%, 470px); }
   .sign-in { padding-block: 14px; }
   .tagline { margin-bottom: 14px; }
