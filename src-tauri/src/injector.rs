@@ -146,14 +146,15 @@ fn paste_whole(
     restore_clipboard: bool,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
-    let snap = snapshot();
+    // A snapshot can materialize large, promised clipboard items.
+    let snap = restore_clipboard.then(snapshot);
     let (outcome, session) = write_then_paste(
         || write_tagged(text),
         || press_cmd_v().map_err(|_| anyhow::anyhow!("Paste synthesis failed")),
     );
     report_outcome(outcome, emit);
-    if outcome == InjectionOutcome::Inserted && restore_clipboard {
-        if let Some(session) = session {
+    if outcome == InjectionOutcome::Inserted {
+        if let Some((snap, session)) = snap.zip(session) {
             spawn_restore(snap, session, RESTORE_DELAY);
         }
     }
@@ -166,7 +167,7 @@ fn paste_chunked(
     restore_clipboard: bool,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
-    let snap = snapshot();
+    let snap = restore_clipboard.then(snapshot);
     let chunks = chunk_utf8(text, max_chunk);
     let last = chunks.len().saturating_sub(1);
     let mut last_session = None;
@@ -184,10 +185,8 @@ fn paste_chunked(
             sleep(CHUNK_GAP);
         }
     }
-    if restore_clipboard {
-        if let Some(session) = last_session {
-            spawn_restore(snap, session, RESTORE_DELAY);
-        }
+    if let Some((snap, session)) = snap.zip(last_session) {
+        spawn_restore(snap, session, RESTORE_DELAY);
     }
     InjectionOutcome::Inserted
 }
