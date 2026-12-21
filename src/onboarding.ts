@@ -860,12 +860,22 @@ function targetOf(payload: { model?: string }): Download | null {
   return downloads.find(item => item.state === "downloading" && item.model === payload.model) ?? null;
 }
 
-function observeTransfer(payload: ProgressPayload): void {
+async function observeTransfer(payload: ProgressPayload): Promise<void> {
   if (payload.model) {
     const { model, pct, bytes, total } = payload;
-    restoring?.set(model, { state: "downloading", pct, bytes, total });
-    // A transfer started in Settings can take over a missing or waiting row.
     const item = downloads.find(row => row.model === model);
+    if (item?.state === "error") {
+      // Delayed progress from the failed attempt must not hide Retry. Confirm
+      // that another window actually restarted this model.
+      const revision = progressRevision;
+      const command = item.id === "cleanup" ? "llm_model_status" : "effective_model_status";
+      const status = await quiet<ModelStatus>(command, {});
+      if (revision !== progressRevision || status.model !== model || status.status !== "downloading") return;
+      item.message = item.bytes = item.total = item.pct = undefined;
+      item.meter = createRateMeter();
+      item.state = "missing";
+    }
+    restoring?.set(model, { state: "downloading", pct, bytes, total });
     if (item && (item.state === "missing" || item.state === "waiting")) {
       item.state = "downloading";
       active ??= item;

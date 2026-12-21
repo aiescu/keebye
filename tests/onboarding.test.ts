@@ -681,6 +681,29 @@ describe("setup and downloads", () => {
     expect(calls).not.toContain("start_llm_download");
   });
 
+  it("distinguishes delayed progress after an error from a confirmed retry in Settings", async () => {
+    overrides.effective_model_status = () => ({ status: "downloading", model: december });
+    await resume();
+    const item = $('[data-model="dictation"]');
+    events["model-progress"]({ payload: { model: december, pct: 15, bytes: 99 * MB, total: 660 * MB } });
+    overrides.effective_model_status = () => ({ status: "error", model: december });
+    events["model-download-error"]({ payload: { model: december, message: "Disk full" } });
+    events["model-progress"]({ payload: { model: december, pct: 16 } });
+    await settle();
+    expect(item.dataset.state).toBe("error");
+    overrides.effective_model_status = () => ({ status: "downloading", model: december });
+    events["model-progress"]({ payload: { model: december, pct: 72 } });
+    await settle();
+    expect(item.dataset.state).toBe("downloading");
+    expect(item.querySelector(".dl-pct")!.textContent).toBe("72%");
+    expect(item.querySelector(".dl-bytes")!.textContent).not.toContain("99 MB");
+    expect(item.querySelector<HTMLButtonElement>(".dl-retry")!.hidden).toBe(true);
+    expect(item.textContent).not.toContain("Disk full");
+    events["model-download-done"]({ payload: { model: december } });
+    expect(item.dataset.state).toBe("ready");
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
   it("observes active speech and cleanup downloads without reissuing either request", async () => {
     backend.polish_mode = "local_llm";
     overrides.effective_model_status = () => ({ status: "downloading", model: december });
