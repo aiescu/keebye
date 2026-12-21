@@ -217,12 +217,17 @@ body {
   min-width: 0;
   max-width: 280px;
   overflow: hidden;
-  padding-left: 8px;
-  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  padding-inline-start: 14px;
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.18);
+  /* Fade the clipped edge of long text. Short previews start beyond the fade. */
+  --fade-start: to right;
+  -webkit-mask-image: linear-gradient(var(--fade-start), #000 1px, transparent 1px, #000 14px);
+  mask-image: linear-gradient(var(--fade-start), #000 1px, transparent 1px, #000 14px);
   color: #dfedff;
   font-weight: 500;
   white-space: nowrap;
 }
+.preview:dir(rtl) { --fade-start: to left; }
 .pill[data-state="recording"][data-mode="status"] .preview:not(:empty) {
   display: flex;
   animation: reveal-preview 160ms ease-out;
