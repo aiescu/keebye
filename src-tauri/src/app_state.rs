@@ -1013,14 +1013,14 @@ struct AppDispatcher {
 }
 
 impl Dispatcher for AppDispatcher {
-    fn dispatch(&mut self, text: &str) -> Result<String, String> {
+    fn dispatch(&mut self, text: &str, history_enabled_at_start: bool) -> Result<String, String> {
         match plan_injection(&focus::focus_info(), text) {
             InjectPlan::Skip => return Err("No speech detected. Try again.".to_string()),
             InjectPlan::Refuse { reason } => return Err(format!("Not sent: {reason}")),
             InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
         }
         let s = lock_settings(&self.settings);
-        if s.history_enabled {
+        if s.history_enabled && history_enabled_at_start {
             record_history(
                 &self.app,
                 self.history.as_deref(),

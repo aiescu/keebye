@@ -202,11 +202,10 @@ pub trait Injector {
     fn press(&mut self, _command: voice_command::VoiceCommand, _history_enabled_at_start: bool) {}
 }
 
-/// Hands a finished transcript to somewhere other than the focused app (the
-/// owner's local Factory). `Ok` carries the confirmation to show; `Err` carries
-/// a plain, user-visible reason. Nothing is pasted either way.
+/// Routes a finished draft only to the explicitly selected destination.
+/// Capture-time history consent must still hold when delivery completes.
 pub trait Dispatcher {
-    fn dispatch(&mut self, text: &str) -> Result<String, String>;
+    fn dispatch(&mut self, text: &str, history_enabled_at_start: bool) -> Result<String, String>;
 }
 
 /// The dispatcher a [`Session`] starts with: refuses every send, so a
@@ -214,7 +213,7 @@ pub trait Dispatcher {
 struct NoDispatcher;
 
 impl Dispatcher for NoDispatcher {
-    fn dispatch(&mut self, _text: &str) -> Result<String, String> {
+    fn dispatch(&mut self, _text: &str, _history_enabled_at_start: bool) -> Result<String, String> {
         Err("Send to Factory is not available".to_string())
     }
 }
@@ -873,7 +872,7 @@ where
             }
             Gesture::SendToFactory => {
                 self.set_state(PillState::Dispatching);
-                match self.dispatcher.dispatch(text) {
+                match self.dispatcher.dispatch(text, history_enabled_at_start) {
                     Ok(confirmation) => self.ui.notice(&confirmation),
                     Err(reason) => self.ui.error(&reason),
                 }
@@ -1082,7 +1081,11 @@ mod tests {
         reply: Result<String, String>,
     }
     impl Dispatcher for FakeDispatcher {
-        fn dispatch(&mut self, text: &str) -> Result<String, String> {
+        fn dispatch(
+            &mut self,
+            text: &str,
+            _history_enabled_at_start: bool,
+        ) -> Result<String, String> {
             self.sent.lock().expect("sent lock").push(text.to_string());
             self.reply.clone()
         }

@@ -29,6 +29,7 @@ struct Seen {
     answers: Vec<(QuestionId, String, bool)>,
     pasted: Vec<String>,
     sent_to_factory: Vec<String>,
+    factory_history: Vec<bool>,
     notices: Vec<String>,
     errors: Vec<String>,
     states: Vec<PillState>,
@@ -39,16 +40,17 @@ struct Seen {
 
 type Shared = Rc<RefCell<Seen>>;
 
-struct Mic(Shared);
+struct Mic(Shared, bool);
 impl Recorder for Mic {
     fn start(&mut self) -> anyhow::Result<()> {
+        self.1 = !self.0.borrow().history_off;
         Ok(())
     }
     fn stop_and_take(&mut self) -> CapturedAudio {
         CapturedAudio {
             samples: vec![900; 16_000], // loud enough to count as speech
             complete: !self.0.borrow().incomplete,
-            history_enabled_at_start: !self.0.borrow().history_off,
+            history_enabled_at_start: self.1,
             open_ms: 1_000,
             chorded: false,
         }
@@ -98,7 +100,11 @@ impl Policy for Plain {
 
 struct Factory(Shared);
 impl Dispatcher for Factory {
-    fn dispatch(&mut self, text: &str) -> Result<String, String> {
+    fn dispatch(&mut self, text: &str, history_enabled_at_start: bool) -> Result<String, String> {
+        self.0
+            .borrow_mut()
+            .factory_history
+            .push(history_enabled_at_start);
         self.0.borrow_mut().sent_to_factory.push(text.to_string());
         Ok("Sent to Factory".to_string())
     }
@@ -150,7 +156,7 @@ fn session(heard: &'static str) -> (TestSession, Shared) {
     // Any question in these tests has been showing for a minute.
     seen.borrow_mut().now_ms = 60_000;
     let session = Session::new(
-        Mic(Rc::clone(&seen)),
+        Mic(Rc::clone(&seen), false),
         Engine(heard),
         Paste(Rc::clone(&seen)),
         Pill(Rc::clone(&seen)),
@@ -298,6 +304,18 @@ fn a_refused_delivery_shows_the_reason_and_pastes_nothing() {
     assert_eq!(seen.errors, vec!["Not answered: secure input is on"]);
     assert!(seen.pasted.is_empty());
     assert_eq!(seen.pending, Some(QuestionId(8)));
+}
+
+#[test]
+fn factory_carries_the_history_choice_at_capture_even_if_it_changes() {
+    for enabled in [false, true] {
+        let (mut s, seen) = session("Review the tests");
+        seen.borrow_mut().history_off = !enabled;
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        seen.borrow_mut().history_off = enabled;
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(seen.borrow().factory_history, vec![enabled]);
+    }
 }
 
 #[test]
