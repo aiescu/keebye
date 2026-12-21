@@ -1262,6 +1262,20 @@ mod tests {
     }
 
     #[test]
+    fn release_in_a_partial_frame_rechecks_even_a_short_speech_ending() {
+        let mut s = live_session(FakeStt::ok("Send it."));
+        s.stt.words = Some(timed(&[("Send.", 0, 112_000)]));
+        s.policy.command_target = Some(devtext::Target::Agent);
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.recorder.samples.extend((0..160).map(tone));
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, [LOOK, LOOK + 160]);
+        assert!(s.injector.pressed.is_empty());
+        assert_eq!(s.injector.injected, ["Send it."]);
+    }
+
+    #[test]
     fn each_look_previews_what_was_heard_and_release_takes_it_away() {
         let mut s = live_session(FakeStt::ok("Second one and more."));
         s.handle(Cmd::StartRecording);

@@ -99,10 +99,14 @@ pub fn quiet_after(audio: &[i16], from: usize) -> bool {
     if from >= audio.len() {
         return true;
     }
-    match levels(audio) {
-        Some((levels, speech)) => levels[from / FRAME..].iter().all(|&l| !voiced(l, speech)),
-        None => false,
-    }
+    let Some((_, speech)) = levels(audio) else {
+        return false;
+    };
+    // Neither a look nor release needs to fall on a frame boundary.
+    // Measure exactly the new audio, including any fractional last frame.
+    audio[from..]
+        .chunks(FRAME)
+        .all(|frame| !voiced(rms(frame), speech))
 }
 
 /// The longest audio worth transcribing ahead in one go: 30 s. Speech that
@@ -280,6 +284,23 @@ mod tests {
 
         let resumed = audio(&[speech(3.0), pause(800), speech(1.0)]);
         assert!(!quiet_after(&resumed, 16_000 * 3 + 9_600));
+    }
+
+    #[test]
+    fn quiet_after_only_checks_new_samples_including_partial_frames() {
+        // The worker ticks every 250 ms, halfway through a 20 ms frame.
+        // Speech before the look must not invalidate a quiet release.
+        let heard = speech(3.25);
+        assert!(quiet_after(
+            &audio(&[heard.clone(), pause(100)]),
+            heard.len()
+        ));
+
+        // Conversely the last 10 ms can be the only sign of a resumed word.
+        let mut recording = audio(&[speech(3.0), pause(600)]);
+        let examined = recording.len();
+        recording.extend(speech(0.01));
+        assert!(!quiet_after(&recording, examined));
     }
 
     #[test]
