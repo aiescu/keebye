@@ -341,8 +341,8 @@ export function createTasks(apply: Apply) {
     const claude = agent.textContent === "Claude Code";
     el("task-verify-title").textContent = level === "read" ? "Review the findings once more" : "Review and fix once more";
     el("task-verify-detail").textContent = claude
-      ? "One extra turn, up to 10 minutes. Claude Code can review files here, but it can’t run shell tests."
-      : "One extra turn, up to 10 minutes, with the same agent, project and permissions.";
+      ? "One extra turn, up to 10 minutes. Claude Code can inspect files but can’t run shell tests."
+      : "One extra turn, up to 10 minutes. Same project, agent and permissions.";
 
     const select = el<HTMLSelectElement>("task-project");
     select.disabled = phase === "starting";
@@ -448,7 +448,7 @@ export function createTasks(apply: Apply) {
     el<HTMLInputElement>("task-answer").value = "";
     renderProjectOptions();
     if (noSpecialist(draft)) say(NO_SPECIALIST, false, false, "warn");
-    else say(draft.question ? "Factory has a question. Answer it, or start the task as it is." : "Ready. Check it, then start.");
+    else say(draft.question ? "Factory has a question. Answer it, or start the task as it is." : "Ready for review.");
     renderCard();
   }
 

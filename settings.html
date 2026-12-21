@@ -134,7 +134,7 @@
           </section>
           <section id="draft-desktop" class="draft-desktop" aria-labelledby="draft-title" hidden>
             <label for="desktop-prompt" class="block-title" id="draft-title">Write a draft</label>
-            <textarea id="desktop-prompt" rows="4" maxlength="16000" aria-describedby="desktop-note" placeholder="Summarize what changed in the last release and list the open questions."></textarea>
+            <textarea id="desktop-prompt" rows="3" maxlength="16000" aria-describedby="desktop-note" placeholder="Summarize what changed in the last release and list the open questions."></textarea>
             <p id="desktop-note" class="hint"></p>
             <div class="row"><button id="desktop-paste" type="button" class="primary" disabled>Paste draft</button>
               <button id="desktop-copy" type="button" class="quiet" disabled>Copy</button>
@@ -155,7 +155,7 @@
             <section id="start-notice" class="start-notice" aria-labelledby="start-notice-title" hidden><h2 id="start-notice-title">Hand off a task by voice</h2><p id="start-notice-text"></p><button type="button" id="start-notice-action" class="primary"></button></section>
             <div id="start-workspace" class="start-workspace" hidden>
               <div class="start-column">
-                <section class="start-block composer"><label class="block-title" for="task-input"><span class="step-number" aria-hidden="true">1</span>What should get done?</label><textarea id="task-input" rows="4" maxlength="4000" aria-describedby="task-input-hint" placeholder="Fix the failing login test in the web app and tell me what was wrong."></textarea><div class="row composer-foot"><span class="hint" id="task-input-hint"><kbd>⌘</kbd><kbd>↩</kbd> drafts it. Nothing runs until you press Start.</span><button type="button" id="task-compose" class="primary">Draft task</button></div></section>
+                <section class="start-block composer"><label class="block-title" for="task-input"><span class="step-number" aria-hidden="true">1</span>What should get done?</label><textarea id="task-input" rows="3" maxlength="4000" aria-describedby="task-input-hint" placeholder="Fix the failing login test in the web app and tell me what was wrong."></textarea><div class="row composer-foot"><span class="hint" id="task-input-hint"><kbd>⌘</kbd><kbd>↩</kbd> drafts it. Nothing runs until you press Start.</span><button type="button" id="task-compose" class="primary">Draft task</button></div></section>
                 <section class="start-block easy-block" aria-labelledby="easy-heading"><div class="block-heading"><h2 id="easy-heading" class="block-title">Easy start</h2><button type="button" id="easy-edit" class="quiet" aria-expanded="false" aria-controls="easy-editor">Edit</button></div>
                   <div id="easy-list" class="easy-list"></div><p id="easy-empty" class="hint" hidden>No easy tasks yet. Add one for something you ask for often.</p>
                   <div id="easy-editor" class="easy-editor" hidden><ul id="easy-manage" class="easy-manage"></ul>
@@ -173,13 +173,13 @@
                   <span id="task-queued-note" role="status"></span>
                   <button type="button" class="quiet" id="task-next">Review next</button>
                 </div>
-                <div id="task-card-empty" class="task-card-empty"><p>Your drafted task shows up here with its project, its agent and what it may do. Nothing runs until you press Start.</p></div>
+                <div id="task-card-empty" class="task-card-empty"><p>Review the project, agent and permissions here before starting.</p></div>
                 <div id="task-card-body" class="task-card-body" hidden>
-                  <label for="task-text">Task</label><textarea id="task-text" rows="4" maxlength="4000"></textarea>
+                  <label for="task-text">Task</label><textarea id="task-text" rows="3" maxlength="4000"></textarea>
                   <dl class="task-facts">
                     <div class="fact fact-project"><dt><label for="task-project">Project</label></dt><dd><select id="task-project" aria-describedby="task-project-hint"><option value="">Choose a project…</option></select></dd></div>
                     <div class="fact"><dt>Agent</dt><dd id="task-card-agent"></dd></div>
-                    <div class="fact"><dt>It may</dt><dd id="task-autonomy"></dd></div>
+                    <div class="fact"><dt>Access</dt><dd id="task-autonomy"></dd></div>
                   </dl>
                   <p id="task-project-path" class="hint" dir="auto" hidden></p>
                   <p id="task-project-hint" class="hint" hidden>Check the project before starting.</p>
@@ -187,14 +187,14 @@
                   <div class="task-options">
                     <label class="review-setting" id="task-read-wrap" hidden>
                       <input type="checkbox" id="task-read-only" />
-                      <span>Limit to reading<span class="hint">The agent can inspect this project and explain the changes.</span></span>
+                      <span>Limit to reading<span class="hint">Inspect this project without editing files.</span></span>
                     </label>
                     <label class="review-setting">
                       <input type="checkbox" id="task-verify" aria-describedby="task-verify-detail" />
                       <span><span id="task-verify-title">Add a review</span><span class="hint" id="task-verify-detail"></span></span>
                     </label>
                   </div>
-                  <p class="hint" id="task-privacy">Your coding agent can send the task and project context to its provider. Its usage limits apply.</p>
+                  <p class="hint" id="task-privacy">Your agent may share the task and project context with its provider. Usage limits apply.</p>
                   <div class="row task-actions"><button type="button" id="task-start" class="primary" aria-describedby="task-privacy">Start task</button><button type="button" id="task-discard">Discard</button></div>
                 </div>
                 <div class="row task-status-row"><p id="task-status" class="status" role="status" aria-live="polite"></p><button type="button" id="task-view-tasks" class="quiet" hidden>See tasks</button></div>

@@ -701,7 +701,7 @@ test("a draft with no specialist says so in words and cannot be started", async 
   await composeFromInput("fix the stuck pill in keebye");
   expect(el<HTMLButtonElement>("task-start").disabled).toBe(false);
   expect(el("task-card-agent").textContent).toBe("Codex");
-  expect(el("task-status").textContent).toBe("Ready. Check it, then start.");
+  expect(el("task-status").textContent).toBe("Ready for review.");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toHaveLength(1);
 });

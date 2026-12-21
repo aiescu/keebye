@@ -271,14 +271,14 @@ export function createFactory(apply: Apply) {
     const on = next.factory_target;
     const usable = next.hotkey !== "Custom" && !conflictingKeys(next);
     for (const id of switches) input(id).checked = on;
-    el("draft-enabled-label").textContent = on ? "Factory on" : "Factory off";
+    el("draft-enabled-label").textContent = on ? "On" : "Off";
     for (const r of radios()) r.checked = dest === r.value;
     el("coding-setup").hidden = desktop;
     el("factory-guide").hidden = desktop;
     el("draft-desktop").hidden = !desktop;
     el("factory-lede").textContent = !known ? "Update Keebye to select a trusted destination."
-      : desktop ? "Paste a draft into " + name + ". You decide when to send it."
-      : "Describe a change, check the project, then start your coding agent.";
+      : desktop ? "Paste into " + name + ". You press Send."
+      : "Review your task before the agent starts.";
     el("int-destination").textContent = name;
     el("desktop-paste").textContent = "Paste in " + name;
     el("desktop-note").textContent = desktop ? desktopNote(dest) : "";
@@ -292,7 +292,7 @@ export function createFactory(apply: Apply) {
       : !usable ? "Choose different keys for dictation and the Factory modifier."
       : !on ? "Turn on Factory to use this shortcut. Your regular dictation key stays the same."
       : (isWindows() && next.hotkey === "RightOption") ? "Right Alt can conflict with AltGr. Right Ctrl works on more keyboards."
-      : "Hold the first key, then the second. Speak and release to " + (desktop ? "paste your draft." : "review the task.");
+      : "Hold both keys and speak. Release to " + (desktop ? "paste your draft." : "review the task.");
     const warning = next.stt_engine === "cloud" ? " Cloud dictation sends audio online." : "";
     el("start-shortcut-note").textContent = note + warning;
     const quick = el<HTMLButtonElement>("draft-quick");
