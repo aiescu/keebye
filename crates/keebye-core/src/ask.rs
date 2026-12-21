@@ -145,8 +145,8 @@ pub fn orphaned(history_at_start: bool, history_now: bool) -> Orphan {
 pub struct Slot<T> {
     next: u64,
     pending: Option<(QuestionId, T)>,
-    /// When the waiting question was admitted.
-    since_ms: u64,
+    /// First paint of the current card, as acknowledged by the pill.
+    shown_at: Option<u64>,
     /// An answer to the waiting question is being recorded.
     held: bool,
 }
@@ -156,32 +156,46 @@ impl<T> Default for Slot<T> {
         Slot {
             next: 1,
             pending: None,
-            since_ms: 0,
+            shown_at: None,
             held: false,
         }
     }
 }
 
 impl<T> Slot<T> {
-    /// Take a new question at `now_ms`, or hand it back when one is already
+    /// Take a new question, or hand it back when one is already
     /// waiting.
-    pub fn admit(&mut self, question: T, now_ms: u64) -> Result<QuestionId, T> {
+    pub fn admit(&mut self, question: T) -> Result<QuestionId, T> {
         if self.pending.is_some() {
             return Err(question);
         }
         let id = QuestionId(self.next);
         self.next += 1;
         self.pending = Some((id, question));
-        self.since_ms = now_ms;
+        self.shown_at = None;
         self.held = false;
         Ok(id)
     }
 
-    /// The waiting question and when it was shown, for [`route`].
+    /// Only the matching card can arm answer routing. Repainting it does
+    /// not move the deadline. After hiding it must earn a new grace period.
+    pub fn set_visible(&mut self, id: QuestionId, visible: bool, now_ms: u64) -> bool {
+        if self.pending() != Some(id) {
+            return false;
+        }
+        if visible {
+            self.shown_at.get_or_insert(now_ms);
+        } else {
+            self.shown_at = None;
+        }
+        true
+    }
+
+    /// An admitted but unseen question can never claim a dictation.
     pub fn waiting(&self) -> Option<Pending> {
-        self.pending().map(|id| Pending {
-            id,
-            since_ms: self.since_ms,
+        Some(Pending {
+            id: self.pending()?,
+            since_ms: self.shown_at?,
         })
     }
 
@@ -538,9 +552,46 @@ mod tests {
     }
 
     #[test]
+    fn only_a_confirmed_card_can_claim_a_recording_after_its_own_grace_period() {
+        let mut slot = Slot::default();
+        let id = slot.admit("first").unwrap();
+        assert_eq!(slot.pending(), Some(id));
+        // A missing event listener, or a pill that never got to draw it.
+        assert_eq!(
+            route(Gesture::Dictate, slot.waiting(), 60_000),
+            Destination::Paste
+        );
+        assert!(slot.set_visible(id, true, 61_000));
+        assert!(slot.set_visible(id, true, 61_100));
+        assert_eq!(
+            route(Gesture::Dictate, slot.waiting(), 61_000 + MIN_SHOWN_MS - 1),
+            Destination::Paste
+        );
+        assert_eq!(
+            route(Gesture::Dictate, slot.waiting(), 61_000 + MIN_SHOWN_MS),
+            Destination::Answer(id)
+        );
+        assert!(slot.set_visible(id, false, 70_000));
+        assert_eq!(slot.waiting(), None);
+        assert!(slot.set_visible(id, true, 75_000));
+        assert_eq!(
+            route(Gesture::Dictate, slot.waiting(), 75_001),
+            Destination::Paste
+        );
+        assert_eq!(slot.take(id), Some("first"));
+        let next = slot.admit("second").unwrap();
+        assert!(!slot.set_visible(id, true, 76_000));
+        assert_eq!(slot.waiting(), None);
+        assert!(slot.set_visible(next, true, 80_000));
+        assert!(!slot.set_visible(id, false, 81_000));
+        assert_eq!(slot.waiting().unwrap().id, next);
+    }
+
+    #[test]
     fn a_question_being_answered_does_not_time_out() {
         let mut slot = Slot::default();
-        let id = slot.admit("q", 5_000).unwrap();
+        let id = slot.admit("q").unwrap();
+        assert!(slot.set_visible(id, true, 5_000));
         assert_eq!(
             slot.waiting(),
             Some(Pending {
@@ -561,7 +612,7 @@ mod tests {
     #[test]
     fn a_cancelled_answer_lets_the_timeout_apply_again() {
         let mut slot = Slot::default();
-        let id = slot.admit("q", 0).unwrap();
+        let id = slot.admit("q").unwrap();
         slot.hold(id);
         slot.release(id);
         assert_eq!(slot.expire(id, 10), Expiry::Expired("q"));
@@ -571,7 +622,7 @@ mod tests {
     #[test]
     fn a_hold_ends_with_the_longest_recording_there_can_be() {
         let mut slot = Slot::default();
-        let id = slot.admit("q", 0).unwrap();
+        let id = slot.admit("q").unwrap();
         slot.hold(id);
         assert_eq!(HOLD_LIMIT_MS, 360_000);
         assert_eq!(slot.expire(id, HOLD_LIMIT_MS), Expiry::Held);
@@ -581,11 +632,11 @@ mod tests {
     #[test]
     fn a_hold_belongs_to_one_question_only() {
         let mut slot = Slot::default();
-        let first = slot.admit("first", 0).unwrap();
+        let first = slot.admit("first").unwrap();
         slot.hold(first);
         // Dismissed mid-recording, and another question arrives.
         assert_eq!(slot.take_any(), Some("first"));
-        let second = slot.admit("second", 100).unwrap();
+        let second = slot.admit("second").unwrap();
         assert!(!slot.hold(first), "the old recording holds nothing");
         slot.release(first);
         assert_eq!(slot.expire(second, 0), Expiry::Expired("second"));
@@ -716,21 +767,21 @@ mod tests {
     #[test]
     fn only_one_question_waits_at_a_time() {
         let mut slot = Slot::default();
-        let first = slot.admit("first", 0).unwrap();
-        assert_eq!(slot.admit("second", 0), Err("second"));
+        let first = slot.admit("first").unwrap();
+        assert_eq!(slot.admit("second"), Err("second"));
         assert_eq!(slot.pending(), Some(first));
         assert_eq!(slot.peek(), Some(&"first"));
         assert_eq!(slot.take(first), Some("first"));
         assert_eq!(slot.pending(), None);
-        assert!(slot.admit("third", 0).is_ok());
+        assert!(slot.admit("third").is_ok());
     }
 
     #[test]
     fn an_earlier_questions_id_cannot_end_a_later_one() {
         let mut slot = Slot::default();
-        let first = slot.admit("first", 0).unwrap();
+        let first = slot.admit("first").unwrap();
         assert_eq!(slot.take_any(), Some("first"));
-        let second = slot.admit("second", 0).unwrap();
+        let second = slot.admit("second").unwrap();
         assert_ne!(first, second);
         assert_eq!(slot.take(first), None, "a late answer or timeout");
         assert_eq!(slot.pending(), Some(second));

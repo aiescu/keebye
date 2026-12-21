@@ -1262,7 +1262,7 @@ impl Answerer for AppAnswerer {
     }
 
     fn now_ms(&mut self) -> u64 {
-        self.desk.now_ms()
+        self.desk.pressed_ms()
     }
 
     fn hold(&mut self, question: QuestionId) {
@@ -3266,6 +3266,7 @@ fn try_spawn_tap(
                 Cmd::StopAndInsert => state.mic_gate.release(audio::clock_ms()),
                 Cmd::Cancel => state.mic_gate.close(),
                 Cmd::StartRecording => {
+                    state.ask_desk().key_down();
                     let modifier = begin_capture(&settings, &state.mic_gate);
                     gesture = gesture::select(held, modifier);
                 }

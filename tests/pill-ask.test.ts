@@ -6,16 +6,28 @@ const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: ipc.listen }));
 
+let pendingNow: unknown;
 let events: Record<string, (event: { payload: unknown }) => void>;
 const card = () => document.getElementById('ask') as HTMLElement;
 const shown = () => card().querySelector('.ask-text') as HTMLElement;
 async function settle() { for (let i = 0; i < 50; i++) await Promise.resolve(); }
 
 /** Boot the pill with `pending` as the answer to the `ask_pending` snapshot. */
+async function changeQuestion(question: string | null, id = 1) {
+  pendingNow = question === null ? null : { id, question };
+  events['ask-question']({ payload: null });
+  await settle();
+}
+
 async function boot(pending: unknown = null) {
+  pendingNow = pending;
   document.documentElement.innerHTML = readFileSync('pill.html', 'utf8');
   ipc.invoke.mockImplementation(async (cmd: string) => {
-    if (cmd === 'ask_pending') return typeof pending === 'function' ? pending() : pending;
+    if (cmd === 'ask_pending') {
+      const current = typeof pendingNow === 'function' ? await pendingNow() : pendingNow;
+      return typeof current === 'string' ? { id: 1, question: current } : current;
+    }
+    if (cmd === 'ask_visibility') return 1500;
     if (cmd === 'ask_dismiss') return true;
     if (cmd === 'effective_model_status') return { status: 'ready' };
     if (cmd === 'pipeline_snapshot') return { state: 'idle' };
@@ -41,11 +53,11 @@ test('the question card is hidden until an agent asks and hides again when the q
   await boot();
   expect(card().hidden).toBe(true);
 
-  events['ask-question']({ payload: { question: 'Which branch should I deploy?' } });
+  await changeQuestion('Which branch should I deploy?');
   expect(card().hidden).toBe(false);
   expect(shown().textContent).toBe('Which branch should I deploy?');
 
-  events['ask-question']({ payload: { question: null } });
+  await changeQuestion(null);
   expect(card().hidden).toBe(true);
   expect(shown().textContent).toBe('');
 });
@@ -53,7 +65,7 @@ test('the question card is hidden until an agent asks and hides again when the q
 test('the question is shown as plain text, never parsed as markup', async () => {
   await boot();
   const hostile = '<img src=x onerror="window.pwned=1"><script>window.pwned=1</script><b>bold</b>';
-  events['ask-question']({ payload: { question: hostile } });
+  await changeQuestion(hostile);
   expect(shown().textContent).toBe(hostile);
   expect(shown().children.length).toBe(0);
   expect(document.querySelector('#ask img, #ask script, #ask b')).toBeNull();
@@ -62,18 +74,18 @@ test('the question is shown as plain text, never parsed as markup', async () => 
 
 test('a question longer than 500 characters is cut', async () => {
   await boot();
-  events['ask-question']({ payload: { question: 'x'.repeat(900) } });
+  await changeQuestion('x'.repeat(900));
   expect(shown().textContent).toHaveLength(500);
 });
 
 test('the dismiss button asks the app to dismiss; the card follows the app, not the click', async () => {
   await boot();
-  events['ask-question']({ payload: { question: 'Shall I continue?' } });
+  await changeQuestion('Shall I continue?');
   (card().querySelector('.ask-dismiss') as HTMLButtonElement).click();
   await settle();
-  expect(ipc.invoke).toHaveBeenCalledWith('ask_dismiss');
+  expect(ipc.invoke).toHaveBeenCalledWith('ask_dismiss', { id: 1 });
   expect(card().hidden).toBe(false);
-  events['ask-question']({ payload: { question: null } });
+  await changeQuestion(null);
   expect(card().hidden).toBe(true);
 });
 
@@ -92,7 +104,7 @@ test('the question card does not disturb the pill itself', async () => {
   await boot();
   const pill = document.getElementById('pill') as HTMLElement;
   const before = { state: pill.dataset.state, mode: pill.dataset.mode, rest: pill.dataset.rest };
-  events['ask-question']({ payload: { question: 'Which branch?' } });
+  await changeQuestion('Which branch?');
   expect({ state: pill.dataset.state, mode: pill.dataset.mode, rest: pill.dataset.rest }).toEqual(before);
   expect(pill.querySelector('.label')?.textContent).toBe('');
 });
@@ -131,4 +143,56 @@ test('a late pending check cannot hide the question recovered after a retry', as
   finish(null);
   await settle();
   expect(shown().textContent).toBe('Where should I save it?');
+});
+
+test('the accessible status warns about routing without announcing an agent’s private text', async () => {
+  await boot('Private question');
+  const status = document.getElementById('pill-status')!;
+  expect(status.textContent).toContain('agent is waiting');
+  expect(status.textContent).not.toContain('Private');
+  events['model-status']({ payload: null });
+  await settle();
+  expect(status.textContent).toContain('agent is waiting');
+  await changeQuestion(null);
+  expect(status.textContent).toBe('Ready to dictate');
+  await changeQuestion('Another secret question', 2);
+  expect(status.textContent).toContain('agent is waiting');
+  events['pill-state']({ payload: 'recording' });
+  expect(status.textContent).toContain('Agent question open');
+  expect(status.textContent).not.toContain('secret');
+});
+
+test('only a painted card inside the resized window can start the grace period', async () => {
+  await boot();
+  let top = -20;
+  card().getBoundingClientRect = () => new DOMRect(10, top, 400, 60);
+  await changeQuestion('First card', 7);
+  await vi.advanceTimersByTimeAsync(60);
+  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', { id: 7, visible: true });
+  top = 5;
+  window.dispatchEvent(new Event('resize'));
+  await changeQuestion('Replacement', 8);
+  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', { id: 8, visible: true });
+  await vi.advanceTimersByTimeAsync(60);
+  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', { id: 7, visible: true });
+  expect(ipc.invoke).toHaveBeenCalledWith('ask_visibility', { id: 8, visible: true });
+  expect(card().querySelector('.ask-hint')?.textContent).toContain('Wait');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(card().querySelector('.ask-hint')?.textContent).toContain('answers this agent');
+  window.dispatchEvent(new Event('pagehide'));
+  expect(ipc.invoke).toHaveBeenCalledWith('ask_visibility', { id: 8, visible: false });
+});
+
+test('permanent listener failure cannot acknowledge an unseen question', async () => {
+  ipc.listen.mockImplementation(async (name, fn) => {
+    if (name === 'ask-question') throw new Error('unavailable');
+    events[name] = fn;
+    return () => {};
+  });
+  await boot();
+  await vi.advanceTimersByTimeAsync(10_000);
+  pendingNow = { id: 2, question: 'Unseen' };
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(card().hidden).toBe(true);
+  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', expect.anything());
 });

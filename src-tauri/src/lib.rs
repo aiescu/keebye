@@ -195,6 +195,7 @@ pub fn run() {
             insights::referral_info,
             model_progress::model_download_status,
             ask::ask_pending,
+            ask::ask_visibility,
             ask::ask_dismiss,
             factory_tasks::tasks_status,
             factory_tasks::tasks_projects,

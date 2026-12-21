@@ -59,7 +59,7 @@
 //! The waiting question is state of the app, not of a webview. [`Desk`] holds
 //! at most one, with the channel back to the request that asked it, so an
 //! answer can only ever reach its own caller. The session worker asks the desk
-//! whether a question is waiting each time a recording starts and, if so,
+//! whether a card had been displayed long enough at key-down and, if so,
 //! hands that recording's transcript to [`Desk::answer`] instead of pasting it
 //! (see `Answerer` in `keebye_core::session`). A question ends when it is
 //! answered, dismissed from the pill, timed out, or when its caller hangs up;
@@ -173,6 +173,9 @@ pub struct Desk {
     state: Mutex<Asked>,
     /// The desk's clock ([`Desk::now_ms`]).
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// Admission allows one gesture at a time. Stamp the real key-down
+    /// before the recording worker can be delayed by other work.
+    pressed_ms: std::sync::atomic::AtomicU64,
 }
 
 impl Desk {
@@ -191,12 +194,22 @@ impl Desk {
             host,
             state: Mutex::new(Asked::default()),
             clock: Box::new(clock),
+            pressed_ms: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
     /// Milliseconds on the clock questions are stamped with.
     pub fn now_ms(&self) -> u64 {
         (self.clock)()
+    }
+
+    pub(crate) fn key_down(&self) {
+        self.pressed_ms
+            .store(self.now_ms(), std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn pressed_ms(&self) -> u64 {
+        self.pressed_ms.load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Asked> {
@@ -232,7 +245,7 @@ impl Desk {
             .map_err(|refusal| Outcome::Failed(refusal.sentence()))?;
         let id = state
             .slot
-            .admit(Waiting { question, reply }, now)
+            .admit(Waiting { question, reply })
             .map_err(|_| Outcome::Busy)?;
         state.limiter.shown(now);
         self.host
@@ -249,6 +262,18 @@ impl Desk {
     /// starts, to decide whether that recording answers it).
     pub fn waiting(&self) -> Option<ask::Pending> {
         self.state().slot.waiting()
+    }
+
+    fn card(&self) -> Option<QuestionCard> {
+        let state = self.state();
+        Some(QuestionCard {
+            id: state.slot.pending()?.0,
+            question: state.slot.peek()?.question.clone(),
+        })
+    }
+
+    fn set_visible(&self, id: QuestionId, visible: bool) -> bool {
+        self.state().slot.set_visible(id, visible, self.now_ms())
     }
 
     /// A recording that answers `id` has started: `id` does not time out
@@ -318,20 +343,23 @@ impl Desk {
     /// The user dismissed whichever question is waiting. The second
     /// dismissal in a row switches asking off for the session and says so.
     pub fn dismiss(&self) -> bool {
-        self.finish(Outcome::Dismissed, Ending::Dismissed)
+        self.finish(None, Outcome::Dismissed, Ending::Dismissed)
     }
 
     /// The setting was turned off (or the app is quitting). Whatever the
     /// limiter remembered goes with it: switching the setting off and on is
     /// how the user allows questions again.
     pub fn close(&self) -> bool {
-        let ended = self.finish(Outcome::TurnedOff, Ending::Withdrawn);
+        let ended = self.finish(None, Outcome::TurnedOff, Ending::Withdrawn);
         self.state().limiter.reset();
         ended
     }
 
-    fn finish(&self, outcome: Outcome, ending: Ending) -> bool {
+    fn finish(&self, expected: Option<QuestionId>, outcome: Outcome, ending: Ending) -> bool {
         let mut state = self.state();
+        if expected.is_some() && state.slot.pending() != expected {
+            return false;
+        }
         let Some(waiting) = state.slot.take_any() else {
             return false;
         };
@@ -842,8 +870,9 @@ fn over_card(cursor: (f64, f64), window: ((f64, f64), (f64, f64)), scale: f64) -
 }
 
 #[derive(Clone, Serialize)]
-struct QuestionPayload {
-    question: Option<String>,
+pub struct QuestionCard {
+    id: u64,
+    question: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -878,12 +907,9 @@ impl Host for AppHost {
 
     fn show(&self, question: Option<&str>) {
         use tauri::Emitter;
-        let _ = self.app.emit(
-            QUESTION_EVENT,
-            QuestionPayload {
-                question: question.map(str::to_string),
-            },
-        );
+        // Notify the pill only. The text and ID are fetched together via
+        // ask_pending, which also authenticates the requesting window.
+        let _ = self.app.emit_to(crate::windows::PILL, QUESTION_EVENT, ());
         // Posted, never waited on: this runs with the desk locked, and the
         // main thread may be inside a command that wants the desk.
         let app = self.app.clone();
@@ -1003,24 +1029,91 @@ const PILL_ONLY: &str = "Only the Keebye pill can read or dismiss an agent's que
 pub fn ask_pending(
     webview: tauri::Webview,
     state: tauri::State<'_, crate::app_state::AppState>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<QuestionCard>, String> {
     crate::windows::only_from(webview.label(), crate::windows::PILL, PILL_ONLY)?;
-    Ok(state.ask_desk().question())
+    Ok(state.ask_desk().card())
 }
 
-/// Dismiss the waiting question (the pill's dismiss button).
+/// Acknowledge a specific card only after the pill has room to paint it.
+/// A delivery failure or an old acknowledgment cannot enable routing.
+#[tauri::command]
+pub fn ask_visibility(
+    webview: tauri::Webview,
+    state: tauri::State<'_, crate::app_state::AppState>,
+    id: u64,
+    visible: bool,
+) -> Result<Option<u64>, String> {
+    crate::windows::only_from(webview.label(), crate::windows::PILL, PILL_ONLY)?;
+    let shown = visible && webview.window().is_visible().unwrap_or(false);
+    let current = state.ask_desk().set_visible(QuestionId(id), shown);
+    Ok((current && shown).then_some(ask::MIN_SHOWN_MS))
+}
+
+/// Dismissing an old card must not dismiss a new question in its place.
 #[tauri::command]
 pub fn ask_dismiss(
     webview: tauri::Webview,
     state: tauri::State<'_, crate::app_state::AppState>,
+    id: u64,
 ) -> Result<bool, String> {
     crate::windows::only_from(webview.label(), crate::windows::PILL, PILL_ONLY)?;
-    Ok(state.ask_desk().dismiss())
+    Ok(state
+        .ask_desk()
+        .finish(Some(QuestionId(id)), Outcome::Dismissed, Ending::Dismissed))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answer_grace_starts_at_paint_and_ends_at_the_real_press() {
+        use keebye_core::{
+            ask::{route, Destination, MIN_SHOWN_MS},
+            gesture::Gesture,
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct QuietHost;
+        impl Host for QuietHost {
+            fn enabled(&self) -> bool {
+                true
+            }
+            fn pro(&self) -> bool {
+                true
+            }
+            fn secure_input(&self) -> bool {
+                false
+            }
+            fn show(&self, _: Option<&str>) {}
+        }
+        let clock = Arc::new(AtomicU64::new(0));
+        let now = clock.clone();
+        let desk = Desk::with_clock(Arc::new(QuietHost), move || now.load(Ordering::SeqCst));
+        let (id, _reply) = desk.ask("Which file?".into()).unwrap();
+        let destination = || route(Gesture::Dictate, desk.waiting(), desk.pressed_ms());
+        clock.store(60_000, Ordering::SeqCst);
+        desk.key_down();
+        assert_eq!(destination(), Destination::Paste);
+        assert_eq!(desk.card().unwrap().id, id.0);
+        assert!(!desk.set_visible(QuestionId(id.0 + 1), true));
+        assert_eq!(desk.waiting(), None);
+        clock.store(62_000, Ordering::SeqCst);
+        assert!(desk.set_visible(id, true));
+        clock.store(62_000 + MIN_SHOWN_MS, Ordering::SeqCst);
+        // Even a long worker delay cannot reroute the earlier key-down.
+        assert_eq!(destination(), Destination::Paste);
+        desk.key_down();
+        assert_eq!(destination(), Destination::Answer(id));
+        assert!(!desk.finish(
+            Some(QuestionId(id.0 + 1)),
+            Outcome::Dismissed,
+            Ending::Dismissed
+        ));
+        assert!(desk.set_visible(id, false));
+        assert_eq!(destination(), Destination::Paste);
+        assert!(desk.dismiss());
+        assert!(desk.card().is_none());
+    }
 
     #[test]
     fn a_question_never_makes_the_pill_window_narrower() {

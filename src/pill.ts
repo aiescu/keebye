@@ -25,7 +25,7 @@
 //   factory-sent        : { message: string }  ("Sent to Factory ✓ · …")
 //   live-preview        : { text: string }  (last words heard; "" clears)
 //   secure-input-active : { culprit: string | null }
-//   ask-question        : { question: string | null }  (an agent's question; null = ended)
+//   ask-question        : recheck the waiting question in the pill only
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -64,6 +64,7 @@ let pipeline: PipelineState = "idle";
 // Distinguish the initial status check from a failed model load.
 let model: ModelStatus | undefined;
 let cloudBlocked = false;
+let questionId: number | undefined;
 let availability = { available: false, reason: "Checking dictation…" };
 let recordedAt = 0;
 let lastLevelAt: number | undefined;
@@ -131,7 +132,8 @@ function updateClock(): void {
   pill.classList.toggle("near-limit", nearLimit);
   const limit = nearLimit ? ` / ${clockText(RECORDING_LIMIT_SECONDS)}` : "";
   label.textContent = `Listening ${clockText(seconds)}${limit}`;
-  announce(nearLimit ? "Recording stops at five minutes. Press Escape to cancel." : PIPELINE_LABEL.recording);
+  const listening = nearLimit ? "Recording stops at five minutes. Press Escape to cancel." : PIPELINE_LABEL.recording;
+  announce(questionId === undefined ? listening : `Agent question open. ${listening}`);
 }
 
 /** Render the current persistent (non-message) state. */
@@ -144,7 +146,10 @@ function render(): void {
   } else if (pipeline === "idle") renderResting();
   else renderPipeline(pipeline);
   if (pipeline !== "recording") {
-    announce(pill.dataset.rest === "downloading" ? "Downloading speech model." : label.textContent || "Ready to dictate");
+    const resting = pill.dataset.rest === "downloading" ? "Downloading speech model." : label.textContent || "Ready to dictate";
+    announce(questionId !== undefined && pipeline === "idle"
+      ? "An agent is waiting for a voice answer. Dismiss the question before dictating elsewhere."
+      : resting);
   }
 }
 
@@ -368,44 +373,88 @@ void boot();
 
 // --- Agent question (ask_user_by_voice) -----------------------------------
 
-// A local agent may put one question to the user (src-tauri/src/ask.rs); the
-// next plain dictation answers it. The card is its own element with its own
-// event, independent of the pill's state machine above. The question is
-// untrusted text from the agent: it is only ever set with `textContent`.
+// The event is only an invalidation. The native command returns the ID and
+// question together, only to the pill. An agent's text is never markup.
+interface QuestionCard { id: number; question: string }
 const ask = document.getElementById("ask");
 const askText = ask?.querySelector(".ask-text");
+const askHint = ask?.querySelector(".ask-hint");
 let askGeneration = 0;
+let paintGeneration = 0;
+let graceTimer: number | undefined;
 
-function showQuestion(question: unknown): void {
-  if (!ask || !askText) return;
-  const text = typeof question === "string" ? question.slice(0, 500) : "";
-  askText.textContent = text;
-  ask.hidden = text === "";
+function cardInView(): boolean {
+  if (!ask || ask.hidden || document.hidden) return false;
+  const rect = ask.getBoundingClientRect();
+  return rect.height > 0 && rect.width > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight;
 }
 
-// Subscribe before checking for a waiting question, or one arriving while
-// registration is in progress could silently redirect the next dictation.
-void listenWithRecovery<{ question: string | null }>("ask-question", (event) => {
-  ++askGeneration;
-  showQuestion(event.payload?.question);
-}, queryQuestion).then(queryQuestion);
+function reportCard(): void {
+  const id = questionId;
+  const generation = ++paintGeneration;
+  clearTimeout(graceTimer);
+  if (!askHint || id === undefined) return;
+  const hint = askHint;
+  const current = () => generation === paintGeneration && questionId === id;
+  hint.textContent = "Wait a moment before answering. Dismiss to dictate elsewhere.";
+  if (!cardInView()) {
+    void invoke("ask_visibility", { id, visible: false }).catch(() => {});
+    return;
+  }
 
-ask?.querySelector(".ask-dismiss")?.addEventListener("click", () => {
-  void (async () => {
-    try {
-      await invoke("ask_dismiss");
-    } catch {
-      // The question stays; the next `ask-question` event is the truth.
+  // The event and the native resize may arrive in either order. Wait for
+  // a complete paint before starting the native minimum display time.
+  requestAnimationFrame(() => requestAnimationFrame(async () => {
+    if (!current() || !cardInView()) return;
+    const grace = await invoke<number | null>("ask_visibility", { id, visible: true }).catch(() => null);
+    if (!current()) return;
+    if (typeof grace !== "number") {
+      hint.textContent = "Voice answer unavailable. Dismiss this question.";
+      return;
     }
-  })();
-});
+    graceTimer = window.setTimeout(() => {
+      if (current()) hint.textContent = "Your next dictation answers this agent. Dismiss to dictate elsewhere.";
+    }, grace);
+  }));
+}
 
 async function queryQuestion(): Promise<void> {
   const generation = ++askGeneration;
+  if (!ask || !askText) return;
   try {
-    const question = await invoke<string | null>("ask_pending");
-    if (generation === askGeneration) showQuestion(question);
+    const card = await invoke<QuestionCard | null>("ask_pending");
+    if (generation !== askGeneration) return;
+    const text = card && Number.isSafeInteger(card.id) && card.id > 0 && typeof card.question === "string"
+      ? card.question.slice(0, 500) : "";
+    const id = text ? card!.id : undefined;
+    if (questionId === id) return;
+    questionId = id;
+    askText.textContent = text;
+    ask.hidden = id === undefined;
+    reportCard();
+    refresh();
   } catch {
-    // No snapshot; events still arrive.
+    // No readable snapshot means no new acknowledgment.
   }
 }
+
+// Register first, then recover anything already pending. Recheck after a
+// retry too, without allowing an older read to replace a newer card.
+void listenWithRecovery("ask-question", queryQuestion, queryQuestion).then(queryQuestion);
+window.addEventListener("resize", reportCard);
+document.addEventListener("visibilitychange", reportCard);
+window.addEventListener("pagehide", () => {
+  ++paintGeneration;
+  if (questionId !== undefined) void invoke("ask_visibility", { id: questionId, visible: false }).catch(() => {});
+});
+
+ask?.querySelector(".ask-dismiss")?.addEventListener("click", async () => {
+  const id = questionId;
+  if (id === undefined) return;
+  try {
+    await invoke("ask_dismiss", { id });
+    await queryQuestion();
+  } catch {
+    if (askHint && questionId === id) askHint.textContent = "Could not dismiss. Try again from the Keebye menu.";
+  }
+});
