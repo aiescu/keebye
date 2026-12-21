@@ -200,7 +200,8 @@ test("Free users see the upgrade card; See plans opens pricing; Pro users see a 
 test("the invite preview is labelled, allows copying and locks the page behind it", async () => {
   await boot();
   expect(el("refer-open").hidden).toBe(false);
-  expect(el("refer-open").textContent).toBe("Invite friends · Preview");
+  expect(el("refer-open").getAttribute("aria-labelledby")).toBe("refer-label");
+  expect(el("refer-label").textContent).toBe("Invite friends · Preview");
   expect(el("refer-dialog").hidden).toBe(true);
   el("refer-open").click(); await settle();
   expect(el("refer-dialog").hidden).toBe(false);
@@ -223,7 +224,8 @@ test("the invite preview is labelled, allows copying and locks the page behind i
 test("a live referral programme shows its terms and steps, and the entry hides quietly without the command", async () => {
   replies.referral_info = () => ({ link: "https://keebye.com/r/x", invited: 0, poc: false });
   await boot();
-  expect(el("refer-open").textContent).toBe("Get a free month");
+  expect(el("refer-open").getAttribute("aria-labelledby")).toBe("refer-label");
+  expect(el("refer-label").textContent).toBe("Get a free month");
   el("refer-open").click(); await settle();
   expect(el("refer-preview").hidden).toBe(true);
   expect(el("refer-title").textContent).toBe("Refer and earn");
