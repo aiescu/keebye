@@ -1801,6 +1801,12 @@ impl AppState {
     }
 }
 
+/// Check a proposed spelling locally, without changing settings or history.
+#[tauri::command]
+pub fn preview_correction(text: String, heard: String, written: String) -> Result<String, String> {
+    dictionary::preview(&text, heard, written)
+}
+
 /// Read the current settings (for onboarding / settings UI in Chunk 5).
 #[tauri::command]
 pub fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
@@ -1944,6 +1950,7 @@ fn persist_settings_update(
             new.factory_modifier
         ));
     }
+    dictionary::validate_update(&current.dictionary, &new.dictionary)?;
     keebye_core::snippets::validate(&new.voice_snippets)?;
     validate_premium_change(current, new, caps)?;
     persist(new)?;

@@ -172,6 +172,7 @@ pub fn run() {
             updater::check_for_updates,
             updater::install_update,
             app_state::get_settings,
+            app_state::preview_correction,
             app_state::validate_custom_hotkey,
             app_state::hotkey_status,
             app_state::set_hotkey_capture,

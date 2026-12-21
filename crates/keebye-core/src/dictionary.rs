@@ -111,6 +111,64 @@ pub fn apply(text: &str, entries: &[(String, String)]) -> String {
     out
 }
 
+/// A saved rule must be able to match what was typed in the "Heard as"
+/// field. A literal command or a paragraph belongs in a voice snippet.
+fn validate(heard: &str, write: &str) -> Result<(), String> {
+    let literal = heard.trim();
+    if !literal.chars().any(char::is_alphanumeric)
+        || !apply(literal, &[(literal.to_string(), String::new())]).is_empty()
+    {
+        return Err("Use a word or phrase without enclosing punctuation.".into());
+    }
+    if write.trim().is_empty() || write.chars().any(char::is_control) {
+        return Err("Enter a single line of replacement text.".into());
+    }
+    Ok(())
+}
+
+/// Older settings may contain conflicting or unusable rules. Keep them
+/// editable and removable, but never let a new one silently lose to another.
+pub fn validate_update(
+    before: &[(String, String)],
+    after: &[(String, String)],
+) -> Result<(), String> {
+    if before == after {
+        return Ok(());
+    }
+    let mut existing = HashMap::new();
+    for row in before {
+        *existing.entry(row).or_insert(0usize) += 1;
+    }
+    let normalized = |s: &str| s.split_whitespace().map(key).collect::<Vec<_>>();
+    let mut counts = HashMap::new();
+    for (heard, _) in after {
+        *counts.entry(normalized(heard)).or_insert(0usize) += 1;
+    }
+    for row in after {
+        if let Some(n) = existing.get_mut(row).filter(|n| **n > 0) {
+            *n -= 1;
+            continue;
+        }
+        let (heard, write) = row;
+        validate(heard, write)?;
+        if counts[&normalized(heard)] > 1 {
+            return Err("This phrase already has a replacement. Edit it in Dictionary.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Preview exactly one proposed replacement. Never replay the full dictionary
+/// over history, where existing rules have already been applied.
+pub fn preview(text: &str, heard: String, written: String) -> Result<String, String> {
+    validate(&heard, &written)?;
+    let result = apply(text, &[(heard, written)]);
+    if result == text {
+        return Err("Choose a whole word or phrase and a different spelling.".into());
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +254,50 @@ mod tests {
             ),
             "Case, QA. Case Case! QA, case? Node.js."
         );
+    }
+    #[test]
+    fn reject_unmatchable_terms_or_new_collisions_but_accept_legacy_rows() {
+        let saved = vec![
+            e("Ştefan", "Steve"),
+            e("legacy", "first"),
+            e("Legacy", "second"),
+        ];
+        let adding = |heard: &str, write: &str| {
+            let mut next = saved.clone();
+            next.push(e(heard, write));
+            validate_update(&saved, &next)
+        };
+        assert!(adding("  ȘTEFAN  ", "Stefan").is_err());
+        assert!(adding("foo, bar", "foo").is_err());
+        assert!(adding("...", "abc").is_err());
+        assert!(adding("name", "   ").is_err());
+        assert!(adding("ok", "hi\rbye").is_err());
+        assert!(adding("node.js", "Node.js").is_ok());
+        assert!(validate_update(&saved, &saved[1..]).is_ok());
+        assert!(validate_update(&saved, &[e("Ștefan", "Ștefan")]).is_ok());
+        assert!(validate_update(
+            &[e("new   name", "A")],
+            &[e("New name", "B"), e("new name", "A")]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn preview_shows_every_matching_term_or_an_actionable_error() {
+        let preview = |heard: &str| {
+            super::preview(
+                "Try Bix. BIX works, Bixby stays.",
+                heard.into(),
+                "Bics".into(),
+            )
+        };
+        assert_eq!(
+            preview("bix").unwrap(),
+            "Try Bics. Bics works, Bixby stays."
+        );
+        assert!(preview("bi").is_err());
+        assert!(preview("not here").is_err());
+        assert!(preview("").is_err());
+        assert!(super::preview("a", "a".into(), "a".into()).is_err());
     }
 }
