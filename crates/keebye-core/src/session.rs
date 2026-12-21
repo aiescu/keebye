@@ -336,6 +336,27 @@ pub struct PipelineContext {
     pub names: Vec<hints::Hint>,
 }
 
+/// A History selection can span a name we corrected or words joined by
+/// removing a filler. Retry phrase rules only when the entire displayed
+/// draft is reproducible without any user replacements or model rewrites.
+/// This keeps one rule's output from feeding another and never reruns AI.
+fn displayed_phrases(raw: &str, displayed: String, ctx: &PipelineContext) -> String {
+    if raw == displayed
+        || !ctx
+            .dictionary
+            .iter()
+            .any(|(heard, _)| heard.split_whitespace().nth(1).is_some())
+    {
+        return displayed;
+    }
+    let names = hints::apply(raw, &ctx.names);
+    let automatic = lexicon::apply(&names, &[], ctx.terminal.is_some());
+    if RuleBasedPolisher.polish(&automatic, ctx.enhancement_enabled) != displayed {
+        return displayed;
+    }
+    crate::dictionary::apply_phrases(&displayed, &ctx.dictionary)
+}
+
 /// Visible pipeline state, mirrored to the UI.
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum PillState {
@@ -769,13 +790,14 @@ where
                 // spoken as.
                 match ctx
                     .terminal
+                    .as_ref()
                     .filter(|_| self.destination == Destination::Paste)
                 {
                     Some(terminal) => {
-                        let (shaped, still_prose) = devtext::apply(&dictionaried, &terminal);
+                        let (shaped, still_prose) = devtext::apply(&dictionaried, terminal);
                         if still_prose {
                             let polished = self.polish(&shaped, ctx.enhancement_enabled);
-                            devtext::finish(&polished, &terminal)
+                            devtext::finish(&polished, terminal)
                         } else {
                             prose = false;
                             shaped
@@ -784,6 +806,14 @@ where
                     None => self.polish(&dictionaried, ctx.enhancement_enabled),
                 }
             }
+        };
+
+        // A History correction is for editable prose only. It must not
+        // change a snippet, a shell command, or anything sent immediately.
+        let text = if prose && self.destination == Destination::Paste {
+            displayed_phrases(&raw, text, &ctx)
+        } else {
+            text
         };
 
         if text.trim().is_empty() {
@@ -1939,6 +1969,63 @@ mod tests {
         assert_eq!(s.recorder.start_calls, 1);
         assert_eq!(s.state(), PillState::Recording);
         assert_eq!(s.ui.states, vec![PillState::Recording]);
+    }
+
+    #[test]
+    fn a_phrase_preview_from_history_replays_across_cleaned_words() {
+        for (speech, heard, written) in [
+            ("Deploy to CubaNeets today.", "Kubernetes today", "K8s now"),
+            ("repeat um this", "repeat this", "Repeat the test"),
+        ] {
+            let run = |entries| {
+                let mut s = session(loud(3), FakeStt::ok(speech), true, entries);
+                s.handle(Cmd::StartRecording);
+                s.handle(Cmd::StopAndInsert);
+                assert_eq!(s.stt.transcribe_calls, 1);
+                s.injector.injected.remove(0)
+            };
+            let displayed = run(vec![]);
+            let preview = crate::dictionary::preview(&displayed, heard.into(), written.into())
+                .unwrap()
+                .join(written);
+            let entries = dict(heard, written);
+            crate::dictionary::validate_update(&[], &entries).unwrap();
+            assert_eq!(run(entries), preview);
+        }
+    }
+
+    #[test]
+    fn displayed_phrase_matching_never_chains_an_earlier_replacement() {
+        for (speech, original, spelled, next, expected) in [
+            (
+                "Call Even today.",
+                "even",
+                "Evin",
+                "Evin today",
+                "Call Evin today.",
+            ),
+            (
+                "Deploy to CubaNeets today.",
+                "Kubernetes",
+                "K8s",
+                "K8s today",
+                "Deploy to K8s today.",
+            ),
+            (
+                "repeat um this",
+                "repeat this",
+                "Repeat the test",
+                "repeat the test",
+                "Repeat the test.",
+            ),
+        ] {
+            let mut entries = dict(original, spelled);
+            entries.extend(dict(next, "Wrong"));
+            let mut s = session(loud(3), FakeStt::ok(speech), true, entries);
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.injector.injected, [expected]);
+        }
     }
 
     #[test]

@@ -181,11 +181,31 @@ pub fn apply(text: &str, entries: &[(String, String)]) -> String {
 pub(crate) fn apply_tracking(
     text: &str,
     entries: &[(String, String)],
-    mut personal: Option<&mut Protected>,
+    personal: Option<&mut Protected>,
 ) -> String {
     if entries.is_empty() {
         return text.to_string();
     }
+    replace(text, entries.iter(), personal)
+}
+
+/// Only a whole phrase can bridge a name correction or a removed filler.
+/// Individual rules already ran on speech and on complete generated names.
+pub(crate) fn apply_phrases(text: &str, entries: &[(String, String)]) -> String {
+    replace(
+        text,
+        entries
+            .iter()
+            .filter(|(heard, _)| heard.split_whitespace().nth(1).is_some()),
+        None,
+    )
+}
+
+fn replace<'a>(
+    text: &str,
+    entries: impl Iterator<Item = &'a (String, String)>,
+    mut personal: Option<&mut Protected>,
+) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for_each_match(text, entries, |span, write| {
@@ -202,9 +222,9 @@ pub(crate) fn apply_tracking(
 
 /// Prefer the longest phrase, then the earliest entry. Group by first word
 /// so unrelated entries aren't tested at every position in a long dictation.
-fn for_each_match(
+fn for_each_match<'a>(
     text: &str,
-    entries: &[(String, String)],
+    entries: impl IntoIterator<Item = &'a (String, String)>,
     mut visit: impl FnMut(Range<usize>, &str),
 ) {
     let mut index: HashMap<String, Vec<Rule>> = HashMap::new();
