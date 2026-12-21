@@ -12,6 +12,12 @@ the optional local AI cleanup pass.
 | A single language you can specify | **Canary** (Pro) takes a source language. For Romanian text, choose Romanian and leave translation off. |
 | Repeated unusual names and project terms | Correct a specific spelling in **Dictionary**. Keep the engine that best recognizes the rest of the sentence. |
 
+## Translate or keep the original language
+
+**Home** shows the current speech route. Choose it to open the corresponding Speech control. For translation, select **Canary**, choose the language you will speak, then switch on **Translate into English**. Check **You speak** and **Keebye writes**. For example, Romanian → English produces English, while Romanian → Romanian preserves the original language.
+
+Changing direction takes effect on the next recording without reloading Canary. Choose English as the source or switch to another engine to clear translation. If access lapses during translation, Keebye asks you to resolve it before recording. Turning translation off lets you use ordinary dictation again. Check numbers, names and dates before sending a translation. Translated text skips commands, snippets and automatic rewrites.
+
 ## Correcting what you heard
 
 Choose **Correct** on a recent dictation in Home or History. Select the
@@ -45,10 +51,14 @@ deletions and insertions divided by reference words. Lower is better.
 | --- | ---: | ---: |
 | Parakeet Standard | 512 / 20,138 (2.54%) | 1,826 / 8,746 (20.88%) |
 | Parakeet December | 469 / 20,138 (2.33%) | 1,172 / 8,746 (13.40%) |
+| Parakeet Max (FP32) | 468 / 20,138 (2.32%) | 1,152 / 8,746 (13.17%) |
+| Canary, fixed source | 542 / 20,138 (2.69%) | 807 / 8,746 (9.23%) |
 | Orukeet v0.1.0 int8 | 573 / 20,138 (2.85%) | 1,684 / 8,746 (19.25%) |
 
-With Romanian selected explicitly, Canary returned 807 errors in 8,746
-words (9.23%). Parakeet and Orukeet used automatic language detection.
+Max uses about 2.55 GB. On these two sets it made one fewer English
+error and 20 fewer Romanian errors than December, which uses 660 MB.
+Canary was given the correct source language for each recording.
+Parakeet and Orukeet used automatic language detection.
 Orukeet is a local [OpenWhispr-compatible model](https://huggingface.co/oruk/orukeet).
 These results cover the recognizer alone. An application can add formatting,
 personal vocabulary and other behavior.
@@ -63,6 +73,31 @@ distinct Romanian prompts and 26 English reader groups, drawing groups
 with replacement 10,000 times and recomputing pooled word error rates.
 These intervals describe these collections, with limited speakers and
 recording conditions.
+
+### When speech gets quieter
+
+The silence filter treats a quiet word differently from a steady fan.
+It compares 20 ms frames with the quieter part of the recording and
+leaves room for word endings. This kept exactly the same model input
+on all 1,476 original English and Romanian read-speech recordings.
+
+We joined pairs of those recordings at different levels. The first
+48 pairs placed a quieter recording last. A separate 168 pairs put
+the quieter voice first or last at 2.5–24% amplitude, with gaps up to
+600 ms. Another 216 controls used noise instead of the second voice.
+
+| Stress case | Inputs changed | Reference words in changed inputs | Standard errors before → after | December errors before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Quiet ending | 35 / 48 | 1,315 | 570 → 196 | 371 → 103 |
+| Separate start and end cases | 60 / 168 | 2,391 | 1,273 → 629 | 1,126 → 264 |
+| Noise controls | 3 / 216 | 72 | 16 → 16 | 11 → 12 |
+
+Only the affected recordings contribute to the last three columns.
+Of the 60 changed cases in the second row, 51 improved and three
+worsened with Standard, while 54 improved and two worsened with
+December. These are deliberately difficult edits of public recordings.
+They show the effect of trimming and cannot estimate how often a
+real microphone loses a word.
 
 ### Technical dictation
 
