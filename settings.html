@@ -48,6 +48,14 @@
           <header class="home-head">
             <h1 id="home-greeting" class="display">Welcome back</h1>
             <section class="ready-strip" aria-labelledby="home-readiness"><span class="keycap" id="home-hotkey">…</span><div class="ready-copy"><h2 id="home-readiness" class="visually-hidden">Dictation</h2><span class="readiness" id="home-status" role="status">Checking dictation…</span><p id="home-instruction">Hold your key in any text field and speak.</p></div><div class="ready-actions"><button type="button" class="pill-button" id="home-status-action" data-navigate="settings">Change hotkey</button><button type="button" class="pill-button" id="home-retry" hidden>Check again</button></div></section>
+            <button type="button" id="home-speech" hidden>
+              <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M2 9v2M6 5v10M10 2v16M14 7v6M18 8v4"/></svg>
+              <span class="speech-summary" aria-live="polite" aria-atomic="true">
+                <strong id="home-language"></strong>
+                <span id="home-engine"></span>
+              </span>
+              <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m8 5 5 5-5 5"/></svg>
+            </button>
           </header>
           <dl class="today-stats" aria-label="Today so far">
             <div class="today-stat spot"><dt>Words today</dt><dd id="home-words" class="today-value">—</dd></div>

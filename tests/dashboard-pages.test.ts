@@ -94,6 +94,60 @@ test("the brand block and the small window title are gone; the traffic lights st
   }
 });
 
+test("Home shows the saved spoken and written languages and focuses the translation switch without changing it", async () => {
+  Object.assign(backend, { stt_engine: "canary", stt_language: "RO_ro", translate_to_english: true, languages: ["en", "de"] });
+  replies.auth_get_state = () => auth("pro", PRO);
+  replies.effective_model_status = () => ({ status: "ready", model: "canary" });
+  await boot();
+  const speech = el("home-speech");
+  expect(speech.hidden).toBe(false);
+  expect(speech.textContent).toContain("Romanian → English");
+  expect(speech.textContent).toContain("Translation on");
+  expect(speech.getAttribute("aria-label")).toMatch(/Romanian.*to English.*Speech settings/);
+  speech.click();
+  expect(el("panel-settings").hidden).toBe(false);
+  expect(document.activeElement?.id).toBe("translate-english");
+  expect(el("translate-english").checked).toBe(true);
+  expect(calls("set_settings")).toHaveLength(0);
+  el("translate-english").click(); await settle();
+  el("tab-home").click(); await settle();
+  expect(speech.textContent).toContain("Romanian dictation");
+  expect(speech.textContent).not.toContain("English");
+  speech.click();
+  expect(document.activeElement?.id).toBe("stt-language");
+  expect(calls("set_settings")).toHaveLength(1);
+  expect(backend.translate_to_english).toBe(false);
+});
+
+test.each([
+  ["parakeet_int8", "Parakeet Standard"],
+  ["parakeet_int8_202612", "Parakeet Dec 2026"],
+  ["parakeet_fp32", "Parakeet Max"],
+])("Home identifies automatic language detection for %s without using the old Canary pin", async (engine, name) => {
+  Object.assign(backend, { stt_engine: engine, stt_language: "ro", languages: ["de"] });
+  replies.effective_model_status = () => ({ status: "ready", model: engine });
+  await boot();
+  expect(el("home-speech").textContent).toContain("Auto-detect language");
+  expect(el("home-speech").textContent).toContain(name);
+  expect(el("home-speech").textContent).toContain("On device");
+  expect(el("home-speech").textContent).not.toMatch(/Romanian|English|German/);
+  el("home-speech").click();
+  expect(document.activeElement?.id).toBe("stt-engine");
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
+test("Home labels remote transcription without exposing a stored source or making a request", async () => {
+  Object.assign(backend, { stt_engine: "cloud", stt_language: "ro", languages: ["de", "en"] });
+  replies.auth_get_state = () => auth("pro", { ...PRO, cloudStt: true });
+  replies.effective_model_status = () => ({ status: "ready", model: "cloud" });
+  await boot();
+  expect(el("home-speech").textContent).toContain("Cloud");
+  expect(el("home-speech").textContent).toContain("Sends audio to Keebye");
+  expect(el("home-speech").textContent).not.toMatch(/On device|Romanian/);
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
 test("Home greets the signed-in user by first name and lists only today's dictations", async () => {
   const now = Date.now();
   replies.history_list = () => [

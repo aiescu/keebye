@@ -178,6 +178,28 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .ready-actions .pill-button:hover:not(:disabled) { background: #e5eeff; border-color: transparent; }
 .ready-actions .pill-button:focus-visible { outline-color: white; box-shadow: 0 0 0 4px #071334; }
 
+/* One shortcut to the exact Speech control for ordinary dictation. */
+#home-speech {
+  display: inline-flex; align-items: center; gap: 8px; justify-self: start;
+  min-width: 0; min-height: 32px; margin-top: -7px; padding: 5px 8px 5px 12px;
+  color: #fff; background: #0618428f; border: 1px solid #d5ecff59;
+  border-radius: 17px; font-size: 12.5px; line-height: 1.4; text-align: left;
+}
+#home-speech:hover { background: #061842c7; border-color: #cee9ffbf; }
+#home-speech:focus-visible { outline-color: #fff; box-shadow: 0 0 0 4px #071334; }
+#home-speech svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#home-speech svg:first-child { color: #9edaff; }
+.speech-summary { display: flex; flex-wrap: wrap; column-gap: 10px; align-items: center; overflow-wrap: anywhere; }
+#home-language { font-weight: 680; }
+#home-engine { font-weight: 500; color: #d7ecff; }
+#home-speech[data-focus="translate-english"] { color: #0c2142; background: #e0f2ff; border-color: transparent; }
+#home-speech[data-focus="translate-english"]:hover { background: #fff; }
+#home-speech[data-focus="translate-english"] :is(svg:first-child, #home-engine) { color: #184588; }
+@media (prefers-reduced-motion: no-preference) {
+  #home-speech svg:last-child { transition: transform .18s var(--ease-out); }
+  #home-speech:is(:hover, :focus-visible) svg:last-child { transform: translateX(2px); }
+}
+
 .today-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); }
 .today-stat { padding: 11px 16px 12px; min-width: 0; border-radius: var(--radius-lg); }
 .today-stat + .today-stat { border-left: 1px solid var(--hairline); border-radius: 0; }

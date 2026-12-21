@@ -1,7 +1,8 @@
 import { correctionButton } from "./correction";
 import { appName } from "./app-name";
 import { conflictingKeys, destinations, isDestination } from "./factory-route";
-import { factoryKeys, formatHotkey } from "./custom-hotkey";
+import { factoryKeys, formatHotkey, isWindows } from "./custom-hotkey";
+import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
 import { copyShortcut, copyText } from "./copy";
 import { countUp } from "./motion";
@@ -17,8 +18,67 @@ let readinessGeneration = 0;
 let historyGeneration = 0;
 let summaryGeneration = 0;
 
+// Home already reads all three. Keep only the language label and booleans
+// needed here, never a copy of the user's settings, account or history.
+interface ModelStatus { model?: string; status: string }
+let effectiveSpeech: ModelStatus | undefined;
+let savedSpeech: { engine: string; language?: Language; translate: boolean } | undefined;
+let speechAccess: { signedIn: boolean; canary: boolean; cloud: boolean } | undefined;
+
+function speechRoute() {
+  const saved = savedSpeech;
+  const model = effectiveSpeech?.model;
+  if (!saved || effectiveSpeech?.status !== "ready" || !model || speechAccess?.signedIn === false) return;
+  // The only ordinary fallback is an unverified Canary preference without
+  // translation. A retained request to translate must never look like dictation.
+  const fallback = saved.engine === "canary" && !saved.translate
+    && speechAccess?.canary === false && model === "parakeet_int8";
+  if (model !== saved.engine && !fallback) return;
+  if (model === "canary") {
+    if (!speechAccess?.canary || !saved.language) return;
+    if (!saved.translate) return { label: saved.language.name + " dictation", detail: "Canary · On device", focus: "stt-language" };
+    if (saved.language.code === "en") return;
+    return { label: saved.language.name + " → English", detail: "Translation on · Canary", focus: "translate-english" };
+  }
+  if (saved.translate) return;
+  if (model === "native" && !isWindows()) return { label: "System language", detail: "Apple Speech · On device" };
+  if (model === "cloud" && speechAccess?.cloud) return { label: "Cloud dictation", detail: "Sends audio to Keebye" };
+  const build = model === "parakeet_int8" ? "Standard"
+    : model === "parakeet_int8_202612" ? "Dec 2026" : model === "parakeet_fp32" ? "Max" : null;
+  if (build) return { label: "Auto-detect language", detail: "Parakeet " + build + " · On device" };
+}
+
+function renderSpeechRoute(): void {
+  const button = byId("home-speech");
+  const status = byId("home-status");
+  const route = speechRoute();
+  const ready = status.dataset.ready === "true" && speechAccess?.signedIn !== false;
+  const label = route?.label ?? (ready ? "Speech settings" : "");
+  const detail = route?.detail ?? "";
+  byId("home-instruction").hidden = !ready;
+  if (effectiveSpeech?.status === "error" && effectiveSpeech.model === "canary") {
+    status.textContent = savedSpeech?.translate ? "Translation unavailable" : "Set up your speech model";
+  }
+  // Keep the focused control mounted and avoid repeating announcements when
+  // an unrelated save or a routine window focus refresh returns the same data.
+  if (byId("home-language").textContent === label && byId("home-engine").textContent === detail) return;
+  byId("home-language").textContent = label;
+  byId("home-engine").textContent = detail;
+  if (!ready && document.activeElement === button) byId("home-status-action").focus({ preventScroll: true });
+  button.hidden = !ready;
+  button.dataset.focus = route?.focus ?? "stt-engine";
+  button.setAttribute("aria-label", route
+    ? label.replace(" → ", " to ") + ". " + detail + ". Open Speech settings." : "Speech settings");
+}
+
 export function renderHomeSettings(settings: Settings, failed: boolean): void {
   ++summaryGeneration;
+  savedSpeech = !failed && typeof settings.translate_to_english === "boolean" ? {
+    engine: settings.stt_engine,
+    language: typeof settings.stt_language === "string" ? speechLanguage(settings.stt_language) : undefined,
+    translate: settings.translate_to_english,
+  } : undefined;
+  renderSpeechRoute();
   byId("home-hotkey").textContent = failed ? "—" : formatHotkey(settings);
   byId("home-instruction").textContent = !failed && settings.dictation_mode === "tap"
     ? "Tap your key in any text field, speak, then tap again." : "Hold your key in any text field and speak.";
@@ -61,12 +121,15 @@ async function refreshSavedSummary(): Promise<void> {
     if (generation === summaryGeneration) renderHomeSettings(settings, false);
   } catch {
     if (generation !== summaryGeneration) return;
+    savedSpeech = undefined;
+    renderSpeechRoute();
     byId("home-hotkey").textContent = "—";
   }
 }
 
 export interface HomeAuth {
   authenticated: boolean;
+  capabilities?: { canary: boolean; cloudStt?: boolean };
   user: { name: string | null } | null;
   entitlement: { status: string } | null;
   premium_verification_required?: boolean;
@@ -84,6 +147,13 @@ export const isPro = (auth: HomeAuth): boolean => {
 };
 
 export function renderHomeAccount(auth: HomeAuth): void {
+  const verified = auth.authenticated && !auth.premium_verification_required;
+  speechAccess = {
+    signedIn: auth.authenticated,
+    canary: verified && auth.capabilities?.canary === true,
+    cloud: verified && auth.capabilities?.cloudStt === true,
+  };
+  renderSpeechRoute();
   const name = auth.authenticated ? auth.user?.name?.trim() : null;
   const first = name ? name.split(/\s+/)[0] : "";
   byId("sidebar-name").textContent = name || (auth.authenticated ? "Your account" : "Sign in");
@@ -111,7 +181,7 @@ async function refreshReadiness(): Promise<void> {
   try {
     const [availability, model] = await Promise.all([
       invoke<{ available: boolean; reason: string }>("dictation_availability"),
-      invoke<{ model?: string; status: string }>("effective_model_status"),
+      invoke<ModelStatus>("effective_model_status"),
     ]);
     if (generation !== readinessGeneration) return;
     const ready = availability.available && model.status === "ready";
@@ -120,16 +190,20 @@ async function refreshReadiness(): Promise<void> {
       : model.model === "cloud" && model.status === "error" ? "Cloud unavailable. Choose an on-device engine."
       : model.status === "downloading" ? "Speech model is downloading" : "Set up your speech model";
     status.dataset.ready = String(ready);
+    effectiveSpeech = availability.available ? { model: model.model, status: model.status } : undefined;
     action.textContent = ready ? "Change hotkey" : availability.reason === "signed_out" ? "Open account" : availability.reason === "permissions" ? "Review permissions" : availability.reason === "disabled" ? "Open settings" : model.status !== "ready" ? "Open speech settings" : "Open settings";
     action.dataset.navigate = ["signed_out", "permissions"].includes(availability.reason) ? "account" : "settings";
     action.dataset.focus = !ready && model.status !== "ready" && availability.available ? "stt-engine" : ready ? "hotkey-group" : "";
     byId("home-retry").hidden = true;
+    renderSpeechRoute();
   } catch {
     if (generation !== readinessGeneration) return;
+    effectiveSpeech = undefined;
     status.textContent = "Could not check dictation status";
     status.dataset.ready = "false";
     byId("home-retry").hidden = false;
     action.textContent = "Open settings"; action.dataset.navigate = "account"; action.dataset.focus = "";
+    renderSpeechRoute();
   }
 }
 
@@ -362,13 +436,29 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   renderCollapse();
   toggle.addEventListener("click", () => { collapsed = !collapsed; renderCollapse(); try { localStorage.setItem(COLLAPSE_KEY, String(collapsed)); } catch { /* Session preference still applies. */ } });
   wireWindowControls(reportError);
+  const speech = byId("home-speech");
+  speech.addEventListener("click", () => {
+    const target = speech.dataset.focus ?? "stt-engine";
+    const canFocus = !byId("canary-options").hidden && !byId(target).matches(":disabled");
+    navigate("settings", canFocus ? target : "stt-engine");
+  });
   byId("home-history").addEventListener("click", () => { void emit("open-history").catch(() => reportError("Could not open history. Try again.")); });
   byId("home-retry").addEventListener("click", () => { void refreshReadiness(); void refreshSavedSummary(); });
   byId("home-history-retry").addEventListener("click", () => void refreshHistory());
   const insightsOpen = () => !byId("panel-insights").hidden;
   // Attach before querying: the boot snapshot must not miss a transition.
   void Promise.all(["dictation-availability", "model-status", "model-download-done", "model-download-error", "auth-state-changed", "settings-changed"].map(name =>
-    listen(name, () => { void refreshReadiness(); if (name === "settings-changed") void refreshSavedSummary(); }).catch(() => { byId("home-retry").hidden = false; })
+    listen(name, () => {
+      // Discard both halves on a settings event so a new model reply cannot
+      // expose the previous language while the new settings are in flight.
+      effectiveSpeech = undefined;
+      if (name === "settings-changed") {
+        savedSpeech = undefined;
+        void refreshSavedSummary();
+      }
+      renderSpeechRoute();
+      void refreshReadiness();
+    }).catch(() => { byId("home-retry").hidden = false; })
   )).then(() => void refreshReadiness());
   void listen("history-updated", () => { void refreshHistory(); if (insightsOpen()) void refreshInsights(); }).catch(() => {}).then(() => { void refreshHistory(); });
   // Regaining focus reconciles events missed while the window was inactive.

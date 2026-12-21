@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { beforeEach, afterEach, expect, test, vi } from 'vitest';
+import type { Settings } from '../src/settings-types';
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), emit: vi.fn(), close: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: ipc.listen, emit: ipc.emit }));
@@ -204,4 +205,126 @@ test('blocked cloud setup opens the engine picker without proposing a download',
   expect(el('home-status-action').textContent).toBe('Open speech settings');
   el('home-status-action').click();
   expect(document.activeElement?.id).toBe('stt-engine');
+});
+
+const spoken = {
+  hotkey: 'RightCmd', stt_engine: 'canary', stt_language: 'ro-RO', translate_to_english: true,
+} as Settings;
+const signedIn = { authenticated: true, user: null, entitlement: { status: 'pro' }, capabilities: { canary: true } };
+function speechReplies(model: () => unknown, settings: () => unknown = () => spoken) {
+  ipc.invoke.mockImplementation(async command => {
+    if (command === 'dictation_availability') return { available: true, reason: 'ready' };
+    if (command === 'effective_model_status') return model();
+    if (command === 'get_settings') return settings();
+    return [];
+  });
+}
+
+test('only the latest read can describe the next dictation, even when model and settings replies arrive out of order', async () => {
+  const oldSettings = deferred<Settings>();
+  const oldModel = deferred<{ model: string; status: string }>();
+  speechReplies(() => ({ model: 'canary', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-speech').textContent).toContain('Romanian → English');
+  speechReplies(() => oldModel.promise, () => oldSettings.promise);
+  events['settings-changed']();
+  expect(el('home-speech').textContent).not.toContain('Romanian');
+  const fresh = { ...spoken, stt_language: 'PT_br', translate_to_english: false };
+  speechReplies(() => ({ model: 'canary', status: 'ready' }), () => fresh);
+  events['settings-changed'](); await settle();
+  expect(el('home-speech').textContent).toContain('Portuguese dictation');
+  oldSettings.resolve(spoken); oldModel.resolve({ model: 'cloud', status: 'ready' }); await settle();
+  expect(el('home-speech').textContent).toContain('Portuguese dictation');
+  expect(ipc.invoke.mock.calls.filter(([name]) => name === 'get_settings')).toHaveLength(2);
+  expect(ipc.invoke).not.toHaveBeenCalledWith('set_settings', expect.anything());
+});
+
+test('an unverified plan cannot display active translation, even from a cached ready model', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-speech').textContent).not.toContain('English');
+  home.renderHomeAccount(signedIn);
+  expect(el('home-speech').textContent).toContain('Translation on');
+  home.renderHomeAccount({ ...signedIn, premium_verification_required: true });
+  expect(el('home-speech').textContent).not.toContain('English');
+  speechReplies(() => ({ model: 'canary', status: 'error' }));
+  events['auth-state-changed'](); await settle();
+  expect(el('home-status').textContent).toContain('Translation unavailable');
+  expect(el('home-instruction').hidden).toBe(true);
+  expect(el('home-speech').hidden).toBe(true);
+  el('home-status-action').click();
+  expect(document.activeElement?.id).toBe('stt-engine');
+});
+
+test('an effective Free fallback describes Standard only when translation is off', async () => {
+  speechReplies(() => ({ model: 'parakeet_int8', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeAccount({ ...signedIn, capabilities: { canary: false } });
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-speech').textContent).not.toMatch(/Romanian|English|Parakeet/);
+  home.renderHomeSettings({ ...spoken, translate_to_english: false }, false);
+  expect(el('home-speech').textContent).toContain('Parakeet Standard');
+  expect(el('home-speech').textContent).not.toMatch(/Romanian|English|Canary/);
+});
+
+test('missing models, failed summary reads, permission loss and unknown source tags clear a previous route', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  for (const tag of ['en', 'auto', 'private-client-string', 'ro-']) {
+    home.renderHomeSettings({ ...spoken, stt_language: tag }, false);
+    expect(el('home-speech').textContent).not.toMatch(/English|private-client-string/);
+  }
+  home.renderHomeSettings(spoken, true);
+  expect(el('home-speech').textContent).not.toContain('Romanian');
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-speech').textContent).toContain('Romanian');
+  speechReplies(() => ({ model: 'canary', status: 'ready' }), () => { throw Error('private-error'); });
+  events['settings-changed'](); await settle();
+  expect(el('home-speech').textContent).not.toMatch(/Romanian|private-error/);
+  home.renderHomeSettings(spoken, false);
+  speechReplies(() => ({ model: 'canary', status: 'downloading' }));
+  events['model-status'](); await settle();
+  expect(el('home-speech').hidden).toBe(true);
+  expect(el('home-speech').textContent).not.toContain('Romanian');
+  ipc.invoke.mockImplementation(async command => command === 'dictation_availability'
+    ? { available: false, reason: 'permissions' } : { model: 'canary', status: 'ready' });
+  events['dictation-availability'](); await settle();
+  expect(el('home-speech').textContent).not.toContain('Romanian');
+});
+
+test('a saved Apple Speech choice can never appear as an active Windows engine', async () => {
+  speechReplies(() => ({ model: 'native', status: 'ready' }));
+  const home = await boot();
+  const settings = { ...spoken, stt_engine: 'native', translate_to_english: false };
+  home.renderHomeSettings(settings, false);
+  expect(el('home-speech').textContent).toContain('System language');
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0; Win64; x64');
+  home.renderHomeSettings(settings, false);
+  expect(el('home-speech').textContent).not.toMatch(/System language|Apple Speech/);
+});
+
+test('a pending refresh keeps keyboard focus and removes stale language claims until readiness is known', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  home.renderHomeSettings(spoken, false);
+  const speech = el('home-speech');
+  speech.focus();
+  expect(el('home-instruction').hidden).toBe(false);
+  events['settings-changed']();
+  expect(speech.hidden).toBe(false);
+  expect(speech.textContent).toContain('Speech settings');
+  expect(speech.textContent).not.toContain('English');
+  await settle();
+  expect(document.activeElement).toBe(speech);
+  expect(speech.textContent).toContain('Romanian → English');
+  ipc.invoke.mockRejectedValue(Error('offline'));
+  events['model-status'](); await settle();
+  expect(el('home-instruction').hidden).toBe(true);
+  expect(speech.hidden).toBe(true);
+  expect(document.activeElement).toBe(el('home-status-action'));
 });
