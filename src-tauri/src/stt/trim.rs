@@ -18,7 +18,7 @@
 
 use std::ops::Range;
 
-use keebye_core::{segment, vad};
+use keebye_core::{gain, segment, vad};
 
 /// Audio kept before the first and after the last voiced frame: 300 ms.
 pub const MARGIN: usize = 16_000 * 300 / 1000;
@@ -30,6 +30,17 @@ const FRAME: usize = 320;
 /// frame to [`MARGIN`] after its last, or all of it when nothing in it can
 /// be told apart from room noise.
 pub fn speech_range(pcm: &[i16]) -> Range<usize> {
+    range_with_guard(pcm, f32::INFINITY)
+}
+
+/// Keep quiet speakers at either edge of a louder recording. Even when
+/// the relative threshold misses them, preserve every frame the microphone
+/// gate considers audible, with the same margin and silence fallback.
+pub fn conservative_range(pcm: &[i16]) -> Range<usize> {
+    range_with_guard(pcm, gain::SILENCE_FLOOR)
+}
+
+fn range_with_guard(pcm: &[i16], audible: f32) -> Range<usize> {
     let all = 0..pcm.len();
     let levels: Vec<f32> = pcm.chunks(FRAME).map(vad::rms).collect();
     let mut sorted = levels.clone();
@@ -37,7 +48,10 @@ pub fn speech_range(pcm: &[i16]) -> Range<usize> {
     let Some(&speech) = sorted.get(sorted.len() * 95 / 100) else {
         return all;
     };
-    let voiced = |l: &f32| segment::voiced(*l, speech);
+    if !segment::voiced(speech, speech) {
+        return all;
+    }
+    let voiced = |l: &f32| segment::voiced(*l, speech) || *l >= audible;
     let (Some(first), Some(last)) = (
         levels.iter().position(voiced),
         levels.iter().rposition(voiced),
@@ -84,6 +98,28 @@ mod tests {
         let pcm = tone(2_000, 0.0005);
         assert_eq!(speech_range(&pcm), 0..pcm.len());
         assert_eq!(speech_range(&[]), 0..0);
+    }
+
+    #[test]
+    fn conservative_trim_preserves_quiet_first_and_last_speakers_and_their_margins() {
+        let mut pcm = tone(2_000, 0.0005);
+        pcm.extend(tone(1_000, 0.003));
+        pcm.extend(tone(2_000, 0.4));
+        pcm.extend(tone(4_500, 0.012));
+        pcm.extend(tone(2_000, 0.0005));
+        let range = conservative_range(&pcm);
+        assert_eq!(range, 2_000 * MS - MARGIN..9_500 * MS + MARGIN);
+    }
+
+    #[test]
+    fn conservative_trim_keeps_the_last_partial_frame_and_the_no_speech_fallback() {
+        let mut pcm = tone(1_000, 0.4);
+        pcm.extend(tone(2_000, 0.0));
+        pcm.extend([30; 13]); // just above the microphone's RMS floor
+        assert_eq!(conservative_range(&pcm), 0..pcm.len());
+        let silence = tone(2_000, 0.0005);
+        assert_eq!(conservative_range(&silence), 0..silence.len());
+        assert_eq!(conservative_range(&[]), 0..0);
     }
 
     #[test]
