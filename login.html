@@ -11,10 +11,31 @@
     <main class="page">
       <header class="sky">
         <h1 class="brand">Keebye</h1>
+        <svg class="example" viewBox="0 0 420 72" aria-hidden="true" focusable="false">
+          <defs>
+            <path id="spoken" d="M22 43C74 54 116 32 180 34" />
+            <path id="typed" d="M240 34C308 34 347 12 435 24" />
+            <linearGradient id="trace">
+              <stop stop-color="#bde4ff" stop-opacity="0" />
+              <stop offset="1" stop-color="#bde4ff" />
+            </linearGradient>
+          </defs>
+          <path d="M-14 19C5 20 1 43 29 46" fill="none" stroke="url(#trace)" stroke-width="2" />
+          <text class="spoken"><textPath href="#spoken" startOffset="16">see you at ten</textPath></text>
+          <use href="#typed" fill="none" stroke="#e0f2ff" stroke-width="32" />
+          <text class="typed" dy="5"><textPath href="#typed" startOffset="29">See you at ten.</textPath></text>
+          <rect x="162" y="12" width="96" height="44" rx="22" fill="#0b1b38" stroke="#e0f2ff" stroke-width="1.75" />
+          <g class="signal" stroke="#fff" stroke-linecap="round" stroke-width="3.5">
+            <path d="M174 32v4" /><path d="M180 31v6" /><path d="M186 29v10" />
+            <path d="M192 25v18" /><path d="M198 30v8" /><path d="M204 32v4" />
+            <path d="M210 23v22" /><path d="M216 28v12" /><path d="M222 31v6" />
+            <path d="M228 26v16" /><path d="M234 29v10" /><path d="M240 30v8" /><path d="M246 32v4" />
+          </g>
+        </svg>
       </header>
       <section class="sign-in" aria-labelledby="welcome">
-        <h2 id="welcome">Your voice. <em>Your words.</em></h2>
-        <p class="tagline">Sign in to start dictating on this device.</p>
+        <h2 id="welcome">You speak. <em>Keebye types.</em></h2>
+        <p class="tagline">Sign in through your browser to set up dictation.</p>
 
         <div id="choices">
           <button id="google" type="button" class="primary">
@@ -30,7 +51,7 @@
             <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="1.75" y="3.5" width="16.5" height="13" rx="3"/><path d="m3 5 7 5.5L17 5"/>
             </svg>
-            Continue with Email
+            Continue with email
           </button>
         </div>
 
