@@ -46,6 +46,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-sound path { animation: ob-signal .85s ease-in-out var(--beat, 0s) 4; }
   .ob-voice { animation: ob-trace .56s var(--ease-out) backwards; }
   .ob-print { animation: ob-trace .8s var(--ease-out) .38s backwards; }
+  .tailored .ob-voice, .tailored .ob-print { animation-name: ob-word-in; }
   .ob-step:not([hidden]) { animation: ob-step-in .32s var(--ease-out) backwards; }
   .ob-step h1 .w { animation: ob-word-in .4s var(--ease-out) calc(var(--i) * 34ms) backwards; }
 }
@@ -337,6 +338,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   width: min(var(--content), calc(100% - var(--gutter) * 2));
   margin: 0 auto; padding: 12px 0 24px;
 }
+.ob-nav-start { display: flex; align-items: center; gap: 12px; }
+#ob-more { margin: 0; white-space: nowrap; text-decoration: none; }
 .ob-back { justify-self: start; width: 40px; height: 40px; min-height: 0; padding: 0; border-radius: 50%; display: grid; place-items: center; background: transparent; border-color: var(--line); }
 .ob-back:hover:not(:disabled) { background: var(--hover); }
 .ob-back svg { width: 18px; height: 18px; }
@@ -352,7 +355,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 #ob-discard { margin: 0 0 12px; }
 
 @media (max-width: 640px) {
-  .ob-nav { grid-template-columns: 40px auto max-content; gap: 8px; }
+  .ob-nav { grid-template-columns: max-content auto max-content; gap: 8px; }
+  .ob-nav-start { gap: 6px; }
   .ob-dots { gap: 5px; }
   .ob-dots li { width: 7px; }
   .ob-uses, .ob-lang-list { grid-template-columns: 1fr; }
@@ -389,6 +393,60 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-card.ob-rows .ob-row { padding-block: 10px; min-height: 60px; }
   .ob-chat { padding: 14px; }
   .ob-factory { margin-top: 9px; }
+}
+@media (min-width: 440px) and (max-width: 640px) {
+  .ob-lang-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ob-lang { gap: 6px; padding: 5px 7px; min-height: 32px; }
+  .ob-lang-name { font-size: 13px; }
+  .ob-lang-native { font-size: 12px; }
+}
+@media (max-height: 520px) {
+  .ob-header { height: 50px; border-radius: 0 0 13px 13px; }
+  #ob-sky { width: 540px; margin-top: -15px; }
+  .ob-stage { padding-block: 8px; }
+  .ob-nav { padding-block: 6px 9px; }
+  .ob-step h1 { font-size: 24px; margin-bottom: 4px; }
+  .ob-lede { font-size: 13px; line-height: 1.35; margin-bottom: 9px; }
+  .ob-fine { font-size: 12px; line-height: 1.4; }
+  .ob-langs { padding: 5px; }
+  .ob-picked { min-height: 30px; margin-bottom: 1px; }
+  .ob-picked button { min-height: 24px; font-size: 12px; }
+  .ob-search input { min-height: 30px; font-size: 13px; }
+  .ob-lang-list { margin-top: 5px; height: clamp(100px, 100vh - 310px, 185px); }
+  #lang-hint { margin-top: 6px; }
+  .ob-uses { gap: 6px; }
+  .ob-use { padding-block: 5px; }
+  .ob-use-title { font-size: 13px; line-height: 1.25; }
+  .ob-use-body { font-size: 12px; line-height: 1.25; }
+  .ob-other { margin-top: 7px; }
+  .ob-other span, .ob-spelling summary { font-size: 13px; }
+  .ob-other input[type="text"] { min-height: 32px !important; padding-block: 5px; font-size: 13px; }
+  .ob-spelling { margin-top: 7px; }
+  .ob-spelling summary { padding-block: 6px; }
+  .ob-capture { padding: 9px 8px 5px; gap: 6px; }
+  .ob-capture-hint { font-size: 12px; line-height: 1.3; }
+  .ob-keys { min-height: 57px; }
+  .ob-keycap { min-width: 82px; height: 56px; padding: 0 9px 8px; border-radius: 11px; }
+  .ob-glyph { font-size: 25px; }
+  .ob-keylabel { bottom: 3px; font-size: 10px; }
+  .ob-chips { margin-top: 7px; gap: 5px; }
+  .ob-chip { font-size: 12px; padding: 3px 8px; min-height: 27px; }
+  .ob-mode { margin-top: 7px; padding: 3px; }
+  .ob-mode span { padding: 4px 8px; font-size: 12px; }
+  .ob-factory { margin-top: 7px; }
+  .ob-mac { padding: 6px 12px; margin-bottom: 6px; }
+  .ob-mac-glyph { width: 34px; height: 34px; }
+  .ob-mac-text strong { font-size: 16px; }
+  .ob-mac-specs { font-size: 12px; }
+  .ob-mac-specs span { padding: 1px 5px; }
+  .ob-row-text { gap: 1px; }
+  .ob-row-text span, .ob-row-text .ob-reason { font-size: 12px; }
+  .ob-where { margin: 1px 0 2px; }
+  .ob-card.ob-rows .ob-row { padding-block: 7px; }
+  .ob-chat { gap: 7px; padding: 10px 12px; }
+  .ob-bubble { font-size: 17px; }
+  .ob-reply textarea { padding: 8px 11px; min-height: 90px; font-size: 16px; }
+  .ob-cheer { font-size: 13px; }
 }
 @media (max-width: 390px) {
   #ob-sky { display: none; }

@@ -135,6 +135,40 @@ describe("step navigation", () => {
     expect(document.activeElement).toBe($("#t-permissions"));
   });
 
+  it("provides an accessible scroll shortcut only for clipped content", async () => {
+    await boot();
+    const stage = $("#ob-stage");
+    const more = $("#ob-more");
+    expect(more.hidden).toBe(true);
+    Object.defineProperties(stage, { scrollHeight: { value: 500 }, clientHeight: { value: 300 } });
+    stage.scrollBy = vi.fn();
+    stage.dispatchEvent(new Event("scroll"));
+    expect(more.hidden).toBe(false);
+    expect(more.textContent).toContain("More");
+    more.click();
+    expect(stage.scrollBy).toHaveBeenCalledWith({ top: 264, behavior: "auto" });
+    stage.scrollTop = 200;
+    stage.dispatchEvent(new Event("scroll"));
+    expect(more.textContent).toContain("Top");
+    more.click();
+    expect(stage.scrollBy).toHaveBeenCalledWith({ top: -200, behavior: "auto" });
+  });
+
+  it("personalizes only the decorative example from saved choices, keeping free text private", async () => {
+    perms = { microphone: true, accessibility: true };
+    backend.onboarding_step = 2;
+    backend.languages = ["ro"];
+    await boot();
+    $('#use-list input[value="agents"]').click();
+    $<HTMLInputElement>("#use-other").value = "private project 204";
+    await clickNext();
+    expect($("#ob-said-text").textContent).toBe("rulează testele");
+    expect($("#ob-typed-text").textContent).toBe("Rulează testele.");
+    expect($("#ob-sky").textContent).not.toContain("private project");
+    $("#ob-back").click();
+    expect($("#ob-sky").textContent).not.toContain("testele");
+  });
+
   it("goes forward and back, moving the current dot", async () => {
     await boot();
     await grantAndContinue();

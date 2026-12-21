@@ -19,7 +19,7 @@ import {
   keycapsFor, matchesLanguage, practiceExample, type Keycap, type PresetHotkey,
 } from "./onboarding-data";
 import { wireSpelling } from "./onboarding-spelling";
-import { splitWords } from "./motion";
+import { prefersMotion, splitWords } from "./motion";
 import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
 import type { CustomHotkey, PermissionsStatus, Settings } from "./settings-types";
 import { uiError } from "./ui-error";
@@ -115,6 +115,31 @@ function renderNav(): void {
   });
 }
 
+// Keep each example short enough for the speech curve. The personal note,
+// dictionary and actual dictated text are never replayed in the header.
+function showRibbon(profile?: Settings): void {
+  const { lang, text } = practiceExample(profile, profile?.stt_engine);
+  const uses = profile?.use_cases;
+  const phrase = uses?.includes("agents") ? (lang === "ro" ? "Rulează testele." : "Run the tests.")
+    : uses?.includes("terminal") ? (lang === "ro" ? "Verifică accesul." : "Check sign-in.")
+    : text.length <= 20 || lang === "en" ? text : "Can we meet on Friday?";
+  const typed = $("ob-typed-text");
+  if (typed.textContent === phrase) return;
+  typed.textContent = phrase;
+  $("ob-said-text").textContent = phrase.replace(/[.?!¿]/gu, "").trim().toLowerCase();
+  $("ob-sky").classList.toggle("tailored", Boolean(profile));
+}
+
+function showScrollHint(): void {
+  const stage = $("ob-stage");
+  const more = $("ob-more");
+  const overflow = stage.scrollHeight - stage.clientHeight;
+  const end = overflow - stage.scrollTop < 6;
+  more.hidden = overflow < 6;
+  const label = end ? "Top ↑" : "More ↓";
+  if (more.textContent !== label) more.textContent = label;
+}
+
 function show(index: number): void {
   const to = Math.min(Math.max(index, 0), STEPS.length - 1);
   // Which way the step slides in: CSS reads it from the stage.
@@ -124,6 +149,7 @@ function show(index: number): void {
   const id = STEPS[step];
   $("ob-progress").textContent = `${STEP_NAMES[id]} · ${step + 1} of ${STEPS.length}`;
   $("ob-stage").scrollTop = 0;
+  showRibbon(step > STEPS.indexOf("use") ? current : undefined);
   document.querySelectorAll<HTMLElement>(".ob-step").forEach(section => { section.hidden = section.dataset.step !== id; });
   note("");
   $("ob-discard").hidden = true;
@@ -131,6 +157,7 @@ function show(index: number): void {
   renderNav();
   const target = specs[id]?.focus?.() ?? document.querySelector<HTMLElement>(`[data-step="${id}"] h1`);
   target?.focus({ preventScroll: true });
+  showScrollHint();
 }
 
 function go(index: number): void {
@@ -139,6 +166,18 @@ function go(index: number): void {
 }
 
 function wireNav(): void {
+  const stage = $("ob-stage");
+  stage.addEventListener("scroll", showScrollHint, { passive: true });
+  if (typeof ResizeObserver !== "undefined") {
+    const observer = new ResizeObserver(showScrollHint);
+    observer.observe(stage);
+    stage.querySelectorAll(".ob-step").forEach(section => observer.observe(section));
+  }
+  $("ob-more").addEventListener("click", () => {
+    const end = stage.scrollHeight - stage.clientHeight - stage.scrollTop < 6;
+    const top = end ? -stage.scrollTop : Math.max(stage.clientHeight - 36, 1);
+    stage.scrollBy({ top, behavior: prefersMotion() ? "smooth" : "auto" });
+  });
   $("ob-dots").innerHTML = STEPS.map((_, i) => `<li aria-label="Step ${i + 1} of ${STEPS.length}"></li>`).join("");
   nextBtn.addEventListener("click", () => {
     const spec = specs[STEPS[step]] ?? {};
@@ -282,13 +321,14 @@ function wireLanguages(): void {
       aria-label="Remove ${lang.name}">${lang.name}<span aria-hidden="true">×</span></button>`).join("");
     $("lang-hint").textContent = !choices.length ? "Select at least one language to continue."
       : choices.some(lang => lang.code !== "en")
-        ? "To translate into English, choose Canary (Pro) and a source language in Settings → Speech."
+        ? "Canary (Pro) translates into English. Pick a source language in Settings → Speech."
         : "You can change these languages in Settings → Speech.";
   }
   list.addEventListener("change", event => {
     const input = event.target as HTMLInputElement;
     if (input.checked) languages.add(input.value); else languages.delete(input.value);
     showSelected();
+    if (input.checked) picked.querySelector<HTMLElement>(`[data-code="${input.value}"]`)?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
     renderNav();
   });
   picked.addEventListener("click", event => {

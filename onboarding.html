@@ -26,9 +26,9 @@
           <g class="ob-script">
             <path d="M-20 91C57 118 131 103 169 66C197 38 163 19 145 47C124 80 159 108 197 117"
                   stroke="url(#ob-trace)" stroke-width="2.25" fill="none" />
-            <text class="ob-voice"><textPath href="#ob-said" startOffset="6">can we meet on friday</textPath></text>
+            <text class="ob-voice"><textPath id="ob-said-text" href="#ob-said" startOffset="6">can we meet on friday</textPath></text>
             <use href="#ob-typed" fill="none" stroke="#e0f2ff" stroke-width="34" />
-            <text class="ob-print" dy="5.5"><textPath href="#ob-typed" startOffset="86">Can we meet on Friday?</textPath></text>
+            <text class="ob-print" dy="5.5"><textPath id="ob-typed-text" href="#ob-typed" startOffset="86">Can we meet on Friday?</textPath></text>
           </g>
           <rect x="391" y="76" width="118" height="54" rx="27" fill="#0b1b38" stroke="#e0f2ff" stroke-width="1.75" />
           <g class="ob-sound" stroke="#fff" stroke-linecap="round" stroke-width="3.9">
@@ -91,7 +91,7 @@
         <!-- 3. Use cases -->
         <section class="ob-step" data-step="use" aria-labelledby="t-use" hidden>
           <h1 id="t-use" tabindex="-1">How will you use <em>Keebye?</em></h1>
-          <p class="ob-lede">Choose as many as you like. We’ll use them for your practice phrase.</p>
+          <p class="ob-lede">Choose what you’d like to practice.</p>
           <fieldset id="use-controls" class="ob-controls" aria-labelledby="t-use">
             <ul class="ob-uses" id="use-list" aria-label="Use cases"></ul>
             <label class="ob-other">
@@ -204,9 +204,12 @@
       </main>
 
       <footer class="ob-nav">
-        <button type="button" class="ob-back" id="ob-back" aria-label="Back">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6" /></svg>
-        </button>
+        <div class="ob-nav-start">
+          <button type="button" class="ob-back" id="ob-back" aria-label="Back">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6" /></svg>
+          </button>
+          <button type="button" class="ob-link" id="ob-more" aria-controls="ob-stage" hidden>More ↓</button>
+        </div>
         <ol class="ob-dots" id="ob-dots" aria-label="Setup progress"></ol>
         <button type="button" class="primary ob-next" id="ob-next">Continue</button>
       </footer>
