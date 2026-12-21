@@ -214,6 +214,7 @@ function renderAll(): void {
 // --- Account ----------------------------------------------------------------
 
 interface AuthState {
+  session_revision?: number;
   authenticated: boolean;
   user: { email: string; name: string | null; plan?: string } | null;
   entitlement: { status: string } | null;
@@ -229,9 +230,17 @@ const cloudOption = document.querySelector('#stt-engine option[value="cloud"]') 
 let premiumVerificationRequired = false;
 let accountGeneration = 0;
 let shownStorageError: string | null = null;
+let accountRevision = -1;
 function renderAccount(auth: AuthState): void {
+  if (auth.session_revision !== undefined) {
+    if (auth.session_revision < accountRevision) return;
+    accountRevision = auth.session_revision;
+  }
   renderHomeAccount(auth);
-  factory.setAccount(auth.authenticated ? auth.user?.email || "active" : null);
+  const owner = !auth.authenticated ? null : auth.session_revision === undefined
+    ? auth.user?.email || "active" : String(auth.session_revision);
+  factory.setAccount(owner);
+  tasks.setAccount(owner, (auth.capabilities?.aiFactory ?? isPro(auth)) && !auth.premium_verification_required);
   document.getElementById("account-loading")!.hidden = true;
   document.getElementById("account-error")!.hidden = true;
   premiumVerificationRequired = auth.authenticated && auth.premium_verification_required === true;

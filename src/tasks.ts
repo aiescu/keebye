@@ -174,11 +174,15 @@ export function createTasks(apply: Apply) {
   let projects: Project[] = [];
   let projectsGeneration = 0;
 
-  const turnedOn = (): boolean => !!settings && settings.factory_target;
+  let account: string | null = null;
+  let accountGeneration = 0;
+  let granted = false;
+  const turnedOn = (): boolean => !!settings?.factory_target && granted;
+  const drafting = (): boolean => turnedOn() && (settings?.factory_destination ?? "tasks") === "tasks";
 
   async function refreshStatus(showLoading = false): Promise<void> {
     const generation = ++statusGeneration;
-    if (!turnedOn() || (settings?.factory_destination && settings.factory_destination !== "tasks")) { availability = { kind: "loading" }; renderStart(); return; }
+    if (!drafting()) { availability = { kind: "loading" }; renderStart(); return; }
     // Keep a working page on screen while re-checking; only a first look or an
     // explicit "Check again" shows the placeholder.
     if (showLoading || availability.kind === "loading") { availability = { kind: "loading" }; renderStart(); }
@@ -214,6 +218,7 @@ export function createTasks(apply: Apply) {
   }
 
   function renderStart(): void {
+    el("start-tasks").hidden = !granted;
     const hasCard = card.phase !== "empty";
     const off = !turnedOn();
     const state = hasCard ? "ready" : !settings ? "loading" : off ? "off"
@@ -276,8 +281,10 @@ export function createTasks(apply: Apply) {
 
   function renderProjectOptions(): void {
     const select = el<HTMLSelectElement>("task-project");
-    const value = card.projectChosen ? select.value : preselectedProject();
+    const previous = select.value;
+    const value = card.projectChosen ? previous : preselectedProject();
     fillOptions(select, "Choose a project…", card.draft?.project ?? null, value);
+    if (card.armed && select.value !== previous) { card.armed = false; say(""); }
     const form = el<HTMLSelectElement>("easy-project");
     const kept = form.value;
     fillOptions(form, "Suggest a project", kept && !findProject(kept) ? { id: kept, name: kept } : null, kept);
@@ -300,6 +307,10 @@ export function createTasks(apply: Apply) {
     const busy = phase === "composing" || phase === "starting";
     const box = el("task-card");
     box.dataset.state = phase;
+    el("task-queued").hidden = !waitingDraft;
+    el<HTMLButtonElement>("task-next").disabled = phase !== "empty";
+    el("task-queued-note").textContent = !waitingDraft ? "" : phase === "empty"
+      ? "A voice draft is ready to review." : "Another voice draft is waiting. Start or discard this one first.";
     box.setAttribute("aria-busy", String(busy));
     el("task-card-empty").hidden = phase !== "empty";
     el("task-card-body").hidden = phase === "empty";
@@ -330,8 +341,8 @@ export function createTasks(apply: Apply) {
     const claude = agent.textContent === "Claude Code";
     el("task-verify-title").textContent = level === "read" ? "Review the findings once more" : "Review and fix once more";
     el("task-verify-detail").textContent = claude
-      ? "Uses one extra turn. Claude Code can check files here, but it can’t run shell tests."
-      : "Uses one extra turn with the same agent, project and permissions. Results come from the agent.";
+      ? "One extra turn, up to 10 minutes. Claude Code can review files here, but it can’t run shell tests."
+      : "One extra turn, up to 10 minutes, with the same agent, project and permissions.";
 
     const select = el<HTMLSelectElement>("task-project");
     select.disabled = phase === "starting";
@@ -358,7 +369,7 @@ export function createTasks(apply: Apply) {
       : card.armed ? "Confirm local edits" : "Start task";
     el<HTMLButtonElement>("task-discard").disabled = phase === "starting";
     el<HTMLTextAreaElement>("task-text").disabled = phase === "starting";
-    el<HTMLButtonElement>("task-compose").disabled = phase === "composing";
+    el<HTMLButtonElement>("task-compose").disabled = busy;
 
     const status = el("task-status");
     status.textContent = cardStatus.text;
@@ -442,6 +453,7 @@ export function createTasks(apply: Apply) {
   }
 
   async function compose(text: string, preset: EasyTask | null, from: "input" | "card"): Promise<void> {
+    if (!drafting() || card.phase === "starting") return;
     const source = text.trim();
     if (!source) {
       say("Say or type what should get done first.", true);
@@ -487,7 +499,7 @@ export function createTasks(apply: Apply) {
     const text = el<HTMLTextAreaElement>("task-text").value.trim();
     if (card.phase === "failed") { await compose(text, card.preset, "card"); return; }
     const draft = card.draft;
-    if (card.phase !== "ready" || !draft || noSpecialist(draft)) return;
+    if (!drafting() || card.phase !== "ready" || !draft || noSpecialist(draft)) return;
     const select = el<HTMLSelectElement>("task-project");
     if (!text) { say("Write the task first.", true); renderCard(); el("task-text").focus(); return; }
     if (!select.value) {
@@ -838,6 +850,7 @@ export function createTasks(apply: Apply) {
     const settled = !active(job);
     try {
       const page = await invoke<ActivityPage>("tasks_activity", { jobId: job.id, since: feed.next });
+      if (feeds.get(job.id) !== feed) return;
       if (!page || !Array.isArray(page.lines)) throw new Error("unreadable activity");
       const fresh = page.lines.filter(line => line && typeof line.seq === "number" && line.seq >= feed.next && typeof line.title === "string");
       feed.fetches++;
@@ -847,6 +860,7 @@ export function createTasks(apply: Apply) {
       feed.node.hidden = false;
       appendLines(feed, fresh);
     } catch (error) {
+      if (feeds.get(job.id) !== feed) return;
       // Quietly: an older backend, or a job it no longer remembers.
       if (missingCommand(error)) activityMissing = true; else feed.failed = true;
       stopPolling();
@@ -926,14 +940,17 @@ export function createTasks(apply: Apply) {
   }
 
   async function act(id: string, command: "tasks_respond" | "tasks_cancel", failure: string, args: Record<string, string>): Promise<void> {
-    if (working.has(id)) return;
+    if (!turnedOn() || working.has(id)) return;
+    const epoch = accountGeneration;
     working.add(id); rowErrors.delete(id); renderJobs();
     try {
       const job = await invoke<Job>(command, { jobId: id, ...args });
+      if (epoch !== accountGeneration) return;
       working.delete(id); confirming.delete(id);
       if (command === "tasks_respond") answers.delete(id);
       merge(job);
     } catch (e) {
+      if (epoch !== accountGeneration) return;
       working.delete(id);
       rowErrors.set(id, `${failure}: ${taskError(e)}`);
     }
@@ -1042,7 +1059,7 @@ export function createTasks(apply: Apply) {
     const list = el("tasks-list");
     const message = el("tasks-message");
     const action = el<HTMLButtonElement>("tasks-message-action");
-    el("factory-jobs").hidden = settings?.factory_destination !== "tasks" && !jobs?.length;
+    el("factory-jobs").hidden = !granted || (settings?.factory_destination !== "tasks" && !jobs?.length);
     const waiting = turnedOn() && jobs === null && jobsError === null;
     const needs = (jobs ?? []).filter(job => job.state === "needs_you").length;
     const badge = el("tasks-badge");
@@ -1086,6 +1103,83 @@ export function createTasks(apply: Apply) {
   }
 
   // --- Wiring -----------------------------------------------------------------
+
+  // Keep just one look-ahead draft. The native FIFO holds the rest. A
+  // second dictation must never replace a review the user is still editing.
+  let waitingDraft: Draft | null = null;
+  let reading = false;
+  let requested = false;
+  function showDraft(draft: Draft): void {
+    cardGeneration++;
+    card = emptyCard();
+    el<HTMLTextAreaElement>("task-text").value = "";
+    adopt(draft, draft.task, null);
+    go("factory");
+    el("task-card").scrollIntoView?.({ block: "nearest" });
+    el("task-text").focus();
+  }
+
+  async function takeDraft(): Promise<void> {
+    if (!drafting() || waitingDraft) return;
+    if (reading) { requested = true; return; }
+    const epoch = accountGeneration;
+    reading = true;
+    try {
+      do {
+        requested = false;
+        const draft = await invoke<Draft | null>("tasks_pending_draft");
+        if (epoch !== accountGeneration || !draft || typeof draft.draft_id !== "string"
+            || draft.draft_id === card.draft?.draft_id) return;
+        if (card.phase !== "empty" || !drafting() || el<HTMLTextAreaElement>("task-input").value.trim()) {
+          waitingDraft = draft;
+          renderCard();
+          return;
+        }
+        showDraft(draft);
+        requested = true;
+      } while (requested && drafting());
+    } catch {
+      // No details from private tasks belong in the console.
+    } finally {
+      if (epoch === accountGeneration) reading = false;
+    }
+  }
+
+  function clearPrivateState(): void {
+    accountGeneration++; jobsGeneration++; projectsGeneration++; statusGeneration++;
+    stopPolling();
+    waitingDraft = null;
+    reading = requested = false;
+    jobs = null; jobsError = null; renderedJobs = "";
+    projects = [];
+    availability = { kind: "loading" };
+    for (const map of [feeds, opened, confirming, answers, working, rowErrors]) map.clear();
+    activityMissing = false;
+    el("tasks-list").replaceChildren();
+    el("tasks-message").hidden = true;
+    el("tasks-badge").hidden = true;
+    el<HTMLTextAreaElement>("task-input").value = "";
+    editorOpen = false;
+    editing = null;
+    loadEasyForm(null);
+    easyStatus("");
+    discard();
+  }
+
+  function setAccount(owner: string | null, canRun: boolean): void {
+    const allowed = !!owner && canRun;
+    if (account === owner && granted === allowed) return;
+    const reset = account !== null;
+    account = owner;
+    granted = allowed;
+    if (reset) clearPrivateState();
+    if (settings) {
+      renderEasy();
+      void refreshStatus();
+      void refreshJobs(true);
+      void takeDraft();
+    }
+  }
 
   function wire(): void {
     el("task-compose").addEventListener("click", () => void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"));
@@ -1138,18 +1232,14 @@ export function createTasks(apply: Apply) {
       else if (target) go(target);
     });
 
-    const showDraft = (draft: Draft | null | undefined) => {
-      if (!draft || typeof draft.draft_id !== "string") return;
-      ++cardGeneration;
-      card = emptyCard();
-      el<HTMLTextAreaElement>("task-text").value = "";
-      adopt(draft, draft.task, null);
-      go("factory");
-      el("task-card").scrollIntoView?.({ block: "nearest" });
-      el("task-text").focus();
-    };
-    // Register before draining the slot. Neither events nor logs carry private text.
-    const takeDraft = () => invoke<Draft | null>("tasks_pending_draft").then(showDraft).catch(() => {});
+    el("task-next").addEventListener("click", () => {
+      if (!drafting() || card.phase !== "empty" || !waitingDraft) return;
+      const next = waitingDraft;
+      waitingDraft = null;
+      showDraft(next);
+      void takeDraft();
+    });
+    // Register before draining. Events never carry private text.
     void listen("task-draft-ready", () => void takeDraft())
       .then(takeDraft)
       .catch(() => console.error("Keebye could not listen for task drafts"));
@@ -1169,11 +1259,12 @@ export function createTasks(apply: Apply) {
       say("");
     }
     settings = next;
+    if (was && !turnedOn()) clearPrivateState();
     renderShortcut();
     renderProjectOptions();
     renderEasy();
     renderCard();
-    if (changed || first || was !== turnedOn()) { void refreshStatus(); void refreshJobs(true); }
+    if (changed || first || was !== turnedOn()) { void refreshStatus(); void refreshJobs(true); void takeDraft(); }
   }
 
   function viewOpened(tabId: string): void {
@@ -1182,5 +1273,5 @@ export function createTasks(apply: Apply) {
     else stopPolling();
   }
 
-  return { wire, render, viewOpened };
+  return { wire, render, viewOpened, setAccount };
 }

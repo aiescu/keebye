@@ -129,7 +129,7 @@
           </div>
           <section class="draft-recovery" id="draft-recovery" aria-labelledby="unsent-title" hidden>
             <h2 class="section-title" id="unsent-title">Unsent drafts</h2>
-            <p class="hint">Keebye keeps the last eight here for 15 minutes or until you sign out or quit. Copy anything you want to keep.</p>
+            <p class="hint">Keebye keeps up to eight drafts in memory for 15 minutes. Signing out, quitting or turning off Factory clears them.</p>
             <div id="unsent-list"></div>
           </section>
           <section id="draft-desktop" class="draft-desktop" aria-labelledby="draft-title" hidden>
@@ -169,6 +169,10 @@
                 </section>
               </div>
               <section id="task-card" class="task-card" data-state="empty" aria-labelledby="task-card-title"><div class="block-heading"><h2 id="task-card-title" class="block-title"><span class="step-number" aria-hidden="true">2</span>Check and start</h2><span id="task-card-label" class="chip" hidden></span></div>
+                <div id="task-queued" class="queued-draft" hidden>
+                  <span id="task-queued-note" role="status"></span>
+                  <button type="button" class="quiet" id="task-next">Review next</button>
+                </div>
                 <div id="task-card-empty" class="task-card-empty"><p>Your drafted task shows up here with its project, its agent and what it may do. Nothing runs until you press Start.</p></div>
                 <div id="task-card-body" class="task-card-body" hidden>
                   <label for="task-text">Task</label><textarea id="task-text" rows="4" maxlength="4000"></textarea>

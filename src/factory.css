@@ -71,6 +71,8 @@
 .review-state { font-size:12px; color:var(--accent); margin:4px 0 0; }
 .review-state[data-state="unverified"], .review-state[data-state="skipped"] { color:var(--amber); }
 @container factory (max-width:380px) { .task-card .task-facts { grid-template-columns:1fr; } }
+.queued-draft { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; background:var(--accent-soft); padding:10px 12px; border-radius:var(--radius-sm); font-size:13px; margin-bottom:12px; }
+.queued-draft span { flex:1 1 190px; text-wrap:pretty; }
 #factory-jobs { margin-top:22px; }
 @container factory (max-width:570px) {
   .factory-head { align-items:flex-start; flex-direction:column; padding:18px; gap:12px; }

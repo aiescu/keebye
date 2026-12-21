@@ -41,7 +41,7 @@ const job = (id: string, state: Job["state"], over: Partial<Job> = {}): Job => (
 let settings: Settings;
 let replies: Record<string, (args: any) => unknown>;
 let events: Record<string, (event: { payload: unknown }) => void>;
-let tasks: { wire(): void; render(next: Settings): void; viewOpened(tab: string): void };
+let tasks: { wire(): void; render(next: Settings): void; viewOpened(tab: string): void; setAccount(id: string | null, granted: boolean): void };
 let saves: number;
 let removeWindowListeners: () => void;
 
@@ -61,6 +61,7 @@ async function boot(over: Partial<Settings> = {}) {
   tasks = module.createTasks(apply);
   dashboard.wireDashboard(() => {}, tasks.viewOpened);
   tasks.wire();
+  tasks.setAccount("initial", true);
   tasks.render(settings);
   await settle();
 }
@@ -350,6 +351,65 @@ test("only the newest compose reply reaches the card", async () => {
   expect(el("task-text").value).toBe("Newer task");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")[0].draftId).toBe("new");
+});
+
+test("queued spoken tasks never overwrite an edited review or start on their own", async () => {
+  await boot(); await composeFromInput();
+  el("task-text").value = "A carefully revised request";
+  el("task-text").dispatchEvent(new Event("input"));
+  const queue = [draft({ draft_id: "b", task: "Second" }), draft({ draft_id: "c", task: "Third" })];
+  replies.tasks_pending_draft = () => queue.shift() ?? null;
+  events["task-draft-ready"]({ payload: null });
+  events["task-draft-ready"]({ payload: null });
+  await settle();
+  expect(el("task-text").value).toBe("A carefully revised request");
+  expect(el("task-queued").hidden).toBe(false);
+  expect(el("task-next").disabled).toBe(true);
+  el("task-discard").click();
+  el("task-next").click(); await settle();
+  expect(el("task-text").value).toBe("Second");
+  expect(el("task-queued").hidden).toBe(false);
+  el("task-discard").click();
+  el("task-next").click(); await settle();
+  expect(el("task-text").value).toBe("Third");
+  expect(el("task-queued").hidden).toBe(true);
+  expect(calls("tasks_start")).toEqual([]);
+});
+
+test("a new login cannot see stale jobs, draft events, typed tasks or late replies", async () => {
+  replies.tasks_list = () => [job("old", "done")];
+  const pending = deferred<Draft>();
+  await boot(); await composeFromInput();
+  el("task-input").value = "private prompt";
+  replies.tasks_pending_draft = () => pending.promise;
+  events["task-draft-ready"]({ payload: null }); await settle();
+  replies.tasks_list = () => [];
+  replies.tasks_pending_draft = () => null;
+  tasks.setAccount(null, false);
+  expect(el("task-input").value).toBe("");
+  expect(el("task-text").value).toBe("");
+  expect(el("tasks-list").textContent).not.toContain("Task old");
+  tasks.setAccount("replacement", true);
+  pending.resolve(draft({ draft_id: "private", task: "unrelated" })); await settle();
+  expect(el("task-queued").hidden).toBe(true);
+  expect(el("task-text").value).toBe("");
+  expect(el("task-card").dataset.state).toBe("empty");
+  expect(el("tasks-list").textContent).not.toContain("Task old");
+});
+
+test("disabling Factory cancels an outstanding compose and clears the project list", async () => {
+  const pending = deferred<Draft>();
+  replies.tasks_compose = () => pending.promise;
+  await boot(); await composeFromInput();
+  await apply(next => { next.factory_target = false; });
+  pending.resolve(draft()); await settle();
+  expect(el("task-project").children).toHaveLength(1);
+  expect(el("task-text").value).toBe("");
+  expect(el("task-input").value).toBe("");
+  expect(el("task-card").dataset.state).toBe("empty");
+  expect(el("start-workspace").hidden).toBe(true);
+  await apply(next => { next.factory_target = true; });
+  expect(el("task-card").dataset.state).toBe("empty");
 });
 
 test("a task-draft event fills the card and opens Factory", async () => {
