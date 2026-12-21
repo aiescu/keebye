@@ -84,6 +84,8 @@ const RUNLOOP_SLICE: Duration = Duration::from_millis(250);
 /// Device-specific modifier bits carried in the raw `CGEventFlags` value.
 /// Values are NX_DEVICE*KEYMASK from IOKit's IOLLEvent.h; they distinguish
 /// left/right siblings that share one generic CG flag.
+const NX_DEVICELSHIFTKEYMASK: u64 = 0x0000_0002;
+const NX_DEVICERSHIFTKEYMASK: u64 = 0x0000_0004;
 const NX_DEVICELCMDKEYMASK: u64 = 0x0000_0008;
 const NX_DEVICERCMDKEYMASK: u64 = 0x0000_0010;
 const NX_DEVICELALTKEYMASK: u64 = 0x0000_0020;
@@ -137,10 +139,25 @@ fn held_modifiers(key: HotKey, flags_raw: u64) -> HeldModifiers {
         HotKey::RightOption => flags_raw & NX_DEVICELALTKEYMASK != 0,
         _ => flags_raw & CGEventFlags::CGEventFlagAlternate.bits() != 0,
     };
+    // Generic choices keep their old meaning. Side-specific choices also
+    // exclude another Command or Fn key, such as a system shortcut.
+    let other_command = match key {
+        HotKey::LeftCmd => is_key_down(HotKey::RightCmd, flags_raw),
+        HotKey::RightCmd => is_key_down(HotKey::LeftCmd, flags_raw),
+        _ => flags_raw & CGEventFlags::CGEventFlagCommand.bits() != 0,
+    };
+    let exact = !other_command && (key == HotKey::Fn || !is_key_down(HotKey::Fn, flags_raw));
     HeldModifiers {
         option,
         control: flags_raw & CGEventFlags::CGEventFlagControl.bits() != 0,
         shift: flags_raw & CGEventFlags::CGEventFlagShift.bits() != 0,
+        right_option: exact
+            && key != HotKey::RightOption
+            && is_key_down(HotKey::RightOption, flags_raw)
+            && (key == HotKey::LeftOption || !is_key_down(HotKey::LeftOption, flags_raw)),
+        right_shift: exact
+            && flags_raw & (NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK)
+                == NX_DEVICERSHIFTKEYMASK,
     }
 }
 
@@ -1055,6 +1072,51 @@ mod tests {
             held_modifiers(HotKey::RightCmd, NX_DEVICERCMDKEYMASK),
             HeldModifiers::default()
         );
+    }
+
+    #[test]
+    fn right_option_before_right_command_requires_a_clean_right_pair() {
+        use keebye_core::gesture::{select, Gesture, Modifier};
+        let command = CGEventFlags::CGEventFlagCommand.bits() | NX_DEVICERCMDKEYMASK;
+        let alternate = CGEventFlags::CGEventFlagAlternate.bits();
+        let right = command | alternate | NX_DEVICERALTKEYMASK;
+        let pick = |flags| {
+            select(
+                held_modifiers(HotKey::RightCmd, flags),
+                Some(Modifier::RightOption),
+            )
+        };
+        assert_eq!(pick(right), Gesture::SendToFactory);
+        for flags in [
+            command,
+            command | alternate,
+            command | alternate | NX_DEVICELALTKEYMASK,
+            right | NX_DEVICELALTKEYMASK,
+            right | NX_DEVICELCMDKEYMASK,
+            right | CGEventFlags::CGEventFlagShift.bits(),
+            right | CGEventFlags::CGEventFlagSecondaryFn.bits(),
+        ] {
+            assert_eq!(pick(flags), Gesture::Dictate);
+        }
+        assert!(
+            !held_modifiers(HotKey::RightOption, alternate | NX_DEVICERALTKEYMASK).right_option
+        );
+        // The second modifier being released first must not simulate releasing Command.
+        assert!(is_key_down(HotKey::RightCmd, command));
+        assert!(!is_key_down(
+            HotKey::RightCmd,
+            alternate | NX_DEVICERALTKEYMASK
+        ));
+    }
+
+    #[test]
+    fn right_shift_ignores_a_generic_shift_or_a_held_left_sibling() {
+        let shift = CGEventFlags::CGEventFlagShift.bits() | NX_DEVICERCMDKEYMASK;
+        let held = |extra| held_modifiers(HotKey::RightCmd, shift | extra);
+        assert!(held(NX_DEVICERSHIFTKEYMASK).right_shift);
+        assert!(!held(NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK).right_shift);
+        assert!(!held(0).right_shift);
+        assert!(held(0).shift);
     }
 
     #[test]

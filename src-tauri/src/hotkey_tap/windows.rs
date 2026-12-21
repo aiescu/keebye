@@ -54,7 +54,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, KillTimer, PostThreadMessageW, SetTimer,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
-    MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use super::{HotKey, TapError};
@@ -126,23 +126,25 @@ impl HookState {
         // points at a `KBDLLHOOKSTRUCT` owned by the OS for the duration of the
         // call. We only read it.
         let kbd = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        self.process_key(wparam.0 as u32, kbd, key_is_down)
+    }
+
+    fn process_key(&mut self, msg: u32, kbd: &KBDLLHOOKSTRUCT, held: impl Fn(u32) -> bool) -> bool {
+        // Never let an app-generated paste start, stop or cancel a recording.
+        if kbd.flags.contains(LLKHF_INJECTED) {
+            return false;
+        }
         let vk = kbd.vkCode;
-        let msg = wparam.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
 
         if let Some(custom) = &mut self.custom {
-            // LLKHF_INJECTED: never let SendInput/enigo trigger dictation.
-            if kbd.flags.0 & 0x10 != 0 {
-                return false;
-            }
             if !is_down && !is_up {
                 return false;
             }
             if kbd.scanCode == self.target_scan && kbd.flags.0 & 0x01 == 0 {
                 // The hook runs before asynchronous state is updated for this
                 // terminal key. Modifier events have already been delivered.
-                let held = |key: i32| unsafe { GetAsyncKeyState(key) < 0 };
                 custom.set_trigger((self.trigger)());
                 return custom.key_event(
                     KeyEvent {
@@ -187,16 +189,24 @@ impl HookState {
                 if !self.machine.is_active() && !(self.armed)(false) {
                     return false;
                 }
+                let Some(modifiers) = held_modifiers(self.target_vk, held) else {
+                    return false;
+                };
                 self.held = true;
                 let was_active = self.machine.is_active();
                 let now = self.now_ms();
                 let cmd = self.machine.key_down(now);
                 let is_active = self.machine.is_active();
                 self.tell();
-                self.emit(cmd, held_modifiers(self.target_vk, key_is_down));
+                self.emit(cmd, modifiers);
                 return was_active || is_active;
             }
             if is_up {
+                // A pass-through AltGr press (or a key held before the hook
+                // started) owns its release, including during a tap recording.
+                if !self.held {
+                    return false;
+                }
                 self.held = false;
                 let was_active = self.machine.is_active();
                 let now = self.now_ms();
@@ -222,8 +232,8 @@ impl HookState {
         // Any other physical key pressed while the hotkey is down makes that
         // press a shortcut, not a tap (see `HotkeyMachine::other_key`).
         // Modifiers do not count, matching macOS where they are not key-downs,
-        // and neither do keys Keebye itself injects (LLKHF_INJECTED).
-        if is_down && !is_modifier_vk(vk) && kbd.flags.0 & 0x10 == 0 {
+        // and injected events have already been passed through.
+        if is_down && !is_modifier_vk(vk) {
             let cmd = self.machine.other_key();
             self.tell();
             self.emit(cmd, HeldModifiers::default());
@@ -256,16 +266,24 @@ fn key_is_down(vk: u32) -> bool {
     (unsafe { GetAsyncKeyState(vk as i32) } as u16) & 0x8000 != 0
 }
 
-/// Modifiers held alongside the hotkey (Alt stands in for Option). The hotkey's
-/// own key never counts — with Left Alt as the hotkey, only Right Alt is the
-/// Option modifier, and Right Ctrl (the Fn stand-in) never counts as Control.
-fn held_modifiers(target_vk: u32, down: impl Fn(u32) -> bool) -> HeldModifiers {
-    let any = |vks: [u32; 2]| vks.iter().any(|&vk| vk != target_vk && down(vk));
-    HeldModifiers {
-        option: any([VK_LMENU.0 as u32, VK_RMENU.0 as u32]),
-        control: any([VK_LCONTROL.0 as u32, VK_RCONTROL.0 as u32]),
-        shift: any([VK_LSHIFT.0 as u32, VK_RSHIFT.0 as u32]),
+/// Read each side independently. An AltGr press may arrive as a synthetic
+/// Left Ctrl followed by Right Alt. Reserve that sequence and all combinations
+/// with an already-held Right Alt for typing, even when a recording is active.
+fn held_modifiers(target_vk: u32, down: impl Fn(u32) -> bool) -> Option<HeldModifiers> {
+    let other = |key: u16| u32::from(key) != target_vk && down(u32::from(key));
+    let control = other(VK_LCONTROL.0) || other(VK_RCONTROL.0);
+    if other(VK_RMENU.0) || (target_vk == u32::from(VK_RMENU.0) && control) {
+        return None;
     }
+    let left = other(VK_LSHIFT.0);
+    let right = other(VK_RSHIFT.0);
+    Some(HeldModifiers {
+        option: other(VK_LMENU.0),
+        control,
+        shift: left || right,
+        right_option: false,
+        right_shift: right && !left && !other(VK_LWIN.0) && !other(VK_RWIN.0),
+    })
 }
 
 /// Handle to the running hook. Dropping it (or calling [`TapHandle::stop`])
@@ -507,4 +525,102 @@ unsafe extern "system" fn tick_timer_proc(_hwnd: HWND, _msg: u32, _id: usize, _t
             state.tick();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keebye_core::gesture::{select, Gesture, Modifier};
+
+    fn harness(key: HotKey) -> (HookState, mpsc::Receiver<(Cmd, HeldModifiers)>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            HookState {
+                machine: HotkeyMachine::new(),
+                armed: Box::new(|_| true),
+                on_cmd: Box::new(move |cmd, held| tx.send((cmd, held)).is_ok()),
+                on_note: Box::new(|_| {}),
+                trigger: Box::new(|| Trigger::Tap),
+                target_vk: key_to_vk(key),
+                custom: None,
+                target_scan: 0,
+                held: false,
+                anchor: Instant::now(),
+                hook: HHOOK::default(),
+                timer_id: 0,
+            },
+            rx,
+        )
+    }
+
+    fn press(hook: &mut HookState, msg: u32, held: &[u16]) -> bool {
+        let event = KBDLLHOOKSTRUCT {
+            vkCode: hook.target_vk,
+            ..Default::default()
+        };
+        hook.process_key(msg, &event, |vk| held.contains(&(vk as u16)))
+    }
+
+    #[test]
+    fn right_shift_then_right_ctrl_picks_the_assistant_once_even_on_repeat() {
+        let (mut hook, rx) = harness(HotKey::Fn);
+        assert_eq!(hook.target_vk, u32::from(VK_RCONTROL.0));
+        assert!(press(&mut hook, WM_KEYDOWN, &[VK_RSHIFT.0]));
+        assert!(press(&mut hook, WM_KEYDOWN, &[VK_RSHIFT.0]));
+        let (cmd, modifiers) = rx.try_recv().unwrap();
+        assert_eq!(cmd, Cmd::StartRecording);
+        assert_eq!(
+            select(modifiers, Some(Modifier::RightShift)),
+            Gesture::SendToFactory
+        );
+        assert!(press(&mut hook, WM_KEYUP, &[]));
+        assert!(press(&mut hook, WM_KEYDOWN, &[]));
+        assert!(press(&mut hook, WM_KEYUP, &[]));
+        assert_eq!(rx.try_recv().unwrap().0, Cmd::StopAndInsert);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn extra_keys_and_left_shift_do_not_match_the_right_shift_preset() {
+        let trigger = key_to_vk(HotKey::Fn);
+        for held in [
+            vec![VK_LSHIFT.0],
+            vec![VK_RSHIFT.0, VK_LSHIFT.0],
+            vec![VK_RSHIFT.0, VK_RWIN.0],
+            vec![VK_RSHIFT.0, VK_LCONTROL.0],
+        ] {
+            let modifiers = held_modifiers(trigger, |vk| held.contains(&(vk as u16))).unwrap();
+            assert!(!modifiers.holds(Modifier::RightShift));
+        }
+        let held = held_modifiers(trigger, |vk| vk == u32::from(VK_LMENU.0)).unwrap();
+        assert!(held.holds(Modifier::Option));
+        assert!(!held.holds(Modifier::RightOption));
+    }
+
+    #[test]
+    fn altgr_input_and_injected_events_cannot_start_or_stop_a_recording() {
+        let (mut alt, rx) = harness(HotKey::RightOption);
+        assert!(!press(&mut alt, WM_SYSKEYDOWN, &[VK_LCONTROL.0]));
+        assert!(!press(&mut alt, WM_SYSKEYUP, &[]));
+        assert!(rx.try_recv().is_err());
+
+        let (mut hook, rx) = harness(HotKey::RightCmd);
+        let injected = KBDLLHOOKSTRUCT {
+            vkCode: hook.target_vk,
+            flags: LLKHF_INJECTED,
+            ..Default::default()
+        };
+        assert!(!hook.process_key(WM_KEYDOWN, &injected, |_| false));
+        assert!(press(&mut hook, WM_KEYDOWN, &[]));
+        assert!(press(&mut hook, WM_KEYUP, &[]));
+        assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
+        assert!(!press(
+            &mut hook,
+            WM_SYSKEYDOWN,
+            &[VK_RMENU.0, VK_LCONTROL.0]
+        ));
+        assert!(!press(&mut hook, WM_SYSKEYUP, &[]));
+        assert!(hook.machine.is_active());
+        assert!(rx.try_recv().is_err());
+    }
 }

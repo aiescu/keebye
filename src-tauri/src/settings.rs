@@ -394,7 +394,8 @@ pub const ACCEPTED_HOTKEYS: [&str; 6] = [
 /// Must stay in step with `keebye_core::gesture::Modifier::parse`, the
 /// `FactoryModifier` union in `src/settings-types.ts` and the picker in
 /// `settings.html`.
-pub const ACCEPTED_FACTORY_MODIFIERS: [&str; 3] = ["Option", "Control", "Shift"];
+pub const ACCEPTED_FACTORY_MODIFIERS: [&str; 5] =
+    ["Option", "Control", "Shift", "RightOption", "RightShift"];
 
 impl Settings {
     /// The modifier that selects Send to Factory, or `None` while it is off
