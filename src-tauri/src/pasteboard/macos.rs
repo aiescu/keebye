@@ -42,7 +42,10 @@ static PB_LOCK: Mutex<()> = Mutex::new(());
 /// Eagerly-materialized copy of the pasteboard: one entry per item, each a
 /// list of `(UTI, bytes)` pairs. Opaque by design — only [`restore_if_owned`]
 /// consumes it.
-pub struct PasteboardSnapshot(Vec<Vec<(String, Vec<u8>)>>);
+pub struct PasteboardSnapshot {
+    items: Vec<Vec<(String, Vec<u8>)>>,
+    change_count: isize,
+}
 
 /// Records what [`write_tagged`] put on the pasteboard so [`restore_if_owned`]
 /// can prove we still own it.
@@ -58,36 +61,67 @@ pub struct WriteSession {
 /// Items are promise-backed, so data must be pulled *now*; types whose
 /// `dataForType` returns nil are skipped.
 pub fn snapshot() -> PasteboardSnapshot {
-    // Recover the guard on poisoning: a panic in one objc2 call must not wedge
-    // every future pasteboard op (which would hang dictation until restart).
+    // The ordinary paste path has historically tolerated unavailable promised types.
+    capture(false).expect("a best-effort snapshot has no rejection path")
+}
+
+/// A cross-app handoff is optional. Leave the clipboard alone if it is
+/// changing, contains unresolvable promises, or needs a very large copy.
+pub fn draft_snapshot() -> Option<PasteboardSnapshot> {
+    capture(true)
+}
+
+fn capture(strict: bool) -> Option<PasteboardSnapshot> {
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let pb = NSPasteboard::generalPasteboard();
-    let mut items_out = Vec::new();
+    let change_count = pb.changeCount();
+    let mut budget = 16 * 1024 * 1024usize;
+    let mut out = Vec::new();
     if let Some(items) = pb.pasteboardItems() {
         for i in 0..items.count() {
             let item = items.objectAtIndex(i);
-            let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+            let mut entries = Vec::new();
             let types = item.types();
             for t in 0..types.count() {
                 let ty = types.objectAtIndex(t);
                 if let Some(data) = item.dataForType(&ty) {
+                    if strict {
+                        budget = budget.checked_sub(data.len())?;
+                    }
                     entries.push((ty.to_string(), data.to_vec()));
+                } else if strict {
+                    return None;
                 }
             }
-            items_out.push(entries);
+            if strict && entries.is_empty() {
+                return None;
+            }
+            out.push(entries);
         }
     }
-    PasteboardSnapshot(items_out)
+    if strict && pb.changeCount() != change_count {
+        return None;
+    }
+    Some(PasteboardSnapshot {
+        items: out,
+        change_count,
+    })
 }
 
 /// Clear the pasteboard and write a single tagged, transient item carrying
 /// `text`. Returns the session used to guard a later restore.
 pub fn write_tagged(text: &str) -> anyhow::Result<WriteSession> {
+    write(text, None)
+}
+
+pub fn write_draft(text: &str, snap: &PasteboardSnapshot) -> anyhow::Result<WriteSession> {
+    write(text, Some(snap))
+}
+
+fn write(text: &str, snap: Option<&PasteboardSnapshot>) -> anyhow::Result<WriteSession> {
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let uuid = Uuid::new_v4().to_string();
     let pb = NSPasteboard::generalPasteboard();
-    pb.clearContents();
-
     let item = NSPasteboardItem::new();
     anyhow::ensure!(
         item.setData_forType(
@@ -113,10 +147,36 @@ pub fn write_tagged(text: &str) -> anyhow::Result<WriteSession> {
 
     let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
     let objects = NSArray::from_slice(&[writer]);
-    anyhow::ensure!(pb.writeObjects(&objects), "Could not write clipboard item");
+    if let Some(snap) = snap {
+        anyhow::ensure!(pb.changeCount() == snap.change_count, "Clipboard changed");
+    }
+    let cleared = pb.clearContents();
+    if !pb.writeObjects(&objects) {
+        if let Some(snap) = snap {
+            if pb.changeCount() == cleared {
+                replace_items(&pb, snap, cleared);
+            }
+        }
+        anyhow::bail!("Could not write clipboard item");
+    }
 
     let change_count = pb.changeCount();
     Ok(WriteSession { uuid, change_count })
+}
+
+pub fn owns_write(session: &WriteSession) -> bool {
+    let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    owned(&NSPasteboard::generalPasteboard(), session)
+}
+
+fn owned(pb: &NSPasteboard, session: &WriteSession) -> bool {
+    pb.changeCount() == session.change_count
+        && pb
+            .dataForType(&NSString::from_str(UTTI_SESSION))
+            .is_some_and(|data| {
+                data.len() == session.uuid.len() && data.to_vec() == session.uuid.as_bytes()
+            })
+        && pb.changeCount() == session.change_count
 }
 
 /// Restore `snap` iff we still own the pasteboard: the `changeCount` matches
@@ -127,20 +187,12 @@ pub fn restore_if_owned(snap: &PasteboardSnapshot, session: &WriteSession) -> bo
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let pb = NSPasteboard::generalPasteboard();
 
-    if pb.changeCount() != session.change_count {
-        return false;
-    }
-    let owned = match pb.dataForType(&NSString::from_str(UTTI_SESSION)) {
-        Some(data) => data.to_vec().as_slice() == session.uuid.as_bytes(),
-        None => false,
-    };
-    if !owned {
-        return false;
-    }
+    owned(&pb, session) && replace_items(&pb, snap, session.change_count)
+}
 
-    pb.clearContents();
+fn replace_items(pb: &NSPasteboard, snap: &PasteboardSnapshot, before: isize) -> bool {
     let items: Vec<Retained<NSPasteboardItem>> = snap
-        .0
+        .items
         .iter()
         .map(|entries| {
             let item = NSPasteboardItem::new();
@@ -155,8 +207,11 @@ pub fn restore_if_owned(snap: &PasteboardSnapshot, session: &WriteSession) -> bo
         .map(|i| ProtocolObject::from_ref(&**i))
         .collect();
     let objects = NSArray::from_slice(&writers);
-    pb.writeObjects(&objects);
-    true
+    if pb.changeCount() != before {
+        return false;
+    }
+    pb.clearContents();
+    items.is_empty() || pb.writeObjects(&objects)
 }
 
 /// Test helper: replace the pasteboard with a single plain-text item.
