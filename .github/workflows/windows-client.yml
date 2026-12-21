@@ -1,0 +1,57 @@
+name: Windows client checks
+# This branch has no release credentials. Run only on explicit validation
+# commits while developing the desktop client. Never sign or publish a build.
+on:
+  push:
+    branches: [feat/open-sky-dictation]
+    paths:
+      - .github/workflows/windows-client.yml
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Windows x64 client
+    runs-on: windows-2022
+    timeout-minutes: 65
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "3"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      KEEBYE_DEV_PROFILE: windows-test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check build prerequisites
+        shell: pwsh
+        run: |
+          rustc -Vv
+          node -v
+          cmake --version
+          perl -v
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "C:\Program Files\NASM" >> $env:GITHUB_PATH
+          }
+          if (Test-Path "C:\Program Files\LLVM\bin\libclang.dll") {
+            "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+          }
+      - name: Compile desktop views
+        run: |
+          npm ci --no-fund --no-audit
+          npm run build
+      - name: Run desktop UI tests
+        run: npm test -- --maxWorkers=2 --testTimeout=60000
+      - name: Test keyboard, text and session rules
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p keebye-core
+      - name: Exercise native windows, integration tests and desktop binary
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p keebye --lib --tests --no-fail-fast -- --test-threads=2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p keebye --bins
