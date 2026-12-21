@@ -12,7 +12,7 @@ built, run, and iterated on a Windows VM. The macOS build is unchanged.
 
 ## Prerequisites (Windows VM)
 
-- **Rust (MSVC toolchain):** `rustup default stable-x86_64-pc-windows-msvc`
+- **Rust** with the MSVC toolchain below. The pinned ONNX runtime locates its DLL using Cargo’s 1.97.1 build directory layout.
 - **Visual Studio Build Tools** with the "Desktop development with C++" workload
   (MSVC compiler + Windows 10/11 SDK). Required to build the native C/C++
   dependencies: `ring` (TLS, via reqwest/updater), `onnxruntime` (STT, via
@@ -32,8 +32,12 @@ built, run, and iterated on a Windows VM. The macOS build is unchanged.
 
 ## Build & run
 
-```bash
-npm install
+In PowerShell, select the tested toolchain for this session. The build script also selects this version.
+
+```powershell
+$env:RUSTUP_TOOLCHAIN = "1.97.1-x86_64-pc-windows-msvc"
+rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+npm ci
 npm run tauri dev     # dev: Vite dev server + Tauri, hot reload
 # or
 npm run tauri build   # release installers (NSIS .exe + MSI)

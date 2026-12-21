@@ -43,7 +43,13 @@ function Need($cmd, $hint) {
   else { Fail "$cmd not found. $hint" }
 }
 
-Need cargo "Install Rust (MSVC): https://rustup.rs then 'rustup default stable-x86_64-pc-windows-msvc'"
+Need rustup "Install Rust via https://rustup.rs"
+# Use the Cargo output layout that ort-sys rc.12 expects for the Windows DLL.
+# Scope it to the build. Do not change the user's default Rust version.
+$env:RUSTUP_TOOLCHAIN = "1.97.1-x86_64-pc-windows-msvc"
+rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+if ($LASTEXITCODE -ne 0) { Fail "Could not install the Windows Rust toolchain." }
+Need cargo "Install Rust (MSVC) via https://rustup.rs"
 Need npm   "Install Node.js LTS: https://nodejs.org (or 'winget install OpenJS.NodeJS.LTS')"
 Need cmake "Install CMake: 'winget install Kitware.CMake' (needed for llama.cpp)"
 Need perl  "Install Strawberry Perl: 'winget install StrawberryPerl.StrawberryPerl' (needed for vendored OpenSSL)"
