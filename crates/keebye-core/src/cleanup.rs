@@ -2,20 +2,21 @@
 //! grooming: strip hesitations, collapse likely stutters and spaces, capitalize, and
 //! add terminal punctuation.
 
-/// Strip standalone filler words, collapse likely stutters, collapse
-/// spaces, capitalize the first letter, and ensure terminal punctuation when
-/// the input ends on an alphanumeric character.
+/// Clean up running prose. Preserve the spelling of a leading identifier
+/// and avoid appending a full stop to a standalone path, address or name.
 pub fn cleanup(text: &str) -> String {
-    // 1-3. Strip fillers, collapse repeats, join with single spaces.
     let mut result = strip_fillers(text);
-    if result.is_empty() {
+    let Some(first) = result.split_whitespace().next() else {
         return result;
+    };
+    if looks_like_identifier(first) {
+        if first.len() == result.len() {
+            return result;
+        }
+    } else if let Some(ch) = first.chars().next().filter(|ch| ch.is_lowercase()) {
+        result.replace_range(..ch.len_utf8(), &ch.to_uppercase().collect::<String>());
     }
 
-    // 4. Capitalize the first alphabetic character.
-    capitalize_first(&mut result);
-
-    // 5. Add a terminal '.' only when the text ends on an alphanumeric char.
     if result
         .chars()
         .next_back()
@@ -24,6 +25,15 @@ pub fn cleanup(text: &str) -> String {
         result.push('.');
     }
     result
+}
+
+// Dictionary replacements, file mentions and product names arrive here
+// already spelled as intended. Don't turn iCloud into ICloud or @src into @Src.
+fn looks_like_identifier(word: &str) -> bool {
+    let word = word.trim_end_matches('.');
+    word.contains(['@', '_', '/', '\\', '.', '(', '='])
+        || (word.starts_with(char::is_lowercase)
+            && word.chars().any(|c| c.is_uppercase() || c.is_ascii_digit()))
 }
 
 /// Strip likely fillers and stutters without adding capitalization or
@@ -119,20 +129,6 @@ fn words_outside_quotes(text: &str) -> Vec<&str> {
     words
 }
 
-fn capitalize_first(s: &mut String) {
-    let mut out = String::with_capacity(s.len());
-    let mut capitalized = false;
-    for ch in s.chars() {
-        if !capitalized && ch.is_alphabetic() {
-            out.extend(ch.to_uppercase());
-            capitalized = true;
-        } else {
-            out.push(ch);
-        }
-    }
-    *s = out;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +221,60 @@ mod tests {
     #[test]
     fn collapses_spaces_and_keeps_existing_punctuation() {
         assert_eq!(cleanup("hello   world!"), "Hello world!");
+        assert_eq!(cleanup("hello."), "Hello.");
+        assert_eq!(cleanup("it's ready"), "It's ready.");
+        assert_eq!(cleanup("încă merge"), "Încă merge.");
+    }
+
+    #[test]
+    fn keeps_spoken_syntax_from_developer_dictation() {
+        for line in [
+            "Please run git push dash dash force on the feature branch.",
+            "Type https colon slash slash keebye dot com.",
+            "Set the version to one dot zero zero.",
+        ] {
+            assert_eq!(cleanup(line), line);
+        }
+    }
+
+    #[test]
+    fn does_not_recase_leading_names_or_code() {
+        for name in [
+            "iCloud",
+            "macOS",
+            "getUserID",
+            "keebye.com",
+            "account_id",
+            "src/main.rs",
+            "me@example.com",
+            "@src/app_state.rs",
+            "v2",
+            "`return false`",
+            "“my phrase”",
+        ] {
+            assert_eq!(
+                cleanup(&format!("um {name} is correct")),
+                format!("{name} is correct.")
+            );
+        }
+        for literal in ["@src/app_state.rs", "keebye.com", "getUserID", "account_id"] {
+            assert_eq!(cleanup(literal), literal);
+        }
+    }
+
+    #[test]
+    fn a_resolved_agent_mention_keeps_the_real_path_at_sentence_start() {
+        use crate::devtext::{apply, finish, Context, Target};
+        let ctx = Context {
+            target: Target::Agent,
+            files: vec!["src/app_state.rs".into()],
+        };
+        let (text, prose) = apply("app state dot rs needs tests", &ctx);
+        assert!(prose);
+        assert_eq!(
+            finish(&cleanup(&text), &ctx),
+            "@src/app_state.rs needs tests."
+        );
     }
 
     #[test]
