@@ -1,8 +1,7 @@
-//! Fixture test for the local Parakeet STT engine.
-//!
-//! Requires the downloaded Parakeet v3 model (see `src-tauri/README-models.md`),
-//! so it is `#[ignore]`d by default. Run locally with:
-//! `KEEBYE_MODEL_DIR=models/parakeet-v3 cargo test -p keebye --test stt_fixture -- --ignored --nocapture`
+//! CPU smoke tests with actual model weights and no microphone.
+//! Set KEEBYE_MODEL_DIR, KEEBYE_DECEMBER_DIR and KEEBYE_CANARY_DIR, then run
+//! cargo test -p keebye --test stt_fixture -- --ignored --test-threads=1
+//! or select one test by name. See fixtures/README.md for audio credits.
 
 use std::path::Path;
 
@@ -32,6 +31,9 @@ fn transcribe_fixture(variable: &str, precision: Precision) {
     let samples = fixture();
     let mut eng = ParakeetOrt::load(Path::new(&model_dir), precision).expect("load Parakeet model");
     check_parakeet(&mut eng, &samples);
+    let ro = romanian();
+    let text = eng.transcribe(&ro).expect("transcribe Romanian");
+    check_romanian(&text);
 }
 
 #[test]
@@ -49,12 +51,48 @@ fn canary_transcribes_and_recovers_after_an_invalid_source() -> anyhow::Result<(
     let text = engine.transcribe(&samples)?.to_lowercase();
     assert!(text.contains("fox") && text.contains("dog"), "{text}");
     assert!(!engine.translated());
+
+    // Switching directions on a warm model must reset the language and
+    // output flag on the very next utterance.
+    let ro = romanian();
+    settings.lock().unwrap().stt_language = "ro-RO".into();
+    settings.lock().unwrap().translate_to_english = true;
+    let english = engine.transcribe(&ro)?.to_lowercase();
+    assert!(engine.translated());
+    assert!(
+        english.contains("satellite") && english.contains("call"),
+        "{english}"
+    );
+    settings.lock().unwrap().translate_to_english = false;
+    check_romanian(&engine.transcribe(&ro)?);
+    assert!(!engine.translated());
     Ok(())
 }
 
 fn fixture() -> Vec<i16> {
-    // Shared synthetic 16 kHz mono speech, no input devices needed.
-    let wav_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/harvard_16k.wav");
+    read_pcm("harvard_16k.wav")
+}
+
+fn romanian() -> Vec<i16> {
+    keebye_core::gain::normalize(&read_pcm("fleurs-ro-satellite.wav"))
+}
+
+fn check_romanian(text: &str) {
+    let lower = text.to_lowercase();
+    assert!(
+        lower.contains("satelit") && lower.contains("apel"),
+        "{text}"
+    );
+    assert!(
+        lower.contains("spațiu") || lower.contains("primește"),
+        "{text}"
+    );
+}
+
+fn read_pcm(name: &str) -> Vec<i16> {
+    let wav_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
     let mut reader = hound::WavReader::open(&wav_path)
         .unwrap_or_else(|e| panic!("open fixture {}: {e}", wav_path.display()));
     let spec = reader.spec();
