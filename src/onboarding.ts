@@ -498,18 +498,22 @@ function renderSetup(initial = false): void {
   $("setup-where").hidden = !setup.cloudStt;
   for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="setup-where"]')) {
     radio.checked = (radio.value === "cloud") === cloud;
-    if (radio.value === "cloud") radio.disabled = !setup.cloudStt;
+    radio.disabled = savingSetup || (radio.value === "cloud" && !setup.cloudStt);
   }
   const use = $<HTMLButtonElement>("setup-use-recommended");
+  use.disabled = savingSetup;
   use.hidden = (cloud && shown.ready) || shown.engine === profile.recommended.engine || !profile.recommended.label;
   use.textContent = `Use ${profile.recommended.label}`;
   const cleanup = $<HTMLInputElement>("setup-cleanup");
-  cleanup.disabled = !localLlm;
+  cleanup.disabled = savingSetup || !localLlm;
   if (initial) cleanup.checked = localLlm && (current?.polish_mode === "local_llm" || (profile.memory_gb ?? 16) >= 16);
   if (!localLlm) cleanup.checked = false;
   $("setup-cleanup-size").textContent = llmReady ? "Ready" : formatBytes(LLM_SIZE_MB * MB);
   $("setup-cleanup-note").textContent = localLlm ? "" : "Included with Pro.";
-  if (STEPS[step] === "setup") renderNav();
+  if (STEPS[step] === "setup") {
+    backBtn.disabled = savingSetup;
+    renderNav();
+  }
 }
 
 function needsDownload(): { dictation: boolean; cleanup: boolean } {
@@ -524,7 +528,7 @@ function wireSetup(): void {
   $("setup-cleanup").addEventListener("change", () => renderNav());
   for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="setup-where"]')) {
     radio.addEventListener("change", () => {
-      if (!setup || !radio.checked) return;
+      if (!setup || radio.disabled || !radio.checked) return;
       // Leaving the cloud returns to the on-device engine saved before, else
       // the recommendation for this machine.
       const local = savedEngine() && savedEngine() !== "cloud" ? savedEngine()! : setup.profile.recommended.engine;
@@ -533,7 +537,7 @@ function wireSetup(): void {
     });
   }
   $("setup-use-recommended").addEventListener("click", () => {
-    if (!setup) return;
+    if (!setup || savingSetup) return;
     pickedEngine = setup.profile.recommended.engine;
     renderSetup();
     nextBtn.focus();
@@ -561,17 +565,23 @@ function wireSetup(): void {
       const changeEngine = (pickedEngine || !savedEngine()) && shown.engine !== current?.stt_engine;
       const changePolish = setup.localLlm && current?.polish_mode !== polish;
       if (changeEngine || changePolish) {
+        // Keep the entire choice stable until the compare-and-swap resolves.
         savingSetup = true;
-        renderNav();
+        renderSetup();
         const saved = await saveChange(s => {
           if (changeEngine) s.stt_engine = shown.engine;
           if (changePolish) s.polish_mode = polish;
         });
         savingSetup = false;
-        renderNav();
-        if (!saved || STEPS[step] !== "setup" || shownEngine().engine !== shown.engine || cleanup.checked !== usePolish) return;
-        setup.dictModel = shown.engine;
-        setup.dictReady = shown.ready;
+        if (saved) {
+          setup.dictModel = shown.engine;
+          setup.dictReady = shown.ready;
+          pickedEngine = null;
+          cleanup.checked = usePolish;
+        }
+        renderSetup();
+        if (!saved || STEPS[step] !== "setup" || checkingSetup || cleanup.checked !== usePolish) return;
+        if (shown.engine === "cloud" && !setup.cloudStt) return;
       }
       const need = needsDownload();
       planDownloads([

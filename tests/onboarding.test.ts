@@ -446,6 +446,46 @@ describe("setup and downloads", () => {
     expect(backend.polish_mode).toBe("local_llm");
   });
 
+  it.each([false, true])("locks every setup control until Cloud saves and restores them on failure (%s)", async fail => {
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { localLlm: true, cloudStt: true } });
+    await resume(december, 4);
+    const cloud = $<HTMLInputElement>('input[name="setup-where"][value="cloud"]');
+    const local = $<HTMLInputElement>('input[name="setup-where"][value="local"]');
+    const cleanup = $<HTMLInputElement>("#setup-cleanup");
+    const use = $<HTMLButtonElement>("#setup-use-recommended");
+    const back = $<HTMLButtonElement>("#ob-back");
+    let finish!: () => void;
+    const saving = new Promise<void>(resolve => { finish = resolve; });
+    overrides.set_settings = async args => {
+      await saving;
+      if (fail) throw "Disk full";
+      backend = structuredClone((args as { new: typeof backend }).new);
+    };
+    cloud.click(); await clickNext();
+    const controls = [cloud, local, cleanup, use, back, next()];
+    expect(controls.every(control => control.disabled)).toBe(true);
+    local.click(); use.click(); cleanup.click(); back.click(); next().click();
+    expect(visibleStep()).toBe("setup");
+    expect(cloud.checked).toBe(true);
+    expect(cleanup.checked).toBe(true);
+    finish(); await settle();
+    expect(controls.every(control => !control.disabled)).toBe(true);
+    if (fail) {
+      expect(visibleStep()).toBe("setup");
+      expect(backend.stt_engine).toBe(december);
+      expect($("#ob-note").textContent).toContain("Disk full");
+      expect(calls).not.toContain("start_llm_download");
+      local.click();
+      expect(local.checked).toBe(true);
+    } else {
+      expect(visibleStep()).toBe("download");
+      expect(backend.stt_engine).toBe("cloud");
+      expect(cloud.checked).toBe(true);
+      expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+      expect(calls).not.toContain("start_effective_model_download");
+    }
+  });
+
   it("waits for the new selection to be saved before starting its download", async () => {
     await resume(december, 4);
     let finish!: () => void;
