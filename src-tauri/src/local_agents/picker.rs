@@ -1,0 +1,195 @@
+//! A manual choice binds a native checkout to this login and enabled period.
+//! The UI may display its location, but returns only the opaque ID at Start.
+use super::{new_id, project_at, store, Project, Repository, Scope, Store, STALE};
+use serde::Serialize;
+use std::collections::HashSet;
+use std::path::Path;
+
+const PREFIX: &str = "chosen:";
+const MAX_CHOICES: usize = 32;
+const INVALID: &str = "Choose the root of a local Git repository or linked worktree.";
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProjectOption {
+    #[serde(flatten)]
+    pub project: Project,
+    /// Full path for the user's review, never appended to the task text.
+    pub detail: String,
+}
+
+#[derive(Clone)]
+pub(super) struct Checkout {
+    pub id: String,
+    pub repo: Repository,
+}
+
+impl Checkout {
+    pub fn project(&self) -> Project {
+        Project {
+            id: self.id.clone(),
+            name: project_at(&self.repo.dir).name,
+        }
+    }
+
+    fn option(&self) -> ProjectOption {
+        ProjectOption {
+            project: self.project(),
+            detail: self.repo.dir.to_string_lossy().into_owned(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Choices {
+    scope: Option<Scope>,
+    selected: Vec<Checkout>,
+}
+
+impl Choices {
+    fn for_scope(&self, scope: Scope) -> &[Checkout] {
+        if self.scope == Some(scope) {
+            &self.selected
+        } else {
+            &[]
+        }
+    }
+
+    pub fn supersede(&mut self, scope: Scope) {
+        if self.scope.is_none_or(|old| old.epoch < scope.epoch) {
+            self.scope = Some(scope);
+            self.selected.clear();
+        }
+    }
+}
+
+pub(crate) struct Picked(Repository);
+
+/// Check the exact folder selected in the native dialog. Never search an
+/// enclosing directory when the user selected an ordinary subfolder.
+pub(crate) fn validate(path: &Path) -> Result<Picked, String> {
+    let display = path.to_str().ok_or(INVALID)?;
+    if display
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return Err(INVALID.into());
+    }
+    let repo = Repository::snapshot(path).ok_or(INVALID)?;
+    repo.check().map_err(|_| INVALID)?;
+    Ok(Picked(repo))
+}
+
+/// Used before opening a dialog and again at publication. A consumed or
+/// evicted card cannot silently add a checkout to a different draft.
+fn draft_index(s: &Store, scope: Scope, id: Option<&str>) -> Result<Option<usize>, String> {
+    if s.revision != scope.revision || s.choices.scope.is_some_and(|who| who.epoch > scope.epoch) {
+        return Err(STALE.into());
+    }
+    id.map(|id| {
+        s.drafts
+            .iter()
+            .position(|p| p.scope == scope && p.draft.draft_id == id)
+            .ok_or_else(|| STALE.to_owned())
+    })
+    .transpose()
+}
+
+pub fn ready(scope: Scope, draft: Option<&str>) -> Result<(), String> {
+    draft_index(&store(), scope, draft).map(|_| ())
+}
+
+pub(crate) fn remember(
+    scope: Scope,
+    draft: Option<&str>,
+    Picked(repo): Picked,
+) -> Result<ProjectOption, String> {
+    let mut s = store();
+    let index = draft_index(&s, scope, draft)?;
+    s.choices.supersede(scope);
+    let choices = &mut s.choices.selected;
+    let checkout = if let Some(existing) = choices.iter().find(|c| c.repo == repo) {
+        existing.clone()
+    } else {
+        // Never rebind a previously issued ID to a replacement checkout.
+        choices.retain(|c| !c.repo.same_location(&repo));
+        if choices.len() >= MAX_CHOICES {
+            return Err("You can keep up to 32 extra projects in this session.".into());
+        }
+        let selected = Checkout {
+            id: format!("{PREFIX}{}", new_id("project")),
+            repo,
+        };
+        choices.push(selected.clone());
+        selected
+    };
+    if let Some(index) = index {
+        let projects = &mut s.drafts[index].projects;
+        projects.retain(|p| !p.repo.same_location(&checkout.repo));
+        projects.push(checkout.clone());
+    }
+    Ok(checkout.option())
+}
+
+/// Merge already discovered checkouts with explicit choices. Never use an
+/// explicit directory as a discovery root or scan its siblings.
+pub fn list(scope: Option<Scope>, discovered: Vec<Project>) -> Vec<ProjectOption> {
+    let mut result: Vec<_> = scope.map_or_else(Vec::new, |scope| {
+        store()
+            .choices
+            .for_scope(scope)
+            .iter()
+            .map(Checkout::option)
+            .collect()
+    });
+    let mut seen: HashSet<_> = result
+        .iter()
+        .map(|p| Path::new(&p.detail).to_owned())
+        .collect();
+    for project in discovered {
+        if !seen.insert(Path::new(&project.id).to_owned()) {
+            continue;
+        }
+        result.push(ProjectOption {
+            detail: project.id.clone(),
+            project,
+        });
+    }
+    result
+}
+
+/// The draft stores immutable identities, not a path looked up again at
+/// start. An explicit choice must still match its original snapshot.
+pub(super) fn snapshots(scope: Scope, projects: &[Project]) -> Vec<Checkout> {
+    let choices = store().choices.for_scope(scope).to_vec();
+    projects
+        .iter()
+        .filter_map(|project| {
+            if project.id.starts_with(PREFIX) {
+                let picked = choices.iter().find(|c| c.id == project.id)?;
+                return (Repository::snapshot(&picked.repo.dir).as_ref() == Some(&picked.repo))
+                    .then(|| picked.clone());
+            }
+            Some(Checkout {
+                id: project.id.clone(),
+                repo: Repository::snapshot(Path::new(&project.id))?,
+            })
+        })
+        .collect()
+}
+
+pub fn draft_detail(draft: &super::Draft) -> Option<String> {
+    let id = &draft.project.as_ref()?.id;
+    let s = store();
+    let prepared = s
+        .drafts
+        .iter()
+        .find(|p| p.draft.draft_id == draft.draft_id)?;
+    prepared
+        .projects
+        .iter()
+        .find(|c| c.id == *id)?
+        .repo
+        .dir
+        .to_str()
+        .map(str::to_owned)
+}

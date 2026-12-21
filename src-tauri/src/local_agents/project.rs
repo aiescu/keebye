@@ -15,6 +15,10 @@ pub(super) struct Repository {
 }
 
 impl Repository {
+    pub fn same_location(&self, other: &Self) -> bool {
+        self.dir == other.dir || self.canonical == other.canonical
+    }
+
     #[cfg(test)]
     pub fn fixture(dir: PathBuf) -> Self {
         Self {

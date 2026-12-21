@@ -834,6 +834,7 @@ pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Opt
 
 mod install;
 use install::installed;
+pub(crate) mod picker;
 mod project;
 use project::{git_root, Repository};
 
@@ -984,7 +985,7 @@ struct Prepared {
     preference: Option<&'static str>,
     binary: install::Binary,
     path: Option<std::ffi::OsString>,
-    projects: Vec<Repository>,
+    projects: Vec<picker::Checkout>,
     scope: Scope,
     pending: bool,
 }
@@ -992,6 +993,7 @@ struct Prepared {
 #[derive(Default)]
 struct Store {
     drafts: VecDeque<Prepared>,
+    choices: picker::Choices,
     runs: Vec<Run>,
     last_project: Option<(Scope, String)>,
     revision: u64,
@@ -1114,13 +1116,10 @@ fn prepare(
         Agent::Codex => i.codex,
     }
     .ok_or_else(|| "The selected agent is unavailable.".to_string())?;
-    let projects: Vec<_> = projects
-        .iter()
-        .filter_map(|project| Repository::snapshot(Path::new(&project.id)))
-        .collect();
+    let projects = picker::snapshots(scope, projects);
     let project = hint
-        .and_then(|id| projects.iter().find(|p| p.dir.to_str() == Some(id)))
-        .map(|p| project_at(&p.dir));
+        .and_then(|id| projects.iter().find(|p| p.id == id))
+        .map(picker::Checkout::project);
     let task = strip_agent(text);
     let draft = Draft {
         draft_id: new_id("d"),
@@ -1210,14 +1209,21 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
         let project = prepared
             .projects
             .iter()
-            .find(|repo| repo.dir.to_str() == Some(request.project_id))
+            .find(|checkout| checkout.id == request.project_id)
             .ok_or("Choose a project from this draft's project list.")?;
-        (project.clone(), level, prompt.to_owned())
+        (project.repo.clone(), level, prompt.to_owned())
     };
     project.check()?;
     let label = label_for(&prompt);
     let mut store = store();
     let index = store.drafts.iter().position(matches).ok_or(STALE)?;
+    if !store.drafts[index]
+        .projects
+        .iter()
+        .any(|p| p.id == request.project_id && p.repo == project)
+    {
+        return Err(STALE.into());
+    }
     if store.runs.len() >= MAX_JOBS {
         let oldest = store
             .runs
@@ -1411,6 +1417,7 @@ pub fn revoke() {
         let mut store = store();
         store.revision = store.revision.wrapping_add(1);
         store.drafts.clear();
+        store.choices = picker::Choices::default();
         store.last_project = None;
         std::mem::take(&mut store.runs)
     };
@@ -1430,6 +1437,7 @@ pub fn revoke_superseded(scope: Scope) {
             return;
         }
         store.drafts.retain(|d| d.scope.epoch >= scope.epoch);
+        store.choices.supersede(scope);
         if store
             .last_project
             .as_ref()

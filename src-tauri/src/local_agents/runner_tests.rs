@@ -86,6 +86,9 @@ impl Drop for Sandbox {
     }
 }
 
+#[path = "picker_tests.rs"]
+mod picker_tests;
+
 #[test]
 fn pending_drafts_are_fifo_single_use_bounded_and_account_scoped() {
     let sandbox = Sandbox::new();

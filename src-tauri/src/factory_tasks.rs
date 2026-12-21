@@ -9,7 +9,7 @@ use keebye_core::tasks::{self, Draft, Job, Project};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::local_agents::{self, ActivityPage, AgentsInfo};
+use crate::local_agents::{self, picker, ActivityPage, AgentsInfo};
 
 const MAX_TEXT_CHARS: usize = 4000;
 const JOBS_LIMIT: usize = 20;
@@ -113,6 +113,8 @@ pub struct Composed {
     #[serde(flatten)]
     pub draft: Draft,
     pub hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_detail: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -135,7 +137,12 @@ pub fn validate_task_text(text: &str) -> Result<(), String> {
 
 fn composed(draft: Draft) -> Composed {
     let hint = draft.project.as_ref().map(|project| project.id.clone());
-    Composed { draft, hint }
+    let project_detail = picker::draft_detail(&draft);
+    Composed {
+        draft,
+        hint,
+        project_detail,
+    }
 }
 
 fn compose_with_hint(
@@ -146,19 +153,25 @@ fn compose_with_hint(
     pending: bool,
 ) -> Result<Composed, String> {
     validate_task_text(text)?;
-    let mut projects = local_agents::projects();
+    let mut discovered = local_agents::projects();
     let here = cwd.and_then(local_agents::terminal_project);
     if let Some(here) = &here {
-        if !projects.iter().any(|p| p.id == here.id) {
-            projects.push(here.clone());
-        }
+        discovered.push(here.clone());
     }
+    let choices = picker::list(Some(scope), discovered);
+    let here = here.and_then(|p| {
+        choices
+            .iter()
+            .find(|c| Path::new(&c.detail) == Path::new(&p.id))
+            .map(|c| c.project.id.clone())
+    });
+    let projects: Vec<Project> = choices.into_iter().map(|c| c.project).collect();
     let task = local_agents::strip_agent(text);
     // An explicitly named project wins, then the actual terminal checkout
     // (including linked worktrees with duplicate names), then the last choice.
     let last = local_agents::last_project(scope);
     let hint = tasks::project_hint(&task, &projects, None, None)
-        .or_else(|| here.map(|project| project.id))
+        .or(here)
         .or_else(|| tasks::project_hint(&task, &projects, cwd, last.as_deref()));
     local_agents::compose(text, hint.as_deref(), &projects, task_agent, scope, pending)
         .map(composed)
@@ -289,9 +302,15 @@ pub fn tasks_status(app: AppHandle, webview: tauri::Webview) -> Result<TasksStat
 pub async fn tasks_projects(
     app: AppHandle,
     webview: tauri::Webview,
-) -> Result<Vec<Project>, String> {
+) -> Result<Vec<picker::ProjectOption>, String> {
     gate(&app, &webview, true)?;
-    Ok(local_agents::projects())
+    let scope = work_scope(&app);
+    let choices = picker::list(scope, local_agents::projects());
+    gate(&app, &webview, true)?;
+    if work_scope(&app) != scope {
+        return Err("Your session changed. Refresh the projects list.".into());
+    }
+    Ok(choices)
 }
 
 /// Compose a task from `text` with Keebye's project hint. Nothing starts.
@@ -525,11 +544,13 @@ mod tests {
         let json = serde_json::to_value(Composed {
             draft: draft("d1", Some("keebye")),
             hint: Some("keebye".to_string()),
+            project_detail: Some("/work/keebye".to_string()),
         })
         .unwrap();
         assert_eq!(json["draft_id"], "d1");
         assert_eq!(json["project"]["id"], "keebye");
         assert_eq!(json["hint"], "keebye");
+        assert_eq!(json["project_detail"], "/work/keebye");
         assert_eq!(json["question"], serde_json::Value::Null);
     }
 }
