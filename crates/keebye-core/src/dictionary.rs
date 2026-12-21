@@ -76,6 +76,31 @@ impl Protected {
     }
 }
 
+fn normalized(s: &str) -> Vec<String> {
+    s.split_whitespace().map(key).collect()
+}
+
+/// Look up only a complete name produced by automatic correction. Running
+/// the dictionary on the whole transcript again would cascade personal rules
+/// and turn parts of a newly formed product name into unrelated words.
+/// Build the index only if a name actually changes.
+pub(crate) fn name_spellings<'a>(
+    entries: &'a [(String, String)],
+) -> impl FnMut(&str) -> Option<&'a str> {
+    let mut names = HashMap::new();
+    move |name| {
+        if entries.is_empty() {
+            return None;
+        }
+        if names.is_empty() {
+            for (heard, write) in entries {
+                names.entry(normalized(heard)).or_insert(write.as_str());
+            }
+        }
+        names.get(&normalized(name)).copied()
+    }
+}
+
 struct Word {
     span: Range<usize>,
     key: String,
@@ -206,7 +231,6 @@ pub fn validate_update(
     for row in before {
         *existing.entry(row).or_insert(0usize) += 1;
     }
-    let normalized = |s: &str| s.split_whitespace().map(key).collect::<Vec<_>>();
     let mut counts = HashMap::new();
     for (heard, _) in after {
         *counts.entry(normalized(heard)).or_insert(0usize) += 1;

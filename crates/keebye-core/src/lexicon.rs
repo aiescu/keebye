@@ -353,6 +353,7 @@ fn rewrite(text: &str, user: &[(String, String)], context: bool) -> String {
     }
     protect_personal(&mut tokens, user);
     let media = about_media(&tokens);
+    let mut spelling = crate::dictionary::name_spellings(user);
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     'tokens: while i < tokens.len() {
@@ -365,7 +366,7 @@ fn rewrite(text: &str, user: &[(String, String)], context: bool) -> String {
                     && !in_identifier(&tokens, i, end)
                     && allowed(&tokens, i, end, e, context, media)
                 {
-                    out.push_str(e.name);
+                    out.push_str(spelling(e.name).unwrap_or(e.name));
                     i = end;
                     continue 'tokens;
                 }
@@ -784,6 +785,53 @@ mod tests {
         // An unrelated user entry does not switch the lexicon off.
         let user = vec![("geek bye".to_string(), "GeekBye".to_string())];
         assert_eq!(apply("using kibi", &user, false), "using Keebye");
+    }
+
+    #[test]
+    fn history_corrections_replay_on_complete_automatically_recognized_names() {
+        use crate::dictionary;
+        for (raw, heard, written) in [
+            ("Deploy the service to CubaNeets.", "Kubernetes", "K8s"),
+            ("Repornim serviciul din cubernetes.", "kubernetes", "K8s"),
+            (
+                "Back up the PostGur SQL database.",
+                "PostgreSQL",
+                "Postgres",
+            ),
+            ("Use Gemini C L I.", "Gemini   CLI", "the CLI"),
+            ("Check the open code agent.", "opencode", "my agent"),
+        ] {
+            let previous = apply(raw, &[], false);
+            let preview = dictionary::preview(&previous, heard.into(), written.into())
+                .unwrap_or_else(|e| panic!("{previous}: {e}"))
+                .join(written);
+            let user = [(heard.into(), written.into())];
+            let direct = dictionary::apply(raw, &user);
+            assert_eq!(apply(&direct, &user, false), preview, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_recognized_name_can_apply_only_one_personal_rule() {
+        use crate::dictionary;
+        let user = [
+            ("Kubernetes".into(), "Kibi".into()),
+            ("Kibi".into(), "another name".into()),
+            ("Cubanets".into(), "my cluster".into()),
+            ("CLI".into(), "command line".into()),
+        ];
+        // The agent cue triggers a second lexicon pass. The explicit
+        // override still wins, and no part of a newly formed name expands.
+        let raw = "Deploy to CubaNeets and Cubanets using the Gemini C L I agent.";
+        let direct = dictionary::apply(raw, &user);
+        assert_eq!(
+            apply(&direct, &user, false),
+            "Deploy to Kibi and my cluster using the Gemini CLI agent."
+        );
+        assert_eq!(
+            apply("We met CubaNeets.", &user, false),
+            "We met CubaNeets."
+        );
     }
 
     #[test]
