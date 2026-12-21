@@ -4,7 +4,10 @@
 
 use std::collections::VecDeque;
 use std::io::{BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(test, windows))]
+use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -259,7 +262,9 @@ pub fn strip_agent(text: &str) -> String {
 
 /// The project for the focused terminal's folder, when it is in a git repo.
 pub fn terminal_project(cwd: &Path) -> Option<Project> {
-    git_root(cwd).map(|p| project_at(&p))
+    git_root(cwd)
+        .filter(|p| Repository::snapshot(p).is_some())
+        .map(|p| project_at(&p))
 }
 
 /// Read one line of `agent`'s JSON event stream.
@@ -820,6 +825,8 @@ pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Opt
 
 mod install;
 use install::installed;
+mod project;
+use project::{git_root, Repository};
 
 pub fn available() -> bool {
     let i = installed();
@@ -868,6 +875,9 @@ pub fn projects() -> Vec<Project> {
         } else {
             home.join(root)
         };
+        if !root.is_empty() && dir.is_symlink() {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -876,34 +886,23 @@ pub fn projects() -> Vec<Project> {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.')
                 || (root.is_empty() && PROTECTED_HOME_FOLDERS.contains(&name.as_str()))
-                || !path.is_dir()
+                || !entry.file_type().is_ok_and(|t| t.is_dir())
                 || !path.join(".git").exists()
             {
                 continue;
             }
-            let id = path.to_string_lossy().into_owned();
+            let Some(id) = path.to_str() else { continue };
             if !found.iter().any(|p| p.id == id) {
-                found.push(Project { id, name });
+                found.push(Project {
+                    id: id.into(),
+                    name,
+                });
             }
         }
     }
     found.sort_by_key(|p| p.name.to_lowercase());
     found.truncate(MAX_PROJECTS);
     found
-}
-
-fn git_root(dir: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
-        .filter(|p| p.is_dir())
 }
 
 fn project_at(path: &Path) -> Project {
@@ -921,7 +920,10 @@ fn project_at(path: &Path) -> Project {
 struct Run {
     job: Job,
     agent: Agent,
-    dir: PathBuf,
+    project: Repository,
+    binary: install::Binary,
+    path: Option<std::ffi::OsString>,
+    scope: Scope,
     autonomy: String,
     session: Option<String>,
     pid: Option<u32>,
@@ -959,11 +961,31 @@ impl Run {
     }
 }
 
+/// Keep drafts scoped to both the account and a particular enabled period.
+/// A quick off/on toggle must not resurrect a compose already in flight.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Scope {
+    epoch: u64,
+    revision: u64,
+}
+
+struct Prepared {
+    draft: Draft,
+    agent: Agent,
+    preference: Option<&'static str>,
+    binary: install::Binary,
+    path: Option<std::ffi::OsString>,
+    projects: Vec<Repository>,
+    scope: Scope,
+    pending: bool,
+}
+
 #[derive(Default)]
 struct Store {
-    drafts: Vec<(Draft, Agent)>,
+    drafts: VecDeque<Prepared>,
     runs: Vec<Run>,
-    seq: u64,
+    last_project: Option<(Scope, String)>,
+    revision: u64,
 }
 
 fn store() -> MutexGuard<'static, Store> {
@@ -996,59 +1018,103 @@ fn iso8601_utc(t: SystemTime) -> String {
     )
 }
 
-fn now_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default()
-}
-
-fn new_id(prefix: &str, store: &mut Store) -> String {
-    store.seq += 1;
-    format!("{prefix}-{}-{}", store.seq, now_ms())
+fn new_id(prefix: &str) -> String {
+    format!("{prefix}-{}", uuid::Uuid::new_v4())
 }
 
 fn touch(job: &mut Job) {
     job.updated_at = Some(iso8601_utc(SystemTime::now()));
 }
 
-/// Make a draft from spoken `text`. `hint` is Keebye's project guess (a
-/// folder); `cwd` the focused terminal's folder; `task_agent` the setting
-/// (see [`choose_agent`]). Nothing runs.
+const MAX_DRAFTS: usize = 32;
+const STALE: &str = "That draft is gone. Compose the task again.";
+
+pub fn scope(epoch: u64) -> Scope {
+    Scope {
+        epoch,
+        revision: store().revision,
+    }
+}
+
+pub fn last_project(scope: Scope) -> Option<String> {
+    store()
+        .last_project
+        .as_ref()
+        .filter(|(who, _)| *who == scope)
+        .map(|(_, project)| project.clone())
+}
+
+/// The dashboard can drain multiple voice drafts on opening. Pending and
+/// start share the same bounded queue, so no stale IDs or duplicate text.
+pub fn take_pending(scope: Scope) -> Option<Draft> {
+    let mut store = store();
+    let prepared = store
+        .drafts
+        .iter_mut()
+        .find(|p| p.scope == scope && p.pending)?;
+    prepared.pending = false;
+    Some(prepared.draft.clone())
+}
+
+/// Compose binds the CLI, permission ceiling, and native project choices.
+/// The webview selects from this snapshot. No agent process runs here.
 pub fn compose(
     text: &str,
     hint: Option<&str>,
-    cwd: Option<&Path>,
+    projects: &[Project],
     task_agent: &str,
+    scope: Scope,
+    pending: bool,
 ) -> Result<Draft, String> {
-    let i = installed();
+    prepare(
+        text,
+        hint,
+        projects,
+        task_agent,
+        scope,
+        pending,
+        installed(),
+    )
+}
+
+fn prepare(
+    text: &str,
+    hint: Option<&str>,
+    projects: &[Project],
+    task_agent: &str,
+    scope: Scope,
+    pending: bool,
+    i: install::Installed,
+) -> Result<Draft, String> {
+    let explicit = addressed_task(text).map(|(agent, _)| agent);
     let agent = choose_agent(
         text,
         i.claude.is_some(),
         i.codex.is_some(),
         preferred_agent(task_agent),
     )
-    .ok_or_else(|| {
-        let requested = addressed_task(text)
-            .map(|(agent, _)| agent)
-            .or_else(|| preferred_agent(task_agent));
-        match requested {
-            Some(agent) => format!(
-                "{} is unavailable. Choose a different agent or install it and try again.",
-                agent.label()
-            ),
-            None => "Connect Claude Code or Codex to run a coding task.".into(),
-        }
+    .ok_or_else(|| match explicit.or_else(|| preferred_agent(task_agent)) {
+        Some(agent) => format!(
+            "{} is unavailable. Choose a different agent or install it and try again.",
+            agent.label()
+        ),
+        None => "Connect Claude Code or Codex to run a coding task.".into(),
     })?;
+    let binary = match agent {
+        Agent::Claude => i.claude,
+        Agent::Codex => i.codex,
+    }
+    .ok_or_else(|| "The selected agent is unavailable.".to_string())?;
+    let projects: Vec<_> = projects
+        .iter()
+        .filter_map(|project| Repository::snapshot(Path::new(&project.id)))
+        .collect();
     let project = hint
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .or_else(|| cwd.and_then(git_root))
-        .map(|p| project_at(&p));
+        .and_then(|id| projects.iter().find(|p| p.dir.to_str() == Some(id)))
+        .map(|p| project_at(&p.dir));
     let task = strip_agent(text);
-    let mut store = store();
     let draft = Draft {
-        draft_id: new_id("d", &mut store),
+        draft_id: new_id("d"),
         project,
         specialist: Some(agent.label().to_string()),
         label: label_for(&task),
@@ -1056,125 +1122,171 @@ pub fn compose(
         task,
         question: None,
     };
-    store.drafts.retain(|(d, _)| d.draft_id != draft.draft_id);
-    if store.drafts.len() >= 32 {
-        store.drafts.remove(0);
+    let mut store = store();
+    if store.revision != scope.revision {
+        return Err(STALE.into());
     }
-    store.drafts.push((draft.clone(), agent));
+    if store.drafts.len() >= MAX_DRAFTS {
+        store.drafts.pop_front();
+    }
+    store.drafts.push_back(Prepared {
+        draft: draft.clone(),
+        agent,
+        preference: explicit
+            .is_none()
+            .then(|| normalized_task_agent(task_agent)),
+        binary,
+        path: i.path,
+        projects,
+        scope,
+        pending,
+    });
     Ok(draft)
 }
 
-/// Start a draft. `project_id` (a folder) and `task` override the draft's.
-/// Returns the job id and label.
-pub fn start(
-    draft_id: &str,
-    project_id: Option<&str>,
-    task: Option<&str>,
-) -> Result<(String, String), String> {
-    let (draft, agent) = store()
-        .drafts
-        .iter()
-        .find(|(d, _)| d.draft_id == draft_id)
-        .cloned()
-        .ok_or_else(|| "That draft is gone. Compose the task again.".to_string())?;
-    let dir = project_id
-        .map(PathBuf::from)
-        .or_else(|| draft.project.as_ref().map(|p| PathBuf::from(&p.id)))
-        .filter(|p| p.is_dir())
-        .ok_or_else(|| "Pick a project for this task".to_string())?;
-    // Agents only run inside a git repository: never in the home folder or /.
-    if git_root(&dir).is_none() {
-        return Err("Pick a project that is a git repository".to_string());
-    }
-    let prompt = task
-        .map(str::to_string)
-        .unwrap_or_else(|| draft.task.clone());
-    let label = if draft.label.is_empty() {
-        label_for(&prompt)
-    } else {
-        draft.label.clone()
-    };
-    let job_id = {
-        let mut store = store();
-        let id = new_id("j", &mut store);
-        let mut job = Job {
-            id: id.clone(),
-            label: label.clone(),
-            project: Some(project_at(&dir).name),
-            task: prompt.clone(),
-            state: JobState::Running,
-            verification: None,
-            question: None,
-            summary: Some(format!("Starting {}…", agent.label())),
-            updated_at: None,
-        };
-        touch(&mut job);
-        let mut run = Run {
-            job,
-            agent,
-            dir: dir.clone(),
-            autonomy: draft.autonomy.clone(),
-            session: None,
-            pid: None,
-            cancelled: false,
-            generation: 0,
-            alive: false,
-            activity: VecDeque::new(),
-            next_seq: 0,
-        };
-        run.info(format!(
-            "Started {} in {}",
-            agent.label(),
-            project_at(&dir).name
-        ));
-        if store.runs.len() >= MAX_JOBS {
-            // Make room by forgetting the oldest settled task; a running one
-            // is never dropped (its process would keep going untracked).
-            match store
-                .runs
-                .iter()
-                .rposition(|r| !r.job.state.is_active() && !r.alive)
-            {
-                Some(oldest) => {
-                    store.runs.remove(oldest);
-                }
-                None => {
-                    return Err(format!(
-                        "{MAX_JOBS} tasks are still running. Cancel one first."
-                    ))
-                }
-            }
+/// A user can always lower a task to read-only. Changing the prompt, the
+/// preferred agent or a later reply never raises the reviewed permissions.
+pub struct Start<'a> {
+    pub draft_id: &'a str,
+    pub project_id: &'a str,
+    pub task: Option<&'a str>,
+    pub task_agent: &'a str,
+    pub autonomy: Option<&'a str>,
+    pub confirmed: bool,
+    pub cap: &'a str,
+}
+
+impl Start<'_> {
+    fn level(&self, draft: &Draft) -> Result<&'static str, String> {
+        match (self.autonomy, draft.autonomy.as_str()) {
+            (Some("read"), _) | (None, "read") => return Ok("read"),
+            (Some("edit") | None, "edit" | "edit_pr") => {}
+            _ => return Err("Choose read-only or compose a new edit task.".into()),
         }
-        store.drafts.retain(|(d, _)| d.draft_id != draft_id);
-        store.runs.insert(0, run);
-        id
+        let prompt = self.task.unwrap_or(&draft.task);
+        if !self.confirmed
+            && (!matches!(self.cap, "edit" | "edit_pr")
+                || draft.autonomy == "edit_pr"
+                || guess_autonomy(prompt) == "edit_pr")
+        {
+            return Err("This task goes beyond your limit. Confirm it to start.".into());
+        }
+        // Legacy edit_pr requests never confer publication rights.
+        Ok("edit")
+    }
+}
+
+/// Validate filesystem identity without blocking cancellation, then claim
+/// the draft and register its job under a single lock before spawning.
+fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String), String> {
+    let matches = |p: &Prepared| p.draft.draft_id == request.draft_id && p.scope == scope;
+    let (project, level, prompt) = {
+        let store = store();
+        let prepared = store.drafts.iter().find(|p| matches(p)).ok_or(STALE)?;
+        if prepared
+            .preference
+            .is_some_and(|p| p != normalized_task_agent(request.task_agent))
+        {
+            return Err("Your coding agent changed. Review a new draft before starting.".into());
+        }
+        let level = request.level(&prepared.draft)?;
+        let prompt = request.task.unwrap_or(&prepared.draft.task).trim();
+        if prompt.is_empty() || prompt.contains('\0') {
+            return Err("Describe the task before continuing.".into());
+        }
+        if addressed_task(prompt).is_some_and(|(agent, _)| agent != prepared.agent) {
+            return Err("The task names another agent. Compose it again to switch.".into());
+        }
+        let project = prepared
+            .projects
+            .iter()
+            .find(|repo| repo.dir.to_str() == Some(request.project_id))
+            .ok_or("Choose a project from this draft's project list.")?;
+        (project.clone(), level, prompt.to_owned())
     };
+    project.check()?;
+    let label = label_for(&prompt);
+    let mut store = store();
+    let index = store.drafts.iter().position(matches).ok_or(STALE)?;
+    if store.runs.len() >= MAX_JOBS {
+        let oldest = store
+            .runs
+            .iter()
+            .rposition(|r| !r.job.state.is_active() && !r.alive)
+            .ok_or_else(|| format!("{MAX_JOBS} tasks are still running. Cancel one first."))?;
+        store.runs.remove(oldest);
+    }
+    let prepared = store.drafts.remove(index).ok_or(STALE)?;
+    let id = new_id("j");
+    let agent = prepared.agent;
+    let name = project_at(&project.dir).name;
+    let mut job = Job {
+        id: id.clone(),
+        label: label.clone(),
+        project: Some(name.clone()),
+        task: prompt.clone(),
+        state: JobState::Running,
+        verification: None,
+        question: None,
+        summary: Some(format!("Starting {}…", agent.label())),
+        updated_at: None,
+    };
+    touch(&mut job);
+    let mut run = Run {
+        job,
+        agent,
+        project,
+        binary: prepared.binary,
+        path: prepared.path,
+        scope,
+        autonomy: level.into(),
+        session: None,
+        pid: None,
+        cancelled: false,
+        generation: 0,
+        alive: true,
+        activity: VecDeque::new(),
+        next_seq: 0,
+    };
+    run.info(format!("Started {} in {}", agent.label(), name));
+    store.last_project = Some((scope, request.project_id.to_owned()));
+    store.runs.insert(0, run);
+    Ok((id, label, prompt))
+}
+
+pub fn start(scope: Scope, request: Start<'_>) -> Result<(String, String), String> {
+    let (job_id, label, prompt) = reserve(scope, request)?;
     launch(&job_id, &prompt)?;
     Ok((job_id, label))
 }
 
 /// Jobs, newest first.
-pub fn jobs() -> Vec<Job> {
-    store().runs.iter().map(|r| r.job.clone()).collect()
-}
-
-pub fn job(job_id: &str) -> Result<Job, String> {
+pub fn jobs(scope: Scope) -> Vec<Job> {
     store()
         .runs
         .iter()
-        .find(|r| r.job.id == job_id)
+        .filter(|r| r.scope == scope)
+        .map(|r| r.job.clone())
+        .collect()
+}
+
+fn job(scope: Scope, job_id: &str) -> Result<Job, String> {
+    store()
+        .runs
+        .iter()
+        .find(|r| r.scope == scope && r.job.id == job_id)
         .map(|r| r.job.clone())
         .ok_or_else(|| "That task can't be found".to_string())
 }
 
 /// A job's activity lines with `seq >= since`, the `seq` to ask for next,
 /// and whether the job is still running.
-pub fn activity(job_id: &str, since: u32) -> Result<ActivityPage, String> {
+pub fn activity(scope: Scope, job_id: &str, since: u32) -> Result<ActivityPage, String> {
     let store = store();
     let run = store
         .runs
         .iter()
-        .find(|r| r.job.id == job_id)
+        .find(|r| r.scope == scope && r.job.id == job_id)
         .ok_or_else(|| "That task can't be found".to_string())?;
     Ok(page_of(
         &run.activity,
@@ -1220,18 +1332,17 @@ fn agents_info_for(task_agent: &str, claude: bool, codex: bool) -> AgentsInfo {
 }
 
 /// Answer a job: the same conversation continues with `text`, at the level
-/// the task was started with. An answer never raises what a task may do;
-/// `_cap` is kept for the caller's signature.
-pub fn respond(job_id: &str, text: &str, _cap: &str) -> Result<Job, String> {
+/// the task was started with. Only a task waiting for an answer can resume.
+pub fn respond(scope: Scope, job_id: &str, text: &str) -> Result<Job, String> {
     {
         let mut store = store();
         let run = store
             .runs
             .iter_mut()
-            .find(|r| r.job.id == job_id)
+            .find(|r| r.scope == scope && r.job.id == job_id)
             .ok_or_else(|| "That task can't be found".to_string())?;
-        if run.job.state == JobState::Running {
-            return Err("The agent is still working. Answer when it asks.".to_string());
+        if run.job.state != JobState::NeedsYou {
+            return Err("Answer only when the agent asks a question.".to_string());
         }
         if run.session.is_none() {
             return Err("This task can't be continued: the agent never started it".to_string());
@@ -1240,6 +1351,8 @@ pub fn respond(job_id: &str, text: &str, _cap: &str) -> Result<Job, String> {
             return Err("The last run is still stopping. Try again in a moment.".to_string());
         }
         run.job.state = JobState::Running;
+        run.job.verification = None;
+        run.alive = true;
         run.job.question = None;
         run.job.summary = Some("Continuing with your answer…".to_string());
         run.cancelled = false;
@@ -1247,17 +1360,17 @@ pub fn respond(job_id: &str, text: &str, _cap: &str) -> Result<Job, String> {
         touch(&mut run.job);
     }
     launch(job_id, text)?;
-    job(job_id)
+    job(scope, job_id)
 }
 
 /// Stop a job's agent. Idempotent.
-pub fn cancel(job_id: &str) -> Result<Job, String> {
+pub fn cancel(scope: Scope, job_id: &str) -> Result<Job, String> {
     let pid = {
         let mut store = store();
         let run = store
             .runs
             .iter_mut()
-            .find(|r| r.job.id == job_id)
+            .find(|r| r.scope == scope && r.job.id == job_id)
             .ok_or_else(|| "That task can't be found".to_string())?;
         if run.job.state.is_active() {
             run.cancelled = true;
@@ -1272,7 +1385,22 @@ pub fn cancel(job_id: &str) -> Result<Job, String> {
         // The CLI's own children (shells, test runners) are in its group.
         kill_group(pid);
     }
-    job(job_id)
+    job(scope, job_id)
+}
+
+/// Abort all children and forget account-bound data. Incrementing the
+/// revision also invalidates an in-flight compose before it can enqueue.
+pub fn revoke() {
+    let runs = {
+        let mut store = store();
+        store.revision = store.revision.wrapping_add(1);
+        store.drafts.clear();
+        store.last_project = None;
+        std::mem::take(&mut store.runs)
+    };
+    for pid in runs.into_iter().filter_map(|run| run.pid) {
+        kill_group(pid);
+    }
 }
 
 mod command;
@@ -1337,16 +1465,7 @@ fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
             .ok_or_else(|| "That task can't be found".to_string())?;
         run.generation += 1;
         let generation = run.generation;
-        let i = installed();
-        let binary = match run.agent {
-            Agent::Claude => i.claude.clone(),
-            Agent::Codex => i.codex.clone(),
-        }
-        .ok_or_else(|| format!("{} is not installed", run.agent.label()))?;
-        let mut command = command::command_for(run, &binary)?;
-        if let Some(path) = i.path {
-            command.env("PATH", path);
-        }
+        let command = command::command_for(run, &run.binary)?;
         (
             command,
             run.agent,
@@ -1364,7 +1483,7 @@ fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
         why
     })?;
     let pid = child.id();
-    let mut cancelled_meanwhile = false;
+    let mut cancelled_meanwhile = true;
     update_run(job_id, generation, |run| {
         run.pid = Some(pid);
         run.alive = true;
@@ -1382,7 +1501,7 @@ fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
         .runs
         .iter()
         .find(|r| r.job.id == job_id)
-        .map(|r| r.dir.clone())
+        .map(|r| r.project.dir.clone())
         .unwrap_or_default();
     std::thread::Builder::new()
         .name("keebye-agent-run".into())
@@ -1487,6 +1606,9 @@ fn launch(job_id: &str, prompt: &str) -> Result<(), String> {
         .map_err(|e| format!("Couldn't follow the agent: {e}"))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod runner_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1920,7 +2042,10 @@ mod tests {
                 updated_at: None,
             },
             agent: Agent::Codex,
-            dir: dir(),
+            project: Repository::fixture(dir()),
+            binary: install::Binary::native("fixture".into()),
+            path: None,
+            scope: scope(0),
             autonomy: "edit".into(),
             session: None,
             pid: None,

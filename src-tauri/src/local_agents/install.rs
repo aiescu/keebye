@@ -95,6 +95,21 @@ fn locate(name: &str, paths: &[PathBuf]) -> Option<Binary> {
     None
 }
 
+/// Resolve the executable before setting the new current directory. Never
+/// search the selected repository for a program named git or git.exe.
+pub(super) fn git() -> Option<Binary> {
+    let mut paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    #[cfg(target_os = "macos")]
+    paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+    #[cfg(windows)]
+    if let Some(program_files) = std::env::var_os("ProgramFiles") {
+        paths.push(PathBuf::from(program_files).join("Git/cmd"));
+    }
+    locate("git", &paths)
+}
+
 /// Finder starts apps with a minimal PATH. Include known CLI locations and
 /// the desktop app's packaged CLI. A fresh lookup also sees new installations.
 pub(super) fn installed() -> Installed {

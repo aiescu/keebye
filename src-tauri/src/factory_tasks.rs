@@ -15,7 +15,6 @@ const MAX_TEXT_CHARS: usize = 4000;
 const JOBS_LIMIT: usize = 20;
 const POLL_EVERY: Duration = Duration::from_secs(2);
 const DASHBOARD: &str = "settings";
-const REMEMBERED_DRAFTS: usize = 32;
 const WRONG_WINDOW: &str = "Tasks can only be worked from the Keebye dashboard";
 const TURNED_OFF: &str = "Turn on Factory in Keebye to start a coding task.";
 
@@ -32,7 +31,7 @@ pub fn admit(caller: &str, tasks_on: bool, needs_tasks_on: bool) -> Result<(), S
 }
 
 /// What a Free account is told when it tries to start or answer work.
-pub const TASKS_NEED_PRO: &str = "Coding tasks need a Keebye trial or Keebye Pro.";
+pub const TASKS_NEED_PRO: &str = "Coding tasks need Keebye Pro.";
 
 /// [`admit`] for the commands that start or answer work (`tasks_compose`,
 /// `tasks_start`, `tasks_respond`): voice tasks on, and a Pro account
@@ -53,14 +52,34 @@ fn gate(app: &AppHandle, webview: &tauri::Webview, needs_tasks_on: bool) -> Resu
 }
 
 /// [`admit_work`] for a command invoked through `webview`.
-fn gate_work(app: &AppHandle, webview: &tauri::Webview) -> Result<(), String> {
-    admit_work(webview.label(), feature_on(app), ai_factory_pro(app))
+fn gate_work(app: &AppHandle, webview: &tauri::Webview) -> Result<local_agents::Scope, String> {
+    let scope = work_scope(app);
+    admit_work(webview.label(), feature_on(app), scope.is_some())?;
+    scope.ok_or_else(|| TASKS_NEED_PRO.into())
 }
 
-/// The `aiFactory` capability of the signed-in account.
+/// Snapshot only a generation. Never hand a credential to an agent or webview.
+fn signed_in(app: &AppHandle) -> Option<local_agents::Scope> {
+    app.try_state::<crate::auth::AuthState>()?
+        .task_session_epoch()
+        .map(local_agents::scope)
+}
+
+fn work_scope(app: &AppHandle) -> Option<local_agents::Scope> {
+    let scope = signed_in(app)?;
+    let auth = app.try_state::<crate::auth::AuthState>()?;
+    (auth.capabilities().ai_factory && signed_in(app) == Some(scope)).then_some(scope)
+}
+
 pub fn ai_factory_pro(app: &AppHandle) -> bool {
-    app.try_state::<crate::auth::AuthState>()
-        .is_some_and(|auth| auth.capabilities().ai_factory)
+    work_scope(app).is_some()
+}
+
+/// Called on sign-out, feature disable and app exit. A new enabled period
+/// never inherits pending drafts, project history or agent conversations.
+pub fn revoke(app: &AppHandle) {
+    local_agents::revoke();
+    let _ = app.emit("tasks-changed", ());
 }
 
 /// Bound the dashboard snapshot.
@@ -101,22 +120,35 @@ pub fn validate_task_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn compose_with_hint(
+fn composed(draft: Draft) -> Composed {
+    let hint = draft.project.as_ref().map(|project| project.id.clone());
+    Composed { draft, hint }
+}
+
+fn compose_with_hint(
     text: &str,
     cwd: Option<&Path>,
-    last: Option<&str>,
     task_agent: &str,
+    scope: local_agents::Scope,
+    pending: bool,
 ) -> Result<Composed, String> {
     validate_task_text(text)?;
     let mut projects = local_agents::projects();
-    if let Some(here) = cwd.and_then(local_agents::terminal_project) {
+    let here = cwd.and_then(local_agents::terminal_project);
+    if let Some(here) = &here {
         if !projects.iter().any(|p| p.id == here.id) {
-            projects.push(here);
+            projects.push(here.clone());
         }
     }
-    let hint = tasks::project_hint(text, &projects, cwd, last);
-    let draft = local_agents::compose(text, hint.as_deref(), cwd, task_agent)?;
-    Ok(Composed { draft, hint })
+    let task = local_agents::strip_agent(text);
+    // An explicitly named project wins, then the actual terminal checkout
+    // (including linked worktrees with duplicate names), then the last choice.
+    let last = local_agents::last_project(scope);
+    let hint = tasks::project_hint(&task, &projects, None, None)
+        .or_else(|| here.map(|project| project.id))
+        .or_else(|| tasks::project_hint(&task, &projects, cwd, last.as_deref()));
+    local_agents::compose(text, hint.as_deref(), &projects, task_agent, scope, pending)
+        .map(composed)
 }
 
 #[derive(Default)]
@@ -127,81 +159,15 @@ struct Poller {
     kicked: bool,
 }
 
-/// Voice-tasks state shared by the commands, the gesture and the poller.
-/// Managed by Tauri next to `AppState`; holds no token and no task text
-/// beyond a draft waiting for the dashboard.
+/// Native drafts and jobs share a single lock in the runner. Only polling
+/// coordination is kept on the dashboard side.
 #[derive(Default)]
 pub struct TasksState {
-    /// The project of the last task started, for the next hint.
-    last_project: Mutex<Option<String>>,
-    /// Recent drafts and the project selected for each.
-    drafts: Mutex<Vec<(String, Option<String>)>>,
-    /// How much each recent draft would do, for the limit check at start.
-    levels: Mutex<Vec<(String, String)>>,
-    /// A gesture's draft the dashboard has not been shown yet.
-    pending: Mutex<Option<Composed>>,
     poller: Mutex<Poller>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-impl TasksState {
-    fn last_project(&self) -> Option<String> {
-        lock(&self.last_project).clone()
-    }
-
-    fn remember_draft(&self, draft: &Draft) {
-        let mut drafts = lock(&self.drafts);
-        drafts.retain(|(id, _)| *id != draft.draft_id);
-        if drafts.len() >= REMEMBERED_DRAFTS {
-            drafts.remove(0);
-        }
-        drafts.push((
-            draft.draft_id.clone(),
-            draft.project.as_ref().map(|p| p.id.clone()),
-        ));
-        let mut levels = lock(&self.levels);
-        levels.retain(|(id, _)| *id != draft.draft_id);
-        if levels.len() >= REMEMBERED_DRAFTS {
-            levels.remove(0);
-        }
-        levels.push((draft.draft_id.clone(), draft.autonomy.clone()));
-    }
-
-    /// A draft was started: its project (or the override) is the last used.
-    fn record_start(&self, draft_id: &str, project_override: Option<&str>) {
-        let mut drafts = lock(&self.drafts);
-        let drafted = drafts
-            .iter()
-            .position(|(id, _)| id == draft_id)
-            .and_then(|i| drafts.remove(i).1);
-        if let Some(project) = project_override.map(str::to_string).or(drafted) {
-            *lock(&self.last_project) = Some(project);
-        }
-    }
-
-    /// Whether starting `draft_id` under `cap` needs the user's second
-    /// confirmation. A draft Keebye no longer remembers is treated as doing
-    /// the most a task can, so forgetting never lowers the bar.
-    fn beyond_limit(&self, draft_id: &str, cap: &str) -> bool {
-        let level = lock(&self.levels)
-            .iter()
-            .find(|(id, _)| id == draft_id)
-            .map(|(_, level)| level.clone())
-            .unwrap_or_else(|| "edit_pr".to_string());
-        tasks::needs_second_confirmation(&level, cap)
-    }
-
-    fn take_pending(&self) -> Option<Composed> {
-        lock(&self.pending).take()
-    }
-}
-
-fn state(app: &AppHandle) -> Result<tauri::State<'_, TasksState>, String> {
-    app.try_state::<TasksState>()
-        .ok_or_else(|| "Keebye is still starting — try again".to_string())
 }
 
 /// The `task_agent` setting; `"auto"` before the app state exists.
@@ -220,16 +186,15 @@ fn feature_on(app: &AppHandle) -> bool {
 /// Store first, then notify. A newly opened webview also checks the slot after
 /// it registers its listener, so no timeout or broadcast of the task is needed.
 pub fn draft_from_gesture(app: &AppHandle, text: &str) -> Result<String, String> {
-    let state = state(app)?;
+    let scope = work_scope(app).ok_or(TASKS_NEED_PRO)?;
+    if !feature_on(app) {
+        return Err(TURNED_OFF.into());
+    }
     let cwd = crate::terminal::focused_cwd();
-    let composed = compose_with_hint(
-        text,
-        cwd.as_deref(),
-        state.last_project().as_deref(),
-        &task_agent(app),
-    )?;
-    state.remember_draft(&composed.draft);
-    *lock(&state.pending) = Some(composed);
+    compose_with_hint(text, cwd.as_deref(), &task_agent(app), scope, true)?;
+    if !feature_on(app) || work_scope(app) != Some(scope) {
+        return Err("The session changed. Dictate a new task.".into());
+    }
     crate::windows::show_settings_deferred(app);
     let _ = app.emit_to(DASHBOARD, "task-draft-ready", ());
     Ok("Review your task in Keebye".into())
@@ -269,7 +234,12 @@ fn poll(app: &AppHandle) {
 
     loop {
         lock(&state.poller).kicked = false;
-        let jobs = local_agents::jobs();
+        let jobs = if let Some(scope) = work_scope(app).filter(|_| feature_on(app)) {
+            local_agents::jobs(scope)
+        } else {
+            revoke(app);
+            Vec::new()
+        };
         if seen.as_ref().is_none_or(|before| *before != jobs) {
             let _ = app.emit_to(DASHBOARD, "tasks-changed", ());
         }
@@ -315,16 +285,14 @@ pub async fn tasks_projects(
 pub async fn tasks_compose(
     app: AppHandle,
     webview: tauri::Webview,
-    state: tauri::State<'_, TasksState>,
     text: String,
 ) -> Result<Composed, String> {
-    gate_work(&app, &webview)?;
-    // The dashboard is usually in front when it calls this, so there is
-    // rarely a terminal to read; the last project carries the hint then.
+    let scope = gate_work(&app, &webview)?;
     let cwd = crate::terminal::focused_cwd();
-    let last = state.last_project();
-    let composed = compose_with_hint(&text, cwd.as_deref(), last.as_deref(), &task_agent(&app))?;
-    state.remember_draft(&composed.draft);
+    let composed = compose_with_hint(&text, cwd.as_deref(), &task_agent(&app), scope, false)?;
+    if gate_work(&app, &webview)? != scope {
+        return Err("The session changed. Compose a new task.".into());
+    }
     Ok(composed)
 }
 
@@ -333,28 +301,35 @@ pub async fn tasks_compose(
 pub async fn tasks_start(
     app: AppHandle,
     webview: tauri::Webview,
-    state: tauri::State<'_, TasksState>,
     draft_id: String,
     project_id: Option<String>,
     task: Option<String>,
     confirmed: Option<bool>,
+    autonomy: Option<String>,
 ) -> Result<Started, String> {
-    gate_work(&app, &webview)?;
-    // The dashboard asks twice for a task above the user's limit. The rule is
-    // checked here as well, so nothing that can call this command skips it.
+    let scope = gate_work(&app, &webview)?;
     let cap = app
         .try_state::<crate::app_state::AppState>()
         .map(|s| s.task_autonomy_cap())
         .unwrap_or_else(|| "read".to_string());
-    if state.beyond_limit(&draft_id, &cap) && confirmed != Some(true) {
-        return Err("This task goes beyond your limit. Confirm it to start.".to_string());
-    }
     if let Some(text) = &task {
         validate_task_text(text)?;
     }
-    let (job_id, label) = local_agents::start(&draft_id, project_id.as_deref(), task.as_deref())?;
+    let (job_id, label) = local_agents::start(
+        scope,
+        local_agents::Start {
+            draft_id: &draft_id,
+            project_id: project_id
+                .as_deref()
+                .ok_or("Pick a project for this task.")?,
+            task: task.as_deref(),
+            task_agent: &task_agent(&app),
+            autonomy: autonomy.as_deref(),
+            confirmed: confirmed.unwrap_or(false),
+            cap: &cap,
+        },
+    )?;
     let started = Started { job_id, label };
-    state.record_start(&draft_id, project_id.as_deref());
     kick_poller(&app);
     Ok(started)
 }
@@ -363,7 +338,7 @@ pub async fn tasks_start(
 #[tauri::command]
 pub async fn tasks_list(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Job>, String> {
     gate(&app, &webview, false)?;
-    let jobs = kept_jobs(local_agents::jobs());
+    let jobs = kept_jobs(signed_in(&app).map(local_agents::jobs).unwrap_or_default());
     if tasks::should_poll(&jobs) {
         kick_poller(&app);
     }
@@ -378,13 +353,9 @@ pub async fn tasks_respond(
     job_id: String,
     text: String,
 ) -> Result<Job, String> {
-    gate_work(&app, &webview)?;
-    let cap = app
-        .try_state::<crate::app_state::AppState>()
-        .map(|s| s.task_autonomy_cap())
-        .unwrap_or_else(|| "read".to_string());
+    let scope = gate_work(&app, &webview)?;
     validate_task_text(&text)?;
-    let job = local_agents::respond(&job_id, &text, &cap)?;
+    let job = local_agents::respond(scope, &job_id, &text)?;
     kick_poller(&app);
     Ok(job)
 }
@@ -397,7 +368,9 @@ pub async fn tasks_cancel(
     job_id: String,
 ) -> Result<Job, String> {
     gate(&app, &webview, false)?;
-    local_agents::cancel(&job_id)
+    let job = local_agents::cancel(signed_in(&app).ok_or("Sign in to see this task.")?, &job_id)?;
+    let _ = app.emit("tasks-changed", ());
+    Ok(job)
 }
 
 /// What a task's agent has been doing: the activity lines with
@@ -410,7 +383,11 @@ pub fn tasks_activity(
     since: u32,
 ) -> Result<ActivityPage, String> {
     gate(&app, &webview, true)?;
-    local_agents::activity(&job_id, since)
+    local_agents::activity(
+        signed_in(&app).ok_or("Sign in to see this task.")?,
+        &job_id,
+        since,
+    )
 }
 
 /// Which coding agents are installed, the `task_agent` setting, and which
@@ -429,10 +406,9 @@ pub async fn tasks_agents(app: AppHandle, webview: tauri::Webview) -> Result<Age
 pub fn tasks_pending_draft(
     app: AppHandle,
     webview: tauri::Webview,
-    state: tauri::State<'_, TasksState>,
 ) -> Result<Option<Composed>, String> {
-    gate(&app, &webview, true)?;
-    Ok(state.take_pending())
+    let scope = gate_work(&app, &webview)?;
+    Ok(local_agents::take_pending(scope).map(composed))
 }
 #[cfg(test)]
 mod tests {
@@ -526,56 +502,6 @@ mod tests {
             autonomy: "edit".to_string(),
             question: None,
         }
-    }
-
-    #[test]
-    fn starting_a_draft_records_its_project_as_last_used() {
-        let state = TasksState::default();
-        assert_eq!(state.last_project(), None);
-        state.remember_draft(&draft("d1", Some("keebye")));
-        state.remember_draft(&draft("d2", None));
-        state.record_start("d2", None);
-        assert_eq!(state.last_project(), None, "no project selected");
-        state.record_start("d1", None);
-        assert_eq!(state.last_project().as_deref(), Some("keebye"));
-        state.record_start("unknown", None);
-        assert_eq!(state.last_project().as_deref(), Some("keebye"));
-        state.record_start("d3", Some("geek-bye"));
-        assert_eq!(state.last_project().as_deref(), Some("geek-bye"));
-    }
-
-    #[test]
-    fn a_draft_above_the_limit_or_forgotten_needs_confirmation() {
-        let state = TasksState::default();
-        state.remember_draft(&draft("d1", None)); // autonomy "edit"
-        assert!(state.beyond_limit("d1", "read"));
-        assert!(!state.beyond_limit("d1", "edit"));
-        assert!(!state.beyond_limit("d1", "edit_pr"));
-        // Never seen: treated as the most a task can do.
-        assert!(state.beyond_limit("gone", "edit"));
-        assert!(!state.beyond_limit("gone", "edit_pr"));
-    }
-
-    #[test]
-    fn remembered_drafts_are_bounded() {
-        let state = TasksState::default();
-        for i in 0..REMEMBERED_DRAFTS + 5 {
-            state.remember_draft(&draft(&format!("d{i}"), Some("p")));
-        }
-        assert_eq!(lock(&state.drafts).len(), REMEMBERED_DRAFTS);
-        state.record_start("d0", None);
-        assert_eq!(state.last_project(), None, "the oldest draft was dropped");
-    }
-
-    #[test]
-    fn a_pending_draft_is_taken_once() {
-        let state = TasksState::default();
-        *lock(&state.pending) = Some(Composed {
-            draft: draft("d1", None),
-            hint: None,
-        });
-        assert!(state.take_pending().is_some());
-        assert!(state.take_pending().is_none());
     }
 
     #[test]

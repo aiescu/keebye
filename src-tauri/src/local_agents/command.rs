@@ -106,7 +106,10 @@ pub(super) fn command_for(run: &Run, binary: &Binary) -> Result<Command, String>
             }
         }
     }
-    cmd.current_dir(&run.dir)
+    if let Some(path) = &run.path {
+        cmd.env("PATH", path);
+    }
+    cmd.current_dir(&run.project.dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
