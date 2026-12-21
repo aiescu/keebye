@@ -1,13 +1,10 @@
 //! Exercise the real clipboard in one serial, runner-only transaction.
 
 use super::*;
+use crate::windows_factory_ci_fixture as fixture;
 use anyhow::Context;
 use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_PASTE};
-
-mod fixture {
-    include!("../windows_factory_ci_fixture.rs");
-}
 
 const PRIOR: &str = "Keebye test • Iași\r\n🎙";
 const DRAFT: &str = "Revizuiește modificările din fișier.";

@@ -32,6 +32,8 @@ pub mod terminal;
 pub mod tray;
 pub mod updater;
 pub mod windows;
+#[cfg(all(test, target_os = "windows"))]
+mod windows_factory_ci_fixture;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

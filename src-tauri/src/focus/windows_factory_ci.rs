@@ -1,6 +1,7 @@
 //! Exercise password and editor metadata using only controls owned by this test.
 
 use super::*;
+use crate::windows_factory_ci_fixture as fixture;
 use anyhow::{ensure, Result};
 use windows::core::{w, BSTR};
 use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, REGDB_E_CLASSNOTREG};
@@ -10,10 +11,6 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, PeekMessageW, SetWindowTextW, ES_READONLY, MSG, PM_REMOVE,
 };
-
-mod fixture {
-    include!("../windows_factory_ci_fixture.rs");
-}
 
 const UPDATED: &str = "Keebye · dictare locală";
 
