@@ -25,7 +25,7 @@ jobs:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       KEEBYE_DEV_PROFILE: windows-test
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check build prerequisites
@@ -63,6 +63,8 @@ jobs:
           cargo test --locked -p keebye --lib --tests --no-fail-fast -- --test-threads=2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked -p keebye --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p keebye --example live_bench --example stt_eval
       - name: Exercise paste and editor safeguards in disposable Windows controls
         if: ${{ !cancelled() }}
         timeout-minutes: 3
@@ -82,3 +84,10 @@ jobs:
           $env:KEEBYE_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'december'
           $env:KEEBYE_CANARY_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary'
           cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1
+      - name: Validate unsigned Windows installers and first launch
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          ./scripts/build-windows.ps1 -Dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/check-windows-package.ps1
