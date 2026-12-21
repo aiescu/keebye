@@ -3,10 +3,15 @@
 use super::*;
 use objc2::rc::autoreleasepool;
 
+// Also serialize the fixture's direct AppKit setup, simulated external
+// writes and cleanup. Production operations already hold PB_LOCK.
+static FIXTURE_LOCK: Mutex<()> = Mutex::new(());
+
 struct PrivateBoard(Retained<NSPasteboard>);
 
 impl Drop for PrivateBoard {
     fn drop(&mut self) {
+        let _serial = FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: -releaseGlobally is a no-argument, void NSPasteboard
         // method. Only this fixture owns this unique name. The generated
         // bindings omit the method due to its oneway annotation.
@@ -25,6 +30,7 @@ pub(super) fn clipboard() -> Retained<NSPasteboard> {
 }
 
 fn with_board(test: impl FnOnce(&NSPasteboard) + std::panic::UnwindSafe) {
+    let _serial = FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     autoreleasepool(|_| {
         let board = clipboard();
         board.clearContents();
@@ -248,5 +254,71 @@ fn the_draft_limit_is_shared_by_all_items_and_representations() {
         assert!(draft_snapshot().is_none());
         assert_eq!(board.changeCount(), count);
         assert_eq!(board.pasteboardItems().unwrap().count(), 2);
+    });
+}
+
+#[test]
+fn failed_draft_publication_rolls_back_empty_or_tagged_writes() {
+    with_board(|board| {
+        put(
+            board,
+            &[&[
+                (UTTI_PLAIN_TEXT, b"prior"),
+                ("public.html", b"<b>prior</b>"),
+            ]],
+        );
+        for partially_published in [false, true] {
+            let before = draft_snapshot().unwrap();
+            let failed = write(TEXT, Some(&before), |pb, objects| {
+                if partially_published {
+                    assert!(pb.writeObjects(objects));
+                }
+                false
+            });
+            assert!(failed.is_err());
+            assert_eq!(snapshot().items, before.items);
+            assert!(draft_snapshot().is_some());
+        }
+    });
+}
+
+#[test]
+fn failed_publication_cannot_erase_a_new_copy_or_in_place_replacement() {
+    with_board(|_| {
+        for same_generation in [false, true] {
+            set_plain_text("prior");
+            let before = draft_snapshot().unwrap();
+            let failed = write(TEXT, Some(&before), |pb, objects| {
+                if same_generation {
+                    assert!(pb.writeObjects(objects));
+                    replace_bytes(pb, UTTI_PLAIN_TEXT, b"new copy");
+                } else {
+                    put(pb, &[&[(UTTI_PLAIN_TEXT, b"new copy")]]);
+                }
+                false
+            });
+            assert!(failed.is_err());
+            assert_eq!(read_plain_text().as_deref(), Some("new copy"));
+        }
+    });
+}
+
+#[test]
+fn invalid_inputs_and_unrestorable_items_do_not_clear_the_board() {
+    with_board(|board| {
+        set_plain_text("prior");
+        let before = draft_snapshot().unwrap();
+        assert!(write_draft("unsafe\0text", &before).is_err());
+        assert!(write_draft(&"x".repeat(MAX_DRAFT_BYTES + 1), &before).is_err());
+        assert_eq!(read_plain_text().as_deref(), Some("prior"));
+        let session = write_draft(TEXT, &before).unwrap();
+        let invalid = PasteboardSnapshot {
+            items: vec![vec![]],
+            draft_count: None,
+        };
+        assert!(!restore_if_owned(&invalid, &session));
+        assert_eq!(board.changeCount(), session.change_count);
+        assert!(owns_write(&session));
+        assert!(restore_if_owned(&before, &session));
     });
 }
