@@ -174,6 +174,8 @@ llama-cpp-2 = { version = "0.1.151", default-features = false }
 # Keep the app's Windows bindings aligned with Tauri's windows 0.61 stack.
 windows = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Storage_Packaging_Appx",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",

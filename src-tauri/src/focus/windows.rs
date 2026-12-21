@@ -2,11 +2,16 @@
 //! Automation. A dedicated COM worker queries only control metadata before
 //! insertion, with a bounded wait if a provider is unresponsive.
 
+use std::cell::Cell;
 use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 
-use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::core::{BOOL, HSTRING, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WIN32_ERROR};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Storage::Packaging::Appx::{
+    GetPackageFamilyName, GetPackageFullName, GetPackagePathByFullName,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -15,9 +20,11 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
 use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2, UIA_IsPasswordPropertyId};
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId,
-    ES_PASSWORD, GUITHREADINFO, GWL_STYLE,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowLongW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ES_PASSWORD,
+    GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 fn process_id(hwnd: HWND) -> Option<u32> {
@@ -62,6 +69,143 @@ fn exe_name(pid: u32) -> Option<String> {
 
 pub fn frontmost_bundle_id() -> Option<String> {
     exe_name(process_id(unsafe { GetForegroundWindow() })?)
+}
+
+// AppModel supplies both the package family (including publisher ID) and
+// the registered install root. A renamed binary or packaged CLI helper must
+// never qualify as a desktop destination.
+fn desktop_identity(path: &str, root: &str, family: &str, requested: &[&str]) -> bool {
+    let exe = path.rsplit('\\').next().unwrap_or_default();
+    if root.as_bytes().get(1..3) != Some(b":\\")
+        || !requested.iter().any(|name| exe.eq_ignore_ascii_case(name))
+        || !path.eq_ignore_ascii_case(&format!(r"{}\app\{}", root.trim_end_matches('\\'), exe))
+    {
+        return false;
+    }
+    let is_openai = |name: &str| {
+        name.eq_ignore_ascii_case("ChatGPT.exe") || name.eq_ignore_ascii_case("Codex.exe")
+    };
+    if exe.eq_ignore_ascii_case("Claude.exe") {
+        return requested.iter().all(|name| exe.eq_ignore_ascii_case(name))
+            && family.eq_ignore_ascii_case("Claude_pzs8sxrjxfjjc");
+    }
+    requested.iter().all(|name| is_openai(name))
+        && (family.eq_ignore_ascii_case("OpenAI.Codex_2p2nqsd0c76g0")
+            || (exe.eq_ignore_ascii_case("ChatGPT.exe")
+                && family.eq_ignore_ascii_case("OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0")))
+}
+
+fn package_string(read: impl FnOnce(*mut u32, Option<PWSTR>) -> WIN32_ERROR) -> Option<String> {
+    let mut buffer = [0u16; 1024];
+    let mut size = buffer.len() as u32;
+    read(&mut size, Some(PWSTR(buffer.as_mut_ptr())))
+        .ok()
+        .ok()?;
+    // AppModel counts the terminating NUL, unlike QueryFullProcessImageNameW.
+    let value = buffer.get(..size as usize)?.strip_suffix(&[0])?;
+    String::from_utf16(value).ok()
+}
+
+fn trusted_process(handle: HANDLE, requested: &[&str]) -> Option<()> {
+    let path = image_path(handle)?;
+    let exe = path.rsplit('\\').next()?;
+    if !requested.iter().any(|name| exe.eq_ignore_ascii_case(name)) {
+        return None;
+    }
+    // SAFETY: the process is held open throughout. Each output buffer is
+    // sized in UTF-16 units and the input string lives through the final call.
+    unsafe {
+        let family = package_string(|n, buf| GetPackageFamilyName(handle, n, buf))?;
+        let full = HSTRING::from(package_string(|n, buf| GetPackageFullName(handle, n, buf))?);
+        let root = package_string(|n, buf| GetPackagePathByFullName(&full, n, buf))?;
+        desktop_identity(&path, &root, &family, requested).then_some(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Destination {
+    window: HWND,
+    pid: u32,
+}
+
+thread_local! {
+    // Activation and the final pre-paste checks run on the same worker.
+    static DESTINATION: Cell<Option<Destination>> = const { Cell::new(None) };
+}
+
+fn destination(window: HWND, requested: &[&str]) -> Option<Destination> {
+    // SAFETY: read-only window metadata. No window titles or field text.
+    unsafe {
+        if window.is_invalid()
+            || !IsWindowVisible(window).as_bool()
+            || IsIconic(window).as_bool()
+            || !IsWindowEnabled(window).as_bool()
+            || GetWindow(window, GW_OWNER).is_ok()
+            || (GetWindowLongW(window, GWL_EXSTYLE) as u32
+                & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0))
+                != 0
+        {
+            return None;
+        }
+        let pid = process_id(window)?;
+        with_process(pid, |handle| trusted_process(handle, requested))?;
+        // A window on another virtual desktop may still have WS_VISIBLE.
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            std::ptr::addr_of_mut!(cloaked).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+        .ok()?;
+        (cloaked == 0 && process_id(window) == Some(pid)).then_some(Destination { window, pid })
+    }
+}
+
+fn only_match<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn background_destination(requested: &[&str]) -> Option<Destination> {
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: EnumWindows runs synchronously with a unique, live Vec.
+        unsafe { &mut *(data.0 as *mut Vec<HWND>) }.push(hwnd);
+        BOOL(1)
+    }
+    let mut windows = Vec::<HWND>::new();
+    let data = LPARAM(std::ptr::addr_of_mut!(windows) as isize);
+    unsafe { EnumWindows(Some(collect), data) }.ok()?;
+    only_match(
+        windows
+            .into_iter()
+            .filter_map(|window| destination(window, requested)),
+    )
+}
+
+/// Prefer the already focused desktop. Otherwise ask Windows to activate
+/// one unambiguous running window. Never launch, restore, or force focus.
+pub fn activate_assistant(bundle_ids: &[&str]) -> bool {
+    DESTINATION.set(None);
+    let initial = unsafe { GetForegroundWindow() };
+    if initial.is_invalid() {
+        return false;
+    }
+    let Some(target) =
+        destination(initial, bundle_ids).or_else(|| background_destination(bundle_ids))
+    else {
+        return false;
+    };
+    // Foreground activation is subject to OS policy and may finish asynchronously.
+    // Do not steal focus if the user moved it during enumeration.
+    if process_id(target.window) != Some(target.pid)
+        || unsafe { GetForegroundWindow() } != initial
+        || (initial != target.window && !unsafe { SetForegroundWindow(target.window) }.as_bool())
+    {
+        return false;
+    }
+    DESTINATION.set(Some(target));
+    true
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -230,5 +374,62 @@ mod tests {
         assert_eq!(explicit_bool(&VARIANT::from(0_i32)), None);
         assert_eq!(explicit_bool(&VARIANT::from(false)), Some(false));
         assert_eq!(explicit_bool(&VARIANT::from(true)), Some(true));
+    }
+
+    #[test]
+    fn desktop_identity_requires_requested_name_package_and_registered_path() {
+        let openai = ["ChatGPT.exe", "Codex.exe"];
+        let claude = ["Claude.exe"];
+        let root = r"C:\Program Files\WindowsApps\Package";
+        let image = |name| format!(r"{root}\app\{name}");
+        for (exe, family) in [
+            ("ChatGPT.exe", "OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0"),
+            ("ChatGPT.exe", "OpenAI.Codex_2p2nqsd0c76g0"),
+            ("CODEX.EXE", "OpenAI.Codex_2p2nqsd0c76g0"),
+        ] {
+            assert!(desktop_identity(&image(exe), root, family, &openai));
+            assert!(!desktop_identity(&image(exe), root, family, &claude));
+        }
+        let family = "Claude_pzs8sxrjxfjjc";
+        assert!(desktop_identity(
+            &image("claude.EXE"),
+            root,
+            family,
+            &claude
+        ));
+        for path in [
+            r"C:\Temp\Claude.exe",
+            r"C:\Program Files\WindowsApps\Package2\app\Claude.exe",
+            &image(r"resources\Claude.exe"),
+            &image("Claude.exe.tmp"),
+            &image("ChatGPT.exe"),
+        ] {
+            assert!(!desktop_identity(path, root, family, &claude));
+        }
+        assert!(!desktop_identity(
+            &image("Claude.exe"),
+            root,
+            "Claude_otherpublisher",
+            &claude
+        ));
+        assert!(!desktop_identity(
+            &image("Claude.exe"),
+            root,
+            family,
+            &["ChatGPT.exe", "Claude.exe"]
+        ));
+        assert!(!desktop_identity(
+            &image("Other.exe"),
+            root,
+            family,
+            &["Other.exe"]
+        ));
+    }
+
+    #[test]
+    fn never_guess_between_background_windows() {
+        assert_eq!(only_match([].into_iter()), None::<i32>);
+        assert_eq!(only_match([4].into_iter()), Some(4));
+        assert_eq!(only_match([4, 8].into_iter()), None);
     }
 }
