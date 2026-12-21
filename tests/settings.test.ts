@@ -95,6 +95,7 @@ const controls = [
   ["#task-agent", "codex", "task_agent"],
   ["#coding-agent", "claude", "task_agent"],
   ["#mic-idle-release", false, "mic_idle_release"],
+  ["#task-review-default", true, "task_review_by_default"],
   ["#task-voice-alerts", false, "task_voice_alerts"],
   ["#voice-commands", true, "voice_commands"],
 ] as const;

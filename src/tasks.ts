@@ -263,7 +263,7 @@ export function createTasks(apply: Apply) {
     readOnly: boolean;
     verify: boolean;
   }
-  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, verify: false });
+  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, verify: settings?.task_review_by_default === true });
   let card = emptyCard();
   let cardGeneration = 0;
   type Tone = "ok" | "error" | "warn" | "";

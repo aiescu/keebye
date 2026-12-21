@@ -392,6 +392,25 @@ test("accepting a composition or holding Return never submits a reply to the age
   expect(part("needs", "answer").value).toBe("まだ入力中");
 });
 
+test("only new drafts inherit the saved extra review and each task can opt out", async () => {
+  await boot();
+  await composeFromInput();
+  await apply(next => { next.task_review_by_default = true; });
+  expect(el("task-verify").checked).toBe(false);
+  el("task-discard").click();
+  await composeFromInput();
+  expect(el("task-verify").checked).toBe(true);
+  el("task-verify").click();
+  tasks.render(settings);
+  expect(el("task-verify").checked).toBe(false);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye" }]);
+  await composeFromInput();
+  expect(el("task-verify").checked).toBe(true);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")[1]).toEqual({ draftId: "d1", projectId: "p-keebye", verify: true });
+});
+
 test("a repeated key press never confirms project edits", async () => {
   replies.tasks_compose = () => draft({ autonomy: "edit" });
   await boot({ task_autonomy_cap: "read" });

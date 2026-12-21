@@ -217,13 +217,17 @@ pub struct Settings {
     /// warm for the app's lifetime. Default on. Applies without a restart.
     #[serde(default = "default_true")]
     pub mic_idle_release: bool,
-    /// Which coding agent AI Factory runs a task on when the speech names
+    /// Which installed agent runs a task when the speaker names
     /// none: `"auto"` (Claude Code, else Codex), `"claude"` or `"codex"`.
     /// Anything else is treated as `"auto"`. An agent named in the speech
     /// still wins when it is installed. Default `"auto"`.
     #[serde(default = "default_task_agent")]
     pub task_agent: String,
-    /// Say out loud, with the system's on-device voice, when an AI Factory
+    /// Preselect one review for newly composed tasks. The user can change it
+    /// on the review card before starting a task.
+    #[serde(default)]
+    pub task_review_by_default: bool,
+    /// Say out loud, with the system's on-device voice, when a coding
     /// task finishes, needs an answer or fails. Default on. Applies without a
     /// restart.
     #[serde(default = "default_true")]
@@ -368,6 +372,7 @@ impl Default for Settings {
             factory_modifier: default_factory_modifier(),
             mic_idle_release: true,
             task_agent: default_task_agent(),
+            task_review_by_default: false,
             task_voice_alerts: true,
             voice_commands: false,
             languages: Vec::new(),
@@ -856,11 +861,24 @@ mod tests {
         let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
         let s = parse_or_default(base.as_bytes());
         assert!(s.task_voice_alerts);
+        assert!(!s.task_review_by_default);
         assert!(!s.voice_commands, "voice commands are opt-in");
         let d = Settings::default();
         assert!(d.task_voice_alerts);
         assert!(!d.voice_commands);
         assert_eq!(s.hotkey, "Fn");
+    }
+
+    #[test]
+    fn preselecting_a_review_does_not_change_permissions_or_enable_tasks() {
+        let saved = Settings {
+            task_review_by_default: true,
+            ..Default::default()
+        };
+        let reloaded = parse_or_default(&serde_json::to_vec(&saved).unwrap());
+        assert!(reloaded.task_review_by_default);
+        assert_eq!(reloaded.task_autonomy_cap, "read");
+        assert!(!reloaded.factory_target);
     }
 
     #[test]

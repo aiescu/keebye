@@ -84,6 +84,7 @@ const DEFAULT_SETTINGS: Settings = {
   factory_modifier: "Option",
   task_agent: "auto",
   mic_idle_release: true,
+  task_review_by_default: false,
   task_voice_alerts: true,
   voice_commands: false,
 };
@@ -861,6 +862,7 @@ function wireSttEngine(): void {
         || fresh.factory_modifier !== pending.factory_modifier
         || fresh.factory_target !== pending.factory_target
         || fresh.factory_destination !== pending.factory_destination
+        || fresh.task_review_by_default !== pending.task_review_by_default
         || fresh.task_agent !== pending.task_agent
         || fresh.task_autonomy_cap !== pending.task_autonomy_cap;
       pending = fresh;
@@ -1088,6 +1090,7 @@ const SWITCHES = [
 /** Switches for fields older settings files may lack, with their defaults. */
 const OPTIONAL_SWITCHES = [
   ["mic-idle-release", "mic_idle_release", true],
+  ["task-review-default", "task_review_by_default", false],
   ["task-voice-alerts", "task_voice_alerts", true],
   ["voice-commands", "voice_commands", false],
 ] as const;

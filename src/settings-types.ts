@@ -93,6 +93,8 @@ export interface Settings {
   /** Say out loud when a task finishes or fails, and "Task in X needs you"
    * when it waits (never the question), with the system voice. Default on. Optional: older settings files predate it. */
   task_voice_alerts?: boolean;
+  /** Preselect a single follow-up review in new coding drafts, off by default. */
+  task_review_by_default?: boolean;
   /** A dictation of only "send" presses Return (at a shell prompt it runs the
    * typed command); in Claude Code or Codex "approve", "deny" or "stop" press
    * the matching key. Default off.
