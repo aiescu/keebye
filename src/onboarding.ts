@@ -239,9 +239,9 @@ function wireLanguages(): void {
 function wireUseCases(): void {
   const saved = current?.use_cases ?? [];
   $("use-list").innerHTML = USE_CASES.map(use => `
-    <li><label class="ob-use" data-soon="${use.soon ? "true" : "false"}">
+    <li${use.soon ? " hidden" : ""}><label class="ob-use">
       <input type="checkbox" value="${use.id}" ${use.soon ? "disabled" : saved.includes(use.id) ? "checked" : ""} />
-      <span class="ob-use-title">${use.title}${use.soon ? ` <span class="ob-soon">Coming soon</span>` : ""}</span>
+      <span class="ob-use-title">${use.title}</span>
       <span class="ob-use-body">${use.body}</span>
     </label></li>`).join("");
   const other = saved.find(entry => entry.startsWith(OTHER_PREFIX));

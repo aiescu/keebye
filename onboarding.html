@@ -9,17 +9,18 @@
   </head>
   <body>
     <div class="ob">
+      <header class="ob-header"><span class="brand">Keebye</span></header>
       <main class="ob-stage" id="ob-stage" data-dir="forward">
         <!-- 1. Permissions -->
         <section class="ob-step" data-step="permissions" aria-labelledby="t-permissions" hidden>
           <h1 id="t-permissions" tabindex="-1">Two quick <em>permissions</em></h1>
-          <p class="ob-lede">Keebye needs these to hear you and to type for you. Your audio stays on your Mac.</p>
+          <p class="ob-lede">Allow Keebye to hear you and type for you. Your audio stays on this device.</p>
           <ul class="ob-card ob-rows">
             <li class="ob-row" id="perm-mic">
               <span class="ob-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" /></svg>
               </span>
-              <span class="ob-row-text"><strong>Microphone</strong><span>Listens only while you hold your key</span></span>
+              <span class="ob-row-text"><strong>Microphone</strong><span>Lets you record a dictation</span></span>
               <button type="button" class="ob-enable" id="perm-mic-btn">Enable</button>
               <span class="ob-pill" id="perm-mic-ok" hidden>Enabled ✓</span>
             </li>
@@ -27,14 +28,14 @@
               <span class="ob-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2.5" /><path d="M7 10h.01M10.5 10h.01M14 10h.01M17 10h.01M8 14h8" /></svg>
               </span>
-              <span class="ob-row-text"><strong>Accessibility</strong><span>Types text into any app</span></span>
+              <span class="ob-row-text"><strong>Accessibility</strong><span>Inserts text in the app you’re using</span></span>
               <button type="button" class="ob-enable" id="perm-ax-btn">Enable</button>
               <span class="ob-pill" id="perm-ax-ok" hidden>Enabled ✓</span>
             </li>
           </ul>
           <p class="ob-fine" id="perm-help">
-            Already on in System Settings but not turning green? Remove Keebye from the Accessibility
-            list with the − button, add it back and switch it on. Keebye may restart; you will land back here.
+            Already allowed access in System Settings? Remove Keebye from the Accessibility
+            list with the − button, then add it back and switch it on. If Keebye restarts, setup resumes here.
           </p>
         </section>
 

@@ -241,11 +241,15 @@ describe("languages and use cases", () => {
     expect(next().disabled).toBe(true);
   });
 
-  it("saves the chosen use cases with the free text, and keeps coming-soon cards disabled", async () => {
+  it("saves the chosen use cases with free text and keeps unavailable cards hidden and disabled", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 2;
     await boot();
-    expect($<HTMLInputElement>('#use-list input[value="meetings"]').disabled).toBe(true);
-    expect($<HTMLInputElement>('#use-list input[value="transcribe"]').disabled).toBe(true);
+    for (const id of ["meetings", "transcribe"]) {
+      const field = $<HTMLInputElement>(`#use-list input[value="${id}"]`);
+      expect(field.disabled).toBe(true);
+      expect(field.closest("li")?.hidden).toBe(true);
+    }
+    expect($<HTMLInputElement>('#use-list input[value="write"]').closest("li")?.hidden).toBe(false);
     $<HTMLInputElement>('#use-list input[value="write"]').click();
     $<HTMLInputElement>('#use-list input[value="terminal"]').click();
     $<HTMLInputElement>("#use-other").value = "Emails to my team";
