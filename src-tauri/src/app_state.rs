@@ -2716,7 +2716,10 @@ fn history_db_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("KEEBYE_DB_PATH") {
         return Some(PathBuf::from(p));
     }
-    dirs::config_dir().map(|base| base.join(crate::settings::data_dir_name()).join("keebye.db"))
+    dirs::config_dir().map(|base| {
+        base.join(crate::settings::data_dir_name())
+            .join("keebye.db")
+    })
 }
 
 #[cfg(any(debug_assertions, test))]

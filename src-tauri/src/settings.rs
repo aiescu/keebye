@@ -572,7 +572,10 @@ mod tests {
             "com.keebye.app"
         );
         for bad in ["", "../x", "a b", "a/b", &"x".repeat(33)] {
-            assert_eq!(profiled("com.keebye.app", Some(bad), true), "com.keebye.app");
+            assert_eq!(
+                profiled("com.keebye.app", Some(bad), true),
+                "com.keebye.app"
+            );
         }
     }
 

@@ -1204,7 +1204,7 @@ mod tests {
         }
     }
     fn hush(n: usize) -> i16 {
-        if n % 2 == 0 {
+        if n.is_multiple_of(2) {
             40
         } else {
             -40
