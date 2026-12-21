@@ -319,6 +319,17 @@ describe("first dictation", () => {
 });
 
 describe("setup and downloads", () => {
+  it("explains the audio transfer for a saved cloud choice", async () => {
+    backend.stt_engine = "cloud";
+    backend.onboarding_step = 4;
+    perms = { microphone: true, accessibility: true };
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { cloudStt: true } });
+    await boot();
+    expect($('[data-step="permissions"] .ob-lede').textContent).toContain("unless you choose cloud dictation");
+    expect($("#setup-where").hidden).toBe(false);
+    expect($("#setup-dictation-label").textContent).toContain("Keebye's servers and a speech provider");
+  });
+
   it("shows the machine and the recommended models", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
     await boot();
