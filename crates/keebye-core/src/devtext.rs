@@ -12,8 +12,8 @@
 //! - At a **shell prompt** the transcript is a command: spoken symbols become
 //!   characters ([`spoken_shell`]), file names become real relative paths, and
 //!   no capital letter or full stop is added.
-//! - Inside a **coding agent** the transcript stays prose, and file names
-//!   become `@path` mentions the agent resolves itself.
+//! - Inside a **coding agent** the transcript stays prose. File names become
+//!   `@path` mentions, and an explicitly spelled long option can become a flag.
 //! - Anything else running in the terminal (an editor, a REPL, ssh) is left
 //!   alone: Keebye cannot know what that program expects.
 //!
@@ -106,8 +106,84 @@ pub struct Context {
 pub fn apply(text: &str, ctx: &Context) -> (String, bool) {
     match ctx.target {
         Target::Shell => (resolve_files(&spoken_shell(text), &ctx.files, ""), false),
-        Target::Agent => (resolve_files(text, &ctx.files, "@"), true),
+        Target::Agent => {
+            let mut prose = resolve_files(text, &ctx.files, "@");
+            if let Some((span, flag)) = agent_flag(&prose) {
+                prose.replace_range(span, &flag);
+            }
+            (prose, true)
+        }
         Target::Other => (text.to_string(), true),
+    }
+}
+
+/// Only an opening "use" or "pass" instruction, with every dash spoken.
+/// Require an internal dash unless the speaker explicitly says "the flag"
+/// or "the option". A clause boundary must close the name. Never use shell
+/// guesses or interpret anything after the flag.
+fn agent_flag(text: &str) -> Option<(std::ops::Range<usize>, String)> {
+    // Keep punctuation attached and never join words across lines.
+    fn word<'a>(tail: &mut &'a str) -> &'a str {
+        let s = tail.trim_start_matches([' ', '\t']);
+        let end = s.find(char::is_whitespace).unwrap_or(s.len());
+        *tail = &s[end..];
+        &s[..end]
+    }
+
+    let mut tail = text;
+    let mut verb = word(&mut tail);
+    if verb.eq_ignore_ascii_case("please") {
+        verb = word(&mut tail);
+    }
+    if !verb.eq_ignore_ascii_case("use") && !verb.eq_ignore_ascii_case("pass") {
+        return None;
+    }
+    let mut prefix = word(&mut tail);
+    let explicit = prefix.eq_ignore_ascii_case("the");
+    if explicit {
+        let noun = word(&mut tail);
+        if !noun.eq_ignore_ascii_case("flag") && !noun.eq_ignore_ascii_case("option") {
+            return None;
+        }
+        prefix = word(&mut tail);
+    }
+    let start = text.len() - tail.len() - prefix.len();
+    if !(prefix.eq_ignore_ascii_case("double") || prefix.eq_ignore_ascii_case("dash"))
+        || !word(&mut tail).eq_ignore_ascii_case("dash")
+    {
+        return None;
+    }
+
+    let mut flag = String::from("--");
+    loop {
+        let token = word(&mut tail);
+        let part = token.strip_suffix([',', '.', '!', ';']).unwrap_or(token);
+        if !part.starts_with(|c: char| c.is_ascii_lowercase())
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            || matches!(part, "dash" | "double" | "no" | "not" | "never" | "without")
+        {
+            return None;
+        }
+        let done = part != token || tail.trim_start().is_empty();
+        // "the flag double dash only" may describe the delimiter itself.
+        // An explicitly joined name like "read dash only" is different.
+        let modifiers = [
+            "instead", "alone", "only", "itself", "again", "once", "twice",
+        ];
+        if done && flag == "--" && (!explicit || modifiers.contains(&part)) {
+            return None;
+        }
+        flag.push_str(part);
+        if done {
+            let end = text.len() - tail.len() - (token.len() - part.len());
+            return Some((start..end, flag));
+        }
+        if !word(&mut tail).eq_ignore_ascii_case("dash") {
+            return None;
+        }
+        flag.push('-');
     }
 }
 
@@ -1146,6 +1222,136 @@ mod tests {
                 true
             )
         );
+    }
+
+    #[test]
+    fn an_agent_formats_only_the_spoken_flag_span() {
+        let agent = Context {
+            target: Target::Agent,
+            files: vec![],
+        };
+        for (text, expected) in [
+            (
+                "Pass double dash dry dash run, then review the output.",
+                "Pass --dry-run, then review the output.",
+            ),
+            (
+                "Use double dash page dash size, not --limit.",
+                "Use --page-size, not --limit.",
+            ),
+            ("Use double dash read dash only.", "Use --read-only."),
+            ("Use the option dash dash quiet.", "Use the option --quiet."),
+            (
+                "Please pass the flag double dash verbose, then check.",
+                "Please pass the flag --verbose, then check.",
+            ),
+            ("Use dash dash all dash features.", "Use --all-features."),
+            (
+                "  please  pass  double dash http2 dash prior dash knowledge!  ",
+                "  please  pass  --http2-prior-knowledge!  ",
+            ),
+            ("use dash dash check dash mode", "use --check-mode"),
+            (
+                "Pass double dash dry dash run,\n  keep --quiet and `dash dash`.",
+                "Pass --dry-run,\n  keep --quiet and `dash dash`.",
+            ),
+        ] {
+            let (shaped, prose) = apply(text, &agent);
+            assert!(prose);
+            assert_eq!(shaped, expected, "{text}");
+            assert_eq!(apply(&shaped, &agent).0, shaped);
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_literal_flag_prompts_remain_prose() {
+        let agent = Context {
+            target: Target::Agent,
+            files: vec![],
+        };
+        for line in [
+            "What does double dash mean?",
+            "Use double dash instead.",
+            "Use the flag double dash only.",
+            "Pass the option double dash itself.",
+            "Pass the flag double dash again.",
+            "Use the option double dash once.",
+            "Pass the flag double dash.",
+            "Use the flag double dash",
+            "Pass double dash dry dash run...",
+            "Use dash dash dry dash run (the example).",
+            "Use double dash dry dash run.\u{201d}",
+            "Use the flag double dash instead.",
+            "Use the option double dash alone.",
+            "Use double dash verbose.",
+            "Use the double dash dry dash run.",
+            "Use the flag dash dash verbose on the command.",
+            "Pass double dash dry run.",
+            "Use dash dash all dash features as punctuation.",
+            "Use double dash dry dash run?",
+            "Use double dash dry dash.",
+            "Use double dash dry, dash run.",
+            "Use double dash dry\ndash run.",
+            "Pass double dash dry dash run.sh.",
+            "Use double dash dry dash Run.",
+            "Pass double dash dry dash run=true.",
+            "Use dash desh dry dash run.",
+            "Use dashdash dry dash run.",
+            "Use --dry-run.",
+            "Use --dry dash run.",
+            "Use dash dash --dry-run.",
+            "Never pass double dash dry dash run.",
+            "Don't use dash dash all dash features.",
+            "Use double dash no dash verify.",
+            "Use double dash dry dash not.",
+            "Use `double dash dry dash run`.",
+            "`Pass double dash dry dash run.`",
+            "Use “double dash dry dash run”.",
+            "'Use dash dash all dash features.'",
+            "Use double dash dry dash https://example.com/run.",
+            "Git push dash dash force.",
+            "Run git status double dash short dash format.",
+        ] {
+            assert_eq!(apply(line, &agent), (line.to_string(), true), "{line}");
+        }
+    }
+
+    #[test]
+    fn spoken_flags_are_agent_prose_through_polish_and_finish() {
+        use crate::session::{Polisher, RuleBasedPolisher};
+
+        let agent = Context {
+            target: Target::Agent,
+            files: files(),
+        };
+        let raw = "pass double dash dry dash run, then review appstate.rs";
+        let (shaped, prose) = apply(raw, &agent);
+        assert!(prose);
+        let mut polisher = RuleBasedPolisher;
+        for (enabled, expected) in [
+            (
+                true,
+                "Pass --dry-run, then review @src-tauri/src/app_state.rs",
+            ),
+            (
+                false,
+                "pass --dry-run, then review @src-tauri/src/app_state.rs",
+            ),
+        ] {
+            let polished = polisher.polish(&shaped, enabled);
+            assert_eq!(finish(&polished, &agent), expected);
+        }
+        let text = "Pass double dash dry dash run.";
+        let other = Context {
+            target: Target::Other,
+            files: files(),
+        };
+        assert_eq!(apply(text, &other), (text.to_string(), true));
+        let shell = Context {
+            target: Target::Shell,
+            files: vec![],
+        };
+        assert_eq!(apply(text, &shell), (spoken_shell(text), false));
     }
 
     #[test]
