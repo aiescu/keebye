@@ -671,6 +671,15 @@ where
             return;
         }
 
+        // A dropped chunk can turn "do not approve" into "approve".
+        // A partial draft can still be reviewed at the cursor. An answer or
+        // a task would go directly to its recipient.
+        if !capture.complete && self.destination != Destination::Paste {
+            self.ui.error("Audio cut out. Nothing was sent. Try again.");
+            self.set_state(PillState::Idle);
+            return;
+        }
+
         // A stopping tap can trim its click *after* a look has heard it.
         // Trust neither the kept sentences nor the preview unless the
         // entire look is still in the final, lossless capture.

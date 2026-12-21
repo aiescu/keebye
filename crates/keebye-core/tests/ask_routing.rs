@@ -33,6 +33,7 @@ struct Seen {
     errors: Vec<String>,
     states: Vec<PillState>,
     history_off: bool,
+    incomplete: bool,
     terminal: Option<devtext::Context>,
 }
 
@@ -46,7 +47,7 @@ impl Recorder for Mic {
     fn stop_and_take(&mut self) -> CapturedAudio {
         CapturedAudio {
             samples: vec![900; 16_000], // loud enough to count as speech
-            complete: true,
+            complete: !self.0.borrow().incomplete,
             history_enabled_at_start: !self.0.borrow().history_off,
             open_ms: 1_000,
             chorded: false,
@@ -405,4 +406,38 @@ fn every_way_out_of_an_answer_recording_gives_the_hold_back() {
     s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
     s.handle(Cmd::StopAndInsert);
     assert!(seen.borrow().holds.is_empty());
+}
+
+#[test]
+fn a_damaged_answer_or_task_is_never_delivered_or_redirected() {
+    // Losing the first two words of "do not approve" reverses the instruction.
+    for gesture in [Gesture::Dictate, Gesture::SendToFactory] {
+        let (mut s, seen) = session("approve");
+        let question = QuestionId(19);
+        seen.borrow_mut().pending = Some(question);
+        seen.borrow_mut().incomplete = true;
+        s.handle_for(Cmd::StartRecording, gesture);
+        s.handle(Cmd::StopAndInsert);
+
+        {
+            let seen = seen.borrow();
+            assert!(seen.answers.is_empty());
+            assert!(seen.sent_to_factory.is_empty());
+            assert!(seen.pasted.is_empty());
+            assert!(seen.notices.is_empty());
+            assert_eq!(seen.errors.len(), 1);
+            assert!(seen.errors[0].contains("Try again"));
+            assert!(!seen.states.contains(&PillState::Transcribing));
+            assert_eq!(seen.pending, Some(question));
+            if gesture == Gesture::Dictate {
+                assert_eq!(seen.holds, vec![("hold", question), ("release", question)]);
+            } else {
+                assert!(seen.holds.is_empty());
+            }
+        }
+        assert_eq!(s.state(), PillState::Idle);
+        seen.borrow_mut().incomplete = false;
+        dictate(&mut s);
+        assert_eq!(seen.borrow().answers.len(), 1);
+    }
 }
