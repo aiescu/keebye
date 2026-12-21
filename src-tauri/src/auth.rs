@@ -449,16 +449,44 @@ impl AuthState {
         }
     }
 
-    fn issue_state_nonce(&self) -> String {
+    fn issue_login(&self) -> (String, u64) {
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
         let mut generation = lock(&self.generation);
         *generation += 1;
-        lock(&self.pending_states).clear();
-        *lock(&self.login_active) = Some(Instant::now());
-        let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let mut pending = lock(&self.pending_states);
-        pending.retain(|(_, at)| at.elapsed() < STATE_TTL);
-        pending.push((nonce.clone(), Instant::now()));
-        nonce
+        let now = Instant::now();
+        *lock(&self.login_active) = Some(now);
+        *lock(&self.pending_states) = vec![(nonce.clone(), now)];
+        (nonce, *generation)
+    }
+
+    #[cfg(test)]
+    fn issue_state_nonce(&self) -> String {
+        self.issue_login().0
+    }
+
+    fn open_login(
+        &self,
+        method: Option<&str>,
+        open: impl FnOnce(String) -> bool,
+    ) -> Result<(), String> {
+        let suffix = match method {
+            Some("otp") => "&method=otp",
+            Some("google") => "&method=google",
+            None => "",
+            Some(_) => return Err("Choose Google or email to sign in.".into()),
+        };
+        let (nonce, generation) = self.issue_login();
+        let url = format!(
+            "{}/auth/desktop?source=desktop&state={nonce}{suffix}",
+            frontend_url()
+        );
+        // Opening a browser may block. Do not hold the auth lock or leak a URL
+        // in an OS error. Only invalidate the attempt that actually failed.
+        if !open(url) {
+            self.cancel_login_generation(Some(generation));
+            return Err("Could not open your browser. Try signing in again.".into());
+        }
+        Ok(())
     }
 
     fn cancel_login(&self) {
@@ -1398,18 +1426,10 @@ pub fn auth_open_login(
     state: tauri::State<'_, AuthState>,
     method: Option<String>,
 ) -> Result<(), String> {
-    let nonce = state.issue_state_nonce();
-    let mut url = format!(
-        "{}/auth/desktop?source=desktop&state={nonce}",
-        frontend_url()
-    );
-    if let Some(method) = method {
-        url.push_str(&format!("&method={method}"));
-    }
     use tauri_plugin_opener::OpenerExt;
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|e| format!("could not open browser: {e}"))
+    state.open_login(method.as_deref(), |url| {
+        app.opener().open_url(url, None::<&str>).is_ok()
+    })
 }
 
 /// Cancel browser login and any in-flight completion, preserving an active session.
@@ -1643,6 +1663,46 @@ mod tests {
             pending_states: Mutex::new(Vec::new()),
             dev_pro: AtomicBool::new(false),
         }
+    }
+
+    #[test]
+    fn opener_failure_releases_the_login_gate_and_expires_only_that_attempt() {
+        let state = bare_state();
+        let mut pending = String::new();
+        let error = state
+            .open_login(Some("otp"), |url| {
+                assert!(url.ends_with("&method=otp"));
+                pending = lock(&state.pending_states)[0].0.clone();
+                assert!(url.contains(&pending));
+                false
+            })
+            .unwrap_err();
+        assert!(!error.contains(&pending));
+        assert!(state.begin_login(&pending).is_none());
+        assert!(!state.login_in_progress());
+
+        let mut replacement = String::new();
+        let _ = state.open_login(Some("google"), |url| {
+            assert!(url.ends_with("&method=google"));
+            replacement = state.issue_state_nonce();
+            false
+        });
+        assert!(state.login_in_progress());
+        assert!(state.begin_login(&replacement).is_some());
+    }
+
+    #[test]
+    fn login_accepts_only_known_provider_choices_before_creating_a_nonce() {
+        let state = bare_state();
+        assert!(state
+            .open_login(Some("other"), |_| panic!("unexpected browser"))
+            .is_err());
+        assert!(!state.login_in_progress());
+        assert!(lock(&state.pending_states).is_empty());
+        state
+            .open_login(None, |url| !url.contains("&method="))
+            .unwrap();
+        assert!(state.login_in_progress());
     }
 
     #[test]
