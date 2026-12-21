@@ -944,13 +944,17 @@ struct AuthCallback {
     state: String,
 }
 
-/// Parse and shape-check the callback URL. Mirrors geek-bye's
-/// `DeepLinkValidator`: required params, three-segment JWT, plausible email.
-fn parse_callback(raw: &str) -> Result<AuthCallback, String> {
+fn callback_url(raw: &str) -> Result<Url, String> {
     let url = Url::parse(raw).map_err(|e| format!("unparseable callback URL: {e}"))?;
     if url.scheme() != "keebye" || url.host_str() != Some("auth") || url.path() != "/callback" {
         return Err("not an auth callback URL".into());
     }
+    Ok(url)
+}
+
+/// Parse and shape-check a hosted sign-in response.
+fn parse_callback(raw: &str) -> Result<AuthCallback, String> {
+    let url = callback_url(raw)?;
     let mut token = None;
     let mut email = None;
     let mut name = None;
@@ -985,19 +989,32 @@ fn jwt_shaped(token: &str) -> bool {
     segments.len() == 3 && segments.iter().all(|s| !s.is_empty())
 }
 
+/// A malformed response can only end the login that issued its state.
+/// A replay after verification began has no pending nonce to consume.
+fn reject_invalid_callback(state: &AuthState, raw: &str) {
+    let Ok(url) = callback_url(raw) else { return };
+    let mut values = url.query_pairs().filter(|(key, _)| key == "state");
+    if let (Some((_, nonce)), None) = (values.next(), values.next()) {
+        if let Some(generation) = state.begin_login(&nonce) {
+            state.cancel_login_generation(Some(generation));
+        }
+    }
+}
+
 /// Handle a `keebye://` URL delivered by the deep-link plugin. Validates the
 /// CSRF nonce, verifies the token with the backend, then flips the app to the
 /// signed-in state.
 pub fn handle_deep_link(app: &AppHandle, raw: &str) {
+    let state = app.state::<AuthState>();
     let callback = match parse_callback(raw) {
         Ok(cb) => cb,
         Err(e) => {
             eprintln!("keebye: rejected auth callback: {e}");
+            reject_invalid_callback(&state, raw);
             notify_login_error(app, "Sign-in link was invalid. Please try again.");
             return;
         }
     };
-    let state = app.state::<AuthState>();
     let Some(generation) = state.begin_login(&callback.state) else {
         eprintln!("keebye: rejected auth callback: unknown or expired state nonce");
         notify_login_error(app, "Sign-in expired. Please try again.");
@@ -1201,7 +1218,10 @@ fn notify_login_error(app: &AppHandle, message: &str) {
     // replayed by the browser on restore, or a stray/malicious URL — must not
     // yank a signed-in user to the login window. The rejection is already
     // logged at the call site; there is nothing for the user to fix.
-    if app.state::<AuthState>().is_authenticated() {
+    let state = app.state::<AuthState>();
+    // A previous browser tab may return during a fresh attempt. Do not send
+    // its unscoped error to a window waiting on the new login.
+    if state.is_authenticated() || state.login_in_progress() {
         return;
     }
     show_login(app);
@@ -1663,6 +1683,30 @@ mod tests {
             pending_states: Mutex::new(Vec::new()),
             dev_pro: AtomicBool::new(false),
         }
+    }
+
+    #[test]
+    fn old_or_malformed_links_cannot_cancel_a_new_login_or_its_verification() {
+        let state = bare_state();
+        let old = state.issue_state_nonce();
+        let new = state.issue_state_nonce();
+        for url in [
+            format!("keebye://auth/callback?state={old}"),
+            format!("https://auth/callback?state={new}"),
+            format!("keebye://auth/callback?state={old}&state={new}"),
+        ] {
+            reject_invalid_callback(&state, &url);
+            assert!(state.login_in_progress());
+        }
+        let generation = state.begin_login(&new).unwrap();
+        reject_invalid_callback(&state, &format!("keebye://auth/callback?state={new}"));
+        assert!(state.login_in_progress());
+        assert_eq!(*lock(&state.generation), generation);
+
+        let next = state.issue_state_nonce();
+        reject_invalid_callback(&state, &format!("keebye://auth/callback?state={next}"));
+        assert!(!state.login_in_progress());
+        assert!(state.begin_login(&next).is_none());
     }
 
     #[test]
