@@ -1,13 +1,13 @@
 # Local STT models
 
-The local speech-to-text engine (`src/stt/parakeet_ort.rs`) uses
-**Parakeet-TDT 0.6B v3 (int8, ONNX)** via the [`transcribe-rs`](https://crates.io/crates/transcribe-rs)
-crate (ONNX Runtime, CPU). Model files are **not** committed — they live under
-`models/` (gitignored). Download them before running the STT fixture test or the app.
+Keebye downloads the default Parakeet-TDT 0.6B v3 model during setup and
+checks the SHA-256 digest of every file. For development, you can also
+download it to a separate directory and run the fixture tests offline.
+Model weights stay outside version control.
 
 ## Required files
 
-`ParakeetModel::load(dir, &Quantization::Int8)` expects these files in the model directory:
+The int8 [Parakeet engine](src/stt/parakeet_ort.rs) loads four files.
 
 - `encoder-model.int8.onnx`
 - `decoder_joint-model.int8.onnx`
@@ -16,22 +16,27 @@ crate (ONNX Runtime, CPU). Model files are **not** committed — they live under
 
 ## Source
 
-Hugging Face repo: [`istupakov/parakeet-tdt-0.6b-v3-onnx`](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)
+Use the [pinned ONNX export](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/tree/96a516af41686ac16739edcdf3f3292d8cab5789).
+The publisher sometimes replaces files under the same name. The URLs, sizes
+and SHA-256 digests in [the downloader](src/model_fetch.rs) belong to the
+same revision. When updating them, check both a clean download and a cached
+one, then rerun speech and timestamp tests.
 
 ## Download
 
-From the repo root:
+Run the opt-in network test from the repository root. It creates a new
+directory, downloads and verifies every file, then verifies the cached copy.
+Use a path that does not exist yet. Keep the directory for the fixture test.
 
 ```bash
-mkdir -p models/parakeet-v3
-BASE="https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main"
-for f in encoder-model.int8.onnx decoder_joint-model.int8.onnx nemo128.onnx vocab.txt; do
-  curl -sL -o "models/parakeet-v3/$f" "$BASE/$f"
-done
+mkdir -p models
+KEEBYE_FRESH_DIR="$PWD/models/smoke" \
+  cargo test --locked -p keebye --test model_download_live -- --ignored --nocapture
 ```
 
-(Or, with the Hugging Face CLI:
-`huggingface-cli download istupakov/parakeet-tdt-0.6b-v3-onnx encoder-model.int8.onnx decoder_joint-model.int8.onnx nemo128.onnx vocab.txt --local-dir models/parakeet-v3`.)
+The default is the int8 Parakeet model. Set `KEEBYE_CHECK_MODELS` to a
+comma-separated list of `parakeet`, `fp32`, `canary` or `qwen` to check other
+bundles. Downloading all four takes about 5.5 GB.
 
 The full int8 set is about 640 MB on disk, nearly all of it the encoder.
 
@@ -39,9 +44,9 @@ The full int8 set is about 640 MB on disk, nearly all of it the encoder.
 
 The STT fixture test is `#[ignore]`d by default (needs the model). Pass an
 **absolute** model path (cargo runs tests with the crate dir as the working
-directory, so relative paths resolve against `src-tauri/`):
+directory, so relative paths resolve against `src-tauri/`).
 
 ```bash
-KEEBYE_MODEL_DIR="$PWD/models/parakeet-v3" \
+KEEBYE_MODEL_DIR="$PWD/models/smoke/parakeet" \
   cargo test -p keebye --test stt_fixture -- --ignored --nocapture
 ```
