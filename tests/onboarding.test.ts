@@ -598,7 +598,8 @@ describe("setup and downloads", () => {
     expect($('[data-model="cleanup"]').dataset.state).toBe("ready");
   });
 
-  it.each(["canary", "cloud"])("tracks the effective Free model without replacing saved %s on setup or resume", async saved => {
+  it("tracks the effective Free model without replacing saved Canary on setup or resume", async () => {
+    const saved = "canary";
     overrides.effective_model_status = () => ({ status: "error", model: "parakeet_int8" });
     await resume(saved, 4);
     expect($("#setup-dictation-size").textContent).toBe("671 MB");
@@ -619,10 +620,76 @@ describe("setup and downloads", () => {
     backend.onboarding_step = 4;
     perms = { microphone: true, accessibility: true };
     overrides.auth_get_state = () => ({ authenticated: true, capabilities: { cloudStt: true } });
+    overrides.effective_model_status = () => ({ model: "cloud", status: "ready" });
     await boot();
     expect($('[data-step="permissions"] .ob-lede').textContent).toContain("unless you choose cloud dictation");
     expect($("#setup-where").hidden).toBe(false);
     expect($("#setup-dictation-label").textContent).toContain("Keebye's servers and a speech provider");
+    await clickNext(); await clickNext();
+    expect(backend.stt_engine).toBe("cloud");
+    expect(calls).not.toContain("start_effective_model_download");
+    expect($("#try-how").textContent).toContain("Hold");
+  });
+
+  function expiredCloud() {
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { cloudStt: false, localLlm: false } });
+    overrides.effective_model_status = () => ({
+      model: "cloud", status: "error", message: "Cloud dictation is unavailable. Choose an on-device engine in Settings → Speech.",
+    });
+  }
+
+  it("keeps unavailable Cloud selected when setup is deferred", async () => {
+    expiredCloud();
+    await resume("cloud", 4);
+    expect($("#setup-dictation-label").textContent).toContain("Cloud dictation is unavailable");
+    expect($("#setup-use-recommended").hidden).toBe(false);
+    expect(next().textContent).toBe("Set up later");
+    await clickNext();
+    expect(backend.stt_engine).toBe("cloud");
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("allows explicit recovery to a local model even without a machine profile", async () => {
+    expiredCloud();
+    overrides.system_profile = () => { throw "offline"; };
+    await resume("cloud", 4);
+    expect($("#setup-use-recommended").textContent).toMatch(/Parakeet/);
+    $("#setup-use-recommended").click(); await settle();
+    expect(backend.stt_engine).toBe("cloud");
+    expect(next().textContent).toBe("Download models");
+    await clickNext();
+    expect(backend.stt_engine).toBe("parakeet_int8");
+    expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: "parakeet_int8" });
+  });
+
+  it.each([5, 6, 7])("on resuming step %s, unavailable Cloud offers local recovery without any download", async step => {
+    expiredCloud();
+    await resume("cloud", step);
+    const help = $(step === 5 ? "#dl-help" : step === 6 ? "#try-model" : "#done-how").textContent;
+    expect(help).toMatch(/Cloud dictation is unavailable.*on-device.*Settings/);
+    expect(help).not.toMatch(/retry|download/i);
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(writes).toHaveLength(0);
+    if (step === 5) {
+      expect($(".dl-retry").textContent).toMatch(/on-device/i);
+      $(".dl-retry").click(); await settle();
+      expect(visibleStep()).toBe("setup");
+      expect($("#setup-use-recommended").hidden).toBe(false);
+    }
+    expect(backend.stt_engine).toBe("cloud");
+  });
+
+  it("rechecks Cloud access after switching accounts on the setup screen", async () => {
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { cloudStt: true } });
+    overrides.effective_model_status = () => ({ model: "cloud", status: "ready" });
+    await resume("cloud", 4);
+    expect($("#setup-where").hidden).toBe(false);
+    expiredCloud();
+    events["auth-state-changed"]({ payload: null }); await settle();
+    expect($("#setup-dictation-label").textContent).toContain("Cloud dictation is unavailable");
+    expect($("#setup-where").hidden).toBe(true);
+    expect(next().textContent).toBe("Set up later");
+    expect(backend.stt_engine).toBe("cloud");
   });
 
   it("shows the machine and the recommended models", async () => {

@@ -410,11 +410,13 @@ const ENGINES: Record<string, { label: string; size_mb: number }> = {
   cloud: { label: "Each dictation is sent to Keebye's servers and a speech provider. Nothing to download; it needs an internet connection.", size_mb: 0 },
 };
 const LLM_SIZE_MB = 1282;
+const CLOUD_UNAVAILABLE = "Cloud dictation is unavailable. Choose an on-device engine in Settings → Speech.";
 
-interface ModelStatus { model?: string; status?: string; pct?: number }
+interface ModelStatus { model?: string; status?: string; pct?: number; message?: string }
 interface SetupState { profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; llmReady: boolean }
 let setup: SetupState | null = null;
-let setupLoading: Promise<void> | null = null;
+let setupGeneration = 0;
+let checkingSetup = false;
 let savingSetup = false;
 /** The engine the user picked on this step; null until they pick one. */
 let pickedEngine: string | null = null;
@@ -430,49 +432,54 @@ const savedEngine = (): string | null => knownEngine(current?.stt_engine);
  */
 function shownEngine(): { engine: string; label: string; size_mb: number; reason: string; ready: boolean } {
   const { recommended } = setup!.profile;
-  let engine = pickedEngine ?? setup!.dictModel ?? recommended.engine;
-  // The cloud engine is a Pro choice. An account without it gets the
-  // recommendation, and that is saved so dictation works.
-  if (engine === "cloud" && !setup!.cloudStt) engine = pickedEngine = recommended.engine;
-  // Nothing to download and no on-device model behind it.
-  if (engine === "cloud") return { engine, ...ENGINES.cloud, reason: "", ready: false };
+  const engine = pickedEngine ?? setup!.dictModel ?? recommended.engine;
+  // Cloud has no on-device fallback. Only a deliberate pick can change it.
+  if (engine === "cloud") return setup!.cloudStt
+    ? { engine, ...ENGINES.cloud, reason: "", ready: true }
+    : { engine, label: "Cloud dictation is unavailable.", size_mb: 0, ready: false,
+        reason: "Choose an on-device engine here or in Settings → Speech." };
   const ready = engine === setup!.dictModel && setup!.dictReady;
   if (engine === recommended.engine) return { ...recommended, ready };
   return { engine, ...ENGINES[engine], reason: "", ready };
 }
 
 function fallbackProfile(): SystemProfile {
-  const engine = savedEngine() ?? "parakeet_int8";
+  const saved = savedEngine();
+  const engine = saved && saved !== "cloud" ? saved : "parakeet_int8";
   return { chip: "Your Mac", memory_gb: null, cores: null, recommended: { engine, ...ENGINES[engine], reason: "" } };
 }
 
-function loadSetup(): Promise<void> {
-  setupLoading ??= (async () => {
-    const fallback = fallbackProfile();
-    const [raw, auth, dict, llm] = await Promise.all([
-      quiet<Partial<SystemProfile> | null>("system_profile", null),
-      quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean; cloudStt?: boolean } } | null>("auth_get_state", null),
-      quiet<ModelStatus>("effective_model_status", {}),
-      quiet<{ status?: string }>("llm_model_status", {}),
-    ]);
-    const recommended = { ...fallback.recommended, ...(raw?.recommended ?? {}) };
-    if (!raw?.recommended?.size_mb && ENGINES[recommended.engine]) recommended.size_mb = ENGINES[recommended.engine].size_mb;
-    setup = {
-      profile: {
-        chip: raw?.chip || fallback.chip,
-        memory_gb: typeof raw?.memory_gb === "number" ? raw.memory_gb : null,
-        cores: typeof raw?.cores === "number" ? raw.cores : null,
-        recommended,
-      },
-      localLlm: Boolean(auth?.authenticated && auth.capabilities?.localLlm),
-      cloudStt: Boolean(auth?.authenticated && auth.capabilities?.cloudStt),
-      dictModel: knownEngine(dict.model) ?? savedEngine(),
-      dictReady: dict.status === "ready",
-      llmReady: llm.status === "ready",
-    };
-    renderSetup(true);
-  })();
-  return setupLoading;
+async function loadSetup(): Promise<void> {
+  const generation = ++setupGeneration;
+  checkingSetup = true;
+  renderNav();
+  const fallback = fallbackProfile();
+  const [raw, auth, dict, llm] = await Promise.all([
+    quiet<Partial<SystemProfile> | null>("system_profile", null),
+    quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean; cloudStt?: boolean } } | null>("auth_get_state", null),
+    quiet<ModelStatus>("effective_model_status", {}),
+    quiet<{ status?: string }>("llm_model_status", {}),
+  ]);
+  if (generation !== setupGeneration) return;
+  checkingSetup = false;
+  const initial = !setup;
+  const recommended = { ...fallback.recommended, ...(raw?.recommended ?? {}) };
+  if (!raw?.recommended?.size_mb && ENGINES[recommended.engine]) recommended.size_mb = ENGINES[recommended.engine].size_mb;
+  setup = {
+    profile: {
+      chip: raw?.chip || fallback.chip,
+      memory_gb: typeof raw?.memory_gb === "number" ? raw.memory_gb : null,
+      cores: typeof raw?.cores === "number" ? raw.cores : null,
+      recommended,
+    },
+    localLlm: Boolean(auth?.authenticated && auth.capabilities?.localLlm),
+    cloudStt: Boolean(auth?.authenticated && auth.capabilities?.cloudStt)
+      && !(dict.model === "cloud" && dict.status === "error"),
+    dictModel: knownEngine(dict.model) ?? savedEngine(),
+    dictReady: dict.status === "ready",
+    llmReady: llm.status === "ready",
+  };
+  renderSetup(initial);
 }
 
 function renderSetup(initial = false): void {
@@ -484,8 +491,9 @@ function renderSetup(initial = false): void {
   const shown = shownEngine();
   $("setup-dictation-label").textContent = shown.label;
   $("setup-dictation-reason").textContent = shown.reason;
-  $("setup-dictation-size").textContent = shown.ready ? "Ready" : shown.size_mb ? formatBytes(shown.size_mb * MB) : "No download";
   const cloud = shown.engine === "cloud";
+  $("setup-dictation-size").textContent = cloud ? (shown.ready ? "No download" : "Unavailable")
+    : shown.ready ? "Ready" : shown.size_mb ? formatBytes(shown.size_mb * MB) : "No download";
   // The choice of where dictation runs is shown only when there is a choice.
   $("setup-where").hidden = !setup.cloudStt;
   for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="setup-where"]')) {
@@ -493,7 +501,7 @@ function renderSetup(initial = false): void {
     if (radio.value === "cloud") radio.disabled = !setup.cloudStt;
   }
   const use = $<HTMLButtonElement>("setup-use-recommended");
-  use.hidden = cloud || shown.engine === profile.recommended.engine || !profile.recommended.label;
+  use.hidden = (cloud && shown.ready) || shown.engine === profile.recommended.engine || !profile.recommended.label;
   use.textContent = `Use ${profile.recommended.label}`;
   const cleanup = $<HTMLInputElement>("setup-cleanup");
   cleanup.disabled = !localLlm;
@@ -531,12 +539,20 @@ function wireSetup(): void {
     nextBtn.focus();
   });
   specs.setup = {
-    ready: () => setup !== null && !savingSetup,
-    label: () => { const need = needsDownload(); return need.dictation || need.cleanup ? "Download models" : "Continue"; },
+    ready: () => setup !== null && !savingSetup && !checkingSetup,
+    label: () => {
+      if (setup && shownEngine().engine === "cloud" && !setup.cloudStt) return "Set up later";
+      const need = needsDownload();
+      return need.dictation || need.cleanup ? "Download models" : "Continue";
+    },
     enter: () => { void loadSetup(); },
     next: async () => {
       if (!setup) return;
       const shown = shownEngine();
+      if (shown.engine === "cloud" && !shown.ready) {
+        go(STEPS.indexOf("done"));
+        return;
+      }
       const cleanup = $<HTMLInputElement>("setup-cleanup");
       const usePolish = setup.localLlm && cleanup.checked;
       const polish = usePolish ? "local_llm" : "rule_based";
@@ -606,6 +622,10 @@ function planDownloads(list: Download[]): void {
   downloads.forEach(item => {
     row(item).querySelector(".dl-name")!.textContent = item.name;
     row(item).querySelector(".dl-retry")!.addEventListener("click", () => {
+      if (item.model === "cloud") {
+        go(STEPS.indexOf("setup"));
+        return;
+      }
       item.state = "waiting"; item.message = undefined; item.meter = createRateMeter();
       item.bytes = item.pct = item.total = undefined;
       renderDownload(item);
@@ -641,12 +661,13 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
   const key = formatHotkey(settings ?? hotkeyOf());
   const tap = settings?.dictation_mode === "tap";
   const help = checking ? "Checking dictation…"
+    : model.model === "cloud" && !ready ? model.message || CLOUD_UNAVAILABLE
     : busy ? "Your speech model is downloading. You can dictate when it’s ready."
     : model.status === "error" ? "Open Settings → Speech to retry your download before dictating."
     : "Keebye couldn’t check dictation. Check your model in Settings → Speech.";
   if (page === "try") {
     const field = $<HTMLTextAreaElement>("try-field");
-    const retry = model.status === "error" && downloads.some(item =>
+    const retry = model.status === "error" && model.model !== "cloud" && downloads.some(item =>
       item.id === "dictation" && item.state === "error" && (!model.model || item.model === model.model));
     $("try-model").hidden = ready;
     $("try-model").textContent = ready ? "" : retry
@@ -672,6 +693,12 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
 
 function updateDownloadGuide(): void {
   if (STEPS[step] !== "download") return;
+  if (downloads.some(item => item.model === "cloud" && item.state === "error")) {
+    $("t-download").innerHTML = "Choose a <em>speech engine</em>";
+    $("dl-help").textContent = CLOUD_UNAVAILABLE;
+    renderNav();
+    return;
+  }
   const dictation = downloads.find(item => item.id === "dictation")?.state;
   const complete = downloads.every(item => item.state === "ready");
   const failed = downloads.some(item => item.state === "error");
@@ -689,6 +716,16 @@ function renderDownload(item: Download): void {
   if (!el) return;
   if (el.dataset.state !== item.state) updateDownloadGuide();
   el.dataset.state = item.state;
+  if (item.model === "cloud") {
+    el.querySelector<HTMLElement>(".dl-bar")!.hidden = true;
+    el.querySelector<HTMLElement>(".dl-meta")!.hidden = true;
+    el.querySelector<HTMLElement>(".dl-pct")!.hidden = true;
+    const choose = el.querySelector<HTMLButtonElement>(".dl-retry")!;
+    choose.hidden = item.state !== "error";
+    choose.removeAttribute("aria-label");
+    choose.textContent = "Choose an on-device engine";
+    return;
+  }
   const total = item.total || item.size;
   const pct = item.state === "ready" ? 100 : Math.round(item.pct ?? (total ? ((item.bytes ?? 0) / total) * 100 : 0));
   el.querySelector(".dl-pct")!.textContent = item.state === "waiting" ? "" : `${pct}%`;
@@ -783,12 +820,14 @@ async function planFromStatus(): Promise<void> {
   const [dict, llm, auth] = await Promise.all([
     quiet<ModelStatus>("effective_model_status", {}),
     quiet<ModelStatus>("llm_model_status", {}),
-    quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean } }>("auth_get_state", {}),
+    quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean; cloudStt?: boolean } }>("auth_get_state", {}),
   ]);
   const engine = knownEngine(dict.model) ?? savedEngine() ?? "parakeet_int8";
   const list: Download[] = [{
-    id: "dictation", model: engine, title: "Dictation", name: ENGINES[engine].label,
-    size: ENGINES[engine].size_mb * MB, state: dict.status === "ready" ? "ready" : "waiting",
+    id: "dictation", model: engine, title: "Dictation", name: engine === "cloud" ? "Cloud" : ENGINES[engine].label,
+    size: ENGINES[engine].size_mb * MB, state: engine === "cloud"
+      ? (auth.authenticated && auth.capabilities?.cloudStt && dict.status === "ready" ? "ready" : "error")
+      : dict.status === "ready" ? "ready" : "waiting",
     pct: dict.status === "downloading" ? dict.pct : undefined,
   }];
   if (auth.authenticated && auth.capabilities?.localLlm && current?.polish_mode === "local_llm") list.push({ id: "cleanup", model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: llm.status === "ready" ? "ready" : "waiting" });
@@ -812,7 +851,10 @@ async function listenDownloads(): Promise<void> {
       listen<{ model?: string }>("model-download-done", event => finishActive("ready", event.payload ?? {})),
       listen<{ model?: string; message?: string }>("model-download-error", event => finishActive("error", event.payload ?? {})),
       ...["settings-changed", "auth-state-changed", "model-status"].map(name =>
-        listen(name, () => { void showSpeechReadiness(); })),
+        listen(name, () => {
+          if (name === "auth-state-changed" && STEPS[step] === "setup") void loadSetup();
+          void showSpeechReadiness();
+        })),
     ]);
   } catch (e) { console.warn("keebye onboarding: download events unavailable", e); }
 }
