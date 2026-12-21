@@ -486,6 +486,47 @@ describe("setup and downloads", () => {
     }
   });
 
+  it("saves an explicit local choice against a fresh snapshot even when the previous setting was local", async () => {
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { cloudStt: true } });
+    await resume("native", 4);
+    backend.stt_engine = "cloud"; // Another window changed it, notification still in flight.
+    $('input[value="cloud"]').click();
+    $('input[value="local"]').click();
+    await clickNext();
+    expect(backend.stt_engine).toBe("native");
+    expect(visibleStep()).toBe("download");
+  });
+
+  it("refreshes untouched choices without replacing unsaved explicit picks", async () => {
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { cloudStt: true, localLlm: true } });
+    overrides.effective_model_status = () => ({ model: backend.stt_engine, status: "ready" });
+    await resume("native", 4);
+    backend.stt_engine = "cloud";
+    events["settings-changed"]({ payload: null }); await settle();
+    expect($<HTMLInputElement>('input[value="cloud"]').checked).toBe(true);
+    $('input[value="local"]').click();
+    $("#setup-cleanup").click();
+    backend.polish_mode = "local_llm";
+    events["settings-changed"]({ payload: null }); await settle();
+    expect($<HTMLInputElement>('input[value="local"]').checked).toBe(true);
+    expect($<HTMLInputElement>("#setup-cleanup").checked).toBe(false);
+    await clickNext();
+    expect(backend.stt_engine).toBe("parakeet_int8");
+    expect(backend.polish_mode).toBe("rule_based");
+  });
+
+  it("stops and refreshes when the engine changed silently before Continue", async () => {
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { cloudStt: true } });
+    overrides.effective_model_status = () => ({ model: backend.stt_engine, status: "ready" });
+    await resume("native", 4);
+    backend.stt_engine = "cloud";
+    await clickNext();
+    expect(visibleStep()).toBe("setup");
+    expect($<HTMLInputElement>('input[value="cloud"]').checked).toBe(true);
+    expect($("#ob-note").textContent).toContain("changed");
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
   it("waits for the new selection to be saved before starting its download", async () => {
     await resume(december, 4);
     let finish!: () => void;

@@ -48,13 +48,12 @@ function note(text: string): void { $("ob-note").textContent = text; }
 // Re-read before every write so this window only changes the fields it owns,
 // and serialize writes so two quick saves cannot race each other.
 let writes: Promise<unknown> = Promise.resolve();
-function saveChange(mutate: (s: Settings) => void, opts: { quiet?: boolean } = {}): Promise<boolean> {
+function saveChange(mutate: (s: Settings) => void | false, opts: { quiet?: boolean } = {}): Promise<boolean> {
   const result = writes.then(async () => {
     try {
       const fresh = await invoke<Settings>("get_settings");
       const next = structuredClone(fresh);
-      mutate(next);
-      await invoke("set_settings", { new: next, expected: fresh });
+      if (mutate(next) !== false) await invoke("set_settings", { new: next, expected: fresh });
       current = next;
       if (!opts.quiet) note("");
       return true;
@@ -418,6 +417,7 @@ let setup: SetupState | null = null;
 let setupGeneration = 0;
 let checkingSetup = false;
 let savingSetup = false;
+let pickedCleanup = false;
 /** The engine the user picked on this step; null until they pick one. */
 let pickedEngine: string | null = null;
 
@@ -454,15 +454,20 @@ async function loadSetup(): Promise<void> {
   checkingSetup = true;
   renderNav();
   const fallback = fallbackProfile();
-  const [raw, auth, dict, llm] = await Promise.all([
+  const [raw, auth, dict, llm, settings] = await Promise.all([
     quiet<Partial<SystemProfile> | null>("system_profile", null),
     quiet<{ authenticated?: boolean; capabilities?: { localLlm?: boolean; cloudStt?: boolean } } | null>("auth_get_state", null),
     quiet<ModelStatus>("effective_model_status", {}),
     quiet<{ status?: string }>("llm_model_status", {}),
+    quiet<Settings | undefined>("get_settings", current),
   ]);
   if (generation !== setupGeneration) return;
   checkingSetup = false;
   const initial = !setup;
+  if (!initial && !pickedCleanup && settings?.polish_mode !== current?.polish_mode) {
+    $<HTMLInputElement>("setup-cleanup").checked = settings?.polish_mode === "local_llm";
+  }
+  current = settings;
   const recommended = { ...fallback.recommended, ...(raw?.recommended ?? {}) };
   if (!raw?.recommended?.size_mb && ENGINES[recommended.engine]) recommended.size_mb = ENGINES[recommended.engine].size_mb;
   setup = {
@@ -525,7 +530,7 @@ function needsDownload(): { dictation: boolean; cleanup: boolean } {
 }
 
 function wireSetup(): void {
-  $("setup-cleanup").addEventListener("change", () => renderNav());
+  $("setup-cleanup").addEventListener("change", () => { pickedCleanup = true; renderNav(); });
   for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="setup-where"]')) {
     radio.addEventListener("change", () => {
       if (!setup || radio.disabled || !radio.checked) return;
@@ -562,27 +567,41 @@ function wireSetup(): void {
       const polish = usePolish ? "local_llm" : "rule_based";
       // Persist both choices together before requesting either download.
       // A disabled switch does not overwrite a retained Pro preference.
-      const changeEngine = (pickedEngine || !savedEngine()) && shown.engine !== current?.stt_engine;
-      const changePolish = setup.localLlm && current?.polish_mode !== polish;
-      if (changeEngine || changePolish) {
-        // Keep the entire choice stable until the compare-and-swap resolves.
-        savingSetup = true;
-        renderSetup();
-        const saved = await saveChange(s => {
-          if (changeEngine) s.stt_engine = shown.engine;
-          if (changePolish) s.polish_mode = polish;
-        });
-        savingSetup = false;
-        if (saved) {
-          setup.dictModel = shown.engine;
-          setup.dictReady = shown.ready;
-          pickedEngine = null;
-          cleanup.checked = usePolish;
+      // Compare against a fresh read even when the choice matches the last
+      // snapshot. An unobserved switch to Cloud must never pass as local.
+      const explicitEngine = pickedEngine !== null || !savedEngine();
+      const lastEngine = current?.stt_engine;
+      const lastPolish = current?.polish_mode;
+      const canPolish = setup.localLlm;
+      savingSetup = true;
+      renderSetup();
+      const saved = await saveChange(s => {
+        if ((!explicitEngine && s.stt_engine !== lastEngine)
+          || (canPolish && !pickedCleanup && s.polish_mode !== lastPolish)) {
+          throw new Error("Speech settings changed in another window. Review the current choices.");
         }
-        renderSetup();
-        if (!saved || STEPS[step] !== "setup" || checkingSetup || cleanup.checked !== usePolish) return;
-        if (shown.engine === "cloud" && !setup.cloudStt) return;
+        const changeEngine = explicitEngine && s.stt_engine !== shown.engine;
+        const changePolish = canPolish && s.polish_mode !== polish;
+        if (!changeEngine && !changePolish) return false;
+        if (changeEngine) s.stt_engine = shown.engine;
+        if (changePolish) s.polish_mode = polish;
+      });
+      savingSetup = false;
+      if (saved) {
+        setup.dictModel = shown.engine;
+        setup.dictReady = shown.ready;
+        pickedEngine = null;
+        pickedCleanup = false;
+        cleanup.checked = usePolish;
       }
+      renderSetup();
+      if (!saved) {
+        if (!pickedCleanup && current?.polish_mode !== lastPolish) cleanup.checked = current?.polish_mode === "local_llm";
+        void loadSetup();
+        return;
+      }
+      if (STEPS[step] !== "setup" || checkingSetup || cleanup.checked !== usePolish) return;
+      if (shown.engine === "cloud" && !setup.cloudStt) return;
       const need = needsDownload();
       planJustChosen = true;
       planDownloads([
@@ -904,7 +923,7 @@ async function listenDownloads(): Promise<void> {
       listen<{ model?: string; message?: string }>("model-download-error", event => finishActive("error", event.payload ?? {})),
       ...["settings-changed", "auth-state-changed", "model-status"].map(name =>
         listen(name, () => {
-          if (name === "auth-state-changed" && STEPS[step] === "setup") void loadSetup();
+          if (STEPS[step] === "setup" && (name === "auth-state-changed" || !savingSetup)) void loadSetup();
           void showSpeechReadiness();
         })),
     ]);
