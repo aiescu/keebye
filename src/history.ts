@@ -34,9 +34,7 @@ function flash(text: string, error = false): void {
   statusTimer = window.setTimeout(() => (statusEl.textContent = ""), 1600);
 }
 
-function fmtTime(ms: number): string {
-  return new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
+const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 function engineLabel(engine: string, language: string, translated: boolean): string {
   switch (engine) {
@@ -63,7 +61,7 @@ async function copyText(text: string): Promise<void> {
 }
 
 function render(items: Dictation[]): void {
-  listEl.replaceChildren();
+  const fragment = document.createDocumentFragment();
   emptyEl.hidden = items.length > 0;
   for (const d of items) {
     const li = document.createElement("li");
@@ -73,7 +71,7 @@ function render(items: Dictation[]): void {
     meta.className = "meta";
     const time = document.createElement("span");
     time.className = "time";
-    time.textContent = fmtTime(d.created_at);
+    time.textContent = timestamp.format(d.created_at);
     const badge = document.createElement("span");
     badge.className = "badge";
     badge.textContent = engineLabel(d.engine, d.language, d.translated);
@@ -111,19 +109,25 @@ function render(items: Dictation[]): void {
     actions.append(copy, del);
 
     li.append(meta, body, actions);
-    listEl.append(li);
+    fragment.append(li);
   }
+  listEl.replaceChildren(fragment);
 }
 
+// A new search or deletion can finish before the previous IPC call returns.
+let generation = 0;
 async function refresh(): Promise<void> {
+  const request = ++generation;
   const q = searchEl.value.trim();
   try {
     const items = q
       ? await invoke<Dictation[]>("history_search", { query: q })
       : await invoke<Dictation[]>("history_list", { limit: 200, offset: 0 });
+    if (request !== generation) return;
     emptyEl.textContent = q ? "No matching dictations. Try a different word or phrase." : emptyHistory;
     render(items);
   } catch (e) {
+    if (request !== generation) return;
     flash(`Could not load history: ${e}`, true);
   }
 }

@@ -5,12 +5,13 @@ const KNOWN_APPS: Record<string, string> = {
   "com.anthropic.claudefordesktop": "Claude", "com.openai.chat": "ChatGPT", "notion.id": "Notion",
 };
 
-/** A short, readable app name for a macOS bundle id. */
+/** A short, readable app name for a macOS bundle id or Windows executable. */
 export function appName(bundle: string): string {
   const id = bundle.trim();
   if (!id) return "";
+  if (/\.exe$/i.test(id)) return id.slice(0, -4).split(/[\\/]/).pop() || id;
   const known = KNOWN_APPS[id.toLowerCase()];
-  if (known) return known;
+  if (typeof known === "string") return known;
   const last = (id.split(".").pop() ?? id).replace(/[-_]+/g, " ").trim();
   return last ? last[0].toLocaleUpperCase() + last.slice(1) : id;
 }
