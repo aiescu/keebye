@@ -1043,7 +1043,10 @@ mod tests {
         // Whatever this machine has (possibly no input at all), two reads in
         // a row agree: it describes the device, not the call.
         assert_eq!(quick_id(), quick_id());
-        // An object that does not exist has no properties.
+        // Only Core Audio exposes the native object property probe.
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(quick_id(), None);
+        #[cfg(target_os = "macos")]
         assert_eq!(audio_property::<u32>(u32::MAX, b"dIn "), None);
     }
 

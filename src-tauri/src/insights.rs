@@ -196,11 +196,13 @@ pub struct RecommendedEngine {
     pub reason: String,
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_number(text: &str) -> Option<u64> {
     text.trim().parse().ok()
 }
 
 /// Bytes to whole GB (GiB, as macOS reports memory).
+#[cfg(any(target_os = "macos", test))]
 fn gb(bytes: u64) -> u64 {
     (bytes + (1 << 29)) >> 30
 }
