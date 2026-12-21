@@ -56,24 +56,34 @@ pub fn voiced(level: f32, speech: f32) -> bool {
     speech >= SPEECH_FLOOR && level >= speech * PAUSE_RATIO
 }
 
-/// Per-frame loudness of `audio` and the level its speech sits at, or `None`
-/// when there is no speech to measure against.
-fn levels(audio: &[i16]) -> Option<(Vec<f32>, f32)> {
-    let levels: Vec<f32> = audio.chunks_exact(FRAME).map(rms).collect();
-    let mut sorted = levels.clone();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let speech = *sorted.get(sorted.len() * 95 / 100)?;
-    (speech >= SPEECH_FLOOR).then_some((levels, speech))
+/// The 95th percentile frame, or `None` if there is no speech to measure against.
+fn speech_level(mut levels: Vec<f32>) -> Option<f32> {
+    if levels.is_empty() {
+        return None;
+    }
+    let rank = levels.len() * 95 / 100;
+    let speech = *levels.select_nth_unstable_by(rank, f32::total_cmp).1;
+    (speech >= SPEECH_FLOOR).then_some(speech)
 }
 
 /// Where the latest pause in `pending` begins, in samples, when it has lasted
 /// at least 500 ms and has at least 2 s of audio in front of it. A pause still
 /// in progress at the end of `pending` counts.
 pub fn pause_start(pending: &[i16]) -> Option<usize> {
+    pause_start_cached(pending, &mut Vec::new())
+}
+
+/// Reuse complete frames across ticks of the same growing buffer. Clear
+/// `levels` when cutting a sentence, since the frame boundaries change.
+pub(crate) fn pause_start_cached(pending: &[i16], levels: &mut Vec<f32>) -> Option<usize> {
     if pending.len() < MIN_AUDIO + MIN_PAUSE_FRAMES * FRAME {
         return None;
     }
-    let (levels, speech) = levels(pending)?;
+    let fresh = &pending[levels.len() * FRAME..];
+    levels.extend(fresh.chunks_exact(FRAME).map(rms));
+    // Keep measuring against the full part. A quiet microphone or a change
+    // in loudness can move the speech threshold between looks.
+    let speech = speech_level(levels.clone())?;
     // Walk backwards so the latest qualifying pause wins.
     let mut end = levels.len();
     while end > 0 {
@@ -99,7 +109,7 @@ pub fn quiet_after(audio: &[i16], from: usize) -> bool {
     if from >= audio.len() {
         return true;
     }
-    let Some((_, speech)) = levels(audio) else {
+    let Some(speech) = speech_level(audio.chunks_exact(FRAME).map(rms).collect()) else {
         return false;
     };
     // Neither a look nor release needs to fall on a frame boundary.
@@ -250,6 +260,32 @@ mod tests {
             speech(1.0),
         ]);
         assert_eq!(pause_start(&a), Some(16_000 * 76 / 10));
+    }
+
+    #[test]
+    fn incremental_looks_agree_with_a_fresh_scan_even_between_frames() {
+        let quieter: Vec<i16> = speech(2.7).into_iter().map(|s| s / 20).collect();
+        let audio = audio(&[
+            quieter,
+            pause(700),
+            speech(2.6),
+            pause(520),
+            speech(0.6),
+            pause(1_000),
+        ]);
+        for step in [4_000, 3_713] {
+            let mut levels = Vec::new();
+            for end in (step..audio.len()).step_by(step) {
+                let part = &audio[..end];
+                assert_eq!(pause_start_cached(part, &mut levels), pause_start(part));
+                if end >= MIN_AUDIO + MIN_PAUSE_FRAMES * FRAME {
+                    assert_eq!(
+                        levels,
+                        part.chunks_exact(FRAME).map(rms).collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -375,6 +375,8 @@ struct LiveParts {
     consumed: usize,
     /// Audio seen since the last cut.
     pending: Vec<i16>,
+    /// RMS measurements of complete frames from the start of `pending`.
+    levels: Vec<f32>,
     /// How much of `pending` the last look covered. A pause inside it has
     /// already been looked at; only a later one is worth another look.
     examined: usize,
@@ -532,10 +534,11 @@ where
             // Release can still check the last look against the recorder.
             live.stopped = true;
             live.pending = Vec::new();
+            live.levels = Vec::new();
             return;
         }
         live.pending.extend_from_slice(&fresh);
-        match segment::pause_start(&live.pending) {
+        match segment::pause_start_cached(&live.pending, &mut live.levels) {
             Some(pause) if pause >= live.examined => {}
             _ => return,
         }
@@ -552,6 +555,7 @@ where
             live.texts.push(segment::text(&words[..count]));
             live.consumed += cut;
             live.pending.drain(..cut);
+            live.levels.clear();
             kept = count;
         }
         live.examined = live.pending.len();
@@ -1259,6 +1263,22 @@ mod tests {
             s.injector.injected,
             vec!["First one. Second one and more.".to_string()]
         );
+    }
+
+    #[test]
+    fn a_sentence_cut_restarts_the_scan_at_the_first_uncommitted_sample() {
+        let mut s = live_session(FakeStt::ok("unused"));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        // CUT is halfway through a 20 ms frame. The next look is shorter
+        // than the first, so no complete frame from that scan is reusable.
+        keep_talking(&mut s);
+        s.recorder.samples.extend((0..12_800).map(hush));
+        s.stt.words = Some(timed(&[("Second one and more.", 0, TOTAL - CUT)]));
+        s.tick();
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, [LOOK, TOTAL + 12_800 - CUT]);
+        assert_eq!(s.injector.injected, ["First one. Second one and more."]);
     }
 
     #[test]
