@@ -443,12 +443,11 @@ impl Recorder for AppRecorder {
             .opened_at
             .take()
             .map_or(0, |at| at.elapsed().as_millis() as u64);
-        let plan = self.gate.plan(audio::clock_ms());
-        if let Plan::After(ms) = plan {
+        if let Plan::After(ms) = self.gate.plan(audio::clock_ms()) {
             thread::sleep(Duration::from_millis(ms));
         }
         let mut ring = self.ring.lock().unwrap_or_else(|p| p.into_inner());
-        self.gate.close();
+        let plan = self.gate.finish(audio::clock_ms());
         let mut capture = CapturedAudio::take(
             &mut ring,
             self.loss_events_at_start,

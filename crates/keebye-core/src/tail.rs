@@ -392,6 +392,14 @@ impl MicGate {
             None => Plan::Now(end),
         }
     }
+
+    /// Finalize under the capture ring lock, after any tail wait. A callback
+    /// between the initial plan and the lock may have recorded the cut point.
+    pub fn finish(&self, now_ms: u64) -> Plan {
+        let plan = self.plan(now_ms);
+        self.close();
+        plan
+    }
 }
 
 #[cfg(test)]
@@ -701,6 +709,33 @@ mod tests {
         gate.close();
         assert!(!gate.accepts(3_001, 48_000));
         assert_eq!(gate.plan(3_001), Plan::Now(None));
+    }
+
+    #[test]
+    fn a_callback_before_the_final_lock_is_kept_only_for_a_voiced_tail() {
+        for (tap, talking, expected) in [
+            (false, false, 16_000),
+            (true, false, 14_400), // 40 ms stopping press plus 60 ms click lead
+            (false, true, 16_800),
+            (true, true, 16_800),
+        ] {
+            let gate = recording(if talking { 1_000 } else { 500 }, 1_000);
+            let mut pcm = vec![6_000i16; 16_000];
+            if tap {
+                gate.stop_pressed(960);
+            }
+            gate.release(1_000);
+            let initial = gate.plan(1_000);
+            assert_eq!(matches!(initial, Plan::After(200)), talking);
+            // The first post-release callback wins the ring lock.
+            assert!(gate.accepts(1_010, pcm.len()));
+            pcm.extend([-18_000; 800]);
+            let final_plan = gate.finish(if talking { 1_200 } else { 1_011 });
+            pcm.truncate(final_plan.keep(pcm.len()));
+            assert_eq!(pcm.len(), expected);
+            assert_eq!(pcm.contains(&-18_000), talking);
+            assert!(!gate.is_open());
+        }
     }
 
     #[test]
