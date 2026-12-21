@@ -1,8 +1,9 @@
 //! Parakeet-TDT v3 on ONNX Runtime with duration-following greedy decoding.
 //!
-//! The three ONNX graphs are the ones transcribe-rs loads (same files, same
-//! session builder, so the `accel` CoreML choice still applies). Only the
-//! decoding loop differs: see [`super::tdt`] for why.
+//! The three ONNX graphs are the ones transcribe-rs loads. The default CPU
+//! path on Apple silicon schedules them separately. Other builds, including
+//! `accel`, retain the transcribe-rs session builder. See [`super::tdt`] for
+//! the decoding rules.
 //!
 //! The loop can also be kept to the Latin tokens of the vocabulary
 //! ([`TdtParakeet::set_latin_only`]), for a speaker whose languages are all
@@ -23,6 +24,46 @@ use super::tdt::{self, Token};
 /// Silence put in front of the audio, as transcribe-rs does for Parakeet:
 /// the mel front end attenuates the first frames.
 pub const LEAD_PAD_MS: usize = 250;
+
+#[derive(Clone, Copy)]
+enum Graph {
+    Mel,
+    Encoder,
+    Decoder,
+}
+
+impl Graph {
+    fn threads(self, available: usize) -> usize {
+        match self {
+            Self::Mel | Self::Decoder => 1,
+            Self::Encoder => available.clamp(1, 4),
+        }
+    }
+
+    fn load(self, path: &Path, int8: bool) -> ort::Result<Session> {
+        if !int8
+            || !cfg!(all(
+                target_os = "macos",
+                target_arch = "aarch64",
+                not(feature = "accel")
+            ))
+        {
+            return create_session(path);
+        }
+
+        // Avoid three independent pools for parallel graph execution. Only the
+        // encoder has large enough operations to spread across many cores.
+        // Bound its worker count as well. A wider pool with dynamic work
+        // blocks increased tail latency on mixed performance/efficiency cores.
+        let available = std::thread::available_parallelism().map_or(1, usize::from);
+        Session::builder()?
+            .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)?
+            .with_parallel_execution(false)?
+            .with_intra_threads(self.threads(available))?
+            .with_execution_providers([ort::ep::CPU::default().build()])?
+            .commit_from_file(path)
+    }
+}
 
 pub struct TdtParakeet {
     preprocessor: Session,
@@ -48,8 +89,10 @@ impl TdtParakeet {
         } else {
             Quantization::FP32
         };
-        let session = |path: std::path::PathBuf| {
-            create_session(&path).with_context(|| format!("loading {}", path.display()))
+        let session = |graph: Graph, path: std::path::PathBuf| {
+            graph
+                .load(&path, int8)
+                .with_context(|| format!("loading {}", path.display()))
         };
         let mut vocab: Vec<String> = Vec::new();
         let mut blank = None;
@@ -73,9 +116,12 @@ impl TdtParakeet {
         Ok(Self {
             latin: tdt::latin_mask(&vocab, blank),
             latin_only: false,
-            preprocessor: session(dir.join("nemo128.onnx"))?,
-            encoder: session(resolve_model_path(dir, "encoder-model", &q))?,
-            decoder_joint: session(resolve_model_path(dir, "decoder_joint-model", &q))?,
+            preprocessor: session(Graph::Mel, dir.join("nemo128.onnx"))?,
+            encoder: session(Graph::Encoder, resolve_model_path(dir, "encoder-model", &q))?,
+            decoder_joint: session(
+                Graph::Decoder,
+                resolve_model_path(dir, "decoder_joint-model", &q),
+            )?,
             blank,
             vocab,
         })
@@ -242,4 +288,44 @@ fn argmax(v: &[f32]) -> usize {
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(b.1))
         .map_or(0, |(i, _)| i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_workers_fit_the_available_cores() {
+        for cores in [1, 2, 4, 8, 12, 24] {
+            assert_eq!(Graph::Mel.threads(cores), 1);
+            assert_eq!(Graph::Decoder.threads(cores), 1);
+            assert!((1..=cores.min(4)).contains(&Graph::Encoder.threads(cores)));
+        }
+        assert_eq!(Graph::Encoder.threads(8), 4);
+    }
+
+    #[test]
+    #[ignore = "requires downloaded Parakeet int8 model in KEEBYE_MODEL_DIR"]
+    fn scheduling_preserves_tokens_and_frame_positions() -> anyhow::Result<()> {
+        let dir = std::env::var("KEEBYE_MODEL_DIR")?;
+        let dir = Path::new(&dir);
+        let wav = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/harvard_16k.wav");
+        let samples = hound::WavReader::open(wav)?
+            .samples::<i16>()
+            .map(|s| s.map(|x| f32::from(x) / 32768.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut engine = TdtParakeet::load(dir, true)?;
+        let scheduled = engine.decode(&samples)?;
+        assert!(!scheduled.is_empty());
+        // A second dictation must start with fresh recurrent state.
+        assert_eq!(engine.decode(&samples)?, scheduled);
+
+        // Keep the files and decoding loop identical. Only the ORT session
+        // settings differ from the default transcribe-rs configuration.
+        engine.preprocessor = create_session(&dir.join("nemo128.onnx"))?;
+        engine.encoder = create_session(&dir.join("encoder-model.int8.onnx"))?;
+        engine.decoder_joint = create_session(&dir.join("decoder_joint-model.int8.onnx"))?;
+        assert_eq!(engine.decode(&samples)?, scheduled);
+        Ok(())
+    }
 }
