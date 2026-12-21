@@ -17,6 +17,8 @@ use transcribe_rs::onnx::canary::CanaryModel;
 use transcribe_rs::onnx::Quantization;
 use transcribe_rs::{SpeechModel, TranscribeOptions};
 
+use keebye_core::{gain, segment, vad};
+
 use super::{trim, SttEngine};
 use crate::settings::Settings;
 
@@ -96,20 +98,21 @@ impl SttEngine for CanaryOrt {
             request_options(&s.stt_language, s.translate_to_english)?
         };
 
-        // transcribe-rs wants f32 samples in [-1, 1] at 16 kHz mono.
-        let samples: Vec<f32> = speech_input(samples_16k_mono)
-            .iter()
-            .map(|&s| f32::from(s) / 32768.0)
-            .collect();
-
-        let result = self
-            .model
-            .transcribe(&samples, &options)
-            .context("Canary transcription failed")?;
-
-        let text = result.text.trim();
+        // A single settings snapshot covers every part, without holding the
+        // settings lock across any model calls.
+        let text = transcribe_parts(samples_16k_mono, |pcm| {
+            let samples: Vec<_> = speech_input(pcm)
+                .iter()
+                .map(|&s| f32::from(s) / 32768.0)
+                .collect();
+            let result = self
+                .model
+                .transcribe(&samples, &options)
+                .context("Canary transcription failed")?;
+            Ok(result.text.trim().to_owned())
+        })?;
         self.translated = options.translate && !text.is_empty();
-        Ok(text.to_owned())
+        Ok(text)
     }
 
     fn name(&self) -> &'static str {
@@ -133,9 +136,163 @@ fn speech_input(pcm: &[i16]) -> &[i16] {
     }
 }
 
+// Canary 1B v2 has 1,024 decoder positions including nine prompt tokens.
+// transcribe-rs 0.3.11 returns partial text without an error at that limit.
+// Bound the audio per pass and leave ordinary dictation in one piece.
+const PART_LIMIT: usize = 45 * 16_000;
+
+fn next_part(pcm: &[i16]) -> usize {
+    if pcm.len() <= PART_LIMIT {
+        return pcm.len();
+    }
+    // Hold back at least ten seconds rather than strand a final syllable.
+    let end = PART_LIMIT.min(pcm.len() - 10 * 16_000);
+    let start = end - 15 * 16_000;
+    let window = &pcm[start..end];
+    const STEP: usize = 1_600; // 100 ms
+    if let Some(pause) = segment::pause_start(window) {
+        // A qualifying pause lasts at least 500 ms.
+        // A quiet voice after a loud one can also cross the relative
+        // threshold. Confirm the midpoint with the absolute floor.
+        let middle = pause + 16_000 / 4;
+        if gain::is_silent(&window[middle - STEP / 2..middle + STEP / 2]) {
+            return start + middle;
+        }
+    }
+    // Continuous speech: choose the quietest 100 ms near the boundary.
+    let quietest = window
+        .chunks_exact(STEP)
+        .enumerate()
+        .map(|(index, frame)| (index, vad::rms(frame)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(index, _)| index);
+    start + quietest * STEP + STEP / 2
+}
+
+fn transcribe_parts(
+    mut samples: &[i16],
+    mut decode: impl FnMut(&[i16]) -> anyhow::Result<String>,
+) -> anyhow::Result<String> {
+    if samples.len() <= PART_LIMIT {
+        return decode(samples);
+    }
+    let mut parts = Vec::new();
+    while !samples.is_empty() {
+        let (part, rest) = samples.split_at(next_part(samples));
+        samples = rest;
+        if gain::is_silent(part) {
+            continue;
+        }
+        let text = decode(part)?;
+        anyhow::ensure!(
+            !text.trim().is_empty(),
+            "Canary missed part of the recording. Try shorter sections."
+        );
+        parts.push(text);
+    }
+    Ok(segment::stitch(&parts))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    const SECOND: usize = 16_000;
+
+    #[test]
+    fn short_utterances_stay_whole_and_long_parts_cover_every_sample_once() {
+        for n in [
+            0,
+            40 * SECOND,
+            PART_LIMIT,
+            PART_LIMIT + 1,
+            125 * SECOND + 53,
+            302 * SECOND,
+        ] {
+            let pcm = vec![2400i16; n];
+            let mut cursor = 0;
+            let mut calls = 0;
+            let text = transcribe_parts(&pcm, |part| {
+                assert!(part.len() <= PART_LIMIT);
+                assert_eq!(part.as_ptr(), pcm[cursor..].as_ptr());
+                if n > PART_LIMIT {
+                    assert!(part.len() >= 10 * SECOND);
+                }
+                cursor += part.len();
+                calls += 1;
+                Ok(format!("part{calls}"))
+            })
+            .unwrap();
+            assert_eq!(cursor, n);
+            if n <= PART_LIMIT {
+                assert_eq!(calls, 1);
+            }
+            assert_eq!(
+                text,
+                (1..=calls)
+                    .map(|i| format!("part{i}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        }
+    }
+
+    #[test]
+    fn long_audio_prefers_a_pause_then_a_quiet_syllable_boundary() {
+        let mut pcm = vec![6000; 125 * SECOND];
+        let point = PART_LIMIT - 4 * SECOND;
+        pcm[point..point + SECOND].fill(0);
+        let cut = next_part(&pcm);
+        assert!(cut >= point + SECOND / 4 && cut <= point + 3 * SECOND / 4);
+        pcm[point..point + SECOND].fill(6000);
+        pcm[point..point + SECOND / 5].fill(240);
+        let cut = next_part(&pcm);
+        assert!(cut > point && cut < point + SECOND / 5);
+    }
+
+    #[test]
+    fn prefer_a_brief_gap_over_a_long_but_audible_quiet_word() {
+        let mut pcm = vec![6_000; 80 * SECOND];
+        let gap = PART_LIMIT - 6 * SECOND;
+        pcm[gap..gap + SECOND / 5].fill(0);
+        pcm[PART_LIMIT - 3 * SECOND..PART_LIMIT - 2 * SECOND].fill(240);
+        let cut = next_part(&pcm);
+        assert!(cut > gap && cut < gap + SECOND / 5);
+    }
+
+    #[test]
+    fn a_long_dead_microphone_gap_does_not_invent_words_or_lose_the_last_name() {
+        let mut pcm = vec![0; 180 * SECOND];
+        pcm[..5 * SECOND].fill(5400);
+        pcm[175 * SECOND..].fill(-5400);
+        let text = transcribe_parts(&pcm, |part| {
+            assert!(part.contains(&5400) || part.contains(&-5400));
+            Ok(if part.contains(&5400) {
+                "Call".into()
+            } else {
+                "Ana.".into()
+            })
+        })
+        .unwrap();
+        assert_eq!(text, "Call Ana.");
+    }
+
+    #[test]
+    fn a_failed_or_blank_voiced_part_cannot_leave_a_partial_instruction() {
+        for blank in [false, true] {
+            let pcm = vec![5200; PART_LIMIT + SECOND];
+            let mut first = true;
+            let result = transcribe_parts(&pcm, |_| {
+                if std::mem::take(&mut first) {
+                    Ok("Send".into())
+                } else if blank {
+                    Ok(" ".into())
+                } else {
+                    anyhow::bail!("decoder error")
+                }
+            });
+            assert!(result.is_err());
+        }
+    }
 
     #[test]
     fn trim_only_when_a_full_second_beyond_the_margin_can_be_saved() {
