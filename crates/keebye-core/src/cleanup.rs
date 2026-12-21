@@ -48,22 +48,32 @@ pub fn strip_fillers(text: &str) -> String {
         let next = raw.get(i + 1);
         // The recognizer often adds a comma. Keep acronyms (UM) and
         // "um" before a time or number, as in German "um 14 Uhr".
-        let bare = word.strip_suffix(',').unwrap_or(word);
-        if matches!(bare, "uh" | "Uh" | "erm" | "Erm" | "um" | "Um")
+        let bare = if words.is_empty() {
+            word.trim_end_matches([',', '.', '…'])
+        } else {
+            word.strip_suffix(',').unwrap_or(word)
+        };
+        let hesitation = matches!(bare, "uh" | "Uh" | "erm" | "Erm" | "um" | "Um")
             && !(word.eq_ignore_ascii_case("um")
-                && next.is_some_and(|s| s.starts_with(char::is_numeric)))
-        {
-            i += 1;
-            continue;
-        }
+                && next.is_some_and(|s| s.starts_with(char::is_numeric)));
         // "We should you know move it" is a hesitation. A blanket
         // removal would also delete the verb in "do you know why?".
-        if word.eq_ignore_ascii_case("you")
+        let aside = word.eq_ignore_ascii_case("you")
             && next.is_some_and(|s| s.trim_end_matches(',').eq_ignore_ascii_case("know"))
             && i + 2 < raw.len()
-            && follows_subject(&words)
-        {
-            i += 2;
+            && follows_subject(&words);
+        if hesitation || aside {
+            i += if aside { 2 } else { 1 };
+            // Drop both commas in "we should, uh, test" but leave the
+            // greeting comma in "yes, uh, I agree".
+            if raw[i - 1].ends_with(',') {
+                let subject = follows_subject(&words);
+                if let Some(prev) = words.last_mut() {
+                    if subject || auxiliary(prev) {
+                        *prev = prev.trim_end_matches(',');
+                    }
+                }
+            }
             continue;
         }
         // Keep "had had", emphasis, repeated digits and developer terms
@@ -74,6 +84,7 @@ pub fn strip_fillers(text: &str) -> String {
         let stutter = words
             .last()
             .is_some_and(|prev| prev.eq_ignore_ascii_case(word))
+            && word != "A"
             && one_of(word, STUTTER_WORDS);
         if !stutter {
             words.push(word);
@@ -87,14 +98,32 @@ fn one_of(word: &str, choices: &[&str]) -> bool {
     choices.iter().any(|w| word.eq_ignore_ascii_case(w))
 }
 
+fn auxiliary(word: &str) -> bool {
+    one_of(
+        word.trim_end_matches(','),
+        &[
+            "should", "would", "could", "just", "is", "am", "are", "was", "were",
+        ],
+    )
+}
+
 // Require the subject even before an auxiliary. "Would you know where"
 // is a question, unlike "we would you know take a look".
 fn follows_subject(words: &[&str]) -> bool {
-    let subject = match words {
-        [rest @ .., w] if one_of(w, &["should", "would", "could", "just"]) => rest.last(),
-        _ => words.last(),
+    let before = match words {
+        [rest @ .., w] if auxiliary(w) => rest,
+        _ => words,
     };
-    subject.is_some_and(|w| one_of(w, &["i", "we", "he", "she", "they", "it", "this"]))
+    let Some((word, prefix)) = before.split_last() else {
+        return false;
+    };
+    let word = word.trim_end_matches(',');
+    // "It" and "this" are also objects in "if you read it you know…".
+    one_of(word, &["i", "we", "he", "she", "they"])
+        || (one_of(word, &["it", "this"])
+            && prefix
+                .last()
+                .is_none_or(|w| one_of(w, &["so", "and", "then", "but"])))
 }
 
 // Keep a quoted phrase or inline code together so its contents are literal.
@@ -107,8 +136,9 @@ fn words_outside_quotes(text: &str) -> Vec<&str> {
     let mut quote = None;
     for (i, ch) in text.char_indices() {
         if ch.is_whitespace() && (quote.is_none() || ch != ' ') {
-            if start < i {
-                words.push(&text[start..i]);
+            let word = text[start..i].trim();
+            if !word.is_empty() {
+                words.push(word);
             }
             start = i + ch.len_utf8();
         } else if quote == Some(ch) && !text[i + ch.len_utf8()..].starts_with(char::is_alphanumeric)
@@ -125,7 +155,7 @@ fn words_outside_quotes(text: &str) -> Vec<&str> {
         }
     }
     if start < text.len() {
-        words.push(&text[start..]);
+        words.push(text[start..].trim_start());
     }
     words
 }
@@ -160,6 +190,9 @@ mod tests {
     #[test]
     fn keeps_you_know_when_it_carries_meaning() {
         for line in [
+            "If you got this you know what to do.",
+            "If you read it, you know the answer.",
+            "If you read it you know the answer.",
             "Do you know why it failed?",
             "Would you know where the file is?",
             "How could you know that?",
@@ -175,6 +208,19 @@ mod tests {
     }
 
     #[test]
+    fn trims_leading_hesitation_sentences_and_paired_pauses() {
+        assert_eq!(cleanup("Um. Uh…"), "");
+        assert_eq!(cleanup("Uh... can you check it?"), "Can you check it?");
+        assert_eq!(cleanup("Um, this is, uh, broken"), "This is broken.");
+        assert_eq!(
+            cleanup("We should, you know, test it."),
+            "We should test it."
+        );
+        assert_eq!(cleanup("Yes, uh, I agree."), "Yes, I agree.");
+        assert_eq!(cleanup("He said “Um.”"), "He said “Um.”");
+    }
+
+    #[test]
     fn preserves_grammar_emphasis_numbers_and_identifiers() {
         for line in [
             "I had had enough",
@@ -184,6 +230,7 @@ mod tests {
             "Use path_id path_id and dash dash",
             "Merge foarte foarte bine",
             "Nu nu vreau asta",
+            "A A batteries",
         ] {
             assert_eq!(strip_fillers(line), line);
         }
@@ -207,6 +254,7 @@ mod tests {
         }
         assert_eq!(cleanup("don't uh delete it"), "Don't delete it.");
         assert_eq!(strip_fillers("keep `a\r\nb`"), "keep `a b`");
+        assert_eq!(strip_fillers("keep `a   \r\n b`"), "keep `a b`");
     }
 
     #[test]
