@@ -84,10 +84,13 @@ jobs:
           $env:KEEBYE_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'december'
           $env:KEEBYE_CANARY_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary'
           cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1
-      - name: Validate unsigned Windows installers and first launch
+      - name: Verify packaged sign-in and native startup diagnostics
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
+          $runtime = Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) 'Microsoft\EdgeWebView\Application'
+          if (Test-Path $runtime) { Get-ChildItem $runtime -Directory -Name }
+          else { Write-Host 'No machine-wide WebView2 directory found.' }
           ./scripts/build-windows.ps1 -Dev
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/check-windows-package.ps1

@@ -32,19 +32,67 @@ foreach ($name in @("onnxruntime.dll", "onnxruntime_providers_shared.dll", "Dire
 
 # The test step adds debug/ to PATH for Cargo tests. A user won't have it.
 $env:PATH = ($env:PATH.Split(';') | Where-Object { $_ -notlike "$build*" }) -join ';'
-$client = Start-Process -FilePath $binary.FullName -WorkingDirectory $binary.DirectoryName -PassThru
+# A visible pill and the sign-in form can coexist. MainWindowTitle may pick
+# either. Enumerate only windows owned by our child. Keep native diagnostics
+# from a clean first launch, without touching sign-in or anyone's profile.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class ClientWindows {
+    delegate bool Callback(IntPtr window, IntPtr context);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr context);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int length);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, UIntPtr length, StringBuilder text,
+        uint flags, uint ms, out UIntPtr result);
+    public static string[] Titles(int child) {
+        var titles = new List<string>();
+        EnumWindows((hwnd, _) => {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != child || !IsWindowVisible(hwnd)) return true;
+            var text = new StringBuilder(2048);
+            GetWindowText(hwnd, text, text.Capacity);
+            var title = text.ToString();
+            if (title.Length > 0) titles.Add(title);
+            if (title == "Microsoft Visual C++ Runtime Library") {
+                var message = GetDlgItem(hwnd, 65535);
+                UIntPtr copied;
+                if (message != IntPtr.Zero && SendMessageTimeout(message, 13, (UIntPtr)2048u, text,
+                    2, 500, out copied) != IntPtr.Zero && copied != UIntPtr.Zero) titles.Add(text.ToString());
+            }
+            return true;
+        }, IntPtr.Zero);
+        return titles.ToArray();
+    }
+}
+'@
+
+$env:RUST_BACKTRACE = '1'
+$log = Join-Path $dest 'startup.txt'
+$client = Start-Process -FilePath $binary.FullName -WorkingDirectory $binary.DirectoryName -PassThru -RedirectStandardError $log
 try {
   $deadline = [DateTime]::UtcNow.AddSeconds(35)
   do {
     Start-Sleep -Milliseconds 250
     $client.Refresh()
     if ($client.HasExited) { throw "Desktop app exited ($($client.ExitCode)) before sign-in." }
-    if ($client.MainWindowTitle -eq "Sign in to Keebye") {
+    $titles = [ClientWindows]::Titles($client.Id)
+    if ($titles -contains 'Microsoft Visual C++ Runtime Library') { break }
+    if ($titles -contains 'Sign in to Keebye') {
       Write-Host 'The extracted application reached sign-in. Both installers list the client and speech dependencies.'
       return
     }
   } while ([DateTime]::UtcNow -lt $deadline)
-  throw "Expected sign-in, got '$($client.MainWindowTitle)'."
+  throw "Expected sign-in, got '$($titles -join ', ')'."
 } finally {
   if (!$client.HasExited) { $client.Kill($true) }
+  $null = $client.WaitForExit(5000)
+  if (Test-Path $log) { Get-Content -Path $log -Tail 60 }
 }
