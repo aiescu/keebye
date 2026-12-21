@@ -100,7 +100,7 @@ impl SttEngine for CanaryOrt {
 
         // A single settings snapshot covers every part, without holding the
         // settings lock across any model calls.
-        let text = transcribe_parts(samples_16k_mono, |pcm| {
+        let text = transcribe_parts(samples_16k_mono, options.translate, |pcm| {
             let samples: Vec<_> = speech_input(pcm)
                 .iter()
                 .map(|&s| f32::from(s) / 32768.0)
@@ -142,7 +142,7 @@ fn speech_input(pcm: &[i16]) -> &[i16] {
 const PART_LIMIT: usize = 45 * 16_000;
 const CUT_FRAME: usize = 1_600; // 100 ms
 
-fn next_part(pcm: &[i16]) -> usize {
+fn next_part(pcm: &[i16], translating: bool) -> usize {
     if pcm.len() <= PART_LIMIT {
         return pcm.len();
     }
@@ -156,7 +156,9 @@ fn next_part(pcm: &[i16]) -> usize {
     // Even below the token limit, long passes can skip a whole sentence.
     // With room for two 30s windows, prefer a clean break at 20–30s.
     const TARGET: usize = 30 * 16_000;
-    if pcm.len() < 2 * TARGET {
+    // Translation needs more of the surrounding sentence. On the same
+    // audio, the earlier break could reverse a correctly recognized term.
+    if translating || pcm.len() < 2 * TARGET {
         return late_cut();
     }
     let frame = |at: usize| &pcm[at - CUT_FRAME / 2..at + CUT_FRAME / 2];
@@ -195,6 +197,7 @@ fn quiet_cut(window: &[i16]) -> usize {
 
 fn transcribe_parts(
     mut samples: &[i16],
+    translating: bool,
     mut decode: impl FnMut(&[i16]) -> anyhow::Result<String>,
 ) -> anyhow::Result<String> {
     if samples.len() <= PART_LIMIT {
@@ -202,7 +205,7 @@ fn transcribe_parts(
     }
     let mut parts = Vec::new();
     while !samples.is_empty() {
-        let (part, rest) = samples.split_at(next_part(samples));
+        let (part, rest) = samples.split_at(next_part(samples, translating));
         samples = rest;
         if gain::is_silent(part) {
             continue;
@@ -233,30 +236,32 @@ mod tests {
             302 * SECOND,
         ] {
             let pcm = vec![2400i16; n];
-            let mut cursor = 0;
-            let mut calls = 0;
-            let text = transcribe_parts(&pcm, |part| {
-                assert!(part.len() <= PART_LIMIT);
-                assert_eq!(part.as_ptr(), pcm[cursor..].as_ptr());
-                if n > PART_LIMIT {
-                    assert!(part.len() >= 10 * SECOND);
+            for translating in [false, true] {
+                let mut cursor = 0;
+                let mut calls = 0;
+                let text = transcribe_parts(&pcm, translating, |part| {
+                    assert!(part.len() <= PART_LIMIT);
+                    assert_eq!(part.as_ptr(), pcm[cursor..].as_ptr());
+                    if n > PART_LIMIT {
+                        assert!(part.len() >= 10 * SECOND);
+                    }
+                    cursor += part.len();
+                    calls += 1;
+                    Ok(format!("part{calls}"))
+                })
+                .unwrap();
+                assert_eq!(cursor, n);
+                if n <= PART_LIMIT {
+                    assert_eq!(calls, 1);
                 }
-                cursor += part.len();
-                calls += 1;
-                Ok(format!("part{calls}"))
-            })
-            .unwrap();
-            assert_eq!(cursor, n);
-            if n <= PART_LIMIT {
-                assert_eq!(calls, 1);
+                assert_eq!(
+                    text,
+                    (1..=calls)
+                        .map(|i| format!("part{i}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
             }
-            assert_eq!(
-                text,
-                (1..=calls)
-                    .map(|i| format!("part{i}"))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
         }
     }
 
@@ -265,11 +270,11 @@ mod tests {
         let mut pcm = vec![6000; 125 * SECOND];
         let point = PART_LIMIT - 4 * SECOND;
         pcm[point..point + SECOND].fill(0);
-        let cut = next_part(&pcm);
+        let cut = next_part(&pcm, false);
         assert!(cut >= point + SECOND / 4 && cut <= point + 3 * SECOND / 4);
         pcm[point..point + SECOND].fill(6000);
         pcm[point..point + SECOND / 5].fill(240);
-        let cut = next_part(&pcm);
+        let cut = next_part(&pcm, false);
         assert!(cut > point && cut < point + SECOND / 5);
     }
 
@@ -280,12 +285,13 @@ mod tests {
         let late = 40 * SECOND..41 * SECOND;
         pcm[early.clone()].fill(0);
         pcm[late.clone()].fill(0);
-        assert!(early.contains(&next_part(&pcm)));
+        assert!(early.contains(&next_part(&pcm, false)));
+        assert!(late.contains(&next_part(&pcm, true)));
         // Keep the existing final split when less than two windows remain.
-        assert!(late.contains(&next_part(&pcm[..pcm.len() - 1])));
+        assert!(late.contains(&next_part(&pcm[..pcm.len() - 1], false)));
         // A quiet syllable is not a clean break.
         pcm[early].fill(120);
-        assert!(late.contains(&next_part(&pcm)));
+        assert!(late.contains(&next_part(&pcm, false)));
     }
 
     #[test]
@@ -295,9 +301,9 @@ mod tests {
         let late = 40 * SECOND..41 * SECOND;
         pcm[early.clone()].fill(120);
         pcm[late.clone()].fill(240);
-        assert!(early.contains(&next_part(&pcm)));
+        assert!(early.contains(&next_part(&pcm, false)));
         pcm[early].fill(320);
-        assert!(late.contains(&next_part(&pcm)));
+        assert!(late.contains(&next_part(&pcm, false)));
     }
 
     #[test]
@@ -306,7 +312,7 @@ mod tests {
         let gap = PART_LIMIT - 6 * SECOND;
         pcm[gap..gap + SECOND / 5].fill(0);
         pcm[PART_LIMIT - 3 * SECOND..PART_LIMIT - 2 * SECOND].fill(240);
-        let cut = next_part(&pcm);
+        let cut = next_part(&pcm, false);
         assert!(cut > gap && cut < gap + SECOND / 5);
     }
 
@@ -315,7 +321,7 @@ mod tests {
         let mut pcm = vec![0; 180 * SECOND];
         pcm[..5 * SECOND].fill(5400);
         pcm[175 * SECOND..].fill(-5400);
-        let text = transcribe_parts(&pcm, |part| {
+        let text = transcribe_parts(&pcm, false, |part| {
             assert!(part.contains(&5400) || part.contains(&-5400));
             Ok(if part.contains(&5400) {
                 "Call".into()
@@ -332,7 +338,7 @@ mod tests {
         for blank in [false, true] {
             let pcm = vec![5200; PART_LIMIT + SECOND];
             let mut first = true;
-            let result = transcribe_parts(&pcm, |_| {
+            let result = transcribe_parts(&pcm, false, |_| {
                 if std::mem::take(&mut first) {
                     Ok("Send".into())
                 } else if blank {
