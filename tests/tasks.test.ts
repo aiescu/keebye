@@ -290,7 +290,10 @@ test("a task-draft event fills the card and opens AI Factory", async () => {
   await boot();
   el("tab-settings").click();
   expect(el("panel-factory").hidden).toBe(true);
-  events["task-draft"]({ payload: draft({ draft_id: "spoken", task: "Add a test for the pill", autonomy: "read", hint: "keebye" }) }); await settle();
+  replies.tasks_pending_draft = () => draft({ draft_id: "spoken", task: "Add a test for the pill", autonomy: "read", hint: "keebye" });
+  events["task-draft-ready"]({ payload: null }); await settle();
+  expect(calls("tasks_start")).toHaveLength(0);
+  expect(document.activeElement).toBe(el("task-text"));
   expect(el("panel-factory").hidden).toBe(false); expect(el("tab-factory").getAttribute("aria-selected")).toBe("true");
   expect(el("task-card").dataset.state).toBe("ready");
   expect(el("task-text").value).toBe("Add a test for the pill");
@@ -298,7 +301,8 @@ test("a task-draft event fills the card and opens AI Factory", async () => {
   expect(calls("tasks_compose")).toHaveLength(0);
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toEqual([{ draftId: "spoken", projectId: "p-keebye" }]);
-  events["task-draft"]({ payload: null }); events["task-draft"]({ payload: { task: "no id" } });
+  replies.tasks_pending_draft = () => null;
+  events["task-draft-ready"]({ payload: { task: "no id" } }); await settle();
   expect(el("task-card").dataset.state).toBe("empty");
 });
 

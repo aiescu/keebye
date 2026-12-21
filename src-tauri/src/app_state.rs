@@ -76,7 +76,7 @@ use crate::model_fetch::{ModelManifest, Precision, SttEngineKind};
 use crate::model_progress::{model_name, LLM_MODEL};
 use crate::settings::{self, Settings};
 use crate::stt::{self, SttEngine};
-use crate::{ask, audio, dispatch, focus, injector, model_fetch, pasteboard, polish, terminal};
+use crate::{ask, audio, focus, injector, model_fetch, pasteboard, polish, terminal};
 use keebye_core::metrics::DictationMetrics;
 use keebye_core::segment::Word;
 use keebye_core::tail::{MicGate, Plan};
@@ -1004,25 +1004,8 @@ fn record_history(
     }
 }
 
-/// History "target" for a transcript sent to Factory instead of an app.
-const FACTORY_HISTORY_TARGET: &str = "AI Factory";
-
-/// [`Dispatcher`] port: Send to Factory.
-///
-/// The secure-context rule is the same one dictation uses
-/// ([`plan_injection`]): with a password field focused or secure input on,
-/// nothing is sent and nothing is saved. Otherwise the text is saved to history
-/// first (so a failed send is still recoverable) and then posted to the local
-/// Factory by [`dispatch::send_idea`].
-///
-/// With voice tasks on (`factory_tasks`), speech meant for an AI Factory
-/// task already running or waiting goes to it first
-/// ([`crate::factory_tasks::route_from_gesture`]); otherwise the text is
-/// composed into a task draft for the dashboard instead
-/// ([`crate::factory_tasks::draft_from_gesture`]);
-/// nothing starts. If no draft can be made (a Factory without the tasks
-/// scope, or a failed compose) the text is sent as an idea after all and the
-/// notice says why.
+/// The same focused-field checks apply to ordinary and directed dictation.
+/// An unsuccessful handoff must never be routed to a different recipient.
 struct AppDispatcher {
     app: AppHandle,
     settings: Arc<Mutex<Settings>>,
@@ -1032,9 +1015,7 @@ struct AppDispatcher {
 impl Dispatcher for AppDispatcher {
     fn dispatch(&mut self, text: &str) -> Result<String, String> {
         match plan_injection(&focus::focus_info(), text) {
-            InjectPlan::Skip => {
-                return Err("Nothing heard — nothing sent to AI Factory".to_string())
-            }
+            InjectPlan::Skip => return Err("No speech detected. Try again.".to_string()),
             InjectPlan::Refuse { reason } => return Err(format!("Not sent: {reason}")),
             InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
         }
@@ -1047,32 +1028,16 @@ impl Dispatcher for AppDispatcher {
                 s.stt_engine,
                 s.stt_language,
                 s.translate_to_english,
-                Some(FACTORY_HISTORY_TARGET.to_string()),
+                Some("Factory".to_string()),
             );
         }
-        // Sending an idea to a Factory stays free; only voice tasks need Pro.
-        if s.factory_target && s.factory_tasks {
-            if !capabilities(&self.app).ai_factory {
-                // The words are in History (when it is on), nothing is sent.
-                return Err(format!(
-                    "Not sent: {}",
-                    crate::factory_tasks::AI_FACTORY_NEEDS_PRO
-                ));
-            }
-            // Speech for a task already running or waiting goes to it; only
-            // what is left is composed as a new task.
-            let text = match crate::factory_tasks::route_from_gesture(&self.app, text) {
-                crate::factory_tasks::GestureRoute::Answered(result) => return result,
-                crate::factory_tasks::GestureRoute::New(text) => text,
-            };
-            let text = text.as_str();
-            return match crate::factory_tasks::draft_from_gesture(&self.app, text) {
-                Ok(drafted) => Ok(drafted),
-                Err(why) => dispatch::send_idea(text)
-                    .map(|sent| format!("{sent} · sent as an idea ({why})")),
-            };
+        if !s.factory_target || !s.factory_tasks {
+            return Err("Turn on Factory in Keebye to review your task.".into());
         }
-        dispatch::send_idea(text)
+        if !capabilities(&self.app).ai_factory {
+            return Err(crate::factory_tasks::TASKS_NEED_PRO.into());
+        }
+        crate::factory_tasks::draft_from_gesture(&self.app, text)
     }
 }
 
@@ -1776,20 +1741,12 @@ pub fn set_settings(
     Ok(())
 }
 
-/// Where the Factory gesture sends speech, in the order
-/// [`crate::factory_tasks::discover`] picks: a running Factory (its discovery
-/// file present and usable), else the coding agents on this Mac. Reads a
-/// file and may probe the login shell once, so it runs off the main thread;
-/// no network, never the token.
+/// Report installed coding tools without starting an agent or opening a socket.
 #[tauri::command]
-pub async fn factory_status() -> dispatch::FactoryStatus {
-    match crate::factory_tasks::discover() {
-        Ok(endpoint) => dispatch::FactoryStatus {
-            found: true,
-            name: Some(endpoint.name()),
-        },
-        Err(_) => dispatch::detect(),
-    }
+pub async fn factory_status(webview: tauri::Webview) -> Result<serde_json::Value, String> {
+    crate::factory_tasks::admit(webview.label(), false, false)?;
+    let status = crate::factory_tasks::status();
+    Ok(serde_json::json!({"found": status.available, "name": status.name}))
 }
 
 /// Caller holds the settings mutex across comparison, validation, and persistence.

@@ -9,7 +9,6 @@ pub mod audio;
 pub mod auth;
 pub mod db;
 pub mod db_key;
-pub mod dispatch;
 pub mod entitlements;
 pub mod factory_tasks;
 pub mod focus;

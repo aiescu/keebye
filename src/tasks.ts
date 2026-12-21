@@ -1141,12 +1141,13 @@ export function createTasks(apply: Apply) {
       adopt(draft, draft.task, null);
       go("factory");
       el("task-card").scrollIntoView?.({ block: "nearest" });
-      el("task-start").focus();
+      el("task-text").focus();
     };
-    void listen<Draft>("task-draft", event => showDraft(event.payload))
-      .catch(e => console.error("Keebye could not listen for task drafts", e));
-    // A task spoken while this window was closed is waiting in Rust.
-    invoke<Draft | null>("tasks_pending_draft").then(showDraft).catch(() => {});
+    // Register before draining the slot. Neither events nor logs carry private text.
+    const takeDraft = () => invoke<Draft | null>("tasks_pending_draft").then(showDraft).catch(() => {});
+    void listen("task-draft-ready", () => void takeDraft())
+      .then(takeDraft)
+      .catch(() => console.error("Keebye could not listen for task drafts"));
     void listen("tasks-changed", () => void refreshJobs())
       .catch(e => console.error("Keebye could not listen for task updates", e));
     void listen<{ job_id: string; label: string }>("task-routed", event => showRouted(event.payload))
