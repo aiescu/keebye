@@ -169,6 +169,10 @@ pub(super) fn failure_hint(mut reader: impl Read) -> &'static str {
     let prefix = String::from_utf8_lossy(&prefix).to_ascii_lowercase();
     if prefix.contains("unknown option") || prefix.contains("unexpected argument") {
         "Update your coding agent to use this permission mode, then try again."
+    } else if prefix.contains("no rollout found") {
+        "The agent couldn’t reopen this conversation. Check your project and start a new task."
+    } else if prefix.contains("failed to synchronize managed preferences") {
+        "The agent couldn’t read this device’s managed settings. Check the agent on this device."
     } else if [
         "not logged in",
         "authentication required",
@@ -189,6 +193,21 @@ mod tests {
     use super::super::tests::test_run;
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn unavailable_sessions_and_device_policy_dont_prompt_for_another_login() {
+        for (error, hint) in [
+            ("No rollout found for private-value", "new task"),
+            (
+                "Failed to synchronize managed preferences: private-value",
+                "device",
+            ),
+        ] {
+            let message = failure_hint(error.as_bytes());
+            assert!(message.contains(hint), "{message}");
+            assert!(!message.contains("private-value"));
+        }
+    }
 
     #[test]
     fn new_and_resumed_runs_never_escalate_or_leak_task_text_on_argv() {
