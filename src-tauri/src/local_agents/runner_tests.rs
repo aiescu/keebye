@@ -438,7 +438,7 @@ fn failures_questions_invalid_sessions_and_ordinary_answers_never_auto_resume() 
         let job = sandbox.settled(&id);
         assert_eq!(job.verification, Some(Verification::Skipped), "{scenario}");
         assert_eq!(sandbox.read("visits"), "start\n");
-        if scenario == "question" {
+        if matches!(scenario, "question" | "decision") {
             assert_eq!(job.state, JobState::NeedsYou);
             respond(sandbox.context(), &id, "Use the default.").unwrap();
             let reply = sandbox.settled(&id);

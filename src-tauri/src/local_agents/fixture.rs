@@ -64,7 +64,7 @@ fn main() {
     }
     let mut text = if !resume && scenario == "question" || resume && scenario == "review-question" {
         "Which label should I use?"
-    } else if scenario == "decision" {
+    } else if !resume && scenario == "decision" {
         "Please confirm the new label before I continue."
     } else {
         "Finished the request."

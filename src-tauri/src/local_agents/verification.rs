@@ -10,18 +10,20 @@ pub(super) const MARKER: &str = "KEEBYE_CHECKS_PASSED";
 /// Pause on a question even when an agent adds a sign-off after it.
 pub(super) fn asks_for_input(text: &str) -> bool {
     let lower = text.to_lowercase();
-    text.contains(['?', '？', '؟'])
-        || [
-            "please confirm",
-            "please choose",
-            "waiting for your",
-            "need your input",
-            "need your approval",
-            "awaiting your",
-            "please clarify",
-        ]
-        .iter()
-        .any(|needle| lower.contains(needle))
+    text.lines().any(|line| {
+        line.trim_end_matches([' ', '*', '_', '"'])
+            .ends_with(['?', '？', '؟'])
+    }) || [
+        "please confirm",
+        "please choose",
+        "waiting for your",
+        "need your input",
+        "need your approval",
+        "awaiting your",
+        "please clarify",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 #[derive(Default)]
@@ -80,7 +82,7 @@ impl Evidence {
                 self.passed = false;
                 self.reported = false;
             }
-            Some("request_user_input" | "user_input_request") => self.blocked = true,
+            Some("request_user_input" | "user_input_request" | "error") => self.blocked = true,
             Some("command_execution") => {
                 // An unrecognized command might itself modify the worktree.
                 self.passed = false;
@@ -91,17 +93,29 @@ impl Evidence {
                 let Some(command) = item["command"].as_str().and_then(check_command) else {
                     return;
                 };
-                let output = item["aggregated_output"].as_str().unwrap_or_default();
+                let output = item["aggregated_output"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                // Tools often list a zero-test target alongside suites
+                // that did run. Count the latter without endorsing a run
+                // where all the selected suites were empty.
+                let ran_tests = output.lines().any(|line| {
+                    line.trim()
+                        .strip_prefix("running ")
+                        .and_then(|line| line.split_whitespace().next())
+                        .and_then(|count| count.parse::<u32>().ok())
+                        .is_some_and(|count| count > 0)
+                });
                 if item["status"] == "completed"
                     && item["exit_code"].as_i64() == Some(0)
-                    && ![
-                        "no tests ran",
-                        "no tests found",
-                        "running 0 tests",
-                        "0 tests collected",
-                    ]
-                    .iter()
-                    .any(|needle| output.to_ascii_lowercase().contains(needle))
+                    && (ran_tests || !output.contains("running 0 tests"))
+                    && !output
+                        .lines()
+                        .any(|line| line.trim_start().starts_with("0 tests collected"))
+                    && !["no tests ran", "no tests found"]
+                        .iter()
+                        .any(|needle| output.contains(needle))
                 {
                     self.failures.remove(command);
                     self.passed = true;

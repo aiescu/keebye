@@ -807,8 +807,8 @@ fn activity_for(agent: Agent, v: &serde_json::Value, dir: &Path) -> Vec<Activity
     out
 }
 
-/// Where a finished run leaves its job: a final message ending in a question
-/// waits for the user; an error fails; anything else is done.
+/// A request for a decision waits for the user, even without a trailing
+/// question mark. Errors take precedence over a question in a diagnostic.
 pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Option<String>) {
     let text = text.map(|t| t.trim()).filter(|t| !t.is_empty());
     if error {
@@ -822,7 +822,9 @@ pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Opt
         );
     }
     match text {
-        Some(t) if t.ends_with('?') => (JobState::NeedsYou, Some(shorten(t, MAX_SHOWN)), None),
+        Some(t) if verification::asks_for_input(t) => {
+            (JobState::NeedsYou, Some(shorten(t, MAX_SHOWN)), None)
+        }
         Some(t) => (JobState::Done, None, Some(shorten(t, MAX_SHOWN))),
         None => (JobState::Done, None, Some("Finished".to_string())),
     }

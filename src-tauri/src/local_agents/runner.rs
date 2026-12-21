@@ -95,6 +95,7 @@ impl Ticket {
         if first.session.is_none()
             || first.evidence.blocked
             || first.evidence.incomplete
+            || first.text.contains(['?', '？', '؟'])
             || asks_for_input(&first.text)
             || self.check().is_err()
         {
@@ -296,6 +297,9 @@ struct Transcript {
 
 impl Transcript {
     fn observe(&mut self, event: Event, expected: Option<&str>) -> Result<(), String> {
+        if self.completed.is_some() && !matches!(event, Event::Nothing) {
+            return Err("The agent sent an unexpected event after completion.".into());
+        }
         match event {
             Event::Session(id) => {
                 if expected.is_some_and(|expected| id != expected)
@@ -311,7 +315,7 @@ impl Transcript {
             }
             Event::Message(message) => self.last_message = Some(message),
             Event::Finished { text, error } => {
-                if error || self.completed.is_some() {
+                if error {
                     self.failed = true;
                 }
                 self.completed = text.or_else(|| self.last_message.take());
@@ -340,7 +344,7 @@ impl Transcript {
         } else {
             self.session
         };
-        if session.is_none() && text.trim_end().ends_with('?') {
+        if session.is_none() && asks_for_input(&text) {
             return Err(
                 "The agent asked a question without a resumable session. Start a new task.".into(),
             );
@@ -371,7 +375,11 @@ fn check_edits(
         Agent::Codex
             if value.pointer("/item/type").and_then(Value::as_str) == Some("file_change") =>
         {
-            if let Some(changes) = value.pointer("/item/changes").and_then(Value::as_array) {
+            if let Some(changes) = value
+                .pointer("/item/changes")
+                .and_then(Value::as_array)
+                .filter(|changes| !changes.is_empty())
+            {
                 for change in changes {
                     check(change["path"].as_str())?;
                 }
