@@ -1,7 +1,7 @@
 // Static content for onboarding: the languages Keebye's engines speak, the use
 // cases, and how each push-to-talk key is drawn as a keycap.
 
-import { formatCustomHotkey } from "./custom-hotkey";
+import { formatCustomHotkey, formatHotkey, isWindows } from "./custom-hotkey";
 import type { Hotkey, Settings } from "./settings-types";
 
 export interface Language { code: string; name: string; native: string }
@@ -46,9 +46,9 @@ export function matchesLanguage(language: Language, query: string): boolean {
 export interface UseCase { id: string; title: string; body: string; soon?: boolean }
 
 export const USE_CASES: UseCase[] = [
-  { id: "write", title: "Write faster", body: "Speak instead of typing, in any app." },
-  { id: "terminal", title: "Terminal and coding agents", body: "Dictate commands and prompts for Claude Code and Codex." },
-  { id: "agents", title: "AI Factory", body: "Say a task, and an agent does it." },
+  { id: "write", title: "Messages and notes", body: "Write a quick reply or capture a thought." },
+  { id: "terminal", title: "Terminal prompts", body: "Speak a prompt and review it before pressing Enter." },
+  { id: "agents", title: "Tasks for an assistant", body: "Use Factory to draft a task for ChatGPT or Claude." },
   { id: "meetings", title: "Meeting notes", body: "Notes and a summary of your calls.", soon: true },
   { id: "transcribe", title: "Transcribe files", body: "Turn recordings into text.", soon: true },
 ];
@@ -68,6 +68,7 @@ export const PRESETS: { id: PresetHotkey; keycap: Keycap; chip: string }[] = [
 
 /** A lone modifier press in the capture box, by `KeyboardEvent.code`. */
 export const MODIFIER_CODES: Record<string, PresetHotkey> = {
+  ...(isWindows() ? { ControlRight: "Fn" } : {}),
   MetaLeft: "LeftCmd", MetaRight: "RightCmd", AltLeft: "LeftOption", AltRight: "RightOption",
 };
 
@@ -76,6 +77,10 @@ export function keycapsFor(settings: Pick<Settings, "hotkey" | "custom_hotkey">)
     return settings.custom_hotkey
       ? formatCustomHotkey(settings.custom_hotkey).split(" + ").map(glyph => ({ glyph, label: "" }))
       : [{ glyph: "?", label: "custom" }];
+  }
+  if (isWindows()) {
+    const [label, glyph] = formatHotkey(settings).split(" ");
+    return [{ glyph, label }];
   }
   const preset = PRESETS.find(item => item.id === settings.hotkey);
   return preset ? [preset.keycap] : [{ glyph: settings.hotkey, label: "" }];

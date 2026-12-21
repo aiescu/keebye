@@ -13,7 +13,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { chordFromEvent, factoryShortcut, formatHotkey } from "./custom-hotkey";
+import { chordFromEvent, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
 import {
   LANGUAGES, MODIFIER_CODES, OTHER_PREFIX, PRESETS, USE_CASES,
   keycapsFor, matchesLanguage, type Keycap, type PresetHotkey,
@@ -150,7 +150,7 @@ function renderPermissions(): void {
     button.hidden = ok;
     $(`perm-${name}-ok`).hidden = !ok;
   }
-  $("perm-help").hidden = axOk;
+  $("perm-help").hidden = isWindows() || axOk;
   if (STEPS[step] === "permissions") renderNav();
 }
 
@@ -262,10 +262,14 @@ interface ShortcutCapture {
   lease?: number;
   timer?: number;
   modifier?: string;
+  rightAlt?: boolean;
   validating?: boolean;
 }
 let capture: ShortcutCapture | undefined;
 let hotkeySaving = 0;
+const quickPair: Pick<Settings, "hotkey" | "factory_modifier"> = isWindows()
+  ? { hotkey: "Fn", factory_modifier: "RightShift" }
+  : { hotkey: "RightCmd", factory_modifier: "RightOption" };
 
 const hotkeyOf = (): Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifier"> => ({
   hotkey: current?.hotkey ?? "RightCmd", custom_hotkey: current?.custom_hotkey ?? null, factory_modifier: current?.factory_modifier ?? "Option",
@@ -304,12 +308,23 @@ function renderShortcut(): void {
   const mode = current?.dictation_mode ?? "hold";
   document.querySelectorAll<HTMLInputElement>('input[name="dictation-mode"]').forEach(radio => { radio.disabled = hotkeySaving > 0; radio.checked = radio.value === mode; });
   const factory = $("hk-factory");
+  const quick = $<HTMLButtonElement>("hk-quick");
+  quick.hidden = settings.hotkey === quickPair.hotkey && settings.factory_modifier === quickPair.factory_modifier;
+  quick.disabled = hotkeySaving > 0;
   if (settings.hotkey === "Custom") {
     factory.dataset.tone = "warn";
-    factory.textContent = "The AI Factory gesture needs one of the keys above. With a custom shortcut, it is off.";
+    factory.textContent = "Pick a single key to add a second shortcut for Factory drafts.";
+  } else if (isWindows() && settings.hotkey === "RightOption") {
+    factory.dataset.tone = "warn";
+    factory.textContent = "Right Alt can interfere with typing on AltGr keyboards. Try Right Ctrl instead.";
+  } else if ((settings.hotkey === "RightOption" && settings.factory_modifier === "RightOption")
+    || (settings.hotkey.endsWith("Option") && settings.factory_modifier === "Option")
+    || (isWindows() && settings.hotkey === "Fn" && settings.factory_modifier === "Control")) {
+    factory.dataset.tone = "warn";
+    factory.textContent = "Choose different keys for dictation and the Factory modifier.";
   } else {
     factory.dataset.tone = "";
-    factory.textContent = `AI Factory: hold ${factoryShortcut(settings)} to send a task instead of typing. This gesture needs one of the keys above.`;
+    factory.textContent = `To draft a task, enable the shortcut in Factory and hold ${factoryShortcut(settings)} in that order.`;
   }
   if (STEPS[step] === "shortcut") renderNav();
 }
@@ -379,7 +394,11 @@ async function useChord(request: ShortcutCapture, chord: CustomHotkey): Promise<
 }
 
 function wireShortcut(): void {
-  $("hk-chips").innerHTML = PRESETS.map(preset => `<button type="button" class="ob-chip" data-hotkey="${preset.id}" aria-pressed="false">${preset.chip}</button>`).join("");
+  $("hk-quick").textContent = `Use ${factoryShortcut(quickPair)} for Factory`;
+  $("hk-quick").addEventListener("click", () => {
+    void saveHotkey(s => { Object.assign(s, quickPair); });
+  });
+  $("hk-chips").innerHTML = PRESETS.map(preset => `<button type="button" class="ob-chip" data-hotkey="${preset.id}" aria-pressed="false">${isWindows() ? formatHotkey({ hotkey: preset.id }) : preset.chip}</button>`).join("");
   $("hk-chips").addEventListener("click", event => {
     const chip = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-hotkey]");
     if (!chip) return;
@@ -401,6 +420,11 @@ function wireShortcut(): void {
     if (event.code === "Escape") { endCapture(`Kept ${formatHotkey(hotkeyOf())}.`); return; }
     if (request.lease === undefined || request.validating || event.repeat) return;
     request.modifier = undefined;
+    if (isWindows() && (event.code === "AltRight" || request.rightAlt || event.getModifierState("AltGraph"))) {
+      if (event.code === "AltRight") request.rightAlt = true;
+      setCaptureStatus("Use Left Alt for shortcuts. Right Alt can type AltGr characters.");
+      return;
+    }
     const preset = MODIFIER_CODES[event.code];
     if (preset && [event.altKey, event.ctrlKey, event.metaKey, event.shiftKey].filter(Boolean).length <= 1) {
       request.modifier = event.code;
@@ -413,9 +437,10 @@ function wireShortcut(): void {
       void useChord(request, chord);
       return;
     }
-    if (!/^(Control|Shift|Alt|Meta)/.test(event.code)) setCaptureStatus("Use ⌘ or ⌥ on its own, or a modifier with a letter.");
+    if (!/^(Control|Shift|Alt|Meta)/.test(event.code)) setCaptureStatus("Try a suggested key or combine a modifier with a letter.");
   });
   box.addEventListener("keyup", event => {
+    if (capture && event.code === "AltRight") capture.rightAlt = false;
     if (!capture?.modifier || event.code !== capture.modifier) return;
     const id = MODIFIER_CODES[capture.modifier];
     void saveHotkey(s => { s.hotkey = id; });
@@ -460,10 +485,14 @@ const ENGINES: Record<string, { label: string; size_mb: number }> = {
   parakeet_fp32: { label: "Parakeet full precision", size_mb: 2550 },
   canary: { label: "Canary, multilingual with translation", size_mb: 1029 },
   native: { label: "Apple Speech, built into macOS", size_mb: 0 },
-  cloud: { label: "Each dictation is sent to Keebye's servers and a speech provider. Nothing to download; it needs an internet connection.", size_mb: 0 },
+  cloud: { label: "Each dictation is sent to Keebye's servers and a speech provider. You need an internet connection.", size_mb: 0 },
 };
 const LLM_SIZE_MB = 1282;
 const CLOUD_UNAVAILABLE = "Cloud dictation is unavailable. Choose an on-device engine in Settings → Speech.";
+
+const APPLE_UNAVAILABLE = "Apple Speech needs macOS. Choose Parakeet in Settings → Speech.";
+const unsupported = (model?: string) => isWindows() && model === "native";
+const needsChoice = (model?: string) => model === "cloud" || unsupported(model);
 
 interface ModelStatus { model?: string; status?: string; pct?: number; message?: string }
 interface SetupAuth {
@@ -493,6 +522,8 @@ const savedEngine = (): string | null => knownEngine(current?.stt_engine);
 function shownEngine(): { engine: string; label: string; size_mb: number; reason: string; ready: boolean } {
   const { recommended } = setup!.profile;
   const engine = pickedEngine ?? setup!.dictModel ?? recommended.engine;
+  if (unsupported(engine)) return { engine, label: "Apple Speech needs macOS.", size_mb: 0,
+    reason: "Choose Parakeet to dictate on this PC.", ready: false };
   // Cloud has no on-device fallback. Only a deliberate pick can change it.
   if (engine === "cloud") return setup!.cloudStt
     ? { engine, ...ENGINES.cloud, reason: "", ready: true }
@@ -505,8 +536,8 @@ function shownEngine(): { engine: string; label: string; size_mb: number; reason
 
 function fallbackProfile(): SystemProfile {
   const saved = savedEngine();
-  const engine = saved && saved !== "cloud" ? saved : "parakeet_int8";
-  return { chip: "Your Mac", memory_gb: null, cores: null, recommended: { engine, ...ENGINES[engine], reason: "" } };
+  const engine = saved && !needsChoice(saved) ? saved : "parakeet_int8";
+  return { chip: isWindows() ? "Your PC" : "Your Mac", memory_gb: null, cores: null, recommended: { engine, ...ENGINES[engine], reason: "" } };
 }
 
 async function loadSetup(): Promise<void> {
@@ -528,12 +559,13 @@ async function loadSetup(): Promise<void> {
     $<HTMLInputElement>("setup-cleanup").checked = settings?.polish_mode === "local_llm";
   }
   current = settings;
-  const recommended = { ...fallback.recommended, ...(raw?.recommended ?? {}) };
+  const recommended = unsupported(raw?.recommended?.engine)
+    ? fallback.recommended : { ...fallback.recommended, ...(raw?.recommended ?? {}) };
   if (!raw?.recommended?.size_mb && ENGINES[recommended.engine]) recommended.size_mb = ENGINES[recommended.engine].size_mb;
   setup = {
     account: accountOf(auth),
     profile: {
-      chip: raw?.chip || fallback.chip,
+      chip: raw?.chip && raw.chip !== "Unknown" ? raw.chip : fallback.chip,
       memory_gb: typeof raw?.memory_gb === "number" ? raw.memory_gb : null,
       cores: typeof raw?.cores === "number" ? raw.cores : null,
       recommended,
@@ -558,7 +590,7 @@ function renderSetup(initial = false): void {
   $("setup-dictation-label").textContent = shown.label;
   $("setup-dictation-reason").textContent = shown.reason;
   const cloud = shown.engine === "cloud";
-  $("setup-dictation-size").textContent = cloud ? (shown.ready ? "No download" : "Unavailable")
+  $("setup-dictation-size").textContent = needsChoice(shown.engine) ? (shown.ready ? "No download" : "Unavailable")
     : shown.ready ? "Ready" : shown.size_mb ? formatBytes(shown.size_mb * MB) : "No download";
   // The choice of where dictation runs is shown only when there is a choice.
   $("setup-where").hidden = !setup.cloudStt;
@@ -597,7 +629,8 @@ function wireSetup(): void {
       if (!setup || radio.disabled || !radio.checked) return;
       // Leaving the cloud returns to the on-device engine saved before, else
       // the recommendation for this machine.
-      const local = savedEngine() && savedEngine() !== "cloud" ? savedEngine()! : setup.profile.recommended.engine;
+      const saved = savedEngine();
+      const local = saved && !needsChoice(saved) ? saved : setup.profile.recommended.engine;
       pickedEngine = radio.value === "cloud" ? "cloud" : local;
       renderSetup();
     });
@@ -611,7 +644,7 @@ function wireSetup(): void {
   specs.setup = {
     ready: () => setup !== null && !savingSetup && !checkingSetup,
     label: () => {
-      if (setup && shownEngine().engine === "cloud" && !setup.cloudStt) return "Set up later";
+      if (setup && needsChoice(shownEngine().engine) && !shownEngine().ready) return "Set up later";
       const need = needsDownload();
       return need.dictation || need.cleanup ? "Download models" : "Continue";
     },
@@ -619,7 +652,7 @@ function wireSetup(): void {
     next: async () => {
       if (!setup) return;
       const shown = shownEngine();
-      if (shown.engine === "cloud" && !shown.ready) {
+      if (needsChoice(shown.engine) && !shown.ready) {
         go(STEPS.indexOf("done"));
         return;
       }
@@ -728,7 +761,7 @@ function planDownloads(list: Download[], account: string | undefined, settings?:
     row(item).querySelector(".dl-name")!.textContent = item.name;
     row(item).querySelector(".dl-retry")!.addEventListener("click", () => {
       if (item.state !== "missing" && item.state !== "error") return;
-      if (item.model === "cloud") {
+      if (needsChoice(item.model)) {
         go(STEPS.indexOf("setup"));
         return;
       }
@@ -761,19 +794,20 @@ async function showSpeechReadiness(entering = false): Promise<void> {
 }
 
 function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, settings?: Settings): void {
-  const ready = model.status === "ready";
+  const unavailable = unsupported(model.model ?? settings?.stt_engine);
+  const ready = !unavailable && model.status === "ready";
   const checking = model.status === "checking";
   const busy = model.status === "downloading";
   const key = formatHotkey(settings ?? hotkeyOf());
   const tap = settings?.dictation_mode === "tap";
-  const help = checking ? "Checking dictation…"
+  const help = unavailable ? APPLE_UNAVAILABLE : checking ? "Checking dictation…"
     : model.model === "cloud" && !ready ? model.message || CLOUD_UNAVAILABLE
     : busy ? "Your speech model is downloading. You can dictate when it’s ready."
     : model.status === "error" ? "Open Settings → Speech to retry your download before dictating."
     : "Keebye couldn’t check dictation. Check your model in Settings → Speech.";
   if (page === "try") {
     const field = $<HTMLTextAreaElement>("try-field");
-    const retry = model.status === "error" && model.model !== "cloud" && downloads.some(item =>
+    const retry = model.status === "error" && !unavailable && model.model !== "cloud" && downloads.some(item =>
       item.id === "dictation" && item.state === "error" && (!model.model || item.model === model.model));
     $("try-model").hidden = ready;
     $("try-model").textContent = ready ? "" : retry
@@ -799,9 +833,10 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
 
 function updateDownloadGuide(): void {
   if (STEPS[step] !== "download") return;
-  if (downloads.some(item => item.model === "cloud" && item.state === "error")) {
+  const blocked = downloads.find(item => needsChoice(item.model) && item.state === "error");
+  if (blocked) {
     $("t-download").innerHTML = "Choose a <em>speech engine</em>";
-    $("dl-help").textContent = CLOUD_UNAVAILABLE;
+    $("dl-help").textContent = unsupported(blocked.model) ? APPLE_UNAVAILABLE : CLOUD_UNAVAILABLE;
     renderNav();
     return;
   }
@@ -825,7 +860,7 @@ function renderDownload(item: Download): void {
   if (!el) return;
   if (el.dataset.state !== item.state) updateDownloadGuide();
   el.dataset.state = item.state;
-  if (item.model === "cloud") {
+  if (needsChoice(item.model)) {
     el.querySelector<HTMLElement>(".dl-bar")!.hidden = true;
     el.querySelector<HTMLElement>(".dl-meta")!.hidden = true;
     el.querySelector<HTMLElement>(".dl-pct")!.hidden = true;
@@ -1015,7 +1050,7 @@ async function planFromStatus(external = false): Promise<void> {
     id: "dictation", model: engine, title: "Dictation", name: engine === "cloud" ? "Cloud" : ENGINES[engine].label,
     size: ENGINES[engine].size_mb * MB, state: engine === "cloud"
       ? (auth.authenticated && auth.capabilities?.cloudStt && dict.status === "ready" ? "ready" : "error")
-      : engine === "native" ? "ready" : observedState(dict),
+      : unsupported(engine) ? "error" : engine === "native" ? "ready" : observedState(dict),
     pct: dict.status === "downloading" ? dict.pct : undefined,
   }];
   if (auth.authenticated && auth.capabilities?.localLlm && settings?.polish_mode === "local_llm") {
@@ -1099,6 +1134,12 @@ function wireDone(): void {
 async function boot(): Promise<void> {
   try { current = await invoke<Settings>("get_settings"); }
   catch (e) { console.warn("keebye onboarding: settings unavailable, using defaults", e); }
+  // Windows handles microphone access on use and has no macOS Accessibility dialog.
+  if (isWindows()) {
+    $("t-permissions").textContent = "Dictate on Windows";
+    $("perm-ax").hidden = $("perm-help").hidden = true;
+    $("perm-mic-ok").textContent = "On first use";
+  }
   document.querySelectorAll<HTMLElement>(".ob-step h1").forEach(splitWords);
   wireNav();
   wirePermissions();

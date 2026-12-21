@@ -379,6 +379,97 @@ describe("shortcut admission", () => {
   });
 });
 
+describe("platform shortcuts and setup", () => {
+  async function windows(step: number) {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+    backend.onboarding_step = step;
+    perms = { microphone: true, accessibility: true };
+    await boot();
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it("explains the Windows microphone prompt without offering macOS permissions", async () => {
+    await windows(0);
+    expect($("#perm-ax").hidden).toBe(true);
+    expect($("#perm-help").hidden).toBe(true);
+    expect($("#perm-mic-btn").hidden).toBe(true);
+    expect($("#perm-mic-ok").textContent).toMatch(/first use/i);
+    expect($("#t-permissions").textContent).not.toContain("Two");
+    expect(next().disabled).toBe(false);
+  });
+
+  it("labels the Windows keys and offers a deliberate pair without enabling Factory", async () => {
+    await windows(3);
+    expect($("#hk-chips").textContent).toContain("Right Ctrl");
+    expect($("#hk-chips").textContent).toContain("Right Win");
+    expect($("#hk-chips").textContent).not.toMatch(/⌘|⌥|Globe/);
+    expect($("#hk-keys").textContent).toContain("Win");
+    expect($("#hk-quick").textContent).toContain("Right Shift");
+    $("#hk-quick").click(); await settle();
+    expect(backend.hotkey).toBe("Fn");
+    expect(backend.factory_modifier).toBe("RightShift");
+    expect(backend.factory_target).toBe(false);
+    expect($("#hk-factory").textContent).toContain("Right Shift");
+    expect($("#hk-keys").textContent).toContain("Ctrl");
+    expect($("#hk-quick").hidden).toBe(true);
+  });
+
+  it("uses the Mac pair only on request, leaving assistant handoff disabled", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    backend.hotkey = "LeftCmd";
+    await boot();
+    expect(writes).toHaveLength(0);
+    expect($("#hk-quick").textContent).toContain("Right ⌥");
+    $("#hk-quick").click(); await settle();
+    expect(backend.hotkey).toBe("RightCmd");
+    expect(backend.factory_modifier).toBe("RightOption");
+    expect(backend.factory_target).toBe(false);
+    expect($("#hk-factory").textContent).toContain("Right ⌥");
+  });
+
+  it("keeps AltGr out of Windows capture and recognizes Right Ctrl", async () => {
+    await windows(3);
+    const box = $("#hk-capture");
+    box.click(); await settle();
+    box.dispatchEvent(new KeyboardEvent("keydown", { code: "AltRight", altKey: true }));
+    box.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyQ", altKey: true, ctrlKey: true }));
+    box.dispatchEvent(new KeyboardEvent("keyup", { code: "AltRight" })); await settle();
+    expect($("#hk-status").textContent).toMatch(/AltGr/);
+    expect(calls).not.toContain("validate_custom_hotkey");
+    expect(writes).toHaveLength(0);
+    box.dispatchEvent(new KeyboardEvent("keydown", { code: "ControlRight", ctrlKey: true }));
+    box.dispatchEvent(new KeyboardEvent("keyup", { code: "ControlRight" })); await settle();
+    expect(backend.hotkey).toBe("Fn");
+  });
+
+  it("Windows setup describes the current device without an Apple Speech path", async () => {
+    backend.stt_engine = "native";
+    overrides.system_profile = () => ({ chip: "Unknown", memory_gb: 0 });
+    overrides.effective_model_status = () => ({ status: "error", model: "native" });
+    await windows(4);
+    expect($("#mac-chip").textContent).toContain("PC");
+    expect($("#setup-dictation-size").textContent).toBe("Unavailable");
+    expect($("#setup-use-recommended").textContent).toContain("Parakeet");
+    expect(next().textContent).toBe("Set up later");
+    expect(calls).not.toContain("start_effective_model_download");
+    $("#setup-use-recommended").click(); await clickNext();
+    expect(backend.stt_engine).toBe("parakeet_int8");
+  });
+
+  it.each([5, 6, 7])("on Windows a saved Apple Speech preference is never presented as ready on step %s", async step => {
+    backend.stt_engine = "native";
+    overrides.effective_model_status = () => ({ model: "native", status: "ready" });
+    await windows(step);
+    const help = $(step === 5 ? "#dl-help" : step === 6 ? "#try-model" : "#done-how").textContent;
+    expect(help).toMatch(/Apple Speech.*Parakeet/);
+    expect(calls).not.toContain("start_effective_model_download");
+    if (step === 5) {
+      $(".dl-retry").click(); await settle();
+      expect(visibleStep()).toBe("setup");
+    }
+  });
+});
+
 describe("first dictation", () => {
   it("celebrates when dictated text arrives", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 6;
