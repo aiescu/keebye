@@ -36,6 +36,14 @@ export const LANGUAGES: Language[] = [
   { code: "uk", name: "Ukrainian", native: "Українська" },
 ];
 
+/** Match the native Canary parser, including imported locale preferences.
+ * An unsupported or malformed tag must never silently become English. */
+export function speechLanguage(value?: string): Language | undefined {
+  const [primary, ...subtags] = (value ?? "").trim().split(/[-_]/);
+  if (!/^[a-zA-Z]{2}$/.test(primary) || subtags.some(part => !/^[a-zA-Z0-9]{1,8}$/.test(part))) return;
+  return LANGUAGES.find(lang => lang.code === primary.toLowerCase());
+}
+
 const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 
 export function matchesLanguage(language: Language, query: string): boolean {
@@ -74,8 +82,8 @@ const examples: Record<string, string> = {
 };
 
 export function practiceExample(settings?: Settings, engine?: string): { lang: string; text: string } {
-  const preferred = engine === "canary" ? settings?.stt_language : settings?.languages?.[0];
-  const lang = preferred && Object.prototype.hasOwnProperty.call(examples, preferred) ? preferred : "en";
+  const preferred = (engine ?? settings?.stt_engine) === "canary" ? settings?.stt_language : settings?.languages?.[0];
+  const lang = speechLanguage(preferred)?.code ?? "en";
   const uses = settings?.use_cases;
   let text = examples[lang];
   if (uses?.includes("agents")) {

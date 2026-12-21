@@ -17,8 +17,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chordFromEvent, factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
 import {
   LANGUAGES, MODIFIER_CODES, OTHER_PREFIX, PRESETS, USE_CASES,
-  keycapsFor, matchesLanguage, practiceExample, type Keycap, type PresetHotkey,
+  keycapsFor, matchesLanguage, practiceExample, speechLanguage, type Keycap, type PresetHotkey,
 } from "./onboarding-data";
+import { selectSpeechEngine } from "./speech-language";
 import { wireSpelling } from "./onboarding-spelling";
 import { prefersMotion, splitWords } from "./motion";
 import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
@@ -305,7 +306,8 @@ function profileStep(field: "languages" | "use_cases", selected: () => string[],
 // --- 2. Languages -----------------------------------------------------------
 
 function wireLanguages(): void {
-  const languages = new Set(current?.languages?.length ? current.languages : ["en"]);
+  const codes = current?.languages?.length ? current.languages : ["en"];
+  const languages = new Set(codes.map(code => speechLanguage(code)?.code ?? code));
   const list = $("lang-list");
   list.innerHTML = LANGUAGES.map(lang => `
     <li><label class="ob-lang">
@@ -350,7 +352,7 @@ function wireLanguages(): void {
     $("lang-empty").hidden = shown > 0;
   });
   specs.languages = profileStep("languages", () => selected().map(lang => lang.code),
-    entry => LANGUAGES.some(lang => lang.code === entry));
+    entry => Boolean(speechLanguage(entry)));
 }
 
 // --- 3. Use cases -----------------------------------------------------------
@@ -872,7 +874,7 @@ function wireSetup(): void {
         const changeEngine = explicitEngine && s.stt_engine !== shown.engine;
         const changePolish = canPolish && s.polish_mode !== polish;
         if (!changeEngine && !changePolish) return false;
-        if (changeEngine) s.stt_engine = shown.engine;
+        if (changeEngine) selectSpeechEngine(s, shown.engine);
         if (changePolish) s.polish_mode = polish;
       });
       savingSetup = false;
