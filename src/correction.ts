@@ -1,0 +1,134 @@
+import { invoke } from "@tauri-apps/api/core";
+import { copyText } from "./copy";
+import type { Settings } from "./settings-types";
+
+export function correctionButton(text: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "correct";
+  button.textContent = "Correct";
+  button.title = "Correct a word or phrase";
+  button.addEventListener("click", () => openCorrection(text, button));
+  return button;
+}
+
+function openCorrection(text: string, opener: HTMLButtonElement): void {
+  if (document.querySelector("dialog.correction")) return;
+  const dialog = document.createElement("dialog");
+  dialog.className = "correction";
+  dialog.setAttribute("aria-labelledby", "correction-title");
+  dialog.innerHTML = `
+    <form>
+      <h2 id="correction-title">Correct a word or phrase</h2>
+      <label for="original-words">Select what Keebye heard or type it below.</label>
+      <textarea id="original-words" rows="3" readonly spellcheck="false"></textarea>
+      <div class="correction-fields">
+        <label>Heard<input id="heard" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+        <label>Write instead<input id="written" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+      </div>
+      <p class="correction-preview" id="corrected" aria-label="Preview" dir="auto"></p>
+      <p id="correction-message" role="status"></p>
+      <div class="correction-actions">
+        <button type="button" id="cancel-correction">Cancel</button>
+        <button type="button" id="copy-corrected" disabled>Copy corrected text</button>
+        <button type="submit" id="save-correction" class="primary" disabled>Save to Dictionary</button>
+      </div>
+    </form>`;
+  const quote = dialog.querySelector<HTMLTextAreaElement>("#original-words")!;
+  const heard = dialog.querySelector<HTMLInputElement>("#heard")!;
+  const written = dialog.querySelector<HTMLInputElement>("#written")!;
+  const preview = dialog.querySelector<HTMLElement>("#corrected")!;
+  const message = dialog.querySelector<HTMLElement>("#correction-message")!;
+  const copy = dialog.querySelector<HTMLButtonElement>("#copy-corrected")!;
+  const cancel = dialog.querySelector<HTMLButtonElement>("#cancel-correction")!;
+  const save = dialog.querySelector<HTMLButtonElement>("#save-correction")!;
+  quote.value = text;
+  const hint = "Save just this pair for future dictations. History stays unchanged.";
+  function status(label: string, error = false) {
+    message.textContent = label;
+    message.classList.toggle("failed", error);
+  }
+  status(hint);
+  let generation = 0;
+  let timer: ReturnType<typeof setTimeout>;
+  function refresh() {
+    const current = ++generation;
+    clearTimeout(timer);
+    preview.textContent = "";
+    copy.disabled = save.disabled = true;
+    status(hint);
+    const args = { text, heard: heard.value.trim(), written: written.value.trim() };
+    if (!args.heard || !args.written) return;
+    timer = setTimeout(async () => {
+      try {
+        const result = await invoke<string>("preview_correction", args);
+        if (current !== generation) return;
+        preview.textContent = result;
+        copy.disabled = save.disabled = false;
+      } catch (e) {
+        if (current === generation) status(typeof e === "string" ? e : "Could not preview this correction.", true);
+      }
+    }, 120);
+  }
+  quote.addEventListener("select", () => {
+    const selected = quote.value.slice(quote.selectionStart, quote.selectionEnd).trim();
+    if (!selected || heard.disabled) return;
+    heard.value = selected;
+    refresh();
+  });
+  heard.addEventListener("input", refresh);
+  written.addEventListener("input", refresh);
+  copy.addEventListener("click", async () => {
+    const current = generation;
+    const ok = await copyText(preview.textContent!);
+    if (current === generation) status(ok ? "Corrected text copied." : "Select the preview and copy it manually.", !ok);
+  });
+  dialog.querySelector("form")!.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    ++generation;
+    heard.disabled = written.disabled = save.disabled = copy.disabled = cancel.disabled = true;
+    status("Saving…");
+    try {
+      const expected = await invoke<Settings>("get_settings");
+      const pair = [heard.value.trim(), written.value.trim()];
+      await invoke("set_settings", { expected, new: { ...expected, dictionary: [...expected.dictionary, pair] } });
+      status("Saved to Dictionary. History is unchanged.");
+      cancel.textContent = "Done";
+    } catch (e) {
+      heard.disabled = written.disabled = save.disabled = false;
+      status(String(e).startsWith("Settings conflict:") ? "Settings changed elsewhere. Review your correction and try again."
+        : typeof e === "string" ? e : "Could not save your correction. Try again.", true);
+    } finally {
+      cancel.disabled = copy.disabled = false;
+      (save.disabled ? cancel : written).focus();
+    }
+  });
+
+  function dispose() {
+    ++generation;
+    clearTimeout(timer);
+    dialog.remove();
+    opener.focus();
+  }
+  dialog.addEventListener("close", dispose, { once: true });
+  dialog.addEventListener("cancel", e => { if (cancel.disabled) e.preventDefault(); });
+  const native = typeof dialog.showModal === "function";
+  cancel.addEventListener("click", () => native ? dialog.close() : dispose());
+  document.body.append(dialog);
+  if (native) dialog.showModal();
+  else {
+    // Older WKWebView versions have no native dialog support.
+    dialog.setAttribute("open", "");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.addEventListener("keydown", e => {
+      if (e.key === "Escape") cancel.click();
+      if (e.key !== "Tab") return;
+      const last = save.disabled ? copy.disabled ? cancel : copy : save;
+      if (e.shiftKey && e.target === quote) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && e.target === last) { e.preventDefault(); quote.focus(); }
+    });
+  }
+  heard.focus();
+}

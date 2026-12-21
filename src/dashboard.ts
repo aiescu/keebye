@@ -1,3 +1,4 @@
+import { correctionButton } from "./correction";
 import { appName } from "./app-name";
 import { factoryKeys, formatHotkey } from "./custom-hotkey";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
@@ -213,6 +214,7 @@ async function refreshHistory(): Promise<void> {
       head.append(time);
       const app = typeof item.target_bundle === "string" ? appName(item.target_bundle) : "";
       if (app) { const chip = document.createElement("span"); chip.className = "recent-app"; chip.textContent = app; head.append(chip); }
+      if (!item.text.startsWith("[command] ")) head.append(correctionButton(item.text));
       head.append(copyButton(item.text));
       const text = document.createElement("p"); text.className = "recent-text"; text.textContent = item.text;
       row.append(head, text);

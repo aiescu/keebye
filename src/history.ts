@@ -3,6 +3,7 @@
 // "Clear all". Refreshes live when the session records a new dictation
 // (`history-updated`). Text only — audio is never stored server-side or locally.
 
+import { correctionButton } from "./correction";
 import { appName } from "./app-name";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -106,7 +107,9 @@ function render(items: Dictation[]): void {
         flash(`Delete failed: ${e}`, true);
       }
     });
-    actions.append(copy, del);
+    actions.append(copy);
+    if (!d.text.startsWith("[command] ")) actions.append(correctionButton(d.text));
+    actions.append(del);
 
     li.append(meta, body, actions);
     fragment.append(li);

@@ -118,6 +118,7 @@ test("Home's Today list shows each dictation as a card with its time, app and te
   expect(cards[0].querySelector("time")!.dateTime).toBe(new Date(now).toISOString());
   expect(cards[0].querySelector(".recent-app")!.textContent).toBe("Slack");
   expect(cards[0].querySelector(".recent-text")!.textContent).toBe("Ship the release notes");
+  expect(cards[0].querySelector(".correct")?.textContent).toBe("Correct");
   expect(cards[1].querySelector(".recent-app")).toBeNull();
 });
 

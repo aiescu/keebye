@@ -22,11 +22,12 @@ test('older reads cannot replace newer search results or their empty state', asy
   const list = document.querySelector('#list')!;
   const empty = document.querySelector<HTMLElement>('#empty')!;
   const item = { id: 1, created_at: 1700000000000, text: 'Recent note', engine: 'parakeet', target_bundle: 'Code.exe' };
-  invoke.mockResolvedValueOnce([item]);
+  invoke.mockResolvedValueOnce([item, { ...item, id: 2, text: '[command] return' }]);
   search.value = 'Recent';
   search.dispatchEvent(new Event('input'));
   await vi.waitFor(() => expect(list.textContent).toContain('Recent note'));
   expect(list.querySelector('.app')?.textContent).toBe('Code');
+  expect(list.querySelectorAll('.correct')).toHaveLength(1);
   finishList([]);
   await Promise.resolve();
   expect(list.textContent).toContain('Recent note');

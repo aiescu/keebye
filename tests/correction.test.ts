@@ -1,0 +1,94 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { correctionButton } from "../src/correction";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+const original = "Ask Even about the <script> tag.";
+const corrected = "Ask Evin about the <script> tag.";
+const saved = { hotkey: "Fn", dictionary: [["bee", "B"]] };
+const write = vi.fn();
+const el = (selector: string) => document.querySelector<HTMLInputElement>(selector)!;
+function input(selector: string, value: string) {
+  el(selector).value = value;
+  el(selector).dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  document.body.replaceChildren();
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event("close")); };
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: write } });
+  invoke.mockReset().mockImplementation(async (cmd: string) => {
+    if (cmd === "preview_correction") return corrected;
+    if (cmd === "get_settings") return saved;
+    if (cmd !== "set_settings") throw Error("Unexpected call");
+  });
+  document.body.append(correctionButton(original));
+  el(".correct").click();
+});
+
+afterEach(() => { vi.useRealTimers(); write.mockReset(); });
+
+test("selection suggests only a phrase, preview is plain text, copying never persists", async () => {
+  const quote = document.querySelector<HTMLTextAreaElement>("#original-words")!;
+  expect(quote.value).toBe(original);
+  quote.setSelectionRange(4,8);
+  quote.dispatchEvent(new Event("select"));
+  expect(el("#heard").value).toBe("Even");
+  input("#written", "Evin");
+  await vi.runAllTimersAsync();
+  expect(invoke).toHaveBeenCalledWith("preview_correction", { text: original, heard: "Even", written: "Evin" });
+  expect(el("#corrected").textContent).toBe(corrected);
+  expect(document.querySelector("script")).toBeNull();
+  el("#copy-corrected").click();
+  await vi.runAllTimersAsync();
+  expect(write).toHaveBeenCalledWith(corrected);
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["preview_correction"]);
+  el("#cancel-correction").click();
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
+test("save persists just the explicit pair against a fresh snapshot once", async () => {
+  input("#heard", " Even   ");
+  input("#written", "Evin");
+  await vi.runAllTimersAsync();
+  el("#save-correction").click();
+  el("#save-correction").click();
+  await vi.runAllTimersAsync();
+  expect(invoke.mock.calls.filter(([cmd]) => cmd === "set_settings")).toEqual([
+    ["set_settings", { expected: saved, new: { ...saved, dictionary: [["bee", "B"], ["Even","Evin"]] } }]
+  ]);
+  expect(write).not.toHaveBeenCalled();
+  expect(el("#correction-message").textContent).toContain("Saved");
+  expect(el("#save-correction").disabled).toBe(true);
+});
+
+test("out of order or rejected previews cannot enable a wrong save", async () => {
+  let finish!: (value: string) => void;
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  input("#heard", "Even"); input("#written", "Evin");
+  await vi.advanceTimersByTimeAsync(500);
+  invoke.mockRejectedValueOnce("Select a whole word.");
+  input("#heard", "Ev");
+  await vi.advanceTimersByTimeAsync(500);
+  finish(corrected);
+  await vi.runAllTimersAsync();
+  expect(el("#save-correction").disabled).toBe(true);
+  expect(el("#copy-corrected").disabled).toBe(true);
+  expect(el("#correction-message").textContent).toContain("whole word");
+  expect(el("#corrected").textContent).toBe("");
+});
+
+test("settings conflicts preserve the correction for review and retry", async () => {
+  input("#heard", "Even"); input("#written", "Evin");
+  await vi.runAllTimersAsync();
+  invoke.mockResolvedValueOnce(saved).mockRejectedValueOnce("Settings conflict: reload");
+  el("#save-correction").click(); await vi.runAllTimersAsync();
+  expect(el("#written").value).toBe("Evin");
+  expect(el("#correction-message").textContent).toContain("changed");
+  expect(el("#save-correction").disabled).toBe(false);
+  el("#save-correction").click(); await vi.runAllTimersAsync();
+  expect(el("#correction-message").textContent).toContain("Saved");
+});

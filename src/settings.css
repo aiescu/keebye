@@ -1,4 +1,5 @@
 @import './theme.css';
+@import './correction.css';
 /* The dashboard window. Built from theme.css tokens. The layout follows
    OpenWhispr's control panel (MIT, see THIRD_PARTY_NOTICES.md): a compact
    sidebar on the window colour, and the pages inside one inset, rounded
@@ -200,6 +201,9 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .recent-list time { color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .recent-app { padding: 0 7px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 550; line-height: 18px; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent-copy { margin-left: auto; display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--faint); opacity: 0; transition: opacity .15s, background-color .15s, color .15s; }
+.recent-head .correct { margin-left: auto; padding: 2px 8px; min-height: 24px; font-size: 12px; background: transparent; border: 0; color: var(--accent); }
+.recent-head .correct:hover { background: var(--accent-soft); }
+.recent-head .correct + .recent-copy { margin-left: 0; }
 .recent-copy svg { width: 14px; height: 14px; }
 .recent-card:hover .recent-copy, .recent-copy:focus-visible, .recent-copy[data-copied] { opacity: 1; }
 .recent-copy:hover:not(:disabled) { background: var(--hover); color: var(--ink); border: 0; }
