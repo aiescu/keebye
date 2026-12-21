@@ -617,6 +617,53 @@ mod tests {
     }
 
     #[test]
+    fn polish_keeps_the_direction_of_quantity_changes() {
+        for (spoken, edited) in [
+            (
+                "increase the rate by five percent",
+                "Decrease the rate by 5%.",
+            ),
+            ("lower the cap by 5%", "Raise the cap by 5%."),
+            ("a 5 percent increase", "A 5 percent decrease."),
+            ("ramp up by 5%", "Ramp down by 5%."),
+            ("reduce the delay to 5 ms", "Increase the delay to 5 ms."),
+            (
+                "increase by 5 then decrease by 3",
+                "Decrease by 5 then increase by 3.",
+            ),
+            (
+                "mărește rata cu 5 procente",
+                "Micșorează rata cu 5 procente.",
+            ),
+            ("crește rata cu cinci la sută", "Scade rata cu 5%."),
+            ("redu limita la 8 GB", "Crește limita la 8 GB."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Err(Rejection::Unfaithful),
+                "{spoken} -> {edited}"
+            );
+        }
+        for (spoken, edited) in [
+            (
+                "um increase the delay to five seconds",
+                "Increase the delay to 5 s.",
+            ),
+            (
+                "raise a ticket about task 17",
+                "Open a ticket about task 17.",
+            ),
+            ("please clean up the 5 files", "Please clean the 5 files."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Ok(edited.to_owned()),
+                "{spoken}"
+            );
+        }
+    }
+
+    #[test]
     fn polish_allows_equivalent_measurements_and_ordinary_prose() {
         for (spoken, edited) in [
             ("please wait five milliseconds", "Please wait 5 ms."),

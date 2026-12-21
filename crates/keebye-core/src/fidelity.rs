@@ -72,7 +72,7 @@ pub fn passes(input: &str, output: &str) -> bool {
         return false;
     }
 
-    if !preserves_literals(input, output) {
+    if !directions(&content).eq(directions(&out_tokens)) || !preserves_literals(input, output) {
         return false;
     }
 
@@ -120,6 +120,40 @@ fn has_negation(tokens: &[String]) -> bool {
         ) || word
             .strip_prefix("nu")
             .is_some_and(|s| s.starts_with(['-', '‐', '‑']))
+    })
+}
+
+// Keep the order of changes, including "a 5% decrease". Limit the window
+// and require an adjacent value, a unit or a quantity cue so "raise a ticket
+// about task 17" and "clean up the files" are still ordinary prose.
+fn directions(tokens: &[String]) -> impl Iterator<Item = bool> + '_ {
+    let amount = |w: &str| numeric(w) || crate::devtext::number(w).is_some();
+    tokens.iter().enumerate().filter_map(move |(i, word)| {
+        let rising = match word.as_str() {
+            "increase" | "increases" | "increased" | "increasing" | "raise" | "raises"
+            | "raised" | "raising" | "higher" | "rise" | "rose" | "grow" | "grew" | "up"
+            | "more" | "above" | "boost" | "crește" | "creste" | "creștem" | "creștere"
+            | "crescut" | "mărește" | "mareste" | "majorează" | "majoreaza" | "ridică"
+            | "peste" => true,
+            "decrease" | "decreases" | "decreased" | "decreasing" | "reduce" | "reduced"
+            | "reducing" | "lower" | "lowers" | "lowered" | "lowering" | "drop" | "dropped"
+            | "fall" | "fell" | "down" | "less" | "below" | "scade" | "scădem" | "scădere"
+            | "scadere" | "scăzut" | "micșorează" | "micsoreaza" | "redu" | "reduceți"
+            | "diminuează" | "coboară" | "sub" => false,
+            _ => return None,
+        };
+        let before = tokens[..i].iter().rev().take(2).any(|w| amount(w));
+        let rest = &tokens[i + 1..];
+        let after = rest.iter().take(7).enumerate().any(|(n, w)| {
+            amount(w)
+                && (n == 0
+                    || matches!(
+                        rest[n - 1].as_str(),
+                        "by" | "to" | "from" | "cu" | "la" | "de"
+                    )
+                    || rest.get(n + 1).is_some_and(|s| unit(s).is_some()))
+        });
+        (before || after).then_some(rising)
     })
 }
 
