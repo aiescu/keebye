@@ -4,6 +4,25 @@ use super::{command, install};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 
+#[cfg(windows)]
+#[path = "picker_paths.rs"]
+pub(super) mod local;
+
+#[cfg(target_os = "macos")]
+fn local_volume(dir: &Path) -> bool {
+    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut info = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: path is a NUL-terminated filesystem string. A successful
+    // statfs fills the entire statfs structure before we read its flags.
+    unsafe {
+        libc::statfs(path.as_ptr(), info.as_mut_ptr()) == 0
+            && info.assume_init().f_flags & libc::MNT_LOCAL as u32 != 0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Repository {
     pub dir: PathBuf,
@@ -39,6 +58,10 @@ impl Repository {
         {
             return None;
         }
+        #[cfg(windows)]
+        if !local::directory(path) || !local::directory_or_file(&path.join(".git")) {
+            return None;
+        }
         let metadata = path.symlink_metadata().ok()?;
         let marker = path.join(".git").symlink_metadata().ok()?;
         // A linked worktree uses a regular .git file.
@@ -46,7 +69,12 @@ impl Repository {
             return None;
         }
         let canonical = path.canonicalize().ok()?;
-        let home = dirs::home_dir()?.canonicalize().ok()?;
+        let home = dirs::home_dir()?;
+        #[cfg(windows)]
+        if !local::directory(&home) {
+            return None;
+        }
+        let home = home.canonicalize().ok()?;
         if home.starts_with(&canonical) || canonical.parent().is_none() {
             return None;
         }
@@ -67,6 +95,10 @@ impl Repository {
     }
 
     pub fn check(&self) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if !local_volume(&self.dir) {
+            return Err("Choose a local Git checkout.".into());
+        }
         if Self::snapshot(&self.dir).as_ref() != Some(self)
             || git_root(&self.dir)
                 .and_then(|path| path.canonicalize().ok())
@@ -127,10 +159,19 @@ pub(super) fn git_root(dir: &Path) -> Option<PathBuf> {
     if !dir.is_absolute() {
         return None;
     }
+    #[cfg(windows)]
+    if !local::git_metadata(dir) {
+        return None;
+    }
     let mut git = install::git()?.command();
     command::isolate_git(&mut git);
     let out = git
-        .args(["rev-parse", "--show-toplevel"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .args(["-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"])
         .current_dir(dir)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -138,5 +179,9 @@ pub(super) fn git_root(dir: &Path) -> Option<PathBuf> {
         .ok()?;
     let path = String::from_utf8(out.stdout).ok()?;
     let path = PathBuf::from(path.trim_end_matches(['\n', '\r']));
+    #[cfg(windows)]
+    if !local::directory(&path) {
+        return None;
+    }
     (out.status.success() && path.is_absolute() && path.is_dir()).then_some(path)
 }

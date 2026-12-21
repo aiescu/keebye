@@ -145,3 +145,42 @@ fn require_an_actual_top_level_git_checkout() {
         assert!(picker::validate(&alias).is_err());
     }
 }
+
+#[test]
+fn linked_worktree_stays_distinct_from_its_main_checkout() {
+    let sandbox = Sandbox::new();
+    let checkout = Path::new(&sandbox.project.id);
+    let linked = sandbox.root.join("linked tree");
+    let git = |args: &[&str]| {
+        let mut git = install::git().unwrap().command();
+        command::isolate_git(&mut git);
+        assert!(git
+            .current_dir(checkout)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", sandbox.root.join("no-config"))
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid"
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["commit", "--quiet", "--allow-empty", "-m", "fixture"]);
+    git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        linked.to_str().unwrap(),
+    ]);
+    assert!(linked.join(".git").is_file());
+    let who = sandbox.scope;
+    let first = picker::remember(who, None, picker::validate(checkout).unwrap()).unwrap();
+    let second = picker::remember(who, None, picker::validate(&linked).unwrap()).unwrap();
+    assert_ne!(first.project.id, second.project.id);
+    assert_eq!(Path::new(&second.detail), linked);
+}

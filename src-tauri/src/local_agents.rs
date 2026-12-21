@@ -885,6 +885,10 @@ pub fn projects() -> Vec<Project> {
         } else {
             home.join(root)
         };
+        #[cfg(windows)]
+        if !project::local::directory(&dir) {
+            continue;
+        }
         if !root.is_empty() && dir.is_symlink() {
             continue;
         }
@@ -895,10 +899,20 @@ pub fn projects() -> Vec<Project> {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.')
-                || (root.is_empty() && PROTECTED_HOME_FOLDERS.contains(&name.as_str()))
+                || (root.is_empty()
+                    && PROTECTED_HOME_FOLDERS
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(&name)))
                 || !entry.file_type().is_ok_and(|t| t.is_dir())
-                || !path.join(".git").exists()
             {
+                continue;
+            }
+            #[cfg(windows)]
+            if !project::local::directory_or_file(&path.join(".git")) {
+                continue;
+            }
+            #[cfg(not(windows))]
+            if !path.join(".git").exists() {
                 continue;
             }
             let Some(id) = path.to_str() else { continue };
