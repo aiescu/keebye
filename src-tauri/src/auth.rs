@@ -773,6 +773,10 @@ fn http() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .timeout(AUTH_TIMEOUT)
+            // Reuse a connection during sign-in, but retire it before a short
+            // server keep-alive expires while the user is dictating. In
+            // particular, a refresh POST must never be replayed on failure.
+            .pool_idle_timeout(Duration::from_secs(2))
             .build()
             .expect("reqwest client")
     })
