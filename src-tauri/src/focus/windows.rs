@@ -599,3 +599,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "windows_factory_ci.rs"]
+mod win32_factory_ci;

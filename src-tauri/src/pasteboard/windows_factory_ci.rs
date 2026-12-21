@@ -5,8 +5,9 @@ use anyhow::Context;
 use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_PASTE};
 
-#[path = "../windows_factory_ci_fixture.rs"]
-mod fixture;
+mod fixture {
+    include!("../windows_factory_ci_fixture.rs");
+}
 
 const PRIOR: &str = "Keebye test • Iași\r\n🎙";
 const DRAFT: &str = "Revizuiește modificările din fișier.";

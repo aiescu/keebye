@@ -1,4 +1,4 @@
-//! Synthetic Win32 controls for an explicitly opted-in, disposable Windows runner.
+// Synthetic Win32 controls for an explicitly opted-in, disposable Windows runner.
 
 use anyhow::{ensure, Result};
 use windows::core::w;
