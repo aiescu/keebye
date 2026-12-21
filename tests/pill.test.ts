@@ -249,3 +249,43 @@ test('a dropped meter or preview registration recovers without blocking the stat
   expect(preview().textContent).toBe('Recovered words');
   expect(label()).toBe('Listening 0:00');
 });
+
+test('model setup completing during listener registration cannot leave a stale progress label', async () => {
+  let connect!: () => void;
+  const connected = new Promise<void>((resolve) => { connect = resolve; });
+  let ready = false;
+  ipc.listen.mockImplementation(async (name, fn) => {
+    if (name === 'model-status') await connected;
+    events[name] = fn;
+    return () => {};
+  });
+  ipc.invoke.mockImplementation(async (cmd) => {
+    if (cmd === 'effective_model_status') return ready ? { status: 'ready' } : { status: 'downloading', pct: 96 };
+    if (cmd === 'pipeline_snapshot') return { state: 'idle' };
+    return { available: true, reason: 'ready' };
+  });
+  await boot();
+  expect(events['model-status']).toBeUndefined();
+  ready = true;
+  connect();
+  await settle();
+  expect(pill().dataset.rest).toBe('mic');
+});
+
+test('the model is pending rather than failed until the first status query returns', async () => {
+  let finish!: (value: { status: string }) => void;
+  const status = new Promise<{ status: string }>((resolve) => { finish = resolve; });
+  ipc.invoke.mockImplementation(async (cmd) => {
+    if (cmd === 'effective_model_status') return status;
+    if (cmd === 'pipeline_snapshot') return { state: 'idle' };
+    return { available: true, reason: 'ready' };
+  });
+  await boot();
+  expect(label()).toContain('Checking');
+  state('recording');
+  finish({ status: 'ready' });
+  await settle();
+  expect(label()).toBe('Listening 0:00');
+  state('idle');
+  expect(pill().dataset.rest).toBe('mic');
+});

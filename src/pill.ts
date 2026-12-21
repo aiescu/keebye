@@ -61,10 +61,8 @@ const MESSAGE_MS = 2600;
 const RECORDING_LIMIT_SECONDS = 300;
 
 let pipeline: PipelineState = "idle";
-// Assume the model is still setting up until told otherwise: the boot query
-// (and the launch-time `model-status`) correct this immediately, and streaming
-// `model-progress` refines the percentage.
-let model: ModelStatus = "error";
+// Distinguish the initial status check from a failed model load.
+let model: ModelStatus | undefined;
 let availability = { available: false, reason: "Checking dictation…" };
 let recordedAt = 0;
 let lastLevelAt: number | undefined;
@@ -92,6 +90,9 @@ function renderResting(): void {
   if (!availability.available) {
     pill.dataset.rest = "error";
     label.textContent = reasons[availability.reason] ?? availability.reason;
+  } else if (model === undefined) {
+    pill.dataset.rest = "checking";
+    label.textContent = "Checking speech model…";
   } else if (model === "downloading") {
     pill.dataset.rest = "downloading";
     label.textContent = `Downloading speech model…${downloadPct === undefined ? "" : ` ${downloadPct}%`}`;
@@ -299,9 +300,10 @@ async function queryModel(): Promise<void> {
     model = status.status; downloadPct = status.pct; refresh();
   } catch { if (generation === modelGeneration) { model = "error"; refresh(); } }
 }
-for (const name of ["auth-state-changed", "settings-changed", "model-status", "model-progress", "model-download-done", "model-download-error"]) {
-  void listenWithRecovery(name, queryModel, queryModel);
-}
+const modelListening = Promise.all([
+  "auth-state-changed", "settings-changed", "model-status",
+  "model-progress", "model-download-done", "model-download-error",
+].map((name) => listenWithRecovery(name, queryModel, queryModel)));
 const availabilityListening = listenWithRecovery<{ available: boolean; reason: string }>("dictation-availability", event => {
   ++availabilityGeneration; availability = event.payload; refresh();
   void queryPipeline();
@@ -354,7 +356,8 @@ async function boot(): Promise<void> {
   // listeners before taking the boot snapshot; failed attempts resolve too.
   await Promise.all([pipelineListening, availabilityListening]);
   await Promise.all([
-    queryModel(),
+    // Let pipeline and permissions proceed while model listeners attach.
+    modelListening.then(queryModel),
     queryAvailability(),
     queryPipeline(),
   ]);
