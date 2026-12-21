@@ -14,7 +14,8 @@
 //! recording's speech level or more, the speech level being its 95th
 //! percentile frame. A [`MARGIN`] of the original audio is kept on each side,
 //! so soft onsets and word endings stay; audio without measurable speech is
-//! left whole.
+//! left whole. If a proposed cut contains another, much quieter phrase,
+//! keep the audible frames on that side too.
 
 use std::ops::Range;
 
@@ -30,37 +31,46 @@ const FRAME: usize = 320;
 /// frame to [`MARGIN`] after its last, or all of it when nothing in it can
 /// be told apart from room noise.
 pub fn speech_range(pcm: &[i16]) -> Range<usize> {
-    range_with_guard(pcm, f32::INFINITY)
+    range_with_guard(pcm, false)
 }
 
 /// Keep quiet speakers at either edge of a louder recording. Even when
 /// the relative threshold misses them, preserve every frame the microphone
 /// gate considers audible, with the same margin and silence fallback.
 pub fn conservative_range(pcm: &[i16]) -> Range<usize> {
-    range_with_guard(pcm, gain::SILENCE_FLOOR)
+    range_with_guard(pcm, true)
 }
 
-fn range_with_guard(pcm: &[i16], audible: f32) -> Range<usize> {
+fn range_with_guard(pcm: &[i16], conservative: bool) -> Range<usize> {
     let all = 0..pcm.len();
     let levels: Vec<f32> = pcm.chunks(FRAME).map(vad::rms).collect();
-    let mut sorted = levels.clone();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let Some(&speech) = sorted.get(sorted.len() * 95 / 100) else {
+    if levels.is_empty() {
         return all;
-    };
+    }
+    let mut sorted = levels.clone();
+    let speech = *sorted
+        .select_nth_unstable_by(levels.len() * 95 / 100, f32::total_cmp)
+        .1;
     if !segment::voiced(speech, speech) {
         return all;
     }
-    let voiced = |l: &f32| segment::voiced(*l, speech) || *l >= audible;
-    let (Some(first), Some(last)) = (
-        levels.iter().position(voiced),
-        levels.iter().rposition(voiced),
-    ) else {
-        return all;
-    };
-    let start = (first * FRAME).saturating_sub(MARGIN);
-    let end = ((last + 1) * FRAME + MARGIN).min(pcm.len());
-    start..end
+    let voiced = |l: &f32| segment::voiced(*l, speech);
+    let audible = |l: &f32| voiced(l) || *l >= gain::SILENCE_FLOOR;
+    let start = |i: usize| (i * FRAME).saturating_sub(MARGIN);
+    let end = |i: usize| ((i + 1) * FRAME + MARGIN).min(pcm.len());
+    let first = levels.iter().position(voiced).unwrap_or_default();
+    let last = levels.iter().rposition(voiced).unwrap_or(levels.len() - 1);
+    let mut range = start(first)..end(last);
+
+    // Check each side separately. Soft final words should not resurrect
+    // compressor hiss at the start, or vice versa.
+    if conservative || segment::quiet_speech(&levels[..range.start / FRAME]) {
+        range.start = start(levels.iter().position(audible).unwrap_or(first));
+    }
+    if conservative || segment::quiet_speech(&levels[range.end.div_ceil(FRAME)..]) {
+        range.end = end(levels.iter().rposition(audible).unwrap_or(last));
+    }
+    range
 }
 
 #[cfg(test)]
@@ -120,6 +130,30 @@ mod tests {
         let silence = tone(2_000, 0.0005);
         assert_eq!(conservative_range(&silence), 0..silence.len());
         assert_eq!(conservative_range(&[]), 0..0);
+    }
+
+    #[test]
+    fn quiet_speakers_survive_delayed_release_without_retaining_steady_noise() {
+        let pcm = [
+            tone(1200, 0.0004),
+            tone(660, 0.009),
+            tone(860, 0.0004),
+            tone(2100, 0.4),
+            tone(600, 0.0004),
+            tone(420, 0.007),
+            tone(1800, 0.0004),
+        ]
+        .concat();
+        assert_eq!(speech_range(&pcm), 1200 * MS - MARGIN..5840 * MS + MARGIN);
+        let steady = [
+            tone(1000, 0.4),
+            tone(1_500, 0.003),
+            tone(40, 0.015),
+            tone(900, 0.003),
+        ]
+        .concat();
+        assert_eq!(speech_range(&steady), 0..1000 * MS + MARGIN);
+        assert_eq!(conservative_range(&steady), 0..steady.len());
     }
 
     #[test]

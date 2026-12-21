@@ -103,6 +103,36 @@ pub(crate) fn pause_start_cached(pending: &[i16], levels: &mut Vec<f32>) -> Opti
     None
 }
 
+/// Check a proposed discard for a quiet phrase that a louder section of
+/// the recording might have masked. Treat the lower quartile of its 20 ms
+/// RMS frames as a local noise estimate. Require at least 140 ms of
+/// activity in a 400 ms window so a single click or steady fan won't
+/// invalidate a preview. This never changes the microphone gate.
+pub fn quiet_speech(levels: &[f32]) -> bool {
+    const WINDOW: usize = 20;
+    const MIN_FRAMES: usize = 7;
+    use crate::gain::SILENCE_FLOOR;
+    if levels.len() < WINDOW || levels.iter().all(|level| *level < SILENCE_FLOOR) {
+        return false;
+    }
+    let mut sorted = levels.to_vec();
+    let floor = *sorted
+        .select_nth_unstable_by(levels.len() / 4, f32::total_cmp)
+        .1;
+    let threshold = (3.5 * floor).max(SILENCE_FLOOR);
+    let mut active = 0;
+    for (i, &v) in levels.iter().enumerate() {
+        active += usize::from(v >= threshold);
+        if i >= WINDOW {
+            active -= usize::from(levels[i - WINDOW] >= threshold);
+        }
+        if active >= MIN_FRAMES {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether `audio` holds nothing but quiet from sample `from` to its end,
 /// judged against the speech in the whole of `audio`.
 pub fn quiet_after(audio: &[i16], from: usize) -> bool {
@@ -114,9 +144,16 @@ pub fn quiet_after(audio: &[i16], from: usize) -> bool {
     };
     // Neither a look nor release needs to fall on a frame boundary.
     // Measure exactly the new audio, including any fractional last frame.
-    audio[from..]
-        .chunks(FRAME)
-        .all(|frame| !voiced(rms(frame), speech))
+    let frames = audio[from..].chunks(FRAME);
+    let mut levels = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let level = rms(frame);
+        if voiced(level, speech) {
+            return false;
+        }
+        levels.push(level);
+    }
+    !quiet_speech(&levels)
 }
 
 /// The longest audio worth transcribing ahead in one go: 30 s. Speech that
@@ -320,6 +357,24 @@ mod tests {
 
         let resumed = audio(&[speech(3.0), pause(800), speech(1.0)]);
         assert!(!quiet_after(&resumed, 16_000 * 3 + 9_600));
+    }
+
+    #[test]
+    fn quiet_resumed_words_invalidate_a_preview_but_a_fan_or_click_does_not() {
+        let start = audio(&[speech(2.5), pause(700)]);
+        let from = start.len();
+        let mut continued = audio(&[start.clone(), pause(350)]);
+        // Below 8% of the earlier speech. A sustained rise above the room
+        // still needs another pass, even if a preview looked complete.
+        continued.extend(vec![300; 3_200]);
+        continued.extend(pause(300));
+        assert!(!quiet_after(&continued, from));
+        let click = audio(&[start, pause(350), vec![300; 640], pause(400)]);
+        assert!(quiet_after(&click, from));
+        let fan: Vec<_> = (0..100)
+            .flat_map(|i| std::iter::repeat_n(60 + (i % 3) * 55, FRAME))
+            .collect();
+        assert!(quiet_after(&audio(&[speech(2.0), fan]), 32_000));
     }
 
     #[test]
