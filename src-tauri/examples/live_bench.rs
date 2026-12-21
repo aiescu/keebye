@@ -2,9 +2,11 @@
 //! audio while the user is still talking.
 //!
 //! Drives the real `keebye_core::session::Session` with the real Parakeet
-//! engine and a recorder that plays a 16 kHz mono WAV back in 250 ms steps,
-//! calling `Session::tick` between steps exactly as the session worker does.
-//! The time measured is the `StopAndInsert` command: release to text.
+//! engine, default gain and a 16 kHz mono WAV. A virtual clock advances
+//! during each real preview, including any wait for it after key release.
+//! Timing ends at a mock injector, without OS paste or UI rendering. The
+//! simulated release point and the worker's next timeout can land on
+//! different sides of a pause on a busy machine. Always read the text too.
 //!
 //! Three releases are timed, because they are different cases:
 //!
@@ -40,6 +42,7 @@ fn main() -> anyhow::Result<()> {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
+    use keebye_core::gain;
     use keebye_core::hotkey::Cmd;
     use keebye_core::metrics::DictationMetrics;
     use keebye_core::segment::Word;
@@ -47,7 +50,7 @@ fn main() -> anyhow::Result<()> {
         CapturedAudio, Injector, PillState, PipelineContext, Policy, Recorder, RuleBasedPolisher,
         Session, Stt, Ui,
     };
-    use keebye_core::tail::{MicGate, Plan};
+    use keebye_core::tail::{MicGate, Plan, TAIL_MS};
     use keebye_core::vad::rms;
     use keebye_lib::model_fetch::Precision;
     use keebye_lib::stt::parakeet_ort::ParakeetOrt;
@@ -64,6 +67,7 @@ fn main() -> anyhow::Result<()> {
         gate: Option<Rc<MicGate>>,
         /// How long the stop waited for the tail, in ms.
         waited: Rc<Cell<u64>>,
+        busy_ms: Rc<Cell<f64>>,
     }
     impl Recorder for Playback {
         fn start(&mut self) -> anyhow::Result<()> {
@@ -75,11 +79,12 @@ fn main() -> anyhow::Result<()> {
         fn stop_and_take(&mut self) -> CapturedAudio {
             let mut have = *self.have.borrow();
             if let Some(gate) = &self.gate {
-                // The worker gets the stop the instant the key comes up.
-                match gate.plan((have / 16) as u64) {
+                // The gate uses the release clock. Time spent finishing a
+                // preview already counts toward the maximum captured tail.
+                match gate.plan((have / 16) as u64 + self.busy_ms.get() as u64) {
                     Plan::After(ms) => {
                         std::thread::sleep(Duration::from_millis(ms));
-                        have = (have + ms as usize * 16).min(self.audio.len());
+                        have = (have + TAIL_MS as usize * 16).min(self.audio.len());
                         self.waited.set(ms);
                     }
                     plan => have = plan.keep(have),
@@ -103,11 +108,14 @@ fn main() -> anyhow::Result<()> {
     struct Engine(Rc<RefCell<ParakeetOrt>>, Rc<RefCell<(usize, f64)>>);
     impl Stt for Engine {
         fn transcribe(&mut self, samples: &[i16]) -> anyhow::Result<String> {
-            self.0.borrow_mut().transcribe(samples)
+            self.0.borrow_mut().transcribe(&gain::normalize(samples))
         }
         fn transcribe_words(&mut self, samples: &[i16]) -> anyhow::Result<Option<Vec<Word>>> {
             let t = Instant::now();
-            let words = self.0.borrow_mut().transcribe_words(samples);
+            let words = self
+                .0
+                .borrow_mut()
+                .transcribe_words(&gain::normalize(samples));
             let mut looks = self.1.borrow_mut();
             looks.0 += 1;
             looks.1 = looks.1.max(t.elapsed().as_secs_f64() * 1000.0);
@@ -213,6 +221,7 @@ fn main() -> anyhow::Result<()> {
         slowest_look_ms: f64,
         /// How much of `ms` was the stop waiting for the tail.
         tail_ms: u64,
+        busy_ms: f64,
     }
 
     // One dictation: `audio` is recorded up to `release` (in samples), where
@@ -223,6 +232,7 @@ fn main() -> anyhow::Result<()> {
         let looks = Rc::new(RefCell::new((0usize, 0.0f64)));
         let gate = Rc::new(MicGate::new());
         let waited = Rc::new(Cell::new(0));
+        let busy = Rc::new(Cell::new(0.0));
         let mut session = Session::new(
             Playback {
                 audio: Rc::new(audio.clone()),
@@ -230,6 +240,7 @@ fn main() -> anyhow::Result<()> {
                 look_ahead,
                 gate: tail.then(|| Rc::clone(&gate)),
                 waited: Rc::clone(&waited),
+                busy_ms: Rc::clone(&busy),
             },
             Engine(Rc::clone(&engine), Rc::clone(&looks)),
             Out(Rc::clone(&text)),
@@ -239,20 +250,27 @@ fn main() -> anyhow::Result<()> {
         );
         session.handle(Cmd::StartRecording);
         let mut heard = 0;
-        while *have.borrow() < release {
-            let next = (*have.borrow() + 4_000).min(release);
-            // The capture reports every chunk to the gate as it arrives.
-            while heard + 320 <= next {
-                gate.heard(((heard + 320) / 16) as u64, rms(&audio[heard..heard + 320]));
-                heard += 320;
-            }
-            *have.borrow_mut() = next;
-            session.tick();
-        }
+        let busy_ms = playback_clock(
+            release,
+            |next| {
+                // The capture reports every chunk to the gate as it arrives.
+                while heard + 320 <= next {
+                    gate.heard(((heard + 320) / 16) as u64, rms(&audio[heard..heard + 320]));
+                    heard += 320;
+                }
+                *have.borrow_mut() = next;
+            },
+            || {
+                let start = Instant::now();
+                session.tick();
+                start.elapsed()
+            },
+        );
+        busy.set(busy_ms);
         gate.release((release / 16) as u64);
         let t = Instant::now();
         session.handle(Cmd::StopAndInsert);
-        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let ms = busy_ms + t.elapsed().as_secs_f64() * 1000.0;
         let (count, slowest) = *looks.borrow();
         let text = text.borrow().clone();
         Run {
@@ -261,6 +279,7 @@ fn main() -> anyhow::Result<()> {
             looks: count,
             slowest_look_ms: slowest,
             tail_ms: waited.get(),
+            busy_ms,
         }
     };
 
@@ -287,8 +306,8 @@ fn main() -> anyhow::Result<()> {
             one.ms, one.tail_ms, one_cut.ms
         );
         println!(
-            "  look ahead  : {:.0} ms  (of which tail {} ms; {:.0} ms with no tail; {} looks while recording, slowest {:.0} ms)",
-            ahead.ms, ahead.tail_ms, ahead_cut.ms, ahead.looks, ahead.slowest_look_ms
+            "  look ahead  : {:.0} ms  (of which tail {} ms, busy {:.0} ms; {:.0} ms with no tail; {} looks while recording, slowest {:.0} ms)",
+            ahead.ms, ahead.tail_ms, ahead.busy_ms, ahead_cut.ms, ahead.looks, ahead.slowest_look_ms
         );
         println!("  same text   : {}", same(&one.text, &ahead.text));
         println!(
@@ -345,4 +364,59 @@ fn main() -> anyhow::Result<()> {
 #[cfg(not(target_os = "macos"))]
 fn main() {
     eprintln!("live_bench is macOS-only");
+}
+
+/// Replay a single worker without sleeping through the recording. The 250 ms
+/// receive timeout begins again after each tick finishes. The microphone
+/// keeps capturing during inference. A stop already queued wins over a tick.
+/// Returns the time in milliseconds that release spent behind an active tick.
+#[cfg(any(target_os = "macos", test))]
+fn playback_clock(
+    release: usize,
+    mut capture: impl FnMut(usize),
+    mut tick: impl FnMut() -> std::time::Duration,
+) -> f64 {
+    let mut free = 0;
+    while free + 4_000 < release {
+        let start = free + 4_000;
+        capture(start);
+        free = start + (tick().as_secs_f64() * 16_000.0).round() as usize;
+    }
+    capture(release);
+    free.saturating_sub(release) as f64 / 16.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn release_is_not_an_extra_preview_tick() {
+        for release in [1, 3999, 4000, 4001, 8000] {
+            let mut looks = 0;
+            let mut cursor = 0;
+            let wait = playback_clock(
+                release,
+                |n| cursor = n,
+                || {
+                    looks += 1;
+                    Duration::ZERO
+                },
+            );
+            assert_eq!(cursor, release);
+            assert_eq!(looks, (release - 1) / 4000);
+            assert_eq!(wait, 0.0);
+        }
+    }
+
+    #[test]
+    fn busy_worker_skips_timeouts_and_delays_stop() {
+        let mut captured = Vec::new();
+        // Previews start at 250 and 900 ms. Stop arrives at 1 s, with
+        // another 300 ms of work left on the second preview.
+        let wait = playback_clock(16_000, |n| captured.push(n), || Duration::from_millis(400));
+        assert_eq!(captured, [4_000, 14_400, 16_000]);
+        assert_eq!(wait, 300.0);
+    }
 }
