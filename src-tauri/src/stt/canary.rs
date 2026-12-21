@@ -17,7 +17,7 @@ use transcribe_rs::onnx::canary::CanaryModel;
 use transcribe_rs::onnx::Quantization;
 use transcribe_rs::{SpeechModel, TranscribeOptions};
 
-use super::SttEngine;
+use super::{trim, SttEngine};
 use crate::settings::Settings;
 
 /// Source languages supported by Canary 1B v2 (BCP-47), mirroring transcribe-rs's
@@ -97,7 +97,7 @@ impl SttEngine for CanaryOrt {
         };
 
         // transcribe-rs wants f32 samples in [-1, 1] at 16 kHz mono.
-        let samples: Vec<f32> = samples_16k_mono
+        let samples: Vec<f32> = speech_input(samples_16k_mono)
             .iter()
             .map(|&s| f32::from(s) / 32768.0)
             .collect();
@@ -117,9 +117,52 @@ impl SttEngine for CanaryOrt {
     }
 }
 
+/// Long quiet edges cost encoder time and can elicit stray words.
+/// Keep the exact short-prompt context unless at least one full second
+/// can be cut outside the speech margins.
+fn speech_input(pcm: &[i16]) -> &[i16] {
+    const MIN_SAVING: usize = 16_000;
+    if pcm.len() <= MIN_SAVING + trim::MARGIN {
+        return pcm;
+    }
+    let range = trim::conservative_range(pcm);
+    if pcm.len() - range.len() >= MIN_SAVING {
+        &pcm[range]
+    } else {
+        pcm
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trim_only_when_a_full_second_beyond_the_margin_can_be_saved() {
+        let speech = vec![6_000; 32_000];
+        let mut pcm = speech.clone();
+        pcm.resize(speech.len() + trim::MARGIN + 15_999, 0);
+        assert_eq!(speech_input(&pcm).len(), pcm.len());
+        pcm.push(0);
+        assert_eq!(speech_input(&pcm).len(), speech.len() + trim::MARGIN);
+        // A normal pre-roll and release keep the exact original audio.
+        let mut short = vec![0; 8_000];
+        short.extend(speech);
+        short.extend([0; 3_200]);
+        assert_eq!(speech_input(&short).len(), short.len());
+    }
+
+    #[test]
+    fn speech_after_a_pause_stays_even_if_the_last_word_is_very_quiet() {
+        let mut pcm = vec![9_000; 32_000];
+        pcm.extend([0; 32_000]);
+        pcm.extend([40; 3_200]);
+        let end = pcm.len();
+        pcm.extend([0; 32_000]);
+        let input = speech_input(&pcm);
+        assert_eq!(input.len(), end + trim::MARGIN);
+        assert_eq!(input[end - 1], 40);
+    }
 
     #[test]
     fn a_locale_pins_the_actual_source_for_transcription_and_translation() {
