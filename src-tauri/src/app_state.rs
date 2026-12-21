@@ -346,13 +346,7 @@ impl Recorder for AppRecorder {
         self.opened_at = None;
         self.capture_account
             .set(self.app.state::<crate::auth::AuthState>().session_epoch());
-        self.history_enabled_at_start = self.app.try_state::<AppState>().is_some_and(|state| {
-            state
-                .settings
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .history_enabled
-        });
+        self.history_enabled_at_start = false;
         self.clear_ring();
         if !self.gate.is_armed() {
             // The gesture ended in the queue. Its pending stop will receive
@@ -360,6 +354,10 @@ impl Recorder for AppRecorder {
             return Ok(());
         }
         if let Some(state) = self.app.try_state::<AppState>() {
+            let caps = capabilities(&self.app);
+            let settings = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+            speech_engine(&settings, caps).map_err(anyhow::Error::msg)?;
+            self.history_enabled_at_start = settings.history_enabled;
             anyhow::ensure!(
                 state.dictation_enabled() && state.auth_ok.load(Ordering::Acquire),
                 "Dictation is disabled or signed out"
@@ -500,10 +498,14 @@ impl AppStt {
             #[cfg(target_os = "macos")]
             apple: None,
         };
-        let kind = effective_engine(
-            &lock_settings(&stt.settings).stt_engine,
-            capabilities(&stt.app).canary,
-        );
+        let caps = capabilities(&stt.app);
+        let kind = {
+            let settings = stt.settings.lock().unwrap_or_else(|e| e.into_inner());
+            speech_engine(&settings, caps)
+        };
+        let Ok(kind) = kind else {
+            return stt;
+        };
         // Neither Apple Speech nor the cloud engine has a model to load.
         if !matches!(kind, SttEngineKind::Native | SttEngineKind::Cloud) {
             let _ =
@@ -625,18 +627,19 @@ impl AppStt {
     }
 
     fn run(&mut self, samples: &[i16]) -> anyhow::Result<String> {
-        let (auto_gain, engine_setting, language) = {
-            let settings = lock_settings(&self.settings);
-            (
-                settings.auto_gain,
-                settings.stt_engine.clone(),
-                cloud_language(&settings.languages),
-            )
+        self.translated = false;
+        let caps = capabilities(&self.app);
+        let (auto_gain, kind, language) = {
+            let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let kind = speech_engine(&settings, caps).map_err(anyhow::Error::msg)?;
+            let language = if kind == SttEngineKind::Cloud {
+                cloud_language(&settings.languages)
+            } else {
+                String::new()
+            };
+            (settings.auto_gain, kind, language)
         };
 
-        // Gain-normalize the utterance right before the engine so quiet /
-        // whispered speech reaches the level the model expects. Engine-agnostic
-        // and gated by the `auto_gain` setting so the user can A/B the raw level.
         let normalized;
         let samples: &[i16] = if auto_gain {
             normalized = gain::normalize(samples);
@@ -651,11 +654,6 @@ impl AppStt {
         maybe_dump_audio(samples);
 
         // Resolve the currently-selected engine (read live → supports hot-swap).
-        let kind = effective_engine(&engine_setting, capabilities(&self.app).canary);
-        self.translated = false;
-
-        // Cloud engine: the user chose it over an on-device model, so there is
-        // no fallback. A failure is reported and the utterance is not typed.
         if kind == SttEngineKind::Cloud {
             if !capabilities(&self.app).cloud_stt {
                 anyhow::bail!(CLOUD_UNAVAILABLE);
@@ -689,13 +687,13 @@ impl AppStt {
     /// stage and engine as [`AppStt::run`]. `None` when the effective engine
     /// is not loaded or cannot time its words (Apple Speech, Canary).
     fn run_words(&mut self, samples: &[i16]) -> anyhow::Result<Option<Vec<Word>>> {
-        let (auto_gain, engine_setting) = {
-            let settings = lock_settings(&self.settings);
-            (settings.auto_gain, settings.stt_engine.clone())
+        self.translated = false;
+        let caps = capabilities(&self.app);
+        let (auto_gain, kind) = {
+            let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let kind = speech_engine(&settings, caps).map_err(anyhow::Error::msg)?;
+            (settings.auto_gain, kind)
         };
-        // The cloud engine answers once, at release: no partial uploads while
-        // the key is held.
-        let kind = effective_engine(&engine_setting, capabilities(&self.app).canary);
         if !matches!(kind, SttEngineKind::Parakeet(_)) {
             return Ok(None);
         }
@@ -1591,23 +1589,34 @@ impl AppState {
     /// Set the Canary source language live (persist + update the shared settings
     /// so the next dictation uses it). Backs the tray "Dictation Language"
     /// quick-switch; the engine reads the value per-utterance, so no reload.
-    pub fn set_stt_language(&self, lang: String) {
+    pub fn set_stt_language(&self, lang: String) -> Result<(), String> {
+        let caps = capabilities(&self.app);
         {
             let mut guard = self.settings.lock().unwrap_or_else(|p| p.into_inner());
-            let mut snapshot = guard.clone();
-            snapshot.stt_language = lang;
-            if let Err(e) = settings::save(&snapshot) {
-                eprintln!("keebye: failed to persist language change: {e:#}");
-                return;
-            }
-            *guard = snapshot;
+            let mut updated = guard.clone();
+            updated.stt_language = lang;
+            persist_settings_update(&mut guard, &updated, None, caps, &self.admission, |v| {
+                settings::save(v).map_err(|error| error.to_string())
+            })?;
         }
         let _ = self.app.emit("settings-changed", ());
+        Ok(())
     }
 
-    /// The current Canary source-language code (for reflecting tray checkmarks).
+    pub(crate) fn using_canary(&self) -> bool {
+        self.settings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .stt_engine
+            == "canary"
+    }
+
     pub fn stt_language(&self) -> String {
-        lock_settings(&self.settings).stt_language
+        self.settings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .stt_language
+            .clone()
     }
 
     /// Copy the most recent saved dictation back onto the clipboard and return
@@ -1732,13 +1741,14 @@ pub fn set_settings(
     new: Settings,
     expected: Option<Settings>,
 ) -> Result<(), String> {
+    let caps = capabilities(&app);
     let old = {
         let mut guard = state.settings.lock().unwrap_or_else(|p| p.into_inner());
         persist_settings_update(
             &mut guard,
             &new,
             expected.as_ref(),
-            capabilities(&app),
+            caps,
             &state.admission,
             |value| settings::save(value).map_err(|e| format!("{e:#}")),
         )?
@@ -1773,6 +1783,8 @@ fn persist_settings_update(
                 .into(),
         );
     }
+    let mut new = new.clone();
+    new.prepare_speech_change(current)?;
     new.validate_hotkey()?;
     if !settings::ACCEPTED_FACTORY_MODIFIERS.contains(&new.factory_modifier.as_str()) {
         return Err(format!(
@@ -1782,7 +1794,7 @@ fn persist_settings_update(
     }
     dictionary::validate_update(&current.dictionary, &new.dictionary)?;
     keebye_core::snippets::validate(&new.voice_snippets)?;
-    validate_premium_change(current, new, caps)?;
+    validate_premium_change(current, &new, caps)?;
     // The trigger is latched at key-down. Never change its destination or
     // transcription mode behind the user's back between key-down and paste.
     // Cloud consent and the handoff switch can always be revoked immediately.
@@ -1804,8 +1816,8 @@ fn persist_settings_update(
     } else {
         None
     };
-    persist(new)?;
-    Ok(std::mem::replace(current, new.clone()))
+    persist(&new)?;
+    Ok(std::mem::replace(current, new))
 }
 
 /// Bundle id to attach a per-app enhancement override to (settings "add current
@@ -1975,12 +1987,9 @@ pub fn start_model_download(app: AppHandle, model: String) -> Result<(), String>
 #[tauri::command]
 pub fn start_effective_model_download(app: AppHandle, model: String) -> Result<(), String> {
     let selected = app.state::<AppState>().current_settings();
-    let kind = requested_download_kind(
-        &selected.stt_engine,
-        capabilities(&app).canary,
-        true,
-        &model,
-    )?;
+    let caps = capabilities(&app);
+    speech_engine(&selected, caps)?;
+    let kind = requested_download_kind(&selected.stt_engine, caps.canary, true, &model)?;
     start_download_for_kind(app, kind)
 }
 
@@ -2065,25 +2074,50 @@ const CLOUD_UNAVAILABLE: &str =
 #[tauri::command]
 pub fn effective_model_status(app: AppHandle) -> ModelStatusPayload {
     let selected = app.state::<AppState>().current_settings();
-    effective_status_with(
-        &selected.stt_engine,
-        capabilities(&app),
-        model_status_for_kind,
-    )
+    effective_status_with(&selected, capabilities(&app), model_status_for_kind)
+}
+
+/// Losing access to a translation engine cannot turn a translation into
+/// same-language dictation, even for a live preview or a model download.
+fn speech_engine(
+    settings: &Settings,
+    caps: crate::entitlements::Capabilities,
+) -> Result<SttEngineKind, &'static str> {
+    let kind = effective_engine(&settings.stt_engine, caps.canary);
+    if kind == SttEngineKind::Cloud && !caps.cloud_stt {
+        return Err(CLOUD_UNAVAILABLE);
+    }
+    #[cfg(not(target_os = "macos"))]
+    if kind == SttEngineKind::Native {
+        return Err("Choose Parakeet or Canary on Windows.");
+    }
+    if settings.translate_to_english && kind != SttEngineKind::Canary {
+        return Err(
+            "English translation needs Canary access. Turn off translation or check your plan.",
+        );
+    }
+    if kind == SttEngineKind::Canary {
+        let source = stt::canary::source_language(&settings.stt_language)
+            .ok_or("Choose a supported spoken language in Settings.")?;
+        if settings.translate_to_english && source == "en" {
+            return Err("Choose a non-English source or turn off translation.");
+        }
+    }
+    Ok(kind)
 }
 
 fn effective_status_with(
-    setting: &str,
+    settings: &Settings,
     caps: crate::entitlements::Capabilities,
     query: impl FnOnce(SttEngineKind) -> ModelStatusPayload,
 ) -> ModelStatusPayload {
-    let kind = effective_engine(setting, caps.canary);
-    // Cloud has no local files. Losing access must neither report "ready"
-    // nor silently select a different processing location.
-    if kind == SttEngineKind::Cloud && !caps.cloud_stt {
-        return ModelStatusPayload::error(model_name(kind), CLOUD_UNAVAILABLE);
+    match speech_engine(settings, caps) {
+        Ok(kind) => query(kind),
+        Err(message) => ModelStatusPayload::error(
+            model_name(SttEngineKind::parse(&settings.stt_engine)),
+            message,
+        ),
     }
-    query(kind)
 }
 
 fn model_status_for_kind(kind: SttEngineKind) -> ModelStatusPayload {
@@ -3092,6 +3126,7 @@ fn try_spawn_tap(
 #[cfg(test)]
 mod premerge_state_tests {
     use super::*;
+    use crate::entitlements::Capabilities;
 
     #[test]
     fn history_requires_start_and_end_consent_and_only_insertions_have_metrics() {
@@ -3198,19 +3233,127 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn translation_never_routes_to_an_untranslated_engine() {
+        let pro = Capabilities::for_status(Some("pro"));
+        let free = Capabilities::default();
+        let mut selected = Settings {
+            stt_engine: "canary".into(),
+            stt_language: "ro-RO".into(),
+            translate_to_english: true,
+            ..Settings::default()
+        };
+        assert_eq!(speech_engine(&selected, pro), Ok(SttEngineKind::Canary));
+        let result = effective_status_with(&selected, free, |_| {
+            panic!("never offer an untranslated download")
+        });
+        assert_eq!(result.model, "canary");
+        assert_eq!(result.status, "error");
+        assert!(result.message.unwrap().contains("translation"));
+        let mut unchanged = selected.clone();
+        unchanged.history_enabled = !selected.history_enabled;
+        assert!(validate_premium_change(&selected, &unchanged, free).is_ok());
+        selected.stt_language = "en".into();
+        assert!(speech_engine(&selected, pro).is_err());
+        selected.stt_language = "unknown".into();
+        assert!(speech_engine(&selected, pro).is_err());
+        selected.stt_engine = "parakeet_int8".into();
+        assert!(speech_engine(&selected, pro).is_err());
+    }
+
+    #[test]
+    fn changing_the_tray_source_requires_an_idle_recorder_and_persists_both_fields() {
+        let access = Capabilities::for_status(Some("pro"));
+        let admission = Admission::default();
+        admission.release();
+        let mut current = Settings {
+            stt_engine: "canary".into(),
+            stt_language: "ro".into(),
+            translate_to_english: true,
+            ..Settings::default()
+        };
+        let mut next = current.clone();
+        next.stt_language = "en-GB".into();
+        assert!(admission.admit(Cmd::StartRecording));
+        assert!(persist_settings_update(
+            &mut current,
+            &next,
+            None,
+            access,
+            &admission,
+            |_| panic!("must not save")
+        )
+        .is_err());
+        assert_eq!(current.stt_language, "ro");
+        assert!(current.translate_to_english);
+        admission.release();
+        persist_settings_update(&mut current, &next, None, access, &admission, |s| {
+            assert_eq!(s.stt_language, "en");
+            assert!(!s.translate_to_english);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(current.stt_language, "en");
+        assert!(!current.translate_to_english);
+        assert!(persist_settings_update(
+            &mut current,
+            &next,
+            None,
+            access,
+            &admission,
+            |_| panic!("invalid source")
+        )
+        .is_err());
+        next.stt_language = "ro".into();
+        assert!(persist_settings_update(
+            &mut current,
+            &next,
+            None,
+            Capabilities::default(),
+            &admission,
+            |_| panic!("missing access")
+        )
+        .is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_does_not_report_apple_speech_as_ready() {
+        let native = Settings {
+            stt_engine: "native".into(),
+            ..Settings::default()
+        };
+        assert!(speech_engine(&native, Capabilities::default()).is_err());
+        let mut requested = native;
+        assert!(requested
+            .prepare_speech_change(&Settings::default())
+            .is_err());
+    }
+
+    #[test]
     fn cloud_readiness_requires_both_build_availability_and_current_access() {
-        use crate::entitlements::Capabilities;
         for (plan, offered) in [(None, true), (Some("free"), true), (Some("pro"), false)] {
             let denied = Capabilities::for_status_with_cloud(plan, offered);
-            let status = effective_status_with("cloud", denied, |_| {
-                panic!("a blocked selection must not query or fall back to another engine")
-            });
+            let status = effective_status_with(
+                &Settings {
+                    stt_engine: "cloud".into(),
+                    ..Settings::default()
+                },
+                denied,
+                |_| panic!("a blocked selection must not query or fall back to another engine"),
+            );
             assert_eq!(status.model, "cloud");
             assert_eq!(status.status, "error");
             assert_eq!(status.message.as_deref(), Some(CLOUD_UNAVAILABLE));
         }
         let allowed = Capabilities::for_status_with_cloud(Some("pro"), true);
-        let status = effective_status_with("cloud", allowed, model_status_for_kind);
+        let status = effective_status_with(
+            &Settings {
+                stt_engine: "cloud".into(),
+                ..Settings::default()
+            },
+            allowed,
+            model_status_for_kind,
+        );
         assert_eq!(status.model, "cloud");
         assert_eq!(status.status, "ready");
         assert!(status.message.is_none());
@@ -3234,11 +3377,11 @@ mod premerge_state_tests {
                     false,
                 )
             };
-            let free = effective_status_with(&selected.stt_engine, Default::default(), query);
+            let free = effective_status_with(&selected, Default::default(), query);
             assert_eq!(free.model, "parakeet_int8");
             assert_eq!(free.status, if int8_present { "ready" } else { "error" });
             let pro = effective_status_with(
-                &selected.stt_engine,
+                &selected,
                 crate::entitlements::Capabilities::for_status(Some("pro")),
                 query,
             );
@@ -3843,6 +3986,9 @@ fn validate_premium_change(
     new: &Settings,
     caps: crate::entitlements::Capabilities,
 ) -> Result<(), String> {
+    if new.translate_to_english && !old.translate_to_english && !caps.canary {
+        return Err("Translation requires Canary access.".into());
+    }
     if new.stt_engine != old.stt_engine
         && SttEngineKind::parse(&new.stt_engine) == SttEngineKind::Canary
         && !caps.canary

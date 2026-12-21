@@ -66,15 +66,17 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     // "Dictation Language" submenu (Canary quick-switch). Reflects the current
     // language with a checkmark; the full list stays in Settings.
     let current_lang = app.state::<AppState>().stt_language();
+    let can_choose_source = app.state::<AppState>().using_canary();
     let lang_items: Vec<CheckMenuItem<Wry>> = TRAY_LANGUAGES
         .iter()
         .map(|(code, label)| {
             CheckMenuItemBuilder::with_id(format!("lang:{code}"), *label)
+                .enabled(can_choose_source)
                 .checked(*code == current_lang)
                 .build(app)
         })
         .collect::<tauri::Result<_>>()?;
-    let mut lang_menu = SubmenuBuilder::new(app, "Dictation Language");
+    let mut lang_menu = SubmenuBuilder::new(app, "Canary Spoken Language");
     for item in &lang_items {
         lang_menu = lang_menu.item(item);
     }
@@ -104,6 +106,17 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     // Language items are cloned into the handler so the selected one can be
     // checked and the others unchecked on switch.
     let lang_for_events = lang_items.clone();
+
+    let source_app = app.clone();
+    app.listen("settings-changed", move |_| {
+        let state = source_app.state::<AppState>();
+        let enabled = state.using_canary();
+        let selected = format!("lang:{}", state.stt_language());
+        for item in &lang_items {
+            let _ = item.set_enabled(enabled);
+            let _ = item.set_checked(item.id().as_ref() == selected);
+        }
+    });
 
     let status_app = app.clone();
     app.listen("dictation-availability", move |event| {
@@ -138,10 +151,14 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             }
             id if id.starts_with("lang:") => {
                 let code = &id["lang:".len()..];
-                app.state::<AppState>().set_stt_language(code.to_string());
-                // Reflect the choice: check the picked language, uncheck others.
+                let state = app.state::<AppState>();
+                if let Err(message) = state.set_stt_language(code.to_string()) {
+                    let _ = app.emit("session-error", serde_json::json!({ "message": message }));
+                }
+                // Restore checkmarks even if the native menu toggled before a rejected save.
+                let selected = format!("lang:{}", state.stt_language());
                 for item in &lang_for_events {
-                    let _ = item.set_checked(item.id().as_ref() == id);
+                    let _ = item.set_checked(item.id().as_ref() == selected);
                 }
             }
             "dismiss_question" => {
