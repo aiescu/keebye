@@ -360,6 +360,13 @@ impl AppRecorder {
 
 impl Recorder for AppRecorder {
     fn start(&mut self) -> anyhow::Result<()> {
+        self.opened_at = None;
+        self.clear_ring();
+        if !self.gate.is_armed() {
+            // The gesture ended in the queue. Its pending stop will receive
+            // empty audio without starting a device or reporting a mic error.
+            return Ok(());
+        }
         if let Some(state) = self.app.try_state::<AppState>() {
             anyhow::ensure!(
                 state.dictation_enabled() && state.auth_ok.load(Ordering::Acquire),
@@ -399,9 +406,6 @@ impl Recorder for AppRecorder {
                 anyhow::bail!(audio::NO_MICROPHONE);
             }
         }
-        // Fresh utterance: empty the ring first, THEN open the gate so the pipe
-        // flushes the pre-roll into a clean ring on its next callback.
-        self.clear_ring();
         self.history_enabled_at_start = self
             .app
             .try_state::<AppState>()
@@ -412,8 +416,9 @@ impl Recorder for AppRecorder {
             .unwrap_or_else(|p| p.into_inner())
             .loss_events()
             .load(Ordering::SeqCst);
-        self.gate.open();
-        self.opened_at = Some(Instant::now());
+        // A release during device setup also leaves the ring empty. Only a
+        // successful open starts the clock used to diagnose a silent mic.
+        self.opened_at = self.gate.open().then(Instant::now);
         Ok(())
     }
 

@@ -796,6 +796,40 @@ mod tests {
     use keebye_core::session::CapturedAudio;
 
     #[test]
+    fn late_open_discards_buffered_and_partial_audio_before_the_next_press() {
+        for fresh in [false, true] {
+            let ring = Arc::new(Mutex::new(RingBuffer::new(32000)));
+            let gate = Arc::new(MicGate::new());
+            let (tx, _rx) = mpsc::channel();
+            let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
+            pipe.feed_f32(&vec![0.1; PREROLL_SAMPLES]);
+            if fresh {
+                gate.begin_fresh();
+            } else {
+                gate.begin();
+            }
+            pipe.feed_i16(&vec![6000; CHUNK_IN + 37]);
+            gate.release(clock_ms());
+            pipe.feed_i16(&vec![24000; CHUNK_IN * 3 + 41]);
+            gate.open(); // the worker finally finished checking the device
+            pipe.feed_i16(&vec![28000; CHUNK_IN * 3]);
+            gate.close();
+            let capture = CapturedAudio::take(&mut ring.lock().unwrap(), 0, true);
+            assert!(capture.samples.is_empty());
+
+            // Even a local press immediately afterward starts clean, without
+            // the missed gesture's rolling buffer, partial PCM or FFT overlap.
+            gate.begin();
+            gate.open();
+            pipe.feed_i16(&vec![0; CHUNK_IN * 2]);
+            let quiet = ring.lock().unwrap().drain_all();
+            assert!(!quiet.is_empty() && quiet.iter().all(|&sample| sample == 0));
+            pipe.feed_i16(&vec![-18000; CHUNK_IN * 2]);
+            assert!(ring.lock().unwrap().drain_all().iter().any(|&v| v < -10000));
+        }
+    }
+
+    #[test]
     fn fresh_gesture_excludes_old_pcm_partial_input_and_resampler_overlap() {
         for rate in [16_000, 44_100, 48_000] {
             let record = |warm: bool| {
