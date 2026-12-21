@@ -4,13 +4,14 @@
 //! so it is `#[ignore]`d by default. Run locally with:
 //! `KEEBYE_MODEL_DIR=models/parakeet-v3 cargo test -p keebye --test stt_fixture -- --ignored --nocapture`
 
-#![cfg(target_os = "macos")]
-
 use std::path::Path;
 
 use keebye_lib::model_fetch::Precision;
+use keebye_lib::settings::Settings;
+use keebye_lib::stt::canary::CanaryOrt;
 use keebye_lib::stt::parakeet_ort::ParakeetOrt;
 use keebye_lib::stt::SttEngine;
+use std::sync::{Arc, Mutex};
 
 #[test]
 #[ignore = "requires downloaded Parakeet model in KEEBYE_MODEL_DIR"]
@@ -28,19 +29,44 @@ fn transcribe_fixture(variable: &str, precision: Precision) {
     let model_dir =
         std::env::var(variable).unwrap_or_else(|_| panic!("set {variable} to the model directory"));
 
-    // Read the 16 kHz mono i16 fixture WAV synthesized by `say` + `afconvert`.
+    let samples = fixture();
+    let mut eng = ParakeetOrt::load(Path::new(&model_dir), precision).expect("load Parakeet model");
+    check_parakeet(&mut eng, &samples);
+}
+
+#[test]
+#[ignore = "requires downloaded Canary model in KEEBYE_CANARY_DIR"]
+fn canary_transcribes_and_recovers_after_an_invalid_source() -> anyhow::Result<()> {
+    let dir = std::env::var("KEEBYE_CANARY_DIR")?;
+    let settings = Arc::new(Mutex::new(Settings {
+        stt_language: "invalid".into(),
+        ..Settings::default()
+    }));
+    let mut engine = CanaryOrt::load(Path::new(&dir), settings.clone())?;
+    let samples = fixture();
+    assert!(engine.transcribe(&samples).is_err());
+    settings.lock().unwrap().stt_language = "en-US".into();
+    let text = engine.transcribe(&samples)?.to_lowercase();
+    assert!(text.contains("fox") && text.contains("dog"), "{text}");
+    assert!(!engine.translated());
+    Ok(())
+}
+
+fn fixture() -> Vec<i16> {
+    // Shared synthetic 16 kHz mono speech, no input devices needed.
     let wav_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/harvard_16k.wav");
     let mut reader = hound::WavReader::open(&wav_path)
         .unwrap_or_else(|e| panic!("open fixture {}: {e}", wav_path.display()));
     let spec = reader.spec();
     assert_eq!(spec.sample_rate, 16_000, "fixture must be 16 kHz");
     assert_eq!(spec.channels, 1, "fixture must be mono");
-    let samples: Vec<i16> = reader
+    reader
         .samples::<i16>()
         .collect::<Result<_, _>>()
-        .expect("read i16 samples");
+        .expect("read i16 samples")
+}
 
-    let mut eng = ParakeetOrt::load(Path::new(&model_dir), precision).expect("load Parakeet model");
+fn check_parakeet(eng: &mut ParakeetOrt, samples: &[i16]) {
     let expected_name = if cfg!(feature = "accel") {
         "parakeet-coreml"
     } else {
@@ -49,7 +75,7 @@ fn transcribe_fixture(variable: &str, precision: Precision) {
     assert_eq!(eng.name(), expected_name);
 
     let text = eng
-        .transcribe(&samples)
+        .transcribe(samples)
         .expect("transcribe fixture")
         .to_lowercase();
     println!("transcript: {text}");
@@ -58,10 +84,7 @@ fn transcribe_fixture(variable: &str, precision: Precision) {
         "expected content words in transcript, got: {text}"
     );
 
-    let words = eng
-        .transcribe_words(&samples)
-        .unwrap()
-        .expect("timed words");
+    let words = eng.transcribe_words(samples).unwrap().expect("timed words");
     assert!(words
         .iter()
         .any(|word| word.text.to_lowercase().contains("fox")));
