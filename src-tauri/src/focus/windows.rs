@@ -98,8 +98,11 @@ fn desktop_identity(path: &str, root: &str, family: &str, requested: &[&str]) ->
         name.eq_ignore_ascii_case("ChatGPT.exe") || name.eq_ignore_ascii_case("Codex.exe")
     };
     if exe.eq_ignore_ascii_case("Claude.exe") {
+        // The vendor MSIX and Microsoft Store product 9P6K58THS811 use
+        // separate package names and publisher IDs. Keep each pair intact.
         return requested.iter().all(|name| exe.eq_ignore_ascii_case(name))
-            && family.eq_ignore_ascii_case("Claude_pzs8sxrjxfjjc");
+            && (family.eq_ignore_ascii_case("Claude_pzs8sxrjxfjjc")
+                || family.eq_ignore_ascii_case("AnthropicPBC.Claude_fnn82j28hfe8t"));
     }
     requested.iter().all(|name| is_openai(name))
         && (family.eq_ignore_ascii_case("OpenAI.Codex_2p2nqsd0c76g0")
@@ -603,6 +606,31 @@ mod tests {
             family,
             &["Other.exe"]
         ));
+    }
+
+    #[test]
+    fn store_and_direct_desktop_installs_have_distinct_publisher_families() {
+        let root = r"C:\Program Files\WindowsApps\Package";
+        let path = format!(r"{root}\app\Claude.exe");
+        let requested = ["Claude.exe"];
+        for family in ["Claude_pzs8sxrjxfjjc", "AnthropicPBC.Claude_fnn82j28hfe8t"] {
+            assert!(desktop_identity(&path, root, family, &requested));
+            assert!(!desktop_identity(&path, root, family, &["ChatGPT.exe"]));
+            assert!(!desktop_identity(
+                &format!(r"{root}\app\resources\Claude.exe"),
+                root,
+                family,
+                &requested
+            ));
+        }
+        for lookalike in [
+            "Claude_fnn82j28hfe8t",
+            "AnthropicPBC.Claude_pzs8sxrjxfjjc",
+            "AnthropicPBC.Claude_otherpublisher",
+            "AnthropicPBC.Claude_fnn82j28hfe8t2",
+        ] {
+            assert!(!desktop_identity(&path, root, lookalike, &requested));
+        }
     }
 
     #[test]
