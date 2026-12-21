@@ -19,7 +19,7 @@
 //!   the only way the user learns why their hotkey stopped working).
 //! - **Hotkey tap** (spawned by [`hotkey_tap::spawn_tap`]): its closure only
 //!   picks the gesture from the held modifiers ([`gesture::select`]) and does
-//!   `cmd_tx.send(WorkerMsg::Hotkey(cmd, gesture))`, keeping the tap thread
+//!   `cmd_tx.send(WorkerMsg(cmd, gesture))`, keeping the tap thread
 //!   free of heavy work. A second closure tells the tap whether the key is
 //!   held or tapped (the `dictation_mode` setting), read at each gesture. A
 //!   third passes what the hotkey machine noticed besides commands
@@ -39,19 +39,12 @@
 //! Only the controller's `Send` [`std::sync::mpsc::Sender`] lives in
 //! [`AppState`].
 //!
-//! The Factory transcriber ([`crate::transcriber`]) runs its listener on the
-//! async runtime and hands each recording to the session worker as a
-//! [`WorkerMsg::Transcribe`], so phone recordings and dictation share the one
-//! loaded speech engine and never run at the same time.
-//!
 //! Ask by voice ([`crate::ask`]) keeps the one question a local agent may have
 //! waiting in an [`ask::Desk`] shared between its loopback listener (async
 //! runtime) and the session worker, whose [`AppAnswerer`] port asks the desk
 //! at each recording's start and delivers that recording's transcript to it.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -74,7 +67,6 @@ use keebye_core::session::{
     Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Polisher,
     Recorder, RuleBasedPolisher, Session, Stt, Ui,
 };
-use keebye_core::transcribe_request::Rejection;
 
 use crate::db::{self, Db};
 use crate::db_key;
@@ -84,7 +76,6 @@ use crate::model_fetch::{ModelManifest, Precision, SttEngineKind};
 use crate::model_progress::{model_name, LLM_MODEL};
 use crate::settings::{self, Settings};
 use crate::stt::{self, SttEngine};
-use crate::transcriber::{self, Transcriber};
 use crate::{ask, audio, dispatch, focus, injector, model_fetch, pasteboard, polish, terminal};
 use keebye_core::metrics::DictationMetrics;
 use keebye_core::segment::Word;
@@ -264,16 +255,7 @@ enum TapMsg {
 // Always notify: an older request may be queued or installing even when the
 // installed key currently matches. The controller skips identical live taps.
 /// Work for the session worker thread.
-enum WorkerMsg {
-    /// A hotkey command from the tap, with the gesture picked at key-down.
-    Hotkey(Cmd, Gesture),
-    /// A Factory phone recording (16 kHz mono) to transcribe; the result goes
-    /// back on `reply`.
-    Transcribe {
-        samples: Vec<i16>,
-        reply: Sender<Result<String, Rejection>>,
-    },
-}
+struct WorkerMsg(Cmd, Gesture);
 
 fn queue_rekey(tx: &Sender<TapMsg>, wanted: HotKey) {
     let _ = tx.send(TapMsg::RestartWith(wanted));
@@ -636,32 +618,7 @@ impl AppStt {
         })
     }
 
-    /// Transcribe a Factory phone recording through the same engine path as
-    /// dictation, but without the `KEEBYE_DUMP_AUDIO` diagnostic (someone
-    /// else's audio is never written to disk, and never sent to the cloud
-    /// engine). The engine is the effective one for the plan (Canary falls
-    /// back to Parakeet int8 without Pro; with the cloud engine selected a
-    /// phone recording still uses Parakeet int8 on the device). While that
-    /// model is not loaded the answer is [`Rejection::ModelLoading`], which is
-    /// also the answer when it was never downloaded.
-    fn transcribe_for_factory(&mut self, samples: &[i16]) -> Result<String, Rejection> {
-        let kind = on_device(effective_engine(
-            &lock_settings(&self.settings).stt_engine,
-            capabilities(&self.app).canary,
-        ));
-        if !matches!(kind, SttEngineKind::Native) {
-            self.ensure_engine(kind);
-            if !matches!(self.loaded, Some((loaded, _)) if loaded == kind) {
-                return Err(Rejection::ModelLoading);
-            }
-        }
-        self.run(samples, false).map_err(|_| Rejection::Failed)
-    }
-
-    /// `own_audio` is true for the user's own dictation, the only audio that
-    /// may be written by the `KEEBYE_DUMP_AUDIO` diagnostic or sent to the
-    /// cloud engine.
-    fn run(&mut self, samples: &[i16], own_audio: bool) -> anyhow::Result<String> {
+    fn run(&mut self, samples: &[i16]) -> anyhow::Result<String> {
         let (auto_gain, engine_setting, language) = {
             let settings = lock_settings(&self.settings);
             (
@@ -685,25 +642,19 @@ impl AppStt {
         // Diagnostic: when `KEEBYE_DUMP_AUDIO` is set, tee the exact (post-gain)
         // buffer that feeds the engine to a WAV so audio quality can be inspected
         // independently of the model. No-op unless the env var is set.
-        if own_audio {
-            maybe_dump_audio(samples);
-        }
+        maybe_dump_audio(samples);
 
         // Resolve the currently-selected engine (read live → supports hot-swap).
-        let mut kind = effective_engine(&engine_setting, capabilities(&self.app).canary);
+        let kind = effective_engine(&engine_setting, capabilities(&self.app).canary);
         self.translated = false;
 
         // Cloud engine: the user chose it over an on-device model, so there is
         // no fallback. A failure is reported and the utterance is not typed.
         if kind == SttEngineKind::Cloud {
-            if own_audio {
-                if !capabilities(&self.app).cloud_stt {
-                    anyhow::bail!(CLOUD_UNAVAILABLE);
-                }
-                return self.transcribe_cloud(samples, &language);
+            if !capabilities(&self.app).cloud_stt {
+                anyhow::bail!(CLOUD_UNAVAILABLE);
             }
-            // Someone else's recording (AI Factory phone) never leaves the machine.
-            kind = on_device(kind);
+            return self.transcribe_cloud(samples, &language);
         }
         if matches!(kind, SttEngineKind::Native) {
             // Apple Speech (Native): free, on-device, no model download. macOS
@@ -764,120 +715,7 @@ impl Stt for AppStt {
         self.run_words(samples)
     }
     fn transcribe(&mut self, samples: &[i16]) -> anyhow::Result<String> {
-        self.run(samples, true)
-    }
-}
-
-/// The session's [`Stt`] port over the worker's one [`AppStt`], which the
-/// worker also uses for Factory recordings. Both live on the worker thread and
-/// take turns, so the `RefCell` is never borrowed twice.
-struct SharedStt(Rc<RefCell<AppStt>>);
-
-impl Stt for SharedStt {
-    fn translated(&self) -> bool {
-        self.0.borrow().translated()
-    }
-    fn transcribe(&mut self, samples: &[i16]) -> anyhow::Result<String> {
-        self.0.borrow_mut().transcribe(samples)
-    }
-    fn transcribe_words(&mut self, samples: &[i16]) -> anyhow::Result<Option<Vec<Word>>> {
-        self.0.borrow_mut().transcribe_words(samples)
-    }
-}
-
-/// History "target" for a Factory phone recording.
-const FACTORY_PHONE_HISTORY_TARGET: &str = "Aiescu Factory (phone)";
-
-/// One Factory recording on the worker thread: engine, then the user's
-/// dictionary, no polish. Saved to history only when both history and
-/// `factory_transcribe_history` are on.
-fn transcribe_factory_recording(
-    app: &AppHandle,
-    stt: &RefCell<AppStt>,
-    settings: &Arc<Mutex<Settings>>,
-    history: Option<&Db>,
-    samples: &[i16],
-) -> Result<String, Rejection> {
-    let raw = stt.borrow_mut().transcribe_for_factory(samples)?;
-    let s = lock_settings(settings);
-    let text = dictionary::apply(&raw, &s.dictionary);
-    if s.history_enabled && s.factory_transcribe_history {
-        record_history(
-            app,
-            history,
-            &text,
-            s.stt_engine,
-            s.stt_language,
-            s.translate_to_english,
-            Some(FACTORY_PHONE_HISTORY_TARGET.to_string()),
-        );
-    }
-    Ok(text)
-}
-
-/// [`Transcriber`] that queues each recording on the session worker and waits
-/// for its answer. The Windows build answers 503 instead (see `docs/WINDOWS.md`).
-struct AppTranscriber {
-    worker: Mutex<Sender<WorkerMsg>>,
-}
-
-impl Transcriber for AppTranscriber {
-    #[cfg(not(target_os = "windows"))]
-    fn transcribe(&self, samples: Vec<i16>) -> Result<String, Rejection> {
-        let (reply, answer) = mpsc::channel();
-        self.worker
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .send(WorkerMsg::Transcribe { samples, reply })
-            .map_err(|_| Rejection::Failed)?;
-        answer.recv().unwrap_or(Err(Rejection::Failed))
-    }
-
-    #[cfg(target_os = "windows")]
-    fn transcribe(&self, _samples: Vec<i16>) -> Result<String, Rejection> {
-        Err(Rejection::Unavailable)
-    }
-}
-
-/// The Factory transcriber's lifecycle: running while Send to Factory is on,
-/// advertised by its discovery file.
-struct FactoryTranscriber {
-    transcriber: Arc<AppTranscriber>,
-    server: Mutex<Option<transcriber::Server>>,
-}
-
-impl FactoryTranscriber {
-    /// Start (or keep) the listener and rewrite the discovery file when
-    /// `enabled`; otherwise stop it and remove the file.
-    fn sync(&self, enabled: bool) {
-        let mut server = self.server.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(path) = transcriber::discovery_path() else {
-            return;
-        };
-        if !enabled {
-            *server = None;
-            if let Err(e) = transcriber::remove_discovery(&path) {
-                eprintln!("keebye: could not remove the Factory transcriber file: {e}");
-            }
-            return;
-        }
-        if server.is_none() {
-            let started = transcriber::new_token().and_then(|token| {
-                transcriber::start(token, Arc::clone(&self.transcriber) as Arc<dyn Transcriber>)
-            });
-            match started {
-                Ok(s) => *server = Some(s),
-                Err(e) => {
-                    eprintln!("keebye: Factory transcriber failed to start: {e}");
-                    return;
-                }
-            }
-        }
-        if let Some(s) = server.as_ref() {
-            if let Err(e) = transcriber::write_discovery(&path, &s.url(), s.token()) {
-                eprintln!("keebye: could not write the Factory transcriber file: {e}");
-            }
-        }
+        self.run(samples)
     }
 }
 
@@ -1680,8 +1518,6 @@ pub struct AppState {
     /// (history disabled, dictation unaffected). Shared with the session worker's
     /// injector, which records into it.
     history: Option<Arc<Db>>,
-    /// Loopback transcriber for Factory, on while Send to Factory is on.
-    factory_transcriber: FactoryTranscriber,
     /// Ask by voice: the waiting question and its loopback listener, on while
     /// `agents_can_ask` is on.
     ask: ask::Service,
@@ -1691,11 +1527,6 @@ impl AppState {
     /// The history database, when it opened (the dashboard's insights).
     pub(crate) fn history_db(&self) -> Option<Arc<Db>> {
         self.history.clone()
-    }
-
-    /// Stop the Factory transcriber and remove its discovery file (app quit).
-    pub fn stop_factory_transcriber(&self) {
-        self.factory_transcriber.sync(false);
     }
 
     /// Stop the ask-by-voice listener and remove its discovery file (app quit).
@@ -1721,7 +1552,7 @@ impl AppState {
         if self.admission.admit(Cmd::Cancel)
             && self
                 .cmd_tx
-                .send(WorkerMsg::Hotkey(Cmd::Cancel, Gesture::Dictate))
+                .send(WorkerMsg(Cmd::Cancel, Gesture::Dictate))
                 .is_err()
         {
             self.admission.release();
@@ -1931,9 +1762,6 @@ pub fn set_settings(
             |value| settings::save(value).map_err(|e| format!("{e:#}")),
         )?
     };
-    if old.factory_target != new.factory_target {
-        state.factory_transcriber.sync(new.factory_target);
-    }
     if old.agents_can_ask != new.agents_can_ask {
         state.ask.sync(new.agents_can_ask);
     }
@@ -2662,15 +2490,6 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
         Arc::clone(&phase),
         Arc::clone(ask.desk()),
     );
-    let factory_transcriber = FactoryTranscriber {
-        transcriber: Arc::new(AppTranscriber {
-            worker: Mutex::new(cmd_tx.clone()),
-        }),
-        server: Mutex::new(None),
-    };
-    if lock_settings(&settings).factory_target {
-        factory_transcriber.sync(true);
-    }
     spawn_level_forwarder(app.clone(), level_rx);
     let last_frontmost = Arc::new(Mutex::new(None));
     spawn_secure_input_poll(app.clone(), Arc::clone(&last_frontmost));
@@ -2724,7 +2543,6 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
         tap_tx: Mutex::new(tap_tx),
         last_frontmost,
         history,
-        factory_transcriber,
         ask,
     }
 }
@@ -2847,12 +2665,7 @@ fn spawn_session_worker(
                 loss_events_at_start: 0,
                 opened_at: None,
             };
-            let stt = Rc::new(RefCell::new(AppStt::new(
-                app.clone(),
-                Arc::clone(&settings),
-            )));
-            let factory_settings = Arc::clone(&settings);
-            let factory_history = history.clone();
+            let stt = AppStt::new(app.clone(), Arc::clone(&settings));
             let injector = AppInjector {
                 app: app.clone(),
                 settings: Arc::clone(&settings),
@@ -2879,20 +2692,12 @@ fn spawn_session_worker(
                 terminal: None,
             };
             let polisher = AppPolisher::new(app.clone(), settings, resolve_llm_model_dir());
-            let mut session = Session::new(
-                recorder,
-                SharedStt(Rc::clone(&stt)),
-                injector,
-                ui,
-                policy,
-                polisher,
-            )
-            .with_dispatcher(dispatcher)
-            .with_answerer(answerer);
+            let mut session = Session::new(recorder, stt, injector, ui, policy, polisher)
+                .with_dispatcher(dispatcher)
+                .with_answerer(answerer);
             admission.release();
             emit_availability(&app);
-            // Runs until every `cmd_tx` (tap closure, Factory transcriber) is
-            // dropped. While a recording is in flight the wait is bounded, and
+            // While a recording is in flight the wait is bounded, and
             // each quiet interval lets the session transcribe the sentences
             // finished so far (`Session::tick`), so release only waits for the
             // last one or two.
@@ -2921,25 +2726,7 @@ fn spawn_session_worker(
                         Err(_) => break,
                     }
                 };
-                let (cmd, gesture) = match msg {
-                    WorkerMsg::Hotkey(cmd, gesture) => (cmd, gesture),
-                    WorkerMsg::Transcribe { samples, reply } => {
-                        // Same supervision as a dictation: a panic in the
-                        // engine answers 500 and the worker lives on.
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            transcribe_factory_recording(
-                                &app,
-                                &stt,
-                                &factory_settings,
-                                factory_history.as_deref(),
-                                &samples,
-                            )
-                        }))
-                        .unwrap_or(Err(Rejection::Failed));
-                        let _ = reply.send(result);
-                        continue;
-                    }
-                };
+                let WorkerMsg(cmd, gesture) = msg;
                 // Supervise the dispatch: a panic in `handle` (e.g. the native
                 // transcribe-rs / CoreML FFI aborting or unwrapping) must not
                 // kill this thread — that would leave `cmd_tx.send` silently
@@ -3116,7 +2903,7 @@ fn spawn_tap_controller(
                 emit_availability(&app);
                 if admission.admit(Cmd::Cancel)
                     && cmd_tx
-                        .send(WorkerMsg::Hotkey(Cmd::Cancel, Gesture::Dictate))
+                        .send(WorkerMsg(Cmd::Cancel, Gesture::Dictate))
                         .is_err()
                 {
                     admission.release();
@@ -3281,7 +3068,7 @@ fn try_spawn_tap(
                 Cmd::None => {}
             }
         }
-        if cmd_tx.send(WorkerMsg::Hotkey(cmd, gesture)).is_err() {
+        if cmd_tx.send(WorkerMsg(cmd, gesture)).is_err() {
             admission.finished(cmd, true);
             return false;
         }
@@ -3525,14 +3312,10 @@ mod premerge_state_tests {
     fn the_cloud_engine_is_pro_only_and_is_never_swapped_for_a_local_one() {
         let free = crate::entitlements::Capabilities::for_status_with_cloud(Some("free"), true);
         let pro = crate::entitlements::Capabilities::for_status_with_cloud(Some("pro"), true);
-        let int8 = SttEngineKind::Parakeet(Precision::Int8);
         // The selection stands whatever the plan: a lapsed account gets an
         // error from `run`, not a silent on-device transcription.
         assert_eq!(effective_engine("cloud", false), SttEngineKind::Cloud);
         assert_eq!(effective_engine("cloud", true), SttEngineKind::Cloud);
-        // Only audio that must stay on the machine uses the stand-in.
-        assert_eq!(on_device(SttEngineKind::Cloud), int8);
-        assert_eq!(on_device(SttEngineKind::Canary), SttEngineKind::Canary);
         assert!(pro.cloud_stt && !free.cloud_stt);
         assert_eq!(cloud_language(&["ro".into()]), "ro");
         assert_eq!(cloud_language(&[]), "");
@@ -4028,16 +3811,6 @@ fn cloud_language(languages: &[String]) -> String {
     match languages {
         [only] => only.clone(),
         _ => String::new(),
-    }
-}
-
-/// `kind`, or the on-device engine used in place of the cloud one for audio
-/// that must never leave the machine (AI Factory phone recordings). It is not
-/// a fallback for the user's own dictation: the cloud engine has none.
-fn on_device(kind: SttEngineKind) -> SttEngineKind {
-    match kind {
-        SttEngineKind::Cloud => SttEngineKind::Parakeet(Precision::Int8),
-        kind => kind,
     }
 }
 

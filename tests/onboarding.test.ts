@@ -50,7 +50,7 @@ beforeEach(() => {
     history_enabled: true, history_encrypted: true, insert_mode: "paste", terminal_mode: true,
     factory_tasks: false, task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
     dictation_mode: "hold", live_preview: true, recognition_hints: true, factory_target: false,
-    factory_modifier: "Option", factory_transcribe_history: false,
+    factory_modifier: "Option",
   };
   writes = []; events = {}; calls = []; overrides = {};
   perms = { microphone: false, accessibility: false };

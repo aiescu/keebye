@@ -17,6 +17,7 @@ pub mod hotkey_tap;
 pub mod injector;
 pub mod insights;
 pub mod local_agents;
+pub mod local_ipc;
 pub mod mcp_stdio;
 pub mod model_fetch;
 pub mod model_progress;
@@ -28,7 +29,6 @@ pub mod settings;
 pub mod speak;
 pub mod stt;
 pub mod terminal;
-pub mod transcriber;
 pub mod tray;
 pub mod updater;
 pub mod windows;
@@ -223,11 +223,8 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            // Quitting takes the Factory transcriber down with its discovery
-            // file, so Factory never points at a dead port.
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<app_state::AppState>() {
-                    state.stop_factory_transcriber();
                     state.stop_ask();
                 }
             }

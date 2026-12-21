@@ -735,7 +735,7 @@ impl AppBackend {
     /// Whether the listener at `endpoint` is the app that wrote the
     /// discovery file. Sends a random nonce and nothing else.
     async fn greeted(client: &reqwest::Client, endpoint: &crate::ask::Endpoint) -> bool {
-        let Ok(nonce) = crate::transcriber::new_token() else {
+        let Ok(nonce) = crate::local_ipc::new_token() else {
             return false;
         };
         let sent = client

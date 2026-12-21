@@ -205,11 +205,6 @@ pub struct Settings {
     /// [`ACCEPTED_FACTORY_MODIFIERS`]. Defaults to `"Option"`.
     #[serde(default = "default_factory_modifier")]
     pub factory_modifier: String,
-    /// Save transcripts made for Factory's phone recordings (`POST /transcribe`,
-    /// see [`crate::transcriber`]) to history. Off by default; history itself
-    /// ([`Settings::history_enabled`]) must also be on.
-    #[serde(default)]
-    pub factory_transcribe_history: bool,
     /// Release the microphone after five minutes without a recording, so
     /// macOS stops showing it as in use; the next recording opens it again
     /// and may lose its first fraction of a second. Off: the microphone stays
@@ -365,7 +360,6 @@ impl Default for Settings {
             live_preview: true,
             recognition_hints: true,
             factory_modifier: default_factory_modifier(),
-            factory_transcribe_history: false,
             mic_idle_release: true,
             task_agent: default_task_agent(),
             task_voice_alerts: true,
@@ -663,10 +657,6 @@ mod tests {
         let s = parse_or_default(base.as_bytes());
         assert!(!s.factory_target, "Send to Factory is off by default");
         assert_eq!(s.factory_modifier, "Option");
-        assert!(
-            !s.factory_transcribe_history,
-            "phone transcripts stay out of history by default"
-        );
         assert_eq!(s.hotkey, "Fn", "the rest of the file survives");
         assert!(s.onboarding_done);
     }

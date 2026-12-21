@@ -703,7 +703,7 @@ async fn the_binary_forwards_a_question_to_the_running_app_and_returns_the_answe
     let server = ask::start("binary-test-token".to_string(), Arc::clone(&desk)).unwrap();
     let dir = scratch("answer");
     let discovery = dir.join("ask.json");
-    keebye_lib::transcriber::write_discovery(&discovery, &server.url(), server.token()).unwrap();
+    keebye_lib::local_ipc::write_discovery(&discovery, &server.url(), server.token()).unwrap();
 
     let mut child = spawn_bridge(&discovery);
     let mut stdin = child.stdin.take().unwrap();
@@ -777,7 +777,7 @@ async fn the_binary_reports_an_app_that_is_not_listening_as_a_tool_error() {
     };
     let dir = scratch("stale");
     let discovery = dir.join("ask.json");
-    keebye_lib::transcriber::write_discovery(
+    keebye_lib::local_ipc::write_discovery(
         &discovery,
         &format!("http://127.0.0.1:{closed}/ask"),
         "stale-token",
@@ -816,7 +816,7 @@ async fn closing_the_bridge_takes_its_question_off_the_desk() {
     let server = ask::start("binary-test-token".to_string(), Arc::clone(&desk)).unwrap();
     let dir = scratch("hangup");
     let discovery = dir.join("ask.json");
-    keebye_lib::transcriber::write_discovery(&discovery, &server.url(), server.token()).unwrap();
+    keebye_lib::local_ipc::write_discovery(&discovery, &server.url(), server.token()).unwrap();
 
     let mut child = spawn_bridge(&discovery);
     let mut stdin = child.stdin.take().unwrap();
@@ -1023,7 +1023,7 @@ async fn a_listener_that_cannot_prove_it_is_keebye_gets_neither_token_nor_questi
     let (port, seen) = squatter();
     let dir = scratch("squatter");
     let discovery = dir.join("ask.json");
-    keebye_lib::transcriber::write_discovery(
+    keebye_lib::local_ipc::write_discovery(
         &discovery,
         &format!("http://127.0.0.1:{port}/ask"),
         "left-behind-token-5f3a",

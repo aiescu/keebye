@@ -43,7 +43,7 @@ beforeEach(async () => {
     history_enabled: true, history_encrypted: true, insert_mode: "paste", terminal_mode: true,
     factory_tasks: false, task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
     dictation_mode: "hold", live_preview: true, recognition_hints: true,
-    factory_target: false, factory_modifier: "Option", factory_transcribe_history: false,
+    factory_target: false, factory_modifier: "Option",
   };
   factory = { found: false, name: null };
   writes = []; events = {}; saveGate = undefined; readGate = undefined; models = undefined;
@@ -87,7 +87,6 @@ const controls = [
   ["#restore-clipboard", false, "restore_clipboard"],
   ["#terminal-mode", false, "terminal_mode"],
   ["#factory-target", true, "factory_target"],
-  ["#factory-transcribe-history", true, "factory_transcribe_history"],
   ["#factory-tasks", true, "factory_tasks"],
   ["#task-autonomy-cap", "edit_pr", "task_autonomy_cap"],
   ["#agents-can-ask", true, "agents_can_ask"],
@@ -446,7 +445,6 @@ test("Start offers to turn voice tasks on instead of showing a button that does 
 test("Send to AI Factory is off by default and says no agent was found", async () => {
   expect(el("#factory-target").checked).toBe(false);
   expect(el("#factory-modifier").disabled).toBe(true);
-  expect(el("#factory-transcribe-history").disabled).toBe(true);
   expect(el("#factory-shortcut").textContent).toContain("every press of the hotkey dictates");
   expect(el("#factory-detect").textContent).toBe("Not found: install Claude Code or Codex, then check again.");
 });
@@ -457,7 +455,6 @@ test("turning Send to AI Factory on saves it, shows the gesture and re-detects",
   await settle();
   expect(backend.factory_target).toBe(true);
   expect(el("#factory-modifier").disabled).toBe(false);
-  expect(el("#factory-transcribe-history").disabled).toBe(false);
   expect(el("#factory-shortcut").textContent).toContain("⌥ Option + Right ⌘");
   expect(el("#factory-detect").textContent).toBe("Found AI Factory (Claude Code, Codex) ✓");
 

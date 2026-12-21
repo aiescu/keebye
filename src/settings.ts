@@ -80,7 +80,6 @@ const DEFAULT_SETTINGS: Settings = {
   recognition_hints: true,
   factory_target: false,
   factory_modifier: "Option",
-  factory_transcribe_history: false,
   task_agent: "auto",
   mic_idle_release: true,
   task_voice_alerts: true,
@@ -89,7 +88,7 @@ const DEFAULT_SETTINGS: Settings = {
 
 /** What the cloud engine does with audio, shown while it is the selected engine. */
 const CLOUD_HINT =
-  "Each dictation is sent to Keebye's servers and on to a speech provider to be transcribed. Keebye does not keep the audio or the text; the provider handles them under its own terms. It needs an internet connection: with no connection, or once the month's cloud minutes are used, dictation stops until you pick an on-device engine. AI Factory phone recordings always stay on this computer.";
+  "Each dictation is sent to Keebye's servers and on to a speech provider to be transcribed. Keebye does not keep the audio or the text; the provider handles them under its own terms. It needs an internet connection: with no connection, or once the month's cloud minutes are used, dictation stops until you pick an on-device engine.";
 
 /** Approximate download sizes, shown on the engine's Download button. */
 const ENGINE_SIZES: Record<string, string> = {
@@ -940,11 +939,6 @@ function renderFactory(): void {
   ) as HTMLSelectElement;
   modifier.value = pending.factory_modifier;
   modifier.disabled = !pending.factory_target;
-  const phoneHistory = document.getElementById(
-    "factory-transcribe-history",
-  ) as HTMLInputElement;
-  phoneHistory.checked = pending.factory_transcribe_history;
-  phoneHistory.disabled = !pending.factory_target;
   document.getElementById("factory-open-controls")!.hidden = pending.factory_target;
   (document.getElementById("factory-shortcut") as HTMLElement).textContent =
     !pending.factory_target
@@ -979,13 +973,6 @@ function wireFactory(): void {
   modifier.addEventListener("change", () => {
     const value = modifier.value as Settings["factory_modifier"];
     void apply((s) => (s.factory_modifier = value));
-  });
-  const phoneHistory = document.getElementById(
-    "factory-transcribe-history",
-  ) as HTMLInputElement;
-  phoneHistory.addEventListener("change", () => {
-    const value = phoneHistory.checked;
-    void apply((s) => (s.factory_transcribe_history = value));
   });
   // `factory keebye on` may run while this window is open.
   window.addEventListener("focus", () => void renderFactoryDetection());

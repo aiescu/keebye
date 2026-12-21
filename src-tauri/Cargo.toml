@@ -93,11 +93,9 @@ getrandom = "0.2"
 # the simpler clipboard restore needs no per-write UUID.
 uuid = { version = "1", features = ["v4"] }
 # `time`: the model-download retry loop sleeps between backoff attempts.
-# `net`/`rt`/`sync`: the Factory transcriber listener (transcriber.rs). Tokio is
-# already in the tree through Tauri, so these add no crates.
+# The optional Ask by voice listener also needs net, rt and sync.
 tokio = { version = "1", features = ["time", "net", "rt", "sync"] }
-# Loopback-only `POST /transcribe` for Factory (transcriber.rs). Already locked
-# as a test dependency; minimal features, no new crates.
+# Local Ask by voice endpoint, enabled explicitly in settings.
 axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "json"] }
 # UTF-8 streaming detokenizer for llama-cpp-2's non-deprecated token_to_piece.
 encoding_rs = "0.8"

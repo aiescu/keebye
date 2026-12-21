@@ -37,7 +37,7 @@ beforeEach(() => {
     history_enabled: true, history_encrypted: true, insert_mode: "paste", terminal_mode: true,
     factory_tasks: true, task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
     dictation_mode: "hold", live_preview: true, recognition_hints: true, factory_target: true,
-    factory_modifier: "Option", factory_transcribe_history: false, voice_commands: false,
+    factory_modifier: "Option", voice_commands: false,
   } as Settings;
   events = {};
   replies = {

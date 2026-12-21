@@ -25,6 +25,5 @@ pub mod tail;
 pub mod task_alerts;
 pub mod task_routing;
 pub mod tasks;
-pub mod transcribe_request;
 pub mod vad;
 pub mod voice_command;

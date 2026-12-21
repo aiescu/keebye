@@ -85,9 +85,6 @@ export interface Settings {
   factory_target: boolean;
   /** Modifier that selects Send to Factory. Default `"Option"`. */
   factory_modifier: FactoryModifier;
-  /** Save transcripts of Factory's phone recordings to history (history must
-   * also be on). Default off. */
-  factory_transcribe_history: boolean;
   /** Which local agent AI Factory runs tasks on: `"auto"` (default: the one
    * named in the speech, else Claude Code, else Codex), `"claude"` or
    * `"codex"`. Optional: older settings files predate it. */

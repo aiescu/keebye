@@ -6,7 +6,7 @@
 //! each `ask_user_by_voice` call here. While the `agents_can_ask` setting is
 //! on, Keebye listens on `127.0.0.1` at a random free port and advertises it in
 //! `<app support>/com.keebye.app/integrations/ask.json`, written 0600 inside a
-//! 0700 folder, in the same shape as the Factory transcriber's file:
+//! 0700 folder. Its payload looks like this.
 //!
 //! ```json
 //! {"version": 1, "url": "http://127.0.0.1:<port>/ask", "token": "…"}
@@ -115,11 +115,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use keebye_core::ask::{self, Ending, Limiter, Outcome, QuestionId, Slot};
-use keebye_core::transcribe_request;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use crate::transcriber;
+use crate::local_ipc;
 
 /// Application-support subdirectory for this product (mirrors `settings.rs`).
 const APP_DIR: &str = "com.keebye.app";
@@ -511,7 +510,7 @@ async fn handle_ask(State(shared): State<Arc<Shared>>, headers: HeaderMap, body:
             "Keebye only answers on its own loopback address.",
         );
     }
-    if !transcribe_request::authorized(header_str(&headers, header::AUTHORIZATION), &shared.token) {
+    if !local_ipc::authorized(header_str(&headers, header::AUTHORIZATION), &shared.token) {
         return refuse(
             StatusCode::UNAUTHORIZED,
             "Keebye did not recognise this token.",
@@ -796,14 +795,14 @@ impl Service {
         if !enabled {
             *server = None;
             self.desk.close();
-            if let Err(e) = transcriber::remove_discovery(&path) {
+            if let Err(e) = local_ipc::remove_discovery(&path) {
                 eprintln!("keebye: could not remove the ask-by-voice file: {e}");
             }
             return;
         }
         if server.is_none() {
             let started =
-                transcriber::new_token().and_then(|token| start(token, Arc::clone(&self.desk)));
+                local_ipc::new_token().and_then(|token| start(token, Arc::clone(&self.desk)));
             match started {
                 Ok(s) => *server = Some(s),
                 Err(e) => {
@@ -813,7 +812,7 @@ impl Service {
             }
         }
         if let Some(s) = server.as_ref() {
-            if let Err(e) = transcriber::write_discovery(&path, &s.url(), s.token()) {
+            if let Err(e) = local_ipc::write_discovery(&path, &s.url(), s.token()) {
                 eprintln!("keebye: could not write the ask-by-voice file: {e}");
             }
         }
