@@ -150,7 +150,7 @@
         <!-- 5. Setup -->
         <section class="ob-step" data-step="setup" aria-labelledby="t-setup" hidden>
           <h1 id="t-setup" tabindex="-1">Your <em>speech model</em></h1>
-          <p class="ob-lede">Check the download size and choose how to clean up your words.</p>
+          <p class="ob-lede">Choose your speech model. Standard cleanup needs no extra download.</p>
           <div class="ob-card ob-mac">
             <span class="ob-mac-glyph" aria-hidden="true">
               <svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2" /><path d="M8 20h8M12 16.5V20" /></svg>
@@ -170,18 +170,19 @@
                 </span>
                 <span id="setup-dictation-label"></span>
                 <span class="ob-reason" id="setup-dictation-reason"></span>
-                <button type="button" class="ob-link" id="setup-use-recommended" hidden></button>
+                <button type="button" class="ob-link" id="setup-use-recommended" aria-describedby="setup-recommended-reason" hidden></button>
+                <span class="ob-reason" id="setup-recommended-reason" hidden></span>
               </span>
               <span class="ob-size" id="setup-dictation-size"></span>
             </li>
             <li class="ob-row" id="setup-cleanup-row">
               <span class="ob-row-text">
-                <strong>Cleanup</strong>
-                <span>Local AI polish fixes punctuation and removes filler words.</span>
+                <strong>Local AI polish</strong>
+                <span id="setup-cleanup-description">Optional model for punctuation and filler words.</span>
                 <span class="ob-reason" id="setup-cleanup-note"></span>
               </span>
               <span class="ob-size" id="setup-cleanup-size">1.3 GB</span>
-              <label class="ob-switch"><input type="checkbox" id="setup-cleanup" role="switch" aria-label="Download local AI polish" /><span></span></label>
+              <label class="ob-switch"><input type="checkbox" id="setup-cleanup" role="switch" aria-label="Use local AI polish" aria-describedby="setup-cleanup-description setup-cleanup-size setup-cleanup-note" /><span></span></label>
             </li>
           </ul>
         </section>

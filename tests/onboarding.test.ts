@@ -934,6 +934,7 @@ describe("first dictation", () => {
 
   it("a previously ready plan cannot mask an external model change or update the queue", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
+    backend.polish_mode = "local_llm";
     overrides.effective_model_status = () => ({ model: "parakeet_int8", status: "ready" });
     await boot(); await clickNext();
     expect($('[data-model="dictation"]').dataset.state).toBe("ready");
@@ -970,6 +971,62 @@ describe("setup and downloads", () => {
     expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: december });
   });
 
+  it.each([null, 8, 64])("keeps local polish opt-in for Pro, including on reopen (%s GB)", async memory_gb => {
+    overrides.system_profile = () => ({ chip: "Device", memory_gb });
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    await resume(december, 4);
+    const cleanup = $<HTMLInputElement>("#setup-cleanup");
+    expect(cleanup.checked).toBe(false);
+    expect(cleanup.disabled).toBe(false);
+    expect(next().textContent).toBe("Continue");
+    await clickNext();
+    expect(document.querySelector('[data-model="cleanup"]')).toBeNull();
+    expect(backend.polish_mode).toBe("rule_based");
+    expect(calls).not.toContain("start_llm_download");
+    $("#ob-back").click(); await settle();
+    expect(cleanup.checked).toBe(false);
+  });
+
+  it("explains the December alternative before switching and labels the actual download", async () => {
+    const reason = "Recommended for your Romanian practice.";
+    overrides.system_profile = () => ({
+      recommended: { engine: december, label: "Parakeet · December 2026", size_mb: 660, reason },
+    });
+    await resume("parakeet_int8", 4);
+    const use = $("#setup-use-recommended"), why = $("#setup-recommended-reason");
+    expect(use.hidden).toBe(false);
+    expect(why.hidden).toBe(false);
+    expect(why.textContent).toBe(reason);
+    expect($("#setup-dictation-size").textContent).toBe("671 MB");
+    use.click();
+    expect(why.hidden).toBe(true);
+    expect($("#setup-dictation-reason").textContent).toBe(reason);
+    expect($("#setup-dictation-size").textContent).toBe("660 MB");
+    expect(backend.stt_engine).toBe("parakeet_int8");
+    await clickNext();
+    expect(backend.stt_engine).toBe(december);
+    expect($('[data-model="dictation"] .dl-name').textContent).toMatch(/Parakeet.*December 2026/);
+    expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: december });
+  });
+
+  it("drops pending cloud and cleanup choices when the account changes", async () => {
+    let owner = "one@example.test";
+    overrides.auth_get_state = () => ({ authenticated: true, user: { email: owner }, capabilities: { localLlm: true, cloudStt: true } });
+    await resume(december, 4);
+    const cleanup = $<HTMLInputElement>("#setup-cleanup");
+    const cloud = $<HTMLInputElement>('input[value="cloud"]');
+    cloud.click(); cleanup.click();
+    expect(cloud.checked && cleanup.checked).toBe(true);
+    owner = "two@example.test";
+    events["auth-state-changed"]({ payload: null }); await settle();
+    expect(cloud.checked).toBe(false);
+    expect(cleanup.checked).toBe(false);
+    await clickNext();
+    expect(backend.stt_engine).toBe(december);
+    expect(backend.polish_mode).toBe("rule_based");
+    expect(document.querySelector('[data-model="cleanup"]')).toBeNull();
+  });
+
   it("remembers turning off local polish even when its model is already installed", async () => {
     backend.polish_mode = "local_llm";
     overrides.llm_model_status = () => ({ status: "ready" });
@@ -985,6 +1042,7 @@ describe("setup and downloads", () => {
 
   it("requires a saved polish choice before requesting its large download", async () => {
     await resume(december, 4);
+    $("#setup-cleanup").click();
     overrides.set_settings = () => { throw "disk full"; };
     await clickNext();
     expect(visibleStep()).toBe("setup");
@@ -1028,7 +1086,7 @@ describe("setup and downloads", () => {
       if (fail) throw "Disk full";
       backend = structuredClone((args as { new: typeof backend }).new);
     };
-    cloud.click(); await clickNext();
+    cloud.click(); cleanup.click(); await clickNext();
     const controls = [cloud, local, cleanup, use, back, next()];
     expect(controls.every(control => control.disabled)).toBe(true);
     local.click(); use.click(); cleanup.click(); back.click(); next().click();
@@ -1065,6 +1123,7 @@ describe("setup and downloads", () => {
   });
 
   it("refreshes untouched choices without replacing unsaved explicit picks", async () => {
+    backend.polish_mode = "local_llm";
     overrides.auth_get_state = () => ({ authenticated: true, capabilities: { cloudStt: true, localLlm: true } });
     overrides.effective_model_status = () => ({ model: backend.stt_engine, status: "ready" });
     await resume("native", 4);
@@ -1205,6 +1264,7 @@ describe("setup and downloads", () => {
     overrides.auth_get_state = () => ({ authenticated: true, user: { email: owner }, capabilities: { localLlm: access } });
     overrides.effective_model_status = () => ({ status: "error", model: december });
     await resume(december, 4);
+    $("#setup-cleanup").click();
     await clickNext();
     expect($('[data-model="cleanup"]').dataset.state).toBe("waiting");
     await clickNext();
@@ -1225,6 +1285,7 @@ describe("setup and downloads", () => {
     let owner = "one@example.test", access = true;
     overrides.auth_get_state = () => ({ authenticated: true, user: { email: owner }, capabilities: { localLlm: access } });
     await resume(december, 4);
+    $("#setup-cleanup").click();
     await clickNext(); await clickNext();
     if (change === "account") owner = "two@example.test";
     if (change === "preference") backend.polish_mode = "rule_based";
@@ -1555,6 +1616,7 @@ describe("setup and downloads", () => {
   it("starts the cleanup model after dictation finishes", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
     await boot();
+    $("#setup-cleanup").click();
     await clickNext();
     expect(calls).not.toContain("start_llm_download");
     overrides.effective_model_status = () => ({ status: "ready" });

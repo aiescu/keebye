@@ -748,14 +748,15 @@ async function loadSetup(): Promise<void> {
   ]);
   if (generation !== setupGeneration) return;
   checkingSetup = false;
-  const initial = !setup;
-  if (!initial && !pickedCleanup && settings?.polish_mode !== current?.polish_mode) {
-    $<HTMLInputElement>("setup-cleanup").checked = settings?.polish_mode === "local_llm";
+  if (setup && setup.account !== accountOf(auth)) {
+    // Uncommitted picks from one account do not authorize another account.
+    pickedCleanup = false;
+    pickedEngine = null;
   }
   current = settings;
   const recommended = unsupported(raw?.recommended?.engine)
     ? fallback.recommended : { ...fallback.recommended, ...(raw?.recommended ?? {}) };
-  if (isWindows() && recommended.engine === "parakeet_int8") {
+  if (isWindows() && recommended.engine === "parakeet_int8" && /\b(?:Mac|macOS|Apple)\b/i.test(recommended.reason)) {
     recommended.reason = "The compact model uses less memory than full precision.";
   }
   if (!raw?.recommended?.size_mb && ENGINES[recommended.engine]) recommended.size_mb = ENGINES[recommended.engine].size_mb;
@@ -774,10 +775,14 @@ async function loadSetup(): Promise<void> {
     dictReady: dict.status === "ready",
     llmReady: llm.status === "ready",
   };
-  renderSetup(initial);
+  if (!setup.localLlm) pickedCleanup = false;
+  if (!pickedCleanup) {
+    $<HTMLInputElement>("setup-cleanup").checked = setup.localLlm && current?.polish_mode === "local_llm";
+  }
+  renderSetup();
 }
 
-function renderSetup(initial = false): void {
+function renderSetup(): void {
   if (!setup) return;
   const { profile, localLlm, llmReady } = setup;
   $("mac-chip").textContent = profile.chip;
@@ -799,10 +804,11 @@ function renderSetup(initial = false): void {
   use.disabled = savingSetup;
   use.hidden = (cloud && shown.ready) || shown.engine === profile.recommended.engine || !profile.recommended.label;
   use.textContent = `Use ${profile.recommended.label}`;
+  const reason = $("setup-recommended-reason");
+  reason.hidden = use.hidden || !profile.recommended.reason;
+  reason.textContent = reason.hidden ? "" : profile.recommended.reason;
   const cleanup = $<HTMLInputElement>("setup-cleanup");
   cleanup.disabled = savingSetup || !localLlm;
-  if (initial) cleanup.checked = localLlm && (current?.polish_mode === "local_llm" || (profile.memory_gb ?? 16) >= 16);
-  if (!localLlm) cleanup.checked = false;
   $("setup-cleanup-size").textContent = llmReady ? "Ready" : formatBytes(LLM_SIZE_MB * MB);
   $("setup-cleanup-note").textContent = localLlm ? "" : "Included with Pro.";
   if (STEPS[step] === "setup") {
@@ -887,13 +893,15 @@ function wireSetup(): void {
       }
       renderSetup();
       if (!saved) {
-        if (!pickedCleanup && current?.polish_mode !== lastPolish) cleanup.checked = current?.polish_mode === "local_llm";
         void loadSetup();
         return;
       }
       if (STEPS[step] !== "setup" || checkingSetup || cleanup.checked !== usePolish) return;
       if (shown.engine === "cloud" && !setup.cloudStt) return;
       const need = needsDownload();
+      // On Back, load what is currently saved instead of replaying this pick.
+      pickedCleanup = false;
+      pickedEngine = null;
       planJustChosen = true;
       planDownloads([
         { id: "dictation", model: shown.engine, title: "Dictation", name: shown.label, size: shown.size_mb * MB, state: need.dictation ? "waiting" : "ready" },
