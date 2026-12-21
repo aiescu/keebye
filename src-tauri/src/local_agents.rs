@@ -1417,6 +1417,37 @@ pub fn revoke() {
     }
 }
 
+/// A replacement login can complete between two polls, without either
+/// poll observing a signed-out state. Only evict earlier generations so
+/// that a late poll can never tear down a newer account's work.
+pub fn revoke_superseded(scope: Scope) {
+    let mut children = Vec::new();
+    {
+        let mut store = store();
+        if scope.revision != store.revision {
+            return;
+        }
+        store.drafts.retain(|d| d.scope.epoch >= scope.epoch);
+        if store
+            .last_project
+            .as_ref()
+            .is_some_and(|(who, _)| who.epoch < scope.epoch)
+        {
+            store.last_project = None;
+        }
+        store.runs.retain_mut(|run| {
+            if run.scope.epoch >= scope.epoch {
+                return true;
+            }
+            children.extend(run.child.take());
+            false
+        });
+    }
+    for child in children {
+        child.stop();
+    }
+}
+
 mod command;
 mod process;
 mod runner;

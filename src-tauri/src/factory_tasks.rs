@@ -196,7 +196,7 @@ fn feature_on(app: &AppHandle) -> bool {
         .is_some_and(|state| state.voice_tasks_on())
 }
 
-/// Store first, then notify. A newly opened webview also checks the slot after
+/// Store first, then notify. A newly opened webview also drains the queue after
 /// it registers its listener, so no timeout or broadcast of the task is needed.
 pub fn draft_from_gesture(app: &AppHandle, text: &str) -> Result<String, String> {
     let scope = work_scope(app).ok_or(TASKS_NEED_PRO)?;
@@ -248,6 +248,7 @@ fn poll(app: &AppHandle) {
     loop {
         lock(&state.poller).kicked = false;
         let jobs = if let Some(scope) = work_scope(app).filter(|_| feature_on(app)) {
+            local_agents::revoke_superseded(scope);
             local_agents::jobs(scope)
         } else {
             revoke(app);
@@ -415,9 +416,8 @@ pub async fn tasks_agents(app: AppHandle, webview: tauri::Webview) -> Result<Age
     Ok(crate::local_agents::agents_info(&task_agent(&app)))
 }
 
-/// The gesture's draft that no dashboard has shown yet, if any; taking it
-/// clears it. For a dashboard that was closed when the draft was made: call
-/// once at boot, next to listening for `task-draft`.
+/// Take the next unseen voice draft. Drain until empty at boot and after
+/// each `task-draft-ready` notification.
 #[tauri::command]
 pub fn tasks_pending_draft(
     app: AppHandle,

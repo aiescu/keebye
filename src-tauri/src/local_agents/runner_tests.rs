@@ -502,3 +502,44 @@ fn cancellation_and_lost_access_prevent_the_review_from_starting_or_surviving() 
     );
     assert_eq!(sandbox.read("visits"), "start\n");
 }
+
+#[test]
+fn an_expired_budget_and_a_replaced_login_both_stop_a_silent_process() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    sandbox.scenario("blocked");
+
+    // Exercise the same deadline guard with a short test budget. The child
+    // sleeps without producing stdout so an output-only watchdog would hang.
+    let mut run = super::tests::test_run();
+    run.project = Repository::snapshot(Path::new(&sandbox.project.id)).unwrap();
+    let binary = install::Binary::native(
+        sandbox
+            .root
+            .join(format!("fixture{}", std::env::consts::EXE_SUFFIX)),
+    );
+    let mut command = command::command_for(&run, &binary).unwrap();
+    let process = process::Process::spawn(&mut command).unwrap();
+    drop(process.pipes().unwrap());
+    until(|| sandbox.read("visits") == "start\n");
+    let budget = process.limit(Duration::from_millis(80)).unwrap();
+    assert!(!process.wait().unwrap().success());
+    assert!(budget.expired());
+
+    let (sender, events) = mpsc::channel();
+    let mut context = sandbox.context();
+    context.changed = Box::new(move || {
+        let _ = sender.send(());
+    });
+    sandbox.verify("Codex", "blocked", context);
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    until(|| sandbox.read("visits") == "start\n");
+    revoke_superseded(scope(70));
+    assert_eq!(jobs(sandbox.scope).len(), 1);
+    revoke_superseded(scope(72));
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(jobs(sandbox.scope).is_empty());
+    assert_eq!(sandbox.read("visits"), "start\n");
+}
