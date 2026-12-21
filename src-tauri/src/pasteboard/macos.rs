@@ -46,6 +46,11 @@ const UTTI_PLAIN_TEXT: &str = "public.utf8-plain-text";
 const UTTI_SESSION: &str = "com.keebye.session";
 /// Community convention: writers set this so clipboard managers skip the item.
 const UTTI_TRANSIENT: &str = "org.nspasteboard.TransientType";
+/// A directed handoff is never a clipboard-history entry or a new backup.
+const UTTI_CONCEALED: &str = "org.nspasteboard.ConcealedType";
+const MAX_DRAFT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DRAFT_ITEMS: usize = 64;
+const MAX_DRAFT_FORMATS: usize = 32;
 
 /// Serializes all pasteboard access. `NSPasteboard` mutations are not atomic
 /// across `clearContents`/`writeObjects`, and tests hammer this from multiple
@@ -69,6 +74,7 @@ pub struct WriteSession {
     /// Ownership generation returned by `clearContents`.
     pub change_count: isize,
     written: String,
+    draft: bool,
 }
 
 fn same_data(item: &NSPasteboardItem, ty: &str, expected: &[u8]) -> bool {
@@ -112,13 +118,53 @@ pub fn draft_snapshot() -> Option<PasteboardSnapshot> {
     capture(true)
 }
 
+/// Inspect *all* advertised formats before materializing any data. Unknown
+/// private formats, password-manager markers, file promises and concealed
+/// drafts must not be copied by an optional cross-app handoff.
+fn supported(item: &NSPasteboardItem) -> bool {
+    let types = item.types();
+    if !(1..=MAX_DRAFT_FORMATS).contains(&types.count()) {
+        return false;
+    }
+    let (mut text, mut session, mut transient) = (false, false, false);
+    for i in 0..types.count() {
+        match types.objectAtIndex(i).to_string().as_str() {
+            UTTI_PLAIN_TEXT => text = true,
+            UTTI_SESSION => session = true,
+            UTTI_TRANSIENT => transient = true,
+            "public.utf16-plain-text"
+            | "public.utf16-external-plain-text"
+            | "public.rtf"
+            | "public.html"
+            | "com.apple.flat-rtfd"
+            | "public.png"
+            | "public.tiff"
+            | "public.jpeg"
+            | "public.heic"
+            | "com.adobe.pdf"
+            | "public.url"
+            | "public.url-name" => {}
+            _ => return false,
+        }
+    }
+    // Keebye's explicit Copy fallback is plain tagged text. Do not treat
+    // another app's transient clipboard as an ordinary copy.
+    (!session && !transient) || (text && session && transient && types.count() == 3)
+}
+
 fn capture(strict: bool) -> Option<PasteboardSnapshot> {
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let pb = clipboard();
     let change_count = pb.changeCount();
-    let mut budget = 16 * 1024 * 1024usize;
+    let mut budget = MAX_DRAFT_BYTES;
     let mut out = Vec::new();
     if let Some(items) = pb.pasteboardItems() {
+        if strict
+            && (items.count() > MAX_DRAFT_ITEMS
+                || !(0..items.count()).all(|i| supported(&items.objectAtIndex(i))))
+        {
+            return None;
+        }
         for i in 0..items.count() {
             let item = items.objectAtIndex(i);
             let mut entries = Vec::new();
@@ -163,6 +209,11 @@ pub fn write_draft(text: &str, snap: &PasteboardSnapshot) -> anyhow::Result<Writ
 }
 
 fn write(text: &str, snap: Option<&PasteboardSnapshot>) -> anyhow::Result<WriteSession> {
+    anyhow::ensure!(!text.contains('\0'), "Clipboard text contains a NUL");
+    anyhow::ensure!(
+        snap.is_none() || text.len() <= MAX_DRAFT_BYTES,
+        "Clipboard draft is too large"
+    );
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let uuid = Uuid::new_v4().to_string();
     let pb = clipboard();
@@ -188,6 +239,15 @@ fn write(text: &str, snap: Option<&PasteboardSnapshot>) -> anyhow::Result<WriteS
         ),
         "Could not prepare clipboard item"
     );
+    if snap.is_some() {
+        anyhow::ensure!(
+            item.setData_forType(
+                &NSData::with_bytes(b"1"),
+                &NSString::from_str(UTTI_CONCEALED)
+            ),
+            "Could not mark the draft as concealed"
+        );
+    }
 
     let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
     let objects = NSArray::from_slice(&[writer]);
@@ -208,6 +268,7 @@ fn write(text: &str, snap: Option<&PasteboardSnapshot>) -> anyhow::Result<WriteS
         uuid,
         change_count: cleared,
         written: text.to_owned(),
+        draft: snap.is_some(),
     };
     anyhow::ensure!(owned(&pb, &session), "Clipboard changed");
     Ok(session)
@@ -225,9 +286,10 @@ fn owned(pb: &NSPasteboard, session: &WriteSession) -> bool {
                 return false;
             }
             let item = items.objectAtIndex(0);
-            item.types().count() == 3
+            item.types().count() == if session.draft { 4 } else { 3 }
                 && same_data(&item, UTTI_SESSION, session.uuid.as_bytes())
                 && same_data(&item, UTTI_TRANSIENT, b"1")
+                && (!session.draft || same_data(&item, UTTI_CONCEALED, b"1"))
                 && same_data(&item, UTTI_PLAIN_TEXT, session.written.as_bytes())
         })
         && pb.changeCount() == session.change_count

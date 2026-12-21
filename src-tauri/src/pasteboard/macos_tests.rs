@@ -76,6 +76,7 @@ fn empty_board_round_trip_is_tagged_and_one_time() {
         for (ty, bytes) in [
             (UTTI_SESSION, session.uuid.as_bytes()),
             (UTTI_TRANSIENT, b"1"),
+            (UTTI_CONCEALED, b"1"),
         ] {
             assert_eq!(
                 board.dataForType(&NSString::from_str(ty)).unwrap().to_vec(),
@@ -96,9 +97,15 @@ fn multiple_items_and_rich_representations_round_trip_byte_for_byte() {
             board,
             &[
                 &[
+                    ("public.rtf", br"{\rtf1 hello}"),
+                    // Declare the fallbacks after the RTF so AppKit needn't
+                    // synthesize a promised representation from the RTF.
+                    (
+                        "public.utf16-external-plain-text",
+                        b"\xff\xfeh\0e\0l\0l\0o\0",
+                    ),
                     (UTTI_PLAIN_TEXT, b"hello"),
                     ("public.html", b"<b>hello</b>"),
-                    ("public.rtf", br"{\rtf1 hello}"),
                 ],
                 &[("public.png", b"\x89PNG\r\n\x1a\n\x00\xff")],
             ],
@@ -146,6 +153,7 @@ fn unresolved_promise_is_not_an_empty_clipboard() {
         assert!(board.dataForType(&ty).is_none());
     });
 }
+
 #[test]
 fn an_in_place_text_change_loses_ownership_even_if_the_tag_survives() {
     with_board(|board| {
@@ -185,5 +193,60 @@ fn replacing_or_removing_the_tag_also_prevents_restore() {
         assert!(!owns_write(&session));
         assert!(!restore_if_owned(&before, &session));
         assert_eq!(read_plain_text().as_deref(), Some(TEXT));
+    });
+}
+
+#[test]
+fn directed_drafts_are_concealed_and_never_nest_but_copy_fallback_remains_usable() {
+    with_board(|_| {
+        let fallback = write_tagged("Explicit copy").unwrap();
+        let before = draft_snapshot().unwrap();
+        assert!(owns_write(&fallback));
+        let session = write_draft(TEXT, &before).unwrap();
+        assert!(draft_snapshot().is_none());
+        assert!(restore_if_owned(&before, &session));
+        assert_eq!(read_plain_text().as_deref(), Some("Explicit copy"));
+        assert!(draft_snapshot().is_some());
+    });
+}
+
+#[test]
+fn protected_unknown_and_promised_formats_stay_untouched() {
+    with_board(|board| {
+        for marker in [
+            UTTI_CONCEALED,
+            UTTI_TRANSIENT,
+            "com.apple.pasteboard.promised-file-url",
+            "public.file-url",
+            "com.keebye.fixture.unknown-format",
+        ] {
+            put(
+                board,
+                &[
+                    &[(UTTI_PLAIN_TEXT, b"synthetic fixture")],
+                    &[(marker, b"1")],
+                ],
+            );
+            let count = board.changeCount();
+            assert!(draft_snapshot().is_none(), "{marker}");
+            assert!(write_draft(TEXT, &snapshot()).is_err(), "{marker}");
+            assert_eq!(board.changeCount(), count);
+            assert_eq!(read_plain_text().as_deref(), Some("synthetic fixture"));
+        }
+    });
+}
+
+#[test]
+fn the_draft_limit_is_shared_by_all_items_and_representations() {
+    with_board(|board| {
+        let part = vec![0x31; MAX_DRAFT_BYTES / 2 + 1];
+        put(
+            board,
+            &[&[("public.png", &part)], &[("public.jpeg", &part)]],
+        );
+        let count = board.changeCount();
+        assert!(draft_snapshot().is_none());
+        assert_eq!(board.changeCount(), count);
+        assert_eq!(board.pasteboardItems().unwrap().count(), 2);
     });
 }
