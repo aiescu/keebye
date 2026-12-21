@@ -17,7 +17,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chordFromEvent, factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
 import {
   LANGUAGES, MODIFIER_CODES, OTHER_PREFIX, PRESETS, USE_CASES,
-  keycapsFor, matchesLanguage, practiceExample, speechLanguage, type Keycap, type PresetHotkey,
+  keycapsFor, matchesLanguage, practiceExample, selectedLanguages, speechLanguage, type Keycap, type PresetHotkey,
 } from "./onboarding-data";
 import { selectSpeechEngine } from "./speech-language";
 import { wireSpelling } from "./onboarding-spelling";
@@ -307,19 +307,18 @@ function profileStep(field: "languages" | "use_cases", selected: () => string[],
 
 function wireLanguages(): void {
   const codes = current?.languages?.length ? current.languages : ["en"];
-  const languages = new Set(codes.map(code => speechLanguage(code)?.code ?? code));
+  const languages = selectedLanguages(codes);
   const list = $("lang-list");
   list.innerHTML = LANGUAGES.map(lang => `
     <li><label class="ob-lang">
-      <input type="checkbox" value="${lang.code}" ${languages.has(lang.code) ? "checked" : ""} />
+      <input type="checkbox" value="${lang.code}" ${languages.has(lang) ? "checked" : ""} />
       <span class="ob-lang-name">${lang.name}</span>
       ${lang.native !== lang.name ? `<span class="ob-lang-native" lang="${lang.code}">${lang.native}</span>` : ""}
     </label></li>`).join("");
-  const selected = () => LANGUAGES.filter(lang => languages.has(lang.code));
   const search = $<HTMLInputElement>("lang-search");
   const picked = $("lang-picked");
   function showSelected(): void {
-    const choices = selected();
+    const choices = [...languages];
     picked.innerHTML = choices.map(lang => `<button type="button" data-code="${lang.code}"
       aria-label="Remove ${lang.name}">${lang.name}<span aria-hidden="true">×</span></button>`).join("");
     $("lang-hint").textContent = !choices.length ? "Select at least one language to continue."
@@ -329,7 +328,10 @@ function wireLanguages(): void {
   }
   list.addEventListener("change", event => {
     const input = event.target as HTMLInputElement;
-    if (input.checked) languages.add(input.value); else languages.delete(input.value);
+    const language = speechLanguage(input.value);
+    if (!language) return;
+    if (input.checked) languages.add(language); else languages.delete(language);
+    $("lang-status").textContent = `${language.name} ${input.checked ? "added" : "removed"}.`;
     showSelected();
     if (input.checked) picked.querySelector<HTMLElement>(`[data-code="${input.value}"]`)?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
     renderNav();
@@ -343,15 +345,35 @@ function wireLanguages(): void {
     (picked.querySelectorAll("button")[Math.min(index, picked.children.length - 1)] ?? search).focus();
   });
   showSelected();
-  search.addEventListener("input", () => {
+  function filter(): void {
     let shown = 0;
+    const locale = speechLanguage(search.value);
     list.querySelectorAll<HTMLLIElement>("li").forEach((li, i) => {
-      li.hidden = !matchesLanguage(LANGUAGES[i], search.value);
+      li.hidden = LANGUAGES[i] !== locale && !matchesLanguage(LANGUAGES[i], search.value);
       if (!li.hidden) shown++;
     });
+    list.scrollTop = 0;
     $("lang-empty").hidden = shown > 0;
+  }
+  search.addEventListener("input", filter);
+  search.addEventListener("keydown", event => {
+    if (event.isComposing || event.repeat || profileBusy) return;
+    if (event.key === "ArrowDown" || event.key === "Enter") {
+      const results = [...list.querySelectorAll<HTMLInputElement>("li:not([hidden]) input")];
+      const code = speechLanguage(search.value)?.code;
+      const match = results.find(input => input.value === code)
+        ?? (results.length === 1 || event.key === "ArrowDown" ? results[0] : undefined);
+      if (!match) return;
+      event.preventDefault();
+      if (event.key === "ArrowDown") { match.focus(); return; }
+      if (!match.checked) match.click();
+      else $("lang-status").textContent = "Already selected.";
+    } else if (event.key === "Escape" && search.value) event.preventDefault();
+    else return;
+    search.value = "";
+    filter();
   });
-  specs.languages = profileStep("languages", () => selected().map(lang => lang.code),
+  specs.languages = profileStep("languages", () => [...languages].map(lang => lang.code),
     entry => Boolean(speechLanguage(entry)));
 }
 

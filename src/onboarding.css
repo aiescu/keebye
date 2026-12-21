@@ -110,6 +110,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 @keyframes ob-pop { from { opacity: 0; transform: scale(.85); } }
 
 /* Languages: a fixed-height list, so a search never collapses the card. */
+.ob-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ob-picked {
   display: flex; align-items: center; gap: 7px; min-height: 34px;
   overflow-x: auto; padding: 3px 3px 5px; margin: -3px -3px 5px;

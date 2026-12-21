@@ -44,6 +44,16 @@ export function speechLanguage(value?: string): Language | undefined {
   return LANGUAGES.find(lang => lang.code === primary.toLowerCase());
 }
 
+/** Keep the user's order, including after a locale alias is normalized. */
+export function selectedLanguages(codes: string[] = []): Set<Language> {
+  const selected = new Set<Language>();
+  for (const code of codes) {
+    const language = speechLanguage(code);
+    if (language) selected.add(language);
+  }
+  return selected;
+}
+
 const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 
 export function matchesLanguage(language: Language, query: string): boolean {

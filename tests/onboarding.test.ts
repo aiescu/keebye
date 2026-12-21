@@ -309,6 +309,44 @@ describe("languages and use cases", () => {
     expect(localStorage.getItem("keebye.onboarding_step")).toBe("2");
   });
 
+  it("keeps chosen order while adding a single search result by keyboard and deduplicating locales", async () => {
+    backend.languages = ["ro-RO", "en", "ro", "legacy"];
+    await profile(1);
+    const search = $<HTMLInputElement>("#lang-search");
+    const select = (query: string) => {
+      search.value = query;
+      search.dispatchEvent(new Event("input"));
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    };
+    expect($("#lang-picked").textContent).toMatch(/Romanian.*English/);
+    select("fr_CA");
+    expect(search.value).toBe("");
+    expect($("#lang-status").textContent).toContain("French added");
+    select("romana");
+    expect($("#lang-status").textContent).toContain("Already selected");
+    expect($("#lang-picked").textContent).toMatch(/Romanian.*English.*French/);
+    expect(writes).toHaveLength(0);
+    await clickNext();
+    expect(backend.languages).toEqual(["ro", "en", "fr", "legacy"]);
+  });
+
+  it("does not submit an ambiguous search or a composition, and reaches a match without a pointer", async () => {
+    await profile(1);
+    const search = $<HTMLInputElement>("#lang-search");
+    const key = (key: string, isComposing = false) => search.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing }));
+    search.value = "an"; search.dispatchEvent(new Event("input")); key("Enter");
+    expect(search.value).toBe("an");
+    search.value = "romana"; search.dispatchEvent(new Event("input")); key("Enter", true);
+    expect($("#lang-picked").textContent).not.toContain("Romanian");
+    key("ArrowDown");
+    expect(document.activeElement).toBe($('#lang-list input[value="ro"]'));
+    search.focus(); key("Escape");
+    expect(search.value).toBe("");
+    expect($("#lang-list").querySelectorAll("[hidden]")).toHaveLength(0);
+    expect(document.activeElement).toBe(search);
+    expect(visibleStep()).toBe("languages");
+  });
+
   it("saves an explicit edit and the resume step together and allows retry", async () => {
     await profile(1);
     $('#lang-list input[value="ro"]').click();

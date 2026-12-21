@@ -79,10 +79,12 @@
             <div class="ob-card ob-langs">
               <label class="ob-search">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
-                <input type="search" id="lang-search" placeholder="Search languages" aria-label="Search languages" autocomplete="off" spellcheck="false" />
+                <input type="search" id="lang-search" placeholder="Search languages" aria-label="Search languages" aria-controls="lang-list" aria-describedby="lang-keys" autocomplete="off" spellcheck="false" />
+                <span class="ob-sr" id="lang-keys">Down arrow moves to the results. Enter adds a single match. Escape clears the search.</span>
               </label>
               <ul class="ob-lang-list" id="lang-list" aria-label="Languages"></ul>
-              <p class="ob-empty" id="lang-empty" hidden>No language matches that search.</p>
+              <p class="ob-empty" id="lang-empty" role="status" hidden>No language matches that search.</p>
+              <span class="ob-sr" id="lang-status" role="status"></span>
             </div>
             <p class="ob-fine" id="lang-hint" role="status"></p>
           </fieldset>
