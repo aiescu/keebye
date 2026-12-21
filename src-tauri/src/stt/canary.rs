@@ -140,33 +140,57 @@ fn speech_input(pcm: &[i16]) -> &[i16] {
 // transcribe-rs 0.3.11 returns partial text without an error at that limit.
 // Bound the audio per pass and leave ordinary dictation in one piece.
 const PART_LIMIT: usize = 45 * 16_000;
+const CUT_FRAME: usize = 1_600; // 100 ms
 
 fn next_part(pcm: &[i16]) -> usize {
     if pcm.len() <= PART_LIMIT {
         return pcm.len();
     }
-    // Hold back at least ten seconds rather than strand a final syllable.
-    let end = PART_LIMIT.min(pcm.len() - 10 * 16_000);
-    let start = end - 15 * 16_000;
-    let window = &pcm[start..end];
-    const STEP: usize = 1_600; // 100 ms
+    // Keep at least ten seconds of context for the final part.
+    let late_cut = || {
+        let end = PART_LIMIT.min(pcm.len() - 10 * 16_000);
+        let start = end - 15 * 16_000;
+        start + quiet_cut(&pcm[start..end])
+    };
+
+    // Even below the token limit, long passes can skip a whole sentence.
+    // With room for two 30s windows, prefer a clean break at 20–30s.
+    const TARGET: usize = 30 * 16_000;
+    if pcm.len() < 2 * TARGET {
+        return late_cut();
+    }
+    let frame = |at: usize| &pcm[at - CUT_FRAME / 2..at + CUT_FRAME / 2];
+    let start = 20 * 16_000;
+    let early = start + quiet_cut(&pcm[start..TARGET]);
+    if gain::is_silent(frame(early)) {
+        return early;
+    }
+    let late = late_cut();
+    if !gain::is_silent(frame(late)) && vad::rms(frame(early)) < vad::rms(frame(late)) {
+        early
+    } else {
+        late
+    }
+}
+
+fn quiet_cut(window: &[i16]) -> usize {
     if let Some(pause) = segment::pause_start(window) {
         // A qualifying pause lasts at least 500 ms.
         // A quiet voice after a loud one can also cross the relative
         // threshold. Confirm the midpoint with the absolute floor.
         let middle = pause + 16_000 / 4;
-        if gain::is_silent(&window[middle - STEP / 2..middle + STEP / 2]) {
-            return start + middle;
+        if gain::is_silent(&window[middle - CUT_FRAME / 2..middle + CUT_FRAME / 2]) {
+            return middle;
         }
     }
     // Continuous speech: choose the quietest 100 ms near the boundary.
     let quietest = window
-        .chunks_exact(STEP)
+        .chunks_exact(CUT_FRAME)
         .enumerate()
         .map(|(index, frame)| (index, vad::rms(frame)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(0, |(index, _)| index);
-    start + quietest * STEP + STEP / 2
+    quietest * CUT_FRAME + CUT_FRAME / 2
 }
 
 fn transcribe_parts(
@@ -247,6 +271,33 @@ mod tests {
         pcm[point..point + SECOND / 5].fill(240);
         let cut = next_part(&pcm);
         assert!(cut > point && cut < point + SECOND / 5);
+    }
+
+    #[test]
+    fn prefer_an_early_clean_break_when_two_full_windows_remain() {
+        let mut pcm = vec![6_000; 60 * SECOND];
+        let early = 25 * SECOND..26 * SECOND;
+        let late = 40 * SECOND..41 * SECOND;
+        pcm[early.clone()].fill(0);
+        pcm[late.clone()].fill(0);
+        assert!(early.contains(&next_part(&pcm)));
+        // Keep the existing final split when less than two windows remain.
+        assert!(late.contains(&next_part(&pcm[..pcm.len() - 1])));
+        // A quiet syllable is not a clean break.
+        pcm[early].fill(120);
+        assert!(late.contains(&next_part(&pcm)));
+    }
+
+    #[test]
+    fn choose_the_quieter_window_during_continuous_speech() {
+        let mut pcm = vec![6_000; 90 * SECOND];
+        let early = 25 * SECOND..26 * SECOND;
+        let late = 40 * SECOND..41 * SECOND;
+        pcm[early.clone()].fill(120);
+        pcm[late.clone()].fill(240);
+        assert!(early.contains(&next_part(&pcm)));
+        pcm[early].fill(320);
+        assert!(late.contains(&next_part(&pcm)));
     }
 
     #[test]
