@@ -64,7 +64,7 @@ pub fn passes(input: &str, output: &str) -> bool {
 
     // A single missing "not" can invert a request while still matching
     // almost every word. Allow "do not" to contract to "don't".
-    if negations(&in_tokens) != negations(&out_tokens) {
+    if !negations(&in_tokens).eq(negations(&out_tokens)) {
         return false;
     }
 
@@ -105,13 +105,15 @@ pub fn passes(input: &str, output: &str) -> bool {
     true
 }
 
-fn negations(tokens: &[String]) -> usize {
-    let mut count = 0;
-    for (i, token) in tokens.iter().enumerate() {
+// Keep the next two words as anchors. Counting alone lets "don't send
+// Alice, send Bob" become "send Alice, don't send Bob". Ignore hesitation
+// sounds so cleaning them up does not change the anchors.
+fn negations(tokens: &[String]) -> impl Iterator<Item = [Option<&str>; 2]> {
+    tokens.iter().enumerate().filter_map(|(i, token)| {
         let word = token.as_str();
         // "Thursday, no wait, Friday" is a correction cue in the prompt.
         if word == "no" && i > 0 && i + 2 < tokens.len() && tokens[i + 1] == "wait" {
-            continue;
+            return None;
         }
         if matches!(
             word,
@@ -119,10 +121,21 @@ fn negations(tokens: &[String]) -> usize {
         ) || word.ends_with("n't")
             || word.ends_with("n’t")
         {
-            count += 1;
+            let mut next = tokens[i + 1..]
+                .iter()
+                .map(String::as_str)
+                .filter(|s| !matches!(*s, "uh" | "um" | "erm"));
+            Some([next.next(), next.next()])
+        } else {
+            None
         }
-    }
-    count
+    })
+}
+
+fn is_flag(word: &str) -> bool {
+    word.strip_prefix("--")
+        .or_else(|| word.strip_prefix('-'))
+        .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
 // Compare the original spellings before tokenization can strip a minus
@@ -147,7 +160,9 @@ fn preserves_literals(input: &str, output: &str, tokens: &[String]) -> bool {
         .split_whitespace()
         .map(literal)
         .filter(|word| {
-            word.contains(char::is_numeric) || crate::cleanup::looks_like_identifier(word)
+            word.contains(char::is_numeric)
+                || is_flag(word)
+                || crate::cleanup::looks_like_identifier(word)
         })
         .peekable();
     // The local model can legitimately render "three hundred" as "300".
@@ -159,6 +174,10 @@ fn preserves_literals(input: &str, output: &str, tokens: &[String]) -> bool {
             let word = literal(raw);
             if required.peek() == Some(&word) {
                 required.next();
+            } else if is_flag(word) {
+                // Flag names are case-sensitive. Even an added one may change
+                // what a pasted command does.
+                return false;
             } else if !spoken_numbers && word.contains(char::is_numeric) {
                 // Sequential list markers are formatting, not new quantities.
                 if multiline
@@ -404,6 +423,51 @@ mod tests {
             "nu modifica fișierele acum",
             "Nu modifica fișierele acum."
         ));
+    }
+
+    #[test]
+    fn keeps_negation_attached_to_the_original_instruction() {
+        for (spoken, edited) in [
+            (
+                "please do not publish the notes, save the draft",
+                "Please publish the notes. Do not save the draft.",
+            ),
+            (
+                "don't send Alice the link, send Bob the link",
+                "Send Alice the link. Don't send Bob the link.",
+            ),
+            (
+                "nu trimite mesajul, salvează schița",
+                "Trimite mesajul. Nu salva schița.",
+            ),
+        ] {
+            assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+        assert!(passes(
+            "do not, uh, change these files",
+            "Don’t change these files."
+        ));
+        assert!(passes(
+            "send it by Thursday no wait Friday",
+            "Send it by Friday."
+        ));
+    }
+
+    #[test]
+    fn protects_command_flags_in_both_directions() {
+        for (spoken, edited) in [
+            ("use ssh -p for the port", "Use ssh -P for the port."),
+            ("please run ls -a", "Please run ls."),
+            (
+                "please run the build again",
+                "Please run the build again --force.",
+            ),
+            ("please use the flag p", "Please use the flag -p."),
+        ] {
+            assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+        assert!(passes("run ls -la", "Run ls -la."));
+        assert!(passes("build and test", "- Build and test."));
     }
 
     #[test]
