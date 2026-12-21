@@ -129,14 +129,15 @@ fn is_flag(word: &str) -> bool {
         .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
+fn literal(word: &str) -> &str {
+    word.trim_start_matches(['"', '\'', '“', '„', '«', '('])
+        .trim_end_matches(['"', '\'', '”', '»', ')', '.', ',', ':', ';', '!', '?'])
+}
+
 // Compare the original spellings before tokenization can strip a minus
 // sign or @, or lowercase a case-sensitive path. Use a single forward
 // scan so swapped ports and missing duplicate digits are rejected too.
 fn preserves_literals(input: &str, output: &str) -> bool {
-    fn literal(word: &str) -> &str {
-        word.trim_start_matches(['"', '\'', '“', '„', '«', '('])
-            .trim_end_matches(['"', '\'', '”', '»', ')', '.', ',', ':', ';', '!', '?'])
-    }
     // Inside quotes even a filler, a repeated word or a single letter can
     // be the point of the dictation. Consume each occurrence just once.
     let mut remaining = output;
@@ -147,9 +148,10 @@ fn preserves_literals(input: &str, output: &str) -> bool {
         remaining = rest;
     }
 
-    let mut required = input
-        .split_whitespace()
-        .map(literal)
+    let spoken = measurements(input.split_whitespace().map(literal));
+    let mut required = spoken
+        .iter()
+        .copied()
         .filter(|word| {
             word.contains(char::is_numeric)
                 || is_flag(word)
@@ -162,7 +164,7 @@ fn preserves_literals(input: &str, output: &str) -> bool {
     for line in output.lines() {
         for (i, raw) in line.split_whitespace().enumerate() {
             let word = literal(raw);
-            if required.peek() == Some(&word) {
+            if required.peek() == Some(&split_measure(word).0) {
                 required.next();
             } else if is_flag(word) {
                 // Flag names are case-sensitive. Even an added one may change
@@ -183,7 +185,8 @@ fn preserves_literals(input: &str, output: &str) -> bool {
         }
     }
     required.next().is_none()
-        && quantities(input.split_whitespace().map(literal)) == quantities(rendered.into_iter())
+        && quantities(spoken.iter().copied())
+            == quantities(measurements(rendered.iter().copied()).into_iter())
 }
 
 /// Output words the speaker did not say. A word counts as said when every
@@ -258,6 +261,151 @@ fn scale(word: &str) -> Option<u64> {
         "billion" | "miliard" | "miliarde" => Some(1_000_000_000),
         _ => None,
     }
+}
+
+// Canonical spellings are for comparison only. Keep bits distinct from
+// bytes, decimal from binary prefixes, and rates from standalone amounts.
+fn unit(word: &str) -> Option<&'static str> {
+    // Long names may be capitalized. Preserve the case of short symbols.
+    let lower;
+    let word = if word.len() > 3 && word.starts_with(char::is_uppercase) {
+        lower = word.to_lowercase();
+        lower.as_str()
+    } else {
+        word
+    };
+    Some(match word {
+        "B" | "byte" | "bytes" | "octet" | "octeți" => "byte",
+        "b" | "bit" | "bits" | "biți" => "bit",
+        "KB" | "kB" | "kilobyte" | "kilobytes" => "kilobyte",
+        "Kb" | "kb" | "kilobit" | "kilobits" => "kilobit",
+        "MB" | "megabyte" | "megabytes" => "megabyte",
+        "Mb" | "mb" | "megabit" | "megabits" => "megabit",
+        "GB" | "gigabyte" | "gigabytes" => "gigabyte",
+        "Gb" | "gb" | "gigabit" | "gigabits" => "gigabit",
+        "TB" | "terabyte" | "terabytes" => "terabyte",
+        "KiB" | "kibibyte" | "kibibytes" => "kibibyte",
+        "MiB" | "mebibyte" | "mebibytes" => "mebibyte",
+        "GiB" | "gibibyte" | "gibibytes" => "gibibyte",
+        "TiB" | "tebibyte" | "tebibytes" => "tebibyte",
+        "Hz" | "hz" | "hertz" => "hz",
+        "kHz" | "KHz" | "khz" | "kilohertz" => "khz",
+        "MHz" | "mhz" | "megahertz" => "megahertz",
+        "mHz" | "millihertz" => "millihertz",
+        "GHz" | "ghz" | "gigahertz" => "ghz",
+        "ns" | "nanosecond" | "nanoseconds" | "nanosecunde" => "ns",
+        "us" | "μs" | "µs" | "microsecond" | "microseconds" | "microsecunde" => "µs",
+        "ms" | "msec" | "msecs" | "milliseconds" | "millisecond" | "milisecundă"
+        | "milisecunde" => "ms",
+        "s" | "sec" | "secs" | "second" | "seconds" | "secundă" | "secunda" | "secunde" => "s",
+        "min" | "mins" | "minute" | "minutes" | "minut" => "min",
+        "h" | "hr" | "hrs" | "hour" | "hours" | "oră" | "ora" | "ore" => "h",
+        "day" | "days" | "zi" | "zile" => "day",
+        "week" | "weeks" | "săptămână" | "săptămâni" => "week",
+        "month" | "months" | "lună" | "luni" => "month",
+        "year" | "years" | "an" | "ani" => "year",
+        "%" | "percent" | "procent" | "procente" => "percent",
+        "req" | "request" | "requests" | "cerere" | "cereri" => "request",
+        "frame" | "frames" | "cadre" => "frame",
+        "word" | "words" | "cuvinte" => "word",
+        "m" | "meter" | "meters" | "metri" => "m",
+        "km" | "kilometer" | "kilometers" | "kilometri" => "km",
+        _ => return None,
+    })
+}
+
+fn rate(word: &str) -> Option<(&'static str, Option<&'static str>)> {
+    let (amount, interval) = match word {
+        "rps" | "RPS" => ("request", "s"),
+        "fps" | "FPS" => ("frame", "s"),
+        "wpm" | "WPM" => ("word", "min"),
+        _ if word.ends_with("bps") || word.ends_with("Bps") => (&word[..word.len() - 2], "s"),
+        _ => match word.split_once('/') {
+            Some(parts) => parts,
+            None => return Some((unit(word)?, None)),
+        },
+    };
+    Some((unit(amount)?, Some(unit(interval)?)))
+}
+
+fn numeric(word: &str) -> bool {
+    word.ends_with(|c: char| c.is_ascii_digit())
+        && word
+            .trim_start_matches(['-', '+', '−'])
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+}
+
+// Only separate a recognized suffix on a numeric literal. Identifiers, flags
+// and paths containing digits still require an exact match.
+fn split_measure(word: &str) -> (&str, &str) {
+    let number = word.trim_end_matches(|c: char| c.is_alphabetic() || matches!(c, '%' | '/'));
+    let suffix = &word[number.len()..];
+    if !suffix.is_empty() && numeric(number) && rate(suffix).is_some() {
+        (number, suffix)
+    } else {
+        (word, "")
+    }
+}
+
+// Look ahead at most four words after an amount. Aliases never rewrite the
+// text being pasted, only the validation tokens.
+fn measurements<'a>(mut words: impl Iterator<Item = &'a str> + Clone) -> Vec<&'a str> {
+    let mut result = Vec::new();
+    while let Some(raw) = words.next() {
+        let (amount, suffix) = split_measure(raw);
+        result.push(amount);
+        let mut rest = words.clone();
+        let candidate = if suffix.is_empty() {
+            match rest.next() {
+                Some("de") => rest.next().unwrap_or_default(),
+                Some("la") if matches!(rest.next(), Some("sută" | "suta")) => "percent",
+                Some("per") if rest.next() == Some("cent") => "percent",
+                Some(next) => next,
+                None => continue,
+            }
+        } else {
+            suffix
+        };
+        let Some((name, mut interval)) = rate(candidate) else {
+            continue;
+        };
+        // Restrict Romanian number words to actual measurements: "opt"
+        // and "nouă" also occur in ordinary non-numeric prose.
+        let lower = amount.to_lowercase();
+        let normalized = match lower.as_str() {
+            "o" | "un" | "unu" | "una" => "one",
+            "doi" | "două" | "doua" => "two",
+            "trei" => "three",
+            "patru" => "four",
+            "cinci" => "five",
+            "șase" | "sase" => "six",
+            "șapte" | "sapte" => "seven",
+            "opt" => "eight",
+            "nouă" | "noua" => "nine",
+            "zece" => "ten",
+            _ if numeric(amount)
+                || crate::devtext::number(&lower).is_some()
+                || scale(&lower).is_some() =>
+            {
+                amount
+            }
+            _ => continue,
+        };
+        *result.last_mut().unwrap() = normalized;
+        words = rest.clone();
+        if interval.is_none() && matches!(rest.next(), Some("per" | "pe" | "/")) {
+            interval = rest.next().and_then(unit);
+            if interval.is_some() {
+                words = rest;
+            }
+        }
+        result.push(name);
+        if let Some(interval) = interval {
+            result.extend(["per", interval]);
+        }
+    }
+    result
 }
 
 // Compare quantities in order, even when the model renders a spoken number
@@ -339,7 +487,18 @@ fn quantities<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
                 words.next();
                 value.push_str("pm");
             }
+            Some(s) if unit(s) == Some(s) => {
+                value.push(' ');
+                value.push_str(s);
+                words.next();
+            }
             _ => {}
+        }
+        while words.next_if(|w| w == "per").is_some() {
+            value.push('/');
+            if let Some(interval) = words.next_if(|w| unit(w).is_some()) {
+                value.push_str(&interval);
+            }
         }
         value.insert_str(0, sign);
         result.push(value);
@@ -387,7 +546,7 @@ fn has_repetition(output: &str, out_tokens: &[String]) -> bool {
 /// same way as Latin ones.
 fn tokenize(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
-    for token in text.split_whitespace() {
+    for token in measurements(text.split_whitespace().map(literal)) {
         let word = token
             .trim_matches(|c: char| !c.is_alphanumeric())
             .to_lowercase();

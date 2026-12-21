@@ -574,6 +574,86 @@ mod tests {
     }
 
     #[test]
+    fn polish_keeps_each_measurement_and_rate() {
+        for (spoken, edited) in [
+            ("Please wait 5 ms", "Please wait 5 s."),
+            ("Please wait 5 ms", "Please wait 5."),
+            ("Please wait 5 Seconds", "Please wait 5."),
+            ("Please wait 5", "Please wait 5 minutes."),
+            ("set a timeout of five seconds", "Set a timeout of 5 ms."),
+            ("allocate 8 MB", "Allocate 8 Mb."),
+            ("reserve 4 GiB", "Reserve 4 GB."),
+            ("use 48 kHz audio", "Use 48 Hz audio."),
+            ("transfer at 5 MB/s", "Transfer at 5 Mb/s."),
+            (
+                "send 10 requests per second",
+                "Send 10 requests per minute.",
+            ),
+            ("send 10 requests per second", "Send 10 requests."),
+            ("set a 5 Mbps limit", "Set a 5 MBps limit."),
+            ("set a 5 Mbps limit", "Set a 5 Mbps per minute limit."),
+            ("use 2.5 GHz", "Use 2.5 MHz."),
+            ("hold for 5 min", "Hold for 5 h."),
+            ("we reached 70 km/h", "We reached 70 m/s."),
+            ("check config5ms", "Check config5 ms."),
+            ("keep the path tmp/5ms", "Keep the path tmp/5 ms."),
+            (
+                "the caption says \"5 ms\"",
+                "The caption says \"5 milliseconds\".",
+            ),
+            ("așteaptă 5 milisecunde", "Așteaptă 5 secunde."),
+            (
+                "limită de 5 cereri pe secundă",
+                "Limită de 5 cereri pe minut.",
+            ),
+            ("wait 5 ms then 5 s", "Wait 5 s then 5 ms."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Err(Rejection::Unfaithful),
+                "{spoken} -> {edited}"
+            );
+        }
+    }
+
+    #[test]
+    fn polish_allows_equivalent_measurements_and_ordinary_prose() {
+        for (spoken, edited) in [
+            ("please wait five milliseconds", "Please wait 5 ms."),
+            ("please wait 5 ms", "Please wait 5ms."),
+            ("set the delay to 5ms", "Set the delay to 5 milliseconds."),
+            (
+                "increase the rate by five percent",
+                "Increase the rate by 5%.",
+            ),
+            ("use 48 kilohertz audio", "Use 48 kHz audio."),
+            ("allocate 8 megabytes", "Allocate 8 MB."),
+            ("transfer at 5 megabytes per second", "Transfer at 5 MB/s."),
+            ("send 10 requests per second", "Send 10 req/s."),
+            ("așteaptă 5 milisecunde", "Așteaptă 5 ms."),
+            ("așteaptă o secundă", "Așteaptă 1 s."),
+            ("așteaptă 25 de secunde", "Așteaptă 25 s."),
+            (
+                "set the rate to 8 megabits per second",
+                "Set the rate to 8 Mbps.",
+            ),
+            ("wait twenty five seconds", "Wait 25 s."),
+            ("wait 3 microseconds", "Wait 3 µs."),
+            ("am o idee nouă", "Am o idee noua."),
+            ("crește rata cu cinci la sută", "Crește rata cu 5%."),
+            ("mărește rata cu 5 procente", "Mărește rata cu 5%."),
+            ("um please clean up the draft", "Please clean the draft."),
+            ("raise the the issue tomorrow", "Raise the issue tomorrow."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Ok(edited.to_owned()),
+                "{spoken} -> {edited}"
+            );
+        }
+    }
+
+    #[test]
     fn accept_allows_equivalent_quantities() {
         for (spoken, edited) in [
             (
