@@ -95,6 +95,18 @@ impl JobState {
     }
 }
 
+/// The single extra review the user can request at start. Even a passing
+/// result is the agent's report, never a certification by Keebye.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verification {
+    Pending,
+    Running,
+    ReportedPass,
+    Unverified,
+    Skipped,
+}
+
 /// A task started through the tasks scope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
@@ -106,6 +118,9 @@ pub struct Job {
     #[serde(default)]
     pub task: String,
     pub state: JobState,
+    /// Omitted for ordinary single-turn tasks and replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
     /// Set only in [`JobState::NeedsYou`].
     #[serde(default)]
     pub question: Option<String>,
@@ -416,6 +431,7 @@ mod tests {
             project: None,
             task: String::new(),
             state,
+            verification: None,
             question: None,
             summary: None,
             updated_at: None,
@@ -746,6 +762,27 @@ mod tests {
         let again: Job =
             serde_json::from_str(&serde_json::to_string(&job).expect("serialises")).expect("back");
         assert_eq!(again, job);
+    }
+
+    #[test]
+    fn verification_is_opt_in_and_distinct_from_job_completion() {
+        let mut job = job(JobState::Done);
+        assert!(serde_json::to_value(&job)
+            .unwrap()
+            .get("verification")
+            .is_none());
+        for (status, wire) in [
+            (Verification::Pending, "pending"),
+            (Verification::Running, "running"),
+            (Verification::ReportedPass, "reported_pass"),
+            (Verification::Unverified, "unverified"),
+            (Verification::Skipped, "skipped"),
+        ] {
+            job.verification = Some(status);
+            let value = serde_json::to_value(&job).unwrap();
+            assert_eq!(value["verification"], wire);
+            assert_eq!(serde_json::from_value::<Job>(value).unwrap(), job);
+        }
     }
 
     #[test]
