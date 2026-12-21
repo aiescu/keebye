@@ -690,11 +690,17 @@ const needsChoice = (model?: string) => model === "cloud" || unsupported(model);
 
 interface ModelStatus { model?: string; status?: string; pct?: number; message?: string }
 interface SetupAuth {
+  session_revision?: number;
   authenticated?: boolean;
   user?: { email: string } | null;
   capabilities?: { localLlm?: boolean; cloudStt?: boolean };
 }
-const accountOf = (auth: SetupAuth) => auth.authenticated ? auth.user?.email ?? "" : undefined;
+let accountRevision = -1;
+function accountOf(auth: SetupAuth): string | undefined {
+  if (auth.session_revision !== undefined) accountRevision = Math.max(accountRevision, auth.session_revision);
+  if (!auth.authenticated) return;
+  return auth.session_revision === undefined ? auth.user?.email ?? "" : String(auth.session_revision);
+}
 interface SetupState { account?: string; profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; llmReady: boolean }
 let setup: SetupState | null = null;
 let setupGeneration = 0;
@@ -734,21 +740,35 @@ function fallbackProfile(): SystemProfile {
   return { chip: isWindows() ? "Your PC" : "Your Mac", memory_gb: null, cores: null, recommended: { engine, ...ENGINES[engine], reason: "" } };
 }
 
-async function loadSetup(): Promise<void> {
+const setupEvents = ["settings-changed", "auth-state-changed", "model-status"] as const;
+// A profile request runs hardware probes. auth_get_state also starts a network
+// refresh. Reuse these reads across model notifications, including in flight.
+// Consent before a queued download always rechecks the native account.
+let setupAuth: Promise<SetupAuth> | undefined;
+let setupProfile: Promise<Partial<SystemProfile> | null> | undefined;
+
+async function loadSetup(event?: typeof setupEvents[number], account?: SetupAuth): Promise<void> {
   const generation = ++setupGeneration;
   checkingSetup = true;
   renderNav();
   const fallback = fallbackProfile();
+  if (!setupProfile || !event || event === "settings-changed") {
+    setupProfile = quiet<Partial<SystemProfile> | null>("system_profile", null);
+  }
+  if (!setupAuth || !event || event === "auth-state-changed") {
+    setupAuth = account ? Promise.resolve(account) : quiet<SetupAuth>("auth_get_state", {});
+  }
   const [raw, auth, dict, llm, settings] = await Promise.all([
-    quiet<Partial<SystemProfile> | null>("system_profile", null),
-    quiet<SetupAuth>("auth_get_state", {}),
+    setupProfile,
+    setupAuth,
     quiet<ModelStatus>("effective_model_status", {}),
     quiet<{ status?: string }>("llm_model_status", {}),
     quiet<Settings | undefined>("get_settings", current),
   ]);
   if (generation !== setupGeneration) return;
   checkingSetup = false;
-  if (setup && setup.account !== accountOf(auth)) {
+  const owner = accountOf(auth);
+  if (setup && setup.account !== owner) {
     // Uncommitted picks from one account do not authorize another account.
     pickedCleanup = false;
     pickedEngine = null;
@@ -761,7 +781,7 @@ async function loadSetup(): Promise<void> {
   }
   if (!raw?.recommended?.size_mb && ENGINES[recommended.engine]) recommended.size_mb = ENGINES[recommended.engine].size_mb;
   setup = {
-    account: accountOf(auth),
+    account: owner,
     profile: {
       chip: raw?.chip && raw.chip !== "Unknown" ? raw.chip : fallback.chip,
       memory_gb: typeof raw?.memory_gb === "number" ? raw.memory_gb : null,
@@ -852,6 +872,10 @@ function wireSetup(): void {
       return need.dictation || need.cleanup ? "Download models" : "Continue";
     },
     enter: () => { void loadSetup(); },
+    leave: () => {
+      ++setupGeneration;
+      setupAuth = setupProfile = undefined;
+    },
     next: async () => {
       if (!setup) return;
       const shown = shownEngine();
@@ -1238,7 +1262,7 @@ function observedState(status: ModelStatus): DownloadState {
   return status.status === "ready" || status.status === "downloading" ? status.status : "missing";
 }
 
-async function planFromStatus(external = false): Promise<void> {
+async function planFromStatus(external = false, account?: SetupAuth): Promise<void> {
   // Restoring a saved step or going Back is not a request to download. Read
   // the current engine again in case another window changed the selection.
   const refresh = external && !$("dl-list").hidden;
@@ -1252,7 +1276,7 @@ async function planFromStatus(external = false): Promise<void> {
   const [dict, llm, auth, settings] = await Promise.all([
     quiet<ModelStatus>("effective_model_status", {}),
     quiet<ModelStatus>("llm_model_status", {}),
-    quiet<SetupAuth>("auth_get_state", {}),
+    account ?? quiet<SetupAuth>("auth_get_state", {}),
     quiet<Settings | undefined>("get_settings", current),
   ]);
   if (updates !== restoring || STEPS[step] !== "download") return;
@@ -1269,7 +1293,8 @@ async function planFromStatus(external = false): Promise<void> {
     list.push({ id: "cleanup", model: "local_llm", title: "Cleanup", name: "Local AI polish",
       size: LLM_SIZE_MB * MB, state: observedState(llm), pct: llm.pct });
   }
-  const same = samePlan(accountOf(auth), settings) && downloads[0]?.model === engine;
+  const owner = accountOf(auth);
+  const same = samePlan(owner, settings) && downloads[0]?.model === engine;
   // Saving the current onboarding step also emits settings-changed. Keep
   // progress, rate history and keyboard focus when the choices are unchanged.
   if (refresh && same && list.length === downloads.length
@@ -1285,7 +1310,7 @@ async function planFromStatus(external = false): Promise<void> {
       }
     }
   }
-  planDownloads(list, accountOf(auth), settings);
+  planDownloads(list, owner, settings);
   void catchUp();
 }
 
@@ -1308,10 +1333,17 @@ async function listenDownloads(): Promise<void> {
       listen<ProgressPayload>("model-progress", event => observeTransfer(event.payload ?? {})),
       listen<{ model?: string }>("model-download-done", event => finishActive("ready", event.payload ?? {})),
       listen<{ model?: string; message?: string }>("model-download-error", event => finishActive("error", event.payload ?? {})),
-      ...["settings-changed", "auth-state-changed", "model-status"].map(name =>
-        listen(name, () => {
-          if (STEPS[step] === "setup" && (name === "auth-state-changed" || !savingSetup)) void loadSetup();
-          if (STEPS[step] === "download" && name !== "model-status") void planFromStatus(true);
+      ...setupEvents.map(name =>
+        listen<SetupAuth | null>(name, ({ payload }) => {
+          // A successful auth_get_state refresh emits auth-state-changed.
+          // Use its snapshot rather than requesting another refresh in a loop.
+          const account = name === "auth-state-changed" && typeof payload?.authenticated === "boolean" ? payload : undefined;
+          if (account?.session_revision !== undefined) {
+            if (account.session_revision < accountRevision) return;
+            accountRevision = account.session_revision;
+          }
+          if (STEPS[step] === "setup" && (name === "auth-state-changed" || !savingSetup)) void loadSetup(name, account);
+          if (STEPS[step] === "download" && name !== "model-status") void planFromStatus(true, account);
           void showSpeechReadiness();
         })),
     ]);

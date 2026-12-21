@@ -1009,6 +1009,39 @@ describe("setup and downloads", () => {
     expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: december });
   });
 
+  it("shares pending probes across model notifications and rechecks access on an auth change", async () => {
+    let finish!: (value: unknown) => void;
+    overrides.auth_get_state = () => new Promise(resolve => { finish = resolve; });
+    await resume(december, 4);
+    for (let i = 0; i < 6; i++) events["model-status"]({ payload: null });
+    expect(next().disabled).toBe(true);
+    finish({ authenticated: true, capabilities: { localLlm: true } }); await settle();
+    const cleanup = $<HTMLInputElement>("#setup-cleanup");
+    expect(cleanup.disabled).toBe(false);
+    expect(calls.filter(c => c === "system_profile")).toHaveLength(1);
+    events["settings-changed"]({ payload: null }); await settle();
+    expect(calls.filter(c => c === "auth_get_state")).toHaveLength(1);
+    overrides.auth_get_state = () => ({ authenticated: false });
+    events["auth-state-changed"]({ payload: null }); await settle();
+    expect(cleanup.disabled).toBe(true);
+    expect(calls.filter(c => c === "auth_get_state")).toHaveLength(2);
+    expect(calls.filter(c => c === "system_profile")).toHaveLength(2);
+  });
+
+  it.each([4, 5])("uses native auth events without a refresh loop or stale access on step %s", async step => {
+    backend.polish_mode = "local_llm";
+    overrides.auth_get_state = () => ({ authenticated: true, session_revision: 10, capabilities: { localLlm: true } });
+    await resume(december, step);
+    const hasPolish = () => step === 4 ? $<HTMLInputElement>("#setup-cleanup").checked : !!$('[data-model="cleanup"]');
+    expect(hasPolish()).toBe(true);
+    events["auth-state-changed"]({ payload: { authenticated: false, session_revision: 11 } }); await settle();
+    expect(hasPolish()).toBe(false);
+    events["auth-state-changed"]({ payload: { authenticated: true, session_revision: 10, capabilities: { localLlm: true } } }); await settle();
+    expect(hasPolish()).toBe(false);
+    expect(calls.filter(c => c === "auth_get_state")).toHaveLength(1);
+    expect(calls).not.toContain("start_llm_download");
+  });
+
   it("drops pending cloud and cleanup choices when the account changes", async () => {
     let owner = "one@example.test";
     overrides.auth_get_state = () => ({ authenticated: true, user: { email: owner }, capabilities: { localLlm: true, cloudStt: true } });
