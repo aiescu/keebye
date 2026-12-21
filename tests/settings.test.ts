@@ -263,7 +263,7 @@ test("a busy speech download can be retried and an external selection requires a
   expect(button.textContent).toMatch(/Retry.*630 MB/);
   expect(el("#engine-hint").textContent).toContain("Another speech model is downloading.");
   backend.stt_engine = "parakeet_int8";
-  events["model-status"](); await settle();
+  (events["model-status"] as Function)({ payload: { model: backend.stt_engine } }); await settle();
   expect(button.hidden).toBe(true);
   expect(el("#settings-retry").hidden).toBe(false);
   el("#settings-retry").click(); await settle();

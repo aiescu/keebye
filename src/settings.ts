@@ -765,7 +765,8 @@ function wireSttEngine(): void {
   for (const name of ["model-download-done", "model-download-error", "model-progress", "model-status"]) {
     void listen<{ model?: string; message?: string }>(name, event => {
       const model = event?.payload?.model;
-      if (!model || model === pending.stt_engine) {
+      // model-status describes the selection itself, including external changes.
+      if (name === "model-status" || !model || model === pending.stt_engine) {
         if (model && name === "model-download-error") {
           downloadFailure = { engine: model, message: event.payload.message || "Download failed." };
         }

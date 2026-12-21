@@ -16,9 +16,9 @@
 //                         | "dispatching" | "updating"
 //   audio-level         : number (f32, ~0.0..1.0)
 //   model-status        : { status: "ready" | "downloading" | "error", pct?, message? }
-//   model-progress      : { pct: number, bytes: number, total: number }
-//   model-download-done : ()  (no payload)
-//   model-download-error: { message: string }
+//   model-progress      : { model: string, pct: number, bytes: number, total: number }
+//   model-download-done : { model: string }
+//   model-download-error: { model: string, message: string }
 //   session-error       : { message: string }
 //   inject-refused      : { reason: string }
 //   inject-fallback     : ()  (no payload)
