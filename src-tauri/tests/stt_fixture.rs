@@ -15,8 +15,18 @@ use keebye_lib::stt::SttEngine;
 #[test]
 #[ignore = "requires downloaded Parakeet model in KEEBYE_MODEL_DIR"]
 fn transcribes_known_fixture() {
-    let model_dir = std::env::var("KEEBYE_MODEL_DIR")
-        .expect("set KEEBYE_MODEL_DIR to the Parakeet model directory");
+    transcribe_fixture("KEEBYE_MODEL_DIR", Precision::Int8);
+}
+
+#[test]
+#[ignore = "requires the December Parakeet model in KEEBYE_DECEMBER_DIR"]
+fn transcribes_december_fixture() {
+    transcribe_fixture("KEEBYE_DECEMBER_DIR", Precision::Int8Dec2026);
+}
+
+fn transcribe_fixture(variable: &str, precision: Precision) {
+    let model_dir =
+        std::env::var(variable).unwrap_or_else(|_| panic!("set {variable} to the model directory"));
 
     // Read the 16 kHz mono i16 fixture WAV synthesized by `say` + `afconvert`.
     let wav_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/harvard_16k.wav");
@@ -30,8 +40,7 @@ fn transcribes_known_fixture() {
         .collect::<Result<_, _>>()
         .expect("read i16 samples");
 
-    let mut eng =
-        ParakeetOrt::load(Path::new(&model_dir), Precision::Int8).expect("load Parakeet model");
+    let mut eng = ParakeetOrt::load(Path::new(&model_dir), precision).expect("load Parakeet model");
     let expected_name = if cfg!(feature = "accel") {
         "parakeet-coreml"
     } else {
@@ -48,4 +57,17 @@ fn transcribes_known_fixture() {
         text.contains("fox") && text.contains("dog"),
         "expected content words in transcript, got: {text}"
     );
+
+    let words = eng
+        .transcribe_words(&samples)
+        .unwrap()
+        .expect("timed words");
+    assert!(words
+        .iter()
+        .any(|word| word.text.to_lowercase().contains("fox")));
+    assert!(words
+        .iter()
+        .any(|word| word.text.to_lowercase().contains("dog")));
+    assert!(words.iter().all(|word| word.start <= word.end));
+    assert!(words.windows(2).all(|pair| pair[0].start <= pair[1].start));
 }

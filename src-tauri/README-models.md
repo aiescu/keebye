@@ -35,8 +35,8 @@ KEEBYE_FRESH_DIR="$PWD/models/smoke" \
 ```
 
 The default is the int8 Parakeet model. Set `KEEBYE_CHECK_MODELS` to a
-comma-separated list of `parakeet`, `fp32`, `canary` or `qwen` to check other
-bundles. Downloading all four takes about 5.5 GB.
+comma-separated list of `parakeet`, `december`, `fp32`, `canary` or `qwen` to check other
+bundles. Downloading all five takes about 6.2 GB.
 
 The full int8 set is about 640 MB on disk, nearly all of it the encoder.
 
@@ -48,5 +48,11 @@ directory, so relative paths resolve against `src-tauri/`).
 
 ```bash
 KEEBYE_MODEL_DIR="$PWD/models/smoke/parakeet" \
-  cargo test -p keebye --test stt_fixture -- --ignored --nocapture
+  cargo test -p keebye --test stt_fixture transcribes_known_fixture -- --ignored --nocapture
 ```
+
+For the [December 2026 export](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/commit/2b137ccbd5ba5421c1e1391a227af0ab94a9beb5),
+download `december` in the network test above and set `KEEBYE_DECEMBER_DIR`
+to its `december` subdirectory. Run `transcribes_december_fixture` to check
+both text and word timing. The app stores this opt-in model separately in
+`parakeet-v3-2026-12`. Its identically named files must stay together.
