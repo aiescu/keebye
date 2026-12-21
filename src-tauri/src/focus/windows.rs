@@ -2,7 +2,7 @@
 //! Automation. A dedicated COM worker queries only control metadata before
 //! insertion, with a bounded wait if a provider is unresponsive.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 
@@ -15,16 +15,21 @@ use windows::Win32::Storage::Packaging::Appx::{
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Ole::{
+    SafeArrayGetDim, SafeArrayGetElement, SafeArrayGetElemsize, SafeArrayGetLBound,
+    SafeArrayGetUBound,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
+use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_I4};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation2, IUIAutomationTextPattern, UIA_AriaRolePropertyId,
     UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
     UIA_HasKeyboardFocusPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
     UIA_IsPasswordPropertyId, UIA_IsReadOnlyAttributeId, UIA_ProcessIdPropertyId,
-    UIA_TextPatternId, UIA_ValueIsReadOnlyPropertyId, UIA_CONTROLTYPE_ID, UIA_PROPERTY_ID,
+    UIA_RuntimeIdPropertyId, UIA_TextPatternId, UIA_ValueIsReadOnlyPropertyId, UIA_CONTROLTYPE_ID,
+    UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -138,6 +143,7 @@ struct Destination {
 thread_local! {
     // Activation and the final pre-paste checks run on the same worker.
     static DESTINATION: Cell<Option<Destination>> = const { Cell::new(None) };
+    static EDITOR: RefCell<Option<(HWND, Vec<i32>)>> = const { RefCell::new(None) };
 }
 
 fn destination(window: HWND, requested: &[&str]) -> Option<Destination> {
@@ -218,6 +224,20 @@ pub fn activate_assistant(bundle_ids: &[&str]) -> bool {
 /// Clear the selected window at the end of one handoff, including failures.
 pub fn finish_assistant() {
     DESTINATION.set(None);
+    EDITOR.take();
+}
+
+fn same_editor(control: HWND, id: Vec<i32>) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    EDITOR.with_borrow_mut(|pinned| {
+        if let Some((window, original)) = pinned {
+            return *window == control && *original == id;
+        }
+        *pinned = Some((control, id));
+        true
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -288,7 +308,11 @@ enum Probe {
     Password,
     AssistantEditor(u32),
 }
-type Job = (Probe, mpsc::SyncSender<Option<bool>>);
+enum Metadata {
+    Password(bool),
+    Editor(Vec<i32>),
+}
+type Job = (Probe, mpsc::SyncSender<Option<Metadata>>);
 
 fn automation_password(automation: &IUIAutomation2) -> Option<bool> {
     // SAFETY: every COM object stays on the MTA thread. No field value is requested.
@@ -319,13 +343,45 @@ fn safe_editor(
         && property(UIA_IsOffscreenPropertyId) == Some(false)
 }
 
-fn automation_editor(automation: &IUIAutomation2, pid: u32) -> Option<bool> {
+/// Copy only the opaque UIA identity. The owning VARIANT and COM objects
+/// stay on the worker. A malformed provider cannot force a large allocation.
+fn runtime_id(value: &VARIANT) -> Option<Vec<i32>> {
+    if value.vt() != (VT_ARRAY | VT_I4) {
+        return None;
+    }
+    // SAFETY: the exact non-BYREF tag identifies a borrowed SAFEARRAY of
+    // 32-bit integers. Check dimensions and size before copying each item.
+    unsafe {
+        let array = value.Anonymous.Anonymous.Anonymous.parray;
+        if array.is_null()
+            || SafeArrayGetDim(array) != 1
+            || SafeArrayGetElemsize(array) as usize != std::mem::size_of::<i32>()
+        {
+            return None;
+        }
+        let low = SafeArrayGetLBound(array, 1).ok()?;
+        let high = SafeArrayGetUBound(array, 1).ok()?;
+        if !(0..256).contains(&high.checked_sub(low)?) {
+            return None;
+        }
+        (low..=high)
+            .map(|index| {
+                let mut part = 0i32;
+                SafeArrayGetElement(array, &index, std::ptr::addr_of_mut!(part).cast()).ok()?;
+                Some(part)
+            })
+            .collect()
+    }
+}
+
+fn automation_editor(automation: &IUIAutomation2, pid: u32) -> Option<Vec<i32>> {
     // SAFETY: all interfaces remain on the MTA thread. Batch the metadata
     // into one provider snapshot. Never request a title, value or text.
     unsafe {
         let cache = automation.CreateCacheRequest().ok()?;
         for id in [
             UIA_ProcessIdPropertyId,
+            UIA_RuntimeIdPropertyId,
             UIA_HasKeyboardFocusPropertyId,
             UIA_IsEnabledPropertyId,
             UIA_IsOffscreenPropertyId,
@@ -340,7 +396,7 @@ fn automation_editor(automation: &IUIAutomation2, pid: u32) -> Option<bool> {
         let property = |id| explicit_bool(&field.GetCachedPropertyValueEx(id, true).ok()?);
         let owner = u32::try_from(field.CachedProcessId().ok()?).ok()?;
         if !safe_editor(pid, owner, property) {
-            return Some(false);
+            return None;
         }
         // Rich Electron composers can expose TextPattern without ValuePattern.
         // Mixed, unavailable, or non-boolean attributes do not prove writability.
@@ -353,11 +409,20 @@ fn automation_editor(automation: &IUIAutomation2, pid: u32) -> Option<bool> {
         let kind = field.CachedControlType().ok()?;
         let role = field.CachedAriaRole().ok()?.to_string();
         if !writable_role(kind, &role, read_only) {
-            return Some(false);
+            return None;
         }
         // A web view may move between fields without changing native HWND.
+        let id = runtime_id(
+            &field
+                .GetCachedPropertyValueEx(UIA_RuntimeIdPropertyId, true)
+                .ok()?,
+        )?;
         let current = automation.GetFocusedElement().ok()?;
-        Some(automation.CompareElements(&field, &current).ok()?.as_bool())
+        automation
+            .CompareElements(&field, &current)
+            .ok()?
+            .as_bool()
+            .then_some(id)
     }
 }
 
@@ -375,8 +440,10 @@ fn automation_thread(requests: mpsc::Receiver<Job>) {
             let _ = automation.SetTransactionTimeout(PROBE_LIMIT_MS);
             for (query, reply) in requests {
                 let result = match query {
-                    Probe::Password => automation_password(&automation),
-                    Probe::AssistantEditor(pid) => automation_editor(&automation, pid),
+                    Probe::Password => automation_password(&automation).map(Metadata::Password),
+                    Probe::AssistantEditor(pid) => {
+                        automation_editor(&automation, pid).map(Metadata::Editor)
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -385,7 +452,7 @@ fn automation_thread(requests: mpsc::Receiver<Job>) {
     }
 }
 
-fn probe(query: Probe) -> Option<bool> {
+fn probe(query: Probe) -> Option<Metadata> {
     // One bounded queue and a private reply channel per request. A late reply
     // cannot validate a later insertion or spawn an unbounded pool of threads.
     static WORKER: OnceLock<Option<mpsc::SyncSender<Job>>> = OnceLock::new();
@@ -422,11 +489,14 @@ pub fn assistant_input_ready(bundle_ids: &[&str]) -> bool {
     {
         return false;
     }
-    probe(Probe::AssistantEditor(target.pid)) == Some(true)
-        && process_id(target.window) == Some(target.pid)
+    let Some(Metadata::Editor(id)) = probe(Probe::AssistantEditor(target.pid)) else {
+        return false;
+    };
+    process_id(target.window) == Some(target.pid)
         && process_id(before.control) == Some(target.pid)
         && !native_password(before.control)
         && focus() == Some(before)
+        && same_editor(before.control, id)
 }
 
 /// Cheap native signal for background polling. No cross-process UIA work here.
@@ -440,7 +510,9 @@ pub fn secure_field_focused() -> bool {
     };
     // Ordinary dictation retains native detection on inaccessible providers.
     // A changing target during the cross-process probe always blocks insertion.
-    if native_password(before.control) || probe(Probe::Password) == Some(true) {
+    if native_password(before.control)
+        || matches!(probe(Probe::Password), Some(Metadata::Password(true)))
+    {
         return true;
     }
     focus() != Some(before) || native_password(before.control)
@@ -549,6 +621,51 @@ mod tests {
         finish_assistant();
         finish_assistant();
         assert!(DESTINATION.get().is_none());
+    }
+
+    #[test]
+    fn a_handoff_never_follows_the_cursor_to_a_second_editor() {
+        let mut handles = [0_u8; 2];
+        let control = HWND(std::ptr::addr_of_mut!(handles[0]).cast());
+        let other = HWND(std::ptr::addr_of_mut!(handles[1]).cast());
+        finish_assistant();
+        assert!(!same_editor(control, vec![]));
+        assert!(same_editor(control, vec![7, -3]));
+        assert!(same_editor(control, vec![7, -3]));
+        // A Chromium view can expose multiple editors through one HWND.
+        assert!(!same_editor(control, vec![7, -4]));
+        assert!(!same_editor(other, vec![7, -3]));
+        assert!(same_editor(control, vec![7, -3]));
+        finish_assistant();
+        assert!(same_editor(other, vec![7, -4]));
+        finish_assistant();
+    }
+
+    #[test]
+    fn editor_identity_accepts_only_bounded_integer_arrays() {
+        use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
+        assert!(runtime_id(&VARIANT::default()).is_none());
+        assert!(runtime_id(&VARIANT::from(1_i32)).is_none());
+        // SAFETY: this test owns a local array and moves it immediately
+        // into a correctly tagged VARIANT. Its destructor frees the array.
+        unsafe {
+            let make = |size| {
+                let mut value = VARIANT::default();
+                let array = SafeArrayCreateVector(VT_I4, -1, size);
+                assert!(!array.is_null());
+                let payload = &mut value.Anonymous.Anonymous;
+                payload.vt = VT_ARRAY | VT_I4;
+                payload.Anonymous.parray = array;
+                value
+            };
+            assert!(runtime_id(&make(257)).is_none());
+            let value = make(2);
+            let array = value.Anonymous.Anonymous.Anonymous.parray;
+            for (index, part) in [(-1, 12_i32), (0, -4_i32)] {
+                SafeArrayPutElement(array, &index, std::ptr::addr_of!(part).cast()).unwrap();
+            }
+            assert_eq!(runtime_id(&value), Some(vec![12, -4]));
+        }
     }
 
     #[test]
