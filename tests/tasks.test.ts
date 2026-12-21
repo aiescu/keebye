@@ -372,11 +372,11 @@ test("easy tasks can be added, changed and deleted, and are saved through settin
   expect(el("easy-editor").hidden).toBe(false); expect(el("easy-edit").getAttribute("aria-expanded")).toBe("true");
   fillEasy("", "missing a name"); await settle();
   expect(saves).toBe(0); expect(el("easy-status").textContent).toContain("name");
-  fillEasy("Ship it", "Open a pull request for my branch", "p-keebye", "edit_pr"); await settle();
-  expect(settings.easy_start_tasks[2]).toEqual({ label: "Ship it", task: "Open a pull request for my branch", project: "p-keebye", autonomy: "edit_pr" });
+  fillEasy("Add tests", "Write tests for this branch", "p-keebye", "edit"); await settle();
+  expect(settings.easy_start_tasks[2]).toEqual({ label: "Add tests", task: "Write tests for this branch", project: "p-keebye", autonomy: "edit" });
   expect(el("easy-label").value).toBe(""); expect(el("easy-status").textContent).toBe("Saved");
   expect(document.querySelectorAll("#easy-list button")).toHaveLength(3);
-  expect(document.querySelectorAll("#easy-list button")[2].textContent).toContain("Edit files · extra review · keebye");
+  expect(document.querySelectorAll("#easy-list button")[2].textContent).toContain("Edit files · keebye");
 
   document.querySelector<HTMLButtonElement>('#easy-manage button[aria-label="Change easy task Review my changes"]')!.click();
   expect(el("easy-task").value).toBe(easy[0].task); expect(el("easy-project").value).toBe("p-site"); expect(el("easy-save").textContent).toBe("Save task");
@@ -385,7 +385,7 @@ test("easy tasks can be added, changed and deleted, and are saved through settin
   expect(settings.easy_start_tasks).toHaveLength(3); expect(el("easy-save").textContent).toBe("Add task");
 
   document.querySelector<HTMLButtonElement>('#easy-manage button[aria-label="Delete easy task Explain failing tests"]')!.click(); await settle();
-  expect(settings.easy_start_tasks.map(task => task.label)).toEqual(["Review", "Ship it"]);
+  expect(settings.easy_start_tasks.map(task => task.label)).toEqual(["Review", "Add tests"]);
   expect(saves).toBe(3);
 });
 
@@ -815,7 +815,7 @@ test("a Free account's refusal reads as the Pro upsell, not an error", async () 
   await boot();
   expect(el("factory-locked").hidden).toBe(true);
   await composeFromInput();
-  expect(el("task-status").textContent).toBe("Running coding tasks requires a Keebye trial or Keebye Pro.");
+  expect(el("task-status").textContent).toBe("Coding tasks require Keebye Pro.");
   expect(el("task-status").dataset.tone).toBe("warn");
   expect(el("factory-locked").hidden).toBe(false);
 });

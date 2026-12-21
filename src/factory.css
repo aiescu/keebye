@@ -51,6 +51,14 @@
 #unsent-list article { border-top:1px solid var(--hairline); padding-top:14px; margin-top:14px; }
 #unsent-list label { color:var(--ink); font-size:14px; font-weight:650; display:block; margin-bottom:4px; }
 #draft-desktop[data-sending=true] textarea { opacity:.75; }
+.agent-choice { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:16px 0; border-top:1px solid var(--line); margin-top:12px; }
+.agent-choice label { font-size:14px; font-weight:650; }
+.agent-choice .hint { margin:4px 0 0; max-width:52ch; }
+.agent-choice select { width:min(42%,220px); min-width:140px; }
+@container factory (max-width:435px) {
+  .agent-choice { display:grid; gap:10px; }
+  .agent-choice select { width:100%; min-width:0; }
+}
 #factory-jobs { margin-top:22px; }
 @container factory (max-width:570px) {
   .factory-head { align-items:flex-start; flex-direction:column; padding:18px; gap:12px; }

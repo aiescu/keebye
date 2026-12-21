@@ -107,10 +107,10 @@ export type { SupportedTargets } from "./targets";
 const noSpecialist = (draft: Draft | null | undefined): boolean => !!draft && draft.specialist === null;
 
 /** What a Free account's refusal (`entitlements::NEEDS_PRO` wording) says here. */
-export const NEEDS_PRO_TEXT = "Running coding tasks requires a Keebye trial or Keebye Pro.";
+export const NEEDS_PRO_TEXT = "Coding tasks require Keebye Pro.";
 /** Whether the backend refused because the account is not Pro. Shows the page's upsell. */
 function needsPro(error: unknown): boolean {
-  const refused = /needs Keebye Pro|need a Keebye trial or Keebye Pro/i.test(String(error instanceof Error ? error.message : error));
+  const refused = /(?:needs?|requires?) (?:a Keebye trial or )?Keebye Pro/i.test(String(error instanceof Error ? error.message : error));
   if (refused) { const banner = document.getElementById("factory-locked"); if (banner) banner.hidden = false; }
   return refused;
 }
@@ -564,7 +564,7 @@ export function createTasks(apply: Apply) {
   function loadEasyForm(task: EasyTask | null): void {
     el<HTMLInputElement>("easy-label").value = task?.label ?? "";
     el<HTMLTextAreaElement>("easy-task").value = task?.task ?? "";
-    el<HTMLSelectElement>("easy-autonomy").value = task?.autonomy ?? "read";
+    el<HTMLSelectElement>("easy-autonomy").value = task?.autonomy === "edit_pr" ? "edit" : task?.autonomy ?? "read";
     const project = el<HTMLSelectElement>("easy-project");
     const value = task?.project ?? "";
     if (value && ![...project.options].some(option => option.value === value)) project.add(new Option(value, value));

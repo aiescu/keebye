@@ -101,13 +101,14 @@ Open Keebye, sign in, grant the microphone and accessibility permissions, pick y
 |---|---|---|
 | Dictation in any app, on-device (Parakeet) | Yes | Yes |
 | Custom dictionary, snippets, encrypted history | Yes | Yes |
+| Paste reviewed drafts in ChatGPT or Claude | Yes | Yes |
 | Canary engine: 25 European languages, translation to English | | Yes |
 | Local AI cleanup | | Yes |
 | Terminal mode | | Yes |
 | Voice commands and questions from coding agents | | Yes |
 | Start coding agents by voice (beta) | | Yes |
 
-New accounts get every Pro feature for 14 days. Current prices: [keebye.com/pricing](https://keebye.com/#pricing).
+Sign in to use Free. The desktop app checks your Keebye plan for Pro features. [See plans and pricing](https://keebye.com/#pricing).
 
 ## Performance
 
