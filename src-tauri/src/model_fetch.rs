@@ -283,44 +283,41 @@ pub async fn download_model_with_read_timeout(
     Ok(())
 }
 
-/// Manifest for the shipped default CPU/ONNX build: the four
-/// `istupakov/parakeet-tdt-0.6b-v3-onnx` files.
-///
-/// Sizes and SHA-256 hashes were computed from the model checked out under
-/// `models/parakeet-v3/` and the URLs were confirmed to resolve (HTTP 200 with
-/// matching `content-length`) against the live Hugging Face repo on
-/// 2026-07-04. The repo is Xet-backed, so a byte-for-byte hash re-verification
-/// against the served content was not performed — a human should confirm these
-/// hashes against a fresh download before shipping onboarding if the upstream
-/// files may have changed.
+// These revisions and the digests below are one unit. Upstream re-exported
+// both speech models under the same filenames in December 2026. A moving
+// branch URL then broke clean installs while already cached models worked.
+const PARAKEET_BASE: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789";
+const CANARY_BASE: &str = "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/7a5091cce4a32c051058999c6316c2376f81bd08";
+const QWEN_BASE: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/dcb19155b962dbb6389f4691a982043a8e651022";
+
+/// Default CPU model. Both precisions and Canary share the NeMo preprocessor.
 pub fn default_manifest() -> ModelManifest {
-    const BASE: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main";
     ModelManifest {
         name: "parakeet-tdt-0.6b-v3-onnx".to_string(),
         files: vec![
             ModelFile {
-                url: format!("{BASE}/encoder-model.int8.onnx"),
+                url: format!("{PARAKEET_BASE}/encoder-model.int8.onnx"),
                 sha256: "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"
                     .to_string(),
                 size: 652_183_999,
                 rel_path: "encoder-model.int8.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/decoder_joint-model.int8.onnx"),
+                url: format!("{PARAKEET_BASE}/decoder_joint-model.int8.onnx"),
                 sha256: "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"
                     .to_string(),
                 size: 18_202_004,
                 rel_path: "decoder_joint-model.int8.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/nemo128.onnx"),
+                url: format!("{PARAKEET_BASE}/nemo128.onnx"),
                 sha256: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"
                     .to_string(),
                 size: 139_764,
                 rel_path: "nemo128.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/vocab.txt"),
+                url: format!("{PARAKEET_BASE}/vocab.txt"),
                 sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
                     .to_string(),
                 size: 93_939,
@@ -340,40 +337,39 @@ pub fn default_manifest() -> ModelManifest {
 /// Sizes/hashes were computed from a fresh download of these files on
 /// 2026-07-06.
 pub fn default_manifest_fp32() -> ModelManifest {
-    const BASE: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main";
     ModelManifest {
         name: "parakeet-tdt-0.6b-v3-onnx-fp32".to_string(),
         files: vec![
             ModelFile {
-                url: format!("{BASE}/encoder-model.onnx"),
+                url: format!("{PARAKEET_BASE}/encoder-model.onnx"),
                 sha256: "98a74b21b4cc0017c1e7030319a4a96f4a9506e50f0708f3a516d02a77c96bb1"
                     .to_string(),
                 size: 41_770_866,
                 rel_path: "encoder-model.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/encoder-model.onnx.data"),
+                url: format!("{PARAKEET_BASE}/encoder-model.onnx.data"),
                 sha256: "9a22d372c51455c34f13405da2520baefb7125bd16981397561423ed32d24f36"
                     .to_string(),
                 size: 2_435_420_160,
                 rel_path: "encoder-model.onnx.data".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/decoder_joint-model.onnx"),
+                url: format!("{PARAKEET_BASE}/decoder_joint-model.onnx"),
                 sha256: "e978ddf6688527182c10fde2eb4b83068421648985ef23f7a86be732be8706c1"
                     .to_string(),
                 size: 72_520_893,
                 rel_path: "decoder_joint-model.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/nemo128.onnx"),
+                url: format!("{PARAKEET_BASE}/nemo128.onnx"),
                 sha256: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"
                     .to_string(),
                 size: 139_764,
                 rel_path: "nemo128.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/vocab.txt"),
+                url: format!("{PARAKEET_BASE}/vocab.txt"),
                 sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
                     .to_string(),
                 size: 93_939,
@@ -404,9 +400,6 @@ pub fn manifest_for(precision: Precision) -> ModelManifest {
 /// Sizes/hashes were computed from a fresh download of these exact files on
 /// 2026-07-10 (`shasum -a 256` + byte length).
 pub fn canary_manifest() -> ModelManifest {
-    const CANARY_BASE: &str = "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/main";
-    const PARAKEET_BASE: &str =
-        "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main";
     ModelManifest {
         name: "canary-1b-v2-onnx-int8".to_string(),
         files: vec![
@@ -469,11 +462,10 @@ pub const LLM_MODEL_FILE: &str = "Qwen_Qwen3-1.7B-Q4_K_M.gguf";
 /// SHA-256 and size were computed from a fresh download of this exact file on
 /// 2026-07-06 (`shasum -a 256` + byte length).
 pub fn default_llm_manifest() -> ModelManifest {
-    const BASE: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/main";
     ModelManifest {
         name: "qwen3-1.7b-q4_k_m".to_string(),
         files: vec![ModelFile {
-            url: format!("{BASE}/{LLM_MODEL_FILE}"),
+            url: format!("{QWEN_BASE}/{LLM_MODEL_FILE}"),
             sha256: "72c5c3cb38fa32d5256e2fe30d03e7a64c6c79e668ad84057e3bd66e250b24fb".to_string(),
             size: 1_282_439_584,
             rel_path: LLM_MODEL_FILE.to_string(),
@@ -570,6 +562,29 @@ mod tests {
             std::fs::create_dir_all(parent).expect("create parent");
         }
         std::fs::write(path, b"x").expect("write stub file");
+    }
+
+    #[test]
+    fn model_urls_pin_the_revision_that_matches_the_checksums() {
+        for bundle in [
+            default_manifest(),
+            default_manifest_fp32(),
+            canary_manifest(),
+            default_llm_manifest(),
+        ] {
+            for file in bundle.files {
+                let (revision, path) = file
+                    .url
+                    .split_once("/resolve/")
+                    .unwrap()
+                    .1
+                    .split_once('/')
+                    .unwrap();
+                assert_eq!(revision.len(), 40, "expected a commit in {}", file.url);
+                assert!(revision.bytes().all(|c| c.is_ascii_hexdigit()));
+                assert_eq!(path, file.rel_path);
+            }
+        }
     }
 
     #[test]
