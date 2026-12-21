@@ -1853,7 +1853,7 @@ fn persist_settings_update(
             || current.factory_destination != new.factory_destination
             || current.task_agent != new.task_agent);
     let _reservation = if changes_target || (changes_speech && !leaving_cloud) {
-        Some(admission.reserve_update().ok_or(
+        Some(admission.reserve_settings().ok_or(
             "Finish or cancel the current dictation before changing its language, model or destination.",
         )?)
     } else {
@@ -3303,6 +3303,27 @@ mod premerge_state_tests {
         assert!(speech_engine(&selected, pro).is_err());
         selected.stt_engine = "parakeet_int8".into();
         assert!(speech_engine(&selected, pro).is_err());
+    }
+
+    #[test]
+    fn setup_saves_languages_even_when_the_worker_is_still_loading() {
+        let admission = Admission::default();
+        let mut current = Settings::default();
+        let updated = Settings {
+            languages: vec!["ro".into(), "en".into()],
+            ..current.clone()
+        };
+        let access = Capabilities::for_status(Some("free"));
+        persist_settings_update(&mut current, &updated, None, access, &admission, |s| {
+            assert_eq!(s.languages, ["ro", "en"]);
+            assert!(!admission.admit(Cmd::StartRecording));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(current.languages, ["ro", "en"]);
+        assert_eq!(admission.state(), "loading");
+        admission.release();
+        assert!(admission.admit(Cmd::StartRecording));
     }
 
     #[test]

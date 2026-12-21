@@ -10,7 +10,8 @@ const PROCESSING: u8 = 3;
 const UPDATING: u8 = 4;
 const REKEYING: u8 = 0x80;
 const CAPTURING: u8 = 0x40;
-const FLAGS: u8 = REKEYING | CAPTURING;
+const CONFIGURING: u8 = 0x20;
+const FLAGS: u8 = REKEYING | CAPTURING | CONFIGURING;
 const PHASE: u8 = !FLAGS;
 
 pub struct Admission(AtomicU8);
@@ -101,6 +102,17 @@ impl Admission {
     pub fn end_hotkey_capture(&self) {
         self.0.fetch_and(!CAPTURING, Ordering::AcqRel);
     }
+    /// First-run choices can be saved while the recognizer warms up. Keep
+    /// this separate from the worker phase so that neither finishing startup
+    /// nor a failed save can admit a key press before both are complete.
+    pub fn reserve_settings(&self) -> Option<SettingsReservation<'_>> {
+        self.0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                matches!(state, LOADING | IDLE).then_some(state | CONFIGURING)
+            })
+            .ok()?;
+        Some(SettingsReservation(self))
+    }
     pub fn reserve_update(&self) -> Option<UpdateReservation<'_>> {
         self.0
             .compare_exchange(IDLE, UPDATING, Ordering::AcqRel, Ordering::Acquire)
@@ -114,6 +126,12 @@ impl Drop for RekeyReservation<'_> {
         self.0 .0.fetch_and(!REKEYING, Ordering::AcqRel);
     }
 }
+pub struct SettingsReservation<'a>(&'a Admission);
+impl Drop for SettingsReservation<'_> {
+    fn drop(&mut self) {
+        self.0 .0.fetch_and(!CONFIGURING, Ordering::AcqRel);
+    }
+}
 pub struct UpdateReservation<'a>(&'a Admission);
 impl Drop for UpdateReservation<'_> {
     fn drop(&mut self) {
@@ -124,6 +142,46 @@ impl Drop for UpdateReservation<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_and_settings_can_finish_in_either_order() {
+        let a = Admission::default();
+        let guard = a.reserve_settings().expect("onboarding during model load");
+        assert!(a.reserve_settings().is_none());
+        drop(guard);
+        assert_eq!(a.state(), "loading");
+        assert!(!a.admit(Cmd::StartRecording));
+
+        let guard = a.reserve_settings().unwrap();
+        a.release();
+        assert!(!a.admit(Cmd::StartRecording));
+        assert!(a.reserve_update().is_none());
+        assert!(!a.begin_hotkey_capture());
+        drop(guard);
+        assert!(a.admit(Cmd::StartRecording));
+    }
+
+    #[test]
+    fn settings_exclude_busy_workers_and_leave_tap_replacement_intact() {
+        let a = Admission::default();
+        a.release();
+        let install = a.reserve_update().unwrap();
+        assert!(a.reserve_settings().is_none());
+        drop(install);
+        assert!(a.begin_hotkey_capture());
+        assert!(a.reserve_settings().is_none());
+        a.end_hotkey_capture();
+        let changes = a.reserve_settings().unwrap();
+        let rekey = a.block_starts_for_rekey();
+        drop(changes);
+        assert!(!a.admit(Cmd::StartRecording));
+        assert!(a.reserve_settings().is_none());
+        drop(rekey);
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(a.reserve_settings().is_none());
+        assert!(a.admit(Cmd::StopAndInsert));
+        assert!(a.reserve_settings().is_none());
+    }
+
     #[test]
     fn capture_reserves_only_idle_and_release_preserves_rekey_and_enabled_admission() {
         let a = Admission::default();
