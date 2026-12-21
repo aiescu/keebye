@@ -2163,7 +2163,7 @@ mod tests {
         s.handle(Cmd::StopAndInsert);
         assert_eq!(
             s.injector.injected,
-            vec!["review the fixes that Claude Code did on AI Factory".to_string()]
+            vec!["review the fixes that Claude Code did on A factory".to_string()]
         );
     }
 
@@ -2174,6 +2174,18 @@ mod tests {
         s.handle(Cmd::StartRecording);
         s.handle(Cmd::StopAndInsert);
         assert_eq!(s.injector.injected, vec!["my cat Kibi".to_string()]);
+    }
+
+    #[test]
+    fn a_personal_factory_name_only_changes_the_phrase_the_user_chose() {
+        let stt = FakeStt::ok("Ask the agent to add a factory method in shop floor.");
+        let mut s = session(loud(3), stt, false, dict("shop floor", "Air Factory"));
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(
+            s.injector.injected,
+            vec!["Ask the agent to add a factory method in Air Factory."]
+        );
     }
 
     #[test]

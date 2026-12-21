@@ -1,20 +1,20 @@
 //! The product lexicon: names Keebye's users say all day and the speech
 //! model has never seen.
 //!
-//! Parakeet writes "Kibi" for Keebye, "Cloud Call" for Claude Code and
-//! "A factory" for AI Factory. This list ships with the app, is always on,
+//! Parakeet writes "Kibi" for Keebye and "Cloud Call" for Claude Code.
+//! This list ships with the app, is always on,
 //! and runs after the user dictionary (whose entries win: a heard form the
 //! user mapped themselves is never touched here).
 //!
 //! Matching works like the dictionary: whole words, case-insensitive, never
 //! inside a longer word, the punctuation around a match left as it was, and
 //! the name written in its own casing. What differs is that many heard forms
-//! are also ordinary words ("cloud call", "a factory", "codecs"), so each
+//! are also ordinary words ("cloud call", "codecs"), so each
 //! entry carries a [`Guard`] saying what evidence it needs:
 //!
 //! - the model's own capitalisation: a word capitalised in the middle of a
 //!   sentence, or a run of capitalised words, is how it marks a name it did
-//!   not know ("did on A factory", "that Cloud Call did");
+//!   not know ("that Cloud Call did");
 //! - the context: another agent or product name in the same dictation, or
 //!   the dictation going into a terminal.
 //!
@@ -31,8 +31,6 @@ enum Guard {
     Always,
     /// Capitalised by the model as a name, or said next to another product.
     Cue,
-    /// Capitalised by the model as a name; context alone is not enough.
-    Capital,
     /// Said next to another product (or in a terminal).
     Context,
     /// A related word within this sentence, even in a terminal.
@@ -49,9 +47,6 @@ struct Entry {
     heard: Vec<&'static str>,
     name: &'static str,
     guard: Guard,
-    /// "A. factory": a full stop may follow the first word, and the next
-    /// word must then be lowercase (otherwise a sentence ended there).
-    dotted: bool,
     /// The match is skipped after this word ("Google Cloud Code").
     not_after: Option<&'static str>,
     /// The match is skipped before any of these words ("the Cloud Code
@@ -64,7 +59,6 @@ fn entry(heard: &[&'static str], name: &'static str, guard: Guard) -> Entry {
         heard: heard.to_vec(),
         name,
         guard,
-        dotted: false,
         not_after: None,
         not_before: &[],
     }
@@ -87,17 +81,6 @@ fn entries() -> Vec<Entry> {
         entry(&["keyby"], "Keebye", NotCamel),
         // The owner's own voice, measured: "this is Kim Bai".
         entry(&["kim", "bai"], "Keebye", Context),
-        // AI Factory
-        entry(&["ai", "factory"], "AI Factory", Always),
-        // "Hey factory owners" is a greeting: it needs a cue.
-        entry(&["hey", "factory"], "AI Factory", Cue),
-        entry(&["a", "factory"], "AI Factory", Capital),
-        Entry {
-            dotted: true,
-            ..entry(&["a", "factory"], "AI Factory", Capital)
-        },
-        entry(&["ai", "factor"], "AI Factory", Context),
-        entry(&["air", "factory"], "AI Factory", Cue),
         // Codex
         entry(&["kodex"], "Codex", Always),
         entry(&["codex"], "Codex", Cue),
@@ -207,7 +190,7 @@ const CONTEXT_WORDS: &[&str] = &[
 ];
 
 /// Product names, as written, that are context once they are in the text.
-const CONTEXT_NAMES: &[&str] = &["AI Factory", "Codex", "Gemini CLI", "opencode", "Aider"];
+const CONTEXT_NAMES: &[&str] = &["Codex", "Gemini CLI", "opencode", "Aider"];
 
 /// Words that make "codecs" mean codecs.
 const MEDIA_WORDS: &[&str] = &[
@@ -399,14 +382,9 @@ fn match_at(tokens: &[Token], i: usize, e: &Entry) -> Option<usize> {
         return None;
     }
     let mut idx = i + 1;
-    for (n, word) in e.heard[1..].iter().enumerate() {
+    for word in &e.heard[1..] {
         let sep = tokens.get(idx)?;
-        let sep_ok = match (e.dotted && n == 0, sep.text.strip_prefix('.')) {
-            (true, Some(rest)) => !rest.is_empty() && rest.chars().all(char::is_whitespace),
-            (true, None) => false,
-            (false, _) => sep.text.chars().all(char::is_whitespace),
-        };
-        if sep.is_word || !sep_ok {
+        if sep.is_word || !sep.text.chars().all(char::is_whitespace) {
             return None;
         }
         let next = tokens.get(idx + 1)?;
@@ -420,13 +398,11 @@ fn match_at(tokens: &[Token], i: usize, e: &Entry) -> Option<usize> {
 
 fn allowed(tokens: &[Token], i: usize, end: usize, e: &Entry, context: bool, media: bool) -> bool {
     let capital = |t: &Token| t.text.chars().next().is_some_and(char::is_uppercase);
-    let words: Vec<&Token> = tokens[i..end].iter().filter(|t| t.is_word).collect();
-    let mid_sentence = !sentence_start(tokens, i);
-    let cued = (capital(words[0]) && mid_sentence)
-        || (words.len() > 1 && words.iter().all(|t| capital(t)));
-    if e.dotted && words.get(1).is_some_and(|t| capital(t)) {
-        return false;
-    }
+    let cued = || {
+        capital(&tokens[i])
+            && (!sentence_start(tokens, i)
+                || (e.heard.len() > 1 && tokens[i..end].iter().filter(|t| t.is_word).all(capital)))
+    };
     if let (Some(sep), Some(next)) = (tokens.get(end), tokens.get(end + 1)) {
         if sep.text.chars().all(char::is_whitespace)
             && next.is_word
@@ -439,8 +415,7 @@ fn allowed(tokens: &[Token], i: usize, end: usize, e: &Entry, context: bool, med
     }
     match e.guard {
         Guard::Always => true,
-        Guard::Cue => cued || context,
-        Guard::Capital => capital(words[0]) && mid_sentence,
+        Guard::Cue => context || cued(),
         Guard::Context => context,
         Guard::Near(cues) => {
             let nearby = |t: &Token| t.is_word && cues.contains(&t.text.to_lowercase().as_str());
@@ -458,8 +433,8 @@ fn allowed(tokens: &[Token], i: usize, end: usize, e: &Entry, context: bool, med
                     .take_while(same_sentence)
                     .any(nearby)
         }
-        Guard::Codecs => (cued || context) && !media,
-        Guard::NotCamel => !words[0].text.chars().skip(1).any(char::is_uppercase),
+        Guard::Codecs => !media && (context || cued()),
+        Guard::NotCamel => !tokens[i].text.chars().skip(1).any(char::is_uppercase),
         Guard::KeyBy => match (tokens.get(end), tokens.get(end + 1)) {
             (None, _) => true,
             (Some(sep), next) if sep.text.chars().all(char::is_whitespace) => {
@@ -569,10 +544,6 @@ mod tests {
             "Hello, so this is Keebye, it's an app for people who work with coding agents."
         );
         assert_eq!(
-            fix("we can plug in in the Air Factory."),
-            "we can plug in in the AI Factory."
-        );
-        assert_eq!(
             fix("This is my first test of using keyby."),
             "This is my first test of using Keebye."
         );
@@ -591,26 +562,37 @@ mod tests {
         assert_eq!(fix("kibitz"), "kibitz");
     }
 
-    // -- AI Factory ---------------------------------------------------------
-
     #[test]
-    fn ai_factory_in_every_casing() {
-        assert_eq!(fix("open ai factory now"), "open AI Factory now");
-        assert_eq!(fix("open AI factory now"), "open AI Factory now");
-        assert_eq!(
-            fix("hey factory, commit it to the repo"),
-            "AI Factory, commit it to the repo"
-        );
-        assert_eq!(
-            fix("Hey Factory, run the tests"),
-            "AI Factory, run the tests"
-        );
+    fn factory_phrases_are_literal_even_in_a_terminal_or_next_to_an_agent() {
+        for spoken in [
+            "I work in a factory.",
+            "A factory burned down.",
+            "Claude Code built a factory pattern.",
+            "Ask the agent to create a factory for test doubles.",
+            "Hey Factory, run the tests.",
+            "hey factory owners, our agents arrive tomorrow.",
+            "We need plan A. Factory workers agree.",
+            "Use plan A. factory configuration is separate.",
+            "Look at the Air Factory repo.",
+            "The AI factor in hiring agents is hard to measure.",
+            "How much power would an AI factory need?",
+            "Use the ai factory example in the README.",
+            "Use Factory.create() and `make_factory()` in src/factory.rs.",
+        ] {
+            for terminal in [false, true] {
+                assert_eq!(apply(spoken, &[], terminal), spoken, "terminal={terminal}");
+            }
+        }
     }
 
     #[test]
-    fn a_capital_a_mid_sentence_is_ai_factory() {
-        assert_eq!(fix("the fixes on A factory"), "the fixes on AI Factory");
-        assert_eq!(fix("the fixes on A. factory."), "the fixes on AI Factory.");
+    fn factory_does_not_make_an_unrelated_phrase_about_coding_agents() {
+        let text = "At the AI Factory we made a cloud call.";
+        assert_eq!(fix(text), text);
+        assert_eq!(
+            fix("Ask Claude to use cloud call."),
+            "Ask Claude to use Claude Code."
+        );
     }
 
     #[test]
@@ -630,30 +612,6 @@ mod tests {
         );
         // The ordinary mishearings are still fixed.
         assert_eq!(fix("ask cloud code to fix it"), "ask Claude Code to fix it");
-    }
-
-    #[test]
-    fn an_ordinary_factory_stays() {
-        assert_eq!(fix("I work in a factory."), "I work in a factory.");
-        assert_eq!(fix("A factory burned down."), "A factory burned down.");
-        assert_eq!(
-            fix("We need plan A. Factory workers agree."),
-            "We need plan A. Factory workers agree."
-        );
-        // Claude Code in the sentence is no reason to rename a factory.
-        assert_eq!(
-            fix("Claude Code built a factory pattern"),
-            "Claude Code built a factory pattern"
-        );
-    }
-
-    #[test]
-    fn ai_factor_needs_an_agent_nearby() {
-        assert_eq!(fix("the AI factor in hiring"), "the AI factor in hiring");
-        assert_eq!(
-            fix("ask the agents in AI factor to review it"),
-            "ask the agents in AI Factory to review it"
-        );
     }
 
     // -- Claude Code and Claude ---------------------------------------------
@@ -679,10 +637,10 @@ mod tests {
     }
 
     #[test]
-    fn the_demo_sentence_about_claude_code_and_ai_factory() {
+    fn agent_corrections_do_not_turn_nearby_words_into_a_product() {
         assert_eq!(
             fix("review the fixes that Cloud Call did on A factory"),
-            "review the fixes that Claude Code did on AI Factory"
+            "review the fixes that Claude Code did on A factory"
         );
     }
 
@@ -952,7 +910,7 @@ mod tests {
     fn punctuation_and_spacing_survive() {
         assert_eq!(
             fix("Kibi, Cloud Code; and A factory!"),
-            "Keebye, Claude Code; and AI Factory!"
+            "Keebye, Claude Code; and A factory!"
         );
         assert_eq!(fix("  kibi  "), "  Keebye  ");
         assert_eq!(fix(""), "");
