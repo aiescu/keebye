@@ -1,8 +1,7 @@
 # Keebye — local Windows build (run this ON the Windows machine).
 #
-# Mirrors the macOS local-build philosophy: builds are done on your machine,
-# never in CI (CI minutes are expensive). Produces the release installers
-# (NSIS .exe + MSI) under src-tauri\target\release\bundle\.
+# Creates unsigned NSIS + MSI installers below Cargo's actual target directory.
+# -Dev builds the separate debug client with bundled web assets for local checks.
 #
 # Usage (from the repo root, in PowerShell):
 #   pwsh -ExecutionPolicy Bypass -File scripts\build-windows.ps1
@@ -11,6 +10,8 @@
 #
 # The build is UNSIGNED — SmartScreen will warn when the installer runs; that
 # is expected until Windows code-signing is configured.
+
+param([switch]$Dev)
 
 $ErrorActionPreference = 'Stop'
 
@@ -69,35 +70,50 @@ if ($targets -match 'x86_64-pc-windows-msvc') {
 } else {
   Warn "x86_64-pc-windows-msvc target not detected; adding it."
   rustup target add x86_64-pc-windows-msvc
+  if ($LASTEXITCODE -ne 0) { Fail 'Could not add the Windows Rust target.' }
 }
 
-# --- Frontend deps --------------------------------------------------------
-Section "Installing frontend dependencies (npm install)"
-npm install
-Ok "npm dependencies installed"
+Section "Installing pinned frontend dependencies"
+npm ci --no-fund --no-audit
+if ($LASTEXITCODE -ne 0) { Fail "Frontend installation failed." }
 
-# --- Build ----------------------------------------------------------------
-# `npm run tauri build` compiles the frontend (tsc + vite) and the Rust bundle,
-# emitting the NSIS .exe and MSI (bundle targets = "all"). The first build
-# compiles vendored OpenSSL + SQLCipher + llama.cpp, so expect several minutes.
-Section "Building release installers (npm run tauri build)"
-Write-Host "  (first build compiles OpenSSL/SQLCipher/llama.cpp - this takes a while)" -ForegroundColor DarkGray
-npm run tauri build
-Ok "build complete"
+$metadata = cargo metadata --format-version 1 --no-deps --locked
+if ($LASTEXITCODE -ne 0) { Fail "Could not locate Cargo's target directory." }
+$target = ($metadata | ConvertFrom-Json).target_directory
+$profile = "release"
+$flags = @("--no-sign", "--ci")
+if ($Dev) {
+  $profile = "debug"
+  $flags += @("--debug", "--config", "src-tauri/tauri.dev.conf.json")
+}
+$output = Join-Path $target $profile
+$cli = Join-Path $RepoRoot "node_modules\.bin\tauri.cmd"
+Section "Building the $profile desktop client"
+& $cli build --no-bundle @flags
+if ($LASTEXITCODE -ne 0) { Fail "Desktop build failed." }
 
-# --- Output ---------------------------------------------------------------
-Section "Output"
-$bundle = Join-Path $RepoRoot 'src-tauri\target\release\bundle'
-$installers = @()
-foreach ($sub in @('nsis', 'msi')) {
-  $dir = Join-Path $bundle $sub
-  if (Test-Path $dir) {
-    $installers += Get-ChildItem -Path $dir -Include *.exe, *.msi -File -Recurse -ErrorAction SilentlyContinue
+# ort-sys places the Windows runtime beside the executable. Tauri resources
+# must be named explicitly. Resolve them after the native build, so this also
+# works on a clean machine and with a custom CARGO_TARGET_DIR.
+$resources = @{}
+foreach ($name in @("onnxruntime.dll", "onnxruntime_providers_shared.dll", "DirectML.dll", "libiomp5md.dll")) {
+  $file = Join-Path $output $name
+  if (Test-Path -LiteralPath $file -PathType Leaf) {
+    $resources[$file.Replace('\', '/')] = $name
+    Ok "Including $name"
   }
 }
-if ($installers.Count -gt 0) {
-  foreach ($f in $installers) { Write-Host "  $($f.FullName)" -ForegroundColor Green }
-} else {
-  Warn "No installers found under $bundle - check the build output above."
+$bundle = @{createUpdaterArtifacts = $false}
+if ($resources.Count) { $bundle.resources = $resources }
+$config = Join-Path $output "keebye-unsigned-bundle.json"
+[IO.File]::WriteAllText($config, (@{bundle = $bundle} | ConvertTo-Json -Depth 5))
+Section "Creating NSIS and MSI installers"
+& $cli bundle @flags --config $config --bundles nsis,msi
+if ($LASTEXITCODE -ne 0) { Fail "Packaging failed." }
+
+foreach ($item in @("nsis\*.exe", "msi\*.msi")) {
+  $files = Get-ChildItem -Path (Join-Path $output "bundle\$item") -File
+  if (!$files) { Fail "The builder produced no $item installer." }
+  foreach ($file in $files) { Ok $file.FullName }
 }
-Write-Host "`nDone. The installer is UNSIGNED (SmartScreen will warn on first run)." -ForegroundColor Blue
+Write-Host "These local installers are unsigned." -ForegroundColor DarkGray
