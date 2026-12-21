@@ -20,7 +20,7 @@ export interface CustomHotkey {
 }
 
 /** Must match `ACCEPTED_FACTORY_MODIFIERS` in src-tauri/src/settings.rs. */
-export type FactoryModifier = "Option" | "Control" | "Shift";
+export type FactoryModifier = "Option" | "Control" | "Shift" | "RightOption" | "RightShift";
 
 export interface Settings {
   hotkey: Hotkey;

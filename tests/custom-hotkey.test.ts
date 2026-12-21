@@ -30,6 +30,22 @@ async function setup() {
 }
 
 describe("custom shortcut recorder", () => {
+  it("labels the assistant chord by physical side on a Mac", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+    const { module } = await setup();
+    expect(module.factoryShortcut({ hotkey: "RightCmd", factory_modifier: "RightOption" })).toBe("Right ⌥ + Right ⌘");
+    expect(module.factoryShortcut({ hotkey: "RightCmd", factory_modifier: "Option" })).toBe("⌥ Option + Right ⌘");
+  });
+
+  it("labels the Windows keys used by the native hook in every preset", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    const { module } = await setup();
+    expect(module.factoryShortcut({ hotkey: "Fn", factory_modifier: "RightShift" })).toBe("Right Shift + Right Ctrl");
+    expect((["LeftCmd", "RightCmd", "LeftOption", "RightOption"] as const).map(hotkey => module.formatHotkey({ hotkey })))
+      .toEqual(["Left Win", "Right Win", "Left Alt", "Right Alt"]);
+    expect(module.factoryShortcut({ hotkey: "RightCmd", factory_modifier: "Option" })).toBe("Left Alt + Right Win");
+  });
+
   it("accepts modified physical keys but not plain typing, Shift-only or Escape", async () => {
     const { module } = await setup();
     const event = { code: "KeyK", ctrlKey: true, altKey: false, shiftKey: true, metaKey: false };

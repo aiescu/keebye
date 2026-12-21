@@ -3,22 +3,29 @@ import { listen } from "@tauri-apps/api/event";
 import type { CustomHotkey, Settings } from "./settings-types";
 import { uiError } from "./ui-error";
 
-const isWindows = () => typeof navigator !== "undefined" && /Windows|Win32|Win64/.test(navigator.userAgent);
-const presets: Record<string, string> = { Fn: "Fn", LeftCmd: "Left ⌘", RightCmd: "Right ⌘", LeftOption: "Left ⌥", RightOption: "Right ⌥" };
+export const isWindows = () => typeof navigator !== "undefined" && /Windows|Win32|Win64/.test(navigator.userAgent);
+const macKeys: Record<string, string> = { Fn: "Fn", LeftCmd: "Left ⌘", RightCmd: "Right ⌘", LeftOption: "Left ⌥", RightOption: "Right ⌥" };
+const windowsKeys: Record<string, string> = { Fn: "Right Ctrl", LeftCmd: "Left Win", RightCmd: "Right Win", LeftOption: "Left Alt", RightOption: "Right Alt" };
 export function formatCustomHotkey(key: CustomHotkey): string {
   const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.userAgent);
   const code = key.code.replace(/^Key|^Digit/, "");
   return [key.ctrl && (mac ? "⌃" : "Ctrl"), key.alt && (mac ? "⌥" : isWindows() ? "Left Alt" : "Alt"), key.shift && (mac ? "⇧" : "Shift"), key.meta && (mac ? "⌘" : "Win"), code].filter(Boolean).join(" + ");
 }
 export function formatHotkey(settings: Pick<Settings, "hotkey" | "custom_hotkey">): string {
+  const presets = isWindows() ? windowsKeys : macKeys;
   return settings.hotkey === "Custom" ? (settings.custom_hotkey ? formatCustomHotkey(settings.custom_hotkey) : "Custom shortcut") : presets[settings.hotkey] ?? settings.hotkey;
 }
-const FACTORY_MODIFIER: Record<Settings["factory_modifier"], string> = { Option: "⌥ Option", Control: "⌃ Control", Shift: "⇧ Shift" };
-/** The keys of the AI Factory gesture, e.g. ["⌥ Option", "Right ⌘"]. */
+const macModifiers: Record<Settings["factory_modifier"], string> = {
+  Option: "⌥ Option", Control: "⌃ Control", Shift: "⇧ Shift", RightOption: "Right ⌥", RightShift: "Right ⇧",
+};
+const windowsModifiers: Record<Settings["factory_modifier"], string> = {
+  Option: "Left Alt", Control: "Ctrl", Shift: "Shift", RightOption: "Right Alt", RightShift: "Right Shift",
+};
+/** Physical keys to hold for an assistant request, modifier first. */
 export function factoryKeys(settings: Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifier">): [string, string] {
-  return [FACTORY_MODIFIER[settings.factory_modifier] ?? settings.factory_modifier, formatHotkey(settings)];
+  const modifiers = isWindows() ? windowsModifiers : macModifiers;
+  return [modifiers[settings.factory_modifier] ?? settings.factory_modifier, formatHotkey(settings)];
 }
-/** The AI Factory gesture in words, e.g. "⌥ Option + Right ⌘". */
 export function factoryShortcut(settings: Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifier">): string {
   return factoryKeys(settings).join(" + ");
 }
