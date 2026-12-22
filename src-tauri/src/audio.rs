@@ -1757,7 +1757,11 @@ mod tests {
         let mut capture = pending_press(check, opened);
         capture.delivering = Arc::default();
         ready.send(Ok(())).unwrap();
-        thread::spawn(move || answers.iter().for_each(|answer| answer.send(true).unwrap()));
+        thread::spawn(move || {
+            for answer in answers {
+                let _ = answer.send(true);
+            }
+        });
 
         // The device was opened and started, but nothing comes from it yet.
         let silent = capture.ensure_current(Instant::now() + Duration::from_millis(100));
@@ -1791,6 +1795,7 @@ mod tests {
                     ready.send(Ok(())).unwrap();
                 }
                 let ending = Arc::clone(&gate);
+                let (returned, start) = mpsc::channel::<()>();
                 let user = thread::spawn(move || {
                     let answer =
                         (stage > 0).then(|| answers.recv_timeout(Duration::from_secs(2)).unwrap());
@@ -1799,13 +1804,14 @@ mod tests {
                     }
                     thread::sleep(Duration::from_millis(50));
                     end(&ending);
-                    // Leave an unanswered request open while the start ends.
-                    thread::sleep(Duration::from_millis(100));
+                    // Leave an unanswered request open until the start returns.
+                    let _ = start.recv();
                 });
                 let started = Instant::now();
                 let check = capture.ensure_current(started + OPEN_PATIENCE).unwrap();
                 assert_eq!(check, StreamCheck::Ended, "stage {stage}");
                 assert!(started.elapsed() < OPEN_PATIENCE / 2);
+                drop(returned);
                 user.join().unwrap();
                 assert!(!gate.open(), "an ended gesture started recording");
             }
