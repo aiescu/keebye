@@ -61,8 +61,7 @@ test("Insights shows four stat cards from insights_stats", async () => {
   expect(el("insights-dictations").textContent).toBe("321");
   expect(el("insights-streak").textContent).toBe("5 days");
   expect(el("insights-streak-longest").textContent).toBe("Longest: 12 days");
-  expect(el("panel-insights").textContent).toContain("Calculated on this device.");
-  expect(el("insights-heat-note").textContent).toBe("Last 30 days are kept on this device.");
+  expect([...document.querySelectorAll("#panel-insights .foot-note")].map(note => note.textContent)).toEqual(["Last 30 days are kept on this device."]);
 });
 
 test("the heatmap shows the 30 days history keeps, aligned to weekdays, in four green intensities", async () => {
