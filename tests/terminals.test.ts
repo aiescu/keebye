@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FakeTerminals } from "./fake-terminals";
 import { made } from "./fake-xterm";
+import { lostClicks } from "./first-click";
 import { quitText } from "../src/terminal-quit";
 
 const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: new Map<string, (e: { payload: unknown }) => void>(), emitted: [] as string[], window: {} as Record<string, any>, openUrl: undefined as any, grid: { cols: 80, rows: 24 } }));
@@ -44,6 +45,7 @@ async function start(size: [number, number] = [1280, 800]) {
   document.documentElement.innerHTML = readFileSync("terminals.html", "utf8").replace(/^[\s\S]*?<html[^>]*>/, "");
   vi.resetModules();
   // Listeners of an earlier page would answer the keys of this one.
+  for (const undo of dispose) undo();
   const added: typeof dispose = [];
   for (const target of [window, document]) {
     const add = target.addEventListener.bind(target);
@@ -623,4 +625,50 @@ test("every control has a name and a longer text to point at", async () => {
     if (!control.textContent!.trim()) expect(control.dataset.hover, control.outerHTML).toBeTruthy();
     expect((control.dataset.hover ?? "").length).toBeLessThanOrEqual(90);
   }
+});
+
+// Clicking a window that is not in front focuses it between press and release, and every second something may have changed.
+const waits = () => ({ plan: { keepGoing: true, repeat: null }, phase: { state: "waiting" as const, until: Date.now() / 1000 + 3600 } });
+test.each<[string, number, [number, number], () => Promise<unknown>]>([
+  ["nothing open", 0, [1280, 800], async () => {}],
+  ["one terminal", 1, [1280, 800], async () => {}],
+  ["four", 4, [1280, 800], async () => {}],
+  ["nine", 9, [1280, 800], async () => {}],
+  ["tabs", 4, [460, 420], async () => { expect(all(".term-tab")).toHaveLength(4); }],
+  ["the sheet for a new one", 4, [1280, 800], () => cmd("t")],
+  ["the sheet for several", 4, [1280, 800], () => click("#send-open")],
+  ["the panel of one that waits", 4, [1280, 800], () => click(panes()[3].querySelector<HTMLElement>("[aria-haspopup=dialog]")!)],
+  ["the menu", 4, [1280, 800], () => click(panes()[0].querySelector<HTMLElement>("[aria-haspopup=menu]")!)],
+  ["the question whether to end one", 4, [1280, 800], async () => { await click(button(panes()[0], "Close terminal")); expect($(".pane-ask")).not.toBeNull(); }],
+  ["one that has ended", 4, [1280, 800], async () => { app.exit("t1", 1); await settle(1100); expect($(".pane-ended")).not.toBeNull(); }],
+  ["the question before quitting", 4, [1280, 800], () => chooseQuit(1)],
+])("no click is lost when the window comes to the front or a second passes, with %s", async (_, count, size, prepare) => {
+  for (let i = 0; i < count; i++) app.add(i === 2 ? { phase: { state: "needsYou" } } : i === 3 ? waits() : { agent: i % 2 ? "codex" : "claude" });
+  await start(size);
+  await prepare();
+  expect(await lostClicks(async () => { window.dispatchEvent(new Event("focus")); await settle(200); })).toEqual([]);
+  expect(await lostClicks(() => settle(3000))).toEqual([]);
+  expect(await lostClicks(async () => { bridge.listeners.get("terminals-changed")!({ payload: null }); await settle(200); })).toEqual([]);
+});
+
+test("a pressed button keeps its words until it is let go", async () => {
+  for (let i = 0; i < 3; i++) app.add(i ? {} : { phase: { state: "needsYou" } });
+  await start();
+  const needs = $("#term-needs"), change = async () => { app.terminals[1].phase = { state: "needsYou" }; app.changed(); await settle(1200); };
+  expect(await lostClicks(change, needs)).toEqual([]);
+  expect(needs.textContent).toBe("1 needs you");
+  await settle(100);
+  expect(needs.textContent).toBe("2 need you");
+});
+
+test("tabs that someone has scrolled stay there while the time goes on", async () => {
+  const seen = HTMLElement.prototype.scrollIntoView = vi.fn();
+  for (let i = 0; i < 9; i++) app.add();
+  await start([460, 420]);
+  expect(seen).toHaveBeenCalled();
+  seen.mockClear();
+  await settle(5000);
+  expect(seen).not.toHaveBeenCalled();
+  await cmd("9");
+  expect(seen.mock.contexts).toEqual([all(".term-tab")[8]]);
 });

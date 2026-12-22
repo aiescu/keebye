@@ -17,6 +17,7 @@ import { inTurn, type Output } from "./terminal-view";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 import { preventHeldActivation } from "./activation";
+import { afterPress, released } from "./press";
 import { wireHover } from "./hover";
 import { wireThemeChange } from "./motion";
 
@@ -144,6 +145,8 @@ function show(pane: Pane): void {
 }
 
 const tabs = new Map<Pane, HTMLButtonElement>();
+/** The terminal whose tab was last brought into view. */
+let followed: Pane | null = null;
 
 /** With some terminals out of sight, a strip leads to each of them. */
 function drawStrip(on: boolean): void {
@@ -168,7 +171,8 @@ function drawStrip(on: boolean): void {
     else tab.removeAttribute("aria-current");
     tab.toggleAttribute("data-visible", i >= range[0] && i < range[1]);
   });
-  tabs.get(current!)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  // Only when it changes: someone may have scrolled the strip to press another tab.
+  if (followed !== current) tabs.get((followed = current)!)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
 
 /** Small pictures of the layouts that would change something. */
@@ -437,6 +441,7 @@ async function refreshList(): Promise<void> {
     asked = false;
     try {
       const list = await calls.list();
+      await released();
       if (opening) { asked = true; break; }
       take(list);
     } catch (error) { notice(uiError(error)); }
@@ -601,6 +606,6 @@ async function start(): Promise<void> {
     notice("These terminals kept running while the window was closed. Quitting Keebye ends them.");
   }
   current?.focus();
-  setInterval(tick, 1000);
+  setInterval(() => afterPress(tick), 1000);
 }
 void start();
