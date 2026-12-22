@@ -1263,6 +1263,8 @@ pub fn spoken_shell(text: &str) -> String {
     // The next word is glued onto the last token instead of starting a new one.
     let mut glue_next = false;
     let mut in_quote = false;
+    // A sentence ended inside a name to delete: "dist slash. Make build".
+    let mut last_name = false;
     let mut i = 0;
     while i < words.len() {
         let w = words[i].to_ascii_lowercase();
@@ -1287,8 +1289,15 @@ pub fn spoken_shell(text: &str) -> String {
                 _ => false,
             };
         let quoted = in_quote;
-        let starts_command =
-            command == out.len() && !w.starts_with('-') || (i > 0 && closes[i - 1]);
+        let sentence = i > 0 && closes[i - 1];
+        let starts_command = command == out.len() && !w.starts_with('-') || sentence;
+        // "Rm dash rf dist. Make build.": what follows the sentence is a
+        // command, not another name to delete.
+        let deletes = matches!(&out[acts..], [name, names @ ..]
+            if matches!(name.as_str(), "clean" | "restore" | "rm" | "rmdir" | "trash")
+                && names.iter().any(|t| !t.starts_with('-')));
+        last_name |= sentence && deletes && glue_next;
+        let closed = sentence && deletes || last_name;
 
         let dash = |w: &str| w == "minus" || spoken_dash(w);
         let dashes = match dash(&w) && next.as_deref().is_some_and(dash) {
@@ -1501,8 +1510,12 @@ pub fn spoken_shell(text: &str) -> String {
                     None => words[i].clone(),
                 }
             } else if starts_command && !glue_next {
-                // After an option a full stop is only a pause: "Rm dash rf. App".
-                if !out.last().is_some_and(|t| t.starts_with('-')) {
+                // After an option and before the first name a full stop is
+                // only a pause: "Rm dash rf. App", "Rm. App".
+                let pause = out.last().is_some_and(|t| t.starts_with('-'))
+                    || matches!(&out[acts..], [name, ..] if FILE_COMMANDS.contains(&name.as_str()))
+                        && starts_argument(&out[acts..], acts == 0);
+                if closed || !pause {
                     command = out.len() + usize::from(w == "sudo");
                 }
                 if words[i].contains('/') {
@@ -1532,8 +1545,15 @@ pub fn spoken_shell(text: &str) -> String {
                 last.push(' ');
                 last.push_str(&symbol);
             }
+            Some(last) if closed && !operator && !symbol.starts_with('-') => {
+                last.push(';');
+                last_name = false;
+                command = command.max(out.len());
+                out.push(symbol);
+            }
             _ => out.push(symbol),
         }
+        last_name &= !operator;
         glue_next = matches!(glue, Glue::Both | Glue::Next);
         i += used;
     }
@@ -2435,6 +2455,56 @@ mod tests {
             ("git checkout main star dot md", "git checkout main *.md"),
             ("git checkout main dash f", "git checkout main -f"),
             ("make clean dash j 4", "make clean -j 4"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn a_sentence_after_a_name_is_not_deleted_with_it() {
+        for (spoken, command) in [
+            ("Rm dash rf dist. Make build.", "rm -rf dist; make build"),
+            (
+                "Sudo rm dash rf dist. Sudo make install.",
+                "sudo rm -rf dist; sudo make install",
+            ),
+            (
+                "ssh prod rm dash rf app. Dot slash deploy dot sh.",
+                "ssh prod rm -rf app; ./deploy.sh",
+            ),
+            ("Rm build dash rf. Make dist.", "rm build -rf; make dist"),
+            (
+                "Git clean dash fd dist. Make build.",
+                "git clean -fd dist; make build",
+            ),
+            (
+                "Rm dash rf quote my folder unquote. Rm app dash 2.",
+                "rm -rf \"my folder\"; rm app-2",
+            ),
+            // A pause in the name or a new sentence: one name more at most.
+            ("Rm dash rf src slash. App dash 2.", "rm -rf src/App-2"),
+            (
+                "Rm dash rf dist slash. Npm run build.",
+                "rm -rf dist/Npm; run build",
+            ),
+            // The name or the command goes on.
+            ("Rm dash rf dist. Slash build.", "rm -rf dist/build"),
+            ("Rm dash rf app. Dash 2 docs.", "rm -rf app-2 docs"),
+            ("Rm dash. Rf app dash 2 docs.", "rm -rf app-2 docs"),
+            ("Rm dash rf dist. Dash 2.", "rm -rf dist-2"),
+            ("Rm dash rf dist. Star.", "rm -rf dist*"),
+            ("Rm build. Dash rf.", "rm build -rf"),
+            (
+                "Rm dash rf dist. And and npm run build.",
+                "rm -rf dist && npm run build",
+            ),
+            // Before the first name it is only a pause.
+            ("Rm. Build dash 2.", "rm build-2"),
+            ("Git restore. App dash 2.", "git restore app-2"),
+            ("Chmod 755. App dash 2.", "chmod 755 app-2"),
+            // Any other command may be spoken with pauses.
+            ("Npm run. Build.", "npm run build"),
+            ("Cp a dot txt. B dot txt.", "cp a.txt b.txt"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
