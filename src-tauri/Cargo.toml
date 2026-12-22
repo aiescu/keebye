@@ -102,6 +102,8 @@ tokio = { version = "1", features = ["time", "net", "rt", "sync"] }
 axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "json"] }
 # UTF-8 streaming detokenizer for llama-cpp-2's non-deprecated token_to_piece.
 encoding_rs = "0.8"
+# Runs the programs in Factory's terminals: openpty on macOS, ConPTY on Windows.
+portable-pty = "0.9"
 
 [dev-dependencies]
 hound = "3"
