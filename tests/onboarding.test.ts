@@ -1631,6 +1631,23 @@ describe("setup and downloads", () => {
     expect(calls).not.toContain("start_llm_download");
   });
 
+  it("ignores an earlier cleanup check after a failed attempt is retried", async () => {
+    backend.polish_mode = "local_llm";
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    await resume();
+    let finish!: () => void;
+    overrides.llm_model_status = () => new Promise(resolve => { finish = () => resolve({ status: "error" }); });
+    const retry = $('[data-model="cleanup"] .dl-retry');
+    retry.click(); await settle();
+    events["model-download-error"]({ payload: { model: "local_llm", message: "Disk full" } });
+    expect(retry.hidden).toBe(false);
+    delete overrides.llm_model_status;
+    retry.click(); await settle();
+    expect(calls.filter(c => c === "start_llm_download")).toHaveLength(1);
+    finish(); await settle();
+    expect(calls.filter(c => c === "start_llm_download")).toHaveLength(1);
+  });
+
   it("replaces a stale Downloads plan when the selected engine or access changes there", async () => {
     backend.polish_mode = "local_llm";
     overrides.effective_model_status = () => ({ status: "error", model: backend.stt_engine });
@@ -2302,6 +2319,107 @@ describe("shortcut saves", () => {
 });
 
 describe("done", () => {
+  const engine = "parakeet_int8_202612";
+  const account = { authenticated: true, session_revision: 0, capabilities: { localLlm: true } };
+
+  async function queueCleanup() {
+    perms = { microphone: true, accessibility: true };
+    backend.stt_engine = engine; backend.onboarding_step = 4;
+    overrides.auth_get_state = () => account;
+    overrides.effective_model_status = () => ({ status: "error", model: engine });
+    overrides.start_effective_model_download = () => {
+      overrides.effective_model_status = () => ({ status: "downloading", model: engine });
+    };
+    await boot();
+    $("#setup-cleanup").click();
+    await clickNext();
+    events["settings-changed"]({ payload: null }); await settle();
+    expect($('[data-model="cleanup"]').dataset.state).toBe("waiting");
+    await clickNext(); await clickNext();
+    expect(visibleStep()).toBe("done");
+    expect(calls).not.toContain("start_llm_download");
+  }
+
+  it.each(["before", "during", "after"])("waits for one cleanup request even if speech finishes %s dashboard handoff", async timing => {
+    await queueCleanup();
+    let accept!: () => void;
+    overrides.start_llm_download = () => new Promise<void>(resolve => { accept = resolve; });
+    const finishSpeech = () => events["model-download-done"]({ payload: { model: engine } });
+    if (timing === "before") { finishSpeech(); await settle(); }
+    await clickNext();
+    if (timing === "during") { finishSpeech(); await settle(); }
+    expect(ipc.invoke).toHaveBeenCalledWith("start_llm_download", { expectedSessionRevision: 0, expectedEngine: engine });
+    expect(next().disabled).toBe(true);
+    expect(calls).not.toContain("open_dashboard");
+    expect(ipc.close).not.toHaveBeenCalled();
+    await clickNext();
+    accept(); await settle();
+    expect(calls).toContain("open_dashboard");
+    expect(ipc.close).toHaveBeenCalledOnce();
+    if (timing === "after") { finishSpeech(); await settle(); }
+    expect(calls.filter(c => c === "start_llm_download")).toHaveLength(1);
+  });
+
+  it.each(["ready", "downloading", "account", "pro", "verification", "polish", "engine", "effective"])(
+    "skips a stale or unnecessary cleanup handoff after a change to %s", async change => {
+      await queueCleanup();
+      if (change === "ready" || change === "downloading") overrides.llm_model_status = () => ({ status: change });
+      if (change === "account") overrides.auth_get_state = () => ({ ...account, session_revision: 1 });
+      if (change === "pro") overrides.auth_get_state = () => ({ ...account, capabilities: { localLlm: false } });
+      if (change === "verification") overrides.auth_get_state = () => ({ ...account, premium_verification_required: true });
+      if (change === "polish") backend.polish_mode = "rule_based";
+      if (change === "engine") backend.stt_engine = "native";
+      if (change === "effective") overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
+      await clickNext();
+      expect(ipc.close).toHaveBeenCalledOnce();
+      events["model-download-done"]({ payload: { model: engine } }); await settle();
+      expect(calls).not.toContain("start_llm_download");
+    });
+
+  it("cancels a pending cleanup handoff when a newer notification withdraws Pro", async () => {
+    await queueCleanup();
+    let resolve!: () => void;
+    overrides.llm_model_status = () => new Promise(finish => { resolve = () => finish({ status: "error" }); });
+    await clickNext();
+    expect(ipc.close).not.toHaveBeenCalled();
+    events["auth-state-changed"]({ payload: { ...account, capabilities: { localLlm: false } } });
+    resolve(); await settle();
+    expect(calls).not.toContain("start_llm_download");
+    expect(ipc.close).toHaveBeenCalledOnce();
+  });
+
+  it("does not turn a saved polish setting into download consent on dashboard handoff", async () => {
+    perms = { microphone: true, accessibility: true };
+    backend.onboarding_step = 5; backend.polish_mode = "local_llm";
+    await boot();
+    await clickNext(); await clickNext(); await clickNext();
+    expect(calls).not.toContain("start_llm_download");
+    expect(ipc.close).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a rejected cleanup request recoverable without silently retrying on Open dashboard", async () => {
+    await queueCleanup();
+    overrides.start_llm_download = () => { throw "Unavailable"; };
+    await clickNext();
+    expect(ipc.close).not.toHaveBeenCalled();
+    expect($("#ob-note").textContent).toMatch(/polish.*Settings.*Speech/);
+    expect(next().disabled || $<HTMLButtonElement>("#ob-back").disabled).toBe(false);
+    await clickNext();
+    expect(calls.filter(c => c === "start_llm_download")).toHaveLength(1);
+    expect(ipc.close).toHaveBeenCalledOnce();
+  });
+
+  it("never resubmits an accepted download when the dashboard fails to open", async () => {
+    await queueCleanup();
+    overrides.open_dashboard = () => { throw "Not yet"; };
+    await clickNext();
+    expect(ipc.close).not.toHaveBeenCalled();
+    delete overrides.open_dashboard;
+    await clickNext();
+    expect(calls.filter(c => c === "start_llm_download")).toHaveLength(1);
+    expect(ipc.close).toHaveBeenCalledOnce();
+  });
+
   it("locks navigation during handoff and lets the user retry a failed dashboard open", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 7;
     let fail!: (e: string) => void;

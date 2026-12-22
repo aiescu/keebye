@@ -817,7 +817,10 @@ interface SetupAuth {
   authenticated?: boolean;
   user?: { email: string } | null;
   capabilities?: { localLlm?: boolean; cloudStt?: boolean };
+  premium_verification_required?: boolean;
 }
+const canUsePolish = (auth: SetupAuth): boolean =>
+  Boolean(auth.authenticated && auth.capabilities?.localLlm && !auth.premium_verification_required);
 let accountRevision = -1;
 function accountOf(auth: SetupAuth): string | undefined {
   if (auth.session_revision !== undefined) accountRevision = Math.max(accountRevision, auth.session_revision);
@@ -918,7 +921,7 @@ async function loadSetup(event?: typeof setupEvents[number], account?: SetupAuth
       cores: typeof raw?.cores === "number" ? raw.cores : null,
       recommended,
     },
-    localLlm: Boolean(auth?.authenticated && auth.capabilities?.localLlm),
+    localLlm: canUsePolish(auth),
     cloudStt: Boolean(auth?.authenticated && auth.capabilities?.cloudStt)
       && !(dict.model === "cloud" && dict.status === "error"),
     dictModel: knownEngine(dict.model) ?? savedEngine(),
@@ -1092,6 +1095,7 @@ interface Download {
   message?: string;
   issue?: string;
   meter?: RateMeter;
+  accepting?: Promise<void>;
 }
 interface ProgressPayload { pct?: number; bytes?: number; total?: number; model?: string; done?: boolean }
 
@@ -1330,43 +1334,66 @@ function renderDownload(item: Download): void {
   }
 }
 
-async function startNext(): Promise<void> {
+function startNext(): void {
   if (active && active.state === "downloading") return;
   active = downloads.find(item => item.state === "waiting") ?? null;
-  if (!active) return;
-  const item = active;
+  if (active) startDownload(active);
+}
+
+// Only a deliberate Download or Retry creates a waiting row. Share its native
+// acknowledgement if setup finishes while that request is already in flight.
+function startDownload(item: Download): Promise<void> | undefined {
+  if (item.state !== "waiting") return item.accepting;
   ++progressRevision;
   item.state = "downloading";
+  active ??= item;
   renderDownload(item);
+  // Retry reuses the row. Only the current attempt may start or fail it.
+  let accepting: Promise<void>;
+  const isCurrent = () => item.accepting === accepting && downloads.includes(item) && item.state === "downloading";
+  accepting = requestDownload(item, isCurrent).finally(() => {
+    if (item.accepting === accepting) item.accepting = undefined;
+  });
+  item.accepting = accepting;
+  return accepting;
+}
+
+async function requestDownload(item: Download, isCurrent: () => boolean): Promise<void> {
   try {
     if (item.id === "dictation") {
       await invoke("start_effective_model_download", { model: item.model });
     } else {
       // Speech downloads can take minutes. Recheck the request even when the
       // user has already moved on to Practice, where no plan is re-rendered.
-      const [auth, settings, dict] = await Promise.all([
-        invoke<SetupAuth>("auth_get_state"), invoke<Settings>("get_settings"),
-        invoke<ModelStatus>("effective_model_status"),
+      const [auth, dict, llm] = await Promise.all([
+        invoke<SetupAuth>("auth_get_state"), invoke<ModelStatus>("effective_model_status"),
+        invoke<ModelStatus>("llm_model_status"),
       ]);
-      if (item !== active) return;
-      if (!auth.authenticated || !auth.capabilities?.localLlm || !samePlan(accountOf(auth), settings)
+      const settings = await invoke<Settings>("get_settings");
+      if (!isCurrent()) return;
+      if (!canUsePolish(auth) || !samePlan(accountOf(auth), settings)
           || settings.polish_mode !== "local_llm" || (dict.model && dict.model !== downloads[0]?.model)) {
         item.state = "missing";
-        active = null;
+        if (active === item) active = null;
         renderDownload(item);
         if (STEPS[step] === "download") void planFromStatus();
         return;
       }
-      await invoke("start_llm_download");
+      if (llm.status === "ready") { finishActive("ready", { model: item.model }); return; }
+      if (llm.status === "downloading") return;
+      if (llm.status !== "error" && llm.status !== "missing") throw new Error("Couldn’t check local AI polish. Try again.");
+      const expected = auth.session_revision === undefined ? undefined
+        : { expectedSessionRevision: auth.session_revision, expectedEngine: settings.stt_engine };
+      await invoke("start_llm_download", expected);
     }
   } catch (e) {
-    if (item !== active) return;
+    if (!isCurrent()) return;
     item.state = "error"; item.message = uiError(e);
     if (item.id === "dictation") item.issue = speechIssue({ status: "error", message: item.message });
     renderDownload(item);
     void showSpeechReadiness();
-    active = null;
-    void startNext();
+    active = downloads.find(entry => entry.state === "downloading") ?? null;
+    startNext();
   }
 }
 
@@ -1435,7 +1462,7 @@ function finishActive(state: "ready" | "error", payload: { model?: string; messa
   }
   renderDownload(item);
   active = downloads.find(entry => entry.state === "downloading") ?? null;
-  void startNext();
+  startNext();
 }
 
 async function catchUp(): Promise<void> {
@@ -1490,7 +1517,7 @@ async function planFromStatus(external = false, account?: SetupAuth): Promise<vo
       : unsupported(engine) ? "error" : engine === "native" ? "ready" : observedState(dict),
     pct: dict.status === "downloading" ? dict.pct : undefined,
   }];
-  if (auth.authenticated && auth.capabilities?.localLlm && settings?.polish_mode === "local_llm") {
+  if (canUsePolish(auth) && settings?.polish_mode === "local_llm") {
     list.push({ id: "cleanup", model: "local_llm", title: "Cleanup", name: "Local AI polish",
       size: LLM_SIZE_MB * MB, state: observedState(llm), pct: llm.pct });
   }
@@ -1552,6 +1579,10 @@ async function listenDownloads(): Promise<void> {
             if (account.session_revision < accountRevision) return;
             accountRevision = account.session_revision;
           }
+          // A delayed account read cannot revive consent after access changed,
+          // even if the same signed-in session later regains Pro.
+          if (account && downloads.some(item => item.id === "cleanup")
+              && (!canUsePolish(account) || accountOf(account) !== plan.account)) plan = {};
           if (STEPS[step] === "setup" && (name === "auth-state-changed" || !savingSetup)) void loadSetup(name, account);
           if (STEPS[step] === "download" && name !== "model-status") void planFromStatus(true, account);
           void showSpeechReadiness();
@@ -1574,6 +1605,17 @@ function wireDone(): void {
       backBtn.disabled = finishing = true; renderNav();
       try {
         if (!await saveChange(s => { s.onboarding_done = true; })) return;
+        // Closing this webview ends its speech completion listener. Hand off
+        // only the approved queue entry, without waiting for either transfer.
+        const cleanup = downloads.find(item => item.id === "cleanup");
+        const accepting = cleanup && startDownload(cleanup);
+        if (accepting) {
+          await accepting;
+          if (cleanup.state === "error") {
+            note("Local AI polish couldn’t start. Retry in Settings → Speech. Choose Open dashboard again to continue.");
+            return;
+          }
+        }
         try { await invoke("open_dashboard"); }
         catch (e) {
           note(`Setup saved. Could not open the dashboard. ${uiError(e)} Try again.`);
