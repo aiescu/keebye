@@ -413,6 +413,11 @@ impl Autonomy {
         let done = self.worked.is_some() && seen.quiet_ms >= DONE_MS;
         let stopped_early = view.limit.is_some() || view.wrapping_up;
         if done && view.prompt && !stopped_early && self.may_send(seen) {
+            if view.asks && self.repeats_left() {
+                // The next prompt would be read as the answer.
+                self.phase = Phase::NeedsYou;
+                return Act::Nothing;
+            }
             return self.finish();
         }
         Act::Nothing
@@ -507,6 +512,11 @@ impl Autonomy {
         let typed = self.typed.is_some_and(|at| self.time - at < AFTER_TYPING);
         let woke = self.woke.is_some_and(|at| self.time - at < AFTER_RESET);
         !seen.drafting && !typed && !woke
+    }
+
+    fn repeats_left(&self) -> bool {
+        let repeat = self.plan.repeat.as_ref();
+        repeat.is_some_and(|repeat| self.repeats < repeat.times.min(MOST_REPEATS))
     }
 
     fn finish(&mut self) -> Act {
@@ -1052,6 +1062,8 @@ struct View {
     prompt: bool,
     /// A prompt that was sent is still to be seen.
     sent: bool,
+    /// The agent's last words ask something.
+    asks: bool,
     limit: Option<Limit>,
     /// The agent is ending its work before a limit.
     wrapping_up: bool,
@@ -1070,6 +1082,7 @@ impl View {
             working: WORKING.iter().any(|sign| all.contains(sign)),
             prompt: !question && prompt_at(agent, part).is_some(),
             sent: !question && has_sent_prompt(agent, &rows),
+            asks: prompt_at(agent, part).is_some_and(|at| ends_with_question(&part[..at])),
             question,
             interrupted: part
                 .iter()
@@ -1099,6 +1112,19 @@ fn prompt_at(agent: Agent, rows: &[Row]) -> Option<usize> {
     let last = agent == Agent::Codex && rows.len() - at <= 3;
     (rows[at].text.is_empty() || rows[at].framed || last).then_some(at)
 }
+
+/// Whether something is asked in the last rows an agent wrote. Options or a
+/// remark may follow it.
+fn ends_with_question(said: &[Row]) -> bool {
+    let end = &said[said.len().saturating_sub(QUESTION_ROWS)..];
+    let mut words = end.iter().flat_map(|row| row.text.split_whitespace());
+    words.any(|word| {
+        word.trim_end_matches(['*', ')', '"', '”', '_'])
+            .ends_with('?')
+    })
+}
+
+const QUESTION_ROWS: usize = 8;
 
 fn has_sent_prompt(agent: Agent, rows: &[Row]) -> bool {
     let open = prompt_at(agent, rows);
@@ -1749,6 +1775,35 @@ mod tests {
         ] {
             let screen = claude(text).replace("     ●", "●");
             assert_eq!(phase_of(&screen, 60_000), Phase::Watching, "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_question_in_words_is_not_answered_with_the_next_repeat() {
+        for (said, sends) in [
+            ("● Should I delete the old table?", false),
+            (
+                "● Which one do you want?\n\n  - Keep both\n  - Drop the old one",
+                false,
+            ),
+            (
+                "● **Should I delete it?**\n\n✻ Brewed for 3s · done 12:08 AM",
+                false,
+            ),
+            ("● I fixed it. /check?name=joe works again.", true),
+            ("● Should I delete it?\n\n❯ yes\n\n● Deleted.", true),
+        ] {
+            let mut terminal = Terminal::new(repeating(2));
+            terminal.person("fix the login", 60);
+            terminal.print(said);
+            if !sends {
+                terminal.pass(HOUR);
+                assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou, "{said}");
+                // The person answers, and the repeats go on.
+                terminal.person("yes", 60);
+                terminal.print("● Done.");
+            }
+            assert_ne!(terminal.next_act().1, Act::Nothing, "{said}");
         }
     }
 
