@@ -2,6 +2,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, expect, test, vi } from "vitest";
 import { appLabel, targetIcon, terminalIcon } from "../src/app-icons";
+import { appName } from "../src/app-name";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -17,6 +18,22 @@ test("every supported app and command-line target resolves to local PNG artwork"
   }
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
   expect(terminalIcon().src).toMatch(/windows-terminal\.png$/);
+});
+
+test("history recognizes Mac bundles and case-insensitive Windows process names", () => {
+  for (const [bundle, file] of [
+    ["com.apple.mail", "mail"], ["com.apple.Notes", "notes"], ["com.apple.TextEdit", "textedit"],
+    ["com.todesktop.230313mixjtzuk3", "cursor"], ["com.github.wez.wezterm", "wezterm"],
+    ["net.kovidgoyal.kitty", "kitty"], ["org.alacritty", "alacritty"],
+    ["com.anthropic.claudefordesktop", "claude"], ["com.openai.codex", "chatgpt"],
+    ["CHatGPT.EXE", "chatgpt"], ["claude.exe", "claude"], ["chrome.exe", "chrome"],
+    ["C:\\Windows\\System32\\cmd.exe", "windows-terminal"], ["WindowsTerminal.exe", "windows-terminal"],
+    ["powershell.exe", "powershell"], ["pwsh.exe", "powershell"], ["Code.exe", "vscode"],
+  ]) {
+    const path = appLabel(appName(bundle)).querySelector("img")?.getAttribute("src");
+    expect(path, bundle).toBe("/icons/apps/" + file + ".png");
+    expect(readFileSync("public" + path).subarray(1, 4).toString()).toBe("PNG");
+  }
 });
 
 test("app names remain text and unknown names cannot select an external icon", () => {

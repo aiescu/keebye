@@ -4,13 +4,22 @@ const KNOWN_APPS: Record<string, string> = {
   "com.todesktop.230313mixjtzuk3": "Cursor", "dev.warp.warp-stable": "Warp", "com.mitchellh.ghostty": "Ghostty",
   "com.anthropic.claudefordesktop": "Claude", "com.openai.chat": "ChatGPT", "com.openai.codex": "ChatGPT",
   "notion.id": "Notion", "com.apple.safari": "Safari",
+  "com.apple.mail": "Mail", "com.apple.notes": "Notes", "com.apple.textedit": "TextEdit",
+  "com.github.wez.wezterm": "WezTerm", "net.kovidgoyal.kitty": "kitty",
+};
+const WINDOWS_SHELLS: Record<string, string> = {
+  cmd: "Command Prompt", powershell: "Windows PowerShell", pwsh: "PowerShell",
 };
 
 /** A short, readable app name for a macOS bundle id or Windows executable. */
 export function appName(bundle: string): string {
   const id = bundle.trim();
   if (!id) return "";
-  if (/\.exe$/i.test(id)) return id.slice(0, -4).split(/[\\/]/).pop() || id;
+  if (/\.exe$/i.test(id)) {
+    const name = id.slice(0, -4).split(/[\\/]/).pop() || id;
+    const shell = WINDOWS_SHELLS[name.toLowerCase()];
+    return typeof shell === "string" ? shell : name;
+  }
   const known = KNOWN_APPS[id.toLowerCase()];
   if (typeof known === "string") return known;
   const last = (id.split(".").pop() ?? id).replace(/[-_]+/g, " ").trim();

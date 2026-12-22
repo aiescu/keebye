@@ -1,4 +1,4 @@
-import { isWindows } from "./custom-hotkey";
+import { isWindows } from "./platform";
 import type { Destination } from "./factory-route";
 import type { TaskAgent } from "./settings-types";
 
@@ -6,6 +6,7 @@ import type { TaskAgent } from "./settings-types";
 // terminal or agent, but its label must never become a URL or HTML.
 const targets = {
   "ChatGPT": "chatgpt", "Claude": "claude", "Messages": "messages",
+  "Mail": "mail", "Notes": "notes", "TextEdit": "textedit", "Cursor": "cursor",
   "Chrome": "chrome", "Safari": "safari", "Slack": "slack", "Notion": "notion",
   "VS Code": "vscode", "Code": "vscode", "WindowsTerminal": "windows-terminal",
   "Terminal": "terminal", "iTerm2": "iterm", "Warp": "warp", "WezTerm": "wezterm",
@@ -16,6 +17,8 @@ const targets = {
   "opencode": "opencode", "Aider": "aider", "Amp": "amp", "Droid": "droid",
 } as const;
 type Icon = typeof targets[keyof typeof targets];
+// Windows can report the same executable with different capitalization.
+const files = new Map(Object.entries(targets).map(([name, file]) => [name.toLowerCase(), file]));
 
 export function appIcon(name: Icon): HTMLImageElement {
   const img = document.createElement("img");
@@ -45,9 +48,8 @@ export function destinationIcon(dest: Destination, agent?: TaskAgent): HTMLImage
 }
 
 function knownIcon(name: string): HTMLImageElement | undefined {
-  if (Object.prototype.hasOwnProperty.call(targets, name)) {
-    return appIcon(targets[name as keyof typeof targets]);
-  }
+  const file = files.get(name.toLowerCase());
+  if (file) return appIcon(file);
 }
 
 export function targetIcon(name: string, kind: "terminal" | "agent"): HTMLElement {

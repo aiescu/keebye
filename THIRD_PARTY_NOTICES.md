@@ -52,8 +52,10 @@ imply sponsorship or endorsement.
   from Google, rounded and outlined PNGs. The [Apache 2.0 license](public/icons/LICENSE-material.txt) is included.
 - The [ChatGPT](https://openai.com/brand/) icon belongs to OpenAI. The Claude
   icon belongs to Anthropic. ChatGPT, Claude, Chrome, iTerm2, Messages, Notion,
-  Safari, Slack, Terminal and Visual Studio Code use the 128 px representations
-  from their respective Mac app bundles.
+  Safari, Slack, Terminal, Mail, Notes, TextEdit and Visual Studio Code use the
+  128 px representations from their respective Mac app bundles.
+- [Cursor](https://cursor.com/brand) uses the [PNG app icon](https://cursor.com/marketing-static/apple-touch-icon-light.png)
+  from Cursor's website.
 - [Lobe Icons](https://github.com/lobehub/lobe-icons) supplies the Claude Code
   and Codex artwork under the [MIT license](public/icons/LICENSE-lobe.txt).
 - The [Windows Terminal icon](https://github.com/microsoft/terminal/blob/main/res/terminal/images/Square44x44Logo.targetsize-64.png)
