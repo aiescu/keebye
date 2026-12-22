@@ -22,12 +22,12 @@
 //! Release then waits for the last sentence or two, or for nothing. A panic or
 //! lost samples discard the preview. Only a same-language draft at the cursor
 //! may recover the remaining audio when the capture is incomplete. Translations,
-//! tasks and replies require an intact recording.
+//! tasks and replies require a complete recording.
 //!
-//! A recording whose first words only *may* be missing
+//! A complete recording whose first words only *may* be missing
 //! ([`CapturedAudio::start_in_doubt`]) is never thrown away. It goes where it
-//! was meant to go and the user is told. A reply then waits for their
-//! approval, and no key is pressed and no snippet expanded.
+//! was meant to go, and unless that is a plain dictation, the user is told. A
+//! reply waits for their approval. No key is pressed and no snippet expanded.
 //!
 //! Each look also gives the words heard so far, which go to [`Ui::preview`]
 //! for the pill to show. Nothing is inserted before release; the preview is

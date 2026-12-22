@@ -351,10 +351,16 @@ pub fn may_hold_a_word(clip: &[i16]) -> bool {
     above >= 8 || has_voice(clip)
 }
 
-/// Whether the first words are missing from a `recording` that `waited` for
+/// Whether the first words may be missing from a `recording` that `waited` for
 /// its microphone: what was said while the device was opening is lost, and a
 /// voice is under way as the recording begins, for at least 140 ms of the
-/// first 400 ms. A sentence that pauses right there is not noticed.
+/// first 400 ms. So it is in a whole sentence that began at once. A sentence
+/// that pauses right there is not noticed.
+///
+/// Digital zeros are left out, because no room is that quiet. A headset can
+/// send them while it is still connecting, and a noise gate while nobody
+/// speaks. The two look the same, so a gate leaves the start in doubt even
+/// after a pause.
 ///
 /// A voice rises a fifth of the way or more from the quietest tenth of the
 /// recording to its loudest 100 ms. A share of the speech level alone, as in
@@ -364,7 +370,11 @@ pub fn missed_the_start(waited: Duration, recording: &[i16]) -> bool {
     if waited <= RUNNING {
         return false;
     }
-    let levels: Vec<_> = recording.chunks(FRAME).map(rms).collect();
+    let levels: Vec<_> = recording
+        .chunks(FRAME)
+        .map(rms)
+        .filter(|&level| level > 0.0)
+        .collect();
     if levels.len() < MIN_FRAMES {
         return false;
     }
@@ -794,6 +804,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn digital_zeros_are_not_a_quiet_room() {
+        for ms in [30, 100, 310, 900] {
+            let zeros = vec![0; ms * 16];
+            // From a headset that is still connecting, with a pop or without.
+            for pop in [0.0, 0.02] {
+                let cut = audio(&[speech(pop), zeros.clone(), speech(0.6), pause(300)]);
+                assert!(missed_the_start(OPENED, &cut), "{ms} ms, {pop}");
+            }
+            // The room is heard before the first word.
+            let whole = audio(&[zeros.clone(), pause(400), speech(0.6), pause(300)]);
+            assert!(!missed_the_start(OPENED, &whole), "{ms} ms");
+            assert!(!missed_the_start(OPENED, &zeros), "{ms} ms");
+        }
+    }
+
     /// The samples of a recording in the app's test folder.
     fn recorded(wav: &[u8]) -> Vec<i16> {
         let header = wav.windows(4).position(|name| name == b"data").unwrap() + 8;
@@ -837,7 +863,8 @@ mod tests {
             for ms in (300..=700).step_by(100) {
                 let from = (740 - ms) * 16;
                 assert!(!missed(&room[from..]), "room after {ms} ms, {part}");
-                let before = with_hiss(&vec![0; ms * 16], 0.2 * part);
+                // No room is as quiet as digital zeros.
+                let before = with_hiss(&vec![0; ms * 16], 0.2 * part.max(0.01));
                 let clear = audio(&[before, clear.clone()]);
                 assert!(!missed(&clear), "clear after {ms} ms, {part}");
             }
@@ -845,7 +872,11 @@ mod tests {
                 assert!(missed(&room[ms * 16..]), "room from {ms} ms, {part}");
             }
             for ms in (0..2_000).step_by(100) {
-                assert!(missed(&clear[ms * 16..]), "clear from {ms} ms, {part}");
+                let clear = &clear[ms * 16..];
+                assert!(missed(clear), "clear from {ms} ms, {part}");
+                // A headset can send zeros while it is still connecting.
+                let late = audio(&[vec![0; 900 * 16], clear.to_vec()]);
+                assert!(missed(&late), "clear from {ms} ms after zeros, {part}");
             }
         }
     }
