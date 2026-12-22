@@ -68,6 +68,7 @@ Desktop drafts require a writable editor and a restorable clipboard. The Windows
 The [native Windows workflow](../.github/workflows/windows-client.yml) exercises the following on a disposable GitHub-hosted Windows machine.
 
 - Build the web UI, run its tests, and compile and test Rust code for x86-64 MSVC.
+- Run a local helper process that holds the standard error pipe open after the parent exits. Check that the job responds to its deadline and cancellation, and verify that the optional preview stores credentials separately.
 - Open hidden native controls to check editor and password properties, paste text and verify clipboard ownership. The clipboard test is opt-in and reserved for the disposable runner.
 - Download and verify both Parakeet exports and Canary, including a cached second fetch. Compare the CPU's default and precision-preserving int8 arithmetic on the same English recording. Replay speech twice in fresh processes, switch a Romanian phrase to English translation and back, and check the results on the CPU.
 - Run Romanian dictation, English dictation, Romanian-to-English translation and Romanian dictation again on the same loaded Canary model. Require the optimized decoder and compare its output with the original on every turn.
