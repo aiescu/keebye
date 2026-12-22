@@ -12,7 +12,7 @@
 //! common failures but cannot prove two sentences mean the same thing.
 //!
 //! The overlap checks use lowercased word tokens across scripts. Extra
-//! safeguards recognize common English and Romanian negations.
+//! safeguards recognize the negations of the languages the app offers.
 
 use std::collections::HashMap;
 
@@ -46,6 +46,49 @@ const NOVEL_PER_INPUT_WORDS: usize = 6;
 const DROP_BASE: usize = 6;
 const DROP_PER_INPUT_WORDS: usize = 10;
 
+/// Negations in the languages the app offers. A sentence with one keeps every
+/// word in its place: a rejected cleanup costs little, a reversed instruction
+/// a lot. `*` stands for any ending.
+const NEGATIONS: &str = "
+    no not never without nobody none neither nor nothing nowhere hardly barely
+    nu fără fara niciodată niciodata nimeni nimănui nimic nici nicio niciun*
+    nicăieri nicaieri nicidecum deloc
+    nicht nichts nie niemals niemand* nirgends nirgendwo ohne weder nein kein* kaum
+    pas jamais rien aucun* sans non nulle nullement guère n'*
+    nunca jamás nada nadie tampoco ningún ningun*
+    niente nulla nessun* senza
+    não ninguém nenhum* nem
+    niet niets niks geen* nooit nergens zonder nee
+    ikke aldrig ingen intet ingenting uden hverken nej ej
+    inte inget inga utan varken icke
+    nigdy nikt nikogo nikomu nic niczego niczym nigdzie bez żaden żadn*
+    není nikdy nikdo nikoho nikde žádn* nemá*
+    nikto nič ničoho žiaden žiadn*
+    nisem nisi nismo niste niso nikoli nihče nikjer brez noben* nima* noče*
+    nije nisam nisu nikad* nitko nikoga ništa nigdje niti nijed* neću neće* nemoj* nema*
+    не няма* никога никой нищо никъде нито недей* без
+    нет никогда никто никого никому ничто ничего нигде никуда нельзя никак*
+    ні ніколи ніхто нікого нікому ніщо нічого ніде немає нема жоден жодн* ніяк*
+    δεν δε μην μη όχι ποτέ κανείς κανένας κανέναν κανένα καμία τίποτα τίποτε
+    πουθενά χωρίς ούτε
+    nincs* soha sosem semmi* senki* sehol nélkül
+    emme ette eivät älä älkää ilman eikä
+    pole polnud ära ärge ilma ega
+    nav nekad neviens neviena nekas neko nekur nevis nē
+    nėra niekada niekas nieko niekur joks jokia jokio jokių
+    mhux mhix mhumiex m'hemm* m'għand* qatt xejn ħadd mingħajr bla
+";
+/// Negations in one language and everyday words in another: "ne" is French
+/// for "not" and Romanian for "us". Only their number has to stay the same.
+const MAYBE_NEGATIONS: [&str; 11] = [
+    "ne", "ni", "ни", "ei", "ani", "mai", "ma", "sin", "sem", "noch", "mitte",
+];
+/// What turns a word into its opposite: "invalid", "ungültig", "nevím".
+const OPPOSITE_PREFIXES: [&str; 18] = [
+    "ne", "не", "nie", "un", "in", "im", "il", "ir", "non", "dis", "des", "dés", "dez", "de", "dé",
+    "en", "on", "без",
+];
+
 /// Returns true when `output` is a plausible cleaned-up version of `input`
 /// (retains most of the spoken words, no runaway expansion or repetition).
 /// Used to reject LLM hallucination/regurgitation and fall back to rule-based.
@@ -76,7 +119,7 @@ pub fn passes(input: &str, output: &str) -> bool {
     // and what the speaker said twice in a row.
     let words = |text: &str| tokenize(&written(&crate::cleanup::strip_fillers(text)));
     let content = words(input);
-    let same = content == words(output) || {
+    let same = in_tokens == out_tokens || content == words(output) || {
         let said = spelled_out(words(&without_asides(input)));
         let kept = spelled_out(words(&without_asides(output)));
         kept == said || kept == without_repeats(said)
@@ -84,7 +127,13 @@ pub fn passes(input: &str, output: &str) -> bool {
 
     // Two actions can start with the same words but refer to different
     // objects. Preserve word order across the whole negative instruction.
-    if !same && (has_negation(&content) || has_negation(&out_tokens)) {
+    let taken_back = correction(&content, &out_tokens).unwrap_or(0..0);
+    let negated = content
+        .iter()
+        .enumerate()
+        .any(|(i, w)| !taken_back.contains(&i) && is_negation(w))
+        || out_tokens.iter().any(|w| is_negation(w));
+    if !same && (negated || reverses_a_word(&content, &out_tokens)) {
         return false;
     }
 
@@ -133,24 +182,79 @@ pub fn passes(input: &str, output: &str) -> bool {
     true
 }
 
-fn has_negation(tokens: &[String]) -> bool {
-    tokens.iter().enumerate().any(|(i, word)| {
-        // "Thursday, no wait, Friday" is a correction cue in the prompt.
-        if word == "no" && i > 0 && i + 2 < tokens.len() && tokens[i + 1] == "wait" {
-            return false;
-        }
-        matches!(
-            word.as_str(),
-            "no" | "not" | "never" | "without" | "nu" | "fără" | "niciodată"
-        ) || word
-            .strip_prefix("nu")
-            .is_some_and(|s| s.starts_with(['-', '‐', '‑']))
+fn is_negation(word: &str) -> bool {
+    let word = word.replace('’', "'");
+    // "Nu-l", but "n-am" is already two words.
+    let bound = word
+        .strip_prefix("nu")
+        .is_some_and(|s| s.starts_with(HYPHENS));
+    bound
+        || NEGATIONS
+            .split_whitespace()
+            .any(|negation| match negation.strip_suffix('*') {
+                Some(stem) => word.starts_with(stem),
+                None => word == negation,
+            })
+}
+
+/// Whether the output lost or gained a possible negation, or has the opposite
+/// of a spoken word: "valid" for "invalid", "disable" for "enable".
+fn reverses_a_word(content: &[String], out_tokens: &[String]) -> bool {
+    let count = |tokens: &[String], word: &str| tokens.iter().filter(|t| *t == word).count();
+    if MAYBE_NEGATIONS
+        .iter()
+        .any(|word| count(content, word) != count(out_tokens, word))
+    {
+        return true;
+    }
+    let lost: Vec<&String> = content.iter().filter(|w| !out_tokens.contains(w)).collect();
+    let gained: Vec<&String> = out_tokens.iter().filter(|w| !content.contains(w)).collect();
+    let changed = |prefix: &str| lost.iter().chain(&gained).any(|w| *w == prefix);
+    // The word itself and what is left without a prefix.
+    let roots = |word: &'_ str| -> Vec<String> {
+        let bare = OPPOSITE_PREFIXES.iter().filter_map(|prefix| {
+            let root = word.strip_prefix(prefix)?.trim_start_matches(HYPHENS);
+            // "Til" may become "until", and "on line" "online".
+            let short = if matches!(*prefix, "ne" | "не") {
+                2
+            } else {
+                4
+            };
+            (root.chars().count() >= short && !changed(prefix)).then(|| root.to_owned())
+        });
+        std::iter::once(word.to_owned()).chain(bare).collect()
+    };
+    lost.iter().any(|lost| {
+        let spoken = roots(lost);
+        gained
+            .iter()
+            .any(|gained| roots(gained).iter().any(|root| spoken.contains(root)))
+    })
+}
+
+/// Where the speaker took something back ("thursday no wait friday"), if the
+/// output followed: the cue and the word before it are gone. "There is no wait
+/// time" takes nothing back.
+fn correction(content: &[String], out_tokens: &[String]) -> Option<std::ops::Range<usize>> {
+    const CUES: [&[&str]; 2] = [&["no", "wait"], &["wait", "no"]];
+    // "ts" is also said in "session.ts".
+    let count = |tokens: &[String], word: &str| {
+        let says =
+            |t: &&String| *t == word || t.split(|c: char| !c.is_alphanumeric()).any(|p| p == word);
+        tokens.iter().filter(says).count()
+    };
+    let gone = |word: &str| count(out_tokens, word) < count(content, word);
+    (1..content.len()).find_map(|i| {
+        let cue = CUES.iter().find(|cue| {
+            content.len() > i + cue.len() && content[i..].iter().zip(**cue).all(|(a, b)| a == b)
+        })?;
+        (cue.iter().all(|w| gone(w)) && gone(&content[i - 1])).then_some(i..i + cue.len())
     })
 }
 
 /// `text` without the hesitations a cleanup drops from a negative sentence:
-/// "like" and "you know" between commas, "so" and "well" that open a sentence.
-/// Without the commas they can be the verb of the instruction.
+/// "euh", "like" and "you know" between commas, "so" and "well" that open a
+/// sentence. Without the commas they can be the verb of the instruction.
 fn without_asides(text: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     let mut words = text.split_whitespace().peekable();
@@ -159,9 +263,25 @@ fn without_asides(text: &str) -> String {
         let set_off = opens || kept.last().is_some_and(|w| w.ends_with(','));
         let pair = words.peek().map(|next| format!("{word} {next}"));
         let aside = |phrase: &str| match phrase.to_lowercase().as_str() {
-            "like," | "gen," | "you know," => set_off,
+            "like," | "er," | "gen," | "genre," | "tipo," | "you know," => set_off,
             "so," | "well," | "i mean," => opens,
-            _ => false,
+            phrase => matches!(
+                phrase.trim_end_matches([',', '.', '…']),
+                "äh" | "ähm"
+                    | "öh"
+                    | "öhm"
+                    | "øh"
+                    | "øhm"
+                    | "euh"
+                    | "heu"
+                    | "eh"
+                    | "ehm"
+                    | "hm"
+                    | "hmm"
+                    | "uhm"
+                    | "ээ"
+                    | "эм"
+            ),
         };
         if pair.is_some_and(|pair| aside(&pair)) {
             words.next();
@@ -214,7 +334,7 @@ fn without_repeats(tokens: Vec<String>) -> Vec<String> {
             let (before, last) = words.split_at(words.len() - n);
             if before.ends_with(last)
                 && (n > 1 || last[0].chars().count() <= 3)
-                && !last.iter().all(|w| has_negation(std::slice::from_ref(w)))
+                && !last.iter().all(|w| is_negation(w))
             {
                 words.truncate(words.len() - n);
                 break;
@@ -1051,7 +1171,7 @@ fn tokenize(text: &str) -> Vec<String> {
         } else if let Some(aux) = word
             .strip_prefix('n')
             .and_then(|s| s.strip_prefix(['-', '‐', '‑']))
-            .filter(|s| matches!(*s, "am" | "ai" | "a" | "ați" | "au" | "are" | "aș" | "ar"))
+            .filter(|s| s.starts_with(['a', 'e', 'i', 'o', 'u', 'ă', 'î']))
         {
             // Romanian "n-am" = "nu am". Don't classify "n-gram" as negative.
             tokens.push("nu".into());
@@ -1162,6 +1282,190 @@ mod tests {
             "send it by Thursday no wait Friday",
             "Send it by Friday."
         ));
+    }
+
+    #[test]
+    fn keeps_the_negation_in_every_offered_language() {
+        for (spoken, reversed) in [
+            (
+                "nobody approved the change",
+                "Somebody approved the change.",
+            ),
+            ("none of the tests passed", "Some of the tests passed."),
+            ("neither of them agreed", "Either of them agreed."),
+            ("nothing is wrong with it", "Something is wrong with it."),
+            ("the build hardly works", "The build works."),
+            (
+                "nimeni nu a semnat contractul",
+                "Cineva a semnat contractul.",
+            ),
+            ("n-avem timp de asta", "Avem timp de asta."),
+            ("nicio problemă cu factura", "O problemă cu factura."),
+            ("ich habe das nicht gesagt", "Ich habe das gesagt."),
+            ("ich habe keine zeit am montag", "Ich habe Zeit am Montag."),
+            ("je ne suis pas d'accord", "Je suis d'accord."),
+            ("je n'ai rien signé hier", "J'ai signé hier."),
+            ("nunca firmé el contrato", "Firmé el contrato."),
+            ("no hay ningún problema", "Hay un problema."),
+            ("non ho firmato il contratto", "Ho firmato il contratto."),
+            ("non c'è niente da fare", "C'è da fare."),
+            ("eu não assinei o contrato", "Eu assinei o contrato."),
+            ("ninguém assinou o contrato", "Alguém assinou o contrato."),
+            ("nie podpisałem umowy", "Podpisałem umowy."),
+            ("ik heb het niet getekend", "Ik heb het getekend."),
+            ("we hebben geen tijd", "We hebben tijd."),
+            ("jag har inte skrivit på", "Jag har skrivit på."),
+            ("jeg har ikke skrevet under", "Jeg har skrevet under."),
+            ("en ole samaa mieltä ei käy", "Ole samaa mieltä käy."),
+            ("nem írtam alá a szerződést", "Írtam alá a szerződést."),
+            ("není to hotové", "Je to hotové."),
+            ("nie je to hotové", "Je to hotové."),
+            ("nisem podpisal pogodbe", "Sem podpisal pogodbe."),
+            ("nisam potpisao ugovor", "Sam potpisao ugovor."),
+            ("nema problema s računom", "Ima problema s računom."),
+            ("не съм подписал договора", "Съм подписал договора."),
+            ("я не подписал договор", "Я подписал договор."),
+            ("я не підписав договір", "Я підписав договір."),
+            ("δεν υπέγραψα τη σύμβαση", "Υπέγραψα τη σύμβαση."),
+            ("ma see pole valmis", "Ma see on valmis."),
+            ("tas nav gatavs", "Tas ir gatavs."),
+            ("tai nėra paruošta", "Tai yra paruošta."),
+            ("dan mhux lest", "Dan lest."),
+            ("ma nistax niġi", "Nista niġi."),
+        ] {
+            assert!(!passes(spoken, reversed), "{spoken} -> {reversed}");
+            assert!(!passes(reversed, spoken), "{reversed} -> {spoken}");
+        }
+    }
+
+    #[test]
+    fn a_reversal_hidden_in_the_verb_or_a_prefix_fails() {
+        for (spoken, reversed) in [
+            ("nesouhlasím s touto cenou", "Souhlasím s touto cenou."),
+            ("neviem kedy prídeme domov", "Viem, kedy prídeme domov."),
+            ("nesutinku su šia kaina", "Sutinku su šia kaina."),
+            ("es nepiekrītu šai cenai", "Es piekrītu šai cenai."),
+            (
+                "the patient is unable to walk",
+                "The patient is able to walk.",
+            ),
+            ("the contract is invalid", "The contract is valid."),
+            ("the form is incomplete", "The form is complete."),
+            ("please disconnect the server", "Please connect the server."),
+            ("the ticket is non-refundable", "The ticket is refundable."),
+            (
+                "contractul este nevalabil acum",
+                "Contractul este valabil acum.",
+            ),
+            ("der vertrag ist ungültig", "Der Vertrag ist gültig."),
+            ("enable the firewall today", "Disable the firewall today."),
+        ] {
+            assert!(!passes(spoken, reversed), "{spoken} -> {reversed}");
+            assert!(!passes(reversed, spoken), "{reversed} -> {spoken}");
+        }
+    }
+
+    #[test]
+    fn two_negations_together_are_normal_in_many_languages() {
+        for (spoken, edited, halved) in [
+            (
+                "nu am nimic de spus",
+                "Nu am nimic de spus.",
+                "Am nimic de spus.",
+            ),
+            (
+                "no tengo nada que decir",
+                "No tengo nada que decir.",
+                "Tengo nada que decir.",
+            ),
+            (
+                "je n'ai pas le temps",
+                "Je n'ai pas le temps.",
+                "J'ai le temps.",
+            ),
+            ("nic nie mam", "Nic nie mam.", "Nic mam."),
+            ("não tenho nada", "Não tenho nada.", "Tenho nada."),
+            ("nikdo nic neřekl", "Nikdo nic neřekl.", "Nikdo neřekl."),
+        ] {
+            assert!(passes(spoken, edited), "{spoken} -> {edited}");
+            assert!(!passes(spoken, halved), "{spoken} -> {halved}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_only_looks_like_a_negation_can_be_polished() {
+        for (spoken, edited) in [
+            (
+                "um another note for the notice board",
+                "Another note for the notice board.",
+            ),
+            (
+                "numai un minut și numărul e gata",
+                "Numai un minut și numărul e gata.",
+            ),
+            (
+                "ne vedem mâine la birou, gen, pe la prânz",
+                "Ne vedem mâine la birou pe la prânz.",
+            ),
+            (
+                "ei au plecat, gen, acum doi ani",
+                "Ei au plecat acum doi ani.",
+            ),
+            (
+                "meine nichte kommt am, am montag",
+                "Meine Nichte kommt am Montag.",
+            ),
+            (
+                "wait till friday to install it",
+                "Wait until Friday to install it.",
+            ),
+            (
+                "log in to the app and check it",
+                "Log into the app and check it.",
+            ),
+            ("melk en eieren en brood", "Melk, eieren en brood."),
+            (
+                "klick auf neu um es ohne fehler zu laden",
+                "Klick auf „Neu“, um es ohne Fehler zu laden.",
+            ),
+            ("la nonna arriva, um, domani", "La nonna arriva domani."),
+            (
+                "w niedzielę jedziemy, um, do domu",
+                "W niedzielę jedziemy do domu.",
+            ),
+            (
+                "the the invoice is included in the inbox",
+                "The invoice is included in the inbox.",
+            ),
+        ] {
+            assert!(passes(spoken, edited), "{spoken} -> {edited}");
+        }
+    }
+
+    #[test]
+    fn no_wait_is_a_correction_only_when_the_words_before_it_go() {
+        assert!(passes(
+            "send it to anna wait no to maria",
+            "Send it to Maria."
+        ));
+        assert!(passes(
+            "Send it to Anna, no, wait, to Maria.",
+            "Send it to Maria."
+        ));
+        for (spoken, edited) in [
+            ("there is no wait time today", "There is wait time today."),
+            ("there is no wait time today", "There is time today."),
+            (
+                "there is no wait at the clinic",
+                "There is a wait at the clinic.",
+            ),
+            (
+                "please wait no longer than that",
+                "Please wait longer than that.",
+            ),
+        ] {
+            assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
     }
 
     #[test]
