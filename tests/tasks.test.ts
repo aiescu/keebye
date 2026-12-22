@@ -954,7 +954,7 @@ test("Start shows the Factory gesture as keys, or says why there is none", async
   expect([...el("start-shortcut").querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["⌥ Option", "Right ⌘"]);
   await apply(next => { next.hotkey = "Custom"; });
   expect(el("start-shortcut").hidden).toBe(true);
-  expect(el("talk-help-hold-text").textContent).toContain("preset hotkey");
+  expect(el("talk-help-hold-text").textContent).toContain("preset shortcut");
   await apply(next => { next.factory_target = false; });
   expect(el("talk-help-hold-text").textContent).toContain("Turn on Factory");
 });
@@ -1178,7 +1178,7 @@ test("How to talk to Factory shows the gesture keys, and the voice-command words
   await apply(next => { next.factory_target = false; });
   expect(el("talk-help-hold-text").textContent).toContain("Turn on Factory");
   await apply(next => { next.factory_target = true; next.hotkey = "Custom"; });
-  expect(el("talk-help-hold-text").textContent).toContain("needs a preset hotkey");
+  expect(el("talk-help-hold-text").textContent).toContain("needs a preset shortcut");
   await apply(next => { next.hotkey = "RightCmd"; });
   expect(el("talk-help-keys").querySelectorAll("kbd")).toHaveLength(2);
 });

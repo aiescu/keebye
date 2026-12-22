@@ -462,7 +462,7 @@ export function createTasks(apply: Apply) {
     } else {
       text.replaceChildren(shortcutFailure(settings) ? "Choose a working dictation shortcut in Settings, or type the task above."
         : !settings.factory_target ? "Turn on Factory, then use your shortcut to describe the task."
-        : "Type a task above. Speaking one needs a preset hotkey.");
+        : "Type a task above. Speaking one needs a preset shortcut.");
     }
     el("talk-help-commands").hidden = !(settings.voice_commands ?? false);
   }

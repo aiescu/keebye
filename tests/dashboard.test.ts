@@ -112,7 +112,7 @@ test('secure input is a temporary pause, not a missing permission or a broken ke
   el('home-status-action').click();
   await settle();
   expect(el('home-status').textContent).toBe('Ready to dictate');
-  expect(el('home-status-action').textContent).toBe('Change hotkey');
+  expect(el('home-status-action').textContent).toBe('Change shortcut');
   expect(ipc.invoke).not.toHaveBeenCalledWith('resume_dictation');
 });
 test('a pause can be resumed once from Home without changing the saved hotkey', async () => {
@@ -134,7 +134,7 @@ test('a pause can be resumed once from Home without changing the saved hotkey', 
   started.resolve(); await settle();
   expect(el('panel-home').hidden).toBe(false);
   expect(el('home-status').textContent).toBe('Ready to dictate');
-  expect(action.textContent).toBe('Change hotkey');
+  expect(action.textContent).toBe('Change shortcut');
   expect(action.disabled).toBe(false);
   expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === 'set_settings')).toHaveLength(0);
 });
@@ -552,7 +552,7 @@ test('busy dictation keeps a stable Home layout and suppresses unconfirmed speec
   expect(el('home-status').textContent).toBe('Dictation in progress');
   expect(el('home-status').dataset.ready).toBe('false');
   // Nothing needs fixing while Keebye listens or transcribes.
-  expect(el('home-status-action').textContent).toBe('Change hotkey');
+  expect(el('home-status-action').textContent).toBe('Change shortcut');
   expect(el('home-status-action').dataset.focus).toBe('hotkey-group');
   expect(button.hidden).toBe(false);
   expect(button.textContent).toContain('Speech settings');

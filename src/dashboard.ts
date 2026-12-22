@@ -240,7 +240,7 @@ async function refreshReadiness(): Promise<void> {
     status.dataset.busy = String(!availability.available && availability.reason === "busy");
     effectiveSpeech = availability.available ? model : undefined;
     const routes: Record<string, [string, string, string]> = {
-      ready: ["Change hotkey", "settings", "hotkey-group"],
+      ready: ["Change shortcut", "settings", "hotkey-group"],
       signed_out: ["Open account", "account", ""],
       disabled: ["Resume dictation", "resume", ""],
       secure_input: ["Check again", "recheck", ""],
