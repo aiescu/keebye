@@ -500,7 +500,9 @@ function move(direction: Direction): void {
 
 /** Terminal, its header, the bar, and back: the way out for someone without a mouse, since Tab belongs to the program. */
 function cycle(back: boolean): void {
-  const stops = [() => current?.focus(), () => current?.focusHeader(), () => el("new-open").focus()];
+  // With nine terminals open there is no new one to open.
+  const bar = ["new-open", "send-open", "window-close"].map(id => el<HTMLButtonElement>(id)).find(button => !button.disabled && !button.hidden)!;
+  const stops = [() => current?.focus(), () => current?.focusHeader(), () => bar.focus()];
   const at = el("term-bar").contains(document.activeElement) ? 2 : current?.view.focused ? 0 : current?.root.contains(document.activeElement) ? 1 : 2;
   stops[(at + (back ? 2 : 1)) % 3]();
 }

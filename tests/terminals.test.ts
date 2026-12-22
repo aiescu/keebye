@@ -297,6 +297,17 @@ test("Cmd and Shift with an arrow moves between panes, and F6 leads out of a ter
   expect(await press("ArrowRight")).toBe(false);
 });
 
+test("F6 reaches the bar while nine terminals are open too", async () => {
+  for (let i = 0; i < 9; i++) app.add();
+  await start();
+  await cmd("1");
+  await press("F6");
+  await press("F6");
+  expect(document.activeElement).toBe($("#send-open"));
+  await press("F6");
+  expect(document.activeElement).toBe(made[0].area);
+});
+
 test("enlarge shows one pane and a strip to the others, and goes back", async () => {
   for (let i = 0; i < 5; i++) app.add({ projectName: "p" + i });
   await start();
