@@ -70,32 +70,32 @@
               <span class="glyph g-keyboard-arrow-right" aria-hidden="true"></span>
             </button>
           </header>
-          <div class="home-grid">
-            <section class="today" aria-labelledby="home-today-title">
-              <div class="today-head">
-                <h2 id="home-today-title">Today</h2>
-                <dl id="home-stats" class="today-stats" aria-label="Today so far" hidden>
-                  <div class="today-stat"><dt>words</dt><dd id="home-words">—</dd></div>
-                  <div class="today-stat"><dt>dictations</dt><dd id="home-dictations">—</dd></div>
-                  <div class="today-stat" title="Your average speaking pace, in words per minute"><dt>wpm</dt><dd id="home-wpm">—</dd></div>
-                  <div class="today-stat" title="Compared with typing at 40 words per minute"><dt>saved</dt><dd id="home-saved">—</dd></div>
-                </dl>
-                <button type="button" id="home-history" class="quiet">View all</button>
-              </div>
-              <div class="today-card">
-                <ul id="home-recent" class="recent-list"></ul>
-                <p id="home-history-message" class="recent-empty" data-kind="loading">Loading today’s dictations…</p>
-                <button type="button" id="home-history-retry" class="pill-button" hidden>Try again</button>
-              </div>
-              <p id="home-history-note" class="today-note">History saves text on this device and discards the audio.</p>
-            </section>
-            <aside class="talk-hint spot" aria-labelledby="home-talk-title">
-              <span id="home-talk-icons" class="talk-apps" aria-hidden="true"></span>
+          <aside class="talk-hint" aria-labelledby="home-talk-title">
+            <span id="home-talk-icons" class="talk-apps" aria-hidden="true"></span>
+            <div class="talk-copy">
               <h2 id="home-talk-title">Dictate to a desktop app</h2>
               <p id="home-talk-text">Hold <span id="home-factory-keys" class="key-combo compact" role="img"></span> to draft a message or coding task.</p>
-              <button type="button" class="pill-button" data-navigate="factory">Open Factory</button>
-            </aside>
-          </div>
+            </div>
+            <button type="button" class="pill-button" data-navigate="factory">Open Factory</button>
+          </aside>
+          <section class="today" aria-labelledby="home-today-title">
+            <div class="today-head">
+              <h2 id="home-today-title">Today</h2>
+              <dl id="home-stats" class="today-stats" aria-label="Today so far" hidden>
+                <div class="today-stat"><dt>words</dt><dd id="home-words">—</dd></div>
+                <div class="today-stat"><dt>dictations</dt><dd id="home-dictations">—</dd></div>
+                <div class="today-stat" title="Your average speaking pace, in words per minute"><dt>wpm</dt><dd id="home-wpm">—</dd></div>
+                <div class="today-stat" title="Compared with typing at 40 words per minute"><dt>saved</dt><dd id="home-saved">—</dd></div>
+              </dl>
+              <button type="button" id="home-history" class="quiet">View all</button>
+            </div>
+            <div class="today-card">
+              <ul id="home-recent" class="recent-list"></ul>
+              <p id="home-history-message" class="recent-empty" data-kind="loading">Loading today’s dictations…</p>
+              <button type="button" id="home-history-retry" class="pill-button" hidden>Try again</button>
+            </div>
+            <p id="home-history-note" class="today-note">History saves text on this device and discards the audio.</p>
+          </section>
         </div>
 
         <!-- Insights -->

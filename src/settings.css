@@ -226,7 +226,15 @@ input.switch:disabled { opacity: .4; cursor: default; }
   #home-speech:is(:hover, :focus-visible) .glyph:last-child { transform: translateX(2px); }
 }
 
-.home-grid { display: flex; flex-direction: column; gap: 16px; }
+/* Factory in one row: where a draft goes, and the keys that start one. */
+.talk-hint { display: flex; align-items: center; gap: 14px; padding: 11px 12px 11px 16px; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); }
+.talk-apps { flex: none; display: flex; gap: 2px; }
+.talk-apps .app-icon { width: 28px; height: 28px; }
+.talk-apps .app-icon[src$="/claude-code.png"], .talk-apps .app-icon[src$="/codex.png"] { width: 23px; height: 23px; margin: 2.5px; }
+.talk-copy { flex: 1; min-width: 0; }
+.talk-hint h2 { margin: 0; font: 600 14px/1.4 var(--font-text); letter-spacing: 0; }
+.talk-hint p { margin: 1px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.talk-hint button { flex: none; }
 .today-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; padding: 0 0 8px 2px; }
 .today-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
 .today-head button { margin-left: auto; }
@@ -267,16 +275,10 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .recent-empty[data-kind="error"] { color: var(--amber); }
 #home-history-retry { margin: 0 16px 14px; }
 .today-note { margin: 0; padding: 8px 2px 0; color: var(--faint); font-size: 12px; }
-.talk-hint { display: flex; flex-direction: column; align-items: flex-start; align-self: stretch; padding: 18px; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); }
-.talk-hint > button { margin-top: auto; width: 100%; border-radius: 9px; }
-.talk-apps { display: flex; align-items: center; gap: 1px; min-height: 44px; margin: -4px 0 10px -4px; }
-.talk-apps .app-icon { width: 44px; height: 44px; }
-.talk-apps .app-icon[src$="/claude-code.png"], .talk-apps .app-icon[src$="/codex.png"] { width: 36px; height: 36px; margin-inline: 4px; }
-.talk-hint h2 { margin: 0 0 6px; font: 660 17px/1.2 var(--font-display); letter-spacing: -.025em; }
-.talk-hint p { margin: 0 0 12px; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
 .key-combo { display: inline-flex; align-items: center; gap: 4px; }
 .key-combo .plus { color: var(--faint); font-size: 11px; }
 .key-combo.compact { vertical-align: -5px; margin: 0 2px; }
+#home-factory-keys { margin: 0 8px 0 0; }
 
 /* --- Insights ---------------------------------------------------------------- */
 .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0 0 14px; }
@@ -702,8 +704,6 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 /* --- Narrow windows ----------------------------------------------------------- */
 @media (max-width: 860px) {
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .talk-hint { padding: 14px; }
-  .talk-apps { margin-bottom: 6px; }
   .home-head::before { opacity: .62; }
 }
 @media (min-width: 701px) and (max-width: 830px) {
@@ -713,8 +713,9 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
     flex-direction: row; max-width: none; width: 100%; justify-content: flex-start;
   }
 }
+/* The words matter more here than three icons of apps they already name. */
+@media (max-width: 780px) { .talk-apps:has(.app-icon + .app-icon) { display: none; } }
 @media (max-width: 700px) {
-  .talk-hint { align-self: start; }
   .today-stats { order: 1; flex-basis: 100%; }
   #sidebar-toggle { display: none; }
   .page { --gutter: 16px; }

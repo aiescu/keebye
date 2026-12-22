@@ -131,13 +131,13 @@ function renderTalkHint(settings: Settings | null): void {
     const then = document.createElement("span"); then.className = "plus"; then.textContent = "then";
     keys.replaceChildren(kbd(modifier), then, kbd(hotkey));
     keys.setAttribute("aria-label", shortcutOrder(settings));
-    text.replaceChildren(keys, document.createElement("br"),
+    text.replaceChildren(keys,
       settings.dictation_mode === "tap" ? "Hold the first key and tap the second to speak." : "Hold both keys in order and speak.",
       tapStopHint(settings), dest === "tasks" ? " Review before starting." : " Review before sending.");
   } else {
     text.replaceChildren(unavailable ? "Check your dictation shortcut in Settings before drafting by voice."
       : settings && !settings.factory_target
-      ? "Choose ChatGPT, Claude or a coding task and turn on the Factory shortcut."
+      ? "Factory is off. Turn it on to draft for ChatGPT, Claude, Claude Code or Codex."
       : settings && settings.hotkey !== "Custom" && reservedForAltGr(settings) ? altGrHint
       : "Choose two different keys in Factory to dictate a draft.");
   }

@@ -568,13 +568,19 @@ test('the draft guide distinguishes setup from a working shortcut and explains t
   const home = await boot();
   const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: false };
   home.renderHomeSettings(prefs, false);
-  expect(el('home-talk-text').textContent).toContain('ChatGPT');
-  expect(el('home-talk-text').textContent).toContain('Claude');
+  // Words spoken now stay in the current app, so say first that Factory is off.
+  expect(el('home-talk-text').textContent).toBe('Factory is off. Turn it on to draft for ChatGPT, Claude, Claude Code or Codex.');
   expect(el('home-talk-title').textContent).not.toContain('Draft in Claude');
   home.renderHomeSettings({ ...prefs, factory_target: true }, false);
   expect(el('home-talk-title').textContent).toBe('Draft in Claude');
   expect(el('home-factory-keys').getAttribute('aria-label')).toMatch(/Right Option.*then.*Right Command/);
   expect(el('home-talk-text').textContent).toMatch(/then/i);
+});
+
+test('the Factory row comes before the list, which can be long', async () => {
+  await boot();
+  const row = el('home-talk-title').closest('aside')!;
+  expect(row.compareDocumentPosition(el('home-recent')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test('the draft card shows available apps and follows the selected destination', async () => {
