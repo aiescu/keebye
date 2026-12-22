@@ -29,6 +29,10 @@ fn pipe_fixture() {
         thread::sleep(Duration::from_secs(6));
         return;
     }
+    #[cfg(unix)]
+    if let Some((role, marker)) = role.split_once(' ') {
+        return session_fixture(role, marker);
+    }
     io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
     if role == "large" {
         io::stdout().write_all(&vec![b'x'; 1_048_577]).unwrap();
@@ -49,6 +53,44 @@ fn pipe_fixture() {
     io::stdout().write_all(READY).unwrap();
     io::stdout().flush().unwrap();
     std::process::exit(0);
+}
+
+/// How long a command works before it leaves its last mark.
+#[cfg(unix)]
+const WORK: Duration = Duration::from_secs(2);
+
+/// A tool that runs a command in its own session, which runs another in one
+/// more. Only the innermost leaves marks. Finite even if it is never stopped.
+#[cfg(unix)]
+fn session_fixture(role: &str, marker: &str) {
+    match role {
+        "tool" => drop(in_own_session("command", marker).status().unwrap()),
+        "command" => drop(in_own_session("writer", marker).status().unwrap()),
+        "writer" => {
+            std::fs::write(marker, "started").unwrap();
+            thread::sleep(WORK);
+            std::fs::write(marker, "finished").unwrap();
+        }
+        _ => panic!("unexpected fixture"),
+    }
+}
+
+#[cfg(unix)]
+fn in_own_session(role: &str, marker: &str) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut command = fixture(&format!("{role} {marker}"));
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and takes no memory.
+    unsafe {
+        command.pre_exec(|| match libc::setsid() {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    command
 }
 
 fn launch(role: &str) -> Process {
@@ -148,6 +190,35 @@ fn dropping_supervisor_terminates_the_stdout_holder() {
     let output = done.recv_timeout(Duration::from_secs(3)).unwrap();
     assert!(output.windows(READY.len()).any(|s| s == READY));
     reader.join().unwrap();
+}
+
+/// Codex starts each command in its own session, out of the tool's group.
+#[cfg(unix)]
+#[test]
+fn stopping_a_tool_stops_its_commands_in_other_sessions_and_nothing_else() {
+    let dir = std::env::temp_dir().join(format!("keebye-agent-sessions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mark = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let started = |name: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while read(name) != "started" {
+            assert!(Instant::now() < deadline, "{name} never started");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // The same command, started by someone else.
+    let mut other = in_own_session("command", &mark("other")).spawn().unwrap();
+    started("other");
+    let task = launch(&format!("tool {}", mark("task")));
+    started("task");
+
+    task.cancellation().stop();
+    thread::sleep(WORK + Duration::from_millis(500));
+    assert!(other.wait().unwrap().success());
+    assert_eq!(read("other"), "finished");
+    assert_eq!(read("task"), "started", "it kept working after the stop");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

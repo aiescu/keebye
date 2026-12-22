@@ -1,6 +1,6 @@
 //! Own the child until it has been reaped. The cancellation handle is weak:
-//! even a worker unwind or a failure to spawn a pipe reader tears down the
-//! whole process group. Never issue a late kill against a recycled PID.
+//! even a worker unwind or a failure to spawn a pipe reader tears down
+//! everything it started. Never issue a late kill against a recycled PID.
 use std::io;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, Weak};
@@ -35,7 +35,7 @@ impl ChildState {
         if !self.reaped && !self.stopped {
             self.stopped = true;
             #[cfg(unix)]
-            kill_group(self.child.id());
+            kill_tree(self.child.id());
             #[cfg(windows)]
             self.job.stop();
             // Also stop the direct child if group termination was unavailable.
@@ -145,16 +145,76 @@ impl Process {
     }
 }
 
+/// Kill the tool and everything it started. A command may lead its own
+/// session, out of reach of the tool's group, and is found only through its
+/// parent. So freeze parents before children first: a frozen process starts
+/// nothing more, and a finished child it has not collected keeps its pid.
+/// Then kill children before parents, so that nothing reacts or wakes.
 #[cfg(unix)]
-fn kill_group(pid: u32) {
-    if let Ok(pid) = i32::try_from(pid) {
-        if pid > 1 {
-            // SAFETY: every tracked child leads a distinct process group.
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
+fn kill_tree(tool: u32) {
+    // A start already under way when its parent froze still goes through, a
+    // moment later. Do not wait forever for a tree that keeps growing.
+    const SETTLED: Duration = Duration::from_millis(50);
+    const LIMIT: Duration = Duration::from_secs(1);
+    let Ok(tool) = i32::try_from(tool) else {
+        return;
+    };
+    let mut tree = vec![tool];
+    let start = Instant::now();
+    let mut grown = start;
+    while grown.elapsed() < SETTLED && start.elapsed() < LIMIT {
+        let mut next = 0;
+        while let Some(&parent) = tree.get(next) {
+            // Every time: a process that is just loading a program loses it.
+            signal(parent, libc::SIGSTOP);
+            for child in children(parent) {
+                if !tree.contains(&child) && signal(child, libc::SIGSTOP) {
+                    tree.push(child);
+                    grown = Instant::now();
+                }
             }
+            next += 1;
         }
+        std::thread::sleep(Duration::from_millis(5));
     }
+    for pid in tree.into_iter().rev() {
+        signal(pid, libc::SIGKILL);
+    }
+}
+
+/// Signal `pid` and the group it leads, if any. While `pid` exists, no one
+/// else can lead a group with that number.
+#[cfg(unix)]
+fn signal(pid: i32, number: i32) -> bool {
+    // 0 and 1 would mean Keebye's own group and every process.
+    if pid <= 1 {
+        return false;
+    }
+    // SAFETY: `pid` is the unreaped tool or a child its parent still has.
+    unsafe {
+        libc::kill(-pid, number);
+        libc::kill(pid, number) == 0
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn children(parent: i32) -> Vec<i32> {
+    // SAFETY: `proc_listchildpids` fills at most `buffersize` bytes of pids
+    // and returns how many it wrote; a null buffer asks for enough room.
+    unsafe {
+        let room = libc::proc_listchildpids(parent, std::ptr::null_mut(), 0);
+        let mut pids = vec![0i32; room.max(0) as usize];
+        let bytes = std::mem::size_of_val(pids.as_slice()) as libc::c_int;
+        let written = libc::proc_listchildpids(parent, pids.as_mut_ptr().cast(), bytes);
+        pids.truncate(written.max(0) as usize);
+        pids
+    }
+}
+
+/// Elsewhere the tool's own group is all that is stopped.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn children(_parent: i32) -> Vec<i32> {
+    Vec::new()
 }
 
 // A process tree lookup by PID fails after the CLI exits. Keep an owned
