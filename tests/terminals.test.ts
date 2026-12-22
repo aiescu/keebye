@@ -500,7 +500,7 @@ test("Quit Keebye asks first while a terminal works, and Cancel keeps everything
   await chooseQuit(2);
   expect(dialog.open).toBe(true);
   expect(dialog.textContent).toContain("Quit Keebye?");
-  expect($("#quit-text").textContent).toBe("2 terminals are still working. Quitting ends them.");
+  expect($("#quit-text").textContent).toBe("2 terminals are still running. Quitting ends them.");
   expect(document.activeElement).toBe($("#quit-cancel"));
   await click("#quit-cancel");
   expect(dialog.open).toBe(false);
@@ -520,15 +520,15 @@ test("a window that opens for the question shows it, and one that opens later do
   app.quitQuestion = { working: 1, waiting: 0 };
   await start();
   expect($<HTMLDialogElement>("#quit-dialog").open).toBe(true);
-  expect($("#quit-text").textContent).toBe("1 terminal is still working. Quitting ends it.");
+  expect($("#quit-text").textContent).toBe("1 terminal is still running. Quitting ends it.");
   await click("#quit-cancel");
   await start();
   expect($<HTMLDialogElement>("#quit-dialog").open).toBe(false);
 });
 
 test("the question says which terminals wait for a usage limit", () => {
-  expect(quitText({ working: 1, waiting: 1 })).toBe("1 terminal is still working and 1 waits for its usage limit. Quitting ends them.");
-  expect(quitText({ working: 3, waiting: 2 })).toBe("3 terminals are still working and 2 wait for their usage limit. Quitting ends them.");
+  expect(quitText({ working: 1, waiting: 1 })).toBe("1 terminal is still running and 1 waits for its usage limit. Quitting ends them.");
+  expect(quitText({ working: 3, waiting: 2 })).toBe("3 terminals are still running and 2 wait for their usage limit. Quitting ends them.");
   expect(quitText({ working: 0, waiting: 1 })).toBe("1 terminal waits for its usage limit. Quitting ends it.");
 });
 

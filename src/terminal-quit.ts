@@ -6,7 +6,7 @@ import { el, showDialog, wireDialog, write } from "./terminal-dom";
 export function quitText({ working, waiting }: AtWork): string {
   const parts: string[] = [];
   const count = (n: number) => n + (parts.length ? "" : n === 1 ? " terminal" : " terminals");
-  if (working) parts.push(count(working) + (working === 1 ? " is" : " are") + " still working");
+  if (working) parts.push(count(working) + (working === 1 ? " is" : " are") + " still running");
   if (waiting) parts.push(count(waiting) + (waiting === 1 ? " waits for its" : " wait for their") + " usage limit");
   return parts.join(" and ") + ". Quitting ends " + (working + waiting === 1 ? "it." : "them.");
 }

@@ -2,7 +2,7 @@
 
 Factory has its own window for terminals. Open up to nine side by side, each in a project folder you pick: Claude Code, Codex or a plain shell. The agents are the ones you already installed, with your own sign-in, usage limits and charges. Opening a terminal needs Pro.
 
-Open the window from the **Terminals** card in **Factory**, from the sidebar or from the tray icon. Closing the window keeps the terminals running. Open it again and they are as you left them. If one is still working when you choose **Quit Keebye** in the menu, it asks you first. Quitting ends them, with every command they started in the background. Logging out and shutting down end them without a question.
+Open the window from the **Terminals** card in **Factory**, from the sidebar or from the tray icon. Closing the window keeps the terminals running. Open it again and they are as you left them. If one is still running when you choose **Quit Keebye** in the menu, it asks you first. Quitting ends them, with every command they started in the background. Logging out and shutting down end them without a question.
 
 ## Open a terminal
 
