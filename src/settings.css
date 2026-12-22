@@ -279,7 +279,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .key-combo { display: inline-flex; align-items: center; gap: 4px; }
 .key-combo .plus { color: var(--faint); font-size: 11px; }
 .key-combo.compact { vertical-align: -5px; margin: 0 2px; }
-#home-factory-keys { margin: 0 8px 0 0; }
+#home-factory-keys { vertical-align: -5px; margin-right: 8px; }
 
 /* --- Insights ---------------------------------------------------------------- */
 .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0 0 14px; }

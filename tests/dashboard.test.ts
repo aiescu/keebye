@@ -577,6 +577,17 @@ test('the draft guide distinguishes setup from a working shortcut and explains t
   expect(el('home-talk-text').textContent).toMatch(/then/i);
 });
 
+test('the Factory row reads as a finished sentence before the settings arrive', () => {
+  expect(el('home-talk-title').textContent).toBe('Draft by voice');
+  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT, Claude, Claude Code or Codex.');
+});
+
+test('settings that cannot be read are no reason to ask for different keys', async () => {
+  const home = await boot();
+  home.renderHomeSettings(spoken, true);
+  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT, Claude, Claude Code or Codex.');
+});
+
 test('the Factory row comes before the list, which can be long', async () => {
   await boot();
   const row = el('home-talk-title').closest('aside')!;
