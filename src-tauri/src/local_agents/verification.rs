@@ -9,18 +9,41 @@ pub(super) const MARKER: &str = "KEEBYE_CHECKS_PASSED";
 
 /// Pause on a question even when an agent adds a sign-off after it.
 pub(super) fn asks_for_input(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    text.lines().any(|line| {
-        line.trim_end_matches([' ', '*', '_', '"'])
-            .ends_with(['?', '？', '؟'])
-    }) || [
+    // A reply may include more than one sentence. A URL query, on its own,
+    // is not a request for a decision.
+    if text.contains(['？', '؟'])
+        || text.split_whitespace().any(|word| {
+            word.trim_end_matches(['*', '_', '"', '\'', ')', '”', '»'])
+                .ends_with('?')
+        })
+    {
+        return true;
+    }
+    let lower = text.to_lowercase().replace('’', "'");
+    [
         "please confirm",
         "please choose",
+        "please approve",
+        "please clarify",
         "waiting for your",
+        "awaiting your",
         "need your input",
         "need your approval",
-        "awaiting your",
-        "please clarify",
+        "need your permission",
+        "need your confirmation",
+        "need permission",
+        "need approval",
+        "need confirmation",
+        "i'm blocked",
+        "i am blocked",
+        "i cannot continue",
+        "i can't continue",
+        "i cannot proceed",
+        "i can't proceed",
+        "blocked until",
+        "am nevoie de confirmarea",
+        "am nevoie de acordul",
+        "nu pot continua",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
@@ -474,6 +497,31 @@ fn check_command(raw: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn permission_requests_and_questions_with_signoffs_wait_for_the_user() {
+        for text in [
+            "I need your confirmation before I can continue.",
+            "I need permission to update the fixture.",
+            "Which setting should I use? Let me know.",
+            "Please choose one of the two files.",
+            "I cannot continue because credentials are missing.",
+            "Am nevoie de confirmarea ta pentru a continua.",
+            "I’m blocked until you choose.",
+            "The tests failed. Please approve this change.",
+            "会继续吗？请选择。",
+        ] {
+            assert!(asks_for_input(text), "{text}");
+        }
+        for text in [
+            "Checks passed.",
+            "I removed the permission request. Done.",
+            "Updated the route /check?name=joe and verified it.",
+            "The previously blocked test passed.",
+        ] {
+            assert!(!asks_for_input(text), "{text}");
+        }
+    }
 
     fn thread() -> Value {
         json!({"type":"thread.started","thread_id":"019fe8f3-e859-7f6d-90fd-b72a079d5050"})
