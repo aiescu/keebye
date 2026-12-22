@@ -907,13 +907,14 @@ fn joins_option(option: &str, next: &str) -> bool {
 /// before the first name, and `rm -rf app -old` deletes `app`. When the words
 /// can be read in two ways, the reading that touches less is the right one.
 const FILE_COMMANDS: &[&str] = &[
-    "cd", "chmod", "chown", "cp", "ln", "mkdir", "mv", "rm", "rmdir", "tee", "touch", "trash",
+    "cd", "chmod", "chown", "clean", "cp", "ln", "mkdir", "mv", "restore", "rm", "rmdir", "tee",
+    "touch", "trash",
 ];
 
 /// Whether `word` is a file command wherever it stands. A folder can be called
-/// "cd" or "touch".
+/// "cd" or "touch", and "clean" and "restore" belong to git.
 fn acts_anywhere(word: &str) -> bool {
-    FILE_COMMANDS.contains(&word) && !matches!(word, "cd" | "touch")
+    FILE_COMMANDS.contains(&word) && !matches!(word, "cd" | "clean" | "restore" | "touch")
 }
 
 /// Where the file command in `command` is: at "rm" in "sudo -u www rm", "ssh
@@ -926,8 +927,12 @@ fn acting(command: &[String]) -> usize {
         name if FILE_COMMANDS.contains(&name) || PATH_COMMANDS.contains(&name) => return 0,
         _ => 0,
     };
-    let runs = command[from..].iter().position(|w| acts_anywhere(w));
-    runs.map_or(0, |n| from + n)
+    let git = |n: usize| {
+        n > 0 && command[n - 1] == "git" && matches!(command[n].as_str(), "clean" | "restore")
+    };
+    (from..command.len())
+        .find(|&n| acts_anywhere(&command[n]) || git(n))
+        .unwrap_or(0)
 }
 
 /// Commands whose options are whole words after one dash, as in "openssl
@@ -1001,6 +1006,8 @@ fn late_option(command: &str, rest: &[String]) -> bool {
         "chmod" | "chown" => &["r", "f", "rf", "fr", "v"],
         "mkdir" | "rmdir" => &["p", "v"],
         "tee" => &["a", "i"],
+        "clean" => &["n", "f", "d", "x", "q", "i", "fd", "df", "fdx", "xdf"],
+        "restore" => &["p", "s", "q", "w", "m"],
         _ => &[],
     };
     let dash = |w: &str| w == "minus" || spoken_dash(w);
@@ -1044,6 +1051,10 @@ fn joins_name(command: &[String], first: bool, rest: &[String]) -> bool {
         return !option && !matches!(last.as_str(), "." | ".." | ">" | "<");
     }
 
+    // After a lone `--` git reads no options.
+    if name == "git" && before.iter().any(|t| t == "--") {
+        return true;
+    }
     let segment = last.rsplit('/').next().unwrap_or(last);
     // ">" empties the file after it: "config dot yml dash backup" is another
     // file. Only letters after a whole file are an option: "out dot txt dash la".
@@ -1065,7 +1076,15 @@ fn joins_name(command: &[String], first: bool, rest: &[String]) -> bool {
         "git" => before.get(1).is_some_and(|sub| {
             matches!(
                 sub.as_str(),
-                "checkout" | "switch" | "branch" | "merge" | "rebase" | "push" | "pull" | "fetch"
+                "checkout"
+                    | "switch"
+                    | "branch"
+                    | "merge"
+                    | "rebase"
+                    | "push"
+                    | "pull"
+                    | "fetch"
+                    | "reset"
             )
         }),
         _ => false,
@@ -1095,8 +1114,9 @@ fn joins_name(command: &[String], first: bool, rest: &[String]) -> bool {
 /// Commands followed by a path. Later in a line any other word before a slash
 /// can be a folder: "and and scripts slash run dot sh".
 const PATH_COMMANDS: &[&str] = &[
-    "bash", "cat", "cd", "cp", "du", "find", "grep", "head", "jq", "less", "ln", "ls", "mkdir",
-    "mv", "nano", "open", "rm", "rmdir", "sh", "source", "tail", "tee", "touch", "vi", "vim",
+    "bash", "cat", "cd", "clean", "cp", "du", "find", "grep", "head", "jq", "less", "ln", "ls",
+    "mkdir", "mv", "nano", "open", "restore", "rm", "rmdir", "sh", "source", "tail", "tee",
+    "touch", "vi", "vim",
 ];
 
 /// Whether `word` is what chmod sets: "755", "u+x", "go-w".
@@ -1260,8 +1280,12 @@ pub fn spoken_shell(text: &str) -> String {
         }
         let acts = command + acting(&out[command..]);
         // The words so far end in a name the command acts on.
-        let named = matches!(&out[acts..], [name, _, ..] if FILE_COMMANDS.contains(&name.as_str()))
-            && !starts_argument(&out[acts..], acts == 0);
+        let named = !starts_argument(&out[acts..], acts == 0)
+            && match &out[acts..] {
+                [git, names @ ..] if git == "git" => names.iter().any(|t| t == "--"),
+                [name, _, ..] => FILE_COMMANDS.contains(&name.as_str()),
+                _ => false,
+            };
         let quoted = in_quote;
         let starts_command =
             command == out.len() && !w.starts_with('-') || (i > 0 && closes[i - 1]);
@@ -2372,6 +2396,45 @@ mod tests {
                 "rm notes.txt ~/old.txt",
             ),
             ("git add src star", "git add src *"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn git_throws_away_only_what_was_said() {
+        for (spoken, command) in [
+            // `-2` is an option of "git restore" that drops the changes.
+            ("git restore app dash 2", "git restore app-2"),
+            (
+                "git restore dash dash staged app star",
+                "git restore --staged app*",
+            ),
+            ("git clean dash fd build star", "git clean -fd build*"),
+            (
+                "sudo git clean dash fd plan dash b slash star",
+                "sudo git clean -fd plan-b/*",
+            ),
+            (
+                "git checkout dash dash dot slash app star",
+                "git checkout -- ./app*",
+            ),
+            (
+                "git checkout dash dash dot slash plan dash b",
+                "git checkout -- ./plan-b",
+            ),
+            (
+                "git reset dash dash hard release dash 2",
+                "git reset --hard release-2",
+            ),
+            // As it was said.
+            ("git restore dot env", "git restore .env"),
+            ("git restore star", "git restore *"),
+            ("git restore src dash p", "git restore src -p"),
+            ("git clean src dash fd", "git clean src -fd"),
+            ("git checkout main star dot md", "git checkout main *.md"),
+            ("git checkout main dash f", "git checkout main -f"),
+            ("make clean dash j 4", "make clean -j 4"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
