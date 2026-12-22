@@ -4,6 +4,26 @@
 
 use anyhow::{ensure, Result};
 
+/// Only these decoder stops have a message safe to display in the pill.
+#[derive(Debug)]
+pub(super) enum Interrupted {
+    Repetition,
+    Limit,
+    Invalid,
+}
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Repetition => "Canary repeated itself. Try shorter phrases.",
+            Self::Limit => "Result too long. Try shorter phrases.",
+            Self::Invalid => "Canary stopped early. Try shorter phrases.",
+        })
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
 #[derive(Default)]
 pub(super) struct Tokens {
     previous: Option<i64>,
@@ -15,14 +35,14 @@ impl Tokens {
         let mut best = f32::NEG_INFINITY;
         let mut token = 0;
         for (index, &score) in scores.iter().enumerate() {
-            ensure!(!score.is_nan(), "Invalid Canary prediction");
+            ensure!(!score.is_nan(), Interrupted::Invalid);
             // Preserve the first maximum, including tied end tokens.
             if score > best {
                 best = score;
                 token = index as i64;
             }
         }
-        ensure!(best.is_finite(), "Missing or invalid Canary prediction");
+        ensure!(best.is_finite(), Interrupted::Invalid);
         if token == end {
             return Ok(None);
         }
@@ -31,10 +51,7 @@ impl Tokens {
             self.consecutive = 0;
         }
         // Match transcribe-rs 0.3.11's greedy decoding limit.
-        ensure!(
-            self.consecutive < 8,
-            "Canary repeated a word and stopped early. Please try again."
-        );
+        ensure!(self.consecutive < 8, Interrupted::Repetition);
         self.consecutive += 1;
         Ok(Some(token))
     }

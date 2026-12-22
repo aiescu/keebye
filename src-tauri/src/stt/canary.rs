@@ -127,9 +127,7 @@ impl SttEngine for CanaryOrt {
                 .iter()
                 .map(|&s| f32::from(s) / 32768.0)
                 .collect();
-            self.model
-                .transcribe(&samples, &options)
-                .context("Canary transcription failed")
+            self.model.transcribe(&samples, &options)
         })?;
         self.translated = options.translate && !text.is_empty();
         Ok(text)
@@ -217,8 +215,16 @@ fn quiet_cut(window: &[i16]) -> usize {
 fn transcribe_parts(
     samples: &[i16],
     translating: bool,
-    decode: impl FnMut(&[i16]) -> anyhow::Result<String>,
+    mut decode: impl FnMut(&[i16]) -> anyhow::Result<String>,
 ) -> anyhow::Result<String> {
+    // The session displays the outer error. Keep paths, partial text and
+    // runtime details private, even if they wrap a known decoder stop.
+    let decode = |pcm: &[i16]| {
+        decode(pcm).map_err(|error| match error.downcast::<tokens::Interrupted>() {
+            Ok(stop) => stop.into(),
+            Err(error) => error.context("Canary transcription failed"),
+        })
+    };
     super::parts::transcribe("Canary", samples, |pcm| next_part(pcm, translating), decode)
 }
 
@@ -350,6 +356,48 @@ mod tests {
                 }
             });
             assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn interrupted_decoding_shows_a_retry_without_disclosing_a_prefix_or_runtime_details() {
+        let pcm = vec![5200; PART_LIMIT + SECOND];
+        for translating in [false, true] {
+            let mut tokens = tokens::Tokens::default();
+            let scores = [2.0, 0.0];
+            for _ in 0..8 {
+                tokens.next(&scores, 1).unwrap();
+            }
+            for (cause, expected) in [
+                (
+                    tokens.next(&scores, 1).unwrap_err(),
+                    "Canary repeated itself. Try shorter phrases.",
+                ),
+                (
+                    tokens.next(&[f32::NAN], 0).unwrap_err(),
+                    "Canary stopped early. Try shorter phrases.",
+                ),
+                (
+                    tokens::Interrupted::Limit.into(),
+                    "Result too long. Try shorter phrases.",
+                ),
+                (
+                    anyhow::anyhow!("Canary repeated itself. Try shorter phrases."),
+                    "Canary transcription failed",
+                ),
+            ] {
+                let mut parts = [
+                    Ok("Send this incomplete task".to_string()),
+                    Err(cause.context("private/path/to/model")),
+                ]
+                .into_iter();
+                let error =
+                    transcribe_parts(&pcm, translating, |_| parts.next().unwrap()).unwrap_err();
+                assert_eq!(
+                    keebye_core::session::engine_failed(&error),
+                    format!("Couldn't transcribe: {expected}")
+                );
+            }
         }
     }
 

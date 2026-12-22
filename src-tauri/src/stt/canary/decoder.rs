@@ -289,7 +289,7 @@ impl Decoder {
                 .try_extract_tensor::<f32>()?;
             ensure!(
                 shape.last() == Some(&(VOCAB_SIZE as i64)) && scores.len() >= VOCAB_SIZE,
-                "Invalid decoder logits"
+                super::tokens::Interrupted::Invalid
             );
             let last = &scores[scores.len() - VOCAB_SIZE..];
             let Some(token) = tokens.next(last, stop)? else {
@@ -304,7 +304,7 @@ impl Decoder {
                 .remove("decoder_hidden_states")
                 .context("Missing decoder state")?;
         }
-        anyhow::bail!("Canary reached its output limit. Try a shorter recording.")
+        anyhow::bail!(super::tokens::Interrupted::Limit)
     }
 }
 
