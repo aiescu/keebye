@@ -226,6 +226,8 @@ function wireNav(): void {
 
 let micOk = false;
 let axOk = false;
+let micRequested = false;
+let permissionCheckFailed = false;
 let permissionGeneration = 0;
 let permissionReturn: number | undefined;
 
@@ -234,11 +236,15 @@ function renderPermissions(): void {
   for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
     const button = $<HTMLButtonElement>(`perm-${name}-btn`);
     if (ok && document.activeElement === button) advanceFocus = true;
-    button.hidden = ok;
+    button.hidden = ok || isWindows();
     $(`perm-${name}-ok`).hidden = !ok;
   }
   $("perm-help").hidden = isWindows() || axOk;
   if (STEPS[step] !== "permissions") return;
+  const hint = permissionCheckFailed ? "Couldn’t check permissions. Keebye will try again automatically."
+    : micRequested && !micOk ? "Allow Keebye in System Settings → Privacy & Security → Microphone."
+    : "";
+  if ($("ob-note").textContent !== hint) note(hint);
   renderNav();
   if (advanceFocus) {
     if (!micOk) $("perm-mic-btn").focus();
@@ -254,29 +260,41 @@ async function pollPermissions(): Promise<boolean> {
     const status = await invoke<PermissionsStatus>("permissions_status");
     if (generation !== permissionGeneration) return true;
     micOk = status.microphone; axOk = status.accessibility;
-    if (micOk && axOk) stopPermissionPolling();
-    renderPermissions();
-    return true;
+    permissionCheckFailed = false;
+    if (micOk) micRequested = false;
   } catch (e) {
+    if (generation !== permissionGeneration) return false;
     console.warn("keebye onboarding: permissions check failed", e);
-    return false;
+    micOk = axOk = false;
+    permissionCheckFailed = true;
   }
+  if (micOk && axOk) stopPermissionPolling();
+  else if (STEPS[step] === "permissions") startPermissionPolling();
+  renderPermissions();
+  return !permissionCheckFailed;
 }
 
 function wirePermissions(): void {
   specs.permissions = {
     ready: () => micOk && axOk,
     label: () => permissionReturn === undefined ? "Continue" : STEPS[permissionReturn] === "try" ? "Return to practice" : "Finish setup",
-    enter: startPermissionPolling,
-    leave: stopPermissionPolling,
+    enter: () => { renderPermissions(); startPermissionPolling(); },
+    leave: () => { ++permissionGeneration; stopPermissionPolling(); },
     next: () => {
       const target = permissionReturn ?? 1;
       permissionReturn = undefined;
       go(target);
     },
   };
-  $("perm-mic-btn").addEventListener("click", async () => {
+  const mic = $("perm-mic-btn");
+  mic.addEventListener("click", async () => {
+    if (mic.hidden || mic.hasAttribute("aria-busy")) return;
+    mic.setAttribute("aria-busy", "true");
     await quiet("request_microphone", undefined);
+    mic.removeAttribute("aria-busy");
+    if (STEPS[step] !== "permissions") return;
+    // macOS may resolve without granting access after an earlier denial.
+    micRequested = true;
     await pollPermissions();
   });
   $("perm-ax-btn").addEventListener("click", async () => {

@@ -241,6 +241,60 @@ describe("resume", () => {
 describe("permissions polling", () => {
   const polls = () => calls.filter(name => name === "permissions_status").length;
 
+  it.each(["denied", "blocked"])("explains how to restore a %s microphone and clears the hint on grant", async outcome => {
+    perms.accessibility = true;
+    overrides.request_microphone = () => { if (outcome === "denied") throw "Request denied"; };
+    await boot();
+    $("#perm-mic-btn").focus();
+    $("#perm-mic-btn").click(); await settle();
+    expect(next().disabled).toBe(true);
+    expect($("#ob-note").textContent).toMatch(/System Settings.*Microphone/);
+    vi.advanceTimersByTime(1600); await settle();
+    expect($("#ob-note").textContent).toContain("Microphone");
+    expect(calls.filter(command => command === "request_microphone")).toHaveLength(1);
+    perms.microphone = true;
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect($("#ob-note").textContent).toBe("");
+    expect(next().disabled).toBe(false);
+    expect(document.activeElement).toBe(next());
+  });
+
+  it("discards old Enabled badges as soon as review begins and retries a failed check", async () => {
+    perms = { microphone: true, accessibility: true };
+    backend.onboarding_step = 6;
+    await boot();
+    perms.microphone = false;
+    events["dictation-availability"]({ payload: { available: false, reason: "permissions" } }); await settle();
+    let reject!: () => void;
+    overrides.permissions_status = () => new Promise((_resolve, fail) => { reject = () => fail("offline"); });
+    $("#try-recover").click();
+    expect(visibleStep()).toBe("permissions");
+    expect($("#perm-mic-ok").hidden && $("#perm-ax-ok").hidden).toBe(true);
+    reject(); await settle();
+    expect(next().disabled).toBe(true);
+    expect($("#ob-note").textContent).toMatch(/permissions.*(again|retry)/i);
+    delete overrides.permissions_status;
+    vi.advanceTimersByTime(1600); await settle();
+    expect($("#ob-note").textContent).toBe("");
+    expect($("#perm-mic-btn").hidden || $("#perm-ax-ok").hidden).toBe(false);
+    $("#perm-mic-btn").click(); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("try");
+  });
+
+  it("ignores an earlier failed check after permission was confirmed", async () => {
+    await boot();
+    let reject!: () => void;
+    overrides.permissions_status = () => new Promise((_resolve, fail) => { reject = () => fail("offline"); });
+    window.dispatchEvent(new Event("focus"));
+    delete overrides.permissions_status;
+    perms = { microphone: true, accessibility: true };
+    window.dispatchEvent(new Event("focus")); await settle();
+    reject(); await settle();
+    expect(next().disabled).toBe(false);
+    expect($("#ob-note").textContent).toBe("");
+  });
+
   it("stops checking once both permissions are granted", async () => {
     await boot();
     perms = { microphone: true, accessibility: true };
