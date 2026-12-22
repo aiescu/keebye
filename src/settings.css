@@ -283,7 +283,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .stat-card { display: flex; flex-direction: column; padding: 14px 16px; border-radius: var(--radius-lg); border: 1px solid var(--hairline); background: var(--card); min-width: 0; }
 .stat-card dt { color: var(--muted); font-size: 12px; }
 .stat-card dd { margin: 0; }
-.stat-value { margin: 10px 0 2px !important; font: 660 32px/1 var(--font-display); font-variant-numeric: lining-nums tabular-nums; letter-spacing: -.01em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat-value { margin: 10px 0 2px !important; font: 660 32px/1.2 var(--font-display); font-variant-numeric: lining-nums tabular-nums; letter-spacing: -.01em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stat-note { color: var(--faint); font-size: 11.5px; }
 .heat-card { padding: 14px 18px 16px; }
 .heat-legend { display: inline-flex; align-items: center; gap: 3px; color: var(--faint); font-size: 11px; }
