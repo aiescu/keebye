@@ -51,13 +51,24 @@ fn range_with_guard(pcm: &[i16], conservative: bool) -> Range<usize> {
     let speech = *sorted
         .select_nth_unstable_by(levels.len() * 95 / 100, f32::total_cmp)
         .1;
-    if !segment::voiced(speech, speech) {
-        return all;
-    }
     let voiced = |l: &f32| segment::voiced(*l, speech);
     let audible = |l: &f32| voiced(l) || *l >= gain::SILENCE_FLOOR;
     let start = |i: usize| (i * FRAME).saturating_sub(MARGIN);
     let end = |i: usize| ((i + 1) * FRAME + MARGIN).min(pcm.len());
+    if !segment::voiced(speech, speech) {
+        // A short answer after a long pause can occupy less than 5% of
+        // this part. Only trim around sustained activity, and retain every
+        // audible frame when there is no reliable speech percentile.
+        if segment::quiet_speech(&levels) {
+            if let (Some(first), Some(last)) = (
+                levels.iter().position(audible),
+                levels.iter().rposition(audible),
+            ) {
+                return start(first)..end(last);
+            }
+        }
+        return all;
+    }
     let first = levels.iter().position(voiced).unwrap_or_default();
     let last = levels.iter().rposition(voiced).unwrap_or(levels.len() - 1);
     let mut range = start(first)..end(last);
@@ -109,6 +120,21 @@ mod tests {
         pcm.extend(tone(800, 0.3));
         pcm.extend(tone(100, 0.0));
         assert_eq!(speech_range(&pcm), 0..pcm.len());
+    }
+
+    #[test]
+    fn short_speech_in_a_long_pause_retains_all_audible_words() {
+        let mut pcm = tone(18_000, 0.);
+        pcm.extend(tone(320, 0.3));
+        pcm.extend(tone(2_000, 0.));
+        pcm.extend(tone(100, 0.002));
+        pcm.extend(tone(19_000, 0.));
+        for extract in [speech_range, conservative_range] {
+            assert_eq!(extract(&pcm), (17_700 * MS)..(20_720 * MS));
+        }
+        let mut noise = tone(40_000, 0.);
+        noise[20_000 * MS] = i16::MAX;
+        assert_eq!(speech_range(&noise), 0..noise.len());
     }
 
     #[test]
