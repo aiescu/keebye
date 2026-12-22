@@ -159,29 +159,12 @@ impl Evidence {
                 let Some(command) = item["command"].as_str().and_then(check_command) else {
                     return;
                 };
-                let output = item["aggregated_output"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                // Tools often list a zero-test target alongside suites
-                // that did run. Count the latter without endorsing a run
-                // where all the selected suites were empty.
-                let ran_tests = output.lines().any(|line| {
-                    line.trim()
-                        .strip_prefix("running ")
-                        .and_then(|line| line.split_whitespace().next())
-                        .and_then(|count| count.parse::<u32>().ok())
-                        .is_some_and(|count| count > 0)
-                });
+                let output = normalized_output(item);
+                let summary = test_summary(&output);
                 if item["status"] == "completed"
                     && item["exit_code"].as_i64() == Some(0)
-                    && (ran_tests || !output.contains("running 0 tests"))
-                    && !output
-                        .lines()
-                        .any(|line| line.trim_start().starts_with("0 tests collected"))
-                    && !["no tests ran", "no tests found"]
-                        .iter()
-                        .any(|needle| output.contains(needle))
+                    && !summary.failed
+                    && (!summary.empty || summary.passed)
                 {
                     self.failures.remove(command);
                     self.passed = true;
@@ -194,6 +177,129 @@ impl Evidence {
             _ => {}
         }
     }
+}
+
+/// Keep quiet lint/type checks eligible. For test runners a positive count
+/// can coexist with empty workspace targets, but a failure always wins.
+#[derive(Default)]
+struct TestSummary {
+    passed: bool,
+    empty: bool,
+    failed: bool,
+}
+
+fn test_summary(output: &str) -> TestSummary {
+    let mut result = TestSummary::default();
+    let mut unittest = None;
+    let mut empty_plans = 0;
+    for raw in output.lines() {
+        let line = raw.trim_matches(|c: char| c.is_whitespace() || c == '=');
+        if [
+            "running 0 tests",
+            "0 tests collected",
+            "collected 0 items",
+            "no tests ran",
+            "no tests found",
+            "no test files found",
+            "no tests to run",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+            || line.ends_with("[no test files]")
+            || line.ends_with("[no tests to run]")
+        {
+            result.empty = true;
+            continue;
+        }
+        // unittest includes skipped cases in "Ran N tests".
+        if let Some(count) = line
+            .strip_prefix("ran ")
+            .and_then(|s| s.split_once(' '))
+            .filter(|(_, s)| s.starts_with("test"))
+            .and_then(|(n, _)| n.parse::<u32>().ok())
+        {
+            unittest = Some(count);
+            result.empty |= count == 0;
+        }
+        if line == "ok" || line.starts_with("ok (") {
+            if let Some(total) = unittest.take() {
+                let skipped = line
+                    .split_once("skipped=")
+                    .and_then(|(_, s)| s.split([',', ')']).next()?.parse().ok())
+                    .unwrap_or(0);
+                result.empty |= total <= skipped;
+                result.passed |= total > skipped;
+            }
+        }
+        result.passed |= (line.starts_with("test ") && line.ends_with(" ... ok"))
+            || line
+                .split_once('\t')
+                .is_some_and(|(status, _)| status.trim_end() == "ok");
+        result.failed |= line.starts_with("failed (") || line.starts_with("test result: failed");
+        // Node can report a passing file wrapper for each empty TAP plan
+        // when --test-name-pattern filters out every test in that file.
+        if line == "1..0" {
+            empty_plans += 1;
+            result.empty = true;
+        }
+        if let Some((kind, n)) = line
+            .strip_prefix("# ")
+            .or_else(|| line.strip_prefix("ℹ "))
+            .and_then(|s| s.split_once(' '))
+            .and_then(|(k, s)| Some((k, s.trim().parse::<u32>().ok()?)))
+        {
+            match kind {
+                "tests" if n == 0 => result.empty = true,
+                "pass" => {
+                    result.passed |= n > empty_plans;
+                    result.empty |= n == 0;
+                    empty_plans = 0;
+                }
+                "fail" if n > 0 => result.failed = true,
+                _ => {}
+            }
+            continue;
+        }
+        // Cargo, Vitest, Jest and pytest all end with count/label pairs.
+        let counts = line
+            .strip_prefix("test result: ok.")
+            .or_else(|| line.strip_prefix("tests:"))
+            .or_else(|| line.strip_prefix("tests "))
+            .unwrap_or(line);
+        let mut words = counts
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '|'))
+            .filter(|s| !s.is_empty());
+        while let Some(n) = words.next().and_then(|s| s.parse::<u32>().ok()) {
+            match words.next() {
+                Some("passed") if n > 0 => result.passed = true,
+                Some("failed" | "error" | "errors") if n > 0 => result.failed = true,
+                Some(
+                    "passed" | "skipped" | "ignored" | "deselected" | "todo" | "xfailed" | "total",
+                ) => result.empty = true,
+                Some("failed" | "error" | "errors") => {}
+                _ => break,
+            }
+        }
+    }
+    result
+}
+
+fn normalized_output(item: &Value) -> String {
+    let mut text = item["aggregated_output"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    // Coloured terminals may wrap individual words or counts in ANSI codes.
+    if text.contains("\x1b[") {
+        let mut escape = false;
+        text.retain(|c| {
+            escape |= c == '\x1b';
+            let keep = !escape;
+            escape &= !c.is_ascii_alphabetic();
+            keep
+        });
+    }
+    text
 }
 
 /// A conservative recognizer, never a command builder. Accept common test
@@ -219,17 +325,26 @@ fn check_command(raw: &str) -> Option<&str> {
     let args: Vec<_> = command.split_whitespace().collect();
     if args.iter().any(|arg| {
         matches!(
-            *arg,
+            arg.trim_matches(['\'', '"']),
             "--help"
                 | "-h"
                 | "--version"
                 | "--no-run"
                 | "--collect-only"
+                | "--collectonly"
+                | "--co"
                 | "--list"
+                | "--list-tests"
                 | "--listTests"
                 | "--dry-run"
         )
     }) {
+        return None;
+    }
+    if matches!(
+        args.as_slice(),
+        ["vitest", "list", ..] | ["npx", "vitest", "list", ..]
+    ) {
         return None;
     }
     let recognized = matches!(
@@ -398,6 +513,9 @@ mod tests {
             "cargo test || true",
             "cargo test --no-run",
             "pytest --collect-only",
+            "pytest --co",
+            "cargo test '--no-run'",
+            "npx vitest list",
             "npm test; exit 0",
             "python -c 'print(1)'",
             "git status",
@@ -426,5 +544,97 @@ mod tests {
         );
         evidence.observe(Agent::Codex, &mut report());
         assert!(!evidence.passed());
+    }
+
+    fn check(command: &str, output: &str, code: i32) -> Value {
+        json!({"type":"item.completed","item":{"type":"command_execution","command":command,
+            "status":"completed","exit_code":code,"aggregated_output":output}})
+    }
+
+    fn report() -> Value {
+        json!({"type":"item.completed","item":{"type":"agent_message","text":format!("All checks passed.\n{MARKER}")}})
+    }
+
+    #[test]
+    fn a_success_exit_with_empty_skipped_or_failed_tests_is_not_a_pass() {
+        let cases = [
+            ("python3 -m unittest", "Ran 0 tests in 0.000s\n\nOK"),
+            (
+                "python -m unittest",
+                "Ran 2 tests in 0.001s\n\nOK (skipped=2)",
+            ),
+            (
+                "cargo test missing",
+                "running 0 tests\ntest result: ok. 0 passed; 0 failed; 4 filtered out",
+            ),
+            (
+                "cargo test",
+                "running 2 tests\ntest result: ok. 0 passed; 0 failed; 2 ignored; 0 measured",
+            ),
+            ("npm test", "No test files found, exiting with code 0"),
+            (
+                "npx vitest run",
+                "\x1b[2mTests\x1b[22m  \x1b[33m2 skipped\x1b[39m (2)",
+            ),
+            ("jest", "Tests: 2 skipped, 1 todo, 3 total"),
+            ("python3 -m pytest", "===== no tests ran in 0.02s ====="),
+            ("pytest -q", "1 skipped, 2 deselected in 0.01s"),
+            (
+                "node --test",
+                "TAP version 13\n1..0\n# tests 0\n# pass 0\n# fail 0",
+            ),
+            (
+                "node --test --test-name-pattern=missing",
+                "1..0\n# Subtest: a.js\nok 1 - a.js\n1..1\n# tests 1\n# pass 1",
+            ),
+            ("node --test", "ℹ tests 3\nℹ pass 0\nℹ fail 0\nℹ skipped 3"),
+            ("npm test", "Tests  1 failed | 2 passed (3)"),
+        ];
+        for (command, output) in cases {
+            let mut evidence = Evidence::default();
+            evidence.observe(Agent::Codex, &mut check(command, output, 0));
+            evidence.observe(Agent::Codex, &mut report());
+            assert!(!evidence.passed(), "{command}: {output}");
+        }
+    }
+
+    #[test]
+    fn passing_suites_count_alongside_empty_targets_and_skips() {
+        for (command, output) in [
+            ("cargo test", "running 0 tests\ntest result: ok. 0 passed; 0 failed\nrunning 1 test\ntest result: ok. 1 passed; 0 failed"),
+            ("python3 -m unittest", "Ran 3 tests in 0.001s\n\nOK (skipped=2)"),
+            ("pytest", "=== 1 passed, 1 skipped in 0.02s ==="),
+            ("npm test", "Tests  2 passed | 1 skipped (3)"),
+            ("jest", "Tests: 1 skipped, 1 passed, 2 total"),
+            ("node --test", "# tests 2\n# pass 1\n# fail 0\n# skipped 1"),
+            ("npm run typecheck", ""),
+        ] {
+            let mut evidence = Evidence::default();
+            evidence.observe(Agent::Codex, &mut check(command, output, 0));
+            evidence.observe(Agent::Codex, &mut report());
+            assert!(evidence.passed(), "{command}: {output}");
+        }
+    }
+
+    #[test]
+    fn a_claim_or_skipped_rerun_cannot_clear_a_failed_check() {
+        let mut evidence = Evidence::default();
+        evidence.observe(Agent::Codex, &mut report());
+        assert!(!evidence.passed());
+        evidence.observe(Agent::Codex, &mut check("npm test", "1 failed", 1));
+        evidence.begin_review();
+        evidence.observe(
+            Agent::Codex,
+            &mut check("npm test", "Tests  1 skipped (1)", 0),
+        );
+        evidence.observe(Agent::Codex, &mut check("npm run lint", "", 0));
+        evidence.observe(Agent::Codex, &mut report());
+        assert!(!evidence.passed());
+        evidence.observe(
+            Agent::Codex,
+            &mut check("npm test", "Tests  1 passed (1)", 0),
+        );
+        evidence.observe(Agent::Codex, &mut report());
+        assert!(evidence.passed());
     }
 }
