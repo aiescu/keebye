@@ -12,6 +12,7 @@ use keebye_core::screen::Screen;
 use portable_pty::PtySize;
 
 use super::clock::{Clock, Moment};
+use super::first_prompt::{takes_prompt, FirstPrompt, Give, Look};
 use super::keys::{self, Typing};
 use super::launch::Ready;
 use super::pty::{Pty, Watch, ENDED};
@@ -73,7 +74,7 @@ struct State {
     bracketed: bool,
     typing: Typing,
     /// A first prompt that waits until the program can take it.
-    unsent: Option<String>,
+    unsent: Option<FirstPrompt>,
     /// The person's latest prompt that went through Keebye.
     prompt: Option<String>,
     autonomy: Autonomy,
@@ -138,7 +139,7 @@ impl State {
         self.title.clear();
         self.bracketed = false;
         self.typing.clear();
-        self.unsent = unsent;
+        self.unsent = unsent.map(FirstPrompt::new);
         self.last_output = Instant::now();
         self.look_at = None;
         // After a restart, waiting for a limit stays switched on. A prompt is
@@ -217,9 +218,24 @@ impl State {
         }
     }
 
+    /// Lets autonomous mode look at the screen, and does what it asks for.
+    fn observe(&mut self, now: &Moment) {
+        let before = self.autonomy.phase().clone();
+        let quiet = now.instant.duration_since(self.last_output);
+        let act = self.autonomy.observe(&Seen {
+            now: now.unix,
+            utc_offset: now.utc_offset,
+            screen: &self.screen.text(),
+            quiet_ms: quiet.as_millis() as u64,
+            drafting: self.typing.take_news(),
+        });
+        self.note_phase(&before);
+        self.carry_out(act);
+    }
+
     /// Whether a question is open right now. The phase is as old as the last
-    /// look, and a Return must not answer what has just appeared.
-    /// Without a plan the menu at a limit counts as well.
+    /// look, and a Return must not answer what has just appeared. Without a
+    /// plan the menu at a limit counts as well.
     fn asks(&self, agent: Agent, now: &Moment) -> bool {
         if agent == Agent::Shell {
             return false;
@@ -237,20 +253,51 @@ impl State {
 
     /// Gives a waiting first prompt to a program that is ready for it.
     fn give_prompt(&mut self, agent: Agent, now: &Moment) {
-        let quiet = now.instant.duration_since(self.last_output) >= LOOK_EVERY;
-        let asks = self.asks(agent, now);
-        let ready = agent == Agent::Shell || self.bracketed;
-        let nothing_yet = self.screen.text().trim().is_empty();
-        if !quiet || asks || !ready || nothing_yet || self.typing.drafting() {
+        if self.unsent.is_none() {
             return;
         }
-        let Ok(program) = self.program().cloned() else {
+        let asks = self.asks(agent, now);
+        let (Some(first), Some(program)) = (&mut self.unsent, &self.pty) else {
             return;
         };
-        if let Some(prompt) = self.unsent.take() {
-            let _ = program.write_and_return(keys::paste(&prompt, self.bracketed));
+        let give = first.look(
+            agent,
+            &Look {
+                now: now.instant,
+                screen: &self.screen.text(),
+                quiet: now.instant.duration_since(self.last_output),
+                asks,
+                marks_pastes: self.bracketed,
+                drafting: self.typing.drafting(),
+            },
+        );
+        let pasted = || keys::paste(&first.text, self.bracketed);
+        let _ = match give {
+            Give::Nothing => Ok(()),
+            Give::Paste => program.write(pasted()),
+            Give::Return => program.write(b"\r".to_vec()),
+            Give::PasteAndReturn => program.write_and_return(pasted()),
+        };
+        if matches!(give, Give::Return | Give::PasteAndReturn) {
             self.typing.sent();
         }
+        if first.done() {
+            self.unsent = None;
+        }
+    }
+
+    /// The phase as the page shows it.
+    fn phase(&self) -> Phase {
+        if self.unsent.as_ref().is_some_and(FirstPrompt::blocked) {
+            return Phase::NeedsYou;
+        }
+        self.autonomy.phase().clone()
+    }
+
+    /// Everything a look can change for the page.
+    fn shown(&self) -> (Phase, u32, Option<LogEntry>) {
+        let news = self.log.back().cloned();
+        (self.phase(), self.autonomy.sent(), news)
     }
 }
 
@@ -344,7 +391,7 @@ impl Live {
             exit_code: state.exit_code,
             started_at: state.started_at,
             plan: state.autonomy.plan().clone(),
-            phase: state.autonomy.phase().clone(),
+            phase: state.phase(),
             sent: state.autonomy.sent(),
             prompt: state.prompt.clone(),
             log: state.log.iter().cloned().collect(),
@@ -358,7 +405,7 @@ impl Live {
         let program = state.program()?.clone();
         // A key that answers a question needs no Return. As a draft it would
         // hold Keebye back for good.
-        let answers = *state.autonomy.phase() == Phase::NeedsYou
+        let answers = state.phase() == Phase::NeedsYou
             || !state.typing.drafting() && state.asks(self.about.agent, &Moment::now());
         if !answers {
             state.typing.keys(&keys);
@@ -373,11 +420,14 @@ impl Live {
         self.input(String::from_utf8(pasted).unwrap_or_default())
     }
 
-    /// Sends a prompt for the person. Not to an open question, where Return
-    /// would answer it, and not on top of something half typed.
+    /// Sends a prompt for the person, but only into an input line. Return would
+    /// answer an open question, and something half typed would go with it.
     pub fn say(&self, text: &str) -> bool {
         let mut state = self.state();
-        if state.asks(self.about.agent, &Moment::now()) || state.typing.drafting() {
+        let agent = self.about.agent;
+        let open = agent == Agent::Shell
+            || takes_prompt(agent, &state.screen.text()) && !state.asks(agent, &Moment::now());
+        if !open || state.unsent.is_some() || state.typing.drafting() {
             return false;
         }
         let prompt = keys::prompt(text);
@@ -496,14 +546,16 @@ impl Live {
         // Without an account that may use it, autonomous mode does not even
         // count: it goes on where it was.
         let paused = watched && !permitted();
-        let changed = self.about.agent != Agent::Shell && !paused && self.observe(&mut state, now);
-        if state.unsent.is_some() {
-            state.give_prompt(self.about.agent, now);
+        let before = state.shown();
+        if self.about.agent != Agent::Shell && !paused {
+            state.observe(now);
         }
+        state.give_prompt(self.about.agent, now);
+        let changed = state.shown() != before;
         let settled = now.instant.duration_since(state.last_output) >= LOOK_EVERY;
         let stopped = matches!(state.autonomy.phase(), Phase::Stopped { .. });
-        // Whatever a waiting prompt waits for shows up as output.
-        let idle = settled && (!watched || stopped);
+        let waits = state.unsent.as_ref().is_some_and(FirstPrompt::look_again);
+        let idle = settled && !waits && (!watched || stopped);
         state.look_at = (!idle).then(|| now.instant + LOOK_EVERY);
         let next = state.look_at;
         drop(state);
@@ -511,33 +563,6 @@ impl Live {
             self.page.changed();
         }
         next
-    }
-
-    /// Returns whether the page has something new to show.
-    fn observe(&self, state: &mut State, now: &Moment) -> bool {
-        let screen = state.screen.text();
-        let quiet = now.instant.duration_since(state.last_output);
-        let before = (
-            state.autonomy.phase().clone(),
-            state.autonomy.sent(),
-            state.log.back().cloned(),
-        );
-        let drafting = state.typing.take_news();
-        let act = state.autonomy.observe(&Seen {
-            now: now.unix,
-            utc_offset: now.utc_offset,
-            screen: &screen,
-            quiet_ms: quiet.as_millis() as u64,
-            drafting,
-        });
-        state.note_phase(&before.0);
-        state.carry_out(act);
-        before
-            != (
-                state.autonomy.phase().clone(),
-                state.autonomy.sent(),
-                state.log.back().cloned(),
-            )
     }
 
     /// Whether the computer has to stay awake for this terminal.

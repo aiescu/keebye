@@ -18,6 +18,7 @@ use crate::local_agents::{self, picker, picker::ProjectOption, Scope};
 use crate::windows::TERMINALS as WINDOW;
 
 mod clock;
+mod first_prompt;
 mod keys;
 mod launch;
 mod output;

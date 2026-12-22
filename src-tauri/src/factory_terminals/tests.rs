@@ -123,6 +123,18 @@ impl Desk {
     }
 }
 
+/// An agent's input line. Shows what is typed or pasted, and what was sent.
+const INPUT_LINE: &str = r#"stty raw -echo; exec perl -e '$|=1;
+sub line { print "\e[?2004h\e[2J\e[H────\r\n❯ \r\n────\e[2;3H" }
+line();
+while (sysread(STDIN, $key, 4096)) {
+    $key =~ s/\e\[20[01]~//g;
+    $sent = $key =~ s/\r$//;
+    $text .= $key;
+    print $key;
+    if ($sent) { line(); print "\e[5;1Hsent:$text.\e[2;3H"; $text = "" }
+}'"#;
+
 /// Shows every byte it gets in a readable way.
 const ECHO: &str = "stty raw -echo; printf 'ready>'; exec cat -v";
 
@@ -292,7 +304,7 @@ fn a_prompt_goes_to_every_terminal_that_can_take_it() {
     let marked = desk
         .open(
             Agent::Codex,
-            &format!("printf '\\033[?2004h'; {ECHO}"),
+            &format!("printf '\\033[?2004h'; {ECHO}").replace("ready>", "ready>\\r\\n› "),
             None,
         )
         .unwrap();
@@ -704,19 +716,26 @@ fn autonomous_mode_sends_the_prompt_as_often_as_asked() {
     assert!(!desk.terminals.need_computer(&Moment::now()));
 }
 
+const ALLOW: &str =
+    "printf 'Do you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n\\r\\nEsc to cancel'";
+/// Waits for one key.
+const KEY: &str = "stty raw -echo; dd bs=1 count=1 2>/dev/null";
+/// The end of what [`INPUT_LINE`] draws.
+const LINE_READY: &str = "────\x1b[2;3H";
+
 #[test]
 fn an_answer_is_no_draft_even_before_the_question_was_noticed() {
     let desk = Desk::new();
-    let code = "stty raw -echo; printf 'Do you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n\\r\\nEsc to cancel'; \
-                dd bs=1 count=1 2>/dev/null; printf '\\033[2J\\033[H'; exec cat -v";
-    let id = desk.open(Agent::Claude, code, None).unwrap();
+    let code = format!("{ALLOW}; {KEY}; {INPUT_LINE}");
+    let id = desk.open(Agent::Claude, &code, None).unwrap();
     desk.until_text(&id, "Esc to cancel");
     // Nobody has looked yet.
     assert_eq!(desk.view(&id).phase, Phase::Off);
     assert!(!desk.live(&id).say("no answer"));
     desk.live(&id).input("y".into()).unwrap();
-    desk.until_text(&id, "\x1b[2J");
+    desk.until_text(&id, LINE_READY);
     assert!(desk.live(&id).say("next"));
+    desk.until_text(&id, "sent:next.");
     desk.live(&id).input("half".into()).unwrap();
     assert!(!desk.live(&id).say("on top"));
 }
@@ -724,22 +743,75 @@ fn an_answer_is_no_draft_even_before_the_question_was_noticed() {
 #[test]
 fn a_question_is_the_persons_to_answer() {
     let desk = Desk::new();
-    let code =
-        "printf 'Do you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n\\r\\nEsc to cancel'; \
-                stty raw -echo; dd bs=1 count=1 2>/dev/null; printf '\\033[2J\\033[H'; exec cat -v";
-    let id = desk.open(Agent::Claude, code, Some("Fix it")).unwrap();
+    let code = format!("{ALLOW}; {KEY}; {INPUT_LINE}");
+    let id = desk.open(Agent::Claude, &code, None).unwrap();
     desk.until_text(&id, "Esc to cancel");
     desk.look(Duration::from_secs(8));
     assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
-    // Neither the waiting first prompt nor one for all terminals.
-    let delivery = desk.terminals.send(std::slice::from_ref(&id), "Yes");
+    let delivery = desk.terminals.send(std::slice::from_ref(&id), "Other");
     assert_eq!(delivery.skipped, std::slice::from_ref(&id));
-    desk.look(Duration::from_secs(10));
-    assert!(!desk.text(&id).contains("Fix"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!desk.text(&id).contains(LINE_READY));
     desk.live(&id).input("y".into()).unwrap();
-    desk.until_text(&id, "\x1b[2J");
-    desk.look(Duration::from_secs(8));
+    desk.until_text(&id, LINE_READY);
+    desk.look(Duration::from_secs(16));
     assert_eq!(desk.view(&id).phase, Phase::Off);
-    assert!(desk.live(&id).say("next"));
-    desk.until_text(&id, "next^M");
+}
+
+/// Codex's own menu at its start, and the one of Claude Code. The input line is
+/// there first, and a Return in either menu would do harm.
+#[test]
+fn a_first_prompt_waits_behind_a_menu_that_opens_late() {
+    let codex = (
+        Agent::Codex,
+        "› Ask Codex to do anything\\r\\n\\r\\n  gpt-5.5 high",
+        "✨ Update available! 0.150.0 -> 0.151.0\\r\\n\\r\\n› 1. Update now (runs `npm install -g @openai/codex`)\\r\\n  2. Skip\\r\\n  3. Skip until next version\\r\\n\\r\\n  enter continue · esc skip",
+    );
+    let claude = (
+        Agent::Claude,
+        "────\\r\\n❯ \\r\\n────",
+        "Trust this folder?\\r\\n\\r\\n› No, exit\\r\\n  Yes, I trust this folder",
+    );
+    for (agent, line, menu) in [codex, claude] {
+        let desk = Desk::new();
+        let draw = |what: &str| format!("printf '\\033[?2004h\\033[2J\\033[H{what}\\033[0m'");
+        let code = format!(
+            "stty raw -echo; {}; sleep 0.5; {}; {KEY}; {INPUT_LINE}",
+            draw(line),
+            draw(menu)
+        );
+        let id = desk.open(agent, &code, Some("update")).unwrap();
+        let drawn = |times| {
+            desk.until("picture", &id, |desk| {
+                desk.text(&id).matches("\x1b[0m").count() == times
+            })
+        };
+        drawn(1);
+        for later in 1..=3 {
+            desk.look(Duration::from_secs(later));
+        }
+        drawn(2);
+        for later in 4..30 {
+            desk.look(Duration::from_secs(later));
+        }
+        assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+        assert!(!desk.live(&id).say("other"));
+        assert_eq!(desk.look(Duration::from_secs(31)), None);
+        // The stand-in goes on at the first byte it gets.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!desk.text(&id).contains(LINE_READY));
+
+        desk.live(&id).input("2".into()).unwrap();
+        desk.until_text(&id, LINE_READY);
+        let mut later = 32;
+        while !desk.text(&id).contains("sent:update.") {
+            desk.look(Duration::from_secs(later));
+            std::thread::sleep(Duration::from_millis(50));
+            later += 1;
+            assert!(later < 90, "{:?}", desk.text(&id));
+        }
+        assert!(later > 36, "after {} looks", later - 32);
+        assert_eq!(desk.text(&id).matches("sent:").count(), 1);
+        assert_eq!(desk.view(&id).phase, Phase::Off);
+    }
 }
