@@ -1,9 +1,8 @@
 /* Reserve a row below search. Keep the active tab and its scroll position. */
-.page.has-translated-reply { grid-template-rows: 56px auto minmax(0, 1fr); }
+.page.has-translated-reply { grid-template-rows: var(--toolbar) auto minmax(0, 1fr); }
 #translated-reply-banner {
   display: flex; align-items: center; gap: 10px; min-width: 0;
-  margin-right: var(--inset); padding: 5px 28px 11px;
-  background: var(--bg); border-inline: 1px solid var(--hairline);
+  padding: 5px var(--gutter) 11px;
   color: var(--accent); font-size: 13.5px;
 }
 #translated-reply-banner .glyph { flex: none; width: 23px; height: 23px; }
@@ -43,7 +42,7 @@
 #translated-reply-dismiss { margin-right: auto; color: var(--muted); background: transparent; border-color: transparent; }
 #translated-reply-dismiss:hover { color: var(--error); background: var(--hover); }
 @media (max-width: 700px) {
-  #translated-reply-banner { gap: 7px; padding-inline: 16px; font-size: 13px; }
+  #translated-reply-banner { gap: 7px; font-size: 13px; }
 }
 @media (max-height: 490px), (max-width: 500px) {
   #translated-reply { padding: 14px 16px; }
