@@ -12,16 +12,22 @@ use super::PasteError;
 /// Synthesize a Ctrl-V keystroke into the focused window.
 pub fn press_cmd_v() -> Result<(), PasteError> {
     let mut enigo = Enigo::new(&Settings::default()).map_err(|_| PasteError::EventCreateFailed)?;
-    enigo
-        .key(Key::Control, Direction::Press)
-        .map_err(|_| PasteError::EventCreateFailed)?;
-    enigo
-        .key(Key::Unicode('v'), Direction::Click)
-        .map_err(|_| PasteError::EventCreateFailed)?;
-    enigo
-        .key(Key::Control, Direction::Release)
-        .map_err(|_| PasteError::EventCreateFailed)?;
-    Ok(())
+    paste_shortcut(|key, direction| {
+        enigo
+            .key(key, direction)
+            .map_err(|_| PasteError::EventCreateFailed)
+    })
+}
+
+fn paste_shortcut(
+    mut send: impl FnMut(Key, Direction) -> Result<(), PasteError>,
+) -> Result<(), PasteError> {
+    send(Key::Control, Direction::Press)?;
+    // Unicode('v') goes through the active layout. When that layout cannot
+    // produce a Latin v, the OS may receive text instead of the VK_V shortcut.
+    let click = send(Key::V, Direction::Click);
+    let release = send(Key::Control, Direction::Release);
+    click.and(release)
 }
 
 /// Press and release one bare key (Return or Escape) for a spoken command.
@@ -53,4 +59,31 @@ pub(crate) fn type_while(text: &str, ready: &impl Fn() -> bool) -> Result<bool, 
         .text(text)
         .map_err(|_| PasteError::EventCreateFailed)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_uses_the_virtual_key_and_always_releases_a_pressed_control() {
+        let shortcut = [
+            (Key::Control, Direction::Press),
+            (Key::V, Direction::Click),
+            (Key::Control, Direction::Release),
+        ];
+        for fail_at in [None, Some(1), Some(2), Some(3)] {
+            let mut events = Vec::new();
+            let result = paste_shortcut(|key, direction| {
+                events.push((key, direction));
+                if Some(events.len()) == fail_at {
+                    return Err(PasteError::EventCreateFailed);
+                }
+                Ok(())
+            });
+            assert_eq!(result.is_ok(), fail_at.is_none());
+            let expected = if fail_at == Some(1) { 1 } else { 3 };
+            assert_eq!(events, &shortcut[..expected]);
+        }
+    }
 }
