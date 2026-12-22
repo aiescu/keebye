@@ -308,7 +308,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 
 /* --- Grouped lists (Settings, Dictionary, Account, Integrations) ------------- */
 .group { margin: 0 0 22px; }
-.group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .group-title { margin: 0 0 8px 2px; font: 600 12.5px/1.3 var(--font-text); color: var(--muted); }
 .group-head .group-title { margin-bottom: 8px; }
 .group-list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); overflow: hidden; }
