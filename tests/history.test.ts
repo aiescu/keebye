@@ -682,6 +682,20 @@ test('a dictation in History reads like one on Home, with all of its words and i
   expect(app(rows[0])!.querySelector('img')).not.toBeNull();
   expect([app(rows[1])!.textContent, app(rows[1])!.title, app(rows[1])!.dataset.initial]).toEqual(['Notebook', 'Notebook', 'N']);
   expect(app(rows[2])).toBeNull();
+  // The badge with the speech model fades under the pointer, so the time says it too.
+  expect(rows[0].querySelector('time')!.dataset.hover).toMatch(/^Dictated on .+ at .+ with ./);
+  expect(app(rows[0])!.dataset.hover).toBe('Dictated into Slack');
+  expect(rows[0].querySelector<HTMLElement>('.danger')!.dataset.hover).toBe('Deletes this dictation at once. There is no undo.');
+});
+
+test('Clear all says before each of its two clicks what it will do', async () => {
+  await openHistory([note(1)]);
+  const clear = document.querySelector<HTMLButtonElement>('#clear')!;
+  expect(clear.dataset.hover).toBe('Deletes all saved text on this device. Keebye asks once more.');
+  clear.click();
+  expect(clear.dataset.hover).toBe('Click now to delete everything. There is no undo.');
+  clear.blur(); window.dispatchEvent(new Event('blur'));
+  expect(clear.dataset.hover).toBe('Deletes all saved text on this device. Keebye asks once more.');
 });
 
 test('copying in History confirms on the button, as on Home, and a refused clipboard says how to copy', async () => {
@@ -692,8 +706,10 @@ test('copying in History confirms on the button, as on Home, and a refused clipb
     const copy = document.querySelector<HTMLButtonElement>('#list .copy')!;
     const said = () => [copy.getAttribute('aria-label'), copy.title, copy.dataset.copied];
     expect(said()).toEqual(['Copy dictation: Note 1', 'Copy', undefined]);
+    expect(copy.dataset.hover).toBe('Copies this dictation');
     copy.click();
     await vi.waitFor(() => expect(said()).toEqual(['Copied', 'Copied', 'true']));
+    expect(copy.dataset.hover).toBe('Copied');
     expect(writeText).toHaveBeenCalledWith('Note 1');
     writeText.mockRejectedValueOnce(Error('denied'));
     copy.click();

@@ -88,17 +88,19 @@ function copyButton(text: string): HTMLButtonElement {
   const label = `Copy dictation: ${firstWords(text)}`;
   button.setAttribute("aria-label", label);
   button.title = "Copy";
+  button.dataset.hover = "Copies this dictation";
   button.append(glyph("content-copy"));
   let timer: number | undefined;
   button.addEventListener("click", async () => {
     const ok = await copyText(text);
     button.setAttribute("aria-label", ok ? "Copied" : "Could not copy");
-    button.title = ok ? "Copied" : `Could not copy. Select the text and press ${copyShortcut()}.`;
+    button.title = button.dataset.hover = ok ? "Copied" : `Could not copy. Select the text and press ${copyShortcut()}.`;
     button.dataset.copied = String(ok);
     if (timer !== undefined) clearTimeout(timer);
     timer = window.setTimeout(() => {
       button.setAttribute("aria-label", label);
       button.title = "Copy";
+      button.dataset.hover = "Copies this dictation";
       delete button.dataset.copied;
     }, 1600);
   });
@@ -112,6 +114,9 @@ function createRow(d: Dictation, at: string, canEdit: boolean): HTMLLIElement {
   const time = document.createElement("time");
   time.dateTime = new Date(d.created_at).toISOString();
   time.textContent = at;
+  const engine = engineLabel(d.engine, d.language, d.translated);
+  // The badge with the engine fades as soon as the pointer is on the row, so its words are here too.
+  time.dataset.hover = `${d.text.startsWith("[command] ") ? "Spoken command" : "Dictated"} on ${new Date(d.created_at).toLocaleDateString(undefined, { dateStyle: "medium" })} at ${at} with ${engine}`;
   li.append(time);
   const name = d.target_bundle ? appName(d.target_bundle) : "";
   if (name) {
@@ -119,6 +124,7 @@ function createRow(d: Dictation, at: string, canEdit: boolean): HTMLLIElement {
     const app = appLabel(name);
     app.className = "app";
     app.title = name;
+    app.dataset.hover = `Dictated into ${name}`;
     if (!app.querySelector("img")) app.dataset.initial = Array.from(name)[0].toLocaleUpperCase();
     li.append(app);
   }
@@ -129,7 +135,7 @@ function createRow(d: Dictation, at: string, canEdit: boolean): HTMLLIElement {
   body.textContent = d.text;
   const badge = document.createElement("span");
   badge.className = "badge";
-  badge.textContent = engineLabel(d.engine, d.language, d.translated);
+  badge.textContent = engine;
 
   const actions = document.createElement("div");
   actions.className = "actions";
@@ -138,6 +144,7 @@ function createRow(d: Dictation, at: string, canEdit: boolean): HTMLLIElement {
   del.type = "button";
   del.className = "danger";
   del.textContent = "Delete";
+  del.dataset.hover = "Deletes this dictation at once. There is no undo.";
   // After a delete the keyboard is on the next one, where this is all a screen reader says.
   del.setAttribute("aria-label", `Delete dictation: ${firstWords(d.text)}`);
   del.addEventListener("click", async event => {
@@ -370,7 +377,9 @@ function disarmClear(): void {
   clearTimer = undefined;
   clearArmed = false;
   clearEl.textContent = "Clear all";
+  clearEl.dataset.hover = "Deletes all saved text on this device. Keebye asks once more.";
 }
+disarmClear();
 clearEl.addEventListener("keydown", preventHeldActivation);
 clearEl.addEventListener("blur", disarmClear);
 window.addEventListener("blur", disarmClear);
@@ -379,6 +388,7 @@ clearEl.addEventListener("click", async event => {
   if (!clearArmed) {
     clearArmed = true;
     clearEl.textContent = "Click again to confirm";
+    clearEl.dataset.hover = "Click now to delete everything. There is no undo.";
     clearTimer = window.setTimeout(disarmClear, 3000);
     return;
   }

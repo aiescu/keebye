@@ -12,7 +12,7 @@
       <header class="bar">
         <h1>Dictation history</h1>
         <div class="bar-actions">
-          <input id="search" dir="auto" aria-label="Search dictation history" type="search" placeholder="Search dictations" />
+          <input id="search" dir="auto" aria-label="Search dictation history" type="search" placeholder="Search dictations" data-hover="Finds a word or phrase in all saved dictations" />
           <button id="clear" type="button" class="danger">Clear all</button>
         </div>
       </header>
@@ -25,8 +25,8 @@
       </div>
       <div class="end">
         <p id="note" aria-live="polite"></p>
-        <button id="older" type="button" hidden>Show older</button>
-        <button id="retry" type="button" hidden>Try again</button>
+        <button id="older" type="button" hidden data-hover="Loads the next 200 dictations">Show older</button>
+        <button id="retry" type="button" hidden data-hover="Reads the saved dictations again">Try again</button>
       </div>
       <div id="status" class="status" aria-live="polite"></div>
     </main>
