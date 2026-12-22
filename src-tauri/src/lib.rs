@@ -12,6 +12,7 @@ pub mod db;
 pub mod db_key;
 pub mod entitlements;
 pub mod factory_tasks;
+pub mod factory_terminals;
 pub mod focus;
 pub mod hotkey_tap;
 pub mod injector;
@@ -241,6 +242,19 @@ pub fn run() {
             factory_tasks::tasks_pending_draft,
             factory_tasks::tasks_activity,
             factory_tasks::tasks_agents,
+            factory_terminals::terminals_list,
+            factory_terminals::terminals_open,
+            factory_terminals::terminals_attach,
+            factory_terminals::terminals_input,
+            factory_terminals::terminals_resize,
+            factory_terminals::terminals_send,
+            factory_terminals::terminals_plan,
+            factory_terminals::terminals_restart,
+            factory_terminals::terminals_close,
+            factory_terminals::terminals_focus,
+            factory_terminals::terminals_projects,
+            factory_terminals::terminals_choose_project,
+            factory_terminals::terminals_agents,
             terminal::supported_targets,
             app_state::history_list,
             app_state::history_stats,
