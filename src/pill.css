@@ -8,6 +8,13 @@
 
 :root {
   color-scheme: dark;
+  /* The night colors of theme.css, by day too: the pill is always dark. */
+  --pill: #212c3cfa;
+  --text: #dbe3ec;
+  --muted: #b4bfcd;
+  --accent: #8fc7f9;
+  --amber: #ebc38c;
+  --ink: #edf0f4;
 }
 
 html,
@@ -51,11 +58,11 @@ body {
   padding: 0 12px;
   box-sizing: border-box;
   border-radius: 18px;
-  background: linear-gradient(115deg, #112c5ef7, #0d182efc 58%, #222346fa);
-  border: 1px solid #a2c3ff70;
+  background: var(--pill);
+  border: 1px solid #ffffff33;
   font-family: "Figtree", -apple-system, "Segoe UI", system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 2px 4px #02061b40, inset 0 1px 0 #ffffff10;
+  box-shadow: 0 2px 5px #0a101859;
   color: #fff;
   font-size: 13px;
   font-weight: 600;
@@ -92,7 +99,7 @@ body {
   width: 15px;
   height: 15px;
   flex: none;
-  color: #d8e9ff;
+  color: var(--text);
 }
 .pill[data-state="idle"][data-mode="status"][data-rest="mic"] .mic {
   display: block;
@@ -104,7 +111,7 @@ body {
   height: 8px;
   flex: none;
   border-radius: 50%;
-  background: #8e8e93;
+  background: #98a6b8;
 }
 /* The mic glyph replaces the dot in the resting-ready state. */
 .pill[data-state="idle"][data-mode="status"][data-rest="mic"] .dot {
@@ -122,22 +129,22 @@ body {
   height: 11px;
   box-sizing: border-box;
   background: transparent;
-  border: 2px solid #a4d9ff60;
-  border-top-color: #e7f2ff;
+  border: 2px solid #8fc7f960;
+  border-top-color: var(--ink);
   animation: processing 750ms linear infinite;
 }
 @keyframes processing { to { transform: rotate(1turn); } }
 .pill[data-state="injecting"] .dot,
 .pill[data-state="dispatching"] .dot {
-  background: #7ee8c3;
+  background: #8ed6b6;
 }
 /* Model still setting up: pulsing blue while downloading, amber on error. */
 .pill[data-rest="downloading"] .dot {
-  background: #93c9ff;
+  background: var(--accent);
   animation: pulse 1.2s ease-in-out infinite;
 }
 .pill[data-rest="error"] .dot {
-  background: #ff9f0a;
+  background: var(--amber);
 }
 
 @keyframes pulse {
@@ -167,14 +174,12 @@ body {
   width: 3px;
   height: 100%;
   border-radius: 2px;
-  background: #e7f2ff;
+  background: var(--ink);
   transform: scaleY(0.16);
   transition: transform 90ms ease-out;
 }
-.bars span:nth-child(-n+2) { background: #6abbff; }
-.bars span:nth-child(3), .bars span:nth-child(4) { background: #a4d9ff; }
-.bars span:nth-last-child(-n+3) { background: #c9caff; }
-.bars span:last-child { background: #ffc5b4; }
+.bars span:nth-child(-n+4) { background: var(--accent); }
+.bars span:last-child { background: #f3bd97; }
 
 .label {
   min-width: 0;
@@ -186,7 +191,7 @@ body {
 }
 .pill[data-state="recording"][data-mode="status"] .label {
   flex: none;
-  color: #bfd9ff;
+  color: var(--muted);
 }
 .recording-caption {
   color: #fff;
@@ -202,7 +207,7 @@ body {
   .recording-caption .app-icon { display: none; }
 }
 .pill[data-state="recording"][data-mode="status"].near-limit .label {
-  color: #ffcd8e;
+  color: var(--amber);
 }
 
 .cancel-hint {
@@ -210,15 +215,15 @@ body {
   flex: none;
   align-items: center;
   gap: 4px;
-  color: #c7d7f0;
+  color: var(--muted);
   font-size: 12px;
   font-weight: 500;
 }
 .cancel-hint kbd {
   padding: 1px 4px;
-  border: 1px solid #d5e5ff55;
+  border: 1px solid #d0e2f840;
   border-radius: 5px;
-  background: #d5e5ff10;
+  background: #d0e2f810;
   font: inherit;
 }
 @media (min-width: 320px) {
@@ -251,7 +256,7 @@ body {
   --fade-start: to right;
   -webkit-mask-image: linear-gradient(var(--fade-start), #000 1px, transparent 1px, #000 14px);
   mask-image: linear-gradient(var(--fade-start), #000 1px, transparent 1px, #000 14px);
-  color: #dfedff;
+  color: var(--text);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -306,8 +311,8 @@ body {
   box-sizing: border-box;
   padding: 8px 32px 8px 12px;
   border-radius: 12px;
-  background: linear-gradient(118deg, #172644fb, #141b2efa);
-  box-shadow: 0 3px 10px #02061b45, inset 0 1px 0 #ffffff09;
+  background: var(--pill);
+  box-shadow: 0 3px 10px #0a101859;
   color: #fff;
   font-family: "Figtree", -apple-system, "Segoe UI", system-ui, sans-serif;
   font-size: 12px;
@@ -318,7 +323,7 @@ body {
   flex: none;
   margin-bottom: 3px;
   overflow: hidden;
-  color: #b0bfda;
+  color: var(--muted);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -330,7 +335,7 @@ body {
 }
 /* The Mac hides its own bar until you scroll. This one shows there is more. */
 .ask-text::-webkit-scrollbar { width: 6px; }
-.ask-text::-webkit-scrollbar-thumb { border-radius: 3px; background: #b0bfda; }
+.ask-text::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--muted); }
 .ask-dismiss {
   position: absolute;
   top: 4px;
@@ -341,7 +346,7 @@ body {
   border: 0;
   border-radius: 11px;
   background: transparent;
-  color: #d8e9ff;
+  color: var(--text);
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
@@ -351,7 +356,7 @@ body {
 }
 
 [hidden] { display: none !important; }
-:focus-visible { outline: 2px solid #94c8ff; outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 @media (prefers-contrast: more) {
   .pill.visible { border-color: #fff; opacity: 1 !important; }
   .cancel-hint, .preview, .ask-hint { color: #fff; }
