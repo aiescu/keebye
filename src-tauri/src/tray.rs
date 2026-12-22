@@ -142,6 +142,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let recover_item =
         MenuItemBuilder::with_id("recover_last", "Copy Last Dictation").build(app)?;
     let history_item = MenuItemBuilder::with_id("history", "Dictation History…").build(app)?;
+    let terminals_item = MenuItemBuilder::with_id("terminals", "Terminals…").build(app)?;
 
     let language = LanguageMenu::build(app)?;
     for event in ["settings-changed", "auth-state-changed"] {
@@ -168,6 +169,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .separator()
         .item(&recover_item)
         .item(&history_item)
+        .item(&terminals_item)
         .item(&language.submenu)
         .item(&settings_item)
         .separator()
@@ -221,6 +223,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 // history window on the main thread.
                 let _ = app.emit("open-history", ());
             }
+            "terminals" => crate::windows::show_terminals_deferred(app),
             "settings" => {
                 // A global `open-settings` listener (registered in `lib.rs`)
                 // creates/focuses the settings window on the main thread.

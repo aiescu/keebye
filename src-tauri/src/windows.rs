@@ -19,6 +19,8 @@ pub(crate) const SETTINGS: &str = "settings";
 pub(crate) const ONBOARDING: &str = "onboarding";
 /// Window label for the dictation-history window.
 const HISTORY: &str = "history";
+/// Window label for Factory's terminals.
+pub(crate) const TERMINALS: &str = "terminals";
 /// Window label for the sign-in window (pub: auth.rs closes it on success).
 pub const LOGIN: &str = "login";
 
@@ -154,6 +156,36 @@ pub fn show_history(app: &AppHandle) -> tauri::Result<()> {
     )
 }
 
+/// Show Factory's terminals from an event-emit context. See [`show_deferred`].
+pub fn show_terminals_deferred(app: &AppHandle) {
+    show_deferred(app, "terminals", show_terminals);
+}
+
+/// Show (creating if needed) and focus Factory's terminals. The programs
+/// belong to the app, so closing this window ends none of them.
+pub fn show_terminals(app: &AppHandle) -> tauri::Result<()> {
+    show(
+        app,
+        TERMINALS,
+        "terminals.html",
+        "Keebye Terminals",
+        1280.0,
+        800.0,
+    )
+}
+
+/// The dashboard's "Open terminals".
+#[tauri::command]
+pub fn open_terminals(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    only_from(
+        webview.label(),
+        SETTINGS,
+        "Terminals can only be opened from the dashboard",
+    )?;
+    show_terminals_deferred(&app);
+    Ok(())
+}
+
 /// Show (creating if needed) and focus the sign-in window.
 pub fn show_login(app: &AppHandle) -> tauri::Result<()> {
     show(app, LOGIN, "login.html", "Sign in to Keebye", 420.0, 520.0)
@@ -190,9 +222,9 @@ fn show(
         // From/To/Add row) cannot be squeezed into an unreadable stack.
         .min_inner_size(width.min(460.0), 420.0)
         .resizable(true);
-    // The dashboard draws its own rounded chrome and window controls.
-    // Other windows retain their native title bars.
-    let builder = if label == SETTINGS {
+    // The dashboard and the terminals draw their own rounded chrome and window
+    // controls. Other windows retain their native title bars.
+    let builder = if matches!(label, SETTINGS | TERMINALS) {
         builder
             .decorations(false)
             .transparent(true)
@@ -277,6 +309,7 @@ fn revert_policy_if_idle(app: &AppHandle) {
         let still_open = app.get_webview_window(SETTINGS).is_some()
             || app.get_webview_window(ONBOARDING).is_some()
             || app.get_webview_window(HISTORY).is_some()
+            || app.get_webview_window(TERMINALS).is_some()
             || app.get_webview_window(LOGIN).is_some();
         if !still_open {
             let _ = app.set_activation_policy(ActivationPolicy::Accessory);
@@ -294,9 +327,34 @@ mod tests {
     fn only_shortcut_editors_can_reserve_capture() {
         assert_eq!(capture_owner(SETTINGS), Some(CaptureOwner::Settings));
         assert_eq!(capture_owner(ONBOARDING), Some(CaptureOwner::Onboarding));
-        for label in [PILL, HISTORY, LOGIN, "", "onboarding ", "SETTINGS"] {
+        for label in [
+            PILL,
+            HISTORY,
+            TERMINALS,
+            LOGIN,
+            "",
+            "onboarding ",
+            "SETTINGS",
+        ] {
             assert_eq!(capture_owner(label), None);
         }
+    }
+
+    #[test]
+    fn every_window_may_call_the_app_and_drawn_title_bars_may_move_it() {
+        let windows = |capability: &str| -> Vec<String> {
+            let capability: serde_json::Value = serde_json::from_str(capability).unwrap();
+            serde_json::from_value(capability["windows"].clone()).unwrap()
+        };
+        let mut all = windows(include_str!("../capabilities/default.json"));
+        all.sort();
+        let mut labels = [PILL, SETTINGS, ONBOARDING, HISTORY, TERMINALS, LOGIN];
+        labels.sort();
+        assert_eq!(all, labels);
+        assert_eq!(
+            windows(include_str!("../capabilities/dashboard.json")),
+            [SETTINGS, TERMINALS]
+        );
     }
 
     #[test]
