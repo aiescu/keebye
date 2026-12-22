@@ -20,6 +20,32 @@ pub mod tdt;
 pub mod trim;
 pub mod wer;
 
+/// The encoder and Canary's three networks run sequentially. On Apple
+/// Silicon, give them a single bounded pool that sleeps between operations.
+/// Install it before *either* recognizer creates the first ONNX session.
+/// The default session configuration still works if another library has
+/// already configured the environment.
+fn shared_cpu_pool() -> bool {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(feature = "accel")))]
+    {
+        static CONFIGURED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CONFIGURED.get_or_init(|| {
+            let cores = std::thread::available_parallelism().map_or(1, usize::from);
+            ort::environment::GlobalThreadPoolOptions::default()
+                .with_intra_threads(encoder_threads(cores))
+                .and_then(|options| options.with_inter_threads(1))
+                .and_then(|options| options.with_spin_control(false))
+                .is_ok_and(|options| ort::init().with_global_thread_pool(options).commit())
+        })
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64", not(feature = "accel"))))]
+    false
+}
+
+fn encoder_threads(available: usize) -> usize {
+    available.clamp(1, 4)
+}
+
 /// A batch speech-to-text engine.
 ///
 /// Implementors transcribe a whole utterance (16 kHz mono, i16 PCM) into text.

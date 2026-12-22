@@ -36,11 +36,12 @@ impl Graph {
     fn threads(self, available: usize) -> usize {
         match self {
             Self::Mel | Self::Decoder => 1,
-            Self::Encoder => available.clamp(1, 4),
+            Self::Encoder => super::encoder_threads(available),
         }
     }
 
     fn load(self, path: &Path, int8: bool) -> ort::Result<Session> {
+        let shared = super::shared_cpu_pool();
         if !int8
             || !cfg!(all(
                 target_os = "macos",
@@ -56,7 +57,13 @@ impl Graph {
         // Bound its worker count as well. A wider pool with dynamic work
         // blocks increased tail latency on mixed performance/efficiency cores.
         let available = std::thread::available_parallelism().map_or(1, usize::from);
-        Session::builder()?
+        let mut builder = Session::builder()?;
+        // A global pool overrides per-session intra-op limits. Keep these
+        // small, frequently invoked graphs single-threaded.
+        if shared && matches!(self, Self::Mel | Self::Decoder) {
+            builder = builder.with_independent_thread_pool()?;
+        }
+        builder
             .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)?
             .with_parallel_execution(false)?
             .with_intra_threads(self.threads(available))?

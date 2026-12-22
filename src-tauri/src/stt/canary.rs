@@ -75,6 +75,7 @@ impl CanaryOrt {
     /// `decoder-model.int8.onnx`, and `vocab.txt` — the layout produced by
     /// [`crate::model_fetch::canary_manifest`].
     pub fn load(model_dir: &Path, settings: Arc<Mutex<Settings>>) -> anyhow::Result<Self> {
+        super::shared_cpu_pool();
         let model = CanaryModel::load(model_dir, &Quantization::Int8)
             .with_context(|| format!("loading Canary v2 model from {}", model_dir.display()))?;
         Ok(Self {
