@@ -1,8 +1,10 @@
 @import './theme.css';
 @import './correction.css';
-/* The bar stays on top. What the keyboard reaches from below must not stop under it. */
-html { scroll-padding-top: 84px; }
-@media (max-width: 644px) { html { scroll-padding-top: 132px; } }
+/* The bar stays on top. What the keyboard reaches from below must not stop under it. The bar's own controls
+   never move, so for them the room waits at the other end: Page Down keeps its step and the list its place. */
+html { --bar: 84px; scroll-padding-top: var(--bar); }
+html:has(.bar :focus) { scroll-padding: 0 0 var(--bar); }
+@media (max-width: 660px) { html { --bar: 132px; } }
 body { min-height: 100vh; background: var(--haze), var(--bg); background-attachment: fixed; }
 .page { max-width: 860px; margin: 0 auto; padding: 0 30px 32px; }
 .bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 26px 0 12px; }

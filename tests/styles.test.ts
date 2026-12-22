@@ -88,3 +88,12 @@ test("dictated Arabic and Hebrew start at the right on a Mac too", () => {
   // On Home the buttons lie over the end of the first line, never over its beginning.
   expect(rule(read("settings.css"), ".recent-text:dir(rtl)")).toContain("right: auto");
 });
+test("the keyboard reaches the header of History without moving the list", () => {
+  const css = read("history.css");
+  // A row that gets the focus needs the header's height above it. In the header itself that room moved the list,
+  // and there it waits below instead, because Page Down leaves it out too.
+  expect(rule(css, "html {")).toContain("scroll-padding-top: var(--bar)");
+  expect(rule(css, "html:has(.bar :focus)")).toContain("scroll-padding: 0 0 var(--bar)");
+  // With the wide scroll bar of Windows the header takes its second line from 660 px on.
+  expect(rule(css, "--bar: 132px")).toContain("@media (max-width: 660px)");
+});
