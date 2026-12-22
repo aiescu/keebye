@@ -8,3 +8,7 @@ test("a focused field has one frame", () => {
   const offset = Number(/outline-offset:\s*(-?[\d.]+)px/.exec(rule(read("theme.css"), "textarea:focus-visible"))![1]);
   expect(offset).toBeLessThanOrEqual(0);
 });
+test("keycaps sit in the middle of their sentence", () => {
+  const css = read("settings.css");
+  for (const name of [".key-combo.compact {", "#home-factory-keys { vertical"]) expect(rule(css, name)).toContain("vertical-align: middle");
+});
