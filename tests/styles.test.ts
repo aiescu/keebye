@@ -131,6 +131,15 @@ test("Clear all stays under the pointer while it waits for the second click", ()
   expect(rule(narrow, ".bar {")).toContain("flex-wrap: wrap");
   expect(rule(narrow, ".bar h1 {")).toContain("width: 100%");
 });
+test("App updates has the same room above its text as below, with and without notes", () => {
+  const css = read("settings.css");
+  expect(rule(css, "#update-state {")).toContain("margin: 0");
+  expect(rule(css, "#update-notes:empty {")).toContain("display: none");
+});
+test("in a low window the icons of the setup cards keep clear of the edge", () => {
+  const low = read("onboarding.css").split("@media (min-width: 641px) and (max-height: 520px) {")[1] ?? "";
+  expect(Number(/padding-block: (\d+)px/.exec(rule(low, ".ob-use {"))?.[1])).toBeGreaterThanOrEqual(10);
+});
 test("the notes of an update keep their lines", () => {
   expect(rule(read("settings.css"), "#update-notes {")).toContain("white-space: pre-line");
 });

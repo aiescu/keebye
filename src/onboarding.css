@@ -602,6 +602,10 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
     .ob-stage { padding-block: 6px; }
   }
 }
+@media (min-width: 641px) and (max-height: 520px) {
+  .ob-use { padding-block: 11px 8px; }
+  .ob-use input { top: 14px; }
+}
 /* Windows contrast themes: see the end of settings.css. */
 @media (forced-colors: active) {
   .ob-chip[aria-pressed="true"], .ob-mode input:checked + span { outline: 3px solid Highlight; outline-offset: -2px; }
