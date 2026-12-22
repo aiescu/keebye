@@ -553,8 +553,9 @@ export function createTasks(apply: Apply) {
     const targets = await supportedTargets();
     // An older backend has no such command: the panel stays hidden, quietly.
     if (!targets) { panel.hidden = true; return; }
-    const offered = new Set(targets.agents.map(id => id.toLowerCase()));
-    const agentsList = FACTORY_AGENTS.filter(id => offered.has(id)).map(id => AGENT_NAMES[id]);
+    // The app sends the names people know, "Claude Code", not the ids.
+    const offered = new Set(targets.agents.map(agentName));
+    const agentsList = FACTORY_AGENTS.map(id => AGENT_NAMES[id]).filter(name => offered.has(name));
     const fill = (list: string[], id: string) => {
       el(id).replaceChildren(...list.map(name => {
         const chip = make("li", "chip target-chip", name);

@@ -1535,7 +1535,7 @@ test("Works with lists supported agents and terminals as chips", async () => {
 });
 
 test("Works with lists only the agents Factory runs, not every terminal-mode agent", async () => {
-  replies.supported_targets = () => ({ terminals: ["Terminal"], agents: ["claude", "gemini", "codex", "aider", "opencode", "cursor", "amp"] });
+  replies.supported_targets = () => ({ terminals: ["Terminal"], agents: ["Claude Code", "Codex", "Gemini CLI", "opencode", "Aider"] }); // the names the app really sends
   await boot();
   expect([...el("works-with-agents").querySelectorAll("li")].map(chip => chip.textContent)).toEqual(["Claude Code", "Codex"]);
 });
