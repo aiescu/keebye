@@ -764,6 +764,20 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
 }
 
 #[test]
+fn a_failed_look_does_not_end_the_clock() {
+    let desk = Desk::new();
+    let code = agent("prompt; prompt");
+    let id = desk.open(Agent::Claude, &code, None).unwrap();
+    desk.live(&id).set_plan(keep_going());
+    desk.until_text(&id, "❯");
+    let now = Moment::now();
+    // Stands in for a mistake in reading the screen.
+    let next = desk.terminals.look(&now, &|| panic!("a test"));
+    assert!(next.is_some_and(|next| next > now.instant));
+    assert!(desk.terminals.look(&Moment::now(), &|| true).is_some());
+}
+
+#[test]
 fn autonomous_mode_goes_on_a_minute_after_the_reset() {
     let desk = Desk::new();
     let code =
@@ -1096,7 +1110,7 @@ impl Desk {
     }
 
     /// Five hours of looks from the reset on.
-    fn pass_the_reset(&self, id: &str) {
+    fn pass_the_reset(&self) {
         for later in (0..5 * HOUR).step_by(20) {
             self.look_at(MIDNIGHT + 15 * HOUR + later, 600);
         }
@@ -1167,7 +1181,7 @@ fn nothing_is_added_to_a_new_line_or_an_earlier_prompt() {
         for key in keys {
             desk.key(&id, key);
         }
-        desk.pass_the_reset(&id);
+        desk.pass_the_reset();
         assert_eq!(desk.sent(&id), Vec::<String>::new(), "{keys:?}");
         // The page says why it did not go on.
         assert_eq!(desk.view(&id).phase, Phase::NeedsYou, "{keys:?}");
@@ -1182,7 +1196,7 @@ fn a_line_emptied_by_words_does_not_hold_keebye_back() {
         assert!(matches!(desk.view(&id).phase, Phase::Waiting { .. }));
         desk.key(&id, "hello");
         desk.key(&id, delete);
-        desk.pass_the_reset(&id);
+        desk.pass_the_reset();
         let sent = desk.sent(&id);
         assert!(sent[0].starts_with("Continue"), "{delete:?}: {sent:?}");
     }

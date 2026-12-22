@@ -5,9 +5,10 @@
 //! none of them. The page only draws what they print and passes on the keys.
 //! Every `terminals_*` command answers that window alone.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use keebye_core::autonomy::{Agent, Phase, Plan};
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,8 @@ const TOO_LONG: &str = "This text is too long for a terminal.";
 const MAX_INPUT: usize = 1024 * 1024;
 /// How often a prompt can be sent again.
 const MAX_REPEATS: u32 = 50;
+/// Until the next look at a terminal where one has failed.
+const AFTER_A_PANIC: Duration = Duration::from_secs(10);
 
 /// What an agent may do without asking. Neither switches its own safety rules
 /// off.
@@ -309,8 +312,13 @@ impl Terminals {
     /// Looks at every terminal whose time has come. Returns when the next one
     /// is due.
     fn look(&self, now: &Moment, permitted: &dyn Fn() -> bool) -> Option<Instant> {
-        let looks = self.all().into_iter();
-        looks.filter_map(|live| live.look(now, permitted)).min()
+        let look = |live: Arc<Live>| {
+            // A panic would end the clock, and autonomous mode in every
+            // terminal with it.
+            catch_unwind(AssertUnwindSafe(|| live.look(now, permitted)))
+                .unwrap_or_else(|_| Some(now.instant + AFTER_A_PANIC))
+        };
+        self.all().into_iter().filter_map(look).min()
     }
 
     fn need_computer(&self, now: &Moment) -> bool {
