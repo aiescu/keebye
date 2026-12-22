@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Voice dictation for Mac and Windows, built for the terminal and coding agents. The source code is public.</strong><br>
-  Hold a key, speak, release: the text is typed into whatever app has focus.<br>
+  Hold a key, speak and release to type at the cursor.<br>
   NVIDIA Parakeet transcribes your speech on your computer.
 </p>
 
@@ -53,47 +53,54 @@ A walkthrough of setup, the dashboard, local AI cleanup and starting an agent by
   </a>
 </p>
 
-## Features
+## Send a draft or start a task
 
-| Terminal mode: spoken commands become real syntax | Start Claude Code or Codex on a task you speak (beta) |
-|:---:|:---:|
-| ![Keebye terminal mode: say "git push dash dash force with lease" and it types git push --force-with-lease](docs/readme/terminal-mode-small.gif) | ![Keebye AI Factory: type or speak a task, check the draft, then start it on Claude Code or Codex](docs/readme/ai-factory.gif) |
-| **Works in the terminals and agents you already use** | **Text appears as soon as you release the key** |
-| ![Keebye integrations: terminal mode switched on for Terminal, iTerm2, Warp, WezTerm, kitty, Ghostty, Alacritty, Claude Code and Codex](docs/readme/works-with.gif) | ![Keebye speed: a one-minute dictation is typed 0.6 seconds after releasing the key on an M2 Mac](docs/readme/speed.gif) |
+**Factory** adds a second shortcut. Choose a destination in Keebye. Ordinary dictation still types at your cursor.
+
+| Draft in ChatGPT or Claude | Start a coding task with your installed agent |
+| --- | --- |
+| ![Factory with ChatGPT selected and a draft ready to paste](docs/readme/factory.png) | ![Reviewing a spoken task, project, access and optional second pass](docs/readme/agent.png) |
+| Focus the chat’s message box. Review the pasted draft and press Send yourself. A failed handoff keeps the draft available for retry. | Choose a local project, check permissions and press **Start task**. An optional second pass reviews the work in the same session. |
+
+With the Factory preset, hold **Right Option** then **Right Command** on Mac, or **Right Shift** then **Right Ctrl** on Windows. The [shortcut guide](docs/voice-tasks.md) covers hands-free use, CLI permissions and recovery. The screenshots use sample data.
+
+| Terminal mode on Mac | Supported editors and agents |
+| --- | --- |
+| ![Spoken words become a command to review before pressing Enter](docs/readme/terminal-mode-small.gif) | ![Terminal applications and coding agents](docs/readme/works-with.gif) |
 
 ## What it does
 
-- **Push-to-talk dictation in any app.** Hold a key (or tap to start and tap to stop), speak, and the text lands where your cursor is: an editor, a chat box, Slack, a terminal.
-- **Speech-to-text on your computer.** The default engine is NVIDIA Parakeet, about 25 times faster than real time on an M2 MacBook Air. Works offline once the model is downloaded. No telemetry.
-- **Terminal mode.** Say "git push dash dash force with lease" and get `git push --force-with-lease`. Say a file name and get its real path. Works over SSH and inside tmux, and never presses Enter for you.
-- **Voice for coding agents.** Dictate prompts into Claude Code, Codex, Gemini CLI and others; a file name you say, such as "session dot r s", becomes an `@path` when a file with that name exists in the project. Agents can also ask you a question and take a spoken answer through an MCP tool.
-- **Start an agent by voice (beta).** Speak a task and Keebye hands it to Claude Code or Codex running on your own machine and subscription.
+- **Dictate where you work.** Hold to talk or tap to start and stop. Try an editor, chat box or terminal.
+- **Work offline.** The default NVIDIA Parakeet model runs on your computer. Download the model and sign in before going offline.
+- **Review a command on Mac.** Say “cargo test dash dash workspace” to draft `cargo test --workspace`. You decide when to press Enter. Terminal mode can also resolve spoken filenames in a local project.
+- **Give a coding agent instructions.** Dictate directly into its terminal, start an approved task with Claude Code or Codex, or [answer an agent’s questions by voice](docs/ask-by-voice.md).
+- **Translate into English.** Choose the language you speak in Canary. Switch between a translation and a transcript from the menu bar or Windows tray.
 - **Your vocabulary.** In Home or History, choose **Correct** on a recent dictation. Preview every match, copy the corrected text once or save the spelling to Dictionary. The original entry stays intact.
 - **A choice of local models.** Keep Standard or try the December 2026 Parakeet export in **Settings → Speech**. Each has its own files. [Compare recognition on English, Romanian and technical speech](docs/dictation-quality.md).
-- **Private history.** Dictations are kept as text in an encrypted local database and deleted after 30 days. Password fields are refused on a Mac.
+- **Keep an encrypted local history.** Review up to 30 days of dictation text. You can turn off saving in Settings.
 
-Every supported terminal and agent, with what has been tested: [docs/compatibility.md](docs/compatibility.md).
+See the [terminal and agent compatibility notes](docs/compatibility.md) for platform differences.
 
 ## Keebye and other dictation apps
 
-| | Keebye | Wispr Flow | Superwhisper | Handy | OpenWhispr |
-|---|---|---|---|---|---|
-| Source code is public | Yes | No | No | Yes | Yes |
-| Where speech is processed | Your computer | Their cloud | Your computer or cloud | Your computer | Your computer or cloud |
-| Turns spoken commands into shell syntax | Yes | No | No | No | No |
-| Starts your own Claude Code or Codex by voice | Yes (beta) | No | No | No | No |
-| Platforms | macOS, Windows | macOS, Windows, mobile | macOS, Windows, mobile | macOS, Windows, Linux | macOS, Windows, Linux |
+If you’re switching tools, start with the terms you dictate most often. Try the same prompts in both apps and compare the project names, punctuation and flags.
 
-Based on each product's public website and repository in late November 2026. Products change; check their pages for current details. Longer comparisons: [keebye.com/compare](https://keebye.com/compare).
+| If you use | What to try in Keebye |
+| --- | --- |
+| [Wispr Flow’s dictionary and corrections](https://docs.wisprflow.ai/articles/4052411709-Teach-Flow-your-words-with-the-dictionary) | Select **Correct** in a recent dictation. Save an unusual spelling after checking its preview. |
+| [Superwhisper’s vocabulary and replacements](https://superwhisper.com/docs/get-started/interface-vocabulary) or [OpenWhispr’s dictionary and snippets](https://docs.openwhispr.com/guides/custom-dictionary) | Add the words you say and the exact replacement you want in **Dictionary**. Use a snippet for a longer passage. |
+| [Handy’s local Parakeet models](https://github.com/cjpais/Handy) | Compare Standard and December on your own recordings, then try dictating a task with its project and permissions visible. |
+
+[Recognition tests](docs/dictation-quality.md) compare specific speech models on shared audio. A desktop app may apply further corrections or formatting.
 
 ## Install
 
 Download from [keebye.com](https://keebye.com/#download) or [Releases](https://github.com/aiescu/keebye-releases/releases/latest):
 
 - **Mac:** Apple Silicon, macOS 11 or later (`.dmg`).
-- **Windows:** Windows 10 or 11, 64-bit (`.exe` or `.msi`). The Windows build is early: automatic updates, the password-field check and reading the terminal are not there yet.
+- **Windows** runs on 64-bit Windows 10 and 11 (`.exe` or `.msi`). See [Windows setup](docs/WINDOWS.md) for input methods, permission checks and terminal limitations.
 
-Open Keebye, sign in, grant the microphone and accessibility permissions, pick your key and dictate. The [getting started guide](https://keebye.com/docs/getting-started) walks through it.
+Open Keebye, sign in, allow the microphone and grant Accessibility on Mac. Choose your key, download a model and try your first dictation in setup. This README describes the source branch. Check the installed version for available features.
 
 ## Free and Pro
 
@@ -112,15 +119,15 @@ Sign in to use Free. The desktop app checks your Keebye plan for Pro features. [
 
 ## Performance
 
-Measured on a MacBook Air (M2, 16 GB) with the default engine, on 25 short test clips:
+On public read speech, the three local models produced the following word error rates. Lower is better.
 
-| | Result |
-|---|---|
-| Time to transcribe a 3.4-second clip | 0.14 s |
-| Same, limited to the efficiency cores | 0.7 to 1.6 s |
-| English word errors | about 3 to 4 in 100 words |
+| Model | English · 1,089 recordings | Romanian · 387 recordings |
+| --- | ---: | ---: |
+| Parakeet Standard | 2.54% | 20.88% |
+| Parakeet December | 2.33% | 13.40% |
+| Canary with the spoken language selected | 2.69% | 9.23% |
 
-The [short-clip benchmark](docs/stt-accuracy.md) uses synthetic voices. For results from 1,531 human recordings, see [Dictation quality](docs/dictation-quality.md). Results vary by recording, language and vocabulary.
+The [full results](docs/dictation-quality.md) include technical dictation, quiet speech and the effect of text cleanup. Read speech and spontaneous prompts differ. Check the words you care about before choosing a model.
 
 ## FAQ
 
@@ -139,13 +146,13 @@ Yes, with a downloaded local model and a valid sign-in session.
 <details>
 <summary><b>Is it a Wispr Flow or Superwhisper alternative?</b></summary>
 
-For dictating into apps, yes. The difference is the focus: Keebye's source code is public, it keeps speech on your computer, and is built around the terminal and coding agents rather than email and chat.
+Yes. Keebye combines local dictation and personal spellings with terminal formatting on Mac and a separate shortcut for drafts and coding tasks.
 </details>
 
 <details>
 <summary><b>How is it different from the voice mode in Claude Code?</b></summary>
 
-Keebye works in every app and every agent, not one session, and it works when the agent runs on another machine over SSH. Terminal mode also shapes what you say into commands and paths.
+The same Keebye shortcut works across editors, chats and terminals. You can dictate into an SSH session. On Mac, Terminal mode can also turn spoken flags and paths into syntax.
 </details>
 
 <details>
@@ -157,7 +164,7 @@ Parakeet detects the language from speech, including English and Romanian. Canar
 <details>
 <summary><b>Does it need a GPU or a fast machine?</b></summary>
 
-No. The default model runs on the CPU and needs about 671 MB of disk ([what is downloaded and from where](src-tauri/README-models.md)). It has been measured on an M2 MacBook Air; older and slower machines have not been measured yet.
+The default model runs on the CPU and needs about 671 MB of disk. See [model downloads and storage](src-tauri/README-models.md). Speed varies with the computer and the length of the recording.
 </details>
 
 <details>
