@@ -133,10 +133,7 @@ impl Db {
             conn: Mutex::new(conn),
         };
         db.prune()?;
-        // Only tidying: a full disk must not make a working history unavailable.
-        if let Err(e) = empty_log(&db.lock()) {
-            eprintln!("keebye: could not empty the history log ({e:#})");
-        }
+        tidy_log(&db.lock());
         Ok(db)
     }
 
@@ -282,12 +279,23 @@ fn empty_log(conn: &Connection) -> Result<()> {
         .context("empty the write-ahead log")
 }
 
+/// [`empty_log`] when nobody asked to delete anything: a full disk must not
+/// fail a save or make a working history unavailable.
+fn tidy_log(conn: &Connection) {
+    if let Err(e) = empty_log(conn) {
+        eprintln!("keebye: could not empty the history log ({e:#})");
+    }
+}
+
 /// Delete history rows older than `now - RETENTION_MS`.
 fn prune_conn(conn: &Connection, now: i64) -> Result<()> {
-    conn.execute(
+    let expired = conn.execute(
         "DELETE FROM dictations WHERE created_at < ?1",
         rusqlite::params![now - RETENTION_MS],
     )?;
+    if expired > 0 {
+        tidy_log(conn);
+    }
     Ok(())
 }
 
@@ -894,16 +902,27 @@ mod tests {
     }
 
     #[test]
-    fn expired_text_is_gone_from_an_unlocked_file_at_the_next_start() {
+    fn expired_text_is_gone_from_an_unlocked_file() {
+        let expire = |db: &Db| {
+            db.lock()
+                .execute(
+                    "UPDATE dictations SET created_at = ?1",
+                    [now_ms() - RETENTION_MS - 1000],
+                )
+                .unwrap();
+        };
+        // With the next dictation, while the app keeps running.
+        let path = tmp_db("expired_running");
+        let (db, _) = unlocked_history(&path);
+        expire(&db);
+        db.record(&sample("keep me")).unwrap();
+        assert_eq!(readable_copies(&path), 0);
+        assert_eq!(db.latest().unwrap().unwrap().text, "keep me");
+
+        // Or at the next start, after it ended without closing its connection.
         let path = tmp_db("expired_text");
         let (db, _) = unlocked_history(&path);
-        db.lock()
-            .execute(
-                "UPDATE dictations SET created_at = ?1",
-                [now_ms() - RETENTION_MS - 1000],
-            )
-            .unwrap();
-        // The app ends without closing its connection.
+        expire(&db);
         std::mem::forget(db);
         let _db = Db::open(&path).unwrap();
         assert_eq!(readable_copies(&path), 0);
