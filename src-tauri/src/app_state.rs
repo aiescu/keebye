@@ -3264,10 +3264,15 @@ mod premerge_state_tests {
         use ask_rules::Destination;
         use settings::FactoryDestination;
         let mut settings = Settings::default();
-        let plain = PipelineSnapshot::recording(Destination::Paste, &settings);
+        let mut plain = PipelineSnapshot::recording(Destination::Paste, &settings);
+        plain.started = Instant::now().checked_sub(Duration::from_secs(3));
+        let snapshot = serde_json::to_value(plain).unwrap();
+        assert_eq!(snapshot["state"], "recording");
+        assert!(snapshot.get("destination").is_none());
+        assert!(snapshot["elapsedMs"].as_u64().unwrap() >= 3000);
         assert_eq!(
-            serde_json::to_value(plain).unwrap(),
-            serde_json::json!({"state": "recording"})
+            serde_json::to_value(plain.reconcile("idle")).unwrap(),
+            serde_json::json!({"state": "idle"})
         );
         settings.translate_to_english = true;
         assert_eq!(
@@ -3275,8 +3280,15 @@ mod premerge_state_tests {
             Some("english")
         );
         let answer = PipelineSnapshot::recording(Destination::Answer(QuestionId(42)), &settings);
+        let mut data = serde_json::to_value(answer).unwrap();
+        assert!(data
+            .as_object_mut()
+            .unwrap()
+            .remove("elapsedMs")
+            .unwrap()
+            .is_u64());
         assert_eq!(
-            serde_json::to_value(answer).unwrap(),
+            data,
             serde_json::json!({"state":"recording","destination":"answer"})
         );
         settings.factory_target = true;
@@ -4090,6 +4102,21 @@ pub struct PipelineSnapshot {
     // project paths, application data or recorded words to this indicator.
     #[serde(skip_serializing_if = "Option::is_none")]
     destination: Option<&'static str>,
+    #[serde(
+        rename = "elapsedMs",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "elapsed_recording"
+    )]
+    started: Option<Instant>,
+}
+
+// Use a monotonic duration so a newly attached webview can recover the
+// clock without receiving an absolute timestamp or polling after startup.
+fn elapsed_recording<S: serde::Serializer>(
+    started: &Option<Instant>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u64(started.map_or(0, |time| time.elapsed().as_millis() as u64))
 }
 
 impl PipelineSnapshot {
@@ -4097,6 +4124,7 @@ impl PipelineSnapshot {
         Self {
             state,
             destination: None,
+            started: None,
         }
     }
 
@@ -4117,6 +4145,7 @@ impl PipelineSnapshot {
         Self {
             state: "recording",
             destination,
+            started: Some(Instant::now()),
         }
     }
 

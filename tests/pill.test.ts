@@ -152,6 +152,21 @@ test('a recording snapshot restores the caption across a temporary warning and r
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test('a late webview shows the remaining limit from the native recording clock', async () => {
+  ipc.invoke.mockImplementation(async cmd => cmd === 'pipeline_snapshot'
+    ? { state: 'recording', destination: 'english', elapsedMs: 269500 }
+    : cmd === 'effective_model_status' ? { status: 'ready' } : { available: true, reason: 'ready' });
+  await boot();
+  expect(label()).toBe('Translate to English 4:29');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(label()).toBe('Translate to English 4:30 / 5:00');
+  state({ state: 'recording', elapsedMs: 0 });
+  expect(label()).toBe('Listening 4:30 / 5:00');
+  state('idle');
+  state({state: 'recording', elapsedMs: -5000});
+  expect(label()).toBe('Listening 0:00');
+});
+
 test('only recognized native values may label a recording', async () => {
   await boot();
   state({ state: 'recording', destination: 'claude' });

@@ -66,7 +66,7 @@ const CAPTIONS = {
   factory: { title: "Factory draft", announcement: "Listening for a Factory draft." },
 };
 type Destination = keyof typeof CAPTIONS;
-interface PipelineSnapshot { state: PipelineState; destination?: Destination }
+interface PipelineSnapshot { state: PipelineState; destination?: Destination; elapsedMs?: number }
 type PipelinePayload = PipelineSnapshot | PipelineState;
 
 function readPipeline(value: PipelinePayload): PipelineSnapshot | undefined {
@@ -153,7 +153,7 @@ function updateClock(): void {
   // Flatten a stale waveform if the device stopped producing samples.
   if (lastLevelAt !== undefined && performance.now() - lastLevelAt > 600) clearMeter();
   if (messageTimer !== undefined) return;
-  const seconds = Math.floor((performance.now() - recordedAt) / 1000);
+  const seconds = Math.min(RECORDING_LIMIT_SECONDS, Math.floor((performance.now() - recordedAt) / 1000));
   const nearLimit = seconds >= RECORDING_LIMIT_SECONDS - 30;
   pill.classList.toggle("near-limit", nearLimit);
   const limit = nearLimit ? ` / ${clockText(RECORDING_LIMIT_SECONDS)}` : "";
@@ -243,11 +243,12 @@ function cancelPipelineRetry(): void {
 
 /** A new recording must always be visible, even just after a failed paste.
  * The idle event after an error, on the other hand, keeps its explanation. */
-function applyPipeline({ state, destination: target }: PipelineSnapshot): void {
+function applyPipeline({ state, destination: target, elapsedMs = 0 }: PipelineSnapshot): void {
   if (state === "recording" && pipeline !== "recording") {
     window.clearTimeout(messageTimer);
     messageTimer = undefined;
-    recordedAt = performance.now();
+    const offset = Number.isFinite(elapsedMs) ? Math.min(RECORDING_LIMIT_SECONDS * 1000, Math.max(0, elapsedMs)) : 0;
+    recordedAt = performance.now() - offset;
     recordingTimer = window.setInterval(updateClock, 1000);
   } else if (state !== "recording" && pipeline === "recording") {
     window.clearInterval(recordingTimer);
