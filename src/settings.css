@@ -376,7 +376,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 #hotkey-group.segmented label:has(:checked) { border: 0; background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line), 0 1px 2px #0008; }
 .segmented label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
 #custom-hotkey-controls:empty { display: none; }
-#custom-hotkey-controls .custom-shortcut { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 9px 12px; border-radius: var(--radius-sm); border: 1px solid var(--hairline); background: var(--bg); }
+#custom-hotkey-controls .custom-shortcut { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
 #custom-hotkey-controls h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
 #custom-hotkey-controls p { margin: 0; overflow-wrap: anywhere; font-size: 12.5px; }
 #custom-hotkey-controls .row { margin-left: auto; gap: 6px; }
