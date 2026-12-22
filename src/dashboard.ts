@@ -189,12 +189,15 @@ export function renderHomeAccount(auth: HomeAuth): void {
     : auth.entitlement?.status === "pro" ? "Pro plan" : "Free plan";
   const greeting = byId("home-greeting");
   if (first) {
-    const em = document.createElement("em"); em.textContent = first;
+    const em = document.createElement("em");
+    const [initial, ...rest] = Array.from(first);
+    em.textContent = first === first.toLocaleLowerCase() ? initial.toLocaleUpperCase() + rest.join("") : first;
     greeting.replaceChildren("Welcome back, ", em);
   } else greeting.replaceChildren("Welcome back");
   const pro = isPro(auth);
   byId("upgrade-card").hidden = !auth.authenticated || pro;
   byId("sidebar-pro").hidden = !pro;
+  byId("sidebar-plan").hidden = pro && !auth.premium_verification_required;
   // "Pro · verification needed" keeps its full wording in the plan line only.
   byId("sidebar-pro").textContent = auth.plan_label?.trim().replace(/ · .*$/, "") || "Pro";
 }
@@ -501,15 +504,19 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   }
   wireSpotlight(document);
   const toggle = byId("sidebar-toggle");
-  let collapsed = window.innerWidth < 720;
+  let collapsed = false;
   try { const saved = localStorage.getItem(COLLAPSE_KEY); if (saved !== null) collapsed = saved === "true"; } catch { /* UI remains usable without storage. */ }
   const renderCollapse = () => {
-    document.body.dataset.collapsed = String(collapsed);
-    toggle.setAttribute("aria-expanded", String(!collapsed));
-    toggle.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
-    toggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+    const compact = collapsed || window.innerWidth <= 700;
+    document.body.dataset.collapsed = String(compact);
+    toggle.setAttribute("aria-expanded", String(!compact));
+    toggle.setAttribute("aria-label", compact ? "Expand sidebar" : "Collapse sidebar");
+    toggle.title = compact ? "Expand sidebar" : "Collapse sidebar";
+    const selected = tabs.find(tab => tab.getAttribute("aria-selected") === "true");
+    if (selected) moveIndicator(selected);
   };
   renderCollapse();
+  window.addEventListener("resize", renderCollapse);
   toggle.addEventListener("click", () => { collapsed = !collapsed; renderCollapse(); try { localStorage.setItem(COLLAPSE_KEY, String(collapsed)); } catch { /* Session preference still applies. */ } });
   wireWindowControls(reportError);
   const speech = byId("home-speech");

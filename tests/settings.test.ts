@@ -1173,10 +1173,10 @@ test('Vocabulary navigation preserves both unsaved editor drafts', async () => {
   expect(el('#dict-from').value).toBe('heard'); expect(el('#dict-to').value).toBe('written');
   expect(el('#snippet-expansion').value).toBe('draft text'); expect(writes).toHaveLength(0);
 });
-test('Account distinguishes Free features and app-wide snippet limits', () => {
+test('Account identifies included Pro features and app-wide snippet limits', () => {
   const text = el('.plan-features').textContent;
   expect(text).toContain('Local dictation'); expect(text).toContain('No monthly word or minute quota');
-  expect(text).toContain('Native and all Parakeet'); expect(text).toContain('Pro adds');
+  expect(text).toContain('Native and all Parakeet'); expect(text).toContain('Your Pro features'); expect(el('#plan-base').textContent).toBe('Included');
   expect(text).toContain('All plans'); expect(text).toContain('100 snippets');
   expect(text).toContain('5-minute safety cap per recording'); expect(text).toContain('30-day history');
 });

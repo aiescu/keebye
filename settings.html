@@ -70,10 +70,10 @@
             </button>
           </header>
           <dl class="today-stats" aria-label="Today so far">
-            <div class="today-stat spot"><dt>Words today</dt><dd id="home-words" class="today-value">—</dd></div>
-            <div class="today-stat spot"><dt>Dictations</dt><dd id="home-dictations" class="today-value">—</dd></div>
-            <div class="today-stat spot"><dt>Speaking pace</dt><dd><span id="home-wpm" class="today-value">—</span> <span class="today-unit">wpm</span></dd></div>
-            <div class="today-stat spot" title="Compared with typing at 40 words per minute"><dt>Time saved</dt><dd id="home-saved" class="today-value">—</dd></div>
+            <div class="today-stat spot"><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 10h10M4 15h13M4 20h8"/></svg>Words today</dt><dd id="home-words" class="today-value">—</dd></div>
+            <div class="today-stat spot"><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 8v8M20 6v12"/></svg>Dictations</dt><dd id="home-dictations" class="today-value">—</dd></div>
+            <div class="today-stat spot"><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17a9 9 0 1 1 18 0M12 14l5-6M6 17h12"/></svg>Speaking pace</dt><dd><span id="home-wpm" class="today-value">—</span> <span class="today-unit">wpm</span></dd></div>
+            <div class="today-stat spot" title="Compared with typing at 40 words per minute"><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9Z"/></svg>Time saved</dt><dd id="home-saved" class="today-value">—</dd></div>
           </dl>
           <div class="home-grid">
             <section class="today" aria-labelledby="home-today-title">
@@ -86,6 +86,7 @@
               <p id="home-history-note" class="today-note">History saves text on this device and discards the audio.</p>
             </section>
             <aside class="talk-hint spot" aria-labelledby="home-talk-title">
+              <span class="talk-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 10-13h-8z"/></svg></span>
               <h2 id="home-talk-title">Dictate to a desktop app</h2>
               <p id="home-talk-text">Hold <span id="home-factory-keys" class="key-combo compact" role="img"></span> to draft a message or coding task.</p>
               <button type="button" class="pill-button" data-navigate="factory">Open Factory</button>
@@ -483,8 +484,8 @@
               <div id="account-signed-in" class="set-row" hidden><div class="set-copy"><span id="account-email" class="set-label"></span><span id="account-plan" class="plan-badge"></span></div><div class="set-control"><button id="upgrade" type="button" class="primary" hidden>Upgrade to Pro</button><button id="sign-out" type="button" class="pill-button">Sign out</button></div></div>
               <div id="account-signed-out" class="set-row" hidden><p class="hint">Not signed in. Dictation is paused until you sign in.</p><button id="sign-in" type="button" class="primary">Sign in…</button></div>
               <dl class="plan-features" aria-label="Features and limits">
-                <div><dt>Free</dt><dd>Local dictation. No monthly word or minute quota. Native and all Parakeet models, dictionary, voice snippets and standard cleanup.</dd></div>
-                <div><dt>Pro adds</dt><dd>Coding tasks with Claude Code or Codex, Terminal mode, agent voice tools, Canary multilingual speech and local AI polish. Pro access needs an online check at least every 7 days.</dd></div>
+                <div><dt id="plan-base">Free</dt><dd>Local dictation. No monthly word or minute quota. Native and all Parakeet models, dictionary, voice snippets and standard cleanup.</dd></div>
+                <div><dt id="plan-extra">Pro adds</dt><dd>Coding tasks with Claude Code or Codex, Terminal mode, agent voice tools, Canary multilingual speech and local AI polish. Pro access needs an online check at least every 7 days.</dd></div>
                 <div><dt>All plans</dt><dd>5-minute safety cap per recording · 100 snippets · 30-day history. Snippet phrases: 120 characters; expansions: 10,000.</dd></div>
               </dl>
             </div>

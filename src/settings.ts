@@ -287,7 +287,10 @@ function renderAccount(auth: AuthState): void {
   integrations.setCapabilities(auth.authenticated ? auth.capabilities : null);
   document.getElementById("account-email")!.textContent = auth.user?.email ?? "Signed in";
   document.getElementById("account-plan")!.textContent = auth.plan_label?.trim() || (premiumVerificationRequired ? "Pro · verification needed" : auth.entitlement?.status === "pro" ? "Pro" : "Free");
-  document.getElementById("upgrade")!.hidden = premiumVerificationRequired || isPro(auth);
+  const pro = isPro(auth);
+  document.getElementById("upgrade")!.hidden = premiumVerificationRequired || pro;
+  document.getElementById("plan-base")!.textContent = pro ? "Included" : "Free";
+  document.getElementById("plan-extra")!.textContent = pro ? "Your Pro features" : "Pro adds";
   renderPremium();
   void renderPolishModelState();
   void renderEngineModelState();

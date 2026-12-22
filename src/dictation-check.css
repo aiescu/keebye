@@ -32,7 +32,7 @@
 }
 @media (max-height: 530px) {
   .check-head { padding: 10px 16px; }
-  .check-body { padding: 10px 16px; }
+  .check-body { padding: 8px 16px; }
   #check-field { height: 72px; min-height: 60px; padding-block: 8px; }
   .check-line, #check-help { margin: 4px 0; }
   .check-body footer, #check-insert { padding-top: 6px; }
