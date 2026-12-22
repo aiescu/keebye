@@ -185,6 +185,19 @@ function waitNote({ resets_at, retry_at }: NonNullable<Job["limit"]>): string {
   return `Waiting for your limit to reset. The agent gave no time, so Keebye tries again${retry_at ? ` at ${resetTime(retry_at)}` : " later"}.`;
 }
 
+/** What a state means for the person, for the text at the pointer. */
+function stateNote(job: Job): string {
+  if (waits(job)) return "Nothing runs now. Keebye goes on by itself after the reset.";
+  switch (job.state) {
+    case "running": return "The agent is working. Open the live activity to follow it.";
+    case "needs_you": return job.question ? "The agent stopped and waits for your answer" : "The agent waits for you where it runs, not here";
+    case "done": return "The agent has finished";
+    case "failed": return job.limit ? "Stopped at your account’s usage limit. You can continue it." : "The task ended with a problem. The reason stands below.";
+    case "cancelled": return "Stopped before the end. Files it already changed stay changed.";
+    default: return "Waiting to start";
+  }
+}
+
 const sameEasy = (a: EasyTask, b: EasyTask): boolean =>
   a.label === b.label && a.task === b.task && (a.project ?? null) === (b.project ?? null) && a.autonomy === b.autonomy;
 
@@ -406,6 +419,7 @@ export function createTasks(apply: Apply) {
     autonomy.textContent = level === null ? "…" : autonomyLabel(level);
     autonomy.dataset.beyond = String(beyond);
     autonomy.dataset.level = level ?? "";
+    autonomy.dataset.hover = level === null ? "" : level === "read" ? "The agent may read files, but not change them" : "The agent may change files in this project, but not publish";
     const agent = el("task-card-agent");
     const name = agentLabel(draft, phase);
     if (agent.textContent !== name) agent.replaceChildren(appLabel(name));
@@ -468,6 +482,8 @@ export function createTasks(apply: Apply) {
     start.textContent = phase === "composing" ? "Composing…" : phase === "starting" ? "Starting…"
       : phase === "failed" ? "Try again"
       : card.armed ? "Confirm local edits" : "Start task";
+    start.dataset.hover = phase !== "ready" ? "" : card.armed ? "Starts it now. The agent may then change files in this project."
+      : "Starts the agent with the project and access shown above";
     el<HTMLButtonElement>("task-discard").disabled = phase === "starting";
     el<HTMLTextAreaElement>("task-text").disabled = phase === "starting";
     el<HTMLButtonElement>("task-compose").disabled = busy;
@@ -819,6 +835,7 @@ export function createTasks(apply: Apply) {
       const project = findProject(task.project)?.name;
       button.append(make("strong", "", task.label), make("span", "", [autonomyLabel(task.autonomy), project].filter(Boolean).join(" · ")));
       button.title = task.task;
+      button.dataset.hover = task.task.length > 80 ? `${task.task.slice(0, 79).trimEnd()}…` : task.task;
       button.addEventListener("click", () => void compose(task.task, task, "card"));
       return button;
     }));
@@ -830,6 +847,7 @@ export function createTasks(apply: Apply) {
       const edit = make("button", "quiet", "Change");
       edit.type = "button";
       edit.setAttribute("aria-label", `Change easy task ${task.label}`);
+      edit.dataset.hover = "Edit the name, request, project or access";
       edit.addEventListener("click", () => {
         editing = { index, original: { ...task } };
         loadEasyForm(task); renderEasyControls(); easyStatus("");
@@ -838,6 +856,7 @@ export function createTasks(apply: Apply) {
       const remove = make("button", "quiet danger", "Delete");
       remove.type = "button";
       remove.setAttribute("aria-label", `Delete easy task ${task.label}`);
+      remove.dataset.hover = "Removes this button. Tasks it started are not touched.";
       remove.addEventListener("click", event => {
         // A double-click must not also delete the task that moves up.
         if (event.detail > 1) return;
@@ -944,6 +963,7 @@ export function createTasks(apply: Apply) {
     const title = make("span", "activity-title");
     const latest = make("button", "activity-latest", "Jump to latest");
     latest.type = "button"; latest.hidden = true;
+    latest.dataset.hover = "Scrolls to the newest step and keeps following";
     bar.append(title, latest);
     const log = make("div", "activity-log");
     log.setAttribute("role", "log");
@@ -1096,6 +1116,7 @@ export function createTasks(apply: Apply) {
     const now = live(job);
     const toggle = control(make("button", "activity-toggle", open ? (now ? "Hide live activity" : "Hide what it did") : now ? "Show live activity" : "Show what it did"), "activity-toggle");
     toggle.type = "button";
+    toggle.dataset.hover = "Commands, files and messages of this run";
     toggle.setAttribute("aria-expanded", String(open));
     toggle.setAttribute("aria-controls", `activity-${job.id}`);
     // renderJobs keeps keyboard focus on the rebuilt toggle by its role.
@@ -1173,6 +1194,7 @@ export function createTasks(apply: Apply) {
     row.dataset.state = shown;
     row.setAttribute("aria-busy", String(busy));
     const control = <T extends HTMLElement>(node: T, role: string): T => { node.dataset.role = role; node.dataset.job = job.id; return node; };
+    const hover = <T extends HTMLElement>(node: T, text: string): T => { node.dataset.hover = text; return node; };
     control(row, "row").tabIndex = -1;
     // The agent's words, whole. Long ones scroll in a box the keyboard can reach.
     const message = (name: string, text: string, className = ""): HTMLElement => {
@@ -1192,17 +1214,20 @@ export function createTasks(apply: Apply) {
     const meta = make("p", "task-row-meta");
     const time = make("time", "", relativeTime(job.updated_at));
     time.dateTime = job.updated_at;
-    if (job.project) meta.append(make("span", "", job.project));
+    if (time.textContent) hover(time, `Last change: ${new Date(job.updated_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`);
+    if (job.project) meta.append(hover(make("span", "", job.project), "The project this task works in"));
     meta.append(time);
     copy.append(meta);
-    if (job.round && job.rounds) copy.append(make("p", "review-state", `Round ${job.round} of ${job.rounds}`));
+    if (job.round && job.rounds) copy.append(hover(make("p", "review-state", `Round ${job.round} of ${job.rounds}`), `Keebye sends this prompt ${job.rounds} times in the same conversation`));
     if (job.verification && Object.prototype.hasOwnProperty.call(VERIFICATION, job.verification)) {
       const review = make("p", "review-state", VERIFICATION[job.verification]);
       review.dataset.state = job.verification;
+      hover(review, "The extra review turn you asked for");
       copy.append(review);
     }
     const pill = make("span", "state-pill");
     pill.dataset.state = shown;
+    hover(pill, stateNote(job));
     const icon = make("span", "state-icon", STATE[state].icon);
     icon.setAttribute("aria-hidden", "true");
     pill.append(icon, waiting ? "Waiting" : STATE[state].label);
@@ -1228,6 +1253,7 @@ export function createTasks(apply: Apply) {
       field.disabled = busy;
       const send = control(make("button", "primary", "Send answer"), "respond");
       send.type = "button";
+      hover(send, "Sends this answer to the agent, which then goes on");
       send.disabled = busy;
       const respond = () => {
         const text = field.value.trim();
@@ -1258,6 +1284,7 @@ export function createTasks(apply: Apply) {
       const go = control(make("button", "pill-button", busy ? "Continuing…" : "Continue now"), "continue");
       go.type = "button"; go.disabled = busy;
       go.setAttribute("aria-label", `Continue now: ${job.task}`);
+      hover(go, "Goes on in the same conversation, with the same project and access");
       go.addEventListener("click", () => void act(job.id, "tasks_respond", "Could not continue the task", {}));
       actions.append(go);
       const other = job.limit!.other_agent;
@@ -1265,6 +1292,7 @@ export function createTasks(apply: Apply) {
         const hand = control(make("button", "pill-button", `Continue with ${other}`), "continue-other");
         hand.type = "button"; hand.disabled = busy;
         hand.setAttribute("aria-label", `Continue with ${other}: ${job.task}`);
+        hover(hand, waiting ? `Drafts it for ${other}. Once you start that draft, this task stops.` : `Drafts it for ${other} on the card above. Nothing starts yet.`);
         hand.addEventListener("click", () => void again(job, true));
         actions.append(hand);
       }
@@ -1273,6 +1301,7 @@ export function createTasks(apply: Apply) {
       const repeat = control(make("button", "quiet", "Run again"), "again");
       repeat.type = "button"; repeat.disabled = busy;
       repeat.setAttribute("aria-label", `Run again: ${job.task}`);
+      hover(repeat, "Puts the same task on the card above. Nothing starts yet.");
       repeat.addEventListener("click", () => void again(job, false));
       actions.append(repeat);
     }
@@ -1282,6 +1311,7 @@ export function createTasks(apply: Apply) {
         actions.replaceChildren(make("span", "", "Stop this task?"));
         const yes = control(make("button", "pill-button danger", busy ? "Stopping…" : "Stop task"), "cancel-confirm");
         yes.type = "button"; yes.disabled = busy;
+        hover(yes, "Stops it now. Files it already changed stay changed.");
         yes.addEventListener("click", () => void act(job.id, "tasks_cancel", "Could not stop the task", {}));
         const no = control(make("button", "quiet", waiting ? "Keep waiting" : "Keep going"), "cancel-keep");
         no.type = "button"; no.disabled = busy;
@@ -1292,6 +1322,7 @@ export function createTasks(apply: Apply) {
         const cancel = control(make("button", "quiet", name), "cancel");
         cancel.type = "button";
         cancel.setAttribute("aria-label", `${name} task: ${job.task}`);
+        hover(cancel, "Stops this task. Keebye asks once more first.");
         cancel.addEventListener("click", () => { confirming.add(job.id); renderJobs(); focusControl(job.id, "cancel-keep"); });
         (waiting ? actions : side).append(cancel);
       }

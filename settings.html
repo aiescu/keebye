@@ -180,7 +180,7 @@
           <div class="agent-choice">
             <div><label for="coding-agent">Coding agent</label>
               <p class="hint" id="coding-agent-hint">Choose an installed agent for your next draft.</p></div>
-            <select id="coding-agent" aria-describedby="coding-agent-hint">
+            <select id="coding-agent" aria-describedby="coding-agent-hint" data-hover="Automatic takes the agent you name, then Claude Code, then Codex">
               <option value="auto">Automatic</option><option value="claude">Claude Code</option><option value="codex">Codex</option>
             </select>
           </div>
@@ -189,8 +189,8 @@
             <section id="start-notice" class="start-notice" aria-labelledby="start-notice-title" hidden><h2 id="start-notice-title">Hand off a task by voice</h2><p id="start-notice-text"></p><button type="button" id="start-notice-action" class="primary"></button></section>
             <div id="start-workspace" class="start-workspace" hidden>
               <div class="start-column">
-                <section class="start-block composer"><label class="block-title" for="task-input"><span class="step-number" aria-hidden="true">1</span>What should get done?</label><textarea id="task-input" dir="auto" rows="3" maxlength="4000" aria-describedby="task-input-hint" placeholder="Fix the failing login test in the web app and tell me what was wrong."></textarea><div class="row composer-foot"><span class="hint" id="task-input-hint"><kbd>⌘</kbd><kbd>↩</kbd> drafts it. Nothing runs until you press Start.</span><button type="button" id="task-compose" class="primary">Draft task</button></div></section>
-                <section class="start-block easy-block" aria-labelledby="easy-heading"><div class="block-heading"><h2 id="easy-heading" class="block-title">Easy start</h2><button type="button" id="easy-edit" class="quiet" aria-expanded="false" aria-controls="easy-editor">Edit</button></div>
+                <section class="start-block composer"><label class="block-title" for="task-input"><span class="step-number" aria-hidden="true">1</span>What should get done?</label><textarea id="task-input" dir="auto" rows="3" maxlength="4000" aria-describedby="task-input-hint" placeholder="Fix the failing login test in the web app and tell me what was wrong."></textarea><div class="row composer-foot"><span class="hint" id="task-input-hint"><kbd>⌘</kbd><kbd>↩</kbd> drafts it. Nothing runs until you press Start.</span><button type="button" id="task-compose" class="primary" data-hover="Turns your words into a task you can check before it runs">Draft task</button></div></section>
+                <section class="start-block easy-block" aria-labelledby="easy-heading"><div class="block-heading"><h2 id="easy-heading" class="block-title">Easy start</h2><button type="button" id="easy-edit" class="quiet" aria-expanded="false" aria-controls="easy-editor" data-hover="Add, change or delete the tasks you ask for often">Edit</button></div>
                   <div id="easy-list" class="easy-list"></div><p id="easy-empty" class="hint" hidden>No easy tasks yet. Add one for something you ask for often.</p>
                   <div id="easy-editor" class="easy-editor" hidden><ul id="easy-manage" class="easy-manage"></ul>
                     <form id="easy-form" class="easy-form" novalidate><h3 id="easy-form-heading">Add an easy task</h3>
@@ -202,18 +202,18 @@
                     </form><p id="easy-status" class="status" role="status" aria-live="polite"></p></div>
                 </section>
               </div>
-              <section id="task-card" class="task-card" data-state="empty" aria-labelledby="task-card-title"><div class="block-heading"><h2 id="task-card-title" class="block-title"><span class="step-number" aria-hidden="true">2</span>Check and start</h2><span id="task-card-label" class="chip" hidden></span></div>
+              <section id="task-card" class="task-card" data-state="empty" aria-labelledby="task-card-title"><div class="block-heading"><h2 id="task-card-title" class="block-title"><span class="step-number" aria-hidden="true">2</span>Check and start</h2><span id="task-card-label" class="chip" hidden data-hover="The short name of this draft"></span></div>
                 <div id="task-queued" class="queued-draft" hidden>
                   <span id="task-queued-note" role="status"></span>
-                  <button type="button" class="quiet" id="task-next">Review next</button>
+                  <button type="button" class="quiet" id="task-next" data-hover="Puts the waiting voice draft into this card">Review next</button>
                 </div>
                 <div id="task-card-empty" class="task-card-empty"><p>Review the project, agent and permissions here before starting.</p></div>
                 <div id="task-card-body" class="task-card-body" hidden>
                   <label id="task-text-label" for="task-text">Task</label><textarea id="task-text" dir="auto" rows="3" maxlength="4000"></textarea>
                   <dl class="task-facts">
                     <div class="fact fact-project"><dt><label for="task-project">Project</label>
-                    <button id="task-browse" type="button" class="quiet" aria-label="Browse for a local Git project">Browse…</button></dt><dd><select id="task-project" aria-describedby="task-project-path task-project-hint"><option value="">Choose a project…</option></select></dd></div>
-                    <div class="fact"><dt>Agent</dt><dd id="task-card-agent"></dd></div>
+                    <button id="task-browse" type="button" class="quiet" aria-label="Browse for a local Git project" data-hover="Choose a folder on this computer that holds a Git project">Browse…</button></dt><dd><select id="task-project" aria-describedby="task-project-path task-project-hint" data-hover="The folder the agent works in"><option value="">Choose a project…</option></select></dd></div>
+                    <div class="fact"><dt>Agent</dt><dd id="task-card-agent" data-hover="The coding agent that will do this task"></dd></div>
                     <div class="fact"><dt>Access</dt><dd id="task-autonomy"></dd></div>
                   </dl>
                   <p id="task-project-path" class="hint" dir="auto" hidden></p>
@@ -234,26 +234,26 @@
                         <span>If checks fail, allow up to two more fixes and retest</span>
                       </label>
                     </div>
-                    <label class="review-setting">
+                    <label class="review-setting" data-hover="Remembers your last choice. You can continue or stop the task at any time.">
                       <input type="checkbox" id="task-keep-going" />
                       <span>Keep going at the usage limit<span class="hint">Keebye waits for the reset, continues the same conversation and keeps this computer awake for waits of up to 12 hours.</span></span>
                     </label>
                     <div class="review-setting repeat-setting" id="task-repeat">
                       <span><label for="task-times">Send this prompt</label><span class="hint" id="task-times-hint">Every round continues the same conversation, and a question or a failure ends them early.</span></span>
-                      <select id="task-times" aria-describedby="task-times-hint"><option value="1">Once</option><option value="2">2 times</option><option value="3">3 times</option><option value="5">5 times</option><option value="10">10 times</option></select>
+                      <select id="task-times" aria-describedby="task-times-hint" data-hover="Every round uses your provider’s limits. The next draft starts with Once again."><option value="1">Once</option><option value="2">2 times</option><option value="3">3 times</option><option value="5">5 times</option><option value="10">10 times</option></select>
                     </div>
                   </div>
                   <p class="hint" id="task-privacy">Your agent may share the task and project context with its provider. Usage limits apply.</p>
-                  <div class="row task-actions"><button type="button" id="task-start" class="primary" aria-describedby="task-privacy">Start task</button><button type="button" id="task-discard">Discard</button></div>
+                  <div class="row task-actions"><button type="button" id="task-start" class="primary" aria-describedby="task-privacy">Start task</button><button type="button" id="task-discard" data-hover="Throws this draft away. Nothing has run yet.">Discard</button></div>
                 </div>
-                <div class="row task-status-row"><p id="task-status" class="status" role="status" aria-live="polite"></p><button type="button" id="task-view-tasks" class="quiet" hidden>See tasks</button></div>
+                <div class="row task-status-row"><p id="task-status" class="status" role="status" aria-live="polite"></p><button type="button" id="task-view-tasks" class="quiet" hidden data-hover="Jumps to the task list below">See tasks</button></div>
               </section>
             </div>
           </div>
           </div>
 
           <section class="jobs" id="factory-jobs" aria-labelledby="jobs-title">
-            <div class="section-head"><h2 id="jobs-title" class="section-title">Tasks</h2><button type="button" id="tasks-refresh" class="quiet">Refresh</button></div>
+            <div class="section-head"><h2 id="jobs-title" class="section-title">Tasks</h2><button type="button" id="tasks-refresh" class="quiet" data-hover="Reads the state of all tasks again">Refresh</button></div>
             <ul id="tasks-list" class="tasks-list" aria-busy="true"><li class="task-row skeleton-row" aria-hidden="true"><span class="skeleton"></span><span class="skeleton short"></span></li><li class="task-row skeleton-row" aria-hidden="true"><span class="skeleton"></span><span class="skeleton short"></span></li></ul>
             <div id="tasks-message" class="empty-note tasks-message" hidden><p id="tasks-message-text" role="status"></p><button type="button" id="tasks-message-action" class="pill-button"></button></div>
           </section>

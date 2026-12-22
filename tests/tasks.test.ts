@@ -1597,3 +1597,45 @@ test.each(["Claude Code", "unrecognized"])("no retry permission appears for %s",
   expect(el("task-retry-wrap").hidden).toBe(true);
   expect(el("task-retry").disabled).toBe(true);
 });
+
+// --- The text at the pointer and rows that make room ------------------------------------------
+
+test("pointing at a task says what its state means and what each button does", async () => {
+  const limit = { resets_at: "2030-01-01T00:00:00Z", retry_at: null };
+  await openTasks([
+    job("runs", "running", { round: 2, rounds: 3 }), job("asks", "needs_you"), job("plan", "needs_you", { question: null }),
+    job("waits", "running", { limit: { ...limit, retry_at: limit.resets_at, other_agent: "Codex" } }),
+    job("stopped", "failed", { limit: { ...limit, other_agent: "Claude Code" } }), job("failed", "failed"),
+  ]);
+  const state = (id: string) => row(id).querySelector<HTMLElement>(".state-pill")!.dataset.hover;
+  expect(state("runs")).toBe("The agent is working. Open the live activity to follow it.");
+  expect(state("asks")).toBe("The agent stopped and waits for your answer");
+  expect(state("plan")).toBe("The agent waits for you where it runs, not here");
+  expect(state("waits")).toBe("Nothing runs now. Keebye goes on by itself after the reset.");
+  expect(state("stopped")).toBe("Stopped at your account’s usage limit. You can continue it.");
+  expect(state("failed")).toBe("The task ended with a problem. The reason stands below.");
+  expect(row("runs").querySelector<HTMLElement>(".review-state")!.dataset.hover).toBe("Keebye sends this prompt 3 times in the same conversation");
+  const says = (id: string, role: string) => part(id, role).dataset.hover;
+  expect(says("waits", "continue")).toBe("Goes on in the same conversation, with the same project and access");
+  // Only a task that still waits is stopped by the one that takes over.
+  expect(says("waits", "continue-other")).toBe("Drafts it for Codex. Once you start that draft, this task stops.");
+  expect(says("stopped", "continue-other")).toBe("Drafts it for Claude Code on the card above. Nothing starts yet.");
+  expect(says("failed", "again")).toBe("Puts the same task on the card above. Nothing starts yet.");
+  expect(says("runs", "cancel")).toBe("Stops this task. Keebye asks once more first.");
+  for (const node of document.querySelectorAll<HTMLElement>("#factory-jobs [data-hover]")) {
+    expect(node.dataset.hover!.length, node.dataset.hover).toBeLessThanOrEqual(90);
+    expect(node.dataset.hover).not.toBe(node.textContent);
+  }
+});
+
+test("the card says what its access allows and what Start will do", async () => {
+  await boot({ task_autonomy_cap: "read" });
+  await composeFromInput();
+  expect(el("task-autonomy").dataset.hover).toBe("The agent may change files in this project, but not publish");
+  expect(el("task-start").dataset.hover).toBe("Starts the agent with the project and access shown above");
+  el("task-start").click(); await settle();
+  expect(el("task-start").textContent).toBe("Confirm local edits");
+  expect(el("task-start").dataset.hover).toBe("Starts it now. The agent may then change files in this project.");
+  el("task-read-only").click(); await settle();
+  expect(el("task-autonomy").dataset.hover).toBe("The agent may read files, but not change them");
+});
