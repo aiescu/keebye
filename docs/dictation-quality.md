@@ -249,7 +249,7 @@ normalization.
 
 Canary predicts a sequence of tokens. In the original int8 decoder, parts
 of the cross-attention calculation used the same audio on every step.
-The [CPU implementation](../src-tauri/src/stt/canary/cached.rs) evaluates
+The [CPU implementation](../src-tauri/src/stt/canary/decoder.rs) evaluates
 those parts once per audio block. It passes their outputs to each token
 step and discards them at the end of the call. A change of recording,
 language or direction starts with a fresh state.
@@ -262,7 +262,9 @@ weights and operations. [Other Canary exports](https://huggingface.co/collective
 also separate the audio projections from the token steps. Keebye reads
 ranges from the installed decoder, with no second download, extra cache
 on disk or Python dependency in the desktop app. A different decoder,
-an unsupported graph or an accelerated build uses the original loader.
+an unsupported split or an accelerated build uses the full decoder graph.
+Both paths require a real end token. A repetition stop, invalid prediction
+or exhausted token budget discards the incomplete instruction.
 An inference error never triggers a second automatic attempt.
 
 Developers can regenerate the byte ranges and the SHA-256 checks for

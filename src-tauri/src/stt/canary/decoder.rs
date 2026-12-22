@@ -18,7 +18,14 @@ use ort::{
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use transcribe_rs::{decode::load_vocab, onnx::session::create_session, TranscribeOptions};
+use transcribe_rs::{
+    decode::load_vocab,
+    onnx::{
+        session::{create_session, resolve_model_path},
+        Quantization,
+    },
+    TranscribeOptions,
+};
 
 // Static dimensions of the exact graph verified below.
 const DECODER: &str = "decoder-model.int8.onnx";
@@ -118,27 +125,58 @@ impl Graph {
     }
 }
 
-pub(super) struct Cached {
+pub(super) struct Decoder {
     mel: Session,
     encoder: Session,
-    cross: Session,
+    cross: Option<Session>,
     step: Session,
     vocabulary: Vec<String>,
 }
 
-impl Cached {
+impl Decoder {
     /// Create the encoder before either decoder session so its transient
     /// model-loading buffers can be released before loading the decoder.
     pub(super) fn load(dir: &Path) -> Result<Self> {
-        let plan = Plan::read()?;
-        let mut decoder = plan.open_decoder(dir)?;
+        Self::open(dir, !cfg!(feature = "accel"))
+    }
+
+    fn open(dir: &Path, allow_split: bool) -> Result<Self> {
         let (vocabulary, _) = load_vocab(&dir.join("vocab.txt"))?;
         ensure!(
             vocabulary.len() == VOCAB_SIZE,
             "Different Canary vocabulary"
         );
         let mel = create_session(&dir.join("nemo128.onnx"))?;
-        let encoder = create_session(&dir.join("encoder-model.int8.onnx"))?;
+        let encoder = create_session(&resolve_model_path(
+            dir,
+            "encoder-model",
+            &Quantization::Int8,
+        ))?;
+        // Never retry an inference error. Select a graph only at model load,
+        // keeping the same token limits and validation for both paths.
+        let (cross, step) = match allow_split.then(|| Self::split(dir)) {
+            Some(Ok((cross, step))) => (Some(cross), step),
+            _ => (
+                None,
+                create_session(&resolve_model_path(
+                    dir,
+                    "decoder-model",
+                    &Quantization::Int8,
+                ))?,
+            ),
+        };
+        Ok(Self {
+            mel,
+            encoder,
+            cross,
+            step,
+            vocabulary,
+        })
+    }
+
+    fn split(dir: &Path) -> Result<(Session, Session)> {
+        let plan = Plan::read()?;
+        let mut decoder = plan.open_decoder(dir)?;
         let cross = plan.cross.session(&mut decoder)?;
         let step = plan.step.session(&mut decoder)?;
         ensure!(
@@ -149,13 +187,7 @@ impl Cached {
                 .map(|x| x.name())),
             "Canary graph inputs do not match"
         );
-        Ok(Self {
-            mel,
-            encoder,
-            cross,
-            step,
-            vocabulary,
-        })
+        Ok((cross, step))
     }
 
     fn id(&self, token: &str) -> Result<i64> {
@@ -203,10 +235,17 @@ impl Cached {
             "audio_signal" => features.get("features").context("Missing speech features")?,
             "length" => features.get("features_lens").context("Missing speech lengths")?
         ])?;
-        let fixed = self.cross.run(ort::inputs![
-            "encoder_embeddings" => encoded.get("encoder_embeddings").context("Missing speech embeddings")?,
-            "encoder_mask" => encoded.get("encoder_mask").context("Missing speech mask")?
-        ])?;
+        let embeddings = encoded
+            .get("encoder_embeddings")
+            .context("Missing speech embeddings")?;
+        let mask = encoded.get("encoder_mask").context("Missing speech mask")?;
+        let fixed = match self.cross.as_mut() {
+            Some(cross) => Some(cross.run(ort::inputs![
+                "encoder_embeddings" => embeddings,
+                "encoder_mask" => mask
+            ])?),
+            None => None,
+        };
         // The per-recording values in `fixed` may be borrowed by each
         // step. Only the token and causal decoder state change in the loop.
         let mut ids = Tensor::from_array(([1, prompt.len()], prompt))?;
@@ -214,11 +253,20 @@ impl Cached {
             Tensor::from_array(ndarray::Array4::<f32>::zeros((LAYERS, 1, 0, HIDDEN)))?.into_dyn();
         let mut text = String::new();
         for _ in 0..budget {
-            let mut args = Vec::<SessionInputValue>::with_capacity(2 + fixed.len());
-            args.push(ids.into());
-            args.push(state.into());
-            args.extend(fixed.values().map(SessionInputValue::from));
-            let mut next = self.step.run(args.as_slice())?;
+            let mut next = if let Some(fixed) = &fixed {
+                let mut args = Vec::<SessionInputValue>::with_capacity(2 + fixed.len());
+                args.push(ids.into());
+                args.push(state.into());
+                args.extend(fixed.values().map(SessionInputValue::from));
+                self.step.run(args.as_slice())?
+            } else {
+                self.step.run(ort::inputs![
+                    "input_ids" => ids,
+                    "encoder_embeddings" => embeddings,
+                    "encoder_mask" => mask,
+                    "decoder_mems" => state
+                ])?
+            };
             let (shape, scores) = next
                 .get("logits")
                 .context("Missing decoder scores")?
@@ -306,7 +354,7 @@ mod tests {
     #[test]
     #[ignore = "requires the pinned Canary int8 model in KEEBYE_CANARY_DIR"]
     fn cached_decoder_matches_original_after_language_and_direction_changes() -> Result<()> {
-        use super::super::{request_options, Backend};
+        use super::super::request_options;
         use transcribe_rs::{
             onnx::{canary::CanaryModel, Quantization},
             SpeechModel,
@@ -349,13 +397,15 @@ mod tests {
         }
         drop(original);
         // A fallback would be correct but would hide a broken recipe.
-        let mut cached = Backend::load(root)?;
-        ensure!(
-            matches!(&cached, Backend::Cached(_)),
-            "Pinned decoder used the fallback"
-        );
-        for ((samples, options, _), reference) in cases.into_iter().zip(expected) {
-            assert_eq!(cached.transcribe(samples, &options)?, reference);
+        for split in [true, false] {
+            let mut decoder = Decoder::open(root, split)?;
+            ensure!(
+                decoder.cross.is_some() == split,
+                "Pinned decoder used the unexpected graph"
+            );
+            for ((samples, options, _), reference) in cases.iter().zip(&expected) {
+                assert_eq!(&decoder.transcribe(samples, options)?, reference);
+            }
         }
         Ok(())
     }
