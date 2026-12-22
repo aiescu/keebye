@@ -223,6 +223,26 @@ fn words(text: &str) -> Vec<Word> {
 struct Rule<'a> {
     rest: Vec<&'a str>,
     write: &'a str,
+    dotted: bool,
+}
+
+fn inline_spaces(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| matches!(c, ' ' | '\t' | '\u{a0}' | '\u{202f}'))
+}
+
+/// Models sometimes insert a space inside a name such as "Next. js".
+/// Only remove it if the saved pair explicitly spells that dotted name.
+fn dotted_name(first: &str, rest: &[&str], write: &str) -> bool {
+    let [suffix] = rest else { return false };
+    first.chars().all(word_character)
+        && first.chars().any(char::is_alphabetic)
+        && (2..=4).contains(&suffix.len())
+        && suffix.bytes().all(|c| c.is_ascii_alphabetic())
+        && write
+            .split_once('.')
+            .is_some_and(|(stem, end)| key(stem) == first && end.eq_ignore_ascii_case(suffix))
 }
 
 pub fn apply(text: &str, entries: &[(String, String)]) -> String {
@@ -315,7 +335,9 @@ fn for_each_match<'a>(
             index.get_key_value(scratch.as_str()).map(|(&w, _)| w)
         };
         let mut parts = heard.split_whitespace();
-        let Some(first) = parts.next().and_then(&mut candidate) else {
+        let Some(head) = parts.next() else { continue };
+        let dotted = head.ends_with('.');
+        let Some(first) = candidate(head.strip_suffix('.').unwrap_or(head)) else {
             continue;
         };
         rest.clear();
@@ -325,9 +347,13 @@ fn for_each_match<'a>(
             };
             rest.push(found);
         }
+        if dotted && !dotted_name(first, &rest, write) {
+            continue;
+        }
         index.entry(first).or_default().push(Rule {
             rest: std::mem::take(&mut rest),
             write,
+            dotted,
         });
     }
     for rules in index.values_mut() {
@@ -343,7 +369,14 @@ fn for_each_match<'a>(
                         return false;
                     };
                     let gap = &text[tokens[i + j].span.end..next.span.start];
-                    next.key == *expected && gap.chars().all(char::is_whitespace)
+                    if next.key != *expected {
+                        return false;
+                    }
+                    if r.dotted {
+                        gap.strip_prefix('.').is_some_and(inline_spaces)
+                    } else {
+                        gap.chars().all(char::is_whitespace)
+                    }
                 })
             })
         });
@@ -359,9 +392,15 @@ fn for_each_match<'a>(
 /// field. A literal command or a paragraph belongs in a voice snippet.
 fn validate(heard: &str, write: &str) -> Result<(), String> {
     let literal = heard.trim();
-    if !literal.chars().any(char::is_alphanumeric)
-        || !apply(literal, &[(literal.to_string(), String::new())]).is_empty()
-    {
+    let mut matched = false;
+    for_each_match(
+        literal,
+        &[(literal.to_string(), write.to_string())],
+        |span, _| {
+            matched = span == (0..literal.len());
+        },
+    );
+    if !literal.chars().any(char::is_alphanumeric) || !matched {
         return Err("Use a word or phrase without enclosing punctuation.".into());
     }
     if write.trim().is_empty() || write.chars().any(char::is_control) {
@@ -563,6 +602,41 @@ mod tests {
             apply("node.js.org new-node @user #user", &entries),
             "node.js.org new-node @user #user"
         );
+    }
+
+    #[test]
+    fn a_saved_period_gap_matches_only_the_same_dotted_name() {
+        let rows = [e("next. js", "Next.js"), e("firmă. js", "Firmă.js")];
+        let text = "Use next. JS or firma\u{306}. js. Keep next js, next.js and next! js.";
+        let expected = "Use Next.js or Firmă.js. Keep next js, next.js and next! js.";
+        assert!(validate_update(&[], &rows).is_ok());
+        assert_eq!(apply(text, &rows), expected);
+        let parts = preview(text, "next. js".into(), "Next.js".into()).unwrap();
+        assert_eq!(parts.join("Next.js"), text.replace("next. JS", "Next.js"));
+        for control in [
+            "next.\njs",
+            "next. \u{2029}js",
+            "next... js",
+            "next. js.org",
+            "next. js2",
+            "next? js",
+            "next. js's",
+            "/next. js",
+            "https://host/next. js",
+            "`next. js`",
+        ] {
+            assert_eq!(apply(control, &rows), control);
+        }
+        for entry in [
+            e("next. js", "different"),
+            e("next. js", "next-js"),
+            e("next. js", "next.jsx"),
+            e("next. js.", "next.js"),
+            e("next.\njs", "next.js"),
+            e("next. js now", "next.js"),
+        ] {
+            assert!(validate_update(&[], &[entry]).is_err());
+        }
     }
 
     #[test]
