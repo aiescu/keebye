@@ -224,6 +224,26 @@ test('elapsed time stays on the native second after a webview joins mid-recordin
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test('only the active desktop draft gets its app icon, once per destination', async () => {
+  await boot();
+  const icon = () => document.querySelector('.recording-caption img');
+  state({ state: 'recording', destination: 'chatgpt' });
+  const chat = icon();
+  expect(chat?.getAttribute('src')).toBe('/icons/apps/chatgpt.png');
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(icon()).toBe(chat);
+  state({ state: 'recording', destination: 'claude' });
+  expect(icon()?.getAttribute('src')).toBe('/icons/apps/claude.png');
+  expect(icon()?.getAttribute('alt')).toBe('');
+  state({ state: 'recording', destination: 'task' });
+  expect(icon()).toBeNull();
+  state({ state: 'recording', destination: 'claude' });
+  state({ state: 'transcribing' });
+  expect(icon()).toBeNull();
+  state({ state: 'recording' });
+  expect(icon()).toBeNull();
+});
+
 test('only recognized native values may label a recording', async () => {
   await boot();
   state({ state: 'recording', destination: 'claude' });

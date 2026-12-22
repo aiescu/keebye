@@ -191,6 +191,15 @@ body {
   color: #fff;
   font-weight: 670;
 }
+.recording-caption .app-icon {
+  width: 21px;
+  height: 21px;
+  vertical-align: middle;
+  margin: -2px 4px 0 0;
+}
+@media (max-width: 359px) {
+  .recording-caption .app-icon { display: none; }
+}
 .pill[data-state="recording"][data-mode="status"].near-limit .label {
   color: #ffcd8e;
 }

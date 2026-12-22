@@ -29,6 +29,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { appIcon } from "./app-icons";
 
 type PipelineState =
   | "idle"
@@ -196,7 +197,10 @@ function updateClock(): void {
   const route = destination && CAPTIONS[destination];
   if (label.lastChild !== elapsed) label.replaceChildren(caption, elapsed);
   const title = route?.title ?? "Listening";
-  if (caption.textContent !== title) caption.textContent = title;
+  if (caption.textContent !== title) {
+    caption.textContent = title;
+    if (destination === "chatgpt" || destination === "claude") caption.prepend(appIcon(destination));
+  }
   elapsed.data = ` ${clockText(seconds)}${limit}`;
   const question = questionId !== undefined && !reviewingReply && destination !== "answer" ? "Agent question open. " : "";
   const warning = nearLimit ? " Recording stops at five minutes." : "";

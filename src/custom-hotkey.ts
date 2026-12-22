@@ -3,8 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import type { CustomHotkey, Settings } from "./settings-types";
 import { uiError } from "./ui-error";
 import { hotkeyId, type HotkeyStatus } from "./hotkey-status";
+import { isWindows } from "./platform";
 
-export const isWindows = () => typeof navigator !== "undefined" && /Windows|Win32|Win64/.test(navigator.userAgent);
+export { isWindows };
 const macKeys: Record<string, string> = { Fn: "Fn", LeftCmd: "Left ⌘", RightCmd: "Right ⌘", LeftOption: "Left ⌥", RightOption: "Right ⌥" };
 const windowsKeys: Record<string, string> = { Fn: "Right Ctrl", LeftCmd: "Left Win", RightCmd: "Right Win", LeftOption: "Left Alt", RightOption: "Right Alt" };
 export function formatCustomHotkey(key: CustomHotkey): string {
