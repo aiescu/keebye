@@ -93,7 +93,8 @@ pub(super) struct Evidence {
     /// Keep a single bounded key per check. Never retain its output.
     failures: HashMap<String, bool>,
     reviewing: bool,
-    pending_commands: usize,
+    pending_commands: HashMap<String, Option<String>>,
+    paired_commands: bool,
     prelude: Prelude,
     passed: bool,
     reported: bool,
@@ -102,12 +103,43 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
-    pub(super) fn retryable_failure(&self) -> bool {
-        self.reviewing
-            && self.pending_commands == 0
+    pub(super) fn ready(&self) -> bool {
+        !self.incomplete
             && !self.blocked
-            && !self.incomplete
-            && self.failures.values().any(|&current| current)
+            && self.pending_commands.is_empty()
+            && !matches!(self.prelude, Prelude::AwaitingTurn)
+    }
+
+    pub(super) fn retryable_failure(&self) -> bool {
+        self.reviewing && self.ready() && self.failures.values().any(|&current| current)
+    }
+
+    // Some clients emit only completions. Once paired events begin, a
+    // different command's completion must never settle a pending start.
+    fn track_command(&mut self, item: &Value, check: Option<&str>, started: bool) {
+        let id = match &item["id"] {
+            Value::Null => "",
+            Value::String(id) if !id.is_empty() && id.len() <= 128 => id,
+            _ => {
+                self.incomplete = true;
+                return;
+            }
+        };
+        if started {
+            self.paired_commands |= !id.is_empty();
+            if self.pending_commands.len() >= 32
+                || self
+                    .pending_commands
+                    .insert(id.to_owned(), check.map(str::to_owned))
+                    .is_some()
+            {
+                self.incomplete = true;
+            }
+        } else if let Some(expected) = self.pending_commands.remove(id) {
+            self.incomplete |= expected.as_deref() != check;
+        } else if self.paired_commands || !self.pending_commands.is_empty() {
+            self.incomplete = true;
+        }
     }
 
     fn expire_retries(&mut self) {
@@ -119,7 +151,9 @@ impl Evidence {
     pub fn begin_review(&mut self) {
         self.expire_retries();
         self.reviewing = true;
-        self.pending_commands = 0;
+        self.incomplete |= !self.pending_commands.is_empty();
+        self.pending_commands.clear();
+        self.paired_commands = false;
         self.blocked |= matches!(self.prelude, Prelude::AwaitingTurn);
         self.prelude = Prelude::Start;
         self.passed = false;
@@ -127,12 +161,7 @@ impl Evidence {
     }
 
     pub fn passed(&self) -> bool {
-        self.passed
-            && self.reported
-            && self.pending_commands == 0
-            && self.failures.is_empty()
-            && !self.incomplete
-            && !self.blocked
+        self.passed && self.reported && self.ready() && self.failures.is_empty()
     }
 
     pub fn observe(&mut self, agent: Agent, value: &mut Value) {
@@ -199,12 +228,11 @@ impl Evidence {
                 // An unrecognized command might itself modify the worktree.
                 self.passed = false;
                 self.reported = false;
-                if value["type"] == "item.started" {
-                    self.pending_commands = self.pending_commands.saturating_add(1);
-                } else if done {
-                    self.pending_commands = self.pending_commands.saturating_sub(1);
+                let command = item["command"].as_str().and_then(check_command);
+                if value["type"] == "item.started" || done {
+                    self.track_command(item, command, !done);
                 }
-                let Some(command) = item["command"].as_str().and_then(check_command) else {
+                let Some(command) = command else {
                     self.expire_retries();
                     return;
                 };
@@ -521,6 +549,45 @@ mod tests {
         ] {
             assert!(!asks_for_input(text), "{text}");
         }
+    }
+
+    #[test]
+    fn only_a_matching_completion_closes_a_pending_command() {
+        let start = |id: &str| {
+            let mut item = check("pytest", "", 0);
+            item["type"] = json!("item.started");
+            item["item"]["id"] = json!(id);
+            item
+        };
+        let end = |id: &str, command: &str| {
+            let mut item = check(command, "1 failed", 1);
+            item["item"]["id"] = json!(id);
+            item
+        };
+        for mut wrong in [
+            end("item_1", "pytest"),
+            end("item_0", "cargo test"),
+            check("pytest", "1 failed", 1),
+        ] {
+            let mut evidence = Evidence::default();
+            evidence.begin_review();
+            evidence.observe(Agent::Codex, &mut start("item_0"));
+            evidence.observe(Agent::Codex, &mut wrong);
+            assert!(!evidence.retryable_failure());
+            evidence.begin_review();
+            evidence.observe(Agent::Codex, &mut check("pytest", "1 passed", 0));
+            evidence.observe(Agent::Codex, &mut report());
+            assert!(!evidence.passed());
+        }
+
+        let mut evidence = Evidence::default();
+        evidence.begin_review();
+        evidence.observe(Agent::Codex, &mut start("item_0"));
+        evidence.observe(Agent::Codex, &mut start("item_1"));
+        evidence.observe(Agent::Codex, &mut end("item_1", "pytest"));
+        assert!(!evidence.retryable_failure());
+        evidence.observe(Agent::Codex, &mut end("item_0", "pytest"));
+        assert!(evidence.retryable_failure());
     }
 
     fn thread() -> Value {
