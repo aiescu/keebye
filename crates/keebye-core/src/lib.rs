@@ -1,5 +1,6 @@
 pub mod admission;
 pub mod ask;
+pub mod autonomy;
 pub mod cleanup;
 pub mod custom_hotkey;
 pub mod devtext;
@@ -17,6 +18,7 @@ pub mod metrics;
 pub mod mic_idle;
 pub mod polish_prompt;
 pub mod ring;
+pub mod screen;
 pub mod script;
 pub mod search;
 pub mod segment;
