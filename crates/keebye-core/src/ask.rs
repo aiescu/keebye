@@ -788,6 +788,14 @@ mod tests {
     }
 
     #[test]
+    fn the_page_gives_codex_time_for_the_longest_answer() {
+        let html = include_str!("../../../settings.html");
+        let (_, rest) = html.split_once("tool_timeout_sec = ").unwrap();
+        let secs = MAX_TIMEOUT_SECS + HOLD_LIMIT_MS / 1000 + 20;
+        assert_eq!(rest.split_once('<').unwrap().0, secs.to_string());
+    }
+
+    #[test]
     fn only_one_question_waits_at_a_time() {
         let mut slot = Slot::default();
         let first = slot.admit("first").unwrap();
