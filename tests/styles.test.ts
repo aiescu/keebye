@@ -149,3 +149,27 @@ test("the buttons in a card have one height and round ends", () => {
 test("the frame round a focused line of the dictionary has round corners", () => {
   expect(/#dict-try summary \{([^}]*)\}/.exec(read("settings.css"))![1]).toContain("border-radius: var(--radius-sm)");
 });
+test("in Integrations a switch and the word for its state change the line together", () => {
+  const css = read("settings.css");
+  // The word keeps the room of the switch and the gap before it, and the switch takes no other.
+  const room = Number(/gap: (\d+)px/.exec(rule(css, ".int-row"))![1]) + Number(/ width: (\d+)px/.exec(rule(css, "input.switch"))![1]);
+  expect(rule(css, ".int-status:has(+ .switch)")).toContain(`margin-right: ${room}px`);
+  expect(rule(css, ".int-status:not([hidden]) + .switch")).toContain(`margin-left: -${room}px`);
+});
+test("Replacements stands over its card like every other heading", () => {
+  const css = read("settings.css");
+  const [, below, left] = /margin: 0 0 (\d+px) (\d+px)/.exec(rule(css, ".group-title"))!;
+  // Further down .section-head sets its own margin, so this one needs more weight than a single class.
+  expect(rule(css, ".section-head.dict-heading {")).toContain(`margin-bottom: ${below}`);
+  expect(rule(css, ".dict-heading .group-title")).toContain(`margin: 0 0 0 ${left}`);
+});
+test("the text of every step in Factory begins at the same place", () => {
+  expect(rule(read("settings.css"), ".talk-list li > :first-child")).toMatch(/flex: none; width: \d+px/);
+});
+test("the buttons at the top of Home have the round ends of every other button", () => {
+  expect(/\.ready-actions \.pill-button \{[^}]*\}/.exec(read("settings.css"))![0]).not.toContain("border-radius");
+});
+test("in a narrow window no wave lies behind the controls at the top of Home", () => {
+  const css = read("settings.css");
+  expect(rule(css.slice(css.indexOf("@media (max-width: 700px)")), ".home-head::before")).toContain("display: none");
+});
