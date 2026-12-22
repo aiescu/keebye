@@ -345,6 +345,32 @@ test('Today follows the saved gesture and drops the cue if the shortcut or dicta
   expect(el('home-instruction').hidden).toBe(true);
 });
 
+test('busy dictation keeps a stable Home layout and suppresses unconfirmed speech details', async () => {
+  let busy = false;
+  ipc.invoke.mockImplementation(async command => {
+    if (command === 'dictation_availability') return { available: !busy, reason: busy ? 'busy' : 'ready' };
+    if (command === 'effective_model_status') return { model: 'canary', status: 'ready' };
+    return [];
+  });
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  home.renderHomeSettings(spoken, false);
+  const button = el('home-speech');
+  button.focus();
+  busy = true;
+  events['dictation-availability'](); await settle();
+  expect(el('home-status').textContent).toBe('Dictation is in progress');
+  expect(el('home-status').dataset.ready).toBe('false');
+  expect(button.hidden).toBe(false);
+  expect(button.textContent).toContain('Speech settings');
+  expect(button.textContent).not.toContain('Translation');
+  expect(document.activeElement).toBe(button);
+  expect(el('home-instruction').hidden).toBe(true);
+  busy = false;
+  events['dictation-availability'](); await settle();
+  expect(button.textContent).toContain('Romanian → English');
+});
+
 test('the draft guide distinguishes setup from a working shortcut and explains the key order', async () => {
   const home = await boot();
   const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: false };

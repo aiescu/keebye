@@ -157,7 +157,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 }
 #home-greeting { margin: 0; font-size: 30px; line-height: 1.1; max-width: 61%; }
 #home-greeting em { color: #c1e1ff; }
-.ready-strip { display: flex; align-items: center; gap: 12px; }
+.ready-strip { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .keycap {
   display: grid; place-items: center; min-width: 52px; min-height: 40px; padding: 6px 12px;
   border-radius: 10px; border: 1px solid #fff9; background: linear-gradient(#fff, #dce8ff);

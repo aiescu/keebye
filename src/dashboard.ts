@@ -53,7 +53,10 @@ function renderSpeechRoute(): void {
   const status = byId("home-status");
   const route = speechRoute();
   const ready = status.dataset.ready === "true" && speechAccess?.signedIn !== false;
-  const label = route?.label ?? (ready ? "Speech settings" : "");
+  // Keep the row and its focus during dictation. A busy response cannot
+  // identify how the active recording will be routed, so drop the details.
+  const showSpeech = ready || (status.dataset.busy === "true" && speechAccess?.signedIn !== false);
+  const label = route?.label ?? (showSpeech ? "Speech settings" : "");
   const detail = route?.detail ?? "";
   const instruction = byId("home-instruction");
   instruction.hidden = !ready || !instruction.textContent;
@@ -66,8 +69,8 @@ function renderSpeechRoute(): void {
   if (byId("home-language").textContent === label && byId("home-engine").textContent === detail) return;
   byId("home-language").textContent = label;
   byId("home-engine").textContent = detail;
-  if (!ready && document.activeElement === button) byId("home-status-action").focus({ preventScroll: true });
-  button.hidden = !ready;
+  if (!showSpeech && document.activeElement === button) byId("home-status-action").focus({ preventScroll: true });
+  button.hidden = !showSpeech;
   button.dataset.focus = route?.focus ?? "stt-engine";
   button.setAttribute("aria-label", route
     ? label.replace(" → ", " to ") + ". " + detail + ". Open Speech settings." : "Speech settings");
@@ -193,6 +196,7 @@ async function refreshReadiness(): Promise<void> {
       : model.model === "cloud" && model.status === "error" ? "Cloud unavailable. Choose an on-device engine."
       : model.status === "downloading" ? "Speech model is downloading" : "Set up your speech model";
     status.dataset.ready = String(ready);
+    status.dataset.busy = String(!availability.available && availability.reason === "busy");
     effectiveSpeech = availability.available ? { model: model.model, status: model.status } : undefined;
     action.textContent = ready ? "Change hotkey" : availability.reason === "signed_out" ? "Open account" : availability.reason === "permissions" ? "Review permissions" : availability.reason === "disabled" ? "Open settings" : model.status !== "ready" ? "Open speech settings" : "Open settings";
     action.dataset.navigate = ["signed_out", "permissions"].includes(availability.reason) ? "account" : "settings";
@@ -204,6 +208,7 @@ async function refreshReadiness(): Promise<void> {
     effectiveSpeech = undefined;
     status.textContent = "Could not check dictation status";
     status.dataset.ready = "false";
+    delete status.dataset.busy;
     byId("home-retry").hidden = false;
     action.textContent = "Open settings"; action.dataset.navigate = "account"; action.dataset.focus = "";
     renderSpeechRoute();
