@@ -1,0 +1,57 @@
+/* Reserve a row below search. Keep the active tab and its scroll position. */
+.page.has-translated-reply { grid-template-rows: 56px auto minmax(0, 1fr); }
+#translated-reply-banner {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+  margin-right: var(--inset); padding: 5px 28px 11px;
+  background: var(--bg); border-inline: 1px solid var(--hairline);
+  color: var(--accent); font-size: 13.5px;
+}
+#translated-reply-banner svg { flex: none; width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+#translated-reply-banner strong { font-weight: 625; overflow-wrap: anywhere; }
+#translated-reply-open {
+  flex: none; margin-left: auto; padding: 5px 14px; min-height: 32px;
+  border-radius: 999px; border-color: transparent; background: var(--accent-soft); color: var(--accent); font-weight: 650;
+}
+#translated-reply-open:hover { border-color: var(--accent); }
+#translated-reply-open span { margin-left: 4px; }
+
+#translated-reply {
+  position: fixed; inset: 0; margin: auto; padding: 22px 24px;
+  width: min(516px, calc(100vw - 28px)); max-width: none; max-height: calc(100vh - 28px); overflow: auto;
+  border: 1px solid var(--line); border-radius: var(--radius-lg);
+  color: var(--ink); background: var(--haze), var(--bg); box-shadow: var(--shadow-pop);
+}
+#translated-reply::backdrop { background: #02091e80; }
+#translated-reply.reply-fallback { z-index: 60; height: fit-content; box-shadow: 0 0 0 100vmax #02091e80; }
+#translated-reply .reply-heading, #translated-reply .reply-actions { display: flex; align-items: center; gap: 8px; }
+#translated-reply .reply-heading { justify-content: space-between; }
+#translated-reply-title { margin: 0; font-size: 24px; letter-spacing: -.035em; font-weight: 680; }
+#translated-reply-close { flex: none; width: 32px; min-height: 32px; padding: 0; font-size: 22px; line-height: 1; background: transparent; border-color: transparent; color: var(--muted); }
+#translated-reply-close:hover { background: var(--hover); color: var(--ink); }
+#translated-reply p { margin: 6px 0 16px; color: var(--muted); font-size: var(--fs-sm); }
+#translated-reply label { display: block; margin-bottom: 6px; font-size: var(--fs-sm); font-weight: 620; }
+#translated-reply-text {
+  display: block; width: 100%; height: clamp(90px, 23vh, 185px); min-height: 80px;
+  resize: vertical; padding: 11px 13px; font-size: var(--fs-md);
+  color: var(--ink); background: var(--card); user-select: text; -webkit-user-select: text;
+}
+#translated-reply #translated-reply-status { margin: 8px 0 16px; }
+#translated-reply #translated-reply-status[data-tone="error"] { color: var(--error); }
+#translated-reply .reply-note { margin: 0 0 9px; font-size: 12.5px; }
+#translated-reply .reply-actions { flex-wrap: wrap; }
+#translated-reply .reply-actions button { min-height: 35px; padding: 7px 13px; border-radius: 999px; font-size: var(--fs-sm); }
+#translated-reply-dismiss { margin-right: auto; color: var(--muted); background: transparent; border-color: transparent; }
+#translated-reply-dismiss:hover { color: var(--error); background: var(--hover); }
+@media (max-width: 700px) {
+  #translated-reply-banner { gap: 7px; padding-inline: 16px; font-size: 13px; }
+}
+@media (max-height: 490px), (max-width: 500px) {
+  #translated-reply { padding: 14px 16px; }
+  #translated-reply-title { font-size: 21px; }
+  #translated-reply p, #translated-reply #translated-reply-status { margin-bottom: 11px; }
+  #translated-reply .reply-actions button { padding-inline: 10px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #translated-reply[open] { animation: reply-enter .18s var(--ease-out); }
+  @keyframes reply-enter { from { opacity: 0; transform: translateY(6px); } }
+}

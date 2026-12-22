@@ -1,0 +1,225 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import "./translated-reply.css";
+
+type Action = "send" | "retry" | "dismiss";
+interface Review { id: string; text: string }
+interface Draft { id: string; edit?: string; busy?: boolean }
+interface Account { authenticated: boolean; session_revision?: number }
+
+function invalid(text: string): string {
+  if (!text.trim()) return "Enter a reply before sending.";
+  if (text.includes("\0")) return "Remove the null character before sending.";
+  if (text.length > 16_384 || new TextEncoder().encode(text).length > 16_384) return "Shorten your reply to 16,384 UTF-8 bytes or less.";
+  return "";
+}
+
+/** A notification never carries the question, opens a modal, or grants consent.
+ * Only a deliberate action in this editor can resolve this exact native ID. */
+export function wireTranslatedReply(reportError: (message: string) => void): void {
+  const page = document.querySelector<HTMLElement>("main.page")!;
+  const banner = document.createElement("aside");
+  banner.id = "translated-reply-banner";
+  banner.hidden = true;
+  banner.innerHTML = `
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>
+    <strong>Your agent is waiting</strong>
+    <button type="button" id="translated-reply-open" aria-haspopup="dialog">Review reply <span aria-hidden="true">→</span></button>`;
+  page.querySelector(".context-bar")!.after(banner);
+  const open = banner.querySelector("button")!;
+  const live = document.createElement("span");
+  live.className = "visually-hidden";
+  live.setAttribute("role", "status");
+  document.body.append(live);
+
+  let draft: Draft | undefined;
+  let editor: { dispose: () => void } | undefined;
+  let retired: string | undefined;
+  let generation = 0;
+  let checking = false;
+  let signedOut = false;
+  let revision: number | undefined;
+  const visible = () => banner.isConnected && !document.hidden && !signedOut;
+
+  function clear(): void {
+    ++generation;
+    checking = false;
+    if (draft) draft.edit = undefined;
+    draft = undefined;
+    editor?.dispose();
+    page.classList.remove("has-translated-reply");
+    banner.hidden = true;
+    live.textContent = "";
+  }
+
+  async function refresh(request?: { target: Draft; focus: Element | null }): Promise<void> {
+    if (!visible()) { clear(); return; }
+    const check = ++generation;
+    checking = true;
+    let reply: Review | null;
+    try { reply = await invoke<Review | null>("ask_review"); }
+    catch {
+      if (check !== generation) return;
+      const hadReply = Boolean(draft);
+      clear();
+      if (hadReply && visible()) reportError("Couldn’t check your reply. Reopen Keebye to try again.");
+      return;
+    }
+    if (check !== generation) return;
+    checking = false;
+    if (!visible() || !reply?.id || reply.id === retired || typeof reply.text !== "string") { clear(); return; }
+    if (reply.id !== draft?.id) {
+      // A replacement must never inherit the old editor, its text or a pending click.
+      clear();
+      draft = { id: reply.id };
+      open.disabled = banner.hidden = false;
+      page.classList.add("has-translated-reply");
+      live.textContent = "Your agent is waiting. Review your English reply before sending.";
+    }
+    if (request?.target === draft && request.focus === document.activeElement && !draft.busy && !editor) {
+      show(draft, draft.edit ?? reply.text);
+    }
+  }
+
+  function show(target: Draft, text: string): void {
+    const dialog = document.createElement("dialog");
+    dialog.id = "translated-reply";
+    dialog.setAttribute("aria-labelledby", "translated-reply-title");
+    dialog.setAttribute("aria-describedby", "translated-reply-description");
+    dialog.innerHTML = `
+      <div class="reply-heading">
+        <h2 id="translated-reply-title">Review your reply</h2>
+        <button id="translated-reply-close" type="button" aria-label="Close review without sending" title="Close review">×</button>
+      </div>
+      <p id="translated-reply-description">Your agent is waiting. Nothing is sent until you choose <strong>Send reply</strong>.</p>
+      <label for="translated-reply-text">English translation</label>
+      <textarea id="translated-reply-text" lang="en" dir="auto" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-describedby="translated-reply-status" autofocus></textarea>
+      <p id="translated-reply-status" role="status" aria-atomic="true"></p>
+      <p class="reply-note"><strong>Record again</strong> clears this draft and keeps the question open.</p>
+      <div class="reply-actions">
+        <button id="translated-reply-dismiss" type="button">Dismiss question</button>
+        <button id="translated-reply-retry" type="button">Record again</button>
+        <button id="translated-reply-send" type="button" class="primary">Send reply</button>
+      </div>`;
+    const field = dialog.querySelector("textarea")!;
+    const status = dialog.querySelector<HTMLElement>("#translated-reply-status")!;
+    const button = (name: string) => dialog.querySelector<HTMLButtonElement>("#translated-reply-" + name)!;
+    const native = typeof dialog.showModal === "function";
+    field.value = text;
+
+    const dispose = () => {
+      editor = undefined;
+      field.value = "";
+      if (native && dialog.open) dialog.close();
+      if (!native) page.inert = false;
+      dialog.remove();
+    };
+    const close = () => {
+      if (!dialog.isConnected) return;
+      target.edit = field.value;
+      dispose();
+      if (!open.disabled) open.focus({ preventScroll: true });
+    };
+    function validate(message = ""): void {
+      const problem = invalid(field.value);
+      field.setAttribute("aria-invalid", String(Boolean(problem)));
+      button("send").disabled = !!target.busy || !!problem;
+      status.dataset.tone = message || problem ? "error" : "neutral";
+      const next = message || problem || "Check names and numbers before sending.";
+      if (status.textContent !== next) status.textContent = next;
+    }
+    async function resolve(action: Action): Promise<void> {
+      if (draft !== target || !visible() || checking || target.busy || !dialog.open) return;
+      if (action === "send" && invalid(field.value)) { validate(); return; }
+      target.busy = open.disabled = field.readOnly = true;
+      button("send").disabled = button("retry").disabled = button("dismiss").disabled = true;
+      try {
+        const accepted = await invoke<boolean>("ask_resolve_review", {
+          id: target.id, action, text: action === "send" ? field.value : null,
+        });
+        if (draft !== target) return;
+        retired = target.id;
+        clear();
+        if (!accepted) reportError("This reply is no longer waiting. Check for a newer question.");
+        void refresh();
+      } catch (error) {
+        if (draft !== target) return;
+        target.busy = open.disabled = field.readOnly = false;
+        button("retry").disabled = button("dismiss").disabled = false;
+        const message = typeof error === "string" ? error : "Couldn’t update your reply. Try again.";
+        if (dialog.open) validate(message);
+        else reportError(message);
+        void refresh();
+      }
+    }
+
+    // Buttons have no implicit form submission. A held Return key must not
+    // approve a draft, including when a fresh editor replaces a stale one.
+    let enter: HTMLButtonElement | undefined;
+    dialog.addEventListener("keydown", event => {
+      if (event.key === "Escape") { event.preventDefault(); close(); return; }
+      if (event.key === "Enter" && event.target instanceof HTMLButtonElement) {
+        event.preventDefault();
+        enter = event.repeat || event.isComposing ? undefined : event.target;
+      }
+      if (!native && event.key === "Tab") {
+        const last = button("send").disabled ? button("retry").disabled ? field : button("retry") : button("send");
+        if (event.shiftKey && event.target === button("close")) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && event.target === last) { event.preventDefault(); button("close").focus(); }
+      }
+    });
+    dialog.addEventListener("focusout", () => { enter = undefined; });
+    dialog.addEventListener("keyup", event => {
+      if (event.key !== "Enter") return;
+      const pressed = enter;
+      enter = undefined;
+      if (pressed && pressed === event.target && pressed === document.activeElement) pressed.click();
+    });
+    dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
+    button("close").addEventListener("click", close);
+    field.addEventListener("input", () => validate());
+    for (const action of ["retry", "dismiss", "send"] as const) {
+      button(action).addEventListener("click", () => void resolve(action));
+    }
+    editor = { dispose };
+    validate();
+    document.body.append(dialog);
+    if (native) dialog.showModal();
+    else {
+      page.inert = dialog.open = true;
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.className = "reply-fallback";
+    }
+    field.focus();
+  }
+
+  open.addEventListener("click", () => {
+    if (draft && !draft.busy && !editor) void refresh({ target: draft, focus: document.activeElement });
+  });
+  const watching = new Set<string>();
+  async function watch<T>(name: string, handler: (data: T) => void): Promise<void> {
+    if (watching.has(name)) return;
+    watching.add(name);
+    try { await listen<T>(name, ({ payload }) => handler(payload)); }
+    catch { watching.delete(name); } // Retry registration when the dashboard returns.
+  }
+  async function resume(): Promise<void> {
+    if (!visible()) { clear(); return; }
+    await Promise.all([
+      watch("ask-review-changed", () => void refresh()),
+      watch<Account>("auth-state-changed", auth => {
+        if (auth?.session_revision !== undefined && revision !== undefined && auth.session_revision < revision) return;
+        signedOut = !auth?.authenticated;
+        if (signedOut || auth.session_revision !== revision) clear();
+        revision = auth?.session_revision;
+        if (!signedOut) void refresh();
+      }),
+    ]);
+    if (visible()) await refresh();
+  }
+  window.addEventListener("focus", resume);
+  document.addEventListener("visibilitychange", resume);
+  window.addEventListener("pagehide", clear);
+  void resume();
+}
