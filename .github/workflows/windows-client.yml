@@ -107,7 +107,12 @@ jobs:
         shell: pwsh
         run: |
           $env:KEEBYE_WIN32_FIXTURE = 'ephemeral'
-          cargo test --locked -p keebye --lib win32_factory_ci -- --ignored --test-threads=1 --nocapture
+          $log = cargo test --locked -p keebye --lib win32_factory_ci -- --ignored --test-threads=1 --nocapture
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($log -match 'test result: ok\. 2 passed')) {
+            throw "Expected both hidden editor and clipboard fixtures to run."
+          }
       - name: Check speech model integrity, repair and language recovery on Windows
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -147,6 +152,15 @@ jobs:
           $env:KEEBYE_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'december'
           $env:KEEBYE_CANARY_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary'
           $env:KEEBYE_CANARY_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary_202612'
+          # Reuse the downloaded weights. The test drives a private hook state
+          # and a hidden EDIT without sending input or accessing the clipboard.
+          $env:KEEBYE_WIN32_FIXTURE = 'ephemeral'
+          $log = cargo test --locked -p keebye --lib shortcut_routes_local_speech_to_a_reviewed_draft -- --ignored --test-threads=1 --nocapture
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($log -match 'test result: ok\. 1 passed')) {
+            throw "Expected one Windows shortcut-to-draft speech test."
+          }
           # Compare the same two int8 exports on the runner CPU before the
           # independent cold loads. Record the instruction sets for each run.
           $log = cargo test --locked -p keebye --lib check_x64_quantized_speech -- --ignored --test-threads=1 --nocapture
