@@ -95,10 +95,18 @@ jobs:
           $env:KEEBYE_MODEL_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'parakeet'
           $env:KEEBYE_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'december'
           $env:KEEBYE_CANARY_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary'
+          # Compare the same two int8 exports on the runner CPU before the
+          # independent cold loads. Record the instruction sets for each run.
+          $log = cargo test --locked -p keebye --lib check_x64_quantized_speech -- --ignored --test-threads=1 --nocapture
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($log -match 'test result: ok\. 1 passed')) {
+            throw "Expected a native x64 precision check."
+          }
           # Re-open both engines in a new process to cover cold-load variance.
           foreach ($trial in 1..2) {
             Write-Host "Local model test pass $trial"
-            cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1
+            cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1 --nocapture
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Verify the native model runtime selection
