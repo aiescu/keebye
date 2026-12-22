@@ -5,15 +5,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use accessibility_sys::{
-    kAXErrorAttributeUnsupported, kAXErrorNoValue, kAXErrorSuccess, kAXFocusedUIElementAttribute,
-    kAXRoleAttribute, kAXSearchFieldSubrole, kAXSecureTextFieldSubrole, kAXSubroleAttribute,
-    kAXTextAreaRole, kAXTextFieldRole, kAXValueAttribute, kAXWindowsAttribute,
-    AXUIElementCopyAttributeValue, AXUIElementCreateApplication, AXUIElementCreateSystemWide,
-    AXUIElementGetAttributeValueCount, AXUIElementGetPid, AXUIElementIsAttributeSettable,
-    AXUIElementRef, AXUIElementSetMessagingTimeout,
+    kAXEnabledAttribute, kAXErrorAttributeUnsupported, kAXErrorFailure, kAXErrorNoValue,
+    kAXErrorSuccess, kAXFocusedUIElementAttribute, kAXRoleAttribute, kAXSearchFieldSubrole,
+    kAXSecureTextFieldSubrole, kAXSubroleAttribute, kAXTextAreaRole, kAXTextFieldRole,
+    kAXValueAttribute, kAXWindowsAttribute, AXError, AXUIElementCopyAttributeValue,
+    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetAttributeValueCount,
+    AXUIElementGetPid, AXUIElementIsAttributeSettable, AXUIElementRef,
+    AXUIElementSetMessagingTimeout,
 };
 use core_foundation::{
     base::{CFType, TCFType},
+    boolean::CFBoolean,
     string::CFString,
     url::CFURL,
 };
@@ -229,25 +231,46 @@ fn text_input(role: &str, subrole: &str, writable: bool) -> bool {
         && ![kAXSecureTextFieldSubrole, kAXSearchFieldSubrole].contains(&subrole)
 }
 
-/// A missing subrole is a normal result for a text area. Accessibility errors,
-/// unknown element roles and secure fields all stop the paste.
-fn ax_string(element: AXUIElementRef, key: &'static str) -> Option<String> {
+/// Read only role, subrole, or enabled metadata. The caller checks the
+/// returned type before conversion. Never request the editor's contents.
+fn ax_metadata(element: AXUIElementRef, key: &'static str) -> Result<CFType, AXError> {
     let attr = CFString::from_static_string(key);
     let mut value: CFTypeRef = std::ptr::null();
     // SAFETY: element is retained for the duration of this call. Copy returns
     // an owned reference, checked for type before conversion.
     let status =
         unsafe { AXUIElementCopyAttributeValue(element, attr.as_concrete_TypeRef(), &mut value) };
-    if key == kAXSubroleAttribute
-        && [kAXErrorAttributeUnsupported, kAXErrorNoValue].contains(&status)
-    {
-        return Some(String::new());
+    if status != kAXErrorSuccess {
+        return Err(status);
     }
-    if status != kAXErrorSuccess || value.is_null() {
-        return None;
+    if value.is_null() {
+        return Err(kAXErrorFailure);
     }
-    let value = unsafe { CFType::wrap_under_create_rule(value) };
-    value.downcast_into::<CFString>().map(|s| s.to_string())
+    Ok(unsafe { CFType::wrap_under_create_rule(value) })
+}
+
+fn ax_string(element: AXUIElementRef, key: &'static str) -> Option<String> {
+    match ax_metadata(element, key) {
+        Ok(value) => value.downcast_into::<CFString>().map(|s| s.to_string()),
+        // A missing subrole is normal for a text area.
+        Err(status)
+            if key == kAXSubroleAttribute
+                && [kAXErrorAttributeUnsupported, kAXErrorNoValue].contains(&status) =>
+        {
+            Some(String::new())
+        }
+        Err(_) => None,
+    }
+}
+
+/// A disabled editor may still expose a setter. Standard AppKit text
+/// views omit AXEnabled entirely, so keep requiring a writable AXValue
+/// for that case. An explicit false, bad type or failed read always vetoes.
+fn enabled_input(role: &str, enabled: Result<CFType, AXError>) -> bool {
+    match enabled {
+        Ok(value) => value.downcast_into::<CFBoolean>().is_some_and(bool::from),
+        Err(status) => role == kAXTextAreaRole && status == kAXErrorAttributeUnsupported,
+    }
 }
 
 fn focused_input(pid: i32) -> Option<CFType> {
@@ -273,7 +296,9 @@ fn focused_input(pid: i32) -> Option<CFType> {
         let value = CFString::from_static_string(kAXValueAttribute);
         let status =
             AXUIElementIsAttributeSettable(element, value.as_concrete_TypeRef(), &mut writable);
-        if !text_input(&role, &subrole, status == kAXErrorSuccess && writable) {
+        if !text_input(&role, &subrole, status == kAXErrorSuccess && writable)
+            || !enabled_input(&role, ax_metadata(element, kAXEnabledAttribute))
+        {
             return None;
         }
         // A web view can move focus while the metadata queries are in flight.
@@ -380,6 +405,38 @@ mod tests {
             assert!(!unambiguous(false, || count));
         }
     }
+
+    #[test]
+    fn a_writable_but_disabled_editor_cannot_accept_a_draft() {
+        use accessibility_sys::{kAXErrorAPIDisabled, kAXErrorCannotComplete};
+        let enabled = |flag: bool| Ok(CFBoolean::from(flag).into_CFType());
+        for role in [kAXTextAreaRole, kAXTextFieldRole] {
+            assert!(text_input(role, "", true));
+            assert!(enabled_input(role, enabled(true)));
+            assert!(!enabled_input(role, enabled(false)));
+            assert!(!enabled_input(
+                role,
+                Ok(CFString::new("true").into_CFType())
+            ));
+            for status in [
+                kAXErrorNoValue,
+                kAXErrorCannotComplete,
+                kAXErrorAPIDisabled,
+                kAXErrorFailure,
+            ] {
+                assert!(!enabled_input(role, Err(status)));
+            }
+        }
+        assert!(enabled_input(
+            kAXTextAreaRole,
+            Err(kAXErrorAttributeUnsupported)
+        ));
+        assert!(!enabled_input(
+            kAXTextFieldRole,
+            Err(kAXErrorAttributeUnsupported)
+        ));
+    }
+
     #[test]
     fn only_a_known_editable_text_input_can_accept_a_draft() {
         assert!(text_input("AXTextArea", "", true));
