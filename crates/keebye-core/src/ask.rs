@@ -266,7 +266,7 @@ pub const MAX_PER_WINDOW: usize = 6;
 
 /// What the user is told when two dismissals turn asking off.
 pub const MUTED_NOTICE: &str = "Agents' questions are off after two dismissals. \
-    To allow them again, switch \"Agents can ask you\" off and on in Controls, or restart Keebye.";
+    To allow them again, switch \"Ask by voice\" off and on in Integrations, or restart Keebye.";
 
 /// How a shown question ended, as far as [`Limiter`] cares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -770,7 +770,21 @@ mod tests {
             .sentence()
             .contains("6 questions"));
         assert!(Refusal::Muted.sentence().contains("Do not ask again"));
-        assert!(MUTED_NOTICE.contains("Agents can ask you"));
+    }
+
+    #[test]
+    fn the_muted_notice_uses_the_names_on_the_dashboard() {
+        let html = include_str!("../../../settings.html");
+        let named = |before: &str, after: &str| {
+            let (_, rest) = html.split_once(before).expect(before);
+            rest.split_once(after).expect(after).0
+        };
+        let switch = named("for=\"agents-can-ask\">", "</label>");
+        let page = named("id=\"tab-integrations\" role=\"tab\" aria-label=\"", "\"");
+        assert!(
+            MUTED_NOTICE.contains(&format!("switch \"{switch}\" off and on in {page},")),
+            "{switch}, {page}: {MUTED_NOTICE}"
+        );
     }
 
     #[test]

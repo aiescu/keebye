@@ -717,7 +717,7 @@ async fn two_dismissals_in_a_row_switch_asking_off_and_say_how_to_switch_it_back
     assert_eq!(call.await.unwrap().1["outcome"], "dismissed");
     let notices = rig.host.notices.lock().unwrap().clone();
     assert_eq!(notices.len(), 1);
-    assert!(notices[0].contains("Agents can ask you"), "{}", notices[0]);
+    assert!(notices[0].contains("\"Ask by voice\""), "{}", notices[0]);
 
     // Off for good, however long the agent waits.
     clock.store(6 * 60 * 60_000, Ordering::SeqCst);
