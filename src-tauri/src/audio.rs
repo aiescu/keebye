@@ -30,13 +30,14 @@
 //! cpal exposes no device-change notification, so the audio thread watches
 //! for a change itself and rebuilds the stream when it sees one:
 //!
-//! 1. the stream's `error_callback` sets a rebuild flag (fires on disconnect),
-//!    acted on within 100 ms;
+//! 1. the stream's `error_callback` sets a rebuild flag (fires on disconnect,
+//!    but not for the default input on macOS), acted on within 100 ms;
 //! 2. on macOS, the system's default input device id and that device's
 //!    sample rate are read every 100 ms ([`QuickId`]: two CoreAudio property
 //!    reads, tens of microseconds). Two devices with the same name have
 //!    different ids, and a device switched to another rate keeps its id but
-//!    not its rate, so both are seen;
+//!    not its rate, so both are seen. So is an only microphone that was
+//!    unplugged: there is no id any more;
 //! 3. the default device's whole [`Signature`] (also its name, channel count
 //!    and sample format, through cpal) is compared with the one the stream
 //!    was built on: every second where there is no quick id, every five
@@ -73,6 +74,9 @@
 //!   captured meanwhile. The loss is counted, so the recording in flight is
 //!   marked incomplete; it is not hidden. A rebuilt stream starts with an
 //!   empty pre-roll, so the first word right after a swap can be clipped.
+//! - Between two devices macOS can have no default input for a moment. A
+//!   rebuild waits 250 ms for the next one. If it takes longer, a recording
+//!   in flight tries again every second, and a new one is refused.
 //! - Off macOS there is no quick id. A change is seen up to a second late,
 //!   a recording's start checks nothing, and two devices with the same name
 //!   and the same format are still indistinguishable.
@@ -156,7 +160,8 @@ fn default_signature(host: &cpal::Host) -> Option<Signature> {
 /// on (`None`: there is no stream) and the default input `now`.
 ///
 /// No default input at all is not a reason: there is nothing to build on,
-/// and the stream that exists is left alone until it reports an error.
+/// and the stream that exists is left alone until it reports an error, or
+/// on macOS until the quick check misses its device.
 fn needs_rebuild(built: Option<&Signature>, now: Option<&Signature>, stream_error: bool) -> bool {
     if stream_error {
         return true;
@@ -168,10 +173,13 @@ fn needs_rebuild(built: Option<&Signature>, now: Option<&Signature>, stream_erro
     }
 }
 
-/// The cheap check between full ones: the system's default input is known
-/// and is not what the stream was built on.
+/// The cheap check between full ones: the stream was built on a known device
+/// that is not the system's default input any more. Having none counts too:
+/// unplugging a Mac's only microphone silences the stream without an error.
 fn quick_changed(built: Option<&Signature>, now: Option<QuickId>) -> bool {
-    matches!((built.and_then(|b| b.quick), now), (Some(built), Some(now)) if built != now)
+    built
+        .and_then(|b| b.quick)
+        .is_some_and(|built| now != Some(built))
 }
 
 /// Whether the cheap check has to rebuild. As [`quick_changed`], and also
@@ -296,6 +304,21 @@ fn quick_id() -> Option<QuickId> {
 fn quick_id() -> Option<QuickId> {
     None
 }
+
+/// Whether there is a default input, now or within [`INPUT_GAP`].
+#[cfg(any(target_os = "macos", test))]
+fn has_input(mut now: impl FnMut() -> Option<QuickId>) -> bool {
+    let until = Instant::now() + INPUT_GAP;
+    loop {
+        if now().is_some() {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(OPEN_SLICE);
+    }
+}
 use rubato::{FftFixedIn, Resampler};
 
 use keebye_core::mic_idle::{warmth, Warmth};
@@ -345,6 +368,11 @@ pub(crate) const OPEN_PATIENCE: Duration = Duration::from_secs(3);
 const CONNECTING_AFTER: Duration = Duration::from_millis(300);
 /// How often a waiting start looks whether its gesture has ended.
 const OPEN_SLICE: Duration = Duration::from_millis(20);
+/// How long opening a stream waits for a default input. While a Mac changes
+/// from one device to another there can be none for a moment. Without any
+/// microphone the user is told so before [`CONNECTING_AFTER`].
+#[cfg(any(target_os = "macos", test))]
+const INPUT_GAP: Duration = Duration::from_millis(250);
 /// Rolling pre-roll retained ahead of a keypress. Because the mic is kept warm
 /// (the stream runs continuously), the audio from just *before* the user presses
 /// the hotkey is flushed into the utterance on record-start, so the first word is
@@ -533,6 +561,7 @@ impl PressCapture {
         if let Some(ready) = &self.starting {
             match wait.recv(ready) {
                 Ok(Ok(())) => self.starting = None,
+                Ok(Err(message)) if message == NO_MICROPHONE => return Ok(StreamCheck::NoStream),
                 Ok(Err(message)) => return Err(anyhow!(message)),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(anyhow!(START_DISCONNECTED))
@@ -787,9 +816,13 @@ fn build_stream(
     if !may_run_stream(gate, stop) {
         return Ok(None);
     }
+    // On a Mac without an input, cpal hands out a device that fails later
+    // with an error only a developer can read.
+    #[cfg(target_os = "macos")]
+    anyhow::ensure!(has_input(quick_id), NO_MICROPHONE);
     let device = host
         .default_input_device()
-        .ok_or_else(|| anyhow!("no default input device"))?;
+        .ok_or_else(|| anyhow!(NO_MICROPHONE))?;
 
     let supported = device
         .default_input_config()
@@ -1532,14 +1565,46 @@ mod tests {
                 ..same
             })
         ));
-        // Unknown on either side (off macOS, or no default input) is not a change.
-        assert!(!quick_changed(Some(&built), None));
+        // The only microphone was unplugged. A Mac's stream does not report it.
+        assert!(quick_changed(Some(&built), None));
+        // Not knowing what the stream was built on (as off macOS) is no change.
         let unidentified = Signature {
             quick: None,
             ..built.clone()
         };
-        assert!(!quick_changed(Some(&unidentified), Some(same)));
-        assert!(!quick_changed(None, Some(same)));
+        for now in [Some(same), None] {
+            assert!(!quick_changed(Some(&unidentified), now));
+            assert!(!quick_changed(None, now));
+        }
+    }
+
+    #[test]
+    fn a_vanished_input_is_given_a_moment_to_be_replaced() {
+        // There at once, or not yet: one device is taking over from another.
+        for gap in [0, 1] {
+            let mut looks = 0;
+            assert!(has_input(|| {
+                looks += 1;
+                built_in().quick.filter(|_| looks > gap)
+            }));
+            assert_eq!(looks, gap + 1);
+        }
+        let start = Instant::now();
+        assert!(!has_input(|| None));
+        assert!(start.elapsed() >= INPUT_GAP);
+        // Without any microphone the pill never says that it is connecting.
+        assert!(INPUT_GAP + OPEN_SLICE < CONNECTING_AFTER);
+    }
+
+    #[test]
+    fn a_press_without_any_microphone_gets_the_same_reason_as_the_one_before() {
+        let (ready, opened) = mpsc::channel();
+        let (check, _answers) = mpsc::channel();
+        ready.send(Err(NO_MICROPHONE.to_string())).unwrap();
+        let answer = pending_press(check, opened)
+            .ensure_current(Instant::now() + Duration::from_secs(2))
+            .map_err(|e| e.to_string());
+        assert_eq!(answer, Ok(StreamCheck::NoStream));
     }
 
     #[test]
