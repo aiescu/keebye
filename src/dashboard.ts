@@ -69,7 +69,8 @@ function renderSpeechRoute(): void {
   instruction.hidden = !ready || !instruction.textContent;
   renderTodayCue();
   if (effectiveSpeech?.status === "error" && effectiveSpeech.model !== "cloud") {
-    if (savedSpeech?.translate) status.textContent = "Translation unavailable";
+    if (effectiveSpeech.reason === "damaged") status.textContent = "Repair your speech model";
+    else if (savedSpeech?.translate) status.textContent = "Translation unavailable";
     else if (effectiveSpeech.reason === "configuration") status.textContent = "Check speech settings";
     else status.textContent = "Set up your speech model";
   }

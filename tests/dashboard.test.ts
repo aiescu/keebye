@@ -350,6 +350,18 @@ test('an unverified plan cannot display active translation, even from a cached r
   expect(document.activeElement?.id).toBe('stt-engine');
 });
 
+test('a damaged model directs Home to Speech for repair even with translation selected', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'error', reason: 'damaged' }));
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-status').textContent).toBe('Repair your speech model');
+  expect(el('home-status').dataset.ready).toBe('false');
+  expect(el('home-status-action').textContent).toBe('Open speech settings');
+  el('home-status-action').click();
+  expect(document.activeElement?.id).toBe('stt-engine');
+});
+
 test('invalid saved language settings do not ask for a new model', async () => {
   speechReplies(() => ({ model: 'canary', status: 'error', reason: 'configuration' }));
   const home = await boot();
