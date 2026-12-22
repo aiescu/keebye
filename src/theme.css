@@ -149,7 +149,13 @@ button.primary:hover:not(:disabled) { background: var(--accent-strong); border-c
 button:active:not(:disabled, [role="tab"], .window-dot) { filter: brightness(.92); }
 button:disabled, select:disabled, option:disabled { opacity: .5; cursor: default; }
 button.primary:disabled { box-shadow: none; }
-input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 16px; height: 16px; flex-shrink: 0; margin: 0; }
+input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; flex-shrink: 0; margin: 0; }
+/* Drawn here: the box of the system is almost invisible on a night card. */
+input[type="checkbox"]:not([role="switch"]) { appearance: none; -webkit-appearance: none; display: inline-grid; place-content: center; border: 1.5px solid var(--faint); border-radius: 4px; background: var(--field); cursor: pointer; }
+input[type="checkbox"]:not([role="switch"])::before { content: ''; width: 5px; height: 9px; margin-top: -2px; border: solid var(--accent-ink); border-width: 0 2px 2px 0; transform: rotate(45deg); opacity: 0; }
+input[type="checkbox"]:not([role="switch"]):checked { background: var(--accent); border-color: var(--accent); }
+input[type="checkbox"]:not([role="switch"]):checked::before { opacity: 1; }
+input[type="checkbox"]:not([role="switch"]):disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 a { color: var(--accent); text-underline-offset: 3px; }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
@@ -173,5 +179,7 @@ button.danger { color: var(--error); }
 [data-theme-moving] *, [data-theme-moving] *::before, [data-theme-moving] *::after { transition: none !important; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 @media (forced-colors: active) {
+  input[type="checkbox"]:not([role="switch"]) { appearance: auto; -webkit-appearance: auto; }
+  input[type="checkbox"]:not([role="switch"])::before { display: none; }
   .brand::before { background: CanvasText; -webkit-mask: url("/icons/mark.png") center/contain no-repeat; mask: url("/icons/mark.png") center/contain no-repeat; }
 }

@@ -163,6 +163,14 @@ test("the buttons in a card have one height and round ends", () => {
   expect(rule(css, "button.pill-button, .set-row button.primary {")).toContain("min-height: 30px");
   for (const name of ["button.pill-button,", "#easy-save", "#easy-cancel"]) expect(rule(css, name)).toContain("border-radius: 999px");
 });
+test("Keebye draws every checkbox itself, and a switch says that it is one", () => {
+  const files = ["theme.css", "settings.css", "factory.css", "onboarding.css", "terminals.css", "history.css"];
+  for (const file of files) expect(read(file), file).not.toContain("accent-color");
+  expect(rule(read("theme.css"), 'input[type="checkbox"]:not([role="switch"]) {')).toContain("appearance: none");
+  const boxes = ["settings", "onboarding", "terminals"].flatMap(page => readFileSync(`${page}.html`, "utf8").match(/(<span class="ob-switch">|<label class="ob-switch">)?<input[^>]*type="checkbox"[^>]*>/g) ?? []);
+  expect(boxes.length).toBeGreaterThan(10);
+  for (const box of boxes) if (/switch"/.test(box)) expect(box).toContain('role="switch"');
+});
 test("the frame round a focused line of the dictionary has round corners", () => {
   expect(/#dict-try summary \{([^}]*)\}/.exec(read("settings.css"))![1]).toContain("border-radius: var(--radius-sm)");
 });

@@ -91,7 +91,7 @@ body[data-collapsed="true"] #open-terminals { align-self:center; }
 .review-choice { display:flex; gap:11px; align-items:flex-start; cursor:pointer; }
 .retry-choice { font-size:12px; line-height:1.45; padding-block:2px; }
 .retry-choice[hidden] { display:none; }
-.review-setting input { margin-top:3px; flex-shrink:0; accent-color:var(--accent); }
+.review-setting input { margin-top:3px; }
 .review-setting .hint { display:block; font-size:12px; font-weight:400; margin:3px 0 0; }
 .repeat-setting { justify-content:space-between; cursor:default; }
 .repeat-setting select { flex:none; width:auto; }
