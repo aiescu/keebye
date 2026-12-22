@@ -150,7 +150,7 @@ fn compose_with_hint(
     cwd: Option<&Path>,
     task_agent: &str,
     scope: local_agents::Scope,
-    pending: bool,
+    voice_active: Option<&dyn Fn() -> bool>,
 ) -> Result<Composed, String> {
     validate_task_text(text)?;
     let mut discovered = local_agents::projects();
@@ -173,8 +173,15 @@ fn compose_with_hint(
     let hint = tasks::project_hint(&task, &projects, None, None)
         .or(here)
         .or_else(|| tasks::project_hint(&task, &projects, cwd, last.as_deref()));
-    local_agents::compose(text, hint.as_deref(), &projects, task_agent, scope, pending)
-        .map(composed)
+    local_agents::compose(
+        text,
+        hint.as_deref(),
+        &projects,
+        task_agent,
+        scope,
+        voice_active,
+    )
+    .map(composed)
 }
 
 #[derive(Default)]
@@ -211,13 +218,17 @@ fn feature_on(app: &AppHandle) -> bool {
 
 /// Store first, then notify. A newly opened webview also drains the queue after
 /// it registers its listener, so no timeout or broadcast of the task is needed.
-pub fn draft_from_gesture(app: &AppHandle, text: &str) -> Result<String, String> {
+pub fn draft_from_gesture(
+    app: &AppHandle,
+    text: &str,
+    active: &dyn Fn() -> bool,
+) -> Result<String, String> {
     let scope = work_scope(app).ok_or(TASKS_NEED_PRO)?;
     if !feature_on(app) {
         return Err(TURNED_OFF.into());
     }
     let cwd = crate::terminal::focused_cwd();
-    compose_with_hint(text, cwd.as_deref(), &task_agent(app), scope, true)?;
+    compose_with_hint(text, cwd.as_deref(), &task_agent(app), scope, Some(active))?;
     if !feature_on(app) || work_scope(app) != Some(scope) {
         return Err("The session changed. Dictate a new task.".into());
     }
@@ -387,7 +398,7 @@ pub async fn tasks_compose(
 ) -> Result<Composed, String> {
     let scope = gate_work(&app, &webview)?;
     let cwd = crate::terminal::focused_cwd();
-    let composed = compose_with_hint(&text, cwd.as_deref(), &task_agent(&app), scope, false)?;
+    let composed = compose_with_hint(&text, cwd.as_deref(), &task_agent(&app), scope, None)?;
     if gate_work(&app, &webview)? != scope {
         return Err("The session changed. Compose a new task.".into());
     }

@@ -58,7 +58,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use utterance::{CapturePermit, Recognition, Utterance};
+pub(crate) use utterance::CapturePermit;
+use utterance::{Recognition, Utterance};
 
 use keebye_core::admission::Admission;
 use serde::Serialize;
@@ -1038,6 +1039,9 @@ impl Dispatcher for AppDispatcher {
             return Err("Factory is off. Nothing was sent.".into());
         }
         let destination = s.factory_destination;
+        if !permit.active(&self.app) {
+            return Err(utterance::CHANGED.into());
+        }
         if s.history_enabled && history_enabled_at_start {
             record_history(
                 &self.app,
@@ -1048,7 +1052,7 @@ impl Dispatcher for AppDispatcher {
             );
         }
         drop(s);
-        crate::assistant::dispatch(&self.app, permit.account, destination, text)
+        crate::assistant::dispatch(&self.app, permit, destination, text)
     }
 }
 

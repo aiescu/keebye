@@ -1089,7 +1089,7 @@ pub fn compose(
     projects: &[Project],
     task_agent: &str,
     scope: Scope,
-    pending: bool,
+    voice_active: Option<&dyn Fn() -> bool>,
 ) -> Result<Draft, String> {
     prepare(
         text,
@@ -1097,7 +1097,7 @@ pub fn compose(
         projects,
         task_agent,
         scope,
-        pending,
+        voice_active,
         installed(),
     )
 }
@@ -1108,7 +1108,7 @@ fn prepare(
     projects: &[Project],
     task_agent: &str,
     scope: Scope,
-    pending: bool,
+    voice_active: Option<&dyn Fn() -> bool>,
     i: install::Installed,
 ) -> Result<Draft, String> {
     let explicit = addressed_task(text).map(|(agent, _)| agent);
@@ -1144,6 +1144,12 @@ fn prepare(
         task,
         question: None,
     };
+    // Discovery and checkout resolution can outlive a pause. Check once
+    // they finish, before acquiring the store lock or claiming a queue slot.
+    if voice_active.is_some_and(|active| !active()) {
+        return Err("Dictation stopped. No task was added.".into());
+    }
+    let pending = voice_active.is_some();
     let mut store = store();
     if store.revision != scope.revision {
         return Err(STALE.into());

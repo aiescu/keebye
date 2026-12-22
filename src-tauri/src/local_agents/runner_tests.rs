@@ -39,7 +39,7 @@ impl Sandbox {
             std::slice::from_ref(&self.project),
             agent,
             self.scope,
-            pending,
+            pending.then_some(&|| true),
             install::Installed {
                 claude: Some(binary.clone()),
                 codex: Some(binary),
@@ -88,6 +88,35 @@ impl Drop for Sandbox {
 
 #[path = "picker_tests.rs"]
 mod picker_tests;
+
+#[test]
+fn a_paused_voice_task_cannot_take_a_queue_slot_after_discovery() {
+    let sandbox = Sandbox::new();
+    let previous = sandbox.compose("First", "auto", true);
+    let stopped = std::cell::Cell::new(false);
+    let result = prepare(
+        "An interrupted recording",
+        Some(&sandbox.project.id),
+        std::slice::from_ref(&sandbox.project),
+        "auto",
+        sandbox.scope,
+        Some(&|| {
+            stopped.set(true);
+            false
+        }),
+        install::Installed {
+            claude: Some(install::Binary::native(sandbox.root.join("fixture"))),
+            codex: None,
+            path: None,
+        },
+    );
+    assert!(stopped.get() && result.is_err());
+    assert_eq!(
+        take_pending(sandbox.scope).unwrap().draft_id,
+        previous.draft_id
+    );
+    assert!(take_pending(sandbox.scope).is_none());
+}
 
 #[test]
 fn pending_drafts_are_fifo_single_use_bounded_and_account_scoped() {

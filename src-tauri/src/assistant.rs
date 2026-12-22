@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::app_state::AppState;
+use crate::app_state::{AppState, CapturePermit};
 use crate::auth::AuthState;
 use crate::settings::FactoryDestination;
 use crate::{factory_tasks, focus, injector};
@@ -158,6 +158,7 @@ fn paste(
     dest: FactoryDestination,
     text: &str,
     draft_id: Option<&str>,
+    recording: Option<CapturePermit>,
 ) -> Result<String, String> {
     validate(text)?;
     let (name, ids) = receiver(dest).ok_or("Open the coding task editor to review this task.")?;
@@ -166,6 +167,9 @@ fn paste(
     handoff(
         name,
         || {
+            if recording.is_some_and(|permit| !permit.active(app)) {
+                return Err("Dictation stopped. Nothing was sent.");
+            }
             if !draft_ready(app, account, dest) {
                 return Err(CHANGED);
             }
@@ -222,25 +226,27 @@ fn handoff(
 /// A dashboard opened after the event can query the same bounded queue.
 pub(crate) fn dispatch(
     app: &AppHandle,
-    account: u64,
+    recording: CapturePermit,
     destination: FactoryDestination,
     text: &str,
 ) -> Result<String, String> {
     validate(text)?;
-    if !draft_ready(app, account, destination) {
+    let account = recording.account;
+    let active = || recording.active(app) && draft_ready(app, account, destination);
+    if !active() {
         return Err(CHANGED.into());
     }
     let result = if destination == FactoryDestination::Tasks {
         if factory_tasks::ai_factory_pro(app) {
-            factory_tasks::draft_from_gesture(app, text)
+            factory_tasks::draft_from_gesture(app, text, &active)
         } else {
             Err(factory_tasks::TASKS_NEED_PRO.into())
         }
     } else {
-        paste(app, account, destination, text, None)
+        paste(app, account, destination, text, None, Some(recording))
     };
     if let Err(reason) = result {
-        if !draft_ready(app, account, destination) {
+        if !active() {
             return Err(CHANGED.into());
         }
         app.state::<Drafts>().keep(Draft {
@@ -300,7 +306,7 @@ pub async fn factory_paste(
             .admission
             .reserve_update()
             .ok_or("Finish dictating first.")?;
-        let result = paste(&app, account, destination, &text, draft_id.as_deref())?;
+        let result = paste(&app, account, destination, &text, draft_id.as_deref(), None)?;
         if let Some(id) = draft_id {
             app.state::<Drafts>().discard(account, &id);
         }

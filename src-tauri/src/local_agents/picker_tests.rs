@@ -114,7 +114,7 @@ fn duplicate_labels_reuse_only_the_same_native_checkout() {
         &projects,
         "auto",
         who,
-        false,
+        None,
         install::Installed {
             claude: Some(install::Binary::native(sandbox.root.join("fixture"))),
             codex: None,
