@@ -51,20 +51,24 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
   status(hint);
   let generation = 0;
   let timer: ReturnType<typeof setTimeout>;
-  function refresh() {
+  let reviewed: [string, string] | undefined;
+  function refresh(composing = false) {
+    if (heard.disabled) return;
     const current = ++generation;
     clearTimeout(timer);
+    reviewed = undefined;
     preview.textContent = "";
     copy.disabled = save.disabled = true;
     status(hint);
     const args = { text, heard: heard.value.trim(), written: written.value.trim() };
-    if (!args.heard || !args.written) return;
+    if (composing || !args.heard || !args.written) return;
     timer = setTimeout(async () => {
       try {
         // The native matcher returns the pieces between actual changes.
         // Leave unchanged spellings unmarked and never interpret text as HTML.
         const pieces = await invoke<string[]>("preview_correction", args);
         if (current !== generation) return;
+        if (heard.value.trim() !== args.heard || written.value.trim() !== args.written) return refresh();
         const changes = pieces.length - 1;
         const content = document.createDocumentFragment();
         pieces.forEach((piece, i) => {
@@ -79,6 +83,7 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
         const first = preview.querySelector("mark");
         if (first) preview.scrollTop = first.offsetTop - preview.clientHeight / 3;
         status(`${changes} ${changes === 1 ? "change" : "changes"}. ${hint}`);
+        reviewed = [args.heard, args.written];
         copy.disabled = save.disabled = false;
       } catch (e) {
         if (current === generation) status(typeof e === "string" ? e : "Could not preview this correction.", true);
@@ -91,9 +96,18 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
     heard.value = selected;
     refresh();
   });
-  heard.addEventListener("input", refresh);
-  written.addEventListener("input", refresh);
+  for (const field of [heard, written]) {
+    field.addEventListener("input", event => refresh((event as InputEvent).isComposing));
+    field.addEventListener("compositionend", () => refresh());
+  }
+  // Autofill can change a field without firing input. Ask for another
+  // explicit click after a fresh preview, even for an equivalent spelling.
+  function reviewedPair() {
+    if (reviewed && heard.value.trim() === reviewed[0] && written.value.trim() === reviewed[1]) return reviewed;
+    refresh();
+  }
   copy.addEventListener("click", async () => {
+    if (copy.disabled || !reviewedPair()) return;
     const current = generation;
     const ok = await copyText(preview.textContent!);
     if (current === generation) status(ok ? "Corrected text copied." : "Select the preview and copy it manually.", !ok);
@@ -102,12 +116,13 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
   dialog.querySelector("form")!.addEventListener("submit", event => event.preventDefault());
   save.addEventListener("click", async () => {
     if (save.disabled) return;
+    const pair = reviewedPair();
+    if (!pair) return;
     ++generation;
     heard.disabled = written.disabled = save.disabled = copy.disabled = cancel.disabled = true;
     status("Saving…");
     try {
       const expected = await invoke<Settings>("get_settings");
-      const pair = [heard.value.trim(), written.value.trim()];
       await invoke("set_settings", { expected, new: { ...expected, dictionary: [...expected.dictionary, pair] } });
       status("Saved to Dictionary. History is unchanged.");
       cancel.textContent = "Done";

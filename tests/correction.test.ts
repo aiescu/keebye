@@ -82,6 +82,64 @@ test("out of order or rejected previews cannot enable a wrong save", async () =>
   expect(el("#corrected").textContent).toBe("");
 });
 
+test.each(["save", "copy"])("a silent spelling change needs a fresh preview before %s", async action => {
+  input("#heard", "Even"); input("#written", "Evin");
+  await vi.runAllTimersAsync();
+  el("#written").value = "Évin";
+  el(action === "save" ? "#save-correction" : "#copy-corrected").click();
+  expect(el("#save-correction").disabled).toBe(true);
+  expect(el("#copy-corrected").disabled).toBe(true);
+  await vi.runAllTimersAsync();
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["preview_correction", "preview_correction"]);
+  expect(write).not.toHaveBeenCalled();
+  expect(el("#corrected mark").textContent).toBe("Évin");
+  expect(el("#save-correction").disabled).toBe(false);
+});
+
+test("a delayed preview cannot offer an older autofilled spelling", async () => {
+  let finish!: (value: string[]) => void;
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  input("#heard", "Even"); input("#written", "Evin");
+  await vi.advanceTimersByTimeAsync(150);
+  el("#written").value = "Évin";
+  finish(["Ask ", "."]);
+  await vi.runAllTimersAsync();
+  expect(el("#corrected mark").textContent).toBe("Évin");
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["preview_correction", "preview_correction"]);
+});
+
+test("saving uses exactly the reviewed pair even if the native read is delayed", async () => {
+  input("#heard", "Even"); input("#written", "Evin");
+  await vi.runAllTimersAsync();
+  let finish!: (value: typeof saved) => void;
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  el("#save-correction").click();
+  el("#written").value = "different";
+  el("#save-correction").click();
+  finish(saved);
+  await vi.runAllTimersAsync();
+  expect(invoke.mock.calls.filter(([cmd]) => cmd === "set_settings")).toEqual([
+    ["set_settings", { expected: saved, new: { ...saved, dictionary: [["bee", "B"], ["Even","Evin"]] } }]
+  ]);
+  expect(document.activeElement).toBe(el("#cancel-correction"));
+});
+
+test("an unfinished input composition cannot be previewed, saved or copied", async () => {
+  input("#heard", "Even"); input("#written", "Evin");
+  await vi.runAllTimersAsync();
+  el("#written").value = "É";
+  el("#written").dispatchEvent(new InputEvent("input", { isComposing: true }));
+  await vi.runAllTimersAsync();
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(el("#save-correction").disabled).toBe(true);
+  expect(el("#copy-corrected").disabled).toBe(true);
+  el("#written").value = "Évin";
+  el("#written").dispatchEvent(new Event("compositionend"));
+  await vi.runAllTimersAsync();
+  expect(el("#corrected mark").textContent).toBe("Évin");
+  expect(invoke).toHaveBeenCalledTimes(2);
+});
+
 test("settings conflicts preserve the correction for review and retry", async () => {
   input("#heard", "Even"); input("#written", "Evin");
   await vi.runAllTimersAsync();
