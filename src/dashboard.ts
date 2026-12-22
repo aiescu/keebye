@@ -267,15 +267,30 @@ export function formatSaved(minutes: number): string {
   return whole < 60 ? `${whole} min` : `${Math.floor(whole / 60)} h${whole % 60 ? ` ${whole % 60} min` : ""}`;
 }
 
+// A focus refresh should leave unchanged totals still. Using countUp even
+// for a missing value cancels frames queued before a failed history read.
+const todayTargets = new WeakMap<HTMLElement, number>();
+function updateTotal(id: string, value: number | null, format = (n: number) => n.toLocaleString()): void {
+  const node = byId(id);
+  if (value === null) {
+    todayTargets.delete(node);
+    countUp(node, 0, () => "—");
+    return;
+  }
+  const previous = todayTargets.get(node);
+  if (previous === value) return;
+  todayTargets.set(node, value);
+  const start = Math.round(previous ?? 0);
+  const change = Math.round(value) - start;
+  // Keep the exact final value so a fraction of a minute stays “<1 min”.
+  countUp(node, change, n => format(n === change ? value : start + n), previous === undefined ? 650 : 300);
+}
+
 function renderToday(today: TodayStats | null): void {
-  const plain = (n: number) => n.toLocaleString();
-  if (!today) { for (const id of ["home-words", "home-dictations", "home-wpm", "home-saved"]) byId(id).textContent = "—"; return; }
-  countUp(byId("home-words"), today.words, plain);
-  countUp(byId("home-dictations"), today.dictations, plain);
-  byId("home-wpm").textContent = today.wpm === null ? "—" : plain(today.wpm);
-  const saved = today.savedMinutes;
-  if (saved === null) byId("home-saved").textContent = "—";
-  else countUp(byId("home-saved"), Math.round(saved), n => formatSaved(n === Math.round(saved) ? saved : n));
+  updateTotal("home-words", today?.words ?? null);
+  updateTotal("home-dictations", today?.dictations ?? null);
+  byId("home-wpm").textContent = today?.wpm?.toLocaleString() ?? "—";
+  updateTotal("home-saved", today?.savedMinutes ?? null, formatSaved);
 }
 
 const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.7a2.2 2.2 0 0 0-2.2-2.2H6.7a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8"/></svg>';

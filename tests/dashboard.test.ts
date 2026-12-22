@@ -128,6 +128,45 @@ test('history uses bounded local reads, text content, and truthful error recover
   expect(el('home-history-message').textContent).toBe('Could not load recent dictations.');expect(el('home-history-retry').hidden).toBe(false);
   ipc.invoke.mockResolvedValue([]);el('home-history-retry').click();await settle();expect(el('home-history-message').textContent).toContain('Hold your key');
 });
+test('Home keeps visible totals on focus, animates only the change and cancels stale frames on error', async () => {
+  const pending: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => pending.push(fn));
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const frame = (time: number) => pending.splice(0).forEach(fn => fn(time));
+  const now = new Date();
+  const date = [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
+  const day = { date, words: 1200, dictations: 24 };
+  const stats = { words_total: 5000, dictations_total: 100, wpm: 150, streak_current: 2, streak_longest: 3, days: [day] };
+  const values = () => ['home-words','home-dictations','home-wpm','home-saved'].map(id => el(id).textContent);
+  let failed = false;
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'insights_stats') return stats;
+    if (cmd === 'history_list' && failed) throw new Error('unavailable');
+    return [];
+  });
+  try {
+    await boot();
+    frame(0); frame(1000);
+    const first = [(1200).toLocaleString(), '24', '150', '22 min'];
+    expect(values()).toEqual(first);
+    window.dispatchEvent(new Event('focus')); await settle();
+    expect(values()).toEqual(first);
+    expect(pending).toHaveLength(0);
+    day.words += 200; day.dictations++;
+    events['history-updated'](); await settle(); frame(1100);
+    expect(values()).toEqual(first);
+    frame(1250);
+    expect(pending.length).toBeGreaterThan(0);
+    failed = true;
+    events['history-updated'](); await settle();
+    frame(2500); frame(3500);
+    expect(values()).toEqual(['—', '—', '—', '—']);
+    failed = false;
+    el('home-history-retry').click(); await settle();
+    frame(4000); frame(5000);
+    expect(values()).toEqual([(1400).toLocaleString(), '25', '150', '26 min']);
+  } finally { vi.unstubAllGlobals(); }
+});
 test('window buttons call only their intended actions and expose errors', async()=>{
   await boot();el('window-minimize').click();el('window-maximize').click();el('window-close').click();await settle();
   expect(ipc.minimize).toHaveBeenCalledOnce();expect(ipc.toggleMaximize).toHaveBeenCalledOnce();expect(ipc.close).toHaveBeenCalledOnce();
