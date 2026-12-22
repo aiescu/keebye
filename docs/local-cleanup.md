@@ -48,10 +48,14 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    quantities, including signs, scales, AM/PM markers, units, rates and
    direction words close to a number. For example, "5 ms" becoming "5 s"
    or "increase" becoming "decrease" beside an amount triggers fallback.
-   Supported spellings include "five milliseconds" and "5 ms".
-   A spoken "do not"
-   can become "don’t" if the instruction still matches. Moving the negation
-   from deleting one file to another triggers the rule-based fallback.
+   Supported spellings include "five milliseconds" and "5 ms", "january
+   fifteenth" and "January 15", "fifteen thousand dollars" and "$15,000",
+   "one hundred twenty" and "120", "5:30 p.m." and "5:30 PM". Spelled-out
+   numbers are recognized in English. A sentence with a negation keeps every
+   word and value in its place. Only contractions ("don’t" for "do not"),
+   hyphens, stutters and asides between commas (", like,") may change. Moving
+   the negation from deleting one file to another triggers the rule-based
+   fallback.
    These are conservative text checks. Read the result before submitting a
    command or a message, especially when the recognizer misheard the input.
 5. An accepted output gets the rule-based filler/stutter strip (and, on a

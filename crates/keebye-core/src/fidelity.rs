@@ -54,26 +54,51 @@ pub fn passes(input: &str, output: &str) -> bool {
         return false;
     }
 
-    let in_tokens = tokenize(input);
-    let out_tokens = tokenize(output);
+    // Inside quotes the spelling itself can be the point of the dictation.
+    if !keeps_quotes(input, output) {
+        return false;
+    }
+
+    // Everywhere else both texts spell their values the same way.
+    let english = input
+        .split_whitespace()
+        .any(|w| matches!(literal(w).to_lowercase().as_str(), "hundred" | "thousand"));
+    let written = |text: &str| written(text, english);
+    let in_tokens = tokenize(&written(input));
+    let out_tokens = tokenize(&written(output));
 
     // Nothing was spoken to support an invented answer.
     if in_tokens.is_empty() {
         return out_tokens.is_empty();
     }
 
+    // Word for word the same, apart from punctuation, contractions, asides
+    // and what the speaker said twice in a row.
+    let words = |text: &str| tokenize(&written(&crate::cleanup::strip_fillers(text)));
+    let content = words(input);
+    let same = content == words(output) || {
+        let said = spelled_out(words(&without_asides(input)));
+        let kept = spelled_out(words(&without_asides(output)));
+        kept == said || kept == without_repeats(said)
+    };
+
     // Two actions can start with the same words but refer to different
-    // objects. Preserve word order across the whole negative instruction,
-    // allowing punctuation, contractions and deterministic filler removal.
-    let content = tokenize(&crate::cleanup::strip_fillers(input));
-    if (has_negation(&content) || has_negation(&out_tokens))
-        && content != tokenize(&crate::cleanup::strip_fillers(output))
-    {
+    // objects. Preserve word order across the whole negative instruction.
+    if !same && (has_negation(&content) || has_negation(&out_tokens)) {
         return false;
     }
 
-    if !directions(&content).eq(directions(&out_tokens)) || !preserves_literals(input, output) {
+    if !directions(&content).eq(directions(&out_tokens))
+        || !preserves_literals(
+            &written(input),
+            &written(output),
+            input.contains(|c: char| c.is_ascii_digit()),
+        )
+    {
         return false;
+    }
+    if same {
+        return true;
     }
 
     // Overlap guard: at least MIN_INPUT_RETAINED of the input's word
@@ -123,11 +148,87 @@ fn has_negation(tokens: &[String]) -> bool {
     })
 }
 
+/// `text` without the hesitations a cleanup drops from a negative sentence:
+/// "like" and "you know" between commas, "so" and "well" that open a sentence.
+/// Without the commas they can be the verb of the instruction.
+fn without_asides(text: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let opens = kept.last().is_none_or(|w| w.ends_with(['.', '!', '?']));
+        let set_off = opens || kept.last().is_some_and(|w| w.ends_with(','));
+        let pair = words.peek().map(|next| format!("{word} {next}"));
+        let aside = |phrase: &str| match phrase.to_lowercase().as_str() {
+            "like," | "gen," | "you know," => set_off,
+            "so," | "well," | "i mean," => opens,
+            _ => false,
+        };
+        if pair.is_some_and(|pair| aside(&pair)) {
+            words.next();
+        } else if !aside(word) {
+            kept.push(word);
+        }
+    }
+    kept.join(" ")
+}
+
+/// Contractions in full and hyphens opened, so "it's" equals "it is" and
+/// "follow-up" equals "follow up".
+fn spelled_out(tokens: Vec<String>) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for token in tokens {
+        let (word, ending) = token.split_once(['\'', '’']).unwrap_or((&token, ""));
+        let verb = match (word, ending) {
+            ("gonna", "") => "going to",
+            ("wanna", "") => "want to",
+            ("i", "m") => "i am",
+            ("let", "s") => "let us",
+            (_, "re") => "are",
+            (_, "ve") => "have",
+            (_, "ll") => "will",
+            (
+                "it" | "that" | "there" | "here" | "he" | "she" | "what" | "who" | "where" | "how",
+                "s",
+            ) => "is",
+            _ => {
+                words.extend(token.split(HYPHENS).map(str::to_owned));
+                continue;
+            }
+        };
+        if !verb.contains(' ') {
+            words.push(word.to_owned());
+        }
+        words.extend(verb.split(' ').map(str::to_owned));
+    }
+    words
+}
+
+/// Collapse a phrase said twice in a row ("I was, I was not there"). Longer
+/// single words stay: "don't commit commit messages" has a verb and an object.
+/// So does a doubled negation: "not not" is not a stutter.
+fn without_repeats(tokens: Vec<String>) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for token in tokens {
+        words.push(token);
+        for n in 1..=4.min(words.len() / 2) {
+            let (before, last) = words.split_at(words.len() - n);
+            if before.ends_with(last)
+                && (n > 1 || last[0].chars().count() <= 3)
+                && !last.iter().all(|w| has_negation(std::slice::from_ref(w)))
+            {
+                words.truncate(words.len() - n);
+                break;
+            }
+        }
+    }
+    words
+}
+
 // Keep the order of changes, including "a 5% decrease". Limit the window
 // and require an adjacent value, a unit or a quantity cue so "raise a ticket
 // about task 17" and "clean up the files" are still ordinary prose.
 fn directions(tokens: &[String]) -> impl Iterator<Item = bool> + '_ {
-    let amount = |w: &str| numeric(w) || crate::devtext::number(w).is_some();
+    let amount = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
     tokens.iter().enumerate().filter_map(move |(i, word)| {
         let rising = match word.as_str() {
             "increase" | "increases" | "increased" | "increasing" | "raise" | "raises"
@@ -168,59 +269,61 @@ fn literal(word: &str) -> &str {
         .trim_end_matches(['"', '\'', '”', '»', ')', '.', ',', ':', ';', '!', '?'])
 }
 
+// Inside quotes even a filler, a repeated word or a single letter can
+// be the point of the dictation. Consume each occurrence just once.
+fn keeps_quotes(input: &str, output: &str) -> bool {
+    let mut remaining = output;
+    crate::cleanup::quoted_literals(input).all(|quoted| {
+        let found = remaining.split_once(quoted);
+        remaining = found.map_or(remaining, |(_, rest)| rest);
+        found.is_some()
+    })
+}
+
 // Compare the original spellings before tokenization can strip a minus
 // sign or @, or lowercase a case-sensitive path. Use a single forward
 // scan so swapped ports and missing duplicate digits are rejected too.
-fn preserves_literals(input: &str, output: &str) -> bool {
-    // Inside quotes even a filler, a repeated word or a single letter can
-    // be the point of the dictation. Consume each occurrence just once.
-    let mut remaining = output;
-    for quoted in crate::cleanup::quoted_literals(input) {
-        let Some((_, rest)) = remaining.split_once(quoted) else {
-            return false;
-        };
-        remaining = rest;
-    }
-
+fn preserves_literals(input: &str, output: &str, said_figures: bool) -> bool {
     let spoken = measurements(input.split_whitespace().map(literal));
-    let mut required = spoken
-        .iter()
-        .copied()
-        .filter(|word| {
-            word.contains(char::is_numeric)
-                || is_flag(word)
-                || crate::cleanup::looks_like_identifier(word)
-        })
-        .peekable();
-    let mut rendered = Vec::new();
     let multiline = output.contains('\n');
-    let mut list_index = 1;
-    for line in output.lines() {
-        for (i, raw) in line.split_whitespace().enumerate() {
-            let word = literal(raw);
-            if required.peek() == Some(&split_measure(word).0) {
+    let matches = |said_markers: bool| {
+        let mut rendered = Vec::new();
+        let mut list_index = 1;
+        for line in output.lines() {
+            for (i, raw) in line.split_whitespace().enumerate() {
+                let word = literal(raw);
+                let marker = multiline && i == 0 && raw.strip_suffix(['.', ')']) == Some(word);
+                if marker && !said_markers && word.parse() == Ok(list_index) {
+                    list_index += 1;
+                } else {
+                    rendered.push(word);
+                }
+            }
+        }
+        let rendered = measurements(rendered.into_iter());
+        let mut required = spoken
+            .iter()
+            .filter(|word| {
+                word.contains(char::is_numeric)
+                    || is_flag(word)
+                    || crate::cleanup::looks_like_identifier(word)
+            })
+            .peekable();
+        for word in &rendered {
+            if required.peek() == Some(&word) {
                 required.next();
             } else if is_flag(word) {
                 // Flag names are case-sensitive. Even an added one may change
                 // what a pasted command does.
                 return false;
-            } else if multiline
-                && i == 0
-                && raw
-                    .strip_suffix(['.', ')'])
-                    .and_then(|n| n.parse::<usize>().ok())
-                    == Some(list_index)
-            {
-                // Sequential list markers are formatting, not new quantities.
-                list_index += 1;
-                continue;
             }
-            rendered.push(word);
         }
-    }
-    required.next().is_none()
-        && quantities(spoken.iter().copied())
-            == quantities(measurements(rendered.iter().copied()).into_iter())
+        required.next().is_none()
+            && quantities(spoken.iter().copied()) == quantities(rendered.iter().copied())
+    };
+    // Sequential list markers are formatting, not new quantities, unless the
+    // dictation has them as figures.
+    matches(false) || (said_figures && matches(true))
 }
 
 /// Output words the speaker did not say. A word counts as said when every
@@ -263,36 +366,424 @@ fn input_overlap(in_tokens: &[String], out_tokens: &[String]) -> f64 {
             }
         }
     }
-    // Spoken numbers become figures ("three hundred" -> "300").
-    let has_figures = out_tokens
-        .iter()
-        .any(|t| t.chars().any(|c| c.is_ascii_digit()));
     let mut matched = 0usize;
     for t in in_tokens {
         if let Some(count) = available.get_mut(t.as_str()) {
             if *count > 0 {
                 *count -= 1;
                 matched += 1;
-                continue;
             }
-        }
-        if has_figures
-            && (crate::devtext::number(t).is_some()
-                || scale(t).is_some()
-                || matches!(t.as_str(), "dollars" | "dollar" | "percent"))
-        {
-            matched += 1;
         }
     }
     matched as f64 / in_tokens.len() as f64
 }
 
-fn scale(word: &str) -> Option<u64> {
+const HYPHENS: [char; 3] = ['-', '‐', '‑'];
+
+const MONTHS: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// `text` with one spelling for the values a cleanup may write differently:
+/// "january fifteenth" and "January 15th", "fifteen thousand dollars" and
+/// "$15,000", "5:30 p.m." and "5:30 PM". Only for comparing, never for
+/// pasting. What is not recognized stays and has to match as it is.
+fn written(text: &str, english: bool) -> String {
+    let line = |line: &str| {
+        let raw: Vec<&str> = line.split_whitespace().flat_map(open_compound).collect();
+        let mut words = Vec::new();
+        let mut i = 0;
+        while i < raw.len() {
+            let Some((value, used)) = value(&raw[i..], english) else {
+                words.push(raw[i].to_owned());
+                i += 1;
+                continue;
+            };
+            // Keep the punctuation around the value.
+            let last = raw[i + used - 1];
+            let before = raw[i].split_once(literal(raw[i])).unwrap_or_default().0;
+            let after = last.split_once(literal(last)).unwrap_or_default().1;
+            words.push(format!("{before}{value}{after}"));
+            i += used;
+        }
+        words.join(" ")
+    };
+    text.lines().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// "a five-minute break" and "a 5-minute break" are both "a five minute
+/// break". Other names with a figure ("GPT-4", "2-fix-login") stay whole.
+fn open_compound(word: &str) -> Vec<&str> {
+    let parts: Vec<&str> = word.split(HYPHENS).collect();
+    let [first, rest @ ..] = parts.as_slice() else {
+        return vec![word];
+    };
+    let first = literal(first).to_lowercase();
+    let counted = if first.starts_with(char::is_alphabetic) {
+        crate::devtext::number(&first).is_some()
+    } else {
+        numeric(&first) && rest.first().is_some_and(|w| unit(literal(w)).is_some())
+    };
+    let named = |w: &&str| literal(w).chars().all(char::is_alphabetic);
+    if counted && rest.iter().all(named) {
+        parts
+    } else {
+        vec![word]
+    }
+}
+
+/// The value at the start of `raw`, and how many words it takes.
+fn value(raw: &[&str], english: bool) -> Option<(String, usize)> {
+    let words = phrase(raw);
+    if let Some(date) = date(&words, raw) {
+        return Some(date);
+    }
+    // "built in nineteen ninety eight", but not "in twenty twenty minute
+    // blocks" and not the price "nineteen ninety nine".
+    if matches!(words[0].as_str(), "in" | "since") {
+        return year(&words[1..])
+            .filter(|(_, used)| 1 + used == words.len())
+            .map(|(year, used)| (format!("{} {year}", words[0]), 1 + used));
+    }
+    if let Some((n, used)) = ordinal(&words) {
+        // "First" to "tenth" count the steps of a list, and "twenty second"
+        // can be a duration.
+        let spelled = words[0].starts_with(char::is_alphabetic);
+        if !spelled || (n > 10 && words[used - 1] != "second") {
+            return Some((format!("{n}th"), used));
+        }
+    }
+    amount(&words, english)
+}
+
+/// The words up to the next punctuation mark. No value goes across one, except
+/// for the comma before a year.
+fn phrase(raw: &[&str]) -> Vec<String> {
+    let mut words = Vec::new();
+    // Longer than any value.
+    for word in raw.iter().take(16) {
+        let core = literal(word);
+        if !words.is_empty() && !word.starts_with(core) {
+            break;
+        }
+        words.push(core.to_lowercase());
+        if core.is_empty() || !word.ends_with(core) {
+            break;
+        }
+    }
+    words
+}
+
+/// "january (the) fifteenth" or "(the) fifteenth of january", with or without
+/// a year, and "january twenty twenty six".
+fn date(words: &[String], raw: &[&str]) -> Option<(String, usize)> {
+    let is = |i: usize, word: &str| usize::from(words.get(i).is_some_and(|w| w == word));
+    let month = |i: usize| words.get(i).filter(|w| MONTHS.contains(&w.as_str()));
+    let year_after = |used: usize| {
+        if used == words.len() && raw[used - 1].ends_with(',') {
+            year(&phrase(&raw[used..]))
+        } else {
+            year(&words[used..])
+        }
+    };
+    let (name, day, used) = if let Some(name) = month(0) {
+        let the = is(1, "the");
+        if let Some((day, n)) = ordinal(&words[1 + the..]) {
+            (name, day.into(), 1 + the + n)
+        } else {
+            // Without an ordinal only a year makes "march five" a day.
+            match cardinal(&words[1..]) {
+                Some((day @ 1..=31, n)) if year_after(1 + n).is_some() => (name, day, 1 + n),
+                _ => (name, 0, 1),
+            }
+        }
+    } else {
+        let the = is(0, "the");
+        let (day, n) = ordinal(&words[the..])?;
+        let of = is(the + n, "of");
+        (month(the + n + of)?, day.into(), the + n + of + 1)
+    };
+    let mut date = name.clone();
+    if day > 0 {
+        date.push_str(&format!(" {day}"));
+    }
+    match year_after(used) {
+        Some((year, n)) => Some((format!("{date} {year}"), used + n)),
+        None => (day > 0).then_some((date, used)),
+    }
+}
+
+fn year(words: &[String]) -> Option<(u64, usize)> {
+    let first = words.first()?;
+    let century = match first.as_str() {
+        "nineteen" => 1900,
+        "twenty" => 2000,
+        _ => 0,
+    };
+    let (year, used) = match below_hundred(&words[1..]) {
+        Some((rest @ 10.., n)) if century > 0 => (century + rest, 1 + n),
+        _ if first.len() == 4 => (first.parse().ok()?, 1),
+        _ => cardinal(words)?,
+    };
+    (1900..2100).contains(&year).then_some((year, used))
+}
+
+/// "Fifteenth" or "15th", for the days of a month.
+fn ordinal(words: &[String]) -> Option<(u32, usize)> {
+    const ORDINALS: [&str; 20] = [
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "eighth",
+        "ninth",
+        "tenth",
+        "eleventh",
+        "twelfth",
+        "thirteenth",
+        "fourteenth",
+        "fifteenth",
+        "sixteenth",
+        "seventeenth",
+        "eighteenth",
+        "nineteenth",
+        "twentieth",
+    ];
+    let spelled = |w: &String| ORDINALS.iter().position(|o| o == w).map(|n| n as u32 + 1);
+    let first = words.first()?;
+    let (n, used) = match first.as_str() {
+        "thirtieth" => (30, 1),
+        tens @ ("twenty" | "thirty") => {
+            let ones = spelled(words.get(1)?).filter(|n| *n < 10)?;
+            (ones + if tens == "twenty" { 20 } else { 30 }, 2)
+        }
+        _ => {
+            let figure = ["st", "nd", "rd", "th"]
+                .iter()
+                .find_map(|suffix| first.strip_suffix(suffix)?.parse().ok());
+            (spelled(first).or(figure)?, 1)
+        }
+    };
+    (1..=31).contains(&n).then_some((n, used))
+}
+
+/// Money, a time or any other number, in words or in figures.
+fn amount(words: &[String], english: bool) -> Option<(String, usize)> {
+    let half_day = |w: &str| match w {
+        "am" | "a.m" => Some(" am"),
+        "pm" | "p.m" => Some(" pm"),
+        _ => None,
+    };
+    let sign = match words.first()?.as_str() {
+        "minus" | "negative" | "-" | "−" => "-",
+        "plus" | "positive" | "+" => "+",
+        _ => "",
+    };
+    let mut used = usize::from(!sign.is_empty());
+    let mut currency = "";
+    let mut half = "";
+    let mut number = if let Some((number, n)) = spoken_number(&words[used..]) {
+        used += n;
+        number
+    } else {
+        let word = words.get(used)?.as_str();
+        used += 1;
+        let figure = word.trim_start_matches(['$', '€']);
+        currency = &word[..word.len() - figure.len()];
+        let figure = match figure.strip_suffix('€') {
+            Some(rest) if currency.is_empty() => {
+                currency = "€";
+                rest
+            }
+            _ => figure,
+        };
+        let number = figure.trim_end_matches(|c: char| !c.is_ascii_digit());
+        half = match &figure[number.len()..] {
+            "" => "",
+            suffix => half_day(suffix)?,
+        };
+        let digits = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | ':');
+        if !number.starts_with(|c: char| c.is_ascii_digit()) || !number.chars().all(digits) {
+            return None;
+        }
+        number.to_owned()
+    };
+    while let Some(zeros) = words.get(used).and_then(|w| scale(w)) {
+        let whole = number.bytes().all(|b| b.is_ascii_digit());
+        let decimal = english_scale(&words[used]).is_some()
+            && number.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        if !whole && !decimal {
+            break;
+        }
+        number = scaled(&number, zeros);
+        used += 1;
+    }
+    let next = words.get(used).map(String::as_str).unwrap_or_default();
+    if let Some(named) = currency_name(next).filter(|c| currency.is_empty() || currency == *c) {
+        currency = named;
+        used += 1;
+    } else if let (true, Some(name)) = (half.is_empty(), half_day(next)) {
+        half = name;
+        used += 1;
+    }
+    // A comma groups thousands in English. Elsewhere "1,234" is a fraction.
+    if english || currency == "$" {
+        let mut groups = number.split('.').next().unwrap_or_default().split(',');
+        if groups.next().is_some_and(|g| g.len() <= 3) && groups.all(|g| g.len() == 3) {
+            number = number.replace(',', "");
+        }
+    }
+    if !half.is_empty() {
+        number = number.trim_end_matches(":00").to_owned();
+    }
+    Some((format!("{sign}{currency}{number}{half}"), used))
+}
+
+fn currency_name(word: &str) -> Option<&'static str> {
     match word {
-        "hundred" | "sută" | "sute" => Some(100),
-        "thousand" | "mie" | "mii" => Some(1_000),
-        "million" | "milion" | "milioane" => Some(1_000_000),
-        "billion" | "miliard" | "miliarde" => Some(1_000_000_000),
+        "dollar" | "dollars" => Some("$"),
+        "euro" | "euros" | "€" => Some("€"),
+        _ => None,
+    }
+}
+
+/// A number in English words: "one hundred twenty", "five thirty", "two point
+/// zero five".
+fn spoken_number(words: &[String]) -> Option<(String, usize)> {
+    let (n, used) = cardinal(words)?;
+    let rest = &words[used..];
+    if let (1..=12, 1, Some((minutes @ 10..=59, len))) = (n, used, below_hundred(rest)) {
+        // A time, but "five thirty minute calls" are five calls.
+        let counts =
+            |w: &String| unit(w).is_some() || scale(w).is_some() || currency_name(w).is_some();
+        if !rest.get(len).is_some_and(counts) {
+            return Some((format!("{n}:{minutes}"), 1 + len));
+        }
+    }
+    if let Some(("point", decimals)) = rest.split_first().map(|(w, rest)| (w.as_str(), rest)) {
+        let mut digits = String::new();
+        let mut len = 0;
+        while let Some((digit, taken)) = below_hundred(&decimals[len..]) {
+            // "Point twenty five", or one digit after another.
+            if digit >= 10 && len > 0 {
+                break;
+            }
+            digits.push_str(&digit.to_string());
+            len += taken;
+            if digit >= 10 {
+                break;
+            }
+        }
+        if len > 0 {
+            return Some((format!("{n}.{digits}"), used + 1 + len));
+        }
+    }
+    Some((n.to_string(), used))
+}
+
+/// A whole number in English words. Stops where the next number starts, as in
+/// "one hundred and two hundred".
+fn cardinal(words: &[String]) -> Option<(u64, usize)> {
+    let and = |i: usize| usize::from(words.get(i).is_some_and(|w| w == "and"));
+    let scale_at = |i: usize| words.get(i).and_then(|w| english_scale(w));
+    let hundreds = |from: usize| {
+        let (mut n, len) = below_hundred(&words[from..])?;
+        let mut end = from + len;
+        if n > 0 && scale_at(end) == Some(2) {
+            n *= 100;
+            end += 1;
+            let start = end + and(end);
+            if let Some((rest @ 1.., len)) = below_hundred(&words[start..]) {
+                let next = scale_at(start + len);
+                if next.is_none() || (next != Some(2) && start == end) {
+                    n += rest;
+                    end = start + len;
+                }
+            }
+        }
+        Some((n, end))
+    };
+    let (mut group, mut end) = hundreds(0)?;
+    let mut total = 0;
+    let mut smallest = usize::MAX;
+    while let Some(zeros) = scale_at(end).filter(|z| group > 0 && (3..smallest).contains(z)) {
+        total += group * 10u64.pow(zeros as u32);
+        group = 0;
+        smallest = zeros;
+        end += 1;
+        let start = end + and(end);
+        let Some((next, next_end)) = hundreds(start) else {
+            break;
+        };
+        let joined = match scale_at(next_end) {
+            Some(z) => start == end && (3..zeros).contains(&z),
+            None => start == end || next < 100,
+        };
+        if joined && next > 0 {
+            group = next;
+            end = next_end;
+        }
+    }
+    Some((total + group, end))
+}
+
+fn below_hundred(words: &[String]) -> Option<(u64, usize)> {
+    let word = |i: usize| {
+        let word = words.get(i)?;
+        let spelled = word.starts_with(char::is_alphabetic);
+        crate::devtext::number(word).filter(|_| spelled)
+    };
+    let n = word(0)?;
+    Some(match word(1) {
+        Some(ones @ 1..=9) if n >= 20 && n % 10 == 0 => ((n + ones).into(), 2),
+        _ => (n.into(), 1),
+    })
+}
+
+/// `number` with `zeros` more places, on its digits, so nothing overflows:
+/// 2.5 with six is 2500000.
+fn scaled(number: &str, zeros: usize) -> String {
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let mut digits = format!("{whole}{fraction}");
+    if let Some(missing) = zeros.checked_sub(fraction.len()) {
+        digits.push_str(&"0".repeat(missing));
+    } else {
+        digits.insert(whole.len() + zeros, '.');
+    }
+    digits
+}
+
+/// How many zeros a scale word adds.
+fn scale(word: &str) -> Option<usize> {
+    english_scale(word).or(match word {
+        "sută" | "sute" => Some(2),
+        "mie" | "mii" => Some(3),
+        "milion" | "milioane" => Some(6),
+        "miliard" | "miliarde" => Some(9),
+        _ => None,
+    })
+}
+
+fn english_scale(word: &str) -> Option<usize> {
+    match word {
+        "hundred" => Some(2),
+        "thousand" => Some(3),
+        "million" => Some(6),
+        "billion" => Some(9),
         _ => None,
     }
 }
@@ -408,22 +899,17 @@ fn measurements<'a>(mut words: impl Iterator<Item = &'a str> + Clone) -> Vec<&'a
         // and "nouă" also occur in ordinary non-numeric prose.
         let lower = amount.to_lowercase();
         let normalized = match lower.as_str() {
-            "o" | "un" | "unu" | "una" => "one",
-            "doi" | "două" | "doua" => "two",
-            "trei" => "three",
-            "patru" => "four",
-            "cinci" => "five",
-            "șase" | "sase" => "six",
-            "șapte" | "sapte" => "seven",
-            "opt" => "eight",
-            "nouă" | "noua" => "nine",
-            "zece" => "ten",
-            _ if numeric(amount)
-                || crate::devtext::number(&lower).is_some()
-                || scale(&lower).is_some() =>
-            {
-                amount
-            }
+            "o" | "un" | "unu" | "una" => "1",
+            "doi" | "două" | "doua" => "2",
+            "trei" => "3",
+            "patru" => "4",
+            "cinci" => "5",
+            "șase" | "sase" => "6",
+            "șapte" | "sapte" => "7",
+            "opt" => "8",
+            "nouă" | "noua" => "9",
+            "zece" => "10",
+            _ if numeric(amount) || scale(&lower).is_some() => amount,
             _ => continue,
         };
         *result.last_mut().unwrap() = normalized;
@@ -442,91 +928,40 @@ fn measurements<'a>(mut words: impl Iterator<Item = &'a str> + Clone) -> Vec<&'a
     result
 }
 
-// Compare quantities in order, even when the model renders a spoken number
-// as figures. Recognize conservative, common forms from the cleanup prompt.
-// Ambiguous conversions can fall back to the original words.
+// Compare quantities in order, each with its unit, rate or month. Both texts
+// already went through `written`.
 fn quantities<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let figure = |w: &String| w.contains(char::is_numeric);
+    let month = |w: &String| MONTHS.contains(&w.as_str());
     let mut words = words.map(str::to_lowercase).peekable();
     let mut result = Vec::new();
-    while let Some(mut word) = words.next() {
-        let sign = match word.as_str() {
-            "minus" | "negative" | "-" | "−" => "-",
-            "plus" | "positive" | "+" => "+",
-            _ => "",
-        };
-        if !sign.is_empty() {
-            let Some(number) = words
-                .next_if(|w| w.contains(char::is_numeric) || crate::devtext::number(w).is_some())
-            else {
-                // Keep spoken signs with an unparsed amount, but a dash
-                // introducing a list item need not denote a negative value.
-                if word.starts_with(char::is_alphabetic) {
-                    result.push(word);
-                }
-                continue;
-            };
-            word = number;
-        }
-        let next = words.peek().map(String::as_str).unwrap_or_default();
-        let mut value = if word.contains(char::is_numeric) {
-            word
-        } else if let Some(n) = crate::devtext::number(&word) {
-            match crate::devtext::number(next) {
-                Some(ones @ 1..=9) if n >= 20 && n % 10 == 0 => {
-                    words.next();
-                    (n + ones).to_string()
-                }
-                Some(minutes @ 10..=59) if (1..=12).contains(&n) => {
-                    words.next();
-                    format!("{n}:{minutes}")
-                }
-                _ => n.to_string(),
+    while let Some(word) = words.next() {
+        // "15 January" and "January 15" are the same day.
+        let mut value = if figure(&word) {
+            match words.next_if(month) {
+                Some(name) => format!("{name} {word}"),
+                None => word,
             }
+        } else if let Some(day) = words.next_if(|w| month(&word) && figure(w)) {
+            format!("{word} {day}")
         } else {
-            if scale(&word).is_some() {
+            // A sign or a scale without a figure ("a few thousand"), and the
+            // spoken decimal of "point five percent".
+            if scale(&word).is_some()
+                || matches!(word.as_str(), "minus" | "negative" | "plus" | "positive")
+                || (word == "point" && words.peek().is_some_and(figure))
+            {
                 result.push(word);
             }
             continue;
         };
-        // Apply scales to both figures and spoken numbers. Keep the
-        // multiplier explicit for zero, decimals, currency or overflow.
-        while let Some(multiplier) = words.peek().and_then(|w| scale(w)) {
-            words.next();
-            if let Some(total) = value
-                .parse::<u64>()
-                .ok()
-                .and_then(|n| n.checked_mul(multiplier))
-                .filter(|n| *n != 0)
-            {
-                value = total.to_string();
-            } else {
-                value.push('×');
-                value.push_str(&multiplier.to_string());
-            }
-        }
-        match words.peek().map(String::as_str) {
-            Some("dollar" | "dollars") => {
-                words.next();
-                value.insert(0, '$');
-            }
-            Some("percent") => {
-                words.next();
-                value.push('%');
-            }
-            Some("am" | "a.m" | "dimineața") => {
-                words.next();
-                value.push_str("am");
-            }
-            Some("pm" | "p.m" | "seara") => {
-                words.next();
-                value.push_str("pm");
-            }
-            Some(s) if unit(s) == Some(s) => {
-                value.push(' ');
-                value.push_str(s);
-                words.next();
-            }
-            _ => {}
+        if words.next_if(|w| w == "am" || w == "dimineața").is_some() {
+            value.push_str(" am");
+        } else if words.next_if(|w| w == "pm" || w == "seara").is_some() {
+            value.push_str(" pm");
+        } else if let Some(name) = words.next_if(|w| unit(w) == Some(w)) {
+            value.push(' ');
+            value.push_str(&name);
         }
         while words.next_if(|w| w == "per").is_some() {
             value.push('/');
@@ -534,7 +969,6 @@ fn quantities<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
                 value.push_str(&interval);
             }
         }
-        value.insert_str(0, sign);
         result.push(value);
     }
     result
@@ -589,9 +1023,19 @@ fn tokenize(text: &str) -> Vec<String> {
         }
         // Normalize contractions before both order and overlap checks, so
         // even short instructions ("don't ship") can be written either way.
+        // "Dont" is also French, so it needs its English subject.
+        let bare = word.strip_suffix("nt").filter(|aux| match *aux {
+            "do" => tokens
+                .last()
+                .is_none_or(|w: &String| matches!(w.as_str(), "i" | "you" | "we" | "they")),
+            "does" | "did" | "is" | "are" | "was" | "were" | "have" | "has" | "had" | "would"
+            | "should" | "could" | "ca" | "wo" => true,
+            _ => false,
+        });
         if let Some(aux) = word
             .strip_suffix("n't")
             .or_else(|| word.strip_suffix("n’t"))
+            .or(bare)
         {
             let aux = match aux {
                 "ca" => "can",
