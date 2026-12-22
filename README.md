@@ -97,7 +97,7 @@ If you’re switching tools, start with the terms you dictate most often. Try th
 
 Download from [keebye.com](https://keebye.com/#download) or [Releases](https://github.com/aiescu/keebye-releases/releases/latest):
 
-- **Mac:** Apple Silicon, macOS 11 or later (`.dmg`).
+- **Mac:** Apple Silicon, macOS 13.4 or later (`.dmg`).
 - **Windows** runs on 64-bit Windows 10 and 11 (`.exe` or `.msi`). See [Windows setup](docs/WINDOWS.md) for input methods, permission checks and terminal limitations.
 
 Open Keebye, sign in, allow the microphone and grant Accessibility on Mac. Choose your key, download a model and try your first dictation in setup. This README describes the source branch. Check the installed version for available features.
