@@ -302,6 +302,8 @@ async function refresh(older = false): Promise<void> {
     if (q) {
       for (const d of await invoke<Dictation[]>("history_search", { query: q })) found.set(d.id, d);
     } else {
+      // Back from a search the list starts at its top again, so hundreds of older rows need not be built first.
+      if (!older && q !== shownQuery) wanted = PAGE;
       let count = wanted;
       for (let offset = from; offset < count; offset += PAGE) {
         const page = await invoke<Dictation[]>("history_list", { limit: PAGE, offset });

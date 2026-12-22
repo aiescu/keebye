@@ -375,6 +375,25 @@ test('History shows older dictations 200 at a time for as long as there are any'
   expect(older().hidden).toBe(true);
 });
 
+test('leaving a search brings the first page back at once, and the older ones on request', async () => {
+  const rows = longHistory(450);
+  await openHistory(rows);
+  older().click();
+  await vi.waitFor(() => expect(texts()).toHaveLength(400));
+  const list = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command, args) => command === 'history_search' ? [rows[3]] : list(command, args));
+  const search = document.querySelector<HTMLInputElement>('#search')!;
+  search.value = 'Note 447'; search.dispatchEvent(new Event('input'));
+  await vi.waitFor(() => expect(texts()).toEqual(['Note 447']));
+  const asked = pagesAsked().length;
+  search.value = ''; search.dispatchEvent(new Event('input'));
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 200)));
+  expect(pagesAsked().slice(asked)).toEqual([{ limit: 200, offset: 0 }]);
+  expect(older().hidden).toBe(false);
+  older().click();
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 400)));
+});
+
 test('Show older asks once however often it is pressed while it loads', async () => {
   const rows = longHistory(450);
   await openHistory(rows);
