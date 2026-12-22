@@ -354,10 +354,8 @@ impl AppRecorder {
             .unwrap_or_else(|p| p.into_inner())
             .prepare_capture();
     }
-}
 
-impl Recorder for AppRecorder {
-    fn start(&mut self) -> anyhow::Result<()> {
+    fn start_checked(&mut self) -> anyhow::Result<()> {
         self.opened_at = None;
         self.utterance
             .begin(self.app.state::<crate::auth::AuthState>().session_epoch());
@@ -409,9 +407,12 @@ impl Recorder for AppRecorder {
         // recording must not start: the pill would say "Recording" over a
         // microphone that delivers nothing.
         if let Some(warm) = &self.warm {
-            if warm.ensure_current(DEVICE_CHECK_PATIENCE) == audio::StreamCheck::NoStream {
-                anyhow::bail!(audio::NO_MICROPHONE);
+            let check = warm.ensure_current(DEVICE_CHECK_PATIENCE);
+            if check == audio::StreamCheck::NoStream {
+                // A disconnected capture thread cannot answer future checks.
+                self.warm = None;
             }
+            check.require_live()?;
         }
         self.loss_events_at_start = self
             .ring
@@ -423,6 +424,18 @@ impl Recorder for AppRecorder {
         // successful open starts the clock used to diagnose a silent mic.
         self.opened_at = self.gate.open().then(Instant::now);
         Ok(())
+    }
+}
+
+impl Recorder for AppRecorder {
+    fn start(&mut self) -> anyhow::Result<()> {
+        let result = self.start_checked();
+        if result.is_err() {
+            // A rejected start has no matching stop. Prevent its pre-roll
+            // from being reused if the user retries immediately.
+            self.gate.close();
+        }
+        result
     }
 
     fn peek(&mut self, from: usize) -> Option<Vec<i16>> {

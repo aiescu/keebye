@@ -50,7 +50,8 @@
 //!    rebuild failed, say because the microphone was unplugged) the check
 //!    tries to build one, and answers [`StreamCheck::NoStream`] if it still
 //!    cannot: the recording is then refused with [`NO_MICROPHONE`] instead
-//!    of starting over a capture that delivers nothing.
+//!    of starting over a capture that delivers nothing. A late reply also
+//!    stops this take, so a partially captured instruction cannot be sent.
 //!
 //! What is still not handled, on purpose rather than by a risky rewrite:
 //!
@@ -181,12 +182,23 @@ pub enum StreamCheck {
     Live,
     /// There is no stream, and building one just failed.
     NoStream,
-    /// The audio thread did not answer in time. The recording starts anyway
-    /// and the thread's own polling catches a changed device.
+    /// Timed out waiting for the device. It may still be rebuilding.
     Late,
 }
 
 impl StreamCheck {
+    /// A rebuild can begin before the loss counter is sampled. Only a
+    /// confirmed stream can capture the whole instruction after we open.
+    pub(crate) fn require_live(self) -> Result<()> {
+        match self {
+            Self::Live => Ok(()),
+            Self::NoStream => Err(anyhow!(NO_MICROPHONE)),
+            Self::Late => Err(anyhow!(
+                "The microphone is still connecting. Wait a moment and try again."
+            )),
+        }
+    }
+
     /// From what the audio thread answered (`Some(live)`), or its silence.
     fn of(answer: Option<bool>) -> StreamCheck {
         match answer {
@@ -336,16 +348,19 @@ impl CaptureHandle {
     /// Make sure the stream is on the current default input before a
     /// recording starts: have the audio thread run its quick check now and,
     /// if the default changed, or there is no stream, rebuild. Waits at most
-    /// `patience` for it. A recording that starts after [`StreamCheck::Late`]
-    /// is caught by the thread's own polling. Where there is no quick id
+    /// `patience` for it. [`StreamCheck::Late`] leaves the stream check
+    /// running for the next press. Where there is no quick id
     /// (off macOS) only the missing stream is looked for.
     pub fn ensure_current(&self, patience: Duration) -> StreamCheck {
         let (done_tx, done_rx) = mpsc::channel();
-        let answer = self
-            .check
-            .send(done_tx)
-            .ok()
-            .and_then(|()| done_rx.recv_timeout(patience).ok());
+        if self.check.send(done_tx).is_err() {
+            return StreamCheck::NoStream;
+        }
+        let answer = match done_rx.recv_timeout(patience) {
+            Ok(live) => Some(live),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Some(false),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+        };
         StreamCheck::of(answer)
     }
 
@@ -1186,12 +1201,47 @@ mod tests {
     }
 
     #[test]
-    fn a_start_is_refused_only_when_the_thread_says_there_is_no_stream() {
+    fn a_start_requires_positive_confirmation_from_the_current_microphone() {
         assert_eq!(StreamCheck::of(Some(true)), StreamCheck::Live);
         assert_eq!(StreamCheck::of(Some(false)), StreamCheck::NoStream);
         // A slow answer is not a missing microphone.
         assert_eq!(StreamCheck::of(None), StreamCheck::Late);
-        assert!(NO_MICROPHONE.contains("microphone"));
+        assert!(StreamCheck::Live.require_live().is_ok());
+        assert_eq!(
+            StreamCheck::NoStream
+                .require_live()
+                .unwrap_err()
+                .to_string(),
+            NO_MICROPHONE
+        );
+        assert!(StreamCheck::Late
+            .require_live()
+            .unwrap_err()
+            .to_string()
+            .contains("try again"));
+    }
+
+    #[test]
+    fn a_late_rebuild_cannot_confirm_the_next_keypress() {
+        let (check, answers) = mpsc::channel();
+        let handle = CaptureHandle {
+            check,
+            stop: Arc::new(AtomicBool::new(false)),
+            join: None,
+        };
+        // The slow device cannot confirm until after the patience deadline.
+        let late = handle.ensure_current(Duration::ZERO);
+        assert_eq!(late, StreamCheck::Late);
+        assert!(late.require_live().is_err());
+        assert!(answers.recv().unwrap().send(true).is_err());
+
+        std::thread::scope(|s| {
+            let second = s.spawn(|| handle.ensure_current(Duration::from_secs(2)));
+            answers.recv().unwrap().send(true).unwrap();
+            assert!(second.join().unwrap().require_live().is_ok());
+        });
+        drop(answers);
+        assert_eq!(handle.ensure_current(Duration::ZERO), StreamCheck::NoStream);
     }
 
     #[test]
