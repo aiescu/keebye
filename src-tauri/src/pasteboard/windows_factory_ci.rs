@@ -105,13 +105,19 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
 
     let before = generation();
     let replacement = write_tagged(PRIOR)?;
-    ensure!(write_piece("first", before, None)?.is_none() && owns_write(&replacement));
+    ensure!(write_piece("first", before, None, None)?.is_none() && owns_write(&replacement));
     let before = generation();
-    let first = write_piece("first", before, None)?.context("Initial piece rejected")?;
-    let next = write_piece("next", before, Some(&first))?.context("Next piece rejected")?;
+    let first = write_piece("first", before, None, None)?.context("Initial piece rejected")?;
+    let next = write_piece("next", before, Some(&first), None)?.context("Next piece rejected")?;
     ensure!(owns_write(&next));
     let copy = write_tagged("Another copy")?;
-    ensure!(write_piece("last", before, Some(&next))?.is_none() && owns_write(&copy));
+    ensure!(write_piece("last", before, Some(&next), None)?.is_none() && owns_write(&copy));
+
+    let backup = snapshot();
+    let failed = write_piece_with("first", generation(), None, Some(&backup), |_| {
+        anyhow::bail!("Simulate a failed publication")
+    });
+    ensure!(failed.is_err() && read_plain_text().as_deref() == Some("Another copy"));
 
     // Keep a registered format beside text. No write or restore may discard it.
     let stale = prepared()?;

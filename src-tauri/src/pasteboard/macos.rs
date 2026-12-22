@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
-use objc2_foundation::{NSArray, NSData, NSString};
+use objc2_foundation::{NSArray, NSCopying, NSData, NSString};
 use uuid::Uuid;
 
 // All unit tests exercise the production entry points on a private pasteboard.
@@ -57,11 +57,14 @@ const MAX_DRAFT_FORMATS: usize = 32;
 /// threads; the guard keeps snapshot/write/restore from interleaving.
 static PB_LOCK: Mutex<()> = Mutex::new(());
 
+// Preserve the distinction between an unavailable promise and zero bytes.
+type Format = (String, Option<Vec<u8>>);
+
 /// Eagerly-materialized copy of the pasteboard: one entry per item, each a
 /// list of `(UTI, bytes)` pairs. Opaque by design — only [`restore_if_owned`]
 /// consumes it.
 pub struct PasteboardSnapshot {
-    items: Vec<Vec<(String, Vec<u8>)>>,
+    items: Vec<Vec<Format>>,
     /// Only a complete snapshot authorizes a directed replacement.
     draft_count: Option<isize>,
 }
@@ -79,14 +82,23 @@ pub struct WriteSession {
 
 fn same_data(item: &NSPasteboardItem, ty: &str, expected: &[u8]) -> bool {
     item.dataForType(&NSString::from_str(ty))
-        .is_some_and(|data| data.len() == expected.len() && data.to_vec() == expected)
+        .is_some_and(|data| {
+            if data.len() != expected.len() {
+                return false;
+            }
+            // NSCopying gives an immutable NSData, retaining immutable values
+            // without a second Rust allocation for e.g. a large screenshot.
+            let fixed = data.copy();
+            // SAFETY: the immutable copy lives through this byte comparison.
+            unsafe { fixed.as_bytes_unchecked() == expected }
+        })
 }
 
 impl PasteboardSnapshot {
     /// A second generation check alone misses setData:forType: updates.
     /// Compare one representation at a time to avoid a second full snapshot.
-    fn matches(&self, pb: &NSPasteboard) -> bool {
-        self.draft_count == Some(pb.changeCount())
+    fn matches(&self, pb: &NSPasteboard, expected_count: isize) -> bool {
+        pb.changeCount() == expected_count
             && pb.pasteboardItems().is_some_and(|items| {
                 items.count() == self.items.len()
                     && self.items.iter().enumerate().all(|(i, expected)| {
@@ -94,12 +106,16 @@ impl PasteboardSnapshot {
                         let types = item.types();
                         types.count() == expected.len()
                             && expected.iter().enumerate().all(|(t, (ty, bytes))| {
-                                types.objectAtIndex(t).to_string() == *ty
-                                    && same_data(&item, ty, bytes)
+                                let key = types.objectAtIndex(t);
+                                key.to_string() == *ty
+                                    && match bytes {
+                                        Some(bytes) => same_data(&item, ty, bytes),
+                                        None => item.dataForType(&key).is_none(),
+                                    }
                             })
                     })
             })
-            && self.draft_count == Some(pb.changeCount())
+            && pb.changeCount() == expected_count
     }
 }
 
@@ -175,9 +191,11 @@ fn capture(strict: bool) -> Option<PasteboardSnapshot> {
                     if strict {
                         budget = budget.checked_sub(data.len())?;
                     }
-                    entries.push((ty.to_string(), data.to_vec()));
+                    entries.push((ty.to_string(), Some(data.to_vec())));
                 } else if strict {
                     return None;
+                } else {
+                    entries.push((ty.to_string(), None));
                 }
             }
             if strict && entries.is_empty() {
@@ -208,13 +226,18 @@ pub(crate) fn write_piece(
     text: &str,
     initial: isize,
     previous: Option<&WriteSession>,
+    backup: Option<&PasteboardSnapshot>,
 ) -> anyhow::Result<Option<WriteSession>> {
     write_when(
         text,
-        None,
+        backup,
+        false,
         |pb| match previous {
             Some(session) => owned(pb, session),
-            None => pb.changeCount() == initial,
+            None => match backup {
+                Some(snap) => snap.matches(pb, initial),
+                None => pb.changeCount() == initial,
+            },
         },
         NSPasteboard::writeObjects,
     )
@@ -235,18 +258,20 @@ fn write(
     snap: Option<&PasteboardSnapshot>,
     publish: impl FnOnce(&NSPasteboard, &NSArray<ProtocolObject<dyn NSPasteboardWriting>>) -> bool,
 ) -> anyhow::Result<WriteSession> {
-    write_when(text, snap, |_| true, publish)?.ok_or_else(|| anyhow::anyhow!("Clipboard changed"))
+    write_when(text, snap, snap.is_some(), |_| true, publish)?
+        .ok_or_else(|| anyhow::anyhow!("Clipboard changed"))
 }
 
 fn write_when(
     text: &str,
     snap: Option<&PasteboardSnapshot>,
+    draft: bool,
     current: impl FnOnce(&NSPasteboard) -> bool,
     publish: impl FnOnce(&NSPasteboard, &NSArray<ProtocolObject<dyn NSPasteboardWriting>>) -> bool,
 ) -> anyhow::Result<Option<WriteSession>> {
     anyhow::ensure!(!text.contains('\0'), "Clipboard text contains a NUL");
     anyhow::ensure!(
-        snap.is_none() || text.len() <= MAX_DRAFT_BYTES,
+        !draft || text.len() <= MAX_DRAFT_BYTES,
         "Clipboard draft is too large"
     );
     let _guard = PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -274,7 +299,7 @@ fn write_when(
         ),
         "Could not prepare clipboard item"
     );
-    if snap.is_some() {
+    if draft {
         anyhow::ensure!(
             item.setData_forType(
                 &NSData::with_bytes(b"1"),
@@ -286,8 +311,11 @@ fn write_when(
 
     let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
     let objects = NSArray::from_slice(&[writer]);
-    if let Some(snap) = snap {
-        anyhow::ensure!(snap.matches(&pb), "Clipboard changed");
+    if draft {
+        anyhow::ensure!(
+            snap.is_some_and(|s| s.draft_count.is_some_and(|count| s.matches(&pb, count))),
+            "Clipboard changed"
+        );
     }
     let written = text.to_owned();
     if !current(&pb) {
@@ -296,7 +324,7 @@ fn write_when(
     let session = WriteSession {
         uuid,
         written,
-        draft: snap.is_some(),
+        draft,
         change_count: pb.clearContents(),
     };
     let published = pb.changeCount() == session.change_count && publish(&pb, &objects);
@@ -357,11 +385,12 @@ fn replace_items(
 ) -> bool {
     let mut items = Vec::with_capacity(snap.items.len());
     for entries in &snap.items {
-        if entries.is_empty() {
+        if entries.iter().all(|(_, bytes)| bytes.is_none()) {
             return false;
         }
         let item = NSPasteboardItem::new();
         for (ty, bytes) in entries {
+            let Some(bytes) = bytes else { continue };
             if !item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(ty)) {
                 return false;
             }

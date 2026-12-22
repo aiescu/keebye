@@ -282,6 +282,19 @@ pub(crate) fn write_piece(
     text: &str,
     initial: u32,
     previous: Option<&WriteSession>,
+    backup: Option<&PasteboardSnapshot>,
+) -> Result<Option<WriteSession>> {
+    write_piece_with(text, initial, previous, backup, |data| {
+        data.publish(UNICODE)
+    })
+}
+
+fn write_piece_with(
+    text: &str,
+    initial: u32,
+    previous: Option<&WriteSession>,
+    backup: Option<&PasteboardSnapshot>,
+    publish: impl FnOnce(Block) -> Result<()>,
 ) -> Result<Option<WriteSession>> {
     let data = Block::text(text)?;
     let clipboard = Clipboard::open(true)?;
@@ -292,7 +305,20 @@ pub(crate) fn write_piece(
     if !current {
         return Ok(None);
     }
-    clipboard.replace(Some(data))?;
+    // Prepare the backup before EmptyClipboard. Nothing else can open it
+    // between our generation check and this publication or rollback.
+    let prior = backup
+        .and_then(|s| s.prior.as_deref())
+        .map(Block::text)
+        .transpose()?;
+    // SAFETY: this thread holds the clipboard open with a valid owner window.
+    unsafe { EmptyClipboard()? };
+    if let Err(error) = publish(data) {
+        if let Some(prior) = prior {
+            prior.publish(UNICODE)?;
+        }
+        return Err(error);
+    }
     clipboard.finish(text).map(Some)
 }
 

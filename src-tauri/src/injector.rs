@@ -136,7 +136,7 @@ fn type_out(
     if !ready() {
         return interrupted(emit);
     }
-    let outcome = match write_piece(text, initial, None) {
+    let outcome = match write_piece(text, initial, None, None) {
         Ok(Some(_)) => InjectionOutcome::Fallback,
         Ok(None) => return interrupted(emit),
         Err(_) => InjectionOutcome::Failed,
@@ -273,7 +273,7 @@ fn paste_pieces<'a>(
         }
         let (outcome, session) = write_then_paste(
             ready,
-            || write_piece(piece, initial, last_session.as_ref()),
+            || write_piece(piece, initial, last_session.as_ref(), snap.as_ref()),
             owns_write,
             || press_cmd_v().map_err(|_| anyhow::anyhow!("Paste synthesis failed")),
         );

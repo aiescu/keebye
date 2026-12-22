@@ -329,15 +329,51 @@ fn a_new_copy_before_the_first_piece_or_between_pieces_wins() {
         set_plain_text("Original");
         let before = generation();
         set_plain_text("Newer copy");
-        assert!(write_piece("first", before, None).unwrap().is_none());
+        assert!(write_piece("first", before, None, None).unwrap().is_none());
         assert_eq!(read_plain_text().as_deref(), Some("Newer copy"));
 
         let before = generation();
-        let first = write_piece("first", before, None).unwrap().unwrap();
-        let next = write_piece("next", before, Some(&first)).unwrap().unwrap();
+        let first = write_piece("first", before, None, None).unwrap().unwrap();
+        let next = write_piece("next", before, Some(&first), None)
+            .unwrap()
+            .unwrap();
         assert_eq!(read_plain_text().as_deref(), Some("next"));
         replace_bytes(pb, UTTI_PLAIN_TEXT, b"Another copy");
-        assert!(write_piece("third", before, Some(&next)).unwrap().is_none());
+        assert!(write_piece("third", before, Some(&next), None)
+            .unwrap()
+            .is_none());
         assert_eq!(read_plain_text().as_deref(), Some("Another copy"));
+    });
+}
+
+#[test]
+fn the_first_piece_preserves_an_in_place_copy_and_recovers_after_a_failed_write() {
+    with_board(|pb| {
+        set_plain_text("Initial");
+        let initial = generation();
+        let backup = snapshot();
+        replace_bytes(pb, UTTI_PLAIN_TEXT, b"Replacement");
+        assert!(write_piece("first", initial, None, Some(&backup))
+            .unwrap()
+            .is_none());
+        assert_eq!(read_plain_text().as_deref(), Some("Replacement"));
+
+        for published in [false, true] {
+            let backup = snapshot();
+            let failed = write_when(
+                TEXT,
+                Some(&backup),
+                false,
+                |_| true,
+                |board, objects| {
+                    if published {
+                        assert!(board.writeObjects(objects));
+                    }
+                    false
+                },
+            );
+            assert!(failed.is_err());
+            assert_eq!(read_plain_text().as_deref(), Some("Replacement"));
+        }
     });
 }
