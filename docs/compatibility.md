@@ -8,9 +8,9 @@ and the dashboard's "Works with" panel shows them through `supported_targets()`.
 
 ## Terminals
 
-| Terminal | Platform | Terminal mode | Voice commands |
+| Terminal | Platform | Terminal mode | Voice command detection |
 |---|---|---|---|
-| Terminal | macOS | Recognised; tested 25 Nov 2026 | Tested 25 Nov 2026 |
+| Terminal | macOS | Recognised | Recognised |
 | iTerm2 | macOS | Recognised | Recognised, not tested |
 | Warp | macOS | Recognised | Recognised, not tested |
 | WezTerm | macOS | Recognised | Recognised, not tested |
@@ -47,6 +47,23 @@ Under **Integrations → Agent tools**, choose **Voice commands in coding agents
 Anything longer ("send it to Bob") is dictated as text. The password-field and
 secure-input checks run first, as for dictation.
 
+For voice commands, keep one terminal session open in the app and leave the
+cursor in its main text area. Keebye checks the terminal app, focused control,
+terminal device and foreground process again before pressing a key. It checks
+the identity of the control without reading its contents. Both key events go
+to the original application process.
+
+If several tabs, windows or panes provide separate terminal devices, Keebye
+can still use the most recently typed session for formatting hints. That
+hint alone cannot identify the recipient of a key. A recognised command
+is refused if the session is ambiguous, focus changes or the terminal
+doesn't expose a text area through Accessibility. If Keebye couldn't identify
+a terminal when recording began, words are ordinary dictation.
+
+The same process can display a different prompt while you speak. Check the
+highlighted choice before saying “approve”. Use the keyboard if the agent
+is still changing its prompt.
+
 ## What was tested on 25 Nov 2026 (macOS, Terminal)
 
 - A process named `claude` in a Terminal window was detected as an agent in
@@ -59,4 +76,7 @@ secure-input checks run first, as for dictation.
   was routed to the same task. Codex applied the fix and verified it, and the
   task ended Done with a second alert.
 
-These results apply to the terminals and prompts described above. An agent's highlighted option determines what Return will do. Check the selection before speaking. For current native Windows tests and their limits, see the [Windows build guide](WINDOWS.md).
+These results predate the checks for a single terminal session and stable
+focus. The current checks have automated tests with simulated processes,
+controls and keystrokes. For native Windows tests and their limits, see
+the [Windows build guide](WINDOWS.md).
