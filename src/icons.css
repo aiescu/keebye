@@ -59,6 +59,5 @@
 .g-send-several { --symbol: url("/icons/ui/send-several.png"); }
 .g-settings { --symbol: url("/icons/ui/settings-outline.png"); }
 [aria-selected="true"] .g-settings { --symbol: url("/icons/ui/settings.png"); }
-.g-speed { --symbol: url("/icons/ui/speed.png"); }
 .g-terminal { --symbol: url("/icons/ui/terminal.png"); }
 .g-sidebar { --symbol: url("/icons/ui/view-sidebar-outline.png"); }
