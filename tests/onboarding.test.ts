@@ -229,14 +229,40 @@ describe("resume", () => {
     expect(visibleStep()).toBe("permissions");
   });
 
-  it("saves the step before asking for Accessibility, which may restart the app", async () => {
+  it("keeps the download step through an Accessibility restart without starting another transfer", async () => {
     backend.onboarding_step = 5;
     await boot();
     $<HTMLButtonElement>("#perm-ax-btn").click(); await settle();
     const save = calls.lastIndexOf("set_settings");
     expect(save).toBeGreaterThanOrEqual(0);
     expect(save).toBeLessThan(calls.indexOf("request_accessibility"));
-    expect(writes.at(-1)?.onboarding_step).toBe(0);
+    expect(writes.at(-1)?.onboarding_step).toBe(5);
+    expect(localStorage.getItem("keebye.onboarding_step")).toBe("5");
+    await grantAndContinue();
+    expect(visibleStep()).toBe("download");
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(calls).not.toContain("start_llm_download");
+  });
+
+  it("resumes Speech directly when an interrupted permission check recovers", async () => {
+    backend.onboarding_step = 4;
+    backend.languages = ["ro", "en"]; backend.use_cases = ["agents"];
+    overrides.permissions_status = () => { throw "interrupted"; };
+    await boot();
+    expect(visibleStep()).toBe("permissions");
+    expect(next().disabled).toBe(true);
+    expect($("#ob-note").textContent).toContain("try again");
+    expect(next().textContent).toBe("Resume setup");
+    expect(calls).not.toContain("system_profile");
+    delete overrides.permissions_status;
+    await grantAndContinue();
+    expect(visibleStep()).toBe("setup");
+    expect(document.activeElement).toBe($("#t-setup"));
+    expect(backend.languages).toEqual(["ro", "en"]);
+    expect(backend.use_cases).toEqual(["agents"]);
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("shortcut");
+    expect(next().textContent).toBe("Continue");
   });
 });
 

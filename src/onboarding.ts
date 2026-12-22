@@ -242,7 +242,9 @@ let permissionGeneration = 0;
 let permissionReturn: number | undefined;
 
 function returnLabel(target?: number): string {
-  return target === undefined ? "Continue" : STEPS[target] === "try" ? "Return to practice" : "Finish setup";
+  if (target === undefined || STEPS[target] === "languages") return "Continue";
+  if (STEPS[target] === "try") return "Return to practice";
+  return STEPS[target] === "done" ? "Finish setup" : "Resume setup";
 }
 
 function renderPermissions(): void {
@@ -267,17 +269,16 @@ function renderPermissions(): void {
   }
 }
 
-/** Resolves true when the status was read, false when the check failed. */
-async function pollPermissions(): Promise<boolean> {
+async function pollPermissions(): Promise<void> {
   const generation = ++permissionGeneration;
   try {
     const status = await invoke<PermissionsStatus>("permissions_status");
-    if (generation !== permissionGeneration) return true;
+    if (generation !== permissionGeneration) return;
     micOk = status.microphone; axOk = isWindows() || status.accessibility;
     permissionCheckFailed = false;
     if (micOk) micHint = "";
   } catch (e) {
-    if (generation !== permissionGeneration) return false;
+    if (generation !== permissionGeneration) return;
     console.warn("keebye onboarding: permissions check failed", e);
     micOk = axOk = false;
     permissionCheckFailed = true;
@@ -285,7 +286,6 @@ async function pollPermissions(): Promise<boolean> {
   if (micOk && axOk) stopPermissionPolling();
   else if (STEPS[step] === "permissions") startPermissionPolling();
   renderPermissions();
-  return !permissionCheckFailed;
 }
 
 function wirePermissions(): void {
@@ -1826,11 +1826,12 @@ async function boot(): Promise<void> {
   wireDownloads();
   wireDone();
   void listenDownloads();
-  const checked = await pollPermissions();
+  await pollPermissions();
   let start = savedStep(current);
-  // A resumed step past permissions still needs them; send the user back.
-  if (start > 0 && checked && !(micOk && axOk)) {
-    if (STEPS[start] === "try" || STEPS[start] === "done") permissionReturn = start;
+  // An interrupted check is not a grant. Preserve the exact step even if
+  // Accessibility restarts the app before the user can resume.
+  if (start > 0 && !(micOk && axOk)) {
+    permissionReturn = start;
     start = 0;
   }
   show(start);
