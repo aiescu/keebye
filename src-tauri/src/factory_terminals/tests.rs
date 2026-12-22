@@ -435,6 +435,24 @@ fn the_program_in_front_is_the_one_the_shell_runs() {
     assert_eq!(desk.live(&agent).in_front().unwrap().0, "claude");
 }
 
+/// npm installs an agent as a script for `node`, which starts the real one.
+#[test]
+fn an_agent_behind_its_runtime_is_the_program_in_front() {
+    let folder = std::env::temp_dir().join(format!("keebye-front-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let named = folder.join("claude");
+    std::fs::copy("/bin/sleep", &named).unwrap();
+    let desk = Desk::new();
+    let code = format!("set -m; sh -c \"'{}' 600; true\"", named.display());
+    let id = desk.open(Agent::Shell, &code, None).unwrap();
+    let live = desk.live(&id);
+    desk.until("claude", &id, |_| {
+        live.in_front().is_some_and(|(name, _)| name == "claude")
+    });
+    desk.terminals.quit();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn titles_change_only_when_they_say_something_new() {
     let desk = Desk::new();
@@ -543,6 +561,9 @@ impl Desk {
             unix,
             utc_offset: 0,
         };
+        for live in self.terminals.all() {
+            live.look_next();
+        }
         self.terminals.look(&now, &|| true);
     }
 

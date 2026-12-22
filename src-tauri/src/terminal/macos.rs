@@ -67,9 +67,13 @@ pub fn foreground_of(app: i32) -> Option<Foreground> {
     foreground_info(fg)
 }
 
-/// Name and folder of one process.
-pub(crate) fn process(pid: i32) -> Option<Foreground> {
-    foreground_info(&proc_info(pid)?)
+/// The foreground process of the terminal that `session` leads, and whether it
+/// belongs to the leader's own job instead of one that a shell started.
+pub(crate) fn foreground_in(session: i32) -> Option<(Foreground, bool)> {
+    let tty = proc_info(session)?.tty;
+    let procs = all_procs();
+    let fg = foreground_proc(&procs, tty)?;
+    Some((foreground_info(fg)?, fg.pgid == session as u32))
 }
 
 /// When a process started. With its pid this names one process for good.

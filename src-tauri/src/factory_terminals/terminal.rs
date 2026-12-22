@@ -219,8 +219,9 @@ impl State {
 
     /// Whether a question is open right now. The phase is as old as the last
     /// look, and a Return must not answer what has just appeared.
-    fn asks(&self, now: &Moment) -> bool {
-        let mut look = self.autonomy.clone();
+    /// Without a plan the menu at a limit counts as well.
+    fn asks(&self, agent: Agent, now: &Moment) -> bool {
+        let mut look = Autonomy::new(agent, Plan::default());
         look.observe(&Seen {
             now: now.unix,
             utc_offset: now.utc_offset,
@@ -234,7 +235,7 @@ impl State {
     /// Gives a waiting first prompt to a program that is ready for it.
     fn give_prompt(&mut self, agent: Agent, now: &Moment) {
         let quiet = now.instant.duration_since(self.last_output) >= LOOK_EVERY;
-        let asks = self.asks(now);
+        let asks = self.asks(agent, now);
         let ready = agent == Agent::Shell || self.bracketed;
         let nothing_yet = self.screen.text().trim().is_empty();
         if !quiet || asks || !ready || nothing_yet || self.typing.drafting() {
@@ -370,7 +371,7 @@ impl Live {
     /// would answer it, and not on top of something half typed.
     pub fn say(&self, text: &str) -> bool {
         let mut state = self.state();
-        if state.asks(&Moment::now()) || state.typing.drafting() {
+        if state.asks(self.about.agent, &Moment::now()) || state.typing.drafting() {
             return false;
         }
         let prompt = keys::prompt(text);
@@ -424,7 +425,7 @@ impl Live {
     }
 
     /// The program that has the terminal right now, and its folder. In a shell
-    /// that is the command it runs.
+    /// that is the command it runs, and an agent also when `node` started it.
     pub fn in_front(&self) -> Option<(String, PathBuf)> {
         let program = self.state().program().ok()?.clone();
         let agent = match self.about.agent {
@@ -434,11 +435,10 @@ impl Live {
         };
         #[cfg(target_os = "macos")]
         {
-            let front = program.device(|master| master.process_group_leader())?;
-            let found = crate::terminal::process(front)?;
+            let (front, own) = crate::terminal::foreground_in(program.pid())?;
             // An agent can run under the name of its runtime or its version.
-            let name = agent.filter(|_| front == program.pid());
-            Some((name.map_or(found.process, Into::into), found.cwd))
+            let name = agent.filter(|_| own);
+            Some((name.map_or(front.process, Into::into), front.cwd))
         }
         #[cfg(windows)]
         {
@@ -470,6 +470,12 @@ impl Live {
     #[cfg(windows)]
     pub fn hides_input(&self) -> bool {
         false
+    }
+
+    /// Lets a test look at a time of its own choice.
+    #[cfg(test)]
+    pub fn look_next(&self) {
+        self.state().look_at = Some(Instant::now());
     }
 
     /// Looks at the screen if it is time, and does what autonomous mode asks
