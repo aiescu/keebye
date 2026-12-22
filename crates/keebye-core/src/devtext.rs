@@ -36,13 +36,13 @@ pub enum Target {
 /// Classify the foreground process of a terminal by its executable name.
 pub fn target_for(process: &str) -> Target {
     // A login shell shows up as "-zsh"; a path may be absolute.
-    let name = process.rsplit('/').next().unwrap_or(process);
+    let name = process.rsplit(['/', '\\']).next().unwrap_or(process);
     let name = name.trim_start_matches('-').to_ascii_lowercase();
-    match name.as_str() {
-        "zsh" | "bash" | "fish" | "sh" | "dash" | "ksh" | "tcsh" | "nu" | "xonsh" | "pwsh" => {
-            Target::Shell
-        }
-        _ if AGENT_CLIS.iter().any(|a| a.process == name) => Target::Agent,
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        // "shell" is a Keebye terminal on Windows, where only its kind is known.
+        "zsh" | "bash" | "fish" | "sh" | "dash" | "ksh" | "tcsh" | "nu" | "xonsh" | "pwsh"
+        | "powershell" | "cmd" | "shell" => Target::Shell,
+        name if AGENT_CLIS.iter().any(|a| a.process == name) => Target::Agent,
         _ => Target::Other,
     }
 }
@@ -1717,6 +1717,12 @@ mod tests {
         assert_eq!(target_for("zsh"), Target::Shell);
         assert_eq!(target_for("-zsh"), Target::Shell);
         assert_eq!(target_for("/bin/bash"), Target::Shell);
+        // On Windows a Keebye terminal gives its kind, a program or a path.
+        for shell in ["shell", "powershell", "pwsh", "cmd", "PowerShell.exe"] {
+            assert_eq!(target_for(shell), Target::Shell, "{shell}");
+        }
+        assert_eq!(target_for(r"C:\Windows\System32\cmd.exe"), Target::Shell);
+        assert_eq!(target_for("claude.exe"), Target::Agent);
         assert_eq!(target_for("claude"), Target::Agent);
         assert_eq!(target_for("codex"), Target::Agent);
         assert_eq!(target_for("vim"), Target::Other);
