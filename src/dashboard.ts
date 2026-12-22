@@ -560,6 +560,9 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
       event.preventDefault(); select(index); tabs[index].focus();
     });
   });
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-open-terminals]")) {
+    button.addEventListener("click", () => { void invoke("open_terminals").catch(() => reportError("Could not open the terminals. Try again.")); });
+  }
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-navigate]")) {
     button.addEventListener("click", async event => {
       // Once Resume has worked, the same button opens Settings. A double click is still only for Resume.

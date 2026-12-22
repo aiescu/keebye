@@ -39,6 +39,17 @@ test('Home opens first, its Factory hint navigates and keyboard Home returns the
   expect(document.activeElement?.id).toBe('tab-home');expect(el('context-title').textContent).toBe('Home');
   expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
 });
+test('Factory and the sidebar open the terminals window, and a failure is said', async () => {
+  await boot();
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-open-terminals]')) button.click();
+  await settle();
+  expect(ipc.invoke.mock.calls.filter(([command]) => command === 'open_terminals')).toHaveLength(2);
+  expect(el('panel-factory').firstElementChild!.textContent).toContain('Open terminals');
+  ipc.invoke.mockRejectedValue('no window');
+  el('open-terminals').click();
+  await settle();
+  expect(report).toHaveBeenCalledWith('Could not open the terminals. Try again.');
+});
 test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
   await boot();el('sidebar-toggle').click();
   expect(document.body.dataset.collapsed).toBe('true');expect(localStorage.getItem('keebye.sidebar.collapsed')).toBe('true');
