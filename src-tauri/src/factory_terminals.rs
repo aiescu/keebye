@@ -50,7 +50,7 @@ const MAX_REPEATS: u32 = 50;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Access {
-    /// The agent's own default: it asks before changes and commands.
+    /// It asks before changes and commands, whatever its own settings say.
     Ask,
     /// It works on without asking, inside its own safety rules.
     Auto,

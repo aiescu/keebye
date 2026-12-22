@@ -141,11 +141,15 @@ fn agent(
     Ok(Ready { command, paste })
 }
 
+/// Always says what the agent may do. Its own settings could have switched the
+/// questions off.
 fn options(agent: local_agents::Agent, access: Access) -> Vec<String> {
     let fixed: &[&str] = match (agent, access) {
-        (local_agents::Agent::Claude, Access::Ask) => &[],
+        (local_agents::Agent::Claude, Access::Ask) => &["--permission-mode", "default"],
         (local_agents::Agent::Claude, Access::Auto) => &["--permission-mode", "auto"],
-        (local_agents::Agent::Codex, Access::Ask) => &[],
+        (local_agents::Agent::Codex, Access::Ask) => {
+            &["--sandbox", "read-only", "--ask-for-approval", "on-request"]
+        }
         (local_agents::Agent::Codex, Access::Auto) => &[
             "--sandbox",
             "workspace-write",
@@ -236,13 +240,18 @@ mod tests {
                 }
             }
         }
-        let auto = |agent| options(agent, Access::Auto).join(" ");
-        assert!(auto(local_agents::Agent::Claude).starts_with("--permission-mode auto "));
+        let claude = |access| options(local_agents::Agent::Claude, access).join(" ");
+        let codex = |access| options(local_agents::Agent::Codex, access).join(" ");
+        assert!(claude(Access::Ask).starts_with("--permission-mode default "));
+        assert!(claude(Access::Auto).starts_with("--permission-mode auto "));
         assert_eq!(
-            auto(local_agents::Agent::Codex),
+            codex(Access::Ask),
+            "--sandbox read-only --ask-for-approval on-request"
+        );
+        assert_eq!(
+            codex(Access::Auto),
             "--sandbox workspace-write --ask-for-approval never"
         );
-        assert!(options(local_agents::Agent::Codex, Access::Ask).is_empty());
     }
 
     #[test]
