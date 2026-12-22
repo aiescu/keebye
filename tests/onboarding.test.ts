@@ -2311,6 +2311,30 @@ describe("dictation availability during practice", () => {
 
   const phase = (state: string, destination?: string) => events["pill-state"]({ payload: { state, destination } });
 
+  it.each(["Finish", "revoked access"])("keeps the phrase without replaying success after %s", async reason => {
+    await practice();
+    const field = $<HTMLTextAreaElement>("#try-field");
+    phase("recording"); phase("injecting");
+    field.value = "Bună ziua!"; field.dispatchEvent(new Event("input"));
+    phase("idle");
+    expect($("#try-cheer").textContent).toContain("Your words");
+    if (reason === "Finish") {
+      await clickNext();
+      expect(visibleStep()).toBe("done");
+      $("#ob-back").click(); await settle();
+    } else {
+      perms.microphone = false;
+      window.dispatchEvent(new Event("focus")); await settle();
+      expect(field.disabled).toBe(true);
+      perms.microphone = true;
+      window.dispatchEvent(new Event("focus")); await settle();
+    }
+    expect(field.disabled).toBe(false);
+    expect(field.value).toBe("Bună ziua!");
+    expect($("#try-cheer").textContent).toBe("");
+    expect($('[data-step="try"]').classList.contains("is-celebrating")).toBe(false);
+  });
+
   it("reveals the focused practice field and its changing feedback without following unrelated recordings", async () => {
     const field = $<HTMLTextAreaElement>("#try-field"), status = $("#try-cheer");
     field.scrollIntoView = vi.fn();

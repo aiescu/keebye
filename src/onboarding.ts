@@ -1405,6 +1405,10 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
         item.lang !== practice[i].lang || item.text !== practice[i].text)) exampleIndex = 0;
       practice = options;
       showExample();
+    } else if (practicePanel.classList.contains("is-celebrating")) {
+      // Showing a hidden step restarts its CSS animations. Only a fresh
+      // insertion should play the success cue when the editor returns.
+      showPracticeResult(false);
     }
     const retry = model.status === "error" && !blocked && !issue && !unavailable && model.model !== "cloud" && downloads.some(item =>
       item.id === "dictation" && item.state === "error" && (!model.model || item.model === model.model));
