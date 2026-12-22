@@ -97,7 +97,7 @@ test("a call that fails does not stop the ones after it", async () => {
 
 test("answers to old questions never reach the program, answers to new ones do", () => {
   const { view: v, term, options } = view();
-  v.replay("\x1b[6n", false);
+  v.replay("$ \x1b[6n", false);
   term.data("\x1b[1;1R");
   expect(options.onInput).not.toHaveBeenCalled();
   term.drain();
@@ -107,6 +107,13 @@ test("answers to old questions never reach the program, answers to new ones do",
   second.view.replay("\x1b[6n", true);
   second.term.data("\x1b[1;1R");
   expect(second.options.onInput).toHaveBeenCalledWith("\x1b[1;1R");
+});
+
+test("a program that never got its first answer gets it when the window opens again", () => {
+  const { view: v, term, options } = view();
+  v.replay("\x1b[?2004h\x1b]0;codex\x07\x1b[6n\x1b[c", false);
+  term.data("\x1b[1;1R");
+  expect(options.onInput).toHaveBeenCalledWith("\x1b[1;1R");
 });
 
 test("the program hears of a new size once the window has settled, and only if it changed", () => {

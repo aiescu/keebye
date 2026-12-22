@@ -78,6 +78,13 @@ export function inTurn<T>(send: (value: T) => Promise<unknown>, join: (waiting: 
   };
 }
 
+/**
+ * The program has asked for the cursor and drawn nothing yet. It still waits
+ * for its answer, because the window was closed before it could give one.
+ */
+const stillAsks = (data: string): boolean => data.includes("\x1b[6n")
+  && !data.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g, "").trim();
+
 const COLORS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
 
 /** The colours of terminals.css as plain values, since xterm cannot read variables. */
@@ -212,8 +219,9 @@ export class TerminalView {
    */
   replay(data: string, fresh: boolean): void {
     if (fresh) return this.write(data);
-    this.replaying++;
     this.term.reset();
+    if (stillAsks(data)) return this.write(data);
+    this.replaying++;
     this.term.write(data, () => { this.replaying--; });
   }
 
