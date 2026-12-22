@@ -49,6 +49,8 @@ mod cleanup;
 mod models;
 pub(crate) mod speech_menu;
 mod utterance;
+#[cfg(target_os = "windows")]
+mod windows_microphone;
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -383,6 +385,11 @@ impl AppRecorder {
             ax_trusted(),
             "Accessibility permission was revoked — reopen System Settings"
         );
+        #[cfg(target_os = "windows")]
+        if !windows_microphone::available() {
+            self.gate.suspend();
+            anyhow::bail!("Allow microphone access for desktop apps in Windows Settings.");
+        }
         #[cfg(target_os = "macos")]
         self.utterance.start_terminal(&self.app);
         // Start the warm mic once; keep it running for later dictations.
@@ -1797,14 +1804,15 @@ pub fn history_recover_last(state: tauri::State<'_, AppState>) -> Option<String>
 
 /// Current mic + accessibility grant state (onboarding / settings live status).
 ///
-/// On Windows there is no explicit grant to check: the OS prompts for the
-/// microphone at capture time and there is no Accessibility gate, so both report
-/// granted so the onboarding flow proceeds.
+/// On Windows this reports whether Keebye may attempt capture. There is
+/// no separate Accessibility grant. WASAPI still has to open the device.
 #[tauri::command]
 pub async fn permissions_status() -> PermissionsStatus {
     #[cfg(target_os = "macos")]
     let microphone = tauri_plugin_macos_permissions::check_microphone_permission().await;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    let microphone = windows_microphone::available();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let microphone = true;
 
     PermissionsStatus {
@@ -1813,15 +1821,21 @@ pub async fn permissions_status() -> PermissionsStatus {
     }
 }
 
-/// Trigger the microphone permission prompt (onboarding step 2). No-op on
-/// Windows (the OS prompts at first capture).
+/// Request microphone access on macOS, or open the microphone privacy
+/// settings on Windows after an explicit click.
 #[tauri::command]
 pub async fn request_microphone() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         tauri_plugin_macos_permissions::request_microphone_permission().await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        tauri_plugin_opener::open_url("ms-settings:privacy-microphone", None::<&str>).map_err(
+            |_| "Open Windows Settings and search for Microphone privacy settings.".to_owned(),
+        )
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Ok(())
     }

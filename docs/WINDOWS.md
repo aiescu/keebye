@@ -40,6 +40,8 @@ npm run tauri dev
 
 On first launch, sign in, allow microphone access in Windows and let your chosen local model finish downloading. Use a blank editor to check ordinary dictation first. Hold the selected key, speak and release. Tap mode and a custom key combination are available in Settings.
 
+If Windows blocks access, choose **Open settings** and check **Microphone access** and **Let desktop apps access your microphone**. A policy set by your organization can prevent changes. When Windows has no decision to report, Keebye checks the device when you first record. Windows has no separate macOS Accessibility grant. See [Microsoft’s microphone permissions guide](https://support.microsoft.com/en-us/windows/privacy/turn-on-app-permissions-for-your-microphone-in-windows).
+
 | Saved preset | Windows key |
 | --- | --- |
 | `RightCmd` | Right Windows, the initial default |
