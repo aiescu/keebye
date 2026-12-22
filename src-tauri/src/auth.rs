@@ -10,7 +10,7 @@
 //!
 //! Core dictation is available to every signed-in account. Only a verified
 //! Keebye Pro entitlement unlocks premium models. Cached identity and
-//! entitlement survive offline launches; definitive 401/403 ends the session.
+//! entitlement survive offline launches; only a definitive 401 ends the session.
 
 use crate::entitlements::{
     dev_pro_requested, effective_status, plan_label, Capabilities, PremiumLease,
@@ -901,8 +901,9 @@ fn keychain_clear() -> Result<(), String> {
 // Backend HTTP
 // ---------------------------------------------------------------------------
 
-/// Only `Unauthorized` (HTTP 401/403) ends a session; everything else —
-/// rate limits, server errors, no network — is `Transient` and keeps it.
+/// Only `Unauthorized` (HTTP 401) ends a session; everything else — rate
+/// limits, server errors, no network, the 403 of a web filter in between — is
+/// `Transient` and keeps it.
 #[derive(Debug)]
 enum AuthError {
     Unauthorized,
@@ -912,7 +913,7 @@ enum AuthError {
 fn classify_status(status: u16) -> Option<AuthError> {
     match status {
         200..=299 => None,
-        401 | 403 => Some(AuthError::Unauthorized),
+        401 => Some(AuthError::Unauthorized),
         other => Some(AuthError::Transient(format!(
             "backend returned HTTP {other}"
         ))),
@@ -1341,7 +1342,7 @@ pub(crate) fn repair_permissions_if_needed(app: &AppHandle) {
     });
 }
 
-/// End the session (sign-out or definitive 401/403): clear everything and put
+/// End the session (sign-out or definitive 401): clear everything and put
 /// the login window back up — sign-in is required to use the app.
 fn expire_session(app: &AppHandle) {
     expire_generation(app, None);
@@ -1361,7 +1362,7 @@ fn publish_auth_state(app: &AppHandle, dto: AuthStateDto) {
         }
         state.ask_desk().refresh_access();
     }
-    // Includes definitive 401/403 responses in the background refresh path,
+    // Includes definitive 401 responses in the background refresh path,
     // which do not go through the explicit sign-out command.
     if !dto.authenticated {
         crate::assistant::reset(app);
@@ -1486,7 +1487,12 @@ pub fn start(app: &AppHandle) {
 /// a definitive rejection drops the stored session; a transient failure keeps
 /// it for a later retry (offline grace).
 async fn recovered_session(base: &str, session: StoredSession) -> Result<StoredSession, AuthError> {
-    let mut refreshed = refreshed_session(base, session).await?;
+    let mut refreshed = match refreshed_session(base, session.clone()).await {
+        // The server also answers 401 here when it cannot look the account up.
+        // The profile request tells that apart from a session that is over.
+        Err(AuthError::Unauthorized) => return profiled_session(base, session).await,
+        refreshed => refreshed?,
+    };
     match fetch_profile_at(base, &refreshed.token).await {
         Ok((user, entitlement)) => {
             refreshed.set_verified_profile(user, entitlement);
@@ -2120,15 +2126,16 @@ mod tests {
     }
 
     #[test]
-    fn only_401_and_403_end_the_session() {
+    fn only_401_ends_the_session() {
         assert!(classify_status(200).is_none());
         assert!(matches!(
             classify_status(401),
             Some(AuthError::Unauthorized)
         ));
+        // The server never answers 403. A web filter in between does.
         assert!(matches!(
             classify_status(403),
-            Some(AuthError::Unauthorized)
+            Some(AuthError::Transient(_))
         ));
         assert!(matches!(
             classify_status(429),
@@ -2406,12 +2413,13 @@ mod tests {
             ]);
             release.send(()).unwrap();
             let state = bare_state();
+            let kept = status != 401;
             let result = recovered_session(&base, cached_session()).await;
-            assert_eq!(result.is_ok(), status == 500);
+            assert_eq!(result.is_ok(), kept);
             state.finish_request(0, result, |_| Ok(()));
             worker.join().unwrap();
-            assert_eq!(state.dto().authenticated, status == 500);
-            if status == 500 {
+            assert_eq!(state.dto().authenticated, kept);
+            if kept {
                 assert_eq!(state.dto().user.unwrap().email, "old@example.test");
                 assert!(state.dto().capabilities.canary);
             } else {
@@ -2419,6 +2427,54 @@ mod tests {
                 assert!(!state.dto().capabilities.canary);
             }
         }
+    }
+
+    /// The server refuses a renewal with 401 both for a token it no longer
+    /// accepts and when it cannot look the account up. The profile request
+    /// tells the two apart.
+    #[tokio::test]
+    async fn a_refused_renewal_ends_the_session_only_when_the_token_is_refused_too() {
+        for (status, signed_in) in [(200, true), (403, true), (500, true), (401, false)] {
+            let state = bare_state();
+            let mut session = cached_session();
+            session.expires_at_ms = now_ms() + HOUR_MS / 2;
+            state.install(0, session, true, |_| Ok(()));
+            let (base, _, release, server) = mock_http_sequence(vec![
+                (401, "{}", "POST /api/geekbye/auth/refresh "),
+                (
+                    status,
+                    r#"{"user":{"email":"old@example.test"}}"#,
+                    "GET /api/user/me ",
+                ),
+            ]);
+            release.send(()).unwrap();
+            state.sync_background(&base, |_| Ok(())).await;
+            assert_eq!(state.is_authenticated(), signed_in, "{status}");
+            assert_eq!(
+                state.snapshot().map(|(_, session)| session.token),
+                signed_in.then(|| "old.jwt.signature".to_string())
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_renewal_never_signs_in_with_an_expired_token() {
+        let state = bare_state();
+        *lock(&state.session) = Some(cached_session());
+        let (base, _, release, server) = mock_http_sequence(vec![
+            (401, "{}", "POST /api/geekbye/auth/refresh "),
+            (500, "{}", "GET /api/user/me "),
+        ]);
+        release.send(()).unwrap();
+        assert!(
+            !state
+                .sync_background(&base, |_| panic!("nothing to store"))
+                .await
+        );
+        server.join().unwrap();
+        assert!(!state.is_authenticated());
+        assert!(state.snapshot().is_some(), "kept for the next attempt");
     }
 
     #[tokio::test]
