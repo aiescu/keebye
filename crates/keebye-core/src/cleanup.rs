@@ -108,9 +108,10 @@ fn ends_sentence(word: &str) -> bool {
 // Names such as iPhone, and commands such as npm and jq, which have no vowel.
 fn spelled_lowercase(word: &str) -> bool {
     looks_like_identifier(word)
-        || word
-            .chars()
-            .all(|c| c.is_ascii() && !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y'))
+        || word.len() > 1
+            && word.chars().all(|c| {
+                c.is_ascii_alphanumeric() && !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y')
+            })
 }
 
 pub(crate) fn is_hesitation(bare: &str) -> bool {
@@ -553,6 +554,11 @@ mod tests {
             ("It works — Um, mostly.", "It works — mostly."),
             ("Done. Um, iCloud is next.", "Done. iCloud is next."),
             ("Done. Um, npm install fails.", "Done. npm install fails."),
+            ("Okay. Um, hmm, let me think.", "Okay. Hmm, let me think."),
+            (
+                "Dobrze. Um, w piątek nie mogę.",
+                "Dobrze. W piątek nie mogę.",
+            ),
         ] {
             assert_eq!(cleanup(spoken), clean);
         }
