@@ -27,6 +27,9 @@ use crate::{
 /// The tray template glyph, embedded at compile time so it resolves regardless
 /// of the process working directory (dev `cargo run`) or bundle layout (`.app`).
 const TRAY_ICON: &[u8] = include_bytes!("../icons/tray-template.png");
+/// Windows shows an icon as it is, on a dark or a light taskbar, so it gets the
+/// app icon in color.
+const WINDOWS_TRAY_ICON: &[u8] = include_bytes!("../icons/32x32.png");
 
 /// A held menu remains a view of saved preferences. A click that loses
 /// access or races a recording must also restore the native checkmarks.
@@ -184,7 +187,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             }
         }
     });
-    let icon = Image::from_bytes(TRAY_ICON)?;
+    let icon = Image::from_bytes(if cfg!(windows) {
+        WINDOWS_TRAY_ICON
+    } else {
+        TRAY_ICON
+    })?;
 
     TrayIconBuilder::with_id("keebye-tray")
         .icon(icon)
@@ -272,6 +279,19 @@ mod tests {
             let sent = serde_json::to_value(&reason).unwrap();
             let label = availability_label(sent.as_str().unwrap());
             assert_eq!(label, expected(&reason), "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn the_windows_icon_stands_out_on_a_dark_and_a_light_taskbar() {
+        let icon = Image::from_bytes(WINDOWS_TRAY_ICON).unwrap();
+        for taskbar in [0x20, 0xF3] {
+            let clear = icon.rgba().chunks_exact(4).filter(|pixel| {
+                let brightness = pixel[..3].iter().map(|c| i32::from(*c)).sum::<i32>() / 3;
+                pixel[3] > 128 && (brightness - taskbar).abs() > 60
+            });
+            let share = clear.count() * 100 / (icon.width() * icon.height()) as usize;
+            assert!(share > 10, "{share}% on {taskbar:#x}");
         }
     }
 }
