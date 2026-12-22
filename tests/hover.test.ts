@@ -50,6 +50,25 @@ test("a title becomes the text, so the system shows no second one", () => {
   expect(el("b").hasAttribute("title")).toBe(false);
   expect(el("b").dataset.hover).toBe("Second");
 });
+test("a text of its own beats the title, and a new title still replaces an old one", () => {
+  el("a").title = "A"; point("a");
+  expect(text()).toBe("First");
+  expect(el("a").hasAttribute("title")).toBe(false);
+  point("b"); el("b").title = "Third"; point("a"); point("b");
+  expect(text()).toBe("Third");
+});
+test("a switch says its state and what a click does", () => {
+  document.body.insertAdjacentHTML("beforeend", `<input type="checkbox" role="switch" class="switch" id="switch" checked>`);
+  const input = el("switch") as HTMLInputElement;
+  point("switch");
+  expect(text()).toBe("On. Click to turn it off.");
+  // Screen readers have said the state already.
+  expect(input.hasAttribute("aria-describedby")).toBe(false);
+  input.checked = false; point("a"); point("switch");
+  expect(text()).toBe("Off. Click to turn it on.");
+  input.disabled = true; point("a"); point("switch");
+  expect(text()).toBe("Off.");
+});
 test("Escape, a scroll, a press and a window in the back take it away", () => {
   for (const leave of [() => key("Escape"), () => document.dispatchEvent(new Event("scroll")), () => pointer("pointerdown", el("a")), () => window.dispatchEvent(new Event("blur"))]) {
     point("b"); point("a");
@@ -65,10 +84,14 @@ test("a click silences its element until the pointer has left it", () => {
   expect(text()).toBe("First");
 });
 test("a click that changes the text shows the answer", async () => {
-  point("a"); pointer("pointerdown", el("a"));
-  el("a").title = "Copied";
+  point("b"); pointer("pointerdown", el("b"));
+  el("b").title = "Copied";
   await Promise.resolve();
   expect(text()).toBe("Copied");
+  point("a"); pointer("pointerdown", el("a"));
+  el("a").dataset.hover = "Copied too";
+  await Promise.resolve();
+  expect(text()).toBe("Copied too");
 });
 test("the keyboard shows it, a click with its focus does not", () => {
   el("a").focus();

@@ -5,12 +5,19 @@
 const GAP = 7, EDGE = 8;
 /** Bridges the few pixels between two neighbours, so the text does not blink. */
 const LEAVE_MS = 90;
-const MARKED = "[data-hover], [title]";
+const MARKED = "[data-hover], [title], input.switch";
+/** What a `title` was turned into, to tell it from a text the element has of its own. */
+const adopted = new WeakMap<HTMLElement, string>();
 
-/** The element's text, with a `title` turned into one. */
+/** The element's text. A `title` turns into one, unless there is a better one, and a switch says its state. */
 function textOf(node: HTMLElement): string {
-  if (node.title) { node.dataset.hover = node.title; node.removeAttribute("title"); }
-  return node.dataset.hover?.trim() ?? "";
+  if (node.title) {
+    if (!node.dataset.hover || node.dataset.hover === adopted.get(node)) { node.dataset.hover = node.title; adopted.set(node, node.title); }
+    node.removeAttribute("title");
+  }
+  const text = node.dataset.hover?.trim() ?? "";
+  if (text || !(node instanceof HTMLInputElement)) return text;
+  return (node.checked ? "On." : "Off.") + (node.disabled ? "" : node.checked ? " Click to turn it off." : " Click to turn it on.");
 }
 
 type Edges = { left: number; top: number; right: number; bottom: number };
@@ -107,9 +114,9 @@ export function wireHover(): void {
         watcher.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-hover", "title", "hidden", "open"] });
       }
       shown = node;
-      // Not when a screen reader has said the same words as the name.
+      // Not when a screen reader has said the same words as the name, or as the state of a switch.
       const control = node instanceof HTMLLabelElement ? node.control ?? node : node;
-      if (control.getAttribute("aria-label") !== text) {
+      if (node.dataset.hover && control.getAttribute("aria-label") !== text) {
         described = control;
         control.setAttribute("aria-describedby", [control.getAttribute("aria-describedby"), tip.id].filter(Boolean).join(" "));
       }
