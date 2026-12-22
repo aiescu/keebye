@@ -5,6 +5,7 @@ import type { Settings } from "../src/settings-types";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/app", () => ({ getName: () => ipc.invoke("plugin:app|name") }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen, emit: vi.fn() }));
 const html = readFileSync("settings.html", "utf8");
 function deferred<T = void>() {
@@ -67,6 +68,7 @@ beforeEach(async () => {
       case "llm_model_status": return {status:"error"};
       case "permissions_status": return {microphone:true, accessibility:true};
       case "insertion_access": return "granted";
+      case "plugin:app|name": return "Keebye Dev";
       case "request_accessibility": return;
       case "update_status": return {status:"idle", version:null, body:null, error:null};
       default: throw new Error(`Unexpected IPC: ${command}`);
@@ -1201,6 +1203,17 @@ test('a failed insertion check never becomes a Mac grant', async () => {
   el('#permissions-retry').click(); await settle();
   expect(el('#permission-ax-state').textContent).toBe('Unknown');
   expect(el('#permissions-status').textContent).toContain('Check again');
+});
+
+test('a missing Accessibility grant names the running app and the correct Mac pane', async () => {
+  const previous = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation((cmd, args) => cmd === 'permissions_status'
+    ? Promise.resolve({microphone:true, accessibility:false}) : previous(cmd,args));
+  el('#permissions-retry').click(); await settle();
+  expect(el('#permissions-status').textContent).toContain('Keebye Dev');
+  expect(el('#permissions-status').textContent).toContain('System & App Protection Override');
+  expect(el('#permission-ax').textContent).toBe('Allow Accessibility');
+  expect(ipc.invoke).not.toHaveBeenCalledWith('request_accessibility');
 });
 
 test('partial Mac access is actionable even when basic Accessibility is granted', async () => {

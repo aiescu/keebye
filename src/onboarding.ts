@@ -240,6 +240,7 @@ let axOk = false;
 let insertion: string | undefined;
 let micHint = "";
 let axHint = "";
+let permissionApp = "Keebye";
 let permissionCheckFailed = false;
 let permissionGeneration = 0;
 let permissionReturn: number | undefined;
@@ -269,9 +270,11 @@ function renderPermissions(): void {
     $("perm-ax-ok").textContent = limited ? "Selected apps" : "Enabled ✓";
     $("perm-ax-btn").textContent = blocked ? "Request typing access" : "Enable";
     $("perm-ax-btn").setAttribute("aria-label", blocked ? "Request typing access" : "Enable Accessibility");
+    $("perm-app-name").textContent = permissionApp;
     $("perm-ax-info").textContent = blocked
-      ? "macOS lets Keebye detect your shortcut but won’t let it type. Review which apps it can control."
-      : limited ? "Keebye can type only in the apps you allow." : "Keebye uses this to type where your cursor is.";
+      ? `${permissionApp} can detect your shortcut but can’t type yet. Review which apps it can control.`
+      : limited ? `${permissionApp} can type only in the apps you allow.`
+      : axOk ? `${permissionApp} can type where your cursor is.` : `Choose ${permissionApp} in System Settings to type where your cursor is.`;
   }
   let advanceFocus = document.activeElement === nextBtn && !(micOk && axOk);
   for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
@@ -300,6 +303,7 @@ async function pollPermissions(): Promise<void> {
     const status = await checkPermissions(isWindows());
     if (generation !== permissionGeneration) return;
     insertion = status.scope;
+    permissionApp = status.appName;
     micOk = status.microphone;
     axOk = isWindows() || (status.accessibility && insertion !== "blocked");
     permissionCheckFailed = false;
@@ -334,7 +338,7 @@ function wirePermissions(): void {
     if (mic.hidden || mic.hasAttribute("aria-busy")) return;
     mic.setAttribute("aria-busy", "true");
     // macOS may resolve without granting access after an earlier denial.
-    let hint = isWindows() ? "" : "Allow Keebye in System Settings → Privacy & Security → Microphone.";
+    let hint = isWindows() ? "" : `Allow ${permissionApp} in System Settings → Privacy & Security → Microphone.`;
     try { await invoke("request_microphone"); }
     catch { if (isWindows()) hint = "Search Windows Settings for microphone privacy."; }
     finally { mic.removeAttribute("aria-busy"); }
@@ -355,9 +359,9 @@ function wirePermissions(): void {
       await saveStep(permissionReturn ?? 0);
       if (requestTyping) await invoke("request_accessibility", { typing: true });
       else await invoke("request_accessibility");
-      axHint = "In Privacy & Security → Accessibility or System & App Protection Override, review Keebye. Use + if it’s missing.";
+      axHint = `In Privacy & Security → Accessibility or System & App Protection Override, review ${permissionApp}. Use + if it’s missing.`;
     } catch {
-      axHint = "Open Privacy & Security → Accessibility or System & App Protection Override and review Keebye.";
+      axHint = `Open Privacy & Security → Accessibility or System & App Protection Override and review ${permissionApp}.`;
     } finally {
       ax.removeAttribute("aria-busy");
     }
@@ -725,7 +729,7 @@ async function checkShortcut(): Promise<void> {
     repair.dataset.command = monitoring ? "open_input_monitoring" : "request_accessibility";
     repair.textContent = monitoring ? "Open Input Monitoring" : "Review Accessibility";
     setCaptureStatus(monitoring ? "Check keyboard access in Input Monitoring." :
-      access === "accessibility" ? "Allow Keebye in Accessibility." : "Keyboard listener unavailable. Keebye is retrying.");
+      access === "accessibility" ? `Allow ${permissionApp} in Accessibility.` : "Keyboard listener unavailable. Keebye is retrying.");
     return;
   }
   if (!hotkeyActive(hotkeyOf(), status)) setCaptureStatus(shortcutIssue(status));

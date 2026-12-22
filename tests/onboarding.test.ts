@@ -6,6 +6,7 @@ import type { Settings } from "../src/settings-types";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), close: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/app", () => ({ getName: () => ipc.invoke("plugin:app|name") }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ close: ipc.close }) }));
 
@@ -303,6 +304,19 @@ describe("permissions polling", () => {
     delete overrides.insertion_access;
     vi.advanceTimersByTime(1500); await settle();
     expect(next().disabled).toBe(false);
+  });
+
+  it("identifies the running Mac build before a user goes to System Settings", async () => {
+    overrides["plugin:app|name"] = () => "Keebye Local";
+    overrides.request_accessibility = () => {};
+    await boot();
+    expect($("#perm-ax-info").textContent).toContain("Keebye Local");
+    expect($("#perm-help").textContent).toContain("Keebye Local");
+    expect($("#perm-help").textContent).toContain("Recently Requested");
+    expect(calls).not.toContain("request_accessibility");
+    $("#perm-ax-btn").click(); await settle();
+    expect($("#ob-note").textContent).toContain("Keebye Local");
+    expect(next().disabled).toBe(true);
   });
 
   it("does not mistake listener access for permission to insert text", async () => {

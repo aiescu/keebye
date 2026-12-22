@@ -505,7 +505,7 @@ function wirePermissions(): void {
     status.textContent = "Checking permissions…";
     try {
       const p = await checkPermissions(windows);
-      const { scope } = p;
+      const { scope, appName } = p;
       if (request !== generation) return;
       for (const [id, key] of rows) {
         const state = document.getElementById(`permission-${id}-state`)!;
@@ -527,10 +527,12 @@ function wirePermissions(): void {
         if (p[key] && action === document.activeElement) retry.focus();
         action.hidden = p[key];
       }
-      status.textContent = p.accessibility && scope === "selected"
-        ? "Keebye can type only in the apps you allow. Check the destination app under System & App Protection Override or Accessibility."
-        : p.accessibility && scope === "blocked"
-        ? "Request typing access to let Keebye paste at your cursor. Review the apps it can control in Privacy & Security under System & App Protection Override or Accessibility."
+      status.textContent = !windows && !p.accessibility
+        ? `Choose ${appName} in Privacy & Security → System & App Protection Override or Accessibility. If it’s missing, use + to add it.`
+        : scope === "selected"
+        ? `${appName} can type only in the apps you allow. Check the destination app under System & App Protection Override or Accessibility.`
+        : scope === "blocked"
+        ? `Request typing access to let ${appName} paste at your cursor. Review the apps it can control under System & App Protection Override or Accessibility.`
         : windows && !p.microphone
         ? "In Windows Settings, turn on microphone access and allow desktop apps to use it." : "";
     } catch (e) {
