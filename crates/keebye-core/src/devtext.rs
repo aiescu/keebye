@@ -1628,10 +1628,11 @@ pub fn spoken_shell(text: &str) -> String {
                 last.push(' ');
                 last.push_str(&symbol);
             }
-            Some(last) if closed && !operator && !symbol.starts_with('-') => {
-                last.push(';');
+            Some(_) if closed && !operator && !symbol.starts_with('-') => {
+                // `&&`: if "cd src" before it failed, nothing more is deleted.
+                command = command.max(out.len()) + 1;
+                out.push("&&".into());
                 last_name = false;
-                command = command.max(out.len());
                 out.push(symbol);
             }
             _ => out.push(symbol),
@@ -2590,29 +2591,29 @@ mod tests {
     #[test]
     fn a_sentence_after_a_name_is_not_deleted_with_it() {
         for (spoken, command) in [
-            ("Rm dash rf dist. Make build.", "rm -rf dist; make build"),
+            ("Rm dash rf dist. Make build.", "rm -rf dist && make build"),
             (
                 "Sudo rm dash rf dist. Sudo make install.",
-                "sudo rm -rf dist; sudo make install",
+                "sudo rm -rf dist && sudo make install",
             ),
             (
                 "ssh prod rm dash rf app. Dot slash deploy dot sh.",
-                "ssh prod rm -rf app; ./deploy.sh",
+                "ssh prod rm -rf app && ./deploy.sh",
             ),
-            ("Rm build dash rf. Make dist.", "rm build -rf; make dist"),
+            ("Rm build dash rf. Make dist.", "rm build -rf && make dist"),
             (
                 "Git clean dash fd dist. Make build.",
-                "git clean -fd dist; make build",
+                "git clean -fd dist && make build",
             ),
             (
                 "Rm dash rf quote my folder unquote. Rm app dash 2.",
-                "rm -rf \"my folder\"; rm app-2",
+                "rm -rf \"my folder\" && rm app-2",
             ),
             // A pause in the name or a new sentence: one name more at most.
             ("Rm dash rf src slash. App dash 2.", "rm -rf src/App-2"),
             (
                 "Rm dash rf dist slash. Npm run build.",
-                "rm -rf dist/Npm; run build",
+                "rm -rf dist/Npm && run build",
             ),
             // The name or the command goes on.
             ("Rm dash rf dist. Slash build.", "rm -rf dist/build"),
@@ -2624,6 +2625,11 @@ mod tests {
             (
                 "Rm dash rf dist. And and npm run build.",
                 "rm -rf dist && npm run build",
+            ),
+            // A second delete runs only where "cd" went.
+            (
+                "Cd src. Rm dash rf dist. Rm dash rf logs.",
+                "cd src rm -rf dist && rm -rf logs",
             ),
             // Before the first name it is only a pause.
             ("Rm. Build dash 2.", "rm build-2"),
