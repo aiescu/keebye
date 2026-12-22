@@ -207,7 +207,7 @@ impl Db {
             ],
         )?;
         let id = conn.last_insert_rowid();
-        prune_conn(&conn, now)?;
+        prune_conn(&conn, now, self.keyed)?;
         Ok(id)
     }
 
@@ -258,11 +258,7 @@ impl Db {
             rusqlite::params![id],
         )?;
         if !self.keyed {
-            // The text can have a second copy, from when SQLite moved its row
-            // to another page. Only a rebuilt file is certain to have none.
-            if let Err(e) = conn.execute("VACUUM", []) {
-                eprintln!("keebye: could not rebuild the history file ({e})");
-            }
+            rebuild(&conn);
         }
         empty_log(&conn)
     }
@@ -278,7 +274,7 @@ impl Db {
     /// Prune rows older than the retention window.
     pub fn prune(&self) -> Result<()> {
         let conn = self.lock();
-        prune_conn(&conn, now_ms())
+        prune_conn(&conn, now_ms(), self.keyed)
     }
 }
 
@@ -297,13 +293,25 @@ fn tidy_log(conn: &Connection) {
     }
 }
 
+/// Rebuild an unlocked file after a row is gone. The text can have a second
+/// copy, from when SQLite moved its row to another page. Only a rebuilt file is
+/// certain to have none.
+fn rebuild(conn: &Connection) {
+    if let Err(e) = conn.execute("VACUUM", []) {
+        eprintln!("keebye: could not rebuild the history file ({e})");
+    }
+}
+
 /// Delete history rows older than `now - RETENTION_MS`.
-fn prune_conn(conn: &Connection, now: i64) -> Result<()> {
+fn prune_conn(conn: &Connection, now: i64, keyed: bool) -> Result<()> {
     let expired = conn.execute(
         "DELETE FROM dictations WHERE created_at < ?1",
         rusqlite::params![now - RETENTION_MS],
     )?;
     if expired > 0 {
+        if !keyed {
+            rebuild(conn);
+        }
         tidy_log(conn);
     }
     Ok(())
@@ -920,6 +928,33 @@ mod tests {
             assert!(left.is_empty(), "still readable: {left:?}");
         }
         assert_eq!(db.list(20, 0).unwrap().len(), 6);
+    }
+
+    /// The same for rows that expire one after another.
+    #[test]
+    fn expired_text_leaves_no_copy_between_the_remaining_rows() {
+        let path = tmp_db("moved_rows_expired");
+        let db = Db::open(&path).unwrap();
+        let mark = |id: i64| format!("<{id:02}>");
+        for (id, letters) in (1..).zip([
+            659, 734, 374, 823, 208, 983, 624, 41, 132, 575, 39, 257, 699, 677, 711, 764,
+        ]) {
+            let text = &mark(id).repeat(letters / 4 + 1)[..letters];
+            assert_eq!(db.record(&sample(text)).unwrap(), id);
+        }
+        for id in 1..=16 {
+            db.lock()
+                .execute(
+                    "UPDATE dictations SET created_at = ?1 WHERE id = ?2",
+                    [now_ms() - RETENTION_MS - 1000, id],
+                )
+                .unwrap();
+            db.prune().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            let left: Vec<_> = (1..=id).map(mark).filter(|m| text.contains(m)).collect();
+            assert!(left.is_empty(), "still readable: {left:?}");
+        }
     }
 
     #[test]
