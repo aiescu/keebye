@@ -114,8 +114,10 @@ impl AppState {
             SttEngineKind::Parakeet(precision) => {
                 stt::default_engine_with_settings(&dir, precision, settings)
             }
-            SttEngineKind::Canary => stt::canary::CanaryOrt::load(&dir, settings)
-                .map(|engine| Box::new(engine) as Engine),
+            SttEngineKind::Canary | SttEngineKind::CanaryDec2026 => {
+                stt::canary::CanaryOrt::load(&dir, settings)
+                    .map(|engine| Box::new(engine) as Engine)
+            }
             SttEngineKind::Native | SttEngineKind::Cloud => return None,
         };
         loaded
@@ -251,6 +253,17 @@ mod tests {
         assert_eq!(
             models.access(|| Some(SttEngineKind::Canary), load, report),
             Some(SttEngineKind::Canary)
+        );
+        let december = SttEngineKind::CanaryDec2026;
+        assert_eq!(
+            models.check_before_recording(december, |_| {
+                ModelStatusPayload::error("canary_202612", "missing")
+            }),
+            Err(MISSING_SPEECH_MODEL)
+        );
+        assert_eq!(
+            models.access(|| Some(december), load, report),
+            Some(december)
         );
         assert_eq!(live.load(Ordering::SeqCst), 1);
         assert_eq!(models.access(|| None, load, report), None);

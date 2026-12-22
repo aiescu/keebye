@@ -20,7 +20,7 @@ pub(crate) struct Recognition {
 impl Recognition {
     pub fn from_engine(kind: SttEngineKind, settings: &Settings) -> Self {
         let language = match kind {
-            SttEngineKind::Canary => settings.stt_language.clone(),
+            SttEngineKind::Canary | SttEngineKind::CanaryDec2026 => settings.stt_language.clone(),
             SttEngineKind::Cloud => cloud_language(&settings.languages),
             SttEngineKind::Native => "system".to_string(),
             SttEngineKind::Parakeet(_) => "auto".to_string(),
@@ -237,19 +237,24 @@ mod tests {
             ("parakeet_int8", "auto", false)
         );
         assert!(u.take(true).is_err());
-        u.begin(Some(permit(71)));
-        u.heard(Recognition::from_engine(
-            SttEngineKind::Parakeet(Precision::Int8Dec2026),
-            &s,
-        ));
-        let mut final_pass = Recognition::from_engine(SttEngineKind::Canary, &s);
-        final_pass.translated = true;
-        u.heard(final_pass);
-        let (_, used) = u.take(true).unwrap();
-        assert_eq!(
-            (used.engine, used.language.as_str(), used.translated),
-            ("canary", "ro", true)
-        );
+        for (engine, name) in [
+            (SttEngineKind::Canary, "canary"),
+            (SttEngineKind::CanaryDec2026, "canary_202612"),
+        ] {
+            u.begin(Some(permit(71)));
+            u.heard(Recognition::from_engine(
+                SttEngineKind::Parakeet(Precision::Int8Dec2026),
+                &s,
+            ));
+            let mut final_pass = Recognition::from_engine(engine, &s);
+            final_pass.translated = true;
+            u.heard(final_pass);
+            let (_, used) = u.take(true).unwrap();
+            assert_eq!(
+                (used.engine, used.language.as_str(), used.translated),
+                (name, "ro", true)
+            );
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::hotkey_tap::HotKey;
+use crate::model_fetch::SttEngineKind;
 
 /// Application-support subdirectory for this product.
 const RELEASE_ID: &str = "com.keebye.app";
@@ -135,9 +136,9 @@ pub struct Settings {
     /// turn off to A/B the raw capture level.
     #[serde(default = "default_true")]
     pub auto_gain: bool,
-    /// `parakeet_int8` is the default. The alternative `parakeet_int8_202612`
-    /// and `parakeet_fp32` bundles have separate directories. Saving a choice
-    /// does not by itself start a download. See [`migrate_legacy_engine`].
+    /// `parakeet_int8` is the default. Each local model has its own directory,
+    /// including the separate `canary` and `canary_202612` exports. Saving a
+    /// choice never starts a download. See [`migrate_legacy_engine`].
     #[serde(default = "default_stt_engine")]
     pub stt_engine: String,
     /// Final polish stage: `"rule_based"` (default — the zero-dependency
@@ -427,7 +428,7 @@ impl Settings {
         if let Some(source) = crate::stt::canary::source_language(&self.stt_language) {
             self.stt_language = source.to_string();
         }
-        if self.stt_engine != "canary" || self.stt_language == "en" {
+        if !SttEngineKind::parse(&self.stt_engine).is_canary() || self.stt_language == "en" {
             self.translate_to_english = false;
         }
     }
@@ -452,7 +453,7 @@ impl Settings {
                 "Select Canary and a non-English source language before translating.".into(),
             );
         }
-        if self.stt_engine == "canary"
+        if SttEngineKind::parse(&self.stt_engine).is_canary()
             && crate::stt::canary::source_language(&self.stt_language).is_none()
         {
             return Err("Choose a supported spoken language for Canary.".into());
@@ -799,6 +800,9 @@ mod tests {
         for (engine, source, expected, enabled) in [
             ("canary", "rO_RO", "ro", true),
             ("canary", "en-GB", "en", false),
+            ("canary_202612", "ro-RO", "ro", true),
+            ("canary_202612", "en-US", "en", false),
+            ("canary_202612_extra", "ro", "ro", false),
             ("parakeet_int8", "ro-RO", "ro", false),
         ] {
             let profile = Settings {
@@ -808,6 +812,7 @@ mod tests {
                 ..Settings::default()
             };
             let restored = parse_or_default(&serde_json::to_vec(&profile).unwrap());
+            assert_eq!(restored.stt_engine, engine);
             assert_eq!(restored.stt_language, expected);
             assert_eq!(restored.translate_to_english, enabled);
         }
@@ -821,6 +826,14 @@ mod tests {
             translate_to_english: true,
             ..Settings::default()
         };
+        let mut december = active.clone();
+        december.stt_engine = "canary_202612".into();
+        december.prepare_speech_change(&active).unwrap();
+        assert!(december.translate_to_english);
+        assert_eq!(december.stt_language, "ro");
+        let mut bad = december.clone();
+        bad.stt_language = "ro--RO".into();
+        assert!(bad.prepare_speech_change(&december).is_err());
         let mut next = active.clone();
         next.stt_language = "FR-ca".into();
         next.prepare_speech_change(&active).unwrap();

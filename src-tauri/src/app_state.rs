@@ -570,8 +570,7 @@ impl AppStt {
                 // Access or the active account could change while a cold model loads.
                 anyhow::ensure!(self.utterance.active(&self.app), utterance::CHANGED);
                 anyhow::ensure!(
-                    kind == expected
-                        && (kind != SttEngineKind::Canary || capabilities(&self.app).canary),
+                    kind == expected && (!kind.is_canary() || capabilities(&self.app).canary),
                     MISSING_SPEECH_MODEL
                 );
                 run(engine)
@@ -2068,12 +2067,14 @@ fn requested_download_kind(
     } else {
         SttEngineKind::parse(setting)
     };
-    if kind == SttEngineKind::Canary && !canary {
+    if kind.is_canary() && !canary {
         return Err("Canary requires Pro. Select Parakeet to download a Free model.".into());
     }
     // A window can still show the previous selection when a preference
     // or entitlement has just changed. Consent belongs to the shown model.
-    if requested != model_name(kind) {
+    // A malformed legacy key can resolve to the default engine for
+    // dictation. It cannot grant consent to a stored-selection download.
+    if requested != model_name(kind) || (!effective && requested != setting) {
         return Err("Your speech model changed. Check your selection and try again.".into());
     }
     Ok(kind)
@@ -2082,7 +2083,7 @@ fn requested_download_kind(
 fn start_download_for_kind(app: AppHandle, kind: SttEngineKind) -> Result<(), String> {
     // Recheck a premium snapshot in case capabilities changed before dispatch.
     let caps = capabilities(&app);
-    if kind == SttEngineKind::Canary && !caps.canary {
+    if kind.is_canary() && !caps.canary {
         return Err("Canary requires Pro. Retry to use the current Free fallback.".into());
     }
     if kind == SttEngineKind::Cloud && !caps.cloud_stt {
@@ -2156,12 +2157,12 @@ fn speech_engine(
     if kind == SttEngineKind::Native {
         return Err("Choose Parakeet or Canary on Windows.");
     }
-    if settings.translate_to_english && kind != SttEngineKind::Canary {
+    if settings.translate_to_english && !kind.is_canary() {
         return Err(
             "English translation needs Canary access. Turn off translation or check your plan.",
         );
     }
-    if kind == SttEngineKind::Canary {
+    if kind.is_canary() {
         let source = stt::canary::source_language(&settings.stt_language)
             .ok_or("Choose a supported spoken language in Settings.")?;
         if settings.translate_to_english && source == "en" {
@@ -2267,7 +2268,7 @@ fn model_status_for(model: &'static str, present: bool, downloading: bool) -> Mo
 /// pill stays in `downloading` between attempts; only the *final* failure emits
 /// `model-status: error` + `model-download-error`.
 fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), String> {
-    if kind == SttEngineKind::Canary && !capabilities(&app).canary {
+    if kind.is_canary() && !capabilities(&app).canary {
         return Err("Canary requires Pro. Retry to use the current Free fallback.".into());
     }
     let (Some(dest), Some(manifest)) = (model_dir_for_kind(kind), kind.download_manifest()) else {
@@ -2283,7 +2284,7 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
         let guard = guard;
 
         for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
-            if kind == SttEngineKind::Canary && !capabilities(&app).canary {
+            if kind.is_canary() && !capabilities(&app).canary {
                 crate::model_progress::TRACKER.fail(model_name(kind));
                 drop(guard);
                 let _ = app.emit(
@@ -2378,13 +2379,14 @@ fn current_download_kind() -> Option<SttEngineKind> {
 }
 
 /// Model directory for a downloadable engine kind, or `None` for `Native` (no
-/// model dir). Parakeet keeps its precision-suffixed layout; Canary lands in a
-/// `canary-v2` sibling of the Parakeet base so the two never clobber each other.
+/// model dir). Each Canary export has a separate sibling directory so changing
+/// versions never overwrites the other model or resumes its partial download.
 fn model_dir_for_kind(kind: SttEngineKind) -> Option<PathBuf> {
     match kind {
         SttEngineKind::Native | SttEngineKind::Cloud => None,
         SttEngineKind::Parakeet(precision) => Some(model_dir_for(precision)),
         SttEngineKind::Canary => Some(base_model_dir().with_file_name("canary-v2")),
+        SttEngineKind::CanaryDec2026 => Some(base_model_dir().with_file_name("canary-v2-2026-12")),
     }
 }
 
@@ -3436,6 +3438,7 @@ mod premerge_state_tests {
         assert!(requested_download_kind("canary", false, true, "canary").is_err());
         assert!(requested_download_kind("canary", true, true, "parakeet_int8").is_err());
         assert!(requested_download_kind("parakeet_int8", true, true, "unknown").is_err());
+        assert!(requested_download_kind("canary_unknown", true, false, "parakeet_int8").is_err());
     }
 
     #[test]
@@ -3474,6 +3477,102 @@ mod premerge_state_tests {
             &dir,
             Some(&model_dir_for(Precision::Int8))
         ));
+    }
+
+    #[test]
+    fn canary_versions_never_share_download_consent_or_progress() {
+        let old = SttEngineKind::Canary;
+        let new = SttEngineKind::CanaryDec2026;
+        let original = model_dir_for_kind(old).unwrap();
+        let december = model_dir_for_kind(new).unwrap();
+        assert_eq!(original, base_model_dir().with_file_name("canary-v2"));
+        assert_eq!(december, original.with_file_name("canary-v2-2026-12"));
+        assert!(!selected_download_active(&december, Some(&original)));
+        assert_eq!(selected_progress(&december, Some(&(original, 42))), None);
+        for (engine, key, other) in [
+            (old, "canary", "canary_202612"),
+            (new, "canary_202612", "canary"),
+        ] {
+            assert_eq!(model_name(engine), key);
+            for effective in [false, true] {
+                assert_eq!(
+                    requested_download_kind(key, true, effective, key),
+                    Ok(engine)
+                );
+                assert!(requested_download_kind(key, true, effective, other).is_err());
+                assert!(requested_download_kind(key, false, effective, key).is_err());
+            }
+            assert!(requested_download_kind(key, false, false, "parakeet_int8").is_err());
+            assert_eq!(
+                effective_engine(key, false),
+                SttEngineKind::Parakeet(Precision::Int8)
+            );
+        }
+    }
+
+    #[test]
+    fn switching_canary_versions_is_atomic_across_capture_and_plan_changes() {
+        let pro = Capabilities::for_status(Some("pro"));
+        let free = Capabilities::default();
+        let admission = Admission::default();
+        admission.release();
+        let original = Settings {
+            stt_engine: "canary".into(),
+            stt_language: "ro".into(),
+            translate_to_english: true,
+            ..Settings::default()
+        };
+        let mut current = original.clone();
+        let december = Settings {
+            stt_engine: "canary_202612".into(),
+            ..original.clone()
+        };
+        assert!(admission.admit(Cmd::StartRecording));
+        assert!(persist_settings_update(
+            &mut current,
+            &december,
+            None,
+            pro,
+            &admission,
+            |_| panic!("recording")
+        )
+        .is_err());
+        assert_eq!(current, original);
+        admission.release();
+        assert!(validate_premium_change(&current, &december, free).is_err());
+        persist_settings_update(
+            &mut current,
+            &december,
+            Some(&original),
+            pro,
+            &admission,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(current, december);
+        assert!(should_prepare_model(&original, &current, pro));
+        assert!(persist_settings_update(
+            &mut current,
+            &original,
+            Some(&original),
+            pro,
+            &admission,
+            |_| panic!("stale window")
+        )
+        .is_err());
+        let paused =
+            effective_status_with(&current, free, |_| panic!("translation cannot fall back"));
+        assert_eq!(paused.model, "canary_202612");
+        assert_eq!(paused.reason, Some("configuration"));
+        let mut stale = current.clone();
+        stale.stt_language = "en".into();
+        stale.prepare_speech_change(&current).unwrap();
+        assert!(validate_premium_change(&current, &stale, free).is_err());
+        assert_eq!(current, december);
+        assert_eq!(
+            speech_engine(&current, pro),
+            Ok(SttEngineKind::CanaryDec2026)
+        );
     }
 
     #[test]
@@ -4340,7 +4439,7 @@ fn capabilities(app: &AppHandle) -> crate::entitlements::Capabilities {
 
 fn effective_engine(setting: &str, canary: bool) -> SttEngineKind {
     match SttEngineKind::parse(setting) {
-        SttEngineKind::Canary if !canary => SttEngineKind::Parakeet(Precision::Int8),
+        kind if kind.is_canary() && !canary => SttEngineKind::Parakeet(Precision::Int8),
         kind => kind,
     }
 }
@@ -4359,22 +4458,17 @@ fn validate_premium_change(
     new: &Settings,
     caps: crate::entitlements::Capabilities,
 ) -> Result<(), String> {
-    if !caps.canary && new.stt_engine == "canary" && new.stt_language != old.stt_language {
+    let kind = SttEngineKind::parse(&new.stt_engine);
+    if !caps.canary && kind.is_canary() && new.stt_language != old.stt_language {
         return Err("Changing the Canary language requires Pro.".into());
     }
     if new.translate_to_english && !old.translate_to_english && !caps.canary {
         return Err("Translation requires Canary access.".into());
     }
-    if new.stt_engine != old.stt_engine
-        && SttEngineKind::parse(&new.stt_engine) == SttEngineKind::Canary
-        && !caps.canary
-    {
+    if new.stt_engine != old.stt_engine && kind.is_canary() && !caps.canary {
         return Err("Canary requires Pro.".into());
     }
-    if new.stt_engine != old.stt_engine
-        && SttEngineKind::parse(&new.stt_engine) == SttEngineKind::Cloud
-        && !caps.cloud_stt
-    {
+    if new.stt_engine != old.stt_engine && kind == SttEngineKind::Cloud && !caps.cloud_stt {
         return Err("Cloud transcription requires Pro.".into());
     }
     if new.polish_mode != old.polish_mode

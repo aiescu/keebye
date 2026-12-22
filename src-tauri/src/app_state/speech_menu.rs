@@ -1,5 +1,8 @@
 //! The menu changes the source and output of the next recording as one save.
-use super::{capabilities, persist_settings_update, settings, AppState, Settings};
+use super::{
+    capabilities, persist_settings_update, settings, should_prepare_model, AppState, Settings,
+    SttEngineKind,
+};
 use crate::stt::canary::source_language;
 use tauri::Emitter;
 
@@ -17,7 +20,7 @@ pub(crate) enum Change<'a> {
 
 impl SpeechMenu {
     fn from_settings(settings: &Settings, access: bool) -> Self {
-        if settings.stt_engine != "canary" || !access {
+        if !access || !SttEngineKind::parse(&settings.stt_engine).is_canary() {
             return Self::default();
         }
         let source = source_language(&settings.stt_language);
@@ -68,12 +71,17 @@ impl AppState {
         // A menu can be open during an account or engine change. Only the
         // latest settings can authorize a write, never a native checkmark.
         let caps = capabilities(&self.app);
-        {
+        let prepare = {
             let mut current = self.settings.lock().unwrap_or_else(|p| p.into_inner());
             let next = SpeechMenu::from_settings(&current, caps.canary).edit(&current, change)?;
-            persist_settings_update(&mut current, &next, None, caps, &self.admission, |v| {
-                settings::save(v).map_err(|error| error.to_string())
-            })?;
+            let old =
+                persist_settings_update(&mut current, &next, None, caps, &self.admission, |v| {
+                    settings::save(v).map_err(|error| error.to_string())
+                })?;
+            should_prepare_model(&old, &current, caps)
+        };
+        if prepare {
+            self.prepare_model();
         }
         let _ = self.app.emit("settings-changed", ());
         Ok(())
@@ -96,34 +104,45 @@ mod tests {
 
     #[test]
     fn turning_translation_on_and_off_preserves_the_spoken_language() {
-        let s = speech();
-        let change =
-            |s: &Settings, action| SpeechMenu::from_settings(s, true).edit(s, action).unwrap();
-        let translated = change(&s, Change::ToggleTranslation);
-        assert!(translated.translate_to_english);
-        assert_eq!(change(&translated, Change::ToggleTranslation), s);
-        let spanish = change(&translated, Change::Language("es"));
-        assert!(spanish.translate_to_english);
-        let english = change(&spanish, Change::Language("en"));
-        assert!(!english.translate_to_english);
-        assert!(SpeechMenu::from_settings(&english, true)
-            .edit(&english, Change::ToggleTranslation)
-            .is_err());
-        let romanian = change(&english, Change::Language("ro"));
-        assert!(!romanian.translate_to_english);
-        assert_eq!(romanian.stt_language, "ro");
+        for engine in ["canary", "canary_202612"] {
+            let s = Settings {
+                stt_engine: engine.into(),
+                ..speech()
+            };
+            let change =
+                |s: &Settings, action| SpeechMenu::from_settings(s, true).edit(s, action).unwrap();
+            let translated = change(&s, Change::ToggleTranslation);
+            assert!(translated.translate_to_english);
+            assert_eq!(change(&translated, Change::ToggleTranslation), s);
+            let spanish = change(&translated, Change::Language("es"));
+            assert!(spanish.translate_to_english);
+            let english = change(&spanish, Change::Language("en"));
+            assert!(!english.translate_to_english);
+            assert!(SpeechMenu::from_settings(&english, true)
+                .edit(&english, Change::ToggleTranslation)
+                .is_err());
+            let romanian = change(&english, Change::Language("ro"));
+            assert!(!romanian.translate_to_english);
+            assert_eq!(romanian.stt_language, "ro");
+            assert_eq!(romanian.stt_engine, engine);
+        }
     }
 
     #[test]
     fn stale_menu_clicks_cannot_reconfigure_a_different_engine_or_paused_translation() {
         let mut s = speech();
         s.translate_to_english = true;
-        for access in [false, true] {
+        for (engine, access) in [
+            ("canary", false),
+            ("canary_202612", false),
+            ("canary_202612_extra", true),
+            ("parakeet_int8", true),
+        ] {
+            s.stt_engine = engine.into();
             let menu = SpeechMenu::from_settings(&s, access);
             assert!(!menu.enabled && menu.source.is_none() && !menu.translating);
             assert!(menu.edit(&s, Change::Language("en")).is_err());
             assert!(menu.edit(&s, Change::ToggleTranslation).is_err());
-            s.stt_engine = "parakeet_int8".into();
         }
         s.stt_engine = "canary".into();
         s.stt_language = "unknown".into();
