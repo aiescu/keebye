@@ -62,7 +62,7 @@ export function createIntegrations(openPricing: () => void) {
       if (row.dataset.agent) {
         if (agents) { const yes = agents[row.dataset.agent as keyof InstalledAgents] === true; text = yes ? "Installed" : "Not installed"; state = yes ? "on" : "off"; }
       } else if (toggle) {
-        if (!isLocked || toggle.checked) { text = toggle.checked ? "On" : "Off"; state = toggle.checked ? "on" : "off"; }
+        if (!isLocked) { text = toggle.checked ? "On" : "Off"; state = toggle.checked ? "on" : "off"; }
       } else if (row.dataset.follows === "terminal-mode" && !isLocked) {
         text = terminalOn ? "On" : "Off"; state = terminalOn ? "on" : "off";
       }

@@ -608,6 +608,7 @@ test("a Free user whose Pro setting is still on keeps its switch to turn it off,
   expect(el("terminal-mode").hidden).toBe(false);
   expect(row.querySelector<HTMLElement>(".int-unlock")!.hidden).toBe(false);
   expect(el("factory-target").hidden).toBe(false);
+  expect(row.querySelector<HTMLElement>(".int-status")!.hidden).toBe(true);
   el("terminal-mode").click(); await settle();
   expect(backend.terminal_mode).toBe(false);
   expect(el("terminal-mode").hidden).toBe(true);
