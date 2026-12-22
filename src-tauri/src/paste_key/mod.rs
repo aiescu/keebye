@@ -28,9 +28,9 @@ pub(crate) use access::{foreground_pid, scope as insertion_access};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{press_cmd_v, press_key, type_text};
-#[cfg(target_os = "macos")]
 pub(crate) use macos::{prepare_paste, press_key_checked, type_while};
+#[cfg(target_os = "macos")]
+pub use macos::{press_cmd_v, press_key, type_text};
 
 #[cfg(target_os = "windows")]
 mod windows;

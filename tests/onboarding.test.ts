@@ -2779,6 +2779,15 @@ describe("dictation availability during practice", () => {
     expect(document.activeElement).toBe($("#try-field"));
   });
 
+  it("resumes practice when secure input ends without asking for a different key", async () => {
+    await practice();
+    events["dictation-availability"]({ payload: { available: false, reason: "secure_input" } }); await settle();
+    expect($("#try-model").textContent).toMatch(/secure input/i);
+    expect($("#try-recover").hidden).toBe(true);
+    events["dictation-availability"]({ payload: { available: true, reason: "ready" } }); await settle();
+    expect(document.activeElement).toBe($("#try-field"));
+  });
+
   it("keeps keyboard focus in practice if the shortcut action disappears while paused", async () => {
     await practice();
     events["dictation-availability"]({ payload: { available: false, reason: "shortcut" } }); await settle();

@@ -213,7 +213,10 @@ async function refreshReadiness(): Promise<void> {
     ]);
     if (generation !== readinessGeneration) return;
     const ready = availability.available && model.status === "ready";
-    const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating", shortcut: "Dictation shortcut unavailable", busy: "Dictation is busy" };
+    const reasons: Record<string, string> = {
+      signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating",
+      secure_input: "Dictation paused for secure input", shortcut: "Dictation shortcut unavailable", busy: "Dictation is busy",
+    };
     status.textContent = ready ? "Ready to dictate" : !availability.available ? reasons[availability.reason] ?? "Dictation unavailable"
       : model.model === "cloud" && model.status === "error" ? "Cloud unavailable. Choose an on-device engine."
       : model.status === "downloading" ? "Speech model is downloading" : "Set up your speech model";
@@ -224,6 +227,7 @@ async function refreshReadiness(): Promise<void> {
       ready: ["Change hotkey", "settings", "hotkey-group"],
       signed_out: ["Open account", "account", ""],
       disabled: ["Resume dictation", "resume", ""],
+      secure_input: ["Check again", "recheck", ""],
       permissions: ["Review permissions", "account", "permissions-retry"],
       shortcut: ["Choose a shortcut", "settings", "hotkey-group"],
       speech: ["Open speech settings", "settings", "stt-engine"],
@@ -486,6 +490,10 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   });
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-navigate]")) {
     button.addEventListener("click", async () => {
+      if (button.id === "home-status-action" && button.dataset.navigate === "recheck") {
+        await refreshReadiness();
+        return;
+      }
       if (button.id === "home-status-action" && button.dataset.navigate === "resume") {
         if (button.disabled) return;
         button.disabled = true;

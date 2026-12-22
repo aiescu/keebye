@@ -9,6 +9,14 @@ import { uiError } from "./ui-error";
 // The native command accepts only a choice of method and supplies this
 // fixed sample itself. A successful IPC response is not proof of insertion.
 const sample = "Hello from Keebye.";
+const secureHint = "Secure input is on. Leave the password field or close the security prompt to resume.";
+const unavailable: Record<string, string> = {
+  signed_out: "Sign in before trying your shortcut.",
+  disabled: "Resume dictation from Home first.",
+  permissions: "Check microphone and Accessibility permissions.",
+  busy: "Wait for the current dictation to finish.",
+  secure_input: secureHint,
+};
 const el = (id: string) => document.getElementById(id)!;
 const phases: Record<string, string> = {
   recording: "Shortcut detected. Listening…",
@@ -32,6 +40,7 @@ export function wireDictationCheck(settings: () => Settings): void {
   let testing: "paste" | "type" | null = null;
   let recording = false;
   let inserted = false;
+  let secure = false;
 
   function show(message: string, state = "idle") {
     result.textContent = message;
@@ -42,7 +51,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     const busy = testing !== null || recording;
     for (const button of buttons) button.disabled = busy;
     clear.disabled = busy || !field.value;
-    paste.disabled = type.disabled = busy || (!!field.value && field.value !== sample);
+    paste.disabled = type.disabled = busy || secure || (!!field.value && field.value !== sample);
   }
   function reset() {
     ++revision;
@@ -51,7 +60,8 @@ export function wireDictationCheck(settings: () => Settings): void {
     testing = null;
     field.value = "";
     controls();
-    show("Waiting for your shortcut");
+    if (secure) show(secureHint, "warning");
+    else show("Waiting for your shortcut");
   }
   function finish(message: string, state = "warning") {
     ++revision;
@@ -62,6 +72,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     controls();
   }
   function open() {
+    secure = false;
     reset();
     const s = settings();
     const id = revision;
@@ -82,13 +93,8 @@ export function wireDictationCheck(settings: () => Settings): void {
     ]).then(([key, status, scope]) => {
       if (!panel.open || id !== revision) return;
       if (!status.available) {
-        const messages: Record<string, string> = {
-          signed_out: "Sign in before trying your shortcut.",
-          disabled: "Resume dictation from Home first.",
-          permissions: "Check microphone and Accessibility permissions.",
-          busy: "Wait for the current dictation to finish.",
-        };
-        show(messages[status.reason] ?? "Choose a working shortcut in Settings.", "warning");
+        secure = status.reason === "secure_input";
+        finish(unavailable[status.reason] ?? "Choose a working shortcut in Settings.");
       } else if (!hotkeyActive(s, key)) {
         show("The selected shortcut isn’t active. Choose another key.", "warning");
       } else if (scope === "blocked") {
@@ -113,7 +119,7 @@ export function wireDictationCheck(settings: () => Settings): void {
   });
 
   async function check(typing: boolean) {
-    if (!panel.open || windows || testing || recording || (field.value && field.value !== sample)) return;
+    if (!panel.open || windows || testing || recording || secure || (field.value && field.value !== sample)) return;
     const id = ++revision;
     testing = typing ? "type" : "paste";
     field.value = "";
@@ -139,7 +145,7 @@ export function wireDictationCheck(settings: () => Settings): void {
       field.select();
     } else if (recording && field.value.trim()) {
       inserted = true;
-    } else if (!testing && !recording) {
+    } else if (!testing && !recording && !secure) {
       ++revision;
       show(field.value ? "Clear the field to try a sample." : "Waiting for your shortcut");
     }
@@ -148,6 +154,13 @@ export function wireDictationCheck(settings: () => Settings): void {
 
   // Observe the normal pipeline. Opening this panel never starts recording
   // or redirects a user's dictation from another application.
+  void listen<{ available: boolean; reason: string }>("dictation-availability", ({ payload }) => {
+    if (!panel.open) return;
+    if (!secure && payload.reason !== "secure_input") return;
+    secure = payload.reason === "secure_input";
+    if (!payload.available) finish(unavailable[payload.reason] ?? "Check your shortcut in Settings.");
+    else finish(field.value ? "Clear the field to try a sample." : "Waiting for your shortcut", "idle");
+  }).catch(() => {});
   void listen<{ state: string; destination?: string }>("pill-state", ({ payload }) => {
     if (!panel.open || testing) return;
     const phase = payload.state;

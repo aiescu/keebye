@@ -93,6 +93,22 @@ test("the normal pipeline and a focused input are both required for dictation su
   expect(ipc.navigate).toHaveBeenCalledWith("account", "permissions-retry");
 });
 
+test("the test field explains secure input and recovers when the system clears it", async () => {
+  ipc.invoke.mockResolvedValueOnce({ requested: "Fn", armed: "Fn" })
+    .mockResolvedValueOnce({ available: false, reason: "secure_input" });
+  el("home-test").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(el("check-result").textContent).toMatch(/secure input/i);
+  expect(el("check-paste").hasAttribute("disabled")).toBe(true);
+  expect(el("check-done").hasAttribute("disabled")).toBe(false);
+  events["dictation-availability"]({ payload: { available: true, reason: "ready" } });
+  expect(el("check-result").textContent).toBe("Waiting for your shortcut");
+  expect(el("check-paste").hasAttribute("disabled")).toBe(false);
+  expect(document.activeElement).toBe(field);
+  events["dictation-availability"]({ payload: { available: false, reason: "secure_input" } });
+  expect(el("check-result").textContent).toMatch(/secure input/i);
+});
+
 test("a silent listener or a blocked target gets actionable feedback", async () => {
   ipc.invoke.mockResolvedValueOnce({ requested: "Fn", armed: null });
   el("home-test").click();

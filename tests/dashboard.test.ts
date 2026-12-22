@@ -72,6 +72,22 @@ test('a failed shortcut points directly to key selection even when the OS grante
   expect(el('panel-settings').hidden).toBe(false);
   expect(el('hotkey-group').contains(document.activeElement)).toBe(true);
 });
+test('secure input is a temporary pause, not a missing permission or a broken key', async () => {
+  let secure = true;
+  ipc.invoke.mockImplementation(async command => command === 'dictation_availability'
+    ? { available: !secure, reason: secure ? 'secure_input' : 'ready' }
+    : command === 'effective_model_status' ? { status: 'ready' } : []);
+  await boot();
+  expect(el('home-status').textContent).toMatch(/secure input/i);
+  expect(el('home-status').dataset.ready).toBe('false');
+  expect(el('home-status-action').textContent).toBe('Check again');
+  secure = false;
+  el('home-status-action').click();
+  await settle();
+  expect(el('home-status').textContent).toBe('Ready to dictate');
+  expect(el('home-status-action').textContent).toBe('Change hotkey');
+  expect(ipc.invoke).not.toHaveBeenCalledWith('resume_dictation');
+});
 test('a pause can be resumed once from Home without changing the saved hotkey', async () => {
   const started = deferred<void>();
   let paused = true;

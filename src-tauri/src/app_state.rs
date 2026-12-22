@@ -15,8 +15,8 @@
 //!   by the audio callback and re-emits each RMS level as an `audio-level` event.
 //! - **Secure-input poll** (`keebye-secure-poll`): every 5 s checks
 //!   [`focus::secure_input_active`] and, on a rising edge, emits
-//!   `secure-input-active` (the tap goes silent under secure input, so this is
-//!   the only way the user learns why their hotkey stopped working).
+//!   `secure-input-active` to identify the app that paused the shortcut.
+//!   The availability watcher separately reports when it is safe to resume.
 //! - **Hotkey tap** (spawned by [`hotkey_tap::spawn_tap`]): its closure only
 //!   picks the gesture from the held modifiers ([`gesture::select`]) and does
 //!   `cmd_tx.send(WorkerMsg(cmd, gesture, permit))`, keeping the tap thread
@@ -396,6 +396,10 @@ impl AppRecorder {
         if !windows_microphone::available() {
             self.gate.suspend();
             anyhow::bail!("Allow microphone access for desktop apps in Windows Settings.");
+        }
+        if focus::secure_input_active() {
+            self.gate.suspend();
+            anyhow::bail!("Secure input is on. Leave the password field and try again.");
         }
         if let Some((state, kind)) = selection {
             state
@@ -4284,16 +4288,18 @@ mod premerge_state_tests {
     #[test]
     fn availability_reports_each_gate_and_only_ready_is_available() {
         use AvailabilityReason::*;
-        for (auth, enabled, permissions, shortcut, idle, reason) in [
-            (false, true, true, true, true, SignedOut),
-            (true, false, true, true, true, Disabled),
-            (true, true, false, true, true, Permissions),
-            (true, true, false, false, true, Permissions),
-            (true, true, true, false, true, Shortcut),
-            (true, true, true, true, false, Busy),
-            (true, true, true, true, true, Ready),
+        for (auth, enabled, permissions, shortcut, idle, secure, reason) in [
+            (false, true, true, true, true, false, SignedOut),
+            (true, false, true, true, true, false, Disabled),
+            (true, true, false, true, true, false, Permissions),
+            (true, true, false, false, true, false, Permissions),
+            (true, true, true, false, true, false, Shortcut),
+            (true, true, true, true, false, false, Busy),
+            (true, true, true, true, true, true, SecureInput),
+            (true, true, true, true, false, true, SecureInput),
+            (true, true, true, true, true, false, Ready),
         ] {
-            let dto = availability_for(auth, enabled, permissions, shortcut, idle);
+            let dto = availability_for(auth, enabled, permissions, shortcut, idle, secure);
             assert_eq!(dto.available, reason == AvailabilityReason::Ready);
             assert_eq!(dto.reason, reason);
         }
@@ -4559,6 +4565,7 @@ pub enum AvailabilityReason {
     SignedOut,
     Disabled,
     Permissions,
+    SecureInput,
     Shortcut,
     Busy,
 }
@@ -4638,6 +4645,7 @@ impl AppState {
             self.microphone_ok.load(Ordering::Acquire),
             self.permissions_ok(),
             self.admission.state() == "idle",
+            focus::secure_input_active(),
         )
     }
 }
@@ -4648,6 +4656,7 @@ fn availability_for(
     permissions: bool,
     shortcut: bool,
     idle: bool,
+    secure: bool,
 ) -> DictationAvailability {
     let reason = if !auth {
         AvailabilityReason::SignedOut
@@ -4655,6 +4664,8 @@ fn availability_for(
         AvailabilityReason::Disabled
     } else if !permissions {
         AvailabilityReason::Permissions
+    } else if secure {
+        AvailabilityReason::SecureInput
     } else if !shortcut {
         AvailabilityReason::Shortcut
     } else if !idle {
@@ -4703,7 +4714,9 @@ pub(crate) fn watch_availability(app: AppHandle) {
                 if !app.state::<AppState>().auth_ok.load(Ordering::Acquire)
                     || matches!(
                         current.reason,
-                        AvailabilityReason::Permissions | AvailabilityReason::Shortcut
+                        AvailabilityReason::Permissions
+                            | AvailabilityReason::SecureInput
+                            | AvailabilityReason::Shortcut
                     )
                 {
                     app.state::<AppState>().suspend_capture();

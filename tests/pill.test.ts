@@ -72,6 +72,18 @@ test.each(['signed_out', 'permissions', 'disabled', 'shortcut'])(
   },
 );
 
+test('a secure input pause has a readable resting label and hides active previews', async () => {
+  await boot();
+  const secure = { payload: { available: false, reason: 'secure_input' } };
+  events['dictation-availability'](secure);
+  expect(document.querySelector('.label')?.textContent).toMatch(/secure input/i);
+  events['dictation-availability']({ payload: { available: true, reason: 'ready' } });
+  events['pill-state']({ payload: 'recording' });
+  events['live-preview']({ payload: { text: 'Before pause' } });
+  events['dictation-availability'](secure);
+  expect(preview().textContent).toBe('');
+});
+
 test('secure input immediately hides a live preview and busy alone keeps it', async () => {
   await boot();
   events['pill-state']({ payload: 'recording' });

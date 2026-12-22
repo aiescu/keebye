@@ -1406,6 +1406,7 @@ interface Availability { available: boolean; reason: string }
 
 function accessHint(reason: string): string {
   switch (reason) {
+    case "secure_input": return "Secure input is on. Leave the password field or close the security prompt to resume.";
     case "permissions": return isWindows() ? "Allow desktop apps to use your microphone in Windows Settings."
       : "Check microphone and typing permissions before dictating.";
     case "shortcut": return isWindows() ? "Choose another key in the Shortcut step, then try dictating again." : "Keebye couldn’t start the keyboard listener. Review shortcut access and try again.";

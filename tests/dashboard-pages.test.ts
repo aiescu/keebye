@@ -57,7 +57,13 @@ beforeEach(() => {
     tasks_list: () => [],
     auth_open_site: () => undefined,
   };
-  ipc.listen.mockImplementation(async (name: string, callback: any) => { events[name] = callback; return () => {}; });
+  // Home and the open shortcut tester both receive the same native event.
+  ipc.listen.mockImplementation(async (name: string, callback: typeof events[string]) => {
+    const previous = events[name];
+    let active = true;
+    events[name] = event => { previous?.(event); if (active) callback(event); };
+    return () => { active = false; };
+  });
   ipc.emit.mockResolvedValue(undefined);
   ipc.invoke.mockImplementation(async (command: string, args: unknown) => {
     if (!replies[command]) throw `Command ${command} not found`;
