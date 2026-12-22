@@ -3227,6 +3227,27 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn a_paused_translation_keeps_its_source_until_access_is_restored() {
+        let saved = Settings {
+            stt_engine: "canary".into(),
+            stt_language: "ro".into(),
+            translate_to_english: true,
+            ..Settings::default()
+        };
+        let mut stale_selection = saved.clone();
+        stale_selection.stt_language = "en".into();
+        stale_selection.prepare_speech_change(&saved).unwrap();
+        assert!(!stale_selection.translate_to_english);
+        assert!(
+            validate_premium_change(&saved, &stale_selection, Capabilities::default()).is_err()
+        );
+        let mut plain = saved.clone();
+        plain.stt_engine = "parakeet_int8".into();
+        plain.prepare_speech_change(&saved).unwrap();
+        assert!(validate_premium_change(&saved, &plain, Capabilities::default()).is_ok());
+    }
+
+    #[test]
     fn translation_never_routes_to_an_untranslated_engine() {
         let pro = Capabilities::for_status(Some("pro"));
         let free = Capabilities::default();
@@ -4057,6 +4078,9 @@ fn validate_premium_change(
     new: &Settings,
     caps: crate::entitlements::Capabilities,
 ) -> Result<(), String> {
+    if !caps.canary && new.stt_engine == "canary" && new.stt_language != old.stt_language {
+        return Err("Changing the Canary language requires Pro.".into());
+    }
     if new.translate_to_english && !old.translate_to_english && !caps.canary {
         return Err("Translation requires Canary access.".into());
     }
