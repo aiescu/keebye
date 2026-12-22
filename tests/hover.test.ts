@@ -158,6 +158,8 @@ test("it leaves the next control free when another side has room", () => {
   // Nothing is free: the side that covers least, and never the element itself.
   const left = box(290, 300, 100, 30);
   expect(place(target, tipSize, view, 0, undefined, next(below, below, above, right, right, left, left))).toEqual({ x: 350, y: 263 });
+  // In a full bar with tabs below it, the text rather covers a tab than the next buttons of the bar.
+  expect(place(target, tipSize, view, 0, undefined, next(below, below, above, above, right, left))).toEqual({ x: 350, y: 337 });
 });
 test("it goes above when a button waits below, but not for one that is not drawn yet", () => {
   // The text has no size of its own here, so it gets one.

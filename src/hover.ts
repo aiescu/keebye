@@ -39,11 +39,13 @@ export function place(box: DOMRect, tip: { width: number; height: number }, view
   const below = box.bottom + GAP, above = box.top - GAP - tip.height;
   const places = [middle - tip.width / 2, box.left, box.right - tip.width]
     .map(x => inside(x, tip.width, view.width)).flatMap(x => [{ x, y: below }, { x, y: above }]);
-  places.push({ x: box.right + GAP, y }, { x: box.left - GAP - tip.width, y });
+  const sides = [{ x: box.right + GAP, y }, { x: box.left - GAP - tip.width, y }];
   let best: { x: number; y: number } | undefined, least = Infinity;
-  for (const at of places) {
+  for (const at of [...places, ...sides]) {
     if (at.x < EDGE || at.y < EDGE || at.x + tip.width + EDGE > view.width || at.y + tip.height + EDGE > view.height) continue;
     const count = covered({ left: at.x, top: at.y, right: at.x + tip.width, bottom: at.y + tip.height });
+    // The controls beside the element are where the pointer goes next, so a side has to be free.
+    if (count && best && sides.includes(at)) continue;
     if (count < least) { best = at; least = count; }
     if (!count) break;
   }
