@@ -718,6 +718,19 @@ enum Glue {
     Next,
 }
 
+/// Whether nothing in `rest` belongs to the word before it: the command is
+/// over, or an operator, an option or a path under `~` comes next.
+fn word_ends(rest: &[String]) -> bool {
+    let word = |n: usize| rest.get(n).map_or("", String::as_str);
+    match word(0) {
+        "pipe" | "paipe" | "paip" | "semicolon" | "tilde" | "minus" | "dashdash" => true,
+        "and" => word(1) == "and",
+        "double" => word(1) == "ampersand",
+        "greater" | "less" => word(1) == "than",
+        w => spoken_dash(w) || !w.starts_with(|c: char| c.is_alphanumeric() || "_$*".contains(c)),
+    }
+}
+
 /// Turn a spoken command into the command.
 ///
 /// "git push dash dash force dash with dash lease" becomes
@@ -833,8 +846,9 @@ pub fn spoken_shell(text: &str) -> String {
             (c.into(), 1, Glue::Both)
         } else if w == "dot" {
             // "out dot txt" is one name; "find dot git" is a command and a
-            // dotfile; "find dot dash name" is the current directory.
-            let has_next = next.as_deref().is_some_and(|n| n != "dash");
+            // dotfile; "find dot dash name" and "add dot and and" are the
+            // current directory.
+            let has_next = !word_ends(&lower[i + 1..]);
             let in_name = out.len() > 1 || out.last().is_some_and(|t| t.contains('/'));
             (
                 ".".into(),
@@ -1329,6 +1343,27 @@ mod tests {
             "find . -name notes"
         );
         assert_eq!(spoken_shell("ls dot git"), "ls .git");
+    }
+
+    #[test]
+    fn a_dot_before_an_operator_is_this_folder() {
+        for (spoken, command) in [
+            (
+                "git add dot and and git commit dash m quote wip unquote",
+                "git add . && git commit -m \"wip\"",
+            ),
+            ("du dash sh dot pipe sort", "du -sh . | sort"),
+            ("du dash sh dot | sort", "du -sh . | sort"),
+            ("git add dot semicolon git status", "git add . ; git status"),
+            ("ls dot greater than out dot txt", "ls . > out.txt"),
+            ("cp dash r dot tilde slash backup", "cp -r . ~/backup"),
+            ("git add dot dash dash patch", "git add . --patch"),
+            // The same words can still be the rest of a name.
+            ("cat style dot less", "cat style.less"),
+            ("rm star dot log and and ls", "rm *.log && ls"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
     }
 
     #[test]
