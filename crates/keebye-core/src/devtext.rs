@@ -810,6 +810,10 @@ pub fn spoken_shell(text: &str) -> String {
         }
         let starts_command = after_operator || (i > 0 && closes[i - 1]);
 
+        let dashes = match spoken_dash(&w) && next.as_deref().is_some_and(spoken_dash) {
+            true => 2,
+            false => usize::from(w == "dashdash"),
+        };
         let (original, literal) = raw[i];
         let (symbol, used, glue): (String, usize, Glue) = if literal || (in_quote && w != "unquote")
         {
@@ -818,10 +822,17 @@ pub fn spoken_shell(text: &str) -> String {
             (original.to_string(), 1, Glue::None)
         } else if let Some((flag, used)) = heard_long_flag(&lower[i..]) {
             (flag, used, Glue::None)
-        } else if spoken_dash(&w) && next.as_deref().is_some_and(spoken_dash) {
-            ("--".into(), 2, Glue::Next)
-        } else if w == "dashdash" {
-            ("--".into(), 1, Glue::Next)
+        } else if dashes > 0 {
+            // "dash dash dot" and "dash dash dash dash watch": what no option
+            // starts with is what a lone `--` comes before.
+            let rest = &lower[i + dashes..];
+            let alone =
+                word_ends(rest) || matches!(rest[0].as_str(), "dot" | "slash" | "star" | "quote");
+            (
+                "--".into(),
+                dashes,
+                if alone { Glue::None } else { Glue::Next },
+            )
         } else if misheard_dash(&w) && out.last().is_some_and(|t| t.starts_with('-')) && !glue_next
         {
             // "force dez with dez lease": inside a flag, a misheard dash
@@ -1403,6 +1414,27 @@ mod tests {
             // The same words can still be the rest of a name.
             ("cat style dot less", "cat style.less"),
             ("rm star dot log and and ls", "rm *.log && ls"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn two_dashes_stand_alone_before_what_no_option_starts_with() {
+        for (spoken, command) in [
+            ("git checkout dash dash dot", "git checkout -- ."),
+            (
+                "git checkout dash dash dot env dot example",
+                "git checkout -- .env.example",
+            ),
+            ("git add dash dash star dot md", "git add -- *.md"),
+            ("npm test dash dash dash dash watch", "npm test -- --watch"),
+            (
+                "cargo test dashdash dashdash nocapture",
+                "cargo test -- --nocapture",
+            ),
+            ("grep dash dash quote dash x unquote", "grep -- \"dash x\""),
+            ("git push dash dash tags", "git push --tags"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
