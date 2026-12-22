@@ -642,6 +642,10 @@ export function createTasks(apply: Apply) {
       el<HTMLTextAreaElement>("task-text").value = "";
       say(`Started${started?.label ? `: ${started.label}` : ""}. Follow it below.`, false, true, "ok");
       renderProjectOptions();
+      renderCard();
+      // Start is gone with the card, so the keyboard goes on at the link beside the message.
+      const lost = document.activeElement === document.body || document.activeElement === beforeStart;
+      if (lost && el("task-card-body").contains(beforeStart)) el("task-view-tasks").focus({ preventScroll: true });
     } catch (e) {
       if (generation !== cardGeneration) return;
       card.phase = "ready";
@@ -657,9 +661,7 @@ export function createTasks(apply: Apply) {
       if (document.activeElement === beforeStart || document.activeElement === document.body) {
         el("task-status").scrollIntoView?.({ block: "nearest" });
       }
-      return;
     }
-    renderCard();
   }
 
   function answer(): void {
@@ -1061,7 +1063,11 @@ export function createTasks(apply: Apply) {
   async function act(id: string, command: "tasks_respond" | "tasks_cancel", failure: string, args: Record<string, string>): Promise<void> {
     if (!turnedOn() || working.has(id)) return;
     const epoch = accountGeneration;
+    // The pressed control is about to go, so the keyboard waits on the task itself.
+    const pressed = document.activeElement as HTMLElement | null;
+    const role = pressed?.dataset.job === id ? pressed.dataset.role : undefined;
     working.add(id); rowErrors.delete(id); renderJobs();
+    if (role) focusControl(id, "row", { preventScroll: true });
     try {
       const job = await invoke<Job>(command, { jobId: id, ...args });
       if (epoch !== accountGeneration) return;
@@ -1072,6 +1078,10 @@ export function createTasks(apply: Apply) {
       if (epoch !== accountGeneration) return;
       working.delete(id);
       rowErrors.set(id, `${failure}: ${taskError(e)}`);
+      renderJobs();
+      const row = document.activeElement as HTMLElement | null;
+      if (role && row?.dataset.job === id && row.dataset.role === "row") focusControl(id, role, { preventScroll: true });
+      return;
     }
     renderJobs();
   }
@@ -1081,9 +1091,9 @@ export function createTasks(apply: Apply) {
     const busy = working.has(job.id);
     const row = make("li", "task-row");
     row.dataset.state = state;
-    row.dataset.job = job.id;
     row.setAttribute("aria-busy", String(busy));
     const control = <T extends HTMLElement>(node: T, role: string): T => { node.dataset.role = role; node.dataset.job = job.id; return node; };
+    control(row, "row").tabIndex = -1;
     // The agent's words, whole. Long ones scroll in a box the keyboard can reach.
     const message = (name: string, text: string, className = ""): HTMLElement => {
       const node = prose(className, text);
@@ -1378,7 +1388,10 @@ export function createTasks(apply: Apply) {
     el("easy-cancel").addEventListener("click", () => { editing = null; loadEasyForm(null); easyStatus(""); renderEasyControls(); });
 
     el("tasks-refresh").addEventListener("click", () => void refreshJobs(true));
-    el("task-view-tasks").addEventListener("click", () => { el("tasks-list").scrollIntoView?.({ block: "start" }); });
+    el("task-view-tasks").addEventListener("click", () => {
+      el("tasks-list").scrollIntoView?.({ block: "start" });
+      if (jobs?.length) focusControl(jobs[0].id, "row", { preventScroll: true });
+    });
     el("tasks-message-action").addEventListener("click", () => {
       const target = el("tasks-message-action").dataset.target;
       if (target === "retry") void refreshJobs(true);

@@ -944,6 +944,47 @@ test("Cancel asks in the page first and only then sends the job id", async () =>
   vi.unstubAllGlobals();
 });
 
+test("the keyboard stays with a task when the pressed control goes away", async () => {
+  await openTasks(allStates());
+  const answered = () => allStates().map(item => item.id === "needs" ? job("needs", "running") : item);
+  const reply = deferred<Job>(); replies.tasks_respond = () => reply.promise; replies.tasks_list = answered;
+  const field = part("needs", "answer"); field.value = "yes"; field.dispatchEvent(new Event("input", { bubbles: true }));
+  part("needs", "respond").focus(); part("needs", "respond").click(); await settle();
+  expect(document.activeElement).toBe(row("needs"));
+  reply.resolve(job("needs", "running")); await settle();
+  expect(part("needs", "answer")).toBeNull(); expect(document.activeElement).toBe(row("needs"));
+  // A later update rebuilds the rows and keeps it there.
+  replies.tasks_list = () => answered().map(item => ({ ...item, updated_at: "2026-11-23T11:00:00Z" }));
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(document.activeElement).toBe(row("needs"));
+
+  // A refusal gives the keyboard back to the button that was pressed.
+  replies.tasks_cancel = () => { throw "not available"; };
+  part("running", "cancel").click(); part("running", "cancel-confirm").focus(); part("running", "cancel-confirm").click(); await settle();
+  expect(document.activeElement).toBe(part("running", "cancel-confirm"));
+  replies.tasks_cancel = () => job("running", "cancelled");
+  replies.tasks_list = () => answered().map(item => item.id === "running" ? job("running", "cancelled") : item);
+  part("running", "cancel-confirm").click(); await settle();
+  expect(part("running", "cancel-confirm")).toBeNull(); expect(document.activeElement).toBe(row("running"));
+
+  // Someone who has moved on is not pulled back.
+  const late = deferred<Job>(); replies.tasks_cancel = () => late.promise;
+  part("queued", "cancel").click(); part("queued", "cancel-confirm").focus(); part("queued", "cancel-confirm").click();
+  el("task-input").focus();
+  late.reject("not available"); await settle();
+  expect(document.activeElement).toBe(el("task-input"));
+});
+
+test("after Start the keyboard goes on at See tasks, which leads to the new task", async () => {
+  await boot(); await composeFromInput();
+  replies.tasks_list = () => [job("j9", "running")];
+  el("task-start").focus(); el("task-start").click(); await settle();
+  expect(el("task-card-body").hidden).toBe(true);
+  expect(document.activeElement).toBe(el("task-view-tasks"));
+  el("task-view-tasks").click();
+  expect(document.activeElement).toBe(row("j9"));
+});
+
 test("a rejected cancel leaves the task as it was and can be retried", async () => {
   await openTasks(allStates());
   replies.tasks_cancel = () => { throw "not available"; };
