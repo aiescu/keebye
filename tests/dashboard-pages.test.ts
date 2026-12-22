@@ -723,6 +723,8 @@ test("Pro users get the switches, with On/Off and Installed statuses", async () 
   expect(row.querySelector(".int-status")!.textContent).toBe("Off");
   expect(document.querySelector('[data-agent="claude"] .int-status')!.textContent).toBe("Installed");
   expect(document.querySelector('[data-agent="codex"] .int-status')!.textContent).toBe("Not installed");
+  expect([...document.querySelectorAll<HTMLElement>("[data-agent] .int-status")].map(status => status.dataset.hover))
+    .toEqual(["Keebye found this command on your computer", "Keebye did not find this command on your computer"]);
   expect(el("factory-locked").hidden).toBe(true);
 });
 

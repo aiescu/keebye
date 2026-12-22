@@ -72,6 +72,8 @@ export function createIntegrations(openPricing: () => void, openCheck: () => voi
       status.textContent = text;
       status.dataset.state = state;
       status.hidden = text === "";
+      status.dataset.hover = row.dataset.follows ? "Follows the Terminal mode switch above"
+        : !row.dataset.agent ? "" : state === "on" ? "Keebye found this command on your computer" : "Keebye did not find this command on your computer";
     }
     for (const button of document.querySelectorAll(".int-unlock, #factory-unlock")) button.textContent = checkDue ? "Check Pro access" : "Unlock with Pro";
     const banner = document.getElementById("factory-locked");
@@ -100,7 +102,7 @@ export function createIntegrations(openPricing: () => void, openCheck: () => voi
     const copy = make("div", "int-copy");
     copy.append(make("span", "int-title", name));
     row.dataset.kind = kind;
-    const badge = make("span", "pro-badge", "Pro"); badge.hidden = true;
+    const badge = make("span", "pro-badge", "Pro"); badge.hidden = true; badge.dataset.hover = "Part of the paid Pro plan";
     row.append(icon, copy, badge, make("span", "int-status"));
     return row;
   }
