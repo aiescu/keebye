@@ -524,7 +524,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 .hero-shortcut-note { margin: 0; max-width: 22ch; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .locked-note { display: flex; align-items: center; gap: 16px; margin: 0 0 16px; padding: 14px 16px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
 .locked-note div { flex: 1; }
-.locked-note h2 { margin: 0 0 2px; font: 450 20px/1.2 var(--font-display); }
+.locked-note h2 { margin: 0 0 2px; font: 650 20px/1.2 var(--font-display); }
 .locked-note p { margin: 0; color: var(--muted); font-size: 13px; }
 .start-tasks { container-type: inline-size; }
 .start-skeleton { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -534,7 +534,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 .skeleton.short { width: 38%; margin-top: 8px; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 .start-notice { padding: 24px; border: 1px dashed var(--line); border-radius: var(--radius); text-align: center; }
-.start-notice h2 { margin: 0 0 4px; font: 450 21px/1.2 var(--font-display); }
+.start-notice h2 { margin: 0 0 4px; font: 650 21px/1.2 var(--font-display); }
 .start-notice p { margin: 0 auto 14px; max-width: 52ch; color: var(--muted); font-size: 13px; }
 /* One column: write the task full width, check the draft below it, and the
    easy-start buttons last. Never squeezed side by side. */
@@ -594,7 +594,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 
 .jobs { margin-top: 34px; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.section-title { margin: 0; font: 450 24px/1.2 var(--font-display); }
+.section-title { margin: 0; font: 650 24px/1.2 var(--font-display); }
 .tasks-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .task-row { position: relative; padding: 14px 18px; border-radius: var(--radius-lg); border: 1px solid var(--hairline); background: var(--card); }
 .task-row[data-state="running"] { border-color: color-mix(in srgb, var(--state-running) 35%, transparent); }
