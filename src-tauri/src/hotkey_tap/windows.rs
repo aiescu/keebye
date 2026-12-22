@@ -610,11 +610,15 @@ unsafe extern "system" fn tick_timer_proc(_hwnd: HWND, _msg: u32, id: usize, _ti
 }
 
 #[cfg(test)]
+#[path = "windows_speech_route_ci.rs"]
+mod win32_speech_route_ci;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use keebye_core::gesture::{select, Gesture, Modifier};
 
-    fn harness(key: HotKey) -> (HookState, mpsc::Receiver<(Cmd, HeldModifiers)>) {
+    pub(super) fn harness(key: HotKey) -> (HookState, mpsc::Receiver<(Cmd, HeldModifiers)>) {
         let (tx, rx) = mpsc::channel();
         (
             HookState {
@@ -635,7 +639,7 @@ mod tests {
         )
     }
 
-    fn press(hook: &mut HookState, msg: u32, held: &[u16]) -> bool {
+    pub(super) fn press(hook: &mut HookState, msg: u32, held: &[u16]) -> bool {
         let event = KBDLLHOOKSTRUCT {
             vkCode: hook.target_vk,
             ..Default::default()

@@ -4,8 +4,9 @@ use anyhow::{ensure, Result};
 use windows::core::w;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-    ES_AUTOHSCROLL, WINDOW_STYLE, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsWindowVisible, ES_AUTOHSCROLL, WINDOW_STYLE, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
 pub(super) fn require_runner() -> Result<()> {
@@ -82,8 +83,10 @@ impl HiddenEdit {
     }
 
     pub fn text(&self) -> String {
-        let mut buf = [0; 128];
-        // SAFETY: the live, local edit control writes into this bounded buffer.
+        // SAFETY: only this thread writes to the live local edit control.
+        let len = unsafe { GetWindowTextLengthW(self.hwnd) };
+        let mut buf = vec![0; len as usize + 1];
+        // SAFETY: leave room for the full transcript and the terminator.
         let len = unsafe { GetWindowTextW(self.hwnd, &mut buf) };
         String::from_utf16(&buf[..len as usize]).expect("valid synthetic text")
     }
