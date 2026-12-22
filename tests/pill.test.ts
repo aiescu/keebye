@@ -395,6 +395,66 @@ test('a dropped meter or preview registration recovers without blocking the stat
   expect(label()).toBe('Listening 0:00');
 });
 
+test('one minute of parallel download progress updates the pill without rechecking the model on disk', async () => {
+  let speech = { model: 'parakeet_int8', status: 'downloading', pct: 0 };
+  ipc.invoke.mockImplementation(async cmd => cmd === 'effective_model_status' ? speech
+    : cmd === 'pipeline_snapshot' ? { state: 'idle' } : { available: true, reason: 'ready' });
+  await boot();
+  ipc.invoke.mockClear();
+  const progress = (model: string, pct: number) => events['model-progress']({ payload: { model, pct } });
+  for (let tick = 0; tick < 240; tick++) {
+    progress('parakeet_int8', Math.floor(tick / 4));
+    progress('local_llm', 10 + Math.floor(tick / 4));
+    await vi.advanceTimersByTimeAsync(250);
+  }
+  expect(ipc.invoke.mock.calls.length).toBe(0);
+  expect(label()).toContain('59%');
+  progress('parakeet_int8', 100);
+  expect(pill().dataset.rest).toBe('downloading'); // Verification still has to finish.
+  speech = { ...speech, status: 'ready', pct: 100 };
+  events['model-download-done']({ payload: speech });
+  await settle();
+  expect(pill().dataset.rest).toBe('mic');
+});
+
+test('only the effective download updates a resting label and it cannot cover a recording', async () => {
+  let speech = { model: 'canary', status: 'downloading', pct: 19 };
+  ipc.invoke.mockImplementation(async cmd => cmd === 'effective_model_status' ? speech
+    : cmd === 'pipeline_snapshot' ? { state: 'idle' } : { available: true, reason: 'ready' });
+  await boot();
+  state('recording');
+  events['model-progress']({ payload: { model: 'canary', pct: 22 } });
+  expect(label()).toBe('Listening 0:00');
+  state('idle');
+  expect(label()).toContain('22%');
+  speech = { ...speech, model: 'parakeet_int8', pct: 7 };
+  events['auth-state-changed']({ payload: null });
+  await settle();
+  events['model-progress']({ payload: { model: 'canary', pct: 99 } });
+  expect(label()).toContain('7%');
+  speech.pct = 9;
+  events['model-progress']({ payload: { pct: 77 } }); // Old, untagged backends.
+  await settle();
+  expect(label()).toContain('9%');
+});
+
+test('a late status snapshot cannot roll back a newer update for the same download', async () => {
+  const speech = { model: 'canary', status: 'downloading', pct: 10 };
+  ipc.invoke.mockImplementation(async cmd => cmd === 'effective_model_status' ? speech
+    : cmd === 'pipeline_snapshot' ? { state: 'idle' } : { available: true, reason: 'ready' });
+  await boot();
+  let finish!: (value: typeof speech) => void;
+  ipc.invoke.mockReturnValueOnce(new Promise<typeof speech>(resolve => { finish = resolve; }));
+  events['model-status']({ payload: speech });
+  events['model-progress']({ payload: { model: 'canary', pct: 11 } });
+  finish(speech);
+  await settle();
+  expect(label()).toContain('11%');
+  // A retry can legitimately start at a lower percentage.
+  events['model-progress']({ payload: { model: 'canary', pct: 1 } });
+  expect(label()).toContain('1%');
+});
+
 test('model setup completing during listener registration cannot leave a stale progress label', async () => {
   let connect!: () => void;
   const connected = new Promise<void>((resolve) => { connect = resolve; });

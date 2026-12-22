@@ -89,6 +89,8 @@ let pipeline: PipelineState = "idle";
 let destination: Destination | undefined;
 // Distinguish the initial status check from a failed model load.
 let model: ModelStatus | undefined;
+let modelName: string | undefined;
+let progressGeneration = -1;
 let modelAdvice: string | undefined;
 let questionId: number | undefined;
 let availability = { available: false, reason: "Checking dictation…" };
@@ -370,13 +372,33 @@ async function queryModel(): Promise<void> {
     modelAdvice = status.model === "cloud"
       ? "Cloud unavailable. Choose an on-device engine in Settings → Speech."
       : status.reason === "configuration" ? "Check your model and language in Settings → Speech." : undefined;
-    model = status.status; downloadPct = status.pct; refresh();
-  } catch { if (generation === modelGeneration) { modelAdvice = undefined; model = "error"; refresh(); } }
+    // A transfer can advance after the native snapshot was taken.
+    if (modelName !== status.model || progressGeneration !== generation) downloadPct = status.pct;
+    modelName = status.model;
+    model = status.status;
+    refresh();
+  } catch { if (generation === modelGeneration) { modelName = undefined; modelAdvice = undefined; model = "error"; refresh(); } }
 }
+
+// Model availability still comes from native lifecycle snapshots. Progress
+// already carries a model ID and percentage, even during parallel downloads.
+function showProgress({ payload }: { payload: { model?: string; pct: number } }): void {
+  if (payload?.model === "local_llm" || (payload?.model && modelName && payload.model !== modelName)) return;
+  if (!payload?.model || !modelName || model !== "downloading" ||
+      !Number.isInteger(payload.pct) || payload.pct < 0 || payload.pct > 100) {
+    void queryModel();
+    return;
+  }
+  progressGeneration = modelGeneration;
+  if (downloadPct === payload.pct) return;
+  downloadPct = payload.pct;
+  if (pipeline === "idle" && availability.available) refresh();
+}
+
 const modelListening = Promise.all([
   "auth-state-changed", "settings-changed", "model-status",
   "model-progress", "model-download-done", "model-download-error",
-].map((name) => listenWithRecovery(name, queryModel, queryModel)));
+].map((name) => listenWithRecovery(name, name === "model-progress" ? showProgress : queryModel, queryModel)));
 const availabilityListening = listenWithRecovery<{ available: boolean; reason: string }>("dictation-availability", event => {
   ++availabilityGeneration; applyAvailability(event.payload); refresh();
   void queryPipeline();
