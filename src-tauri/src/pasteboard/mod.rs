@@ -11,8 +11,9 @@
 //! - **macOS** ([`macos`]): full `NSPasteboard` multi-item snapshot with a
 //!   per-write UUID ownership tag and `changeCount` guard.
 //! - **Windows** ([`windows`]): each operation holds the clipboard open.
-//!   Check the OS sequence number and contents before restoring text.
-//!   Directed drafts decline a backup that cannot be restored faithfully.
+//!   Check the OS sequence number and contents before restoring anything.
+//!   A snapshot copies every format that is plain memory and says when that
+//!   is not everything. Directed drafts decline all but plain text.
 
 #[cfg(target_os = "macos")]
 mod macos;

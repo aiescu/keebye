@@ -1022,6 +1022,15 @@ impl AppInjector {
                 InjectEvent::Fallback => {
                     let _ = app.emit("inject-fallback", ());
                 }
+                InjectEvent::CopyReplaced => {
+                    let _ = app.emit(
+                        "session-error",
+                        MessagePayload {
+                            message: "Your copied item was replaced. Copy it again if you need it."
+                                .into(),
+                        },
+                    );
+                }
             },
         );
 

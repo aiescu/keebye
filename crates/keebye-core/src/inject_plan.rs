@@ -276,9 +276,23 @@ pub fn plan_injection(target: &FocusInfo, text: &str) -> InjectPlan {
     InjectPlan::PasteWhole
 }
 
+/// Whether `text` can be typed in place of a paste. A line break or a tab is a
+/// key of its own then, which can send a message or leave the field.
+pub fn safe_to_type(text: &str) -> bool {
+    !text.contains(['\n', '\r', '\t'])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_line_is_typed_in_place_of_a_paste() {
+        assert!(safe_to_type("Ne vedem mâine la 10. 🎙"));
+        for text in ["Best wishes,\nAna", "a\r\nb", "a\rb", "name\tcity", "end\n"] {
+            assert!(!safe_to_type(text), "{text:?}");
+        }
+    }
 
     #[test]
     fn every_listed_terminal_is_recognised_and_named_per_platform() {

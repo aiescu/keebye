@@ -35,11 +35,11 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
         let clipboard = Clipboard::open(true)?;
         require_empty(&clipboard)?;
         // A brand new window station can start with a zero sequence.
-        clipboard.replace(Some(Block::text(PRIOR)?))?;
-        clipboard.replace(None)?;
+        clipboard.replace([(UNICODE, Block::text(PRIOR)?)])?;
+        clipboard.replace([])?;
     }
     let empty = prepared()?;
-    ensure!(empty.prior.is_none());
+    ensure!(empty.prior == Some(Vec::new()));
     let session = write_draft(DRAFT, &empty)?;
     ensure!(owns_write(&session));
     ensure!(restore_if_owned(&empty, &session));
@@ -51,7 +51,7 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
     ensure!(exclusion != 0);
     write_tagged(PRIOR)?;
     let snap = prepared()?;
-    ensure!(snap.prior.as_deref() == Some(PRIOR));
+    ensure!(snap.prior == Some(vec![(UNICODE, encode(PRIOR))]));
     let session = write_draft(DRAFT, &snap)?;
     ensure!(owns_write(&session));
     ensure!(unsafe { IsClipboardFormatAvailable(exclusion) }.is_ok());
@@ -78,7 +78,7 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
     .err()
     .context("Expected publication failure")?;
     ensure!(error.to_string() == "injected payload failure");
-    ensure!(prepared()?.prior.as_deref() == Some(PRIOR));
+    ensure!(prepared()?.prior == Some(vec![(UNICODE, encode(PRIOR))]));
     ensure!(unsafe { IsClipboardFormatAvailable(exclusion) }.is_err());
 
     // Preflight must leave the original intact. A different copy must
@@ -126,9 +126,21 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
     {
         let clipboard = Clipboard::open(true)?;
         ensure!(clipboard.text().as_deref() == Some("Another copy"));
-        clipboard.replace(Some(Block::text(DRAFT)?))?;
-        Block::text("synthetic attachment")?.publish(extra)?;
+        clipboard.replace([
+            (UNICODE, Block::text(DRAFT)?),
+            (extra, Block::text("synthetic attachment")?),
+        ])?;
     }
+
+    // An ordinary dictation gives back both formats.
+    let before = generation();
+    let snap = snapshot();
+    ensure!(snap.complete());
+    let session = write_piece("dictated", before, None, Some(&snap))?.context("Copy changed")?;
+    ensure!(read_plain_text().as_deref() == Some("dictated"));
+    ensure!(unsafe { IsClipboardFormatAvailable(extra) }.is_err());
+    ensure!(restore_if_owned(&snap, &session));
+
     let original = sequence();
     ensure!(draft_snapshot().is_none());
     ensure!(write_draft(PRIOR, &stale).is_err());
@@ -137,7 +149,7 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
         let clipboard = Clipboard::open(true)?;
         ensure!(sequence() == original && clipboard.text().as_deref() == Some(DRAFT));
         ensure!(unsafe { GetClipboardData(extra) }.is_ok());
-        clipboard.replace(None)?;
+        clipboard.replace([])?;
     }
     require_empty(&Clipboard::open(false)?)
 }

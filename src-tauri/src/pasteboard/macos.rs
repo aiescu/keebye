@@ -95,6 +95,11 @@ fn same_data(item: &NSPasteboardItem, ty: &str, expected: &[u8]) -> bool {
 }
 
 impl PasteboardSnapshot {
+    /// The ordinary paste path accepts whatever could be read.
+    pub fn complete(&self) -> bool {
+        true
+    }
+
     /// A second generation check alone misses setData:forType: updates.
     /// Compare one representation at a time to avoid a second full snapshot.
     fn matches(&self, pb: &NSPasteboard, expected_count: isize) -> bool {

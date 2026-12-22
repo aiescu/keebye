@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::thread::sleep;
 use std::time::Duration;
 
-use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan, Stop};
+use keebye_core::inject_plan::{plan_injection, safe_to_type, FocusInfo, InjectPlan, Stop};
 
 use crate::paste_key::{prepare_paste, type_while, PasteError};
 use crate::pasteboard::{
@@ -74,6 +74,8 @@ pub enum InjectEvent {
     Fallback,
     /// Clipboard preparation failed; no reliable insertion occurred.
     Failed,
+    /// The text is in, but the item the user had copied could not be saved.
+    CopyReplaced,
 }
 
 /// Execute the insertion plan for `text` into `focus`.
@@ -280,7 +282,7 @@ fn paste_chunked(
 }
 
 fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
-    pieces: impl Iterator<Item = &'a str>,
+    pieces: impl Iterator<Item = &'a str> + Clone,
     restore_clipboard: bool,
     ready: &impl Fn() -> Result<(), Stop>,
     emit: &impl Fn(InjectEvent),
@@ -292,6 +294,16 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
     // A snapshot can materialize large, promised clipboard items.
     let initial = generation();
     let snap = restore_clipboard.then(snapshot);
+    let replaces_copy = snap.as_ref().is_some_and(|snap| !snap.complete());
+    if replaces_copy {
+        // Typing leaves an item alone that could not be put back. This is only
+        // so on Windows, where the front app always gets the keys.
+        let text: String = pieces.clone().collect();
+        if safe_to_type(&text) {
+            drop(lease);
+            return type_out(&text, ready, emit, |go_on| type_while(&text, None, &go_on));
+        }
+    }
     let mut last_session = None;
     let mut pieces = pieces.peekable();
     while let Some(piece) = pieces.next() {
@@ -346,6 +358,9 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
             return outcome;
         }
         last_session = session;
+    }
+    if replaces_copy {
+        emit(InjectEvent::CopyReplaced);
     }
     if let Some((snap, session)) = snap.zip(last_session) {
         spawn_restore(snap, session, lease);

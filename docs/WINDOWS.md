@@ -63,7 +63,9 @@ The optional [Factory preset](voice-tasks.md) uses **Right Ctrl** for ordinary d
 
 The default path sends the Ctrl+V shortcut using its Windows virtual key, even when your keyboard layout does not include a Latin V. Windows checks native password controls, queries UI Automation for password fields and refuses insertion if focus changes during the check. Ordinary dictation can continue using native checks if UI Automation is unavailable. Some custom editors expose incomplete information. Keep private input out of dictation.
 
-Desktop drafts require a writable editor and a restorable clipboard. The Windows clipboard checks the available formats and sequence before replacement. A new copy, even of identical words, cancels restoration. Keebye also checks for new copies before each write and after checking focus, including between chunks of a long terminal paste. Desktop drafts decline rich, ambiguous or oversized clipboard contents. Ordinary paste restores plain text on a best-effort basis. Select typed input if you need to leave a complex clipboard untouched.
+Desktop drafts require a writable editor and a restorable clipboard. The Windows clipboard checks the available formats and sequence before replacement. A new copy, even of identical words, cancels restoration. Keebye also checks for new copies before each write and after checking focus, including between chunks of a long terminal paste. Desktop drafts decline rich, ambiguous or oversized clipboard contents.
+
+Ordinary dictation saves what you had copied, including pictures, files and formatted text, and puts it back after the paste. A live link to an Office document is not saved. Some copies cannot be saved at all, such as mail attachments, anything above 64 MB, or a copy that its app takes too long to deliver. Keebye then types a single line instead of pasting it and leaves the clipboard alone. It still pastes text with line breaks or tabs, and tells you that your copied item was replaced. Select typed input if the clipboard must never be touched.
 
 ## Verification
 

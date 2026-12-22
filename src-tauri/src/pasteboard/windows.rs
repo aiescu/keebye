@@ -3,16 +3,18 @@
 //! in the same scope, even when the previous and current text are identical.
 
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, ensure, Result};
+use keebye_core::windows_clipboard::{formats_to_save, worth_saving};
 use windows::core::w;
 use windows::Win32::Foundation::{
     GetLastError, GlobalFree, SetLastError, ERROR_SUCCESS, HANDLE, HGLOBAL, HWND,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
-    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
@@ -26,17 +28,38 @@ const UNICODE: u32 = CF_UNICODETEXT.0 as u32;
 // A draft needs a restorable backup, so an oversized entry is declined.
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
+/// A format on the clipboard and a copy of its memory.
+type Saved = (u32, Vec<u8>);
+
 pub struct PasteboardSnapshot {
-    prior: Option<String>,
+    // None if the clipboard held something that cannot be put back.
+    prior: Option<Vec<Saved>>,
+    // Read after `prior`: an app may deliver its copy only when it is asked
+    // for it, and Windows counts that as a change.
+    sequence: u32,
     // Only a successful text-only snapshot authorizes a guarded replacement.
-    draft_sequence: Option<u32>,
+    draft: bool,
 }
 
 impl PasteboardSnapshot {
+    /// Whether everything that was copied can be put back.
+    pub fn complete(&self) -> bool {
+        self.prior.is_some()
+    }
+
     fn matches(&self, current: &Self) -> bool {
-        self.draft_sequence.is_some()
-            && self.draft_sequence == current.draft_sequence
+        self.draft
+            && current.draft
+            && self.sequence == current.sequence
             && self.prior == current.prior
+    }
+
+    /// Everything to put back, allocated before the clipboard is emptied.
+    fn blocks(&self) -> Result<Vec<(u32, Block)>> {
+        let prior = self.prior.iter().flatten();
+        prior
+            .map(|(format, bytes)| Ok((*format, Block::new(bytes)?)))
+            .collect()
     }
 }
 
@@ -72,6 +95,11 @@ fn plain_text_only(mut next: impl FnMut(u32) -> Option<u32>) -> Option<bool> {
         previous = format;
     }
     None
+}
+
+fn encode(text: &str) -> Vec<u8> {
+    let units = text.encode_utf16().chain([0]);
+    units.flat_map(u16::to_ne_bytes).collect()
 }
 
 fn decode(units: &[u16]) -> Option<String> {
@@ -176,26 +204,82 @@ impl Clipboard {
             let format = EnumClipboardFormats(previous);
             (format != 0 || GetLastError() == ERROR_SUCCESS).then_some(format)
         })?;
-        let prior = if has_text { Some(self.text()?) } else { None };
+        let prior = if has_text {
+            vec![(UNICODE, encode(&self.text()?))]
+        } else {
+            Vec::new()
+        };
         // A delayed renderer may have changed the sequence during the read.
         (sequence() == before).then_some(PasteboardSnapshot {
-            prior,
-            draft_sequence: Some(before),
+            prior: Some(prior),
+            sequence: before,
+            draft: true,
         })
+    }
+
+    /// Every format on the clipboard. Those that apps register have a name.
+    fn formats(&self) -> Option<Vec<(u32, String)>> {
+        let mut formats = Vec::new();
+        let mut last = 0;
+        loop {
+            // SAFETY: the clipboard is open and the buffer outlives the call.
+            unsafe {
+                SetLastError(ERROR_SUCCESS);
+                last = EnumClipboardFormats(last);
+                if last == 0 {
+                    return (GetLastError() == ERROR_SUCCESS).then_some(formats);
+                }
+                let mut name = [0; 256];
+                let length = GetClipboardFormatNameW(last, &mut name).max(0) as usize;
+                formats.push((last, String::from_utf16_lossy(&name[..length])));
+            }
+        }
+    }
+
+    /// Copy everything that has to be put back later, or nothing at all.
+    fn save(&self) -> Option<Vec<Saved>> {
+        let started = Instant::now();
+        let formats = formats_to_save(&self.formats()?)?;
+        let empty = formats.is_empty();
+        let mut saved = Vec::new();
+        let mut total = 0;
+        for format in formats {
+            // SAFETY: only formats held in global memory are asked for. Windows
+            // owns the block, and it is copied while it is locked.
+            unsafe {
+                // What an app promised and cannot deliver is no loss.
+                let Ok(data) = GetClipboardData(format) else {
+                    continue;
+                };
+                let data = HGLOBAL(data.0);
+                let bytes = GlobalSize(data);
+                total += bytes;
+                if !worth_saving(total, started.elapsed()) {
+                    return None;
+                }
+                if bytes == 0 {
+                    continue;
+                }
+                let ptr = GlobalLock(data).cast::<u8>();
+                if ptr.is_null() {
+                    return None;
+                }
+                saved.push((format, std::slice::from_raw_parts(ptr, bytes).to_vec()));
+                let _ = GlobalUnlock(data);
+            }
+        }
+        (empty || !saved.is_empty()).then_some(saved)
     }
 
     fn owns(&self, session: &WriteSession) -> bool {
         session.matches(sequence, || self.text())
     }
 
-    fn replace(&self, text: Option<Block>) -> Result<()> {
+    fn replace(&self, items: impl IntoIterator<Item = (u32, Block)>) -> Result<()> {
         unsafe {
             EmptyClipboard()?;
         }
-        if let Some(block) = text {
-            block.publish(UNICODE)?;
-        }
-        Ok(())
+        publish(items)
     }
 
     fn finish(mut self, text: &str) -> Result<WriteSession> {
@@ -229,15 +313,18 @@ impl Drop for Block {
 impl Block {
     fn text(text: &str) -> Result<Self> {
         ensure!(!text.contains('\0'), "Clipboard text contains a NUL");
-        let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
-        let bytes = std::mem::size_of_val(&units[..]);
-        ensure!(bytes <= MAX_TEXT_BYTES, "Clipboard text is too large");
-        // SAFETY: the allocation holds the entire slice including its terminator.
+        let bytes = encode(text);
+        ensure!(bytes.len() <= MAX_TEXT_BYTES, "Clipboard text is too large");
+        Self::new(&bytes)
+    }
+
+    fn new(bytes: &[u8]) -> Result<Self> {
+        // SAFETY: the allocation holds the entire slice.
         unsafe {
-            let block = Self(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes)?);
-            let ptr = GlobalLock(block.0).cast::<u16>();
+            let block = Self(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len())?);
+            let ptr = GlobalLock(block.0).cast::<u8>();
             ensure!(!ptr.is_null(), "Could not prepare clipboard data");
-            ptr.copy_from_nonoverlapping(units.as_ptr(), units.len());
+            ptr.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
             let _ = GlobalUnlock(block.0);
             Ok(block)
         }
@@ -254,10 +341,20 @@ impl Block {
     }
 }
 
+/// One format that Windows does not accept must not cost the others.
+fn publish(items: impl IntoIterator<Item = (u32, Block)>) -> Result<()> {
+    let results = items
+        .into_iter()
+        .map(|(format, block)| block.publish(format));
+    results.fold(Ok(()), |all, one| all.and(one))
+}
+
 pub fn snapshot() -> PasteboardSnapshot {
+    let clipboard = Clipboard::open(false).ok();
     PasteboardSnapshot {
-        prior: read_plain_text(),
-        draft_sequence: None,
+        prior: clipboard.as_ref().and_then(Clipboard::save),
+        sequence: sequence(),
+        draft: false,
     }
 }
 
@@ -268,7 +365,7 @@ pub fn draft_snapshot() -> Option<PasteboardSnapshot> {
 pub fn write_tagged(text: &str) -> Result<WriteSession> {
     let data = Block::text(text)?;
     let clipboard = Clipboard::open(true)?;
-    clipboard.replace(Some(data))?;
+    clipboard.replace([(UNICODE, data)])?;
     clipboard.finish(text)
 }
 
@@ -294,10 +391,12 @@ fn write_piece_with(
     initial: u32,
     previous: Option<&WriteSession>,
     backup: Option<&PasteboardSnapshot>,
-    publish: impl FnOnce(Block) -> Result<()>,
+    publish_text: impl FnOnce(Block) -> Result<()>,
 ) -> Result<Option<WriteSession>> {
     let data = Block::text(text)?;
     let clipboard = Clipboard::open(true)?;
+    // The backup is newer than `initial`.
+    let initial = backup.map_or(initial, |snap| snap.sequence);
     let current = match previous {
         Some(session) => clipboard.owns(session),
         None => initial != 0 && sequence() == initial,
@@ -307,16 +406,11 @@ fn write_piece_with(
     }
     // Prepare the backup before EmptyClipboard. Nothing else can open it
     // between our generation check and this publication or rollback.
-    let prior = backup
-        .and_then(|s| s.prior.as_deref())
-        .map(Block::text)
-        .transpose()?;
+    let prior = backup.map(|snap| snap.blocks()).transpose()?;
     // SAFETY: this thread holds the clipboard open with a valid owner window.
     unsafe { EmptyClipboard()? };
-    if let Err(error) = publish(data) {
-        if let Some(prior) = prior {
-            prior.publish(UNICODE)?;
-        }
+    if let Err(error) = publish_text(data) {
+        publish(prior.into_iter().flatten())?;
         return Err(error);
     }
     clipboard.finish(text).map(Some)
@@ -335,7 +429,7 @@ fn write_draft_with(
 ) -> Result<WriteSession> {
     // Preallocate everything before emptying the clipboard, including rollback.
     let data = Block::text(text)?;
-    let backup = snap.prior.as_deref().map(Block::text).transpose()?;
+    let backup = snap.blocks()?;
     let marker = Block::text("1")?;
     let private =
         unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
@@ -345,8 +439,7 @@ fn write_draft_with(
     );
     let clipboard = Clipboard::open(true)?;
     ensure!(
-        snap.draft_sequence == Some(sequence())
-            && clipboard.draft().is_some_and(|now| snap.matches(&now)),
+        snap.sequence == sequence() && clipboard.draft().is_some_and(|now| snap.matches(&now)),
         "Clipboard changed"
     );
     unsafe {
@@ -365,13 +458,16 @@ pub fn owns_write(session: &WriteSession) -> bool {
 }
 
 pub fn restore_if_owned(snap: &PasteboardSnapshot, session: &WriteSession) -> bool {
-    let Ok(data) = snap.prior.as_deref().map(Block::text).transpose() else {
+    if !snap.complete() {
+        return false;
+    }
+    let Ok(prior) = snap.blocks() else {
         return false;
     };
     let Ok(clipboard) = Clipboard::open(true) else {
         return false;
     };
-    clipboard.owns(session) && clipboard.replace(data).is_ok()
+    clipboard.owns(session) && clipboard.replace(prior).is_ok()
 }
 
 pub fn set_plain_text(text: &str) {
@@ -438,9 +534,15 @@ mod tests {
 
     #[test]
     fn a_draft_snapshot_requires_matching_contents_and_sequence() {
-        let snapshot = |sequence, prior: Option<&str>| PasteboardSnapshot {
-            draft_sequence: sequence,
-            prior: prior.map(str::to_owned),
+        let snapshot = |sequence: Option<u32>, prior: Option<&str>| PasteboardSnapshot {
+            draft: sequence.is_some(),
+            sequence: sequence.unwrap_or_default(),
+            prior: Some(
+                prior
+                    .map(|text| (UNICODE, encode(text)))
+                    .into_iter()
+                    .collect(),
+            ),
         };
         let old = snapshot(Some(5), Some("A"));
         assert!(old.matches(&snapshot(Some(5), Some("A"))));

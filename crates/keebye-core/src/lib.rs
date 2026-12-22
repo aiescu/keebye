@@ -28,3 +28,4 @@ pub mod task_routing;
 pub mod tasks;
 pub mod vad;
 pub mod voice_command;
+pub mod windows_clipboard;
