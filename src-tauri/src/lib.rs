@@ -254,6 +254,7 @@ pub fn run() {
             factory_terminals::terminals_restart,
             factory_terminals::terminals_close,
             factory_terminals::terminals_focus,
+            factory_terminals::terminals_overview,
             factory_terminals::terminals_projects,
             factory_terminals::terminals_choose_project,
             factory_terminals::terminals_agents,

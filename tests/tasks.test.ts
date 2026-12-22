@@ -844,6 +844,7 @@ test("the list shows all six states in words, with what each one needs", async (
   for (const id of ["queued", "running", "done", "failed", "cancelled"]) expect(part(id, "answer")).toBeNull();
   expect(el("tasks-message").hidden).toBe(true); expect(el("tasks-list").getAttribute("aria-busy")).toBe("false");
   expect(el("tasks-badge").hidden).toBe(false); expect(el("tasks-badge").textContent).toBe("1"); expect(el("tasks-badge").title).toBe("1 task needs you");
+  expect(el("tab-factory").dataset.hover).toBe("Coding tasks: 2 running, 1 needs you.");
   vi.useRealTimers();
 });
 
@@ -924,6 +925,7 @@ test("answering a task that needs you sends the job id and the text", async () =
   expect(calls("tasks_respond")).toEqual([{ jobId: "needs", text: "yes, custom ones too" }]);
   expect(row("needs").querySelector(".state-pill")!.textContent).toBe("Running");
   expect(part("needs", "answer")).toBeNull(); expect(el("tasks-badge").hidden).toBe(true);
+  expect(el("tab-factory").dataset.hover).toBe("Coding tasks: 3 running.");
 });
 
 test("a task that can only read says so where it waits for an answer", async () => {

@@ -89,6 +89,17 @@ function renderSpeechRoute(): void {
     ? label.replace(" → ", " to ") + ". " + detail + ". Open Speech settings." : "Speech settings");
 }
 
+interface TerminalsOverview { open: number; needsYou: number; waiting: number }
+
+/** What goes on in the terminals, for the buttons that open their window. */
+function terminalsNow({ open, needsYou, waiting }: TerminalsOverview): string {
+  if (!open) return "Opens the window for your terminals";
+  const parts = [open === 1 ? "1 terminal is open" : `${open} terminals are open`];
+  if (needsYou) parts.push(needsYou === 1 ? "1 needs you" : `${needsYou} need you`);
+  if (waiting) parts.push(waiting === 1 ? "1 waits for a usage limit" : `${waiting} wait for a usage limit`);
+  return parts.join(", ") + ".";
+}
+
 export function renderHomeSettings(settings: Settings, failed: boolean): void {
   ++summaryGeneration;
   savedSpeech = !failed && typeof settings.translate_to_english === "boolean" ? {
@@ -586,9 +597,13 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
       event.preventDefault(); select(index); tabs[index].focus();
     });
   });
-  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-open-terminals]")) {
+  const openTerminals = [...document.querySelectorAll<HTMLButtonElement>("[data-open-terminals]")];
+  for (const button of openTerminals) {
     button.addEventListener("click", () => { void invoke("open_terminals").catch(() => reportError("Could not open the terminals. Try again.")); });
   }
+  const sayTerminals = (now: TerminalsOverview) => { for (const button of openTerminals) button.dataset.hover = terminalsNow(now); };
+  void listen<TerminalsOverview>("terminals-overview", event => sayTerminals(event.payload)).catch(() => {})
+    .then(() => invoke<TerminalsOverview>("terminals_overview")).then(sayTerminals).catch(() => {});
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-navigate]")) {
     button.addEventListener("click", async event => {
       // Once Resume has worked, the same button opens Settings. A double click is still only for Resume.

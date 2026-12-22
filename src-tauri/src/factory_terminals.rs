@@ -107,6 +107,17 @@ pub struct Terminal {
     pub log: Vec<LogEntry>,
 }
 
+/// What goes on in the terminals, in numbers, for the tray and the dashboard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    pub open: usize,
+    /// Terminals with a question or a text that was not sent.
+    pub needs_you: usize,
+    /// For a usage limit to reset.
+    pub waiting: usize,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenRequest {
@@ -200,9 +211,13 @@ impl Terminals {
         self.list().open.clone()
     }
 
-    /// How many wait for the person.
-    fn waiting(&self) -> usize {
-        self.all().iter().filter(|live| live.needs_person()).count()
+    fn overview(&self) -> Overview {
+        let all = self.all();
+        Overview {
+            open: all.len(),
+            needs_you: all.iter().filter(|live| live.needs_person()).count(),
+            waiting: all.iter().filter(|live| live.waits()).count(),
+        }
     }
 
     /// The terminals that quitting would interrupt.
@@ -353,13 +368,31 @@ impl Page for TerminalsWindow {
         // Nobody holds a terminal while telling this, so all can be asked.
         let app = self.0.clone();
         let _ = self.0.run_on_main_thread(move || {
-            let waiting = TERMINALS.get().map_or(0, |terminals| terminals.waiting());
-            crate::tray::set_terminals_waiting(&app, waiting);
+            let overview = overview();
+            crate::tray::set_terminals_waiting(&app, overview.needs_you);
+            let _ = app.emit_to(crate::windows::SETTINGS, "terminals-overview", overview);
         });
     }
 }
 
 static TERMINALS: OnceLock<Arc<Terminals>> = OnceLock::new();
+
+fn overview() -> Overview {
+    TERMINALS
+        .get()
+        .map_or_else(Overview::default, |terminals| terminals.overview())
+}
+
+/// What the dashboard says about the terminals when its window opens.
+#[tauri::command]
+pub fn terminals_overview(webview: tauri::Webview) -> Result<Overview, String> {
+    crate::windows::only_from(
+        webview.label(),
+        crate::windows::SETTINGS,
+        "Only the dashboard can ask for this",
+    )?;
+    Ok(overview())
+}
 
 fn terminals(app: &AppHandle) -> &'static Arc<Terminals> {
     TERMINALS.get_or_init(|| {

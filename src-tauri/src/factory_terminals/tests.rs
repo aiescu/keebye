@@ -891,7 +891,12 @@ fn a_question_is_the_persons_to_answer() {
     desk.until_text(&id, "Esc to cancel");
     desk.look(Duration::from_secs(8));
     assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
-    assert_eq!(desk.terminals.waiting(), 1);
+    let overview = Overview {
+        open: 1,
+        needs_you: 1,
+        waiting: 0,
+    };
+    assert_eq!(desk.terminals.overview(), overview);
     let delivery = desk.terminals.send(std::slice::from_ref(&id), "Other");
     assert_eq!(delivery.skipped, std::slice::from_ref(&id));
     std::thread::sleep(Duration::from_millis(100));
