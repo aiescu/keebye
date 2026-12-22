@@ -524,8 +524,8 @@ test("closing the window tells once that the terminals go on", async () => {
   expect(bridge.window.close).toHaveBeenCalledTimes(2);
 });
 
-async function chooseQuit(working: number, waiting = 0) {
-  app.quitQuestion = { working, waiting };
+async function chooseQuit(working: number, waiting = 0, tasks = 0) {
+  app.quitQuestion = { working, waiting, tasks };
   bridge.listeners.get("terminals-quit")!({ payload: undefined });
   await settle(50);
 }
@@ -555,7 +555,7 @@ test("Quit Keebye asks first while a terminal works, and Cancel keeps everything
 
 test("a window that opens for the question shows it, and one that opens later does not", async () => {
   app.add();
-  app.quitQuestion = { working: 1, waiting: 0 };
+  app.quitQuestion = { working: 1, waiting: 0, tasks: 0 };
   await start();
   expect($<HTMLDialogElement>("#quit-dialog").open).toBe(true);
   expect($("#quit-text").textContent).toBe("1 terminal is still running. Quitting ends it.");
@@ -564,10 +564,14 @@ test("a window that opens for the question shows it, and one that opens later do
   expect($<HTMLDialogElement>("#quit-dialog").open).toBe(false);
 });
 
-test("the question says which terminals wait for a usage limit", () => {
-  expect(quitText({ working: 1, waiting: 1 })).toBe("1 terminal is still running and 1 waits for its usage limit. Quitting ends them.");
-  expect(quitText({ working: 3, waiting: 2 })).toBe("3 terminals are still running and 2 wait for their usage limit. Quitting ends them.");
-  expect(quitText({ working: 0, waiting: 1 })).toBe("1 terminal waits for its usage limit. Quitting ends it.");
+test("the question names the terminals that wait for a usage limit and the open coding tasks", () => {
+  const text = (working: number, waiting: number, tasks = 0) => quitText({ working, waiting, tasks });
+  expect(text(1, 1)).toBe("1 terminal is still running and 1 waits for its usage limit. Quitting ends them.");
+  expect(text(3, 2)).toBe("3 terminals are still running and 2 wait for their usage limit. Quitting ends them.");
+  expect(text(0, 1)).toBe("1 terminal waits for its usage limit. Quitting ends it.");
+  expect(text(0, 0, 1)).toBe("1 coding task is not finished. Quitting ends it.");
+  expect(text(2, 0, 2)).toBe("2 terminals are still running and 2 coding tasks are not finished. Quitting ends them.");
+  expect(text(1, 1, 1)).toBe("1 terminal is still running, 1 waits for its usage limit and 1 coding task is not finished. Quitting ends them.");
 });
 
 test("a failed quit is told", async () => {

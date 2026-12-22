@@ -119,7 +119,7 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateDto, String> {
 /// terminal would end halfway.
 /// On macOS the update applies at the next launch.
 pub(crate) fn spare_tasks(installer_closes_keebye: bool) -> Result<(), String> {
-    if installer_closes_keebye && crate::local_agents::any_open() {
+    if installer_closes_keebye && crate::local_agents::open_tasks() > 0 {
         return Err("A coding task is still open, and Keebye closes to install the update. Finish or cancel the task first".into());
     }
     if installer_closes_keebye && crate::factory_terminals::any_running() {

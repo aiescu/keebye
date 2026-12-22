@@ -60,7 +60,7 @@ Keebye stops waiting and tells you why when:
 - the limit comes back 3 times in a row with nothing done in between, or 12 times when the agent gave no time
 - it has continued the task 20 times
 
-While such a task works, or waits for up to 12 hours, Keebye keeps the computer from going to sleep by itself. Before a longer wait, such as for a weekly limit, it may sleep. Closing the lid or choosing Sleep puts it to sleep at any time. The task goes on after you wake it. Turning Factory off, signing out or quitting Keebye ends the wait.
+While such a task works, or waits for up to 12 hours, Keebye keeps the computer from going to sleep by itself. Before a longer wait, such as for a weekly limit, it may sleep. Closing the lid or choosing Sleep puts it to sleep at any time. The task goes on after you wake it. Turning Factory off, signing out or quitting Keebye ends the wait. **Quit Keebye** in the menu asks first.
 
 If the other agent is installed too, **Continue with Codex** or **Continue with Claude Code** drafts the task for it, with a note to look at the current state first. You review and start that draft. Starting it stops the task that waits.
 

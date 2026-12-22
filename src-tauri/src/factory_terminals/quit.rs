@@ -1,7 +1,7 @@
-//! The question before Keebye quits while a terminal still works.
+//! The question before Keebye quits while a terminal or a coding task still works.
 //!
 //! Only "Quit Keebye" in the menus asks. When the person logs out, the computer
-//! shuts down or an update restarts the app, the terminals end without it.
+//! shuts down or an update restarts the app, all of them end without it.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -14,12 +14,15 @@ use super::{admit, TERMINALS, WINDOW};
 /// A held or doubled key repeats faster than this. That is no answer.
 const REPEATS: Duration = Duration::from_millis(600);
 
-/// How many terminals quitting would interrupt.
+/// What quitting would interrupt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AtWork {
+    /// Terminals.
     pub working: usize,
-    /// For a usage limit to reset.
+    /// Terminals that wait for a usage limit to reset.
     pub waiting: usize,
+    /// Coding tasks that run, wait or have a question.
+    pub tasks: usize,
 }
 
 /// The question on the screen, and when Quit was last chosen.
@@ -52,9 +55,10 @@ fn step(open: &mut Open, at_work: AtWork, now: Instant) -> Step {
 
 /// "Quit Keebye" in the tray or in the Mac's menu bar.
 pub(crate) fn quit(app: &AppHandle) {
-    let at_work = TERMINALS
+    let mut at_work = TERMINALS
         .get()
         .map_or_else(AtWork::default, |t| t.at_work());
+    at_work.tasks = crate::local_agents::open_tasks();
     let step = step(&mut question(), at_work, Instant::now());
     match step {
         Step::Quit => app.exit(0),
@@ -95,6 +99,7 @@ mod tests {
     const ONE: AtWork = AtWork {
         working: 1,
         waiting: 0,
+        tasks: 0,
     };
 
     #[test]
@@ -118,6 +123,15 @@ mod tests {
             let now = start + Duration::from_millis(ms);
             assert_eq!(step(&mut open, ONE, now), Step::Nothing, "{ms}");
         }
+    }
+
+    #[test]
+    fn a_coding_task_alone_is_asked_about() {
+        let task = AtWork {
+            tasks: 1,
+            ..AtWork::default()
+        };
+        assert_eq!(step(&mut None, task, Instant::now()), Step::Ask);
     }
 
     #[test]

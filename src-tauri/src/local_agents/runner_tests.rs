@@ -213,9 +213,11 @@ fn an_update_that_closes_keebye_waits_until_no_task_is_open() {
     let who = sandbox.scope;
     let draft = sandbox.compose("Fix this", "auto", false);
     assert!(spare_tasks(true).is_ok(), "a draft is not a task yet");
+    assert_eq!(open_tasks(), 0);
     let id = reserve(who, sandbox.request(&draft)).unwrap().id;
     for state in [JobState::Running, JobState::NeedsYou] {
         store().runs[0].job.state = state;
+        assert_eq!(open_tasks(), 1);
         assert!(spare_tasks(true).unwrap_err().contains("coding task"));
         assert!(spare_tasks(false).is_ok(), "a Mac keeps the task running");
     }

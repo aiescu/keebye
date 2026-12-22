@@ -496,7 +496,11 @@ fn the_program_in_front_is_the_one_the_shell_runs() {
 fn quitting_interrupts_agents_and_shells_that_run_something() {
     let desk = Desk::new();
     let at_work = |working, waiting| {
-        let expected = quit::AtWork { working, waiting };
+        let expected = quit::AtWork {
+            working,
+            waiting,
+            tasks: 0,
+        };
         for _ in 0..100 {
             if desk.terminals.at_work() == expected {
                 return;
@@ -724,6 +728,7 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
     let at_work = quit::AtWork {
         working: 0,
         waiting: 1,
+        tasks: 0,
     };
     assert_eq!(desk.terminals.at_work(), at_work);
     // As for a task: not through the rest of a week.

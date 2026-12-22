@@ -1558,9 +1558,11 @@ pub fn jobs(scope: Scope) -> Vec<Job> {
         .collect()
 }
 
-/// Whether a task is running or waits for an answer. Both end with Keebye.
-pub fn any_open() -> bool {
-    store().runs.iter().any(|r| r.job.state.is_active())
+/// How many tasks run or wait for something. All of them end with Keebye.
+pub fn open_tasks() -> usize {
+    let store = store();
+    let open = store.runs.iter().filter(|r| r.job.state.is_active());
+    open.count()
 }
 
 fn job(scope: Scope, job_id: &str) -> Result<Job, String> {

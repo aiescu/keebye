@@ -206,13 +206,14 @@ impl Terminals {
         self.all().iter().filter(|live| live.needs_person()).count()
     }
 
-    /// What quitting would interrupt.
+    /// The terminals that quitting would interrupt.
     fn at_work(&self) -> quit::AtWork {
         let all = self.all();
         let (waiting, others): (Vec<_>, Vec<_>) = all.iter().partition(|live| live.waits());
         quit::AtWork {
             working: others.iter().filter(|live| live.busy()).count(),
             waiting: waiting.len(),
+            tasks: 0,
         }
     }
 

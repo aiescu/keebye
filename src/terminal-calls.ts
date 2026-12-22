@@ -9,7 +9,7 @@ export interface Project { id: string; name: string; detail: string }
 export interface Agents { claude: boolean; codex: boolean; blocked: string | null }
 export interface OpenRequest { agent: Agent; project: string; access: Access; prompt?: string; cols: number; rows: number }
 /** What quitting Keebye would end. `waiting` terminals wait for a usage limit. */
-export interface AtWork { working: number; waiting: number }
+export interface AtWork { working: number; waiting: number; tasks: number }
 export interface Size { cols: number; rows: number }
 
 export const calls = {
