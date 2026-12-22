@@ -35,7 +35,10 @@ const KEYCHAIN_ACCOUNT: &str = "auth";
 const STATE_TTL: Duration = Duration::from_secs(300);
 /// Consider the stored token unusable this close to its expiry.
 const EXPIRY_SLACK_MS: i64 = 60_000;
-/// Refresh the token once it is within this window of expiring.
+/// Renew the token after a day, so the days a computer spends asleep, off or
+/// offline cannot run the session out.
+const RENEW_AFTER_MS: i64 = 86_400_000;
+/// This close to expiring, a renewal no longer waits for the next plan check.
 const REFRESH_AHEAD_MS: i64 = 3_600_000;
 /// Background tick; the profile (plan) re-fetch runs every tenth tick (~10 min).
 const TICK: Duration = Duration::from_secs(60);
@@ -135,6 +138,10 @@ struct StoredSession {
     premium_verified_at_ms: Option<i64>,
     token: String,
     expires_at_ms: i64,
+    /// When the token arrived, by this computer's clock. Only sessions stored
+    /// by older builds lack it.
+    #[serde(default)]
+    received_at_ms: Option<i64>,
     #[serde(default)]
     entitlement: Option<Entitlement>,
     #[serde(default)]
@@ -176,6 +183,66 @@ fn session_usable(s: &StoredSession) -> bool {
 
 fn needs_refresh(expires_at_ms: i64, now_ms: i64) -> bool {
     expires_at_ms <= now_ms + REFRESH_AHEAD_MS
+}
+
+/// Whether the token has used up a day of its lifetime, or half of a lifetime
+/// shorter than two days.
+///
+/// The lifetime is the difference between two server times. The age is measured
+/// on this computer's clock alone, so a clock that is set wrong neither hides a
+/// renewal nor repeats it. A session from an older build counts from its issue
+/// time until the first renewal. With neither time, only the last hour counts.
+fn renewal_due(session: &StoredSession, now_ms: i64) -> bool {
+    let issued_at_ms = issued_at_ms(&session.token);
+    let Some(since) = session.received_at_ms.or(issued_at_ms) else {
+        return needs_refresh(session.expires_at_ms, now_ms);
+    };
+    let half_life = session
+        .expires_at_ms
+        .saturating_sub(issued_at_ms.unwrap_or(since))
+        / 2;
+    let wait = if half_life > 0 {
+        half_life.min(RENEW_AFTER_MS)
+    } else {
+        RENEW_AFTER_MS
+    };
+    // A clock that has since been set back counts like one that moved on.
+    now_ms.abs_diff(since) >= wait.unsigned_abs()
+}
+
+/// A due renewal that cannot wait for the next plan check.
+fn renewal_urgent(session: &StoredSession, now_ms: i64) -> bool {
+    needs_refresh(session.expires_at_ms, now_ms) && renewal_due(session, now_ms)
+}
+
+/// When the server issued a token: `iat`, in epoch seconds, from the JWT
+/// payload. Read only to time the renewal. The server judges the signature.
+fn issued_at_ms(token: &str) -> Option<i64> {
+    let payload = base64url(token.split('.').nth(1)?)?;
+    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    claims.get("iat")?.as_i64()?.checked_mul(1000)
+}
+
+fn base64url(text: &str) -> Option<Vec<u8>> {
+    let (mut bits, mut held) = (0u32, 0u32);
+    let mut bytes = Vec::with_capacity(text.len() * 3 / 4);
+    for digit in text.bytes() {
+        let value = match digit {
+            b'A'..=b'Z' => digit - b'A',
+            b'a'..=b'z' => digit - b'a' + 26,
+            b'0'..=b'9' => digit - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(value);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            bytes.push((bits >> held) as u8);
+        }
+    }
+    Some(bytes)
 }
 
 /// Payload of `auth-state-changed` and return of `auth_get_state`.
@@ -609,10 +676,10 @@ impl AuthState {
         let Some((_flight, generation, session)) = self.background_snapshot() else {
             return false;
         };
-        let result = if !self.is_authenticated() || needs_refresh(session.expires_at_ms, now_ms()) {
+        let result = if !self.is_authenticated() || renewal_urgent(&session, now_ms()) {
             recovered_session(base, session).await
         } else {
-            profiled_session(base, session).await
+            checked_session(base, session).await
         };
         self.finish_request(generation, result, persist)
     }
@@ -957,6 +1024,7 @@ async fn refresh_token_at(base: &str, token: &str) -> Result<StoredSession, Auth
         premium_verified_at_ms: None,
         token: token.into(),
         expires_at_ms,
+        received_at_ms: Some(now_ms()),
         entitlement: None,
         user: None,
     })
@@ -1092,6 +1160,7 @@ pub fn handle_deep_link(app: &AppHandle, raw: &str) {
                     premium_verified_at_ms: None,
                     token: callback.token,
                     expires_at_ms,
+                    received_at_ms: Some(now_ms()),
                     entitlement,
                     user: Some(user),
                 };
@@ -1397,10 +1466,10 @@ pub fn start(app: &AppHandle) {
             });
         }
     } else if stored.is_some() {
-        // A stored-but-expired token: show login now, but try a refresh in
-        // the background; on a transient failure the session is kept and the
-        // upkeep loop keeps retrying (offline grace) — the user signs in
-        // automatically once the backend is reachable again.
+        // A stored token that has expired by this computer's clock: show login
+        // now and still try to renew it, since the clock may be wrong. The
+        // server refuses a token that really has expired, and that needs a new
+        // sign-in. While it cannot be reached, the upkeep loop keeps asking.
         let task_app = app.clone();
         tauri::async_runtime::spawn(async move {
             sync_background(&task_app).await;
@@ -1426,6 +1495,23 @@ async fn recovered_session(base: &str, session: StoredSession) -> Result<StoredS
         Err(AuthError::Transient(_)) => {}
     }
     Ok(refreshed)
+}
+
+/// Re-read the plan, then renew the token if it is due. The server has just
+/// accepted the current token, so a renewal that fails for any reason leaves it
+/// in place, and the next plan check tries again.
+async fn checked_session(base: &str, session: StoredSession) -> Result<StoredSession, AuthError> {
+    let session = profiled_session(base, session).await?;
+    if !renewal_due(&session, now_ms()) {
+        return Ok(session);
+    }
+    match refreshed_session(base, session.clone()).await {
+        Ok(renewed) => Ok(renewed),
+        Err(e) => {
+            eprintln!("keebye: session renewal deferred: {e:?}");
+            Ok(session)
+        }
+    }
 }
 
 async fn refreshed_session(base: &str, session: StoredSession) -> Result<StoredSession, AuthError> {
@@ -1483,8 +1569,8 @@ fn enforce_entitlement(app: &AppHandle) {
     }
 }
 
-/// Minute tick: refresh the token ahead of expiry; re-fetch the profile (plan
-/// changes) every ~10 minutes.
+/// Minute tick: every ~10 minutes re-fetch the profile (plan changes) and renew
+/// a token that is due. Close to its expiry, try the renewal every minute.
 fn spawn_upkeep(app: AppHandle) {
     if dev_bypass() {
         return;
@@ -1500,7 +1586,7 @@ fn spawn_upkeep(app: AppHandle) {
                 continue;
             };
             if !app.state::<AuthState>().is_authenticated()
-                || needs_refresh(session.expires_at_ms, now_ms())
+                || renewal_urgent(&session, now_ms())
                 || ticks % PROFILE_REFRESH_TICKS == 0
             {
                 sync_background(&app).await;
@@ -2018,6 +2104,7 @@ mod tests {
             premium_verified_at_ms: None,
             token: "a.b.c".into(),
             expires_at_ms: 123,
+            received_at_ms: None,
             user: None,
             entitlement: Some(Entitlement {
                 app: Some("keebye".into()),
@@ -2185,6 +2272,7 @@ mod tests {
             premium_verified_at_ms: Some(now_ms()),
             token: "old.jwt.signature".into(),
             expires_at_ms: 1,
+            received_at_ms: None,
             user: Some(UserProfile {
                 id: None,
                 email: "old@example.test".into(),
@@ -2367,6 +2455,7 @@ mod tests {
             premium_verified_at_ms: None,
             token: "old.jwt.signature".into(),
             expires_at_ms,
+            received_at_ms: Some(now_ms()),
             user: Some(user),
             entitlement,
         };
@@ -2503,6 +2592,7 @@ mod tests {
                                     premium_verified_at_ms: None,
                                     token: "old.jwt.signature".into(),
                                     expires_at_ms,
+                                    received_at_ms: Some(now_ms()),
                                     user: Some(user),
                                     entitlement,
                                 },
@@ -2740,6 +2830,132 @@ mod tests {
         server.join().unwrap();
     }
 
+    /// Signed in two days ago with a seven-day token.
+    fn two_day_old_session() -> StoredSession {
+        StoredSession {
+            received_at_ms: Some(now_ms() - 2 * DAY_MS),
+            expires_at_ms: now_ms() + 5 * DAY_MS,
+            ..cached_session()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_two_day_old_session_is_renewed_once_with_the_plan_check() {
+        let state = bare_state();
+        state.install(0, two_day_old_session(), true, |_| Ok(()));
+        let epoch = state.task_session_epoch();
+        assert!(epoch.is_some());
+        let profile = r#"{"user":{"email":"old@example.test","plan":"pro"},"entitlement":{"app":"keebye","status":"free"}}"#;
+        let (base, _, release, server) = mock_http_sequence(vec![
+            (200, profile, "GET /api/user/me "),
+            (
+                200,
+                r#"{"token":"new.jwt.signature","expiresAt":9999999999999}"#,
+                "POST /api/geekbye/auth/refresh ",
+            ),
+            (200, profile, "GET /api/user/me "),
+        ]);
+        release.send(()).unwrap();
+        let mut writes = 0;
+        assert!(
+            state
+                .sync_background(&base, |_| {
+                    writes += 1;
+                    Ok(())
+                })
+                .await
+        );
+        let (_, renewed) = state.snapshot().unwrap();
+        assert_eq!(renewed.token, "new.jwt.signature");
+        assert_eq!(renewed.expires_at_ms, 9_999_999_999_999);
+        // The plan read just before the renewal is the one that is kept.
+        assert_eq!(renewed.entitlement.unwrap().status, "free");
+        assert_eq!(renewed.user.unwrap().email, "old@example.test");
+        assert_eq!(writes, 1);
+        assert_eq!(state.task_session_epoch(), epoch);
+        // Ten minutes later only the plan is read again.
+        assert!(state.sync_background(&base, |_| Ok(())).await);
+        assert_eq!(state.snapshot().unwrap().1.token, "new.jwt.signature");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_renewal_keeps_the_session_and_the_plan_just_read() {
+        for status in [401, 403, 429, 500] {
+            let state = bare_state();
+            state.install(0, two_day_old_session(), true, |_| Ok(()));
+            let (base, _, release, server) = mock_http_sequence(vec![
+                (
+                    200,
+                    r#"{"user":{"email":"old@example.test"},"entitlement":{"app":"keebye","status":"free"}}"#,
+                    "GET /api/user/me ",
+                ),
+                (status, "{}", "POST /api/geekbye/auth/refresh "),
+            ]);
+            release.send(()).unwrap();
+            assert!(
+                state
+                    .sync_background(&base, |session| {
+                        assert_eq!(session.unwrap().token, "old.jwt.signature");
+                        Ok(())
+                    })
+                    .await
+            );
+            server.join().unwrap();
+            assert!(state.is_authenticated());
+            let (_, kept) = state.snapshot().unwrap();
+            assert_eq!(kept.token, "old.jwt.signature");
+            assert_eq!(kept.entitlement.as_ref().unwrap().status, "free");
+            assert!(renewal_due(&kept, now_ms()), "the next check tries again");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_renewal_in_flight_cannot_undo_a_sign_out_or_a_new_account() {
+        for replace in [false, true] {
+            let state = Arc::new(bare_state());
+            state.install(0, two_day_old_session(), true, |_| Ok(()));
+            let (base, seen, release, server) = mock_http_sequence(vec![
+                (
+                    200,
+                    r#"{"user":{"email":"old@example.test"}}"#,
+                    "GET /api/user/me ",
+                ),
+                (
+                    200,
+                    r#"{"token":"new.jwt.signature","expiresAt":9999999999999}"#,
+                    "POST /api/geekbye/auth/refresh ",
+                ),
+            ]);
+            let flight = state.clone();
+            let renewal = tokio::spawn(async move {
+                flight
+                    .sync_background(&base, |_| panic!("stale renewal touched storage"))
+                    .await
+            });
+            tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(5)).unwrap())
+                .await
+                .unwrap();
+            if replace {
+                let mut other = two_day_old_session();
+                other.token = "replacement.jwt.signature".into();
+                let current = *lock(&state.generation);
+                assert!(state.install(current, other, true, |_| Ok(())));
+            } else {
+                state.clear(None, || Ok(()));
+            }
+            let epoch = state.task_session_epoch();
+            release.send(()).unwrap();
+            assert!(!renewal.await.unwrap());
+            server.join().unwrap();
+            assert_eq!(state.task_session_epoch(), epoch);
+            assert_eq!(
+                state.snapshot().map(|(_, session)| session.token),
+                replace.then(|| "replacement.jwt.signature".to_string())
+            );
+        }
+    }
+
     #[tokio::test]
     async fn single_flight_refresh_then_profile_honors_downgrade_and_unauthorized() {
         for status in [200, 401] {
@@ -2876,6 +3092,127 @@ mod tests {
         assert!(debug_store_load(&path).unwrap().is_none());
         assert!(debug_store_save(&dir.join("absent/session.json"), &cached_session()).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const MINUTE_MS: i64 = 60_000;
+    const HOUR_MS: i64 = 60 * MINUTE_MS;
+    const DAY_MS: i64 = 24 * HOUR_MS;
+
+    /// The issue time written in [`token_session`]'s token.
+    const ISSUED_AT_MS: i64 = 1_516_239_022_000;
+
+    fn token_session(lifetime_ms: i64, received_at_ms: Option<i64>) -> StoredSession {
+        StoredSession {
+            // {"sub":"1234567890","name":"John Doe","iat":1516239022}
+            token: "header.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.signature".into(),
+            expires_at_ms: ISSUED_AT_MS + lifetime_ms,
+            received_at_ms,
+            ..cached_session()
+        }
+    }
+
+    #[test]
+    fn a_week_long_session_is_renewed_after_a_day() {
+        // With the arrival time, and from the token alone as in older builds.
+        for received in [Some(ISSUED_AT_MS), None] {
+            let session = token_session(7 * DAY_MS, received);
+            let due_after = |age| renewal_due(&session, ISSUED_AT_MS + age);
+            assert!(due_after(2 * DAY_MS), "five days left");
+            assert!(due_after(DAY_MS));
+            assert!(!due_after(DAY_MS - 1));
+            assert!(!due_after(HOUR_MS), "renewed an hour ago");
+            // Only the last hour is worth a request every minute.
+            assert!(!renewal_urgent(&session, ISSUED_AT_MS + 2 * DAY_MS));
+            assert!(renewal_urgent(&session, session.expires_at_ms - HOUR_MS));
+        }
+    }
+
+    #[test]
+    fn renewal_follows_the_lifetime_the_server_chose() {
+        for (lifetime, wait) in [
+            (10 * MINUTE_MS, 5 * MINUTE_MS),
+            (HOUR_MS, 30 * MINUTE_MS),
+            (36 * HOUR_MS, 18 * HOUR_MS),
+            (30 * DAY_MS, DAY_MS),
+            // Times that make no sense must not renew on every check.
+            (0, DAY_MS),
+            (-DAY_MS, DAY_MS),
+        ] {
+            let session = token_session(lifetime, Some(ISSUED_AT_MS));
+            assert!(renewal_due(&session, ISSUED_AT_MS + wait), "{lifetime}");
+            assert!(
+                !renewal_due(&session, ISSUED_AT_MS + wait - 1),
+                "{lifetime}"
+            );
+            assert!(
+                !renewal_urgent(&session, ISSUED_AT_MS + wait - 1),
+                "{lifetime}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrong_clock_neither_hides_nor_repeats_a_renewal() {
+        for skew in [-400 * DAY_MS, -3 * HOUR_MS, 3 * HOUR_MS, 400 * DAY_MS] {
+            let received = ISSUED_AT_MS + skew;
+            let session = token_session(7 * DAY_MS, Some(received));
+            assert!(!renewal_due(&session, received + HOUR_MS), "{skew}");
+            assert!(!renewal_urgent(&session, received + HOUR_MS), "{skew}");
+            assert!(renewal_due(&session, received + DAY_MS), "{skew}");
+        }
+        // Set back by a month after the token arrived.
+        let session = token_session(7 * DAY_MS, Some(ISSUED_AT_MS));
+        assert!(renewal_due(&session, ISSUED_AT_MS - 30 * DAY_MS));
+        // Neither time is known: wait for the last hour, as before.
+        let session = StoredSession {
+            expires_at_ms: ISSUED_AT_MS + 7 * DAY_MS,
+            ..cached_session()
+        };
+        assert!(!renewal_due(&session, ISSUED_AT_MS + 6 * DAY_MS));
+        assert!(renewal_due(&session, session.expires_at_ms - HOUR_MS));
+    }
+
+    #[test]
+    fn issue_time_is_read_from_the_token_or_left_unknown() {
+        let session = token_session(DAY_MS, None);
+        assert_eq!(issued_at_ms(&session.token), Some(ISSUED_AT_MS));
+        // "e30" is {}, "bm90IGpzb24" is not JSON.
+        for token in ["", "one", "a..c", "a.!!.c", "a.e30.c", "a.bm90IGpzb24.c"] {
+            assert_eq!(issued_at_ms(token), None, "{token}");
+        }
+        assert_eq!(base64url("-_8").unwrap(), [0xfb, 0xff]);
+    }
+
+    /// Plan checks every ten minutes for a year, on a computer that is on only
+    /// during the given hours.
+    #[test]
+    fn a_year_of_ordinary_use_stays_signed_in_with_one_renewal_a_day() {
+        let weekdays_nine_to_six = |day: i64, hour: i64| day < 5 && (9..18).contains(&hour);
+        let every_day_until_late = |_: i64, hour: i64| (8..23).contains(&hour);
+        let in_use: [&dyn Fn(i64, i64) -> bool; 2] = [&weekdays_nine_to_six, &every_day_until_late];
+        for in_use in in_use {
+            for minute in (9 * 60..18 * 60).step_by(97) {
+                let mut now = minute * MINUTE_MS;
+                let signed_in = |now| StoredSession {
+                    received_at_ms: Some(now),
+                    expires_at_ms: now + 7 * DAY_MS,
+                    ..cached_session()
+                };
+                let mut session = signed_in(now);
+                while now < 365 * DAY_MS {
+                    now += 10 * MINUTE_MS;
+                    if !in_use((now / DAY_MS) % 7, (now % DAY_MS) / HOUR_MS) {
+                        continue;
+                    }
+                    assert!(now < session.expires_at_ms, "signed out");
+                    if renewal_due(&session, now) {
+                        let since = now - session.received_at_ms.unwrap();
+                        assert!(since >= DAY_MS, "renewed twice in a day");
+                        session = signed_in(now);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
