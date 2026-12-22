@@ -733,6 +733,8 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
   .int-cats { flex-flow: row wrap; position: static; }
   .int-cat { padding-inline: 8px; }
   .set-row { flex-wrap: wrap; }
+  /* A long address wraps inside the card, and the plan button moves below it. */
+  #panel-account .set-copy { flex-basis: 150px; overflow-wrap: anywhere; }
   .set-row select { width: 100%; }
   #hotkey-group.segmented { border-radius: 18px; }
 }
