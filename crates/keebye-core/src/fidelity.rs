@@ -40,8 +40,9 @@ const NGRAM: usize = 4;
 const NOVEL_BASE: usize = 1;
 const NOVEL_PER_INPUT_WORDS: usize = 6;
 /// Dropped-content guard: a cleanup may drop one spoken word in five, at most
-/// `3 + words / 10`, and never the end. Stutters and spoken punctuation do not
-/// count. Fillers and what the speaker took back may come on top, up to
+/// three however long the text is, and never the end. `JOINERS` do not use up
+/// the three, for up to `3 + words / 10` in all. Stutters and spoken punctuation
+/// do not count. Fillers and what the speaker took back may come on top, up to
 /// `6 + words / 10` in all. The 50% overlap floor alone let Qwen3-1.7B silently
 /// drop a whole clause of a 70-word dictation, and allows half of a short one.
 const DROP_ONE_IN: usize = 5;
@@ -53,6 +54,15 @@ const OPENERS: &str = "
     ok okay so well yeah hey alright anyway basically actually
     deci păi bun practic also naja alors bon ben bah donc bueno pues entonces
     allora quindi beh então bom więc dus nou alltså
+";
+/// Words that join or soften sentences and go when a long one is broken up.
+const JOINERS: &str = "
+    and so then but just really basically
+    și deci dar apoi practic
+    und dann aber halt eigentlich irgendwie
+    et donc puis alors voilà y entonces pues pero
+    poi però quindi allora praticamente então aí basicamente
+    dus gewoon eigenlijk więc ale potem
 ";
 /// What people say between a mistake and its correction.
 const CORRECTIONS: &str = "no wait, wait no, scratch that, sorry, scuze, pardon, perdón";
@@ -395,7 +405,7 @@ fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &st
     if lost.iter().all(|&i| kept.contains(&said[i])) && lost.len() * 2 < spoken {
         return false;
     }
-    let mut dropped = 0;
+    let (mut dropped, mut joiners) = (0, 0);
     for run in lost.chunk_by(|a, b| a + 1 == *b) {
         let (before, after) = neighbours(said, run);
         // A misheard word that was fixed has a new one in its place.
@@ -411,9 +421,11 @@ fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &st
             run.len() <= 3 && after == Some(&said[run[0]]) && listed(UNFINISHED, last);
         if !false_start {
             dropped += run.len().saturating_sub(fixed);
+            joiners += run.iter().filter(|&&i| listed(JOINERS, &said[i])).count();
         }
     }
-    dropped > (spoken / DROP_ONE_IN).min(DROP_BASE + spoken / DROP_PER_INPUT_WORDS)
+    let most = DROP_BASE + joiners.min(spoken / DROP_PER_INPUT_WORDS);
+    dropped > most.min(spoken / DROP_ONE_IN)
 }
 
 /// The words around a run of positions.
@@ -1944,6 +1956,33 @@ mod tests {
     }
 
     #[test]
+    fn a_long_dictation_cannot_lose_a_sentence() {
+        for (spoken, edited) in [
+            (
+                "The plumber comes on Tuesday. Please feed the cat. He will need about two hours \
+                 and the key is under the mat.",
+                "The plumber comes on Tuesday. He will need about two hours and the key is under \
+                 the mat.",
+            ),
+            (
+                "The build is green again. I moved the config to the server folder. Remember to \
+                 rotate the keys. After that we can start the release and tell the support team \
+                 about the new version.",
+                "The build is green again. I moved the config to the server folder. After that we \
+                 can start the release and tell the support team about the new version.",
+            ),
+            (
+                "Am verificat cifrele și arată bine. Sună te rog instalatorul. Apoi spune-mi când \
+                 ne putem vedea ca să vorbim despre contract și despre chirie.",
+                "Am verificat cifrele și arată bine. Apoi spune-mi când ne putem vedea ca să \
+                 vorbim despre contract și despre chirie.",
+            ),
+        ] {
+            assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+    }
+
+    #[test]
     fn a_correction_followed_the_wrong_way_fails() {
         for (spoken, right, wrong) in [
             (
@@ -2071,6 +2110,21 @@ mod tests {
             (
                 "hi anna comma new line thanks for the report period new line best comma new line dan",
                 "Hi Anna,\nThanks for the report.\nBest,\nDan",
+            ),
+            // Long sentences that are broken up.
+            (
+                "so we meet at my place at nine and then we drive to the lake and tom brings his \
+                 grill and i bring the tent and then in the afternoon we can rent a boat if the \
+                 weather is good",
+                "We meet at my place at nine and then we drive to the lake. Tom brings his grill. \
+                 I bring the tent. In the afternoon we can rent a boat if the weather is good.",
+            ),
+            (
+                "ich finde eigentlich die erste variante besser weil die irgendwie klarer ist und \
+                 man halt sofort sieht worum es geht also vielleicht können wir ja morgen kurz \
+                 darüber reden",
+                "Ich finde die erste Variante besser, weil die klarer ist und man sofort sieht, \
+                 worum es geht. Vielleicht können wir morgen kurz darüber reden.",
             ),
             // Corrections.
             ("send it to anna i mean maria", "Send it to Maria."),
