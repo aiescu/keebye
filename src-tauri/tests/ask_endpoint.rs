@@ -4,7 +4,7 @@
 //! the session worker does when a recording that started under a waiting
 //! question is released.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ const TOKEN: &str = "test-token-0123456789abcdef0123456789abcdef";
 struct FakeHost {
     enabled: AtomicBool,
     pro: AtomicBool,
+    epoch: AtomicU64,
     secure: AtomicBool,
     /// Every `show` call, in order: the question shown, or `None` for cleared.
     shown: Mutex<Vec<Option<String>>>,
@@ -34,8 +35,10 @@ impl Host for FakeHost {
     fn enabled(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
     }
-    fn pro(&self) -> bool {
-        self.pro.load(Ordering::SeqCst)
+    fn question_epoch(&self) -> Option<u64> {
+        self.pro
+            .load(Ordering::SeqCst)
+            .then(|| self.epoch.load(Ordering::SeqCst))
     }
     fn secure_input(&self) -> bool {
         self.secure.load(Ordering::SeqCst)
@@ -66,6 +69,7 @@ fn rig_at(clock: Option<Arc<std::sync::atomic::AtomicU64>>) -> Rig {
     let host = Arc::new(FakeHost {
         enabled: AtomicBool::new(true),
         pro: AtomicBool::new(true),
+        epoch: AtomicU64::new(1),
         secure: AtomicBool::new(false),
         shown: Mutex::new(Vec::new()),
         notices: Mutex::new(Vec::new()),
@@ -432,6 +436,34 @@ async fn a_free_account_is_told_asking_needs_pro_and_nothing_is_shown() {
     assert_eq!(body["message"], "Asking by voice needs Keebye Pro.");
     assert!(rig.host.shown.lock().unwrap().is_empty());
     assert_eq!(rig.desk.pending(), None);
+}
+
+#[tokio::test]
+async fn a_question_stays_with_its_session_even_if_the_next_account_has_pro() {
+    let rig = rig();
+    let call = spawn_ask(&rig, "Should I continue?", None);
+    let id = waiting(&rig.desk).await;
+    rig.host.epoch.store(2, Ordering::SeqCst);
+    assert_eq!(rig.desk.waiting(), None);
+    assert_eq!(rig.host.showing(), None);
+    assert!(!rig.desk.answer(id, "words from the next session"));
+    let body = call.await.unwrap().1;
+    assert_eq!(body["outcome"], "off");
+    assert!(body.get("text").is_none());
+}
+
+#[tokio::test]
+async fn revoking_access_after_the_press_keeps_the_answer_private() {
+    let rig = rig();
+    let call = spawn_ask(&rig, "Still working?", None);
+    let id = waiting(&rig.desk).await;
+    assert!(rig.desk.hold(id));
+    rig.host.pro.store(false, Ordering::SeqCst);
+    assert!(!rig.desk.answer(id, "private dictation"));
+    let body = call.await.unwrap().1;
+    assert_eq!(body["outcome"], "off");
+    assert!(body.get("text").is_none());
+    assert_eq!(rig.host.showing(), None);
 }
 
 #[tokio::test]

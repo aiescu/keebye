@@ -135,8 +135,8 @@ pub const QUESTION_EVENT: &str = "ask-question";
 pub trait Host: Send + Sync + 'static {
     /// Whether the `agents_can_ask` setting is on right now.
     fn enabled(&self) -> bool;
-    /// Whether the account may use agent tools (`agentTools`, Keebye Pro).
-    fn pro(&self) -> bool;
+    /// Current session generation, only while this account may use agent tools.
+    fn question_epoch(&self) -> Option<u64>;
     /// Whether secure input is active (the hotkey cannot be heard).
     fn secure_input(&self) -> bool;
     /// The waiting question changed: `Some` to show it, `None` when it ended.
@@ -151,6 +151,7 @@ pub const NEEDS_PRO: &str = "Asking by voice needs Keebye Pro.";
 
 /// A question and the way back to the request that asked it.
 struct Waiting {
+    owner: u64,
     question: String,
     reply: oneshot::Sender<Outcome>,
 }
@@ -215,6 +216,28 @@ impl Desk {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn allowed(&self, owner: u64) -> bool {
+        self.host.enabled() && self.host.question_epoch() == Some(owner)
+    }
+
+    // A card can outlive a login or plan change. Check at the point of use,
+    // even if the notification hasn't arrived or the webview is asleep.
+    fn current(&self) -> std::sync::MutexGuard<'_, Asked> {
+        let mut state = self.state();
+        if state.slot.peek().is_some_and(|q| !self.allowed(q.owner)) {
+            if let Some(waiting) = state.slot.take_any() {
+                state.limiter.ended(Ending::Withdrawn, self.now_ms());
+                self.host.show(None);
+                let _ = waiting.reply.send(Outcome::TurnedOff);
+            }
+        }
+        state
+    }
+
+    pub(crate) fn refresh_access(&self) {
+        drop(self.current());
+    }
+
     /// Put a question (already cleaned) to the user. `Err` is the reason it
     /// was not shown at all.
     pub fn ask(
@@ -222,9 +245,10 @@ impl Desk {
         question: String,
     ) -> Result<(QuestionId, oneshot::Receiver<Outcome>), Outcome> {
         // Before the setting: switching it on would not help a Free account.
-        if !self.host.pro() {
-            return Err(Outcome::Failed(NEEDS_PRO.to_string()));
-        }
+        let owner = self
+            .host
+            .question_epoch()
+            .ok_or_else(|| Outcome::Failed(NEEDS_PRO.to_string()))?;
         if !self.host.enabled() {
             return Err(Outcome::TurnedOff);
         }
@@ -233,7 +257,10 @@ impl Desk {
         }
         let (reply, answer) = oneshot::channel();
         let now = self.now_ms();
-        let mut state = self.state();
+        let mut state = self.current();
+        if !self.allowed(owner) {
+            return Err(Outcome::TurnedOff);
+        }
         if state.slot.pending().is_some() {
             return Err(Outcome::Busy);
         }
@@ -244,7 +271,11 @@ impl Desk {
             .map_err(|refusal| Outcome::Failed(refusal.sentence()))?;
         let id = state
             .slot
-            .admit(Waiting { question, reply })
+            .admit(Waiting {
+                owner,
+                question,
+                reply,
+            })
             .map_err(|_| Outcome::Busy)?;
         state.limiter.shown(now);
         self.host
@@ -254,17 +285,17 @@ impl Desk {
 
     /// The waiting question's identifier (asked when a recording starts).
     pub fn pending(&self) -> Option<QuestionId> {
-        self.state().slot.pending()
+        self.current().slot.pending()
     }
 
     /// The waiting question and when it was shown (asked when a recording
     /// starts, to decide whether that recording answers it).
     pub fn waiting(&self) -> Option<ask::Pending> {
-        self.state().slot.waiting()
+        self.current().slot.waiting()
     }
 
     fn card(&self) -> Option<QuestionCard> {
-        let state = self.state();
+        let state = self.current();
         Some(QuestionCard {
             id: state.slot.pending()?.0,
             question: state.slot.peek()?.question.clone(),
@@ -272,13 +303,13 @@ impl Desk {
     }
 
     fn set_visible(&self, id: QuestionId, visible: bool) -> bool {
-        self.state().slot.set_visible(id, visible, self.now_ms())
+        self.current().slot.set_visible(id, visible, self.now_ms())
     }
 
     /// A recording that answers `id` has started: `id` does not time out
     /// until [`Desk::release`].
     pub fn hold(&self, id: QuestionId) -> bool {
-        self.state().slot.hold(id)
+        self.current().slot.hold(id)
     }
 
     /// The recording that was answering `id` is over.
@@ -288,7 +319,7 @@ impl Desk {
 
     /// The waiting question's text (for a pill that booted late).
     pub fn question(&self) -> Option<String> {
-        self.state()
+        self.current()
             .slot
             .peek()
             .map(|waiting| waiting.question.clone())
@@ -296,7 +327,7 @@ impl Desk {
 
     /// End `id` with `outcome`; false when that question already ended.
     fn end(&self, id: QuestionId, outcome: Option<Outcome>) -> bool {
-        let mut state = self.state();
+        let mut state = self.current();
         let Some(waiting) = state.slot.take(id) else {
             return false;
         };
@@ -308,6 +339,10 @@ impl Desk {
         self.host.show(None);
         if let Some(outcome) = outcome {
             // A caller that already hung up is fine: nobody is left to tell.
+            if matches!(outcome, Outcome::Answered(_)) && !self.allowed(waiting.owner) {
+                let _ = waiting.reply.send(Outcome::TurnedOff);
+                return false;
+            }
             let _ = waiting.reply.send(outcome);
         }
         true
@@ -893,11 +928,11 @@ impl Host for AppHost {
             .agents_can_ask
     }
 
-    fn pro(&self) -> bool {
+    fn question_epoch(&self) -> Option<u64> {
         use tauri::Manager;
         self.app
-            .try_state::<crate::auth::AuthState>()
-            .is_some_and(|auth| auth.capabilities().agent_tools)
+            .try_state::<crate::auth::AuthState>()?
+            .question_epoch()
     }
 
     fn secure_input(&self) -> bool {
@@ -1078,8 +1113,8 @@ mod tests {
             fn enabled(&self) -> bool {
                 true
             }
-            fn pro(&self) -> bool {
-                true
+            fn question_epoch(&self) -> Option<u64> {
+                Some(1)
             }
             fn secure_input(&self) -> bool {
                 false

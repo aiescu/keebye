@@ -662,8 +662,8 @@ impl Host for AlwaysOn {
     fn enabled(&self) -> bool {
         true
     }
-    fn pro(&self) -> bool {
-        true
+    fn question_epoch(&self) -> Option<u64> {
+        Some(1)
     }
     fn secure_input(&self) -> bool {
         false

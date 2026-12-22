@@ -339,6 +339,16 @@ impl AuthState {
         entitled
     }
 
+    /// One snapshot for an agent question: the signed-in session and its
+    /// current access must belong to the same account.
+    pub(crate) fn question_epoch(&self) -> Option<u64> {
+        let generation = lock(&self.generation);
+        (self.is_authenticated()
+            && !self.login_in_progress()
+            && self.current_capabilities().agent_tools)
+            .then_some(*generation)
+    }
+
     pub fn capabilities(&self) -> Capabilities {
         let _guard = lock(&self.generation);
         self.current_capabilities()
@@ -1191,6 +1201,9 @@ fn expire_generation(app: &AppHandle, expected: Option<u64>) {
 }
 
 fn publish_auth_state(app: &AppHandle, dto: AuthStateDto) {
+    if let Some(state) = app.try_state::<crate::app_state::AppState>() {
+        state.ask_desk().refresh_access();
+    }
     // Includes definitive 401/403 responses in the background refresh path,
     // which do not go through the explicit sign-out command.
     if !dto.authenticated {
@@ -2404,6 +2417,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn question_access_survives_refresh_but_not_account_or_plan_changes() {
+        let state = bare_state();
+        assert_eq!(state.question_epoch(), None);
+        let session = cached_session();
+        assert!(state.install(0, session.clone(), true, |_| Ok(())));
+        let first = state.question_epoch().unwrap();
+        assert!(state.finish_request(first, Ok(session.clone()), |_| Ok(())));
+        assert_eq!(state.question_epoch(), Some(first));
+
+        let nonce = state.issue_state_nonce();
+        let login = state.begin_login(&nonce).unwrap();
+        assert_eq!(state.question_epoch(), None);
+        assert!(state.install(login, session.clone(), true, |_| Ok(())));
+        let second = state.question_epoch().unwrap();
+        assert_ne!(first, second);
+
+        let mut free = session;
+        free.set_verified_profile(free.user.clone().unwrap(), None);
+        assert!(state.finish_request(second, Ok(free), |_| Ok(())));
+        assert_eq!(state.question_epoch(), None);
+        assert!(state.is_authenticated());
     }
 
     #[test]
