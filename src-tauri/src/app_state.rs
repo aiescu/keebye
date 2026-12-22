@@ -1069,19 +1069,20 @@ fn record_session_history(
 }
 
 /// Save one transcript to the local history DB (no-op for empty text or when
-/// the DB is unavailable) and tell the history window.
+/// the DB is unavailable) and tell the history window. Returns whether it was
+/// really saved.
 fn record_history(
     app: &AppHandle,
     history: Option<&Db>,
     text: &str,
     source: Recognition,
     target_bundle: Option<String>,
-) {
+) -> bool {
     let Some(db) = history else {
-        return;
+        return false;
     };
     if text.trim().is_empty() {
-        return;
+        return false;
     }
     let record = db::NewDictation {
         metrics: None,
@@ -1094,8 +1095,12 @@ fn record_history(
     match db.record(&record) {
         Ok(_) => {
             let _ = app.emit("history-updated", ());
+            true
         }
-        Err(e) => eprintln!("keebye: failed to record dictation history: {e:#}"),
+        Err(e) => {
+            eprintln!("keebye: failed to record dictation history: {e:#}");
+            false
+        }
     }
 }
 
@@ -1210,17 +1215,17 @@ impl Answerer for AppAnswerer {
         let delivered = self.desk.answer(question, text);
         let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
         if !delivered {
-            let orphan = ask_rules::orphaned(history_enabled_at_start, s.history_enabled);
-            if orphan.save {
+            let save = || {
                 record_history(
                     &self.app,
                     self.history.as_deref(),
                     text,
                     source,
                     Some(ASK_HISTORY_TARGET.to_string()),
-                );
-            }
-            return Err(orphan.message.to_string());
+                )
+            };
+            let message = ask_rules::orphaned(history_enabled_at_start, s.history_enabled, save);
+            return Err(message.to_string());
         }
         if history_enabled_at_start && s.history_enabled {
             record_history(
@@ -1443,6 +1448,8 @@ pub struct AppState {
     /// (history disabled, dictation unaffected). Shared with the session worker's
     /// injector, which records into it.
     history: Option<Arc<Db>>,
+    /// Why there is no `history`, for the History and Settings windows.
+    history_problem: Option<String>,
     /// Ask by voice: the waiting question and its loopback listener, on while
     /// `agents_can_ask` is on.
     ask: ask::Service,
@@ -1452,6 +1459,15 @@ impl AppState {
     /// The history database, when it opened (the dashboard's insights).
     pub(crate) fn history_db(&self) -> Option<Arc<Db>> {
         self.history.clone()
+    }
+
+    /// The history database, or why it could not be opened. An isolated debug
+    /// session has neither.
+    fn saved_history(&self) -> Result<Option<&Db>, String> {
+        match &self.history_problem {
+            Some(problem) => Err(problem.clone()),
+            None => Ok(self.history.as_deref()),
+        }
     }
 
     /// Stop outstanding work before native model libraries leave the process.
@@ -1879,15 +1895,15 @@ pub fn current_frontmost_bundle(state: tauri::State<'_, AppState>) -> Option<Str
 // Dictation history (local SQLite; text-only; 30-day retention)
 // ---------------------------------------------------------------------------
 
-/// Most-recent dictations first. `limit` is clamped to [1, 500]. Returns an
-/// empty list if history storage is unavailable.
+/// Most-recent dictations first. `limit` is clamped to [1, 500]. The error says
+/// why history storage is unavailable.
 #[tauri::command]
 pub fn history_list(
     state: tauri::State<'_, AppState>,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<db::Dictation>, String> {
-    match &state.history {
+    match state.saved_history()? {
         Some(db) => db
             .list(limit.clamp(1, 500), offset.max(0))
             .map_err(|e| format!("{e:#}")),
@@ -1901,7 +1917,10 @@ pub fn history_stats(state: tauri::State<'_, AppState>) -> Result<db::HistorySta
     let recording_enabled = lock_settings(&state.settings).history_enabled;
     match &state.history {
         Some(db) => db.stats(recording_enabled).map_err(|e| format!("{e:#}")),
-        None => Ok(db::HistoryStats::unavailable(recording_enabled)),
+        None => Ok(db::HistoryStats {
+            problem: state.history_problem.clone(),
+            ..db::HistoryStats::unavailable(recording_enabled)
+        }),
     }
 }
 
@@ -1911,7 +1930,7 @@ pub fn history_search(
     state: tauri::State<'_, AppState>,
     query: String,
 ) -> Result<Vec<db::Dictation>, String> {
-    match &state.history {
+    match state.saved_history()? {
         Some(db) => db.search(&query, 500).map_err(|e| format!("{e:#}")),
         None => Ok(Vec::new()),
     }
@@ -1924,7 +1943,7 @@ pub fn history_delete(
     state: tauri::State<'_, AppState>,
     id: i64,
 ) -> Result<(), String> {
-    if let Some(db) = &state.history {
+    if let Some(db) = state.saved_history()? {
         db.delete(id).map_err(|e| format!("{e:#}"))?;
         let _ = app.emit("history-updated", ());
     }
@@ -1934,7 +1953,7 @@ pub fn history_delete(
 /// Delete all saved dictations.
 #[tauri::command]
 pub fn history_clear(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    if let Some(db) = &state.history {
+    if let Some(db) = state.saved_history()? {
         db.clear().map_err(|e| format!("{e:#}"))?;
         let _ = app.emit("history-updated", ());
     }
@@ -2687,7 +2706,10 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
         let guard = settings.lock().unwrap_or_else(|p| p.into_inner());
         guard.history_encrypted
     };
-    let history = open_history_db(history_encrypted);
+    let (history, history_problem) = match open_history_db(history_encrypted) {
+        Ok(db) => (Some(db), None),
+        Err(problem) => (None, problem),
+    };
     audio::set_idle_release(lock_settings(&settings).mic_idle_release);
     crate::local_agents::set_voice_alerts(lock_settings(&settings).task_voice_alerts);
 
@@ -2755,6 +2777,7 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
         tap_tx: Mutex::new(tap_tx),
         last_frontmost,
         history,
+        history_problem,
         ask,
     }
 }
@@ -2776,16 +2799,54 @@ fn skip_history_for_isolated_auth(debug_build: bool, auth_storage_path_present: 
     debug_build && auth_storage_path_present
 }
 
-/// Open the local history DB, or `None` (logged) if it cannot be created — in
-/// which case dictation still works, just without saved history.
-///
-/// When `encrypt` is on (the default), the DB is opened with the SQLCipher key
-/// from the OS secret store, migrating an existing plaintext file to encrypted
-/// first. When off, an existing encrypted file is decrypted back to plaintext.
-/// All migration happens here, at startup, so the DB is never re-keyed while a
-/// connection is live. Fail-closed: if encryption is requested but the key is
-/// unavailable, history is disabled rather than written in plaintext.
-fn open_history_db(encrypt: bool) -> Option<Arc<Db>> {
+/// Why saved history cannot be used. It holds until Keebye starts again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryProblem {
+    /// History is locked, and the secret store no longer has its key.
+    KeyMissing,
+    /// The secret store could not be read, or did not keep a new key.
+    KeyUnavailable,
+    /// The file did not open: a different key, damage, no access.
+    CannotOpen,
+}
+
+impl HistoryProblem {
+    /// What the History and Settings windows say for as long as it lasts.
+    fn message(self, path: &Path) -> String {
+        let store = if cfg!(windows) {
+            "Windows Credential Manager"
+        } else {
+            "your keychain"
+        };
+        let start_over = format!(
+            "To start a new history, quit Keebye, open the folder {} and move every file \
+             that starts with keebye.db somewhere else.",
+            path.parent().unwrap_or(path).display()
+        );
+        match self {
+            Self::KeyMissing => format!(
+                "Your saved history is locked, and its key is no longer in {store}. \
+                 Nothing was deleted, but new dictations are not being saved. \
+                 If you can restore the key from a backup, do that and restart Keebye. {start_over}"
+            ),
+            Self::KeyUnavailable => format!(
+                "Keebye could not get the key to your saved history from {store}. \
+                 Nothing was deleted, but new dictations are not being saved. \
+                 Restart Keebye, and allow access if you are asked."
+            ),
+            Self::CannotOpen => format!(
+                "Keebye could not open your saved history. \
+                 Nothing was deleted, but new dictations are not being saved. \
+                 Restart Keebye to try again. {start_over}"
+            ),
+        }
+    }
+}
+
+/// Open the local history DB, or say why it cannot be opened — in which case
+/// dictation still works, just without saved history. `Err(None)` is a session
+/// without a place for one, such as an isolated debug session.
+fn open_history_db(encrypt: bool) -> Result<Arc<Db>, Option<String>> {
     // Isolated debug auth must not prompt for the real history key or open a DB.
     // Compile the environment lookup and bypass out of production builds.
     #[cfg(debug_assertions)]
@@ -2794,60 +2855,65 @@ fn open_history_db(encrypt: bool) -> Option<Arc<Db>> {
         std::env::var_os("KEEBYE_AUTH_STORAGE_PATH").is_some(),
     ) {
         eprintln!("keebye: isolated debug auth; history initialization disabled");
-        return None;
+        return Err(None);
     }
-    let path = history_db_path()?;
+    let path = history_db_path().ok_or(None)?;
+    open_history_at(&path, encrypt, db_key::load, db_key::create)
+        .map(Arc::new)
+        .map_err(|problem| Some(problem.message(&path)))
+}
 
-    if encrypt {
-        let Some(key) = db_key::load_or_create() else {
-            eprintln!(
-                "keebye: history encryption on but the key is unavailable; \
-                 history disabled (no plaintext fallback)"
-            );
-            return None;
+/// When `encrypt` is on (the default), the DB is opened with the SQLCipher key
+/// from the OS secret store, migrating an existing plaintext file to encrypted
+/// first. When off, an existing encrypted file is decrypted back to plaintext.
+/// All migration happens here, at startup, so the DB is never re-keyed while a
+/// connection is live. Fail-closed: if encryption is requested but the key is
+/// unavailable, history is disabled rather than written in plaintext, and a
+/// file that does not open is left as it is.
+fn open_history_at(
+    path: &Path,
+    encrypt: bool,
+    load_key: impl FnOnce() -> anyhow::Result<Option<String>>,
+    create_key: impl FnOnce() -> anyhow::Result<String>,
+) -> Result<Db, HistoryProblem> {
+    let locked = db::is_locked(path);
+    let key = if encrypt || locked {
+        let no_key = |e: anyhow::Error| {
+            eprintln!("keebye: {e:#}; history disabled (no plaintext fallback)");
+            HistoryProblem::KeyUnavailable
         };
-        // Migrate a legacy plaintext DB up to encrypted before opening it keyed.
-        if db::is_plaintext_sqlite(&path) {
-            if let Err(e) = db::encrypt_in_place(&path, &key) {
-                eprintln!(
-                    "keebye: failed to encrypt existing history DB ({e:#}); history disabled"
-                );
-                return None;
+        match load_key().map_err(no_key)? {
+            Some(key) => Some(key),
+            // Only the key it was locked with opens it. A new one would not
+            // help, and would sit in the place the old one may come back to.
+            None if locked => {
+                eprintln!("keebye: history DB is encrypted but its key is gone; history disabled");
+                return Err(HistoryProblem::KeyMissing);
             }
-        }
-        match Db::open_keyed(&path, Some(&key)) {
-            Ok(db) => Some(Arc::new(db)),
-            Err(e) => {
-                eprintln!(
-                    "keebye: encrypted history DB unavailable ({e:#}); dictations won't be saved"
-                );
-                None
-            }
+            None => Some(create_key().map_err(no_key)?),
         }
     } else {
-        // Encryption off: decrypt an existing encrypted file back to plaintext.
-        if path.exists() && !db::is_plaintext_sqlite(&path) {
-            match db_key::load_or_create() {
-                Some(key) => {
-                    if let Err(e) = db::decrypt_in_place(&path, &key) {
-                        eprintln!("keebye: failed to decrypt history DB ({e:#}); history disabled");
-                        return None;
-                    }
-                }
-                None => {
-                    eprintln!("keebye: history DB is encrypted but the key is unavailable; history disabled");
-                    return None;
-                }
+        None
+    };
+    let open = || match key.as_deref() {
+        Some(key) if encrypt => {
+            // Migrate a legacy plaintext DB up to encrypted before opening it keyed.
+            if db::is_plaintext_sqlite(path) {
+                db::encrypt_in_place(path, key)?;
             }
+            Db::open_keyed(path, Some(key))
         }
-        match Db::open(&path) {
-            Ok(db) => Some(Arc::new(db)),
-            Err(e) => {
-                eprintln!("keebye: history DB unavailable ({e:#}); dictations won't be saved");
-                None
-            }
+        Some(key) => {
+            // Encryption off: decrypt an existing encrypted file back to plaintext.
+            db::decrypt_in_place(path, key)?;
+            Db::open(path)
         }
-    }
+        None => Db::open(path),
+    };
+    open().map_err(|e| {
+        eprintln!("keebye: history DB unavailable ({e:#}); dictations won't be saved");
+        HistoryProblem::CannotOpen
+    })
 }
 
 /// Spawn the session worker thread that owns the `Session` and drives one
@@ -3485,6 +3551,166 @@ mod premerge_state_tests {
         assert_eq!(db.stats(true).unwrap().wpm, Some(60.0));
         drop(db);
         let _ = std::fs::remove_file(path);
+    }
+
+    const HISTORY_KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    /// A path in a new, empty directory.
+    fn new_history_path() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("keebye-history-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("keebye.db")
+    }
+
+    fn save_a_row(db: &Db, text: &str) {
+        db.record(&db::NewDictation {
+            text: text.into(),
+            engine: "native".into(),
+            language: "en".into(),
+            translated: false,
+            target_bundle: None,
+            metrics: None,
+        })
+        .unwrap();
+    }
+
+    /// History locked with `HISTORY_KEY`, as a crash leaves it: the last row is
+    /// still in the write-ahead log.
+    fn locked_history() -> PathBuf {
+        let (source, path) = (new_history_path(), new_history_path());
+        let db = Db::open_keyed(&source, Some(HISTORY_KEY)).unwrap();
+        save_a_row(&db, "keep me");
+        for file in ["keebye.db", "keebye.db-wal"] {
+            std::fs::copy(source.with_file_name(file), path.with_file_name(file)).unwrap();
+        }
+        assert!(
+            std::fs::metadata(path.with_file_name("keebye.db-wal"))
+                .unwrap()
+                .len()
+                > 0
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(source.parent().unwrap());
+        path
+    }
+
+    fn assert_old_history_opens(path: &Path) {
+        let db = Db::open_keyed(path, Some(HISTORY_KEY)).unwrap();
+        assert_eq!(db.latest().unwrap().unwrap().text, "keep me");
+        drop(db);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_lost_history_key_is_reported_and_never_replaced() {
+        for encrypt in [true, false] {
+            let path = locked_history();
+            let made = std::cell::Cell::new(false);
+            let opened = open_history_at(
+                &path,
+                encrypt,
+                || Ok(None),
+                || {
+                    made.set(true);
+                    Ok("f".repeat(64))
+                },
+            );
+            assert_eq!(opened.err(), Some(HistoryProblem::KeyMissing));
+            assert!(!made.get(), "the old key may still come back");
+            assert_old_history_opens(&path);
+        }
+    }
+
+    #[test]
+    fn history_that_does_not_open_is_left_as_it_is() {
+        let refused = || -> anyhow::Result<String> { panic!("a key already exists") };
+        for encrypt in [true, false] {
+            let path = locked_history();
+            // The store does not answer.
+            let opened = open_history_at(&path, encrypt, || anyhow::bail!("denied"), refused);
+            assert_eq!(opened.err(), Some(HistoryProblem::KeyUnavailable));
+            // It has another key, for example one an earlier version created.
+            let opened = open_history_at(&path, encrypt, || Ok(Some("f".repeat(64))), refused);
+            assert_eq!(opened.err(), Some(HistoryProblem::CannotOpen));
+            assert_old_history_opens(&path);
+        }
+    }
+
+    #[test]
+    fn a_history_key_is_created_only_while_nothing_is_locked() {
+        // A new file, an empty one, and plaintext from before encryption.
+        for seed in ["none", "empty", "plain"] {
+            let path = new_history_path();
+            match seed {
+                "empty" => std::fs::write(&path, b"").unwrap(),
+                "plain" => save_a_row(&Db::open(&path).unwrap(), "keep me"),
+                _ => {}
+            }
+            let before = std::fs::read(&path).ok();
+            let opened = open_history_at(&path, true, || Ok(None), || anyhow::bail!("full"));
+            assert_eq!(opened.err(), Some(HistoryProblem::KeyUnavailable), "{seed}");
+            assert_eq!(std::fs::read(&path).ok(), before, "{seed}");
+
+            let db = open_history_at(&path, true, || Ok(None), || Ok(HISTORY_KEY.into())).unwrap();
+            if seed != "plain" {
+                save_a_row(&db, "keep me");
+            }
+            drop(db);
+            assert!(db::is_locked(&path), "{seed}");
+            assert_old_history_opens(&path);
+        }
+    }
+
+    #[test]
+    fn unlocked_history_never_asks_for_a_key() {
+        let path = new_history_path();
+        for _ in 0..2 {
+            let db = open_history_at(
+                &path,
+                false,
+                || panic!("asked for a key"),
+                || panic!("created a key"),
+            )
+            .unwrap();
+            save_a_row(&db, "keep me");
+        }
+        assert!(!db::is_locked(&path));
+        // Turning the lock off with the right key brings the rows along.
+        let locked = locked_history();
+        let db = open_history_at(
+            &locked,
+            false,
+            || Ok(Some(HISTORY_KEY.into())),
+            || panic!("created a key"),
+        )
+        .unwrap();
+        assert_eq!(db.latest().unwrap().unwrap().text, "keep me");
+        assert!(!db::is_locked(&locked));
+        drop(db);
+        for path in [path, locked] {
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn every_history_problem_says_that_nothing_is_saved_and_what_to_do() {
+        let folder = Path::new("keebye-data");
+        for problem in [
+            HistoryProblem::KeyMissing,
+            HistoryProblem::KeyUnavailable,
+            HistoryProblem::CannotOpen,
+        ] {
+            let message = problem.message(&folder.join("keebye.db"));
+            assert!(message.contains("new dictations are not being saved"));
+            assert!(message.contains("Nothing was deleted"));
+            assert!(message.contains("estart Keebye"));
+            // A new history cannot be started while the key cannot be read.
+            assert_eq!(
+                message.contains("open the folder keebye-data and move"),
+                problem != HistoryProblem::KeyUnavailable,
+                "{message}"
+            );
+        }
     }
 
     #[test]

@@ -206,3 +206,47 @@ test('a double-click on Delete removes only the dictation that was clicked', asy
   await new Promise(resolve => setTimeout(resolve));
   expect(rows.map(row => row.id)).toEqual([2, 3]);
 });
+
+test('History says why it cannot be opened for as long as that lasts', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  const problem = 'Your saved history is locked, and its key is no longer in your keychain.';
+  invoke.mockReset().mockImplementation(async (command: string) => {
+    if (command === 'history_stats') return { available: false, problem };
+    throw problem;
+  });
+  await import('../src/history');
+  const empty = document.querySelector<HTMLElement>('#empty')!;
+  await vi.waitFor(() => expect(empty.hidden).toBe(false));
+  expect(empty.textContent).toBe(problem);
+  // Nothing can be deleted, so nothing may report "History cleared".
+  expect(document.querySelector<HTMLButtonElement>('#clear')!.disabled).toBe(true);
+  const search = document.querySelector<HTMLInputElement>('#search')!;
+  search.value = 'notes';
+  search.dispatchEvent(new Event('input'));
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('history_search', { query: 'notes' }));
+  await Promise.resolve();
+  expect(empty.textContent).toBe(problem);
+});
+
+test('one failed read of a working history keeps the dictations on screen', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  vi.mocked(listen).mockClear();
+  let failed = false;
+  invoke.mockReset().mockImplementation(async (command: string) => {
+    if (command === 'history_stats') return { available: true, problem: null };
+    if (failed) throw 'disk I/O error';
+    return [{ id: 1, created_at: 1700000000000, text: 'Recent note', engine: 'parakeet' }];
+  });
+  await import('../src/history');
+  const list = document.querySelector('#list')!;
+  await vi.waitFor(() => expect(list.textContent).toContain('Recent note'));
+  failed = true;
+  const updated = vi.mocked(listen).mock.calls.find(([name]) => name === 'history-updated')![1];
+  updated({ event: 'history-updated', id: 1, payload: undefined });
+  await vi.waitFor(() => expect(document.querySelector('#status')?.textContent).toBe('Could not load history: disk I/O error'));
+  expect(list.textContent).toContain('Recent note');
+  expect(document.querySelector<HTMLElement>('#empty')!.hidden).toBe(true);
+  expect(document.querySelector<HTMLButtonElement>('#clear')!.disabled).toBe(false);
+});

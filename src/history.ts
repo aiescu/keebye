@@ -8,6 +8,7 @@ import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
 import { appName } from "./app-name";
 import { appLabel } from "./app-icons";
+import { historyProblem } from "./history-problem";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -136,8 +137,15 @@ async function refresh(): Promise<void> {
     emptyEl.textContent = q ? "No matching dictations. Try a different word or phrase." : emptyHistory;
     render(items, canEdit);
   } catch (e) {
+    const problem = await historyProblem();
     if (request !== generation) return;
-    flash(`Could not load history: ${e}`, true);
+    if (!problem) { flash(`Could not load history: ${e}`, true); return; }
+    // It lasts until Keebye starts again, so it stays on screen. There is
+    // nothing to clear either.
+    emptyEl.textContent = problem;
+    emptyEl.classList.add("problem");
+    clearEl.disabled = true;
+    render([], false);
   }
 }
 

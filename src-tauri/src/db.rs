@@ -50,6 +50,8 @@ pub struct NewDictation {
 #[derive(Debug, serde::Serialize)]
 pub struct HistoryStats {
     pub available: bool,
+    /// Why it is unavailable, in words for the user.
+    pub problem: Option<String>,
     pub recording_enabled: bool,
     pub period_days: u32,
     pub measured_sessions: u64,
@@ -61,6 +63,7 @@ impl HistoryStats {
     pub fn unavailable(recording_enabled: bool) -> Self {
         Self {
             available: false,
+            problem: None,
             recording_enabled,
             period_days: 30,
             measured_sessions: 0,
@@ -138,6 +141,7 @@ impl Db {
             [now_ms() - RETENTION_MS], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(HistoryStats {
             available: true,
+            problem: None,
             recording_enabled,
             period_days: 30,
             measured_sessions: sessions,
@@ -308,6 +312,15 @@ pub fn is_plaintext_sqlite(path: &Path) -> bool {
         return false;
     }
     &head == b"SQLite format 3\0"
+}
+
+/// True if `path` holds, or may hold, something only its own key can open: any
+/// content that is not a plaintext DB. A file that cannot be read counts too.
+pub fn is_locked(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(file) => file.len() > 0 && !is_plaintext_sqlite(path),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Convert the plaintext DB at `path` into a SQLCipher-encrypted one keyed by

@@ -6,6 +6,7 @@ import { altGrHint, conflictingKeys, destinations, isDestination, reservedForAlt
 import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
 import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
+import { historyProblem } from "./history-problem";
 import { copyShortcut, copyText } from "./copy";
 import { countUp } from "./motion";
 import { wireSpotlight } from "./spotlight";
@@ -432,11 +433,15 @@ async function refreshHistory(): Promise<void> {
     renderTodayCue();
     byId("home-history-retry").hidden = true;
   } catch {
+    // Lasts until Keebye starts again: no retry, and no claim that it saves.
+    const unavailable = await historyProblem() !== null;
     if (generation !== historyGeneration) return;
     list.replaceChildren(); message.hidden = false;
     message.dataset.kind = "error";
-    message.textContent = "Could not load recent dictations.";
-    byId("home-history-retry").hidden = false;
+    message.textContent = unavailable ? "Saved history is not available. Choose View all to see why."
+      : "Could not load recent dictations.";
+    byId("home-history-retry").hidden = unavailable;
+    byId("home-history-note").hidden = unavailable;
     today = null;
     renderToday();
   }

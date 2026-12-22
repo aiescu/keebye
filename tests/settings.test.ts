@@ -417,6 +417,19 @@ test.each([false, true])("fresh baseline renders after no-op or rejected save (r
   expect(el("#history-enabled").checked).toBe(true);
   expect(writes).toHaveLength(reject ? 1 : 0);
 });
+test("the History group says why saved history cannot be opened, and only then", async () => {
+  expect(el("#history-problem").hidden).toBe(true);
+  const problem = "Your saved history is locked, and its key is no longer in your keychain.";
+  const reply = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation(async (command, args) =>
+    command === "history_stats" ? { available: false, problem } : reply(command, args));
+  vi.resetModules();
+  document.documentElement.innerHTML = html;
+  await import("../src/settings");
+  await settle();
+  expect(el("#history-problem").hidden).toBe(false);
+  expect(el("#history-problem").textContent).toBe(problem);
+});
 test.each(["same", "other", "outside"])("language saves keep %s focus through a delayed response", async where => {
   el("#tab-settings").click(); await settle();
   const ro = '#language-chips [data-lang="ro"]';

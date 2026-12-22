@@ -113,30 +113,22 @@ pub enum Expiry<T> {
     Expired(T),
 }
 
-/// What to do with a dictated answer whose question is gone.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Orphan {
-    /// Save the text to history, so it can be recovered.
-    pub save: bool,
-    /// What the user is told.
-    pub message: &'static str,
-}
-
 /// An answer was dictated, and by the time it was transcribed its question
 /// had been dismissed or its agent had hung up. It is never pasted: the user
 /// was answering an agent, not typing into the app in front. With history on
-/// (at the recording's start and still) the words are kept there.
-pub fn orphaned(history_at_start: bool, history_now: bool) -> Orphan {
-    if history_at_start && history_now {
-        Orphan {
-            save: true,
-            message: "That question is no longer waiting. Your answer was saved to history.",
-        }
+/// (at the recording's start and still) `save` keeps the words there and
+/// reports whether they were really written. Returns what the user is told.
+pub fn orphaned(
+    history_at_start: bool,
+    history_now: bool,
+    save: impl FnOnce() -> bool,
+) -> &'static str {
+    if !(history_at_start && history_now) {
+        "That question is no longer waiting. Your answer was not sent."
+    } else if save() {
+        "That question is no longer waiting. Your answer was saved to history."
     } else {
-        Orphan {
-            save: false,
-            message: "That question is no longer waiting. Your answer was not sent.",
-        }
+        "That question is no longer waiting. Your answer was not sent and could not be saved."
     }
 }
 
@@ -653,19 +645,27 @@ mod tests {
 
     #[test]
     fn an_answer_to_a_question_that_went_away_is_kept_only_in_history() {
-        let kept = orphaned(true, true);
-        assert!(kept.save);
-        assert!(kept
-            .message
-            .starts_with("That question is no longer waiting"));
+        const GONE: &str = "That question is no longer waiting. ";
+        let kept = orphaned(true, true, || true);
+        assert_eq!(
+            kept,
+            format!("{GONE}Your answer was saved to history.").as_str()
+        );
         for (at_start, now) in [(true, false), (false, true), (false, false)] {
-            let dropped = orphaned(at_start, now);
-            assert!(!dropped.save, "{at_start} {now}");
-            assert!(dropped
-                .message
-                .starts_with("That question is no longer waiting"));
-            assert_ne!(dropped.message, kept.message);
+            let dropped = orphaned(at_start, now, || panic!("history is off"));
+            assert_eq!(
+                dropped,
+                format!("{GONE}Your answer was not sent.").as_str(),
+                "{at_start} {now}"
+            );
         }
+    }
+
+    #[test]
+    fn an_answer_that_could_not_be_saved_is_not_reported_as_saved() {
+        let lost = orphaned(true, true, || false);
+        assert!(lost.starts_with("That question is no longer waiting. "));
+        assert!(!lost.contains("saved to history"), "{lost}");
     }
 
     // -- how often an agent may ask -------------------------------------------

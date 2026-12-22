@@ -171,6 +171,19 @@ test('history uses bounded local reads, text content, and truthful error recover
   expect(el('home-history-message').textContent).toBe('Could not load recent dictations.');expect(el('home-history-retry').hidden).toBe(false);
   ipc.invoke.mockResolvedValue([]);el('home-history-retry').click();await settle();expect(el('home-history-message').textContent).toContain('Hold your key');
 });
+test('Home does not say it saves history that cannot be opened', async () => {
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'history_list') throw 'Your saved history is locked.';
+    if (cmd === 'history_stats') return { available: false, problem: 'Your saved history is locked.' };
+    return [];
+  });
+  const home = await boot();
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-history-message').textContent).toBe('Saved history is not available. Choose View all to see why.');
+  // It stays this way until Keebye starts again, so trying again cannot help.
+  expect(el('home-history-retry').hidden).toBe(true);
+  expect(el('home-history-note').hidden).toBe(true);
+});
 test('Home chooses corrections per saved row even when history is paused and the speech mode changed', async () => {
   const item = { id: 8, created_at: Date.now(), text: 'Send the project notes', target_bundle: 'Factory' };
   let latest = { ...item, translated: false };

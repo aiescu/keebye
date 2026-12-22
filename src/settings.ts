@@ -6,6 +6,7 @@ import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHot
 import { checkPermissions } from "./permissions";
 import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
 import { wireDictationCheck } from "./dictation-check";
+import { historyProblem } from "./history-problem";
 import { FormError, createSnippetEditor } from "./voice-snippets";
 import { createTasks } from "./tasks";
 import { createIntegrations } from "./integrations";
@@ -1508,6 +1509,12 @@ function wireHistory(): void {
   open.addEventListener("click", () => {
     // The global `open-history` listener (lib.rs) creates/focuses the window.
     void emit("open-history");
+  });
+
+  void historyProblem().then(problem => {
+    const shown = document.getElementById("history-problem")!;
+    shown.textContent = problem;
+    shown.hidden = !problem;
   });
 }
 

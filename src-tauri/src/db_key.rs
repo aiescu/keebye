@@ -12,20 +12,18 @@
 //! CSPRNG entropy). `db::apply_key` hands it to `PRAGMA key` as a passphrase
 //! (SQLCipher runs its KDF over it — a few ms per open, and no raw-SQL
 //! quoting). Losing this key makes the encrypted DB unrecoverable — which is
-//! the point — so the store is the single source of truth and we never
-//! regenerate over an existing key.
+//! the point — so the store is the single source of truth. A missing key is
+//! replaced only when no encrypted DB is waiting for it: the old one may still
+//! come back, with a restored keychain for example.
+
+use anyhow::{Context, Result};
 
 /// Secret-store account holding the DB key, distinct from `auth.rs`'s `"auth"`.
 const KEYCHAIN_ACCOUNT: &str = "db-key";
 
-fn keychain_entry() -> Option<keyring::Entry> {
-    match keyring::Entry::new(&crate::settings::keychain_service(), KEYCHAIN_ACCOUNT) {
-        Ok(e) => Some(e),
-        Err(e) => {
-            eprintln!("keebye: db-key keychain unavailable: {e}");
-            None
-        }
-    }
+fn keychain_entry() -> Result<keyring::Entry> {
+    keyring::Entry::new(&crate::settings::keychain_service(), KEYCHAIN_ACCOUNT)
+        .context("db-key keychain unavailable")
 }
 
 /// Lowercase-hex encode (bytes → 2 chars each). Small local helper to avoid a
@@ -55,33 +53,26 @@ fn generate_key_hex() -> Option<String> {
     }
 }
 
-/// Load the DB key from the secret store, generating and persisting one on first
-/// use. Returns `None` if the secret store is unavailable or a freshly generated
-/// key cannot be persisted — in which case the caller MUST NOT create an
-/// encrypted DB (a key we cannot recover next launch would orphan the data).
-/// Fail-closed: `None` disables history rather than risking a lost or plaintext DB.
-pub fn load_or_create() -> Option<String> {
-    let entry = keychain_entry()?;
-    match entry.get_password() {
-        Ok(key) if !key.is_empty() => Some(key),
-        // No key yet (first encrypted launch) — mint one and persist it. Only
-        // hand it back if the store accepted it, so we never encrypt with a key
-        // that won't survive a restart.
-        Ok(_) | Err(keyring::Error::NoEntry) => {
-            let key = generate_key_hex()?;
-            match entry.set_password(&key) {
-                Ok(()) => Some(key),
-                Err(e) => {
-                    eprintln!("keebye: failed to persist db key ({e}); history stays off");
-                    None
-                }
-            }
-        }
-        Err(e) => {
-            eprintln!("keebye: db-key keychain read failed: {e}");
-            None
-        }
+/// The stored DB key, or `None` when the secret store has none. An error means
+/// the store could not be read, which says nothing about whether a key exists.
+pub fn load() -> Result<Option<String>> {
+    match keychain_entry()?.get_password() {
+        Ok(key) if !key.is_empty() => Ok(Some(key)),
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e).context("db-key keychain read failed"),
     }
+}
+
+/// Generate a DB key and persist it. The caller MUST NOT do this while an
+/// encrypted DB exists, nor create one when it fails: only a key the store
+/// accepted is returned, so nothing is encrypted with a key that would not
+/// survive a restart.
+pub fn create() -> Result<String> {
+    let key = generate_key_hex().context("no random bytes for a db key")?;
+    keychain_entry()?
+        .set_password(&key)
+        .context("failed to persist db key")?;
+    Ok(key)
 }
 
 #[cfg(test)]
