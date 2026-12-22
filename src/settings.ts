@@ -4,6 +4,7 @@ import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
 import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
+import { wireDictationCheck } from "./dictation-check";
 import { createSnippetEditor } from "./voice-snippets";
 import { createTasks } from "./tasks";
 import { createIntegrations } from "./integrations";
@@ -1818,6 +1819,7 @@ async function boot(): Promise<void> {
     ["updates", wireUpdates],
     ["voice", wireVoice],
     ["permissions", wirePermissions],
+    ["dictation check", () => wireDictationCheck(() => pending)],
     ["voice answer review", () => { syncReplyAccount = wireTranslatedReply(message => flash(message, true)); }],
     ["account", wireAccount],
     ["hotkey", wireHotkey],

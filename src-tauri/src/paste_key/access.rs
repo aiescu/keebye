@@ -50,7 +50,7 @@ pub(crate) fn scope() -> &'static str {
     "granted"
 }
 
-pub(super) fn foreground_pid() -> Option<i32> {
+pub(crate) fn foreground_pid() -> Option<i32> {
     let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
     let pid = app.processIdentifier();
     (pid > 0 && !app.isTerminated()).then_some(pid)

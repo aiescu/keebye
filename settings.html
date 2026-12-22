@@ -55,6 +55,7 @@
                 <p id="home-instruction" hidden>Hold your key in any text field and speak.</p>
               </div>
               <div class="ready-actions">
+                <button type="button" class="pill-button" id="home-test" data-test-dictation aria-haspopup="dialog">Test dictation</button>
                 <button type="button" class="pill-button" id="home-status-action" data-navigate="settings">Change hotkey</button>
                 <button type="button" class="pill-button" id="home-retry" hidden>Check again</button>
               </div>
@@ -356,7 +357,7 @@
         <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
           <header class="page-head"><h1 class="display">Settings</h1><p class="lede">Changes apply right away.</p></header>
           <section class="group" aria-labelledby="settings-dictation">
-            <h2 id="settings-dictation" class="group-title">Dictation</h2>
+            <div class="group-head"><h2 id="settings-dictation" class="group-title">Dictation</h2><button type="button" class="quiet" data-test-dictation aria-haspopup="dialog">Test shortcut</button></div>
             <div class="group-list">
               <div class="set-row stack"><div class="set-copy"><span class="set-label" id="hotkey-label">Push-to-talk key</span><p class="hint">Reserved for Keebye while dictation is on, so it won’t work as a shortcut modifier.</p></div>
                 <div class="row segmented" id="hotkey-group" role="radiogroup" aria-labelledby="hotkey-label"><label><input type="radio" name="hotkey" value="Fn" /> Fn / Globe</label><label><input type="radio" name="hotkey" value="LeftCmd" /> Left ⌘</label><label><input type="radio" name="hotkey" value="RightCmd" /> Right ⌘</label><label><input type="radio" name="hotkey" value="LeftOption" /> Left ⌥</label><label><input type="radio" name="hotkey" value="RightOption" /> Right ⌥</label></div>
@@ -505,6 +506,30 @@
         </div>
       </main>
       <footer class="statusbar"><button id="settings-retry" type="button" hidden>Reload settings</button><p id="status" class="status" role="status" aria-live="polite"></p></footer>
+
+      <dialog id="dictation-check" aria-labelledby="check-title" aria-describedby="check-guide">
+        <header class="check-head">
+          <div class="check-key" id="check-key"></div>
+          <div><h2 id="check-title">Test dictation</h2><p id="check-guide"></p></div>
+        </header>
+        <div class="check-body">
+          <textarea id="check-field" rows="3" aria-label="Dictation test field" placeholder="Your words will appear here" autocomplete="off" spellcheck="false" autofocus></textarea>
+          <div class="check-line"><p id="check-result" role="status" aria-live="polite"></p><button type="button" class="quiet" id="check-clear">Clear</button></div>
+          <div id="check-insert">
+            <p class="hint">Check insertion without the microphone. Each button sends a sample to this box.</p>
+            <div class="check-buttons">
+              <button type="button" id="check-paste" class="pill-button">Test paste</button>
+              <button type="button" id="check-type" class="pill-button">Test typing</button>
+            </div>
+          </div>
+          <p class="hint" id="check-help"></p>
+          <footer class="check-buttons">
+            <button type="button" id="check-settings" class="quiet">Change shortcut</button>
+            <button type="button" id="check-access" class="quiet">Permissions</button>
+            <button type="button" id="check-done" class="primary">Done</button>
+          </footer>
+        </div>
+      </dialog>
 
       <div id="refer-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="refer-title" hidden>
         <div class="modal-backdrop" data-close></div>

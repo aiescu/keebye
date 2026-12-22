@@ -46,6 +46,8 @@
 
 use std::path::{Path, PathBuf};
 mod cleanup;
+#[cfg(target_os = "macos")]
+pub(crate) mod insertion_check;
 mod maintenance;
 mod models;
 pub(crate) mod speech_menu;

@@ -1,0 +1,39 @@
+#dictation-check {
+  width: min(458px, calc(100vw - 32px)); max-width: none; padding: 0;
+  max-height: calc(100dvh - 28px); overflow: auto; overscroll-behavior: contain;
+  background: var(--card); color: var(--ink); border: 0; border-radius: 22px;
+  box-shadow: 0 24px 70px -18px #02061775, 0 0 0 1px var(--hairline);
+}
+#dictation-check::backdrop { background: #030d244d; backdrop-filter: blur(5px); }
+.check-head { display: flex; align-items: center; gap: 16px; padding: 21px 24px; background: var(--sky); color: white; }
+.check-key {
+  flex: none; max-width: 40%; overflow-wrap: anywhere; min-width: 50px; padding: 10px 12px;
+  text-align: center; color: #122347; background: linear-gradient(white, #e1ecff);
+  border: 1px solid white; border-radius: 11px; box-shadow: 0 3px #a0bbeb; font-weight: 700;
+}
+.check-head h2 { margin: 0; font: 680 22px/1.16 var(--font-display); letter-spacing: -.03em; }
+.check-head p { margin: 4px 0 0; font-size: 13px; }
+.check-body { padding: 20px 24px; }
+#check-field { display: block; width: 100%; min-height: 84px; border-radius: 12px; resize: vertical; }
+.check-line, .check-buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.check-line { margin: 5px 0 10px; }
+#check-result { margin: 0; flex: 1; color: var(--muted); font-weight: 570; font-size: 13px; }
+#check-result[data-state="active"] { color: var(--accent); }
+#check-result[data-state="success"] { color: var(--success); }
+#check-result[data-state="warning"] { color: var(--amber); }
+#check-insert { border-top: 1px solid var(--hairline); padding-top: 14px; }
+#check-insert .check-buttons { margin-top: 10px; }
+#check-help { margin: 14px 0; }
+.check-body footer { padding-top: 12px; border-top: 1px solid var(--hairline); }
+#check-done { margin-left: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  #dictation-check[open] { animation: check-enter .22s var(--ease-out); }
+  @keyframes check-enter { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+}
+@media (max-height: 530px) {
+  .check-head { padding: 10px 16px; }
+  .check-body { padding: 10px 16px; }
+  #check-field { height: 72px; min-height: 60px; padding-block: 8px; }
+  .check-line, #check-help { margin: 4px 0; }
+  .check-body footer, #check-insert { padding-top: 6px; }
+}

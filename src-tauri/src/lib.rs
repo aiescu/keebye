@@ -200,6 +200,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app_state::insertion_access,
             #[cfg(target_os = "macos")]
+            app_state::insertion_check::test_insertion,
+            #[cfg(target_os = "macos")]
             app_state::shortcut_access,
             #[cfg(target_os = "macos")]
             app_state::open_input_monitoring,

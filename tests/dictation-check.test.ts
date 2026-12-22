@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Settings } from "../src/settings-types";
+import { wireDictationCheck } from "../src/dictation-check";
+
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), navigate: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen }));
+vi.mock("../src/dashboard", () => ({ openPage: ipc.navigate }));
+const html = readFileSync("settings.html", "utf8");
+const el = (id: string) => document.getElementById(id)!;
+const state = () => el("check-result").dataset.state;
+let field: HTMLTextAreaElement;
+let panel: HTMLDialogElement;
+let events: Record<string, (event: { payload: unknown }) => void>;
+function insert(text: string) {
+  field.value = text;
+  field.dispatchEvent(new Event("input"));
+}
+function phase(state: string) { events["pill-state"]({ payload: { state } }); }
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  document.documentElement.innerHTML = html;
+  field = el("check-field") as HTMLTextAreaElement;
+  panel = el("dictation-check") as HTMLDialogElement;
+  panel.showModal = () => { panel.open = true; };
+  panel.close = () => { panel.open = false; panel.dispatchEvent(new Event("close")); };
+  events = {};
+  ipc.listen.mockImplementation(async (name, callback) => { events[name] = callback; return () => {}; });
+  ipc.invoke.mockImplementation(async command => {
+    if (command === "hotkey_status") return { requested: "Fn", armed: "Fn" };
+    if (command === "dictation_availability") return { available: true, reason: "ready" };
+    if (command === "insertion_access") return "granted";
+    if (command === "test_insertion") return;
+    throw new Error("Unexpected command");
+  });
+  wireDictationCheck(() => ({ hotkey: "Fn", dictation_mode: "tap", history_enabled: true }) as Settings);
+});
+afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+test.each(["paste", "type"])("the %s test requires the exact text to arrive", async method => {
+  el("home-test").click();
+  expect(document.activeElement).toBe(field);
+  expect(ipc.invoke).not.toHaveBeenCalledWith("test_insertion", expect.anything());
+  el("check-" + method).click();
+  expect(ipc.invoke).toHaveBeenCalledWith("test_insertion", { typing: method === "type" });
+  await vi.advanceTimersByTimeAsync(75);
+  expect(state()).toBe("active");
+  insert("Hello from");
+  expect(state()).toBe("active");
+  insert("Hello from Keebye.");
+  expect(state()).toBe("success");
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(state()).toBe("success");
+  el("check-done").click();
+  expect(field.value).toBe("");
+});
+
+test("a successful native call with no input is not a successful paste", async () => {
+  el("home-test").click();
+  el("check-paste").click();
+  await vi.advanceTimersByTimeAsync(3600);
+  expect(state()).toBe("warning");
+  expect(el("check-result").textContent).toContain("didn’t arrive");
+  insert("My own words");
+  el("check-type").click();
+  expect(field.value).toBe("My own words");
+  expect(el("check-type").hasAttribute("disabled")).toBe(true);
+});
+
+test("the normal pipeline and a focused input are both required for dictation success", async () => {
+  phase("recording");
+  document.querySelector<HTMLElement>("#panel-settings [data-test-dictation]")!.click();
+  expect(el("check-guide").textContent).toContain("Tap once");
+  phase("recording");
+  expect(el("check-result").textContent).toContain("Shortcut detected");
+  phase("transcribing");
+  phase("injecting");
+  phase("idle");
+  insert("Text received");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(state()).toBe("success");
+  el("check-clear").click();
+  phase("recording");
+  phase("idle");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(state()).toBe("warning");
+  el("check-access").click();
+  expect(panel.open).toBe(false);
+  expect(ipc.navigate).toHaveBeenCalledWith("account", "permissions-retry");
+});
+
+test("a silent listener or a blocked target gets actionable feedback", async () => {
+  ipc.invoke.mockResolvedValueOnce({ requested: "Fn", armed: null });
+  el("home-test").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(el("check-result").textContent).toContain("isn’t active");
+  phase("recording");
+  events["inject-refused"]({ payload: { reason: "Secure input is on" } });
+  phase("idle");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(el("check-result").textContent).toBe("Secure input is on");
+  el("check-settings").click();
+  expect(ipc.navigate).toHaveBeenCalledWith("settings", "hotkey-group");
+});

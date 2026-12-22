@@ -24,7 +24,7 @@ pub enum PasteError {
 #[cfg(target_os = "macos")]
 mod access;
 #[cfg(target_os = "macos")]
-pub(crate) use access::scope as insertion_access;
+pub(crate) use access::{foreground_pid, scope as insertion_access};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
