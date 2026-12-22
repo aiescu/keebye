@@ -58,8 +58,18 @@ impl Graph {
         // encoder has large enough operations to spread across many cores.
         // Bound its worker count as well. A wider pool with dynamic work
         // blocks increased tail latency on mixed performance/efficiency cores.
+        self.load_cpu(path, shared, cfg!(target_arch = "x86_64"))
+    }
+
+    fn load_cpu(self, path: &Path, shared: bool, precise_int8: bool) -> ort::Result<Session> {
         let available = std::thread::available_parallelism().map_or(1, usize::from);
         let mut builder = Session::builder()?;
+        // U8 × S8 matrix products can saturate on x64 without VNNI and
+        // collapse a voiced clip to blanks. ORT's transformer checks the
+        // CPU dispatch and uses U8 × U8 only on affected hardware.
+        if precise_int8 && !matches!(self, Self::Mel) {
+            builder = builder.with_config_entry("session.x64quantprecision", "1")?;
+        }
         // A global pool overrides per-session intra-op limits. Keep these
         // small, frequently invoked graphs single-threaded.
         if shared && matches!(self, Self::Mel | Self::Decoder) {
@@ -311,6 +321,41 @@ mod tests {
             assert!((1..=cores.min(4)).contains(&Graph::Encoder.threads(cores)));
         }
         assert_eq!(Graph::Encoder.threads(8), 4);
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    #[ignore = "requires both int8 model folders and x64 CPU execution"]
+    fn check_x64_quantized_speech() -> anyhow::Result<()> {
+        println!(
+            "AVX2 {} AVX-VNNI {} AVX512-VNNI {}",
+            is_x86_feature_detected!("avx2"),
+            is_x86_feature_detected!("avxvnni"),
+            is_x86_feature_detected!("avx512vnni")
+        );
+        let wav = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/harvard_16k.wav");
+        let samples = hound::WavReader::open(wav)?
+            .samples::<i16>()
+            .map(|s| s.map(|x| f32::from(x) / 32768.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        for key in ["KEEBYE_DECEMBER_DIR", "KEEBYE_MODEL_DIR"] {
+            let dir = std::path::PathBuf::from(std::env::var(key)?);
+            let mut engine = TdtParakeet::load(&dir, true)?;
+            // Compare the same audio, weights, threads and decoder on this
+            // particular CPU. The default may also work on VNNI hardware.
+            let fixed = engine.transcribe(&samples)?.to_lowercase();
+            engine.encoder =
+                Graph::Encoder.load_cpu(&dir.join("encoder-model.int8.onnx"), false, false)?;
+            engine.decoder_joint = Graph::Decoder.load_cpu(
+                &dir.join("decoder_joint-model.int8.onnx"),
+                false,
+                false,
+            )?;
+            let previous = engine.transcribe(&samples)?.to_lowercase();
+            println!("{key} default: {previous:?}, precision: {fixed:?}");
+            assert!(fixed.contains("fox") && fixed.contains("dog"));
+        }
+        Ok(())
     }
 
     #[test]
