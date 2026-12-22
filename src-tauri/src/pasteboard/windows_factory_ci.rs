@@ -125,7 +125,7 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
     ensure!(extra != 0);
     {
         let clipboard = Clipboard::open(true)?;
-        ensure!(clipboard.owns(&newer));
+        ensure!(clipboard.text().as_deref() == Some("Another copy"));
         clipboard.replace(Some(Block::text(DRAFT)?))?;
         Block::text("synthetic attachment")?.publish(extra)?;
     }
