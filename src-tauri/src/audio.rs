@@ -677,8 +677,8 @@ impl Pipe {
         let keep = |ring: &mut RingBuffer| {
             // A callback already in flight can outlast a close and reopen.
             // Verify its generation after observing the gate under the lock.
-            if self.gate.accepts(clock_ms(), ring.len())
-                && self.input_epoch == self.gate.input_epoch()
+            if self.input_epoch == self.gate.input_epoch()
+                && self.gate.accepts(clock_ms(), ring.len())
             {
                 ring.push_slice(samples);
             }
@@ -789,6 +789,7 @@ impl Pipe {
                 // not clipped by mic cold-start latency.
                 self.preroll.make_contiguous();
                 self.push_ring(self.preroll.as_slices().0);
+                self.preroll.clear();
             }
             self.push_ring(samples);
             // What the gate hears decides whether a release gets a tail.
@@ -799,6 +800,10 @@ impl Pipe {
             }
         }
         self.was_recording = recording;
+        if recording {
+            // Current speech belongs only to the active recording.
+            return;
+        }
 
         // Evict old audio before appending. The rolling buffer never needs
         // space for more than the history that can reach the next recording.
@@ -880,6 +885,70 @@ mod tests {
         pipe.last_level = Instant::now() - LEVEL_INTERVAL;
         pipe.emit(&[0.125; 160]);
         assert_eq!(ring.lock().unwrap().drain_all().len(), 320);
+    }
+
+    #[test]
+    fn immediate_local_retry_does_not_repeat_the_previous_recording() {
+        for rate in [16_000, 44_100, 48_000] {
+            for escape in [true, false] {
+                for gap_ms in [0, 100] {
+                    let ring = Arc::new(Mutex::new(RingBuffer::new(32_000)));
+                    let gate = Arc::new(MicGate::new());
+                    let (tx, _rx) = level_channel();
+                    let mut pipe = Pipe::new(rate, 1, ring.clone(), tx, gate.clone()).unwrap();
+                    assert!(gate.open());
+                    // Include both resampler overlap and an incomplete device packet.
+                    pipe.feed_i16(&vec![16_000; rate * 380 / 1000 + 37]);
+                    if escape {
+                        gate.close();
+                    }
+                    // Covers the worker finishing a canceled or completed take.
+                    let mut buffer = ring.lock().unwrap();
+                    gate.finish(clock_ms());
+                    assert!(buffer.drain_all().iter().any(|&v| v > 4_000));
+                    drop(buffer);
+                    if gap_ms > 0 {
+                        pipe.feed_i16(&vec![0; rate * gap_ms / 1000]);
+                    }
+
+                    gate.begin();
+                    assert!(gate.open());
+                    // Simulate an old callback that outlasted the immediate reopen.
+                    if gap_ms == 0 {
+                        pipe.push_ring(&[12_000]);
+                    }
+                    pipe.feed_i16(&vec![0; rate * 3 / 2]);
+                    let next = ring.lock().unwrap().drain_all();
+                    assert!(!next.is_empty());
+                    assert!(
+                        next.iter().all(|&s| s == 0),
+                        "replayed speech at {rate} Hz, escape={escape}, gap={gap_ms} ms"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_split_keeps_only_the_new_words_spoken_before_the_next_press() {
+        let ring = Arc::new(Mutex::new(RingBuffer::new(32_000)));
+        let gate = Arc::new(MicGate::new());
+        let (tx, _rx) = level_channel();
+        let mut pipe = Pipe::new(16_000, 1, ring.clone(), tx, gate.clone()).unwrap();
+        gate.open();
+        pipe.feed_i16(&vec![20_000; CHUNK_IN * 3 + 41]);
+        gate.release(clock_ms());
+        gate.finish(clock_ms());
+        ring.lock().unwrap().drain_all();
+
+        // Pre-roll between takes must still catch the first word.
+        pipe.feed_i16(&vec![-10_000; CHUNK_IN * 3]);
+        gate.begin();
+        gate.open();
+        pipe.feed_i16(&vec![0; CHUNK_IN * 3]);
+        let second = ring.lock().unwrap().drain_all();
+        assert!(second.iter().any(|&x| x < -5_000));
+        assert!(second.iter().all(|&x| x < 5_000));
     }
 
     #[test]

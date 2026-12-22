@@ -207,7 +207,8 @@ impl MicGate {
         self.phase.load(Ordering::SeqCst) == ARMED
     }
 
-    /// Changes at each fresh gesture, even if a callback missed gate closure.
+    /// Changes after each recording and on a fresh gesture, even if the
+    /// callback never observed the gate closed between two presses.
     pub fn input_epoch(&self) -> u64 {
         self.input_epoch.load(Ordering::SeqCst)
     }
@@ -250,15 +251,20 @@ impl MicGate {
             .is_ok()
     }
 
-    /// End the recording now. Nothing more is accepted.
+    /// End the recording now. Advance the input generation once, whether
+    /// canceled at the keyboard or finalized by the worker. The next local
+    /// press can still use words captured while idle *after* this boundary.
     pub fn close(&self) {
-        let _ = self
+        let previous = self
             .phase
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |phase| match phase {
                 ARMED => Some(MISSED),
                 OPEN => Some(CLOSED),
                 _ => None,
             });
+        if previous == Ok(OPEN) {
+            self.input_epoch.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// Whether a recording is in flight (released or not).
@@ -735,6 +741,28 @@ mod tests {
             assert_eq!(pcm.len(), expected);
             assert_eq!(pcm.contains(&-18_000), talking);
             assert!(!gate.is_open());
+        }
+    }
+
+    #[test]
+    fn closing_an_open_recording_invalidates_only_that_recording() {
+        for cancel in [false, true] {
+            let gate = MicGate::new();
+            assert!(gate.open());
+            let recording = gate.input_epoch();
+            if cancel {
+                gate.close();
+            } else {
+                gate.release(500);
+                assert_eq!(gate.input_epoch(), recording, "keep the release tail");
+            }
+            gate.finish(800);
+            let idle = gate.input_epoch();
+            assert_ne!(idle, recording);
+            gate.close();
+            gate.begin();
+            assert_eq!(gate.input_epoch(), idle, "keep idle pre-roll");
+            assert!(gate.open());
         }
     }
 
