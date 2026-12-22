@@ -66,6 +66,8 @@ beforeEach(() => {
       case "get_settings": return structuredClone(backend);
       case "set_settings": { const value = structuredClone(args!.new!) as typeof backend; writes.push(value); backend = value; return; }
       case "permissions_status": return { ...perms };
+      case "dictation_availability": return perms.microphone && perms.accessibility
+        ? { available: true, reason: "ready" } : { available: false, reason: "permissions" };
       case "request_microphone": perms.microphone = true; return;
       case "request_accessibility": perms.accessibility = true; return;
       case "effective_model_status": return { status: "error" };
@@ -1848,6 +1850,119 @@ describe("setup and downloads", () => {
   });
 });
 
+describe("dictation availability during practice", () => {
+  async function practice(step = 6, status = "ready") {
+    perms = { microphone: true, accessibility: true };
+    backend.onboarding_step = step;
+    backend.languages = ["ro", "en", "fr"];
+    overrides.effective_model_status = () => ({ status, model: "parakeet_int8" });
+    await boot();
+  }
+
+  it("checks actual access after a delayed model download and returns directly to practice", async () => {
+    await practice(6, "downloading");
+    perms.microphone = false;
+    overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
+    events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
+    expect($("#try-practice").hidden).toBe(true);
+    expect($("#try-model").textContent).toMatch(/permission/i);
+    expect($("#try-recover").hidden).toBe(false);
+    expect($("#try-recover").textContent).toMatch(/permission/i);
+    $("#try-recover").click(); await settle();
+    expect(visibleStep()).toBe("permissions");
+    expect(next().disabled).toBe(true);
+    expect($("#perm-mic-btn").hidden).toBe(false);
+    expect(calls).not.toContain("request_microphone");
+    expect(backend.onboarding_step).toBe(6);
+    $("#perm-mic-btn").click(); await settle();
+    expect(next().textContent).toMatch(/practice/i);
+    await clickNext();
+    expect(visibleStep()).toBe("try");
+    expect(document.activeElement).toBe($("#try-field"));
+    expect($("#try-example").lang).toBe("ro");
+    expect(backend.languages).toEqual(["ro", "en", "fr"]);
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("keeps the active text field and selection during a recording and across a permission repair", async () => {
+    await practice();
+    const field = $<HTMLTextAreaElement>("#try-field");
+    field.value = "Bună ziua";
+    field.setSelectionRange(4, 4);
+    events["dictation-availability"]({ payload: { available: false, reason: "busy" } }); await settle();
+    expect(field.disabled).toBe(false);
+    expect(document.activeElement).toBe(field);
+    expect(field.selectionStart).toBe(4);
+    perms.accessibility = false;
+    events["dictation-availability"]({ payload: { available: false, reason: "permissions" } }); await settle();
+    expect(field.disabled).toBe(true);
+    expect(document.activeElement).toBe($("#try-recover"));
+    $("#try-recover").click(); await settle();
+    $("#perm-ax-btn").click(); await settle();
+    expect(writes.at(-1)?.onboarding_step).toBe(6);
+    await clickNext();
+    expect(visibleStep()).toBe("try");
+    expect(field.value).toBe("Bună ziua");
+    expect(field.selectionStart).toBe(4);
+  });
+
+  it("rechecks on foreground, discards late availability, and never claims disabled dictation is ready", async () => {
+    await practice(7);
+    let reply!: (result: unknown) => void;
+    overrides.dictation_availability = () => new Promise(resolve => { reply = resolve; });
+    window.dispatchEvent(new Event("focus")); await settle();
+    events["dictation-availability"]({ payload: { available: false, reason: "disabled" } }); await settle();
+    expect($("#done-how").textContent).toContain("Enable Dictation");
+    reply({ available: true, reason: "ready" }); await settle();
+    expect($("#done-keys").hidden).toBe(true);
+    expect($("#t-done").textContent).not.toMatch(/set/);
+    delete overrides.dictation_availability;
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect($("#done-keys").hidden).toBe(false);
+    expect($("#done-how").textContent).toContain("Hold");
+    expect(calls).not.toContain("auth_get_state");
+  });
+
+  it("returns from the permission step to Finish instead of restarting personalization", async () => {
+    await practice(7);
+    perms.accessibility = false;
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect($("#done-how").textContent).toMatch(/permission/i);
+    expect($("#done-keys").hidden).toBe(true);
+    $("#done-recover").click(); await settle();
+    expect(visibleStep()).toBe("permissions");
+    perms.accessibility = true;
+    window.dispatchEvent(new Event("focus")); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("done");
+    expect($("#done-keys").hidden).toBe(false);
+    expect(calls).not.toContain("request_accessibility");
+  });
+
+  it("falls back to fresh permission checks on older clients", async () => {
+    overrides.dictation_availability = () => { throw "unknown command"; };
+    await practice();
+    expect($("#try-practice").hidden).toBe(false);
+    perms.microphone = false;
+    events["model-status"]({ payload: { status: "ready" } }); await settle();
+    expect($("#try-practice").hidden).toBe(true);
+    expect($("#try-model").textContent).toMatch(/permission/i);
+  });
+
+  it("only starts practicing once the running dictation finishes and an account is available", async () => {
+    overrides.dictation_availability = () => ({ available: false, reason: "busy" });
+    await practice();
+    expect($("#try-practice").hidden).toBe(true);
+    expect($("#try-model").textContent).toMatch(/current dictation/);
+    events["dictation-availability"]({ payload: { available: false, reason: "signed_out" } }); await settle();
+    expect($("#try-model").textContent).toContain("Sign in");
+    delete overrides.dictation_availability;
+    events["dictation-availability"]({ payload: { available: true, reason: "ready" } }); await settle();
+    expect(document.activeElement).toBe($("#try-field"));
+    expect(calls).not.toContain("auth_get_state");
+  });
+});
+
 describe("speech configuration recovery", () => {
   const reason = "English translation needs Canary access. Turn off translation or check your plan.";
   async function resume(step: number, status: Record<string, unknown> = { reason: "configuration", message: reason }) {
@@ -1862,6 +1977,7 @@ describe("speech configuration recovery", () => {
     expect($("#setup-dictation-reason").textContent).toBe(reason);
     expect($("#setup-dictation-size").textContent).toBe("Unavailable");
     expect($("#setup-recommended-reason").textContent).toMatch(/turns off.*translation/i);
+    expect($("#setup-cleanup-row").hidden).toBe(true);
     expect(next().textContent).toBe("Set up later");
     await clickNext();
     expect(visibleStep()).toBe("done");
@@ -1873,6 +1989,7 @@ describe("speech configuration recovery", () => {
     expect(writes.every(s => s.stt_engine === "canary" && s.translate_to_english)).toBe(true);
     $("#setup-use-recommended").click(); await settle();
     expect(document.activeElement).toBe(next());
+    expect($("#setup-cleanup-row").hidden).toBe(false);
     expect(backend.stt_engine).toBe("canary");
     expect(next().textContent).toBe("Download models");
     await clickNext();
@@ -1893,6 +2010,16 @@ describe("speech configuration recovery", () => {
     events["auth-state-changed"]({ payload: { authenticated: true, capabilities: { canary: true } } }); await settle();
     expect($('[data-model="dictation"]').dataset.state).toBe("ready");
     expect($("#dl-help").textContent).not.toContain(reason);
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(writes).toHaveLength(0);
+  });
+
+  it("rechecks a resumed blocked model on foreground without polling or fetching another account", async () => {
+    await resume(5);
+    overrides.effective_model_status = () => ({ status: "ready", model: "canary" });
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+    expect(calls.filter(name => name === "auth_get_state")).toHaveLength(1);
     expect(calls).not.toContain("start_effective_model_download");
     expect(writes).toHaveLength(0);
   });

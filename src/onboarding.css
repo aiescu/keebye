@@ -356,7 +356,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .dl-row[data-state="error"] .dl-bytes { flex-shrink: 0; }
 .dl-row[data-state="error"] .dl-bar span { background: var(--error); box-shadow: none; }
 .dl-row[data-state="waiting"] .dl-pct { color: var(--faint); }
-.dl-retry { margin-top: 12px; border-radius: 999px; }
+.dl-retry, .ob-recover { margin-top: 12px; border-radius: 999px; }
+#done-recover { margin-top: 0; }
 
 /* Done. */
 .ob-keys-done { margin-top: 12px; }

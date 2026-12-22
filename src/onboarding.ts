@@ -167,8 +167,24 @@ function go(index: number): void {
 function wireNav(): void {
   const stage = $("ob-stage");
   for (const id of ["try-recover", "done-recover"]) {
-    $(id).addEventListener("click", () => go(STEPS.indexOf("setup")));
+    const button = $(id);
+    button.addEventListener("click", () => {
+      if (button.hidden || finishing) return;
+      if (button.dataset.action !== "permissions") { go(STEPS.indexOf("setup")); return; }
+      // Keep the saved step intact if granting access restarts the app.
+      permissionReturn = step;
+      micOk = axOk = false;
+      show(0);
+      void pollPermissions();
+    });
   }
+  window.addEventListener("focus", () => {
+    if (!nextBtn.isConnected) return;
+    if (STEPS[step] === "permissions") void pollPermissions();
+    else if (STEPS[step] === "setup" && !savingSetup) void loadSetup("model-status");
+    else if (STEPS[step] === "download" && downloadAuth && !restoring) void planFromStatus(true, downloadAuth);
+    else void showSpeechReadiness();
+  });
   stage.addEventListener("scroll", showScrollHint, { passive: true });
   // WebKit can leave the edge of a focused chip or its label outside nested
   // scrollers. Keep the whole option visible as the keyboard moves through it.
@@ -206,6 +222,7 @@ function wireNav(): void {
 let micOk = false;
 let axOk = false;
 let permissionGeneration = 0;
+let permissionReturn: number | undefined;
 
 function renderPermissions(): void {
   let advanceFocus = false;
@@ -242,14 +259,24 @@ async function pollPermissions(): Promise<boolean> {
 }
 
 function wirePermissions(): void {
-  specs.permissions = { ready: () => micOk && axOk, enter: startPermissionPolling, leave: stopPermissionPolling };
+  specs.permissions = {
+    ready: () => micOk && axOk,
+    label: () => permissionReturn === undefined ? "Continue" : STEPS[permissionReturn] === "try" ? "Return to practice" : "Finish setup",
+    enter: startPermissionPolling,
+    leave: stopPermissionPolling,
+    next: () => {
+      const target = permissionReturn ?? 1;
+      permissionReturn = undefined;
+      go(target);
+    },
+  };
   $("perm-mic-btn").addEventListener("click", async () => {
     await quiet("request_microphone", undefined);
     await pollPermissions();
   });
   $("perm-ax-btn").addEventListener("click", async () => {
     // Granting Accessibility can restart Keebye: remember where we are first.
-    await saveStep(0);
+    await saveStep(permissionReturn ?? 0);
     await quiet("request_accessibility", undefined);
     await pollPermissions();
   });
@@ -909,6 +936,7 @@ function renderSetup(): void {
   reason.hidden = use.hidden || !explanation;
   reason.textContent = reason.hidden ? "" : explanation;
   const cleanup = $<HTMLInputElement>("setup-cleanup");
+  $("setup-cleanup-row").hidden = Boolean(shown.issue);
   cleanup.disabled = savingSetup || !localLlm;
   $("setup-cleanup-size").textContent = llmReady ? "Ready" : formatBytes(LLM_SIZE_MB * MB);
   $("setup-cleanup-note").textContent = localLlm ? "" : "Included with Pro.";
@@ -1045,6 +1073,9 @@ let downloads: Download[] = [];
 let active: Download | null = null;
 let progressRevision = 0;
 let planJustChosen = false;
+// Reuse the last confirmed snapshot on foreground. auth_get_state would
+// trigger another network refresh. Queued premium work checks access again.
+let downloadAuth: SetupAuth | undefined;
 // Tagged events can arrive after an individual status read but before
 // account and settings reads settle. Retain only the newest update per model.
 let restoring: Map<string, Partial<Download>> | null = null;
@@ -1091,35 +1122,67 @@ function planDownloads(list: Download[], account: string | undefined, settings?:
 const row = (item: Download) => document.querySelector<HTMLElement>(`#dl-list [data-model="${item.id}"]`)!;
 
 // A planned or completed download may refer to a different engine or account.
-// The practice and completion screens only trust the current effective model.
+// Check the effective model and actual access. A model can finish downloading
+// after microphone access was revoked, dictation was paused or sign-out began.
 let readinessGeneration = 0;
-async function showSpeechReadiness(entering = false): Promise<void> {
+interface Availability { available: boolean; reason: string }
+
+function accessHint(reason: string): string {
+  switch (reason) {
+    case "permissions": return "Check microphone and typing permissions before dictating.";
+    case "disabled": return "Dictation is paused. Choose Enable Dictation in the Keebye menu.";
+    case "signed_out": return "Sign in from Account on the dashboard to start dictating.";
+    case "busy": return "Finish the current dictation first.";
+    default: return "Keebye couldn’t check access. Review permissions on the dashboard.";
+  }
+}
+
+async function checkAvailability(): Promise<Availability> {
+  const live = await quiet<Availability | null>("dictation_availability", null);
+  if (typeof live?.available === "boolean") return live;
+  const permissions = await quiet<PermissionsStatus | null>("permissions_status", null);
+  if (!permissions) return { available: false, reason: "unknown" };
+  const granted = permissions.microphone && permissions.accessibility;
+  return { available: granted, reason: granted ? "ready" : "permissions" };
+}
+async function showSpeechReadiness(entering = false, change?: Availability): Promise<void> {
   const page = STEPS[step];
   if (page !== "try" && page !== "done") return;
   const generation = ++readinessGeneration;
   if (entering) renderSpeechReadiness(page, { status: "checking" }, current);
-  const [model, settings] = await Promise.all([
+  const [model, settings, access] = await Promise.all([
     quiet<ModelStatus>("effective_model_status", {}),
     quiet<Settings | undefined>("get_settings", current),
+    change?.available === false ? change : checkAvailability(),
   ]);
   if (generation !== readinessGeneration || page !== STEPS[step]) return;
-  renderSpeechReadiness(page, model, settings);
+  renderSpeechReadiness(page, model, settings, access);
 }
 
-function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, settings?: Settings): void {
+function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, settings?: Settings, access?: Availability): void {
   const unavailable = unsupported(model.model ?? settings?.stt_engine);
   const issue = speechIssue(model);
-  $(page + "-recover").hidden = !issue && !unavailable && !(model.model === "cloud" && model.status === "error");
-  const ready = !unavailable && model.status === "ready";
+  const field = $<HTMLTextAreaElement>("try-field");
+  const active = document.activeElement;
+  // Recording and injection both report busy. Never disable their paste target.
+  if (page === "try" && !field.disabled && access?.reason === "busy") return;
+  const blocked = access && !access.available ? access.reason || "unknown" : undefined;
+  const permission = blocked === "permissions";
+  const recover = $(page + "-recover");
+  recover.hidden = blocked ? !permission : !issue && !unavailable && !(model.model === "cloud" && model.status === "error");
+  recover.dataset.action = permission ? "permissions" : "setup";
+  recover.textContent = permission ? "Review permissions" : "Choose a speech model";
+  const ready = !blocked && !unavailable && model.status === "ready";
   const checking = model.status === "checking";
-  const busy = model.status === "downloading";
+  const busy = !blocked && model.status === "downloading";
   const key = formatHotkey(settings ?? hotkeyOf());
   const tap = settings?.dictation_mode === "tap";
-  const help = issue || (unavailable ? APPLE_UNAVAILABLE : checking ? "Checking dictation…"
+  const help = blocked ? accessHint(blocked) : issue ? issue : unavailable ? APPLE_UNAVAILABLE
+    : checking ? "Checking dictation…"
     : model.model === "cloud" && !ready ? model.message || CLOUD_UNAVAILABLE
     : busy ? "Your speech model is downloading. You can dictate when it’s ready."
     : model.status === "error" ? "Open Settings → Speech to retry your download before dictating."
-    : "Keebye couldn’t check dictation. Check your model in Settings → Speech.");
+    : "Keebye couldn’t check dictation. Check your model in Settings → Speech.";
   if (page === "try") {
     const engine = model.model ?? settings?.stt_engine;
     if (ready) {
@@ -1129,8 +1192,7 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
       practice = options;
       showExample();
     }
-    const field = $<HTMLTextAreaElement>("try-field");
-    const retry = model.status === "error" && !issue && !unavailable && model.model !== "cloud" && downloads.some(item =>
+    const retry = model.status === "error" && !blocked && !issue && !unavailable && model.model !== "cloud" && downloads.some(item =>
       item.id === "dictation" && item.state === "error" && (!model.model || item.model === model.model));
     $("try-model").hidden = ready;
     $("try-model").textContent = ready ? "" : retry
@@ -1141,10 +1203,13 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
       : engine === "cloud" ? " Cloud dictation sends audio for processing." : "";
     $("try-how").textContent = ready ? how + context : "";
     $("try-practice").hidden = field.disabled = !ready;
-    if (ready && document.activeElement === $("t-try")) field.focus({ preventScroll: true });
+    if (ready && (active === $("t-try") || active === recover)) field.focus({ preventScroll: true });
+    if (!ready && active && $("try-practice").contains(active)) (recover.hidden ? $("t-try") : recover).focus();
     return;
   }
-  $("t-done").innerHTML = ready ? "You’re <em>set.</em>" : checking ? "Checking <em>dictation</em>"
+  if (active === recover && recover.hidden) $("t-done").focus({ preventScroll: true });
+  $("t-done").innerHTML = ready ? "You’re <em>set.</em>" : blocked === "busy" ? "Dictation in <em>progress</em>"
+    : blocked ? "Dictation <em>paused</em>" : checking ? "Checking <em>dictation</em>"
     : busy ? "Almost <em>ready</em>" : "Finish setup <em>later</em>";
   $("done-keys").hidden = !ready;
   if (ready) drawKeys("done-keys", keycapsFor(settings ?? hotkeyOf()));
@@ -1375,6 +1440,7 @@ async function planFromStatus(external = false, account?: SetupAuth): Promise<vo
   ]);
   if (updates !== restoring || STEPS[step] !== "download") return;
   restoring = null;
+  downloadAuth = auth;
   const engine = knownEngine(dict.model) ?? knownEngine(settings?.stt_engine) ?? "parakeet_int8";
   const issue = speechIssue(dict);
   const list: Download[] = [{
@@ -1419,13 +1485,14 @@ function wireDownloads(): void {
       updateDownloadGuide();
       void catchUp();
     },
-    leave: () => { restoring = null; },
+    leave: () => { restoring = null; downloadAuth = undefined; },
   };
 }
 
 async function listenDownloads(): Promise<void> {
   try {
     await Promise.all([
+      listen<Availability>("dictation-availability", ({ payload }) => showSpeechReadiness(false, payload)),
       listen<ProgressPayload>("model-progress", event => observeTransfer(event.payload ?? {})),
       listen<{ model?: string }>("model-download-done", event => finishActive("ready", event.payload ?? {})),
       listen<{ model?: string; message?: string }>("model-download-error", event => finishActive("error", event.payload ?? {})),
@@ -1498,7 +1565,10 @@ async function boot(): Promise<void> {
   const checked = await pollPermissions();
   let start = savedStep(current);
   // A resumed step past permissions still needs them; send the user back.
-  if (start > 0 && checked && !(micOk && axOk)) start = 0;
+  if (start > 0 && checked && !(micOk && axOk)) {
+    if (STEPS[start] === "try" || STEPS[start] === "done") permissionReturn = start;
+    start = 0;
+  }
   show(start);
 }
 
