@@ -159,6 +159,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 "signed_out" => "Sign in required",
                 "disabled" => "Disabled",
                 "permissions" => "Permissions required",
+                "shortcut" => "Shortcut unavailable",
                 _ => "Busy",
             };
             let _ = availability_item.set_text(format!("Dictation: {label}"));

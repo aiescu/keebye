@@ -3800,14 +3800,17 @@ mod premerge_state_tests {
 
     #[test]
     fn availability_reports_each_gate_and_only_ready_is_available() {
-        for (auth, enabled, permissions, idle, reason) in [
-            (false, true, true, true, AvailabilityReason::SignedOut),
-            (true, false, true, true, AvailabilityReason::Disabled),
-            (true, true, false, true, AvailabilityReason::Permissions),
-            (true, true, true, false, AvailabilityReason::Busy),
-            (true, true, true, true, AvailabilityReason::Ready),
+        use AvailabilityReason::*;
+        for (auth, enabled, permissions, shortcut, idle, reason) in [
+            (false, true, true, true, true, SignedOut),
+            (true, false, true, true, true, Disabled),
+            (true, true, false, true, true, Permissions),
+            (true, true, false, false, true, Permissions),
+            (true, true, true, false, true, Shortcut),
+            (true, true, true, true, false, Busy),
+            (true, true, true, true, true, Ready),
         ] {
-            let dto = availability_for(auth, enabled, permissions, idle);
+            let dto = availability_for(auth, enabled, permissions, shortcut, idle);
             assert_eq!(dto.available, reason == AvailabilityReason::Ready);
             assert_eq!(dto.reason, reason);
         }
@@ -4102,6 +4105,7 @@ pub enum AvailabilityReason {
     SignedOut,
     Disabled,
     Permissions,
+    Shortcut,
     Busy,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -4177,7 +4181,8 @@ impl AppState {
         availability_for(
             self.auth_ok.load(Ordering::Acquire),
             self.dictation_enabled(),
-            self.permissions_ok() && self.microphone_ok.load(Ordering::Acquire),
+            self.microphone_ok.load(Ordering::Acquire),
+            self.permissions_ok(),
             self.admission.state() == "idle",
         )
     }
@@ -4187,6 +4192,7 @@ fn availability_for(
     auth: bool,
     enabled: bool,
     permissions: bool,
+    shortcut: bool,
     idle: bool,
 ) -> DictationAvailability {
     let reason = if !auth {
@@ -4195,6 +4201,8 @@ fn availability_for(
         AvailabilityReason::Disabled
     } else if !permissions {
         AvailabilityReason::Permissions
+    } else if !shortcut {
+        AvailabilityReason::Shortcut
     } else if !idle {
         AvailabilityReason::Busy
     } else {
@@ -4239,7 +4247,10 @@ pub(crate) fn watch_availability(app: AppHandle) {
             let current = dictation_availability(app.clone()).await;
             if previous.as_ref() != Some(&current) {
                 if !app.state::<AppState>().auth_ok.load(Ordering::Acquire)
-                    || current.reason == AvailabilityReason::Permissions
+                    || matches!(
+                        current.reason,
+                        AvailabilityReason::Permissions | AvailabilityReason::Shortcut
+                    )
                 {
                     app.state::<AppState>().suspend_capture();
                 }

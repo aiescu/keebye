@@ -101,7 +101,7 @@ function blockPreview(): void {
 }
 
 function accessLost(value: typeof availability): boolean {
-  return !value.available && ["signed_out", "permissions", "disabled"].includes(value.reason);
+  return !value.available && ["signed_out", "permissions", "disabled", "shortcut"].includes(value.reason);
 }
 
 function applyAvailability(value: typeof availability): void {
@@ -120,7 +120,7 @@ const RETRY_DELAYS = [250, 750];
 let pipelineRetryTimer: number | undefined;
 let pipelineQueryFailed = false;
 const failedListeners = new Set<string>();
-const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is turned off", permissions: "Allow access in Settings", busy: "Dictation is busy" };
+const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is turned off", permissions: "Allow access in Settings", shortcut: "Choose a shortcut in Settings", busy: "Dictation is busy" };
 let downloadPct: number | undefined;
 let messageTimer: number | undefined;
 

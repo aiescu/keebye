@@ -52,7 +52,7 @@ test('the words heard so far show while recording and go when it ends', async ()
   expect(preview().textContent).toBe('');
 });
 
-test.each(['signed_out', 'permissions', 'disabled'])(
+test.each(['signed_out', 'permissions', 'disabled', 'shortcut'])(
   'access loss (%s) clears the preview even while recognition is still running',
   async (reason) => {
     await boot();

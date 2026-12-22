@@ -193,16 +193,23 @@ async function refreshReadiness(): Promise<void> {
     ]);
     if (generation !== readinessGeneration) return;
     const ready = availability.available && model.status === "ready";
-    const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating", busy: "Dictation is in progress" };
+    const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating", shortcut: "Dictation shortcut unavailable", busy: "Dictation is in progress" };
     status.textContent = ready ? "Ready to dictate" : !availability.available ? reasons[availability.reason] ?? "Dictation unavailable"
       : model.model === "cloud" && model.status === "error" ? "Cloud unavailable. Choose an on-device engine."
       : model.status === "downloading" ? "Speech model is downloading" : "Set up your speech model";
     status.dataset.ready = String(ready);
     status.dataset.busy = String(!availability.available && availability.reason === "busy");
     effectiveSpeech = availability.available ? model : undefined;
-    action.textContent = ready ? "Change hotkey" : availability.reason === "signed_out" ? "Open account" : availability.reason === "permissions" ? "Review permissions" : availability.reason === "disabled" ? "Open settings" : model.status !== "ready" ? "Open speech settings" : "Open settings";
-    action.dataset.navigate = ["signed_out", "permissions"].includes(availability.reason) ? "account" : "settings";
-    action.dataset.focus = !ready && model.status !== "ready" && availability.available ? "stt-engine" : ready ? "hotkey-group" : "";
+    const routes: Record<string, [string, string, string]> = {
+      ready: ["Change hotkey", "settings", "hotkey-group"],
+      signed_out: ["Open account", "account", ""],
+      permissions: ["Review permissions", "account", "permissions-retry"],
+      shortcut: ["Choose a shortcut", "settings", "hotkey-group"],
+      speech: ["Open speech settings", "settings", "stt-engine"],
+    };
+    const reason = availability.available ? (ready ? "ready" : "speech") : availability.reason;
+    [action.textContent, action.dataset.navigate, action.dataset.focus] =
+      routes[reason] ?? ["Open settings", "settings", ""];
     byId("home-retry").hidden = true;
     renderSpeechRoute();
   } catch {

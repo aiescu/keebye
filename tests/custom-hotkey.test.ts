@@ -179,6 +179,18 @@ it('new armed events beat old snapshots, ignore other chords, and clear recovere
 });
 
 
+it('Windows offers a new shortcut when hook installation fails', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+  const {module, settings} = await setup();
+  settings.hotkey = 'Custom';
+  settings.custom_hotkey = chord;
+  module.renderCustomHotkey(settings);
+  const handler = mocked.listen.mock.calls.find(([name]) => name === 'hotkey-armed')![1];
+  handler({payload: {requested: 'Custom:Ctrl+Shift+KeyK', armed: null}});
+  expect(button('custom-hotkey-status').textContent).toMatch(/another shortcut/i);
+  expect(button('custom-hotkey-status').textContent).not.toContain('Accessibility');
+});
+
 it('Windows capture rejects right Alt, accepts left Alt, and resets tracking between recordings', async () => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
   const {module, settings} = await setup();

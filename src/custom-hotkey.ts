@@ -157,7 +157,9 @@ export function wireCustomHotkey(apply: (mutate: (settings: Settings) => void) =
     const key = saved.custom_hotkey;
     const requested = `Custom:${[key.ctrl && "Ctrl", key.alt && "Alt", key.shift && "Shift", key.meta && "Meta", key.code].filter(Boolean).join("+")}`;
     if (state.requested !== requested) return;
-    status(state.requested === state.armed ? "Shortcut active." : "Saved shortcut is not active. Check Accessibility access and try again.");
+    status(state.requested === state.armed ? "Shortcut active." : isWindows()
+      ? "Saved shortcut is not active. Choose another shortcut or restart Keebye."
+      : "Saved shortcut is not active. Check Accessibility access and try again.");
   };
   const refreshArmed = async () => {
     const request = ++armedGeneration;

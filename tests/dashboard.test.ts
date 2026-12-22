@@ -59,6 +59,18 @@ test('model and permission gates never show ready from one successful prerequisi
   ipc.invoke.mockImplementation(async cmd=>cmd==='dictation_availability'?{available:false,reason:'permissions'}:cmd==='effective_model_status'?{status:'ready'}:[]);
   events['dictation-availability']();await settle();
   expect(el('home-status').textContent).toBe('Allow access to start dictating');el('home-status-action').click();expect(el('panel-account').hidden).toBe(false);
+  expect(document.activeElement).toBe(el('permissions-retry'));
+});
+
+test('a failed shortcut points directly to key selection even when the OS granted access', async () => {
+  ipc.invoke.mockImplementation(async cmd => cmd === 'dictation_availability' ? { available: false, reason: 'shortcut' }
+    : cmd === 'effective_model_status' ? { status: 'ready' } : []);
+  await boot();
+  expect(el('home-status').textContent).toBe('Dictation shortcut unavailable');
+  expect(el('home-status-action').textContent).toBe('Choose a shortcut');
+  el('home-status-action').click();
+  expect(el('panel-settings').hidden).toBe(false);
+  expect(el('hotkey-group').contains(document.activeElement)).toBe(true);
 });
 test('later readiness invalidation rejects an older success and failures have retry', async()=>{
   const old=deferred<{available:boolean;reason:string}>();let queries=0;
