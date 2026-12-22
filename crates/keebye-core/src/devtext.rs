@@ -815,6 +815,7 @@ fn option_letters(word: &str) -> bool {
 fn word_option(command: &str, word: &str) -> bool {
     match command {
         "curl" => word == "ssl",
+        "defaults" => matches!(word, "array" | "bool" | "dict" | "float" | "int" | "string"),
         "find" => matches!(
             word,
             "name"
@@ -891,6 +892,7 @@ const FILE_COMMANDS: &[&str] = &[
 /// Commands whose options are whole words after one dash, as in "openssl
 /// s_client -connect" and "java -version".
 const WORD_OPTION_COMMANDS: &[&str] = &[
+    "atos",
     "cc",
     "clang",
     "convert",
@@ -929,8 +931,11 @@ fn joins_name(command: &[String], first: bool, next: &str, rest: &[String]) -> b
         return false;
     };
     let name = before.first().unwrap_or(last).as_str();
-    // "report dash 2024 dot pdf": no option has an extension.
-    let extended = rest.get(1).is_some_and(|w| w == "dot")
+    // No option has an extension, "report dash 2024 dot pdf", unless in its
+    // value: "photo dot ppm dash mapfile=colors dot ppm".
+    let value = next.contains('=') || rest.get(1).is_some_and(|w| w == "equals");
+    let extended = !value
+        && rest.get(1).is_some_and(|w| w == "dot")
         && !word_ends(&rest[2..])
         && !matches!(rest[2].as_str(), "dot" | "slash");
 
@@ -981,7 +986,7 @@ fn joins_name(command: &[String], first: bool, next: &str, rest: &[String]) -> b
         && segment.split('.').all(|n| number(n).is_some())
         || port && !matches!(name, "docker" | "podman");
     let plain = last.chars().all(char::is_alphanumeric);
-    let complete = !plain && (file || address || WORD_OPTION_COMMANDS.contains(&name));
+    let complete = !plain && (file || address || value || WORD_OPTION_COMMANDS.contains(&name));
     let version = next.strip_prefix('v').is_some_and(|n| number(n).is_some());
     extended
         || version
@@ -1115,6 +1120,12 @@ pub fn spoken_shell(text: &str) -> String {
             _ => lower.get(i + 1),
         }
         .map_or("", String::as_str);
+        let dash_glue = |joined: bool| match joined {
+            // Nothing follows: "cd dash", "cat dash pipe sort".
+            _ if word_ends(&lower[i + 1..]) => Glue::None,
+            true => Glue::Both,
+            false => Glue::Next,
+        };
         let (original, literal) = raw[i];
         let closing = match in_quote && !literal {
             true => closing_quote(&lower[i..]),
@@ -1148,10 +1159,10 @@ pub fn spoken_shell(text: &str) -> String {
             // "force dez with dez lease": next to a flag, a misheard dash is
             // one too. Anywhere else it is the word it sounds like.
             let joined = joins_option(&out[out.len() - 1], after_dash);
-            ("-".into(), 1, if joined { Glue::Both } else { Glue::Next })
+            ("-".into(), 1, dash_glue(joined))
         } else if w == "dash" || w == "minus" {
             let joined = joins_name(&out[command..], command == 0, after_dash, &lower[i + 1..]);
-            ("-".into(), 1, if joined { Glue::Both } else { Glue::Next })
+            ("-".into(), 1, dash_glue(joined))
         } else if two("and", "and") || two("double", "ampersand") {
             ("&&".into(), 2, Glue::None)
         } else if two("greater", "than") {
@@ -2041,6 +2052,20 @@ mod tests {
                 "curl localhost:3000/users -ssl",
             ),
             ("pytest tests slash unit dash xvs", "pytest tests/unit -xvs"),
+            (
+                "defaults write com dot apple dot dock autohide dash delay dash float 0",
+                "defaults write com.apple.dock autohide-delay -float 0",
+            ),
+            (
+                "mvn test dash pl my underscore app dash dtest=login",
+                "mvn test -pl my_app -dtest=login",
+            ),
+            // A dash that nothing follows is one of its own.
+            ("diff known underscore hosts dash", "diff known_hosts -"),
+            (
+                "git checkout dash and and git pull",
+                "git checkout - && git pull",
+            ),
             (
                 "docker run node colon 20 dash alpine",
                 "docker run node:20-alpine",
