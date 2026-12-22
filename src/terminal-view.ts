@@ -217,6 +217,9 @@ export class TerminalView {
     this.term.write(data, () => { this.replaying--; });
   }
 
+  /** Empty, for a program that starts again. */
+  clear(): void { this.term.reset(); }
+
   focus(): void { this.term.focus(); }
   get focused(): boolean { return this.host.contains(document.activeElement); }
 

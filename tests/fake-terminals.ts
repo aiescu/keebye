@@ -1,0 +1,121 @@
+// The app's side of the Terminals window, as src-tauri/src/factory_terminals.rs
+// answers it, without a single program. For tests and for pictures of the page.
+
+import type { Agents, OpenRequest, Project } from "../src/terminal-calls";
+import { NO_PLAN, type LogEntry, type Phase, type Plan, type Terminal } from "../src/terminal-state";
+
+const KEPT = 256 * 1024;
+
+export class FakeTerminals {
+  agents: Agents = { claude: true, codex: true, blocked: null };
+  projects: Project[] = [
+    { id: "p1", name: "keebye", detail: "/Users/ada/work/keebye" },
+    { id: "p2", name: "website", detail: "/Users/ada/work/website" },
+  ];
+  /** What the folder dialog answers. Null is Cancel. */
+  picked: Project | null = null;
+  terminals: Terminal[] = [];
+  /** Terminals in which the person has typed something and not sent it. */
+  drafting = new Set<string>();
+  /** Commands that fail, with the sentence the app would answer. */
+  refuse: Record<string, string> = {};
+  called: Array<{ command: string; args: any }> = [];
+  private kept = new Map<string, { seq: number; data: string }>();
+  private next = 1;
+
+  constructor(private readonly emit: (event: string, payload?: unknown) => void, private readonly now = () => Date.now()) {}
+
+  /** A terminal that runs already, as after the window was closed and opened again. */
+  add(more: Partial<Terminal> = {}, screen = ""): Terminal {
+    const id = "t" + this.next++;
+    const terminal: Terminal = {
+      id, agent: "claude", title: "", project: this.projects[0]?.detail ?? "", projectName: this.projects[0]?.name ?? "", access: "ask",
+      running: true, exitCode: null, startedAt: this.now(), plan: NO_PLAN, phase: { state: "off" }, sent: 0, prompt: null, log: [], bracketed: true, ...more,
+    };
+    this.terminals.push(terminal);
+    this.kept.set(id, { seq: screen ? 1 : 0, data: screen });
+    return terminal;
+  }
+
+  invoke(command: string, args: any = {}): unknown {
+    this.called.push({ command, args });
+    if (this.refuse[command]) throw this.refuse[command];
+    const answer = structuredClone;
+    switch (command) {
+      case "terminals_list": return answer(this.terminals);
+      case "terminals_agents": return answer(this.agents);
+      case "terminals_projects": return answer(this.projects);
+      case "terminals_choose_project": return answer(this.picked);
+      case "terminals_open": return answer(this.open(args.request));
+      case "terminals_attach": return answer(this.kept.get(this.get(args.id).id)!);
+      case "terminals_plan": return answer(this.plan(args.id, args.plan));
+      case "terminals_send": return this.send(args.ids, args.text);
+      case "terminals_restart": {
+        const terminal = this.get(args.id);
+        Object.assign(terminal, { running: true, exitCode: null, phase: { state: "off" } });
+        this.changed();
+        return answer(terminal);
+      }
+      case "terminals_close":
+        this.get(args.id);
+        this.terminals = this.terminals.filter(t => t.id !== args.id);
+        return this.changed();
+      case "terminals_input": case "terminals_resize": this.get(args.id); return;
+      case "terminals_focus": return;
+    }
+    throw new Error("Unknown command " + command);
+  }
+
+  private open(request: OpenRequest): Terminal {
+    if (this.agents.blocked) throw this.agents.blocked;
+    if (this.terminals.length >= 9) throw "Nine terminals are open. Close one first.";
+    const project = this.projects.find(p => p.id === request.project);
+    if (!project && (request.project || request.agent !== "shell")) throw "Choose a project first.";
+    const terminal = this.add({ agent: request.agent, access: request.access, project: project?.detail ?? "", projectName: project?.name ?? "", prompt: request.prompt ?? null });
+    this.changed();
+    return terminal;
+  }
+
+  private send(ids: string[], text: string): { sent: string[]; skipped: string[] } {
+    const able = (id: string) => { const t = this.terminals.find(each => each.id === id); return !!t?.running && t.phase.state !== "needsYou" && !this.drafting.has(id); };
+    const sent = ids.filter(able);
+    for (const id of sent) this.get(id).prompt = text;
+    return { sent, skipped: ids.filter(id => !able(id)) };
+  }
+
+  private plan(id: string, plan: Plan): Terminal {
+    const terminal = this.get(id);
+    terminal.plan = plan;
+    if (terminal.phase.state === "off" && (plan.keepGoing || plan.repeat)) terminal.phase = { state: "watching" };
+    return terminal;
+  }
+
+  get(id: string): Terminal {
+    const found = this.terminals.find(t => t.id === id);
+    if (!found) throw "This terminal is closed.";
+    return found;
+  }
+
+  changed(): void { this.emit("terminals-changed"); }
+
+  // --- What programs and time do ---------------------------------------------
+
+  output(id: string, data: string): void {
+    const kept = this.kept.get(id)!;
+    kept.seq++;
+    kept.data = (kept.data + data).slice(-KEPT);
+    this.emit("terminal-output", { id, seq: kept.seq, data });
+  }
+
+  exit(id: string, exitCode: number): void {
+    Object.assign(this.get(id), { running: false, exitCode, phase: { state: "off" } });
+    this.changed();
+  }
+
+  phase(id: string, phase: Phase, entry?: LogEntry): void {
+    const terminal = this.get(id);
+    terminal.phase = phase;
+    if (entry) terminal.log.push(entry);
+    this.changed();
+  }
+}
