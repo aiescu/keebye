@@ -3,8 +3,8 @@
 //! that quitting cannot race ONNX Runtime's process-wide teardown.
 
 use super::{
-    capabilities, model_dir_for_kind, model_fetch, speech_engine, stt, AppState, Manager,
-    ModelStatusPayload, SttEngine, SttEngineKind, MISSING_SPEECH_MODEL,
+    capabilities, maintenance, model_dir_for_kind, model_status_for_kind, speech_engine, stt,
+    AppState, Manager, ModelStatusPayload, SttEngine, SttEngineKind, MISSING_SPEECH_MODEL,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -48,6 +48,8 @@ impl LocalModels {
         let status = files(kind);
         if status.status == "ready" || available() {
             Ok(())
+        } else if status.reason == Some("damaged") {
+            Err(maintenance::DAMAGED)
         } else if status.status == "downloading" {
             Err("Your speech model is downloading. Check progress in Settings → Speech.")
         } else {
@@ -83,6 +85,14 @@ impl LocalModels {
         Some(run(*kind, engine.as_mut()))
     }
 
+    pub(super) fn discard(&self, kind: SttEngineKind) {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|(loaded, _)| *loaded == kind) {
+            self.publish_available(None);
+            *slot = None;
+        }
+    }
+
     pub(super) fn close(&self) {
         self.closing.store(true, Ordering::Release);
         *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -105,7 +115,7 @@ impl AppState {
 
     fn load_model(&self, kind: SttEngineKind) -> Option<Engine> {
         let dir = model_dir_for_kind(kind)?;
-        if !model_fetch::manifest_present(&dir, &kind.download_manifest()?) {
+        if model_status_for_kind(kind).status != "ready" {
             return None;
         }
         self.models.publish_available(Some(kind));
@@ -180,6 +190,38 @@ mod tests {
     }
 
     const LOCAL: SttEngineKind = SttEngineKind::Parakeet(Precision::Int8);
+
+    #[test]
+    fn damaged_weights_evict_only_the_affected_engine_until_a_clean_reload() {
+        let models = LocalModels::default();
+        let resident = Arc::new(AtomicUsize::new(0));
+        let load = |_| {
+            resident.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(Counted(resident.clone())) as Engine)
+        };
+        models.access(|| Some(LOCAL), load, |_, _| ()).unwrap();
+        models.discard(SttEngineKind::Parakeet(Precision::Int8Dec2026));
+        assert_eq!(resident.load(Ordering::SeqCst), 1);
+        models
+            .check_before_recording(LOCAL, |_| panic!("still available"))
+            .unwrap();
+        models.discard(LOCAL);
+        assert_eq!(resident.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            models.check_before_recording(LOCAL, |_| ModelStatusPayload {
+                reason: Some("damaged"),
+                ..ModelStatusPayload::error("parakeet", maintenance::DAMAGED)
+            }),
+            Err(maintenance::DAMAGED)
+        );
+        models.access(|| Some(LOCAL), load, |_, _| ()).unwrap();
+        models
+            .check_before_recording(LOCAL, |_| panic!("repaired"))
+            .unwrap();
+        assert_eq!(resident.load(Ordering::SeqCst), 1);
+        models.close();
+        assert_eq!(resident.load(Ordering::SeqCst), 0);
+    }
 
     #[test]
     fn a_missing_download_blocks_only_until_all_files_arrive() {

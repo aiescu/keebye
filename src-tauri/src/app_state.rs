@@ -46,6 +46,7 @@
 
 use std::path::{Path, PathBuf};
 mod cleanup;
+mod maintenance;
 mod models;
 pub(crate) mod speech_menu;
 mod utterance;
@@ -198,13 +199,10 @@ impl ModelStatusPayload {
     }
 }
 
-/// Single-flight guard for explicit STT downloads from onboarding or Settings.
-/// The destination also distinguishes the selected model from another engine.
-static MODEL_DOWNLOADING: Mutex<Option<PathBuf>> = Mutex::new(None);
 static MODEL_PROGRESS: Mutex<Option<(PathBuf, u8)>> = Mutex::new(None);
 
 /// Single-flight guard for the optional LLM polish-model download, independent
-/// of [`MODEL_DOWNLOADING`] (different file, different directory) so the two can
+/// of [`maintenance::FILES`] (different file, different directory) so the two can
 /// never clobber each other's flag.
 static LLM_DOWNLOADING: AtomicBool = AtomicBool::new(false);
 
@@ -223,32 +221,6 @@ struct DownloadGuard(&'static AtomicBool);
 impl Drop for DownloadGuard {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
-    }
-}
-
-/// Owns the STT download slot through retries; release on completion or unwind.
-struct ModelDownloadGuard<'a>(&'a Mutex<Option<PathBuf>>);
-
-impl Drop for ModelDownloadGuard<'_> {
-    fn drop(&mut self) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
-}
-
-fn claim_model_download(
-    slot: &Mutex<Option<PathBuf>>,
-    dest: PathBuf,
-) -> Result<Option<ModelDownloadGuard<'_>>, &'static str> {
-    let mut active = slot.lock().unwrap_or_else(|p| p.into_inner());
-    match active.as_ref() {
-        Some(current) if current == &dest => Ok(None),
-        Some(_) => {
-            Err("Another speech model is downloading. Wait for it to finish, then try again.")
-        }
-        None => {
-            *active = Some(dest);
-            Ok(Some(ModelDownloadGuard(slot)))
-        }
     }
 }
 
@@ -2056,6 +2028,52 @@ pub fn start_effective_model_download(app: AppHandle, model: String) -> Result<(
     start_download_for_kind(app, kind)
 }
 
+/// Check only the current on-device speech model. Selecting a model or
+/// requesting a checksum never grants permission to fetch a replacement.
+#[tauri::command]
+pub async fn verify_speech_model(app: AppHandle, model: String) -> Result<&'static str, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if !state.auth_ok.load(Ordering::Acquire) {
+            return Err("Sign in to check model files.".to_owned());
+        }
+        if state.admission.state() != "idle" {
+            return Err("Finish dictating before checking model files.".to_owned());
+        }
+        let selected = state.current_settings();
+        let caps = capabilities(&app);
+        speech_engine(&selected, caps)?;
+        let kind = requested_download_kind(&selected.stt_engine, caps.canary, true, &model)?;
+        let (Some(dir), Some(manifest)) = (model_dir_for_kind(kind), kind.download_manifest())
+        else {
+            return Err("Choose a downloaded speech model.".to_owned());
+        };
+        let guard = maintenance::claim(
+            &maintenance::FILES,
+            maintenance::Operation::Verify,
+            dir.clone(),
+        )?
+        .ok_or("Another model operation is in progress.")?;
+        if !model_fetch::manifest_present(&dir, &manifest) {
+            return Err("Download the speech model before checking it.".to_owned());
+        }
+        let good = model_fetch::verify_installed_files(&dir, &manifest)
+            .map_err(|_| "Could not read the speech model files.")?;
+        guard.verified(good);
+        if !good {
+            // Prevent new loads first. Wait for any current inference to
+            // finish before releasing the slot for an explicit repair.
+            state.models.discard(kind);
+            drop(guard);
+            let _ = app.emit("model-status", model_status());
+            return Ok("damaged");
+        }
+        Ok("verified")
+    })
+    .await
+    .map_err(|_| "Could not finish the model check.")?
+}
+
 fn requested_download_kind(
     setting: &str,
     canary: bool,
@@ -2208,12 +2226,10 @@ fn model_status_for_kind(kind: SttEngineKind) -> ModelStatusPayload {
         return ModelStatusPayload::ready(model_name(kind));
     };
     let present = model_fetch::manifest_present(&dir, &manifest);
-    let active = MODEL_DOWNLOADING.lock().unwrap_or_else(|p| p.into_inner());
-    let mut status = model_status_for(
-        model_name(kind),
-        present,
-        selected_download_active(&dir, active.as_deref()),
-    );
+    let mut status = maintenance::FILES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .status(model_name(kind), &dir, present);
     if status.status == "downloading" {
         status.pct = selected_progress(
             &dir,
@@ -2234,10 +2250,6 @@ fn selected_progress(selected: &Path, progress: Option<&(PathBuf, u8)>) -> Optio
 
 fn model_download_requested(present: bool, explicit: bool) -> bool {
     !present && explicit
-}
-
-fn selected_download_active(selected: &Path, active: Option<&Path>) -> bool {
-    active == Some(selected)
 }
 
 fn model_status_for(model: &'static str, present: bool, downloading: bool) -> ModelStatusPayload {
@@ -2274,7 +2286,12 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
     let (Some(dest), Some(manifest)) = (model_dir_for_kind(kind), kind.download_manifest()) else {
         return Ok(());
     };
-    let Some(guard) = claim_model_download(&MODEL_DOWNLOADING, dest.clone())? else {
+    let Some(guard) = maintenance::claim(
+        &maintenance::FILES,
+        maintenance::Operation::Download,
+        dest.clone(),
+    )?
+    else {
         return Ok(());
     };
     *MODEL_PROGRESS.lock().unwrap_or_else(|p| p.into_inner()) = Some((dest.clone(), 0));
@@ -2308,6 +2325,7 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
             };
             match model_fetch::download_model(&manifest, &dest, on_progress).await {
                 Ok(()) => {
+                    guard.verified(true);
                     crate::model_progress::TRACKER.finish(model_name(kind));
                     drop(guard);
                     if let Some(state) = app.try_state::<AppState>() {
@@ -3455,6 +3473,21 @@ mod premerge_state_tests {
         );
     }
 
+    fn assert_isolated_download(selected: &Path, active: PathBuf) {
+        let files = Mutex::new(maintenance::SpeechFiles::default());
+        let _guard = maintenance::claim(&files, maintenance::Operation::Download, active)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            files
+                .lock()
+                .unwrap()
+                .status("speech", selected, false)
+                .reason,
+            Some("missing")
+        );
+    }
+
     #[test]
     fn updated_parakeet_is_free_and_keeps_the_original_model_intact() {
         let key = "parakeet_int8_202612";
@@ -3473,10 +3506,7 @@ mod premerge_state_tests {
         assert!(bundle.files.iter().all(|f| f
             .url
             .contains("/resolve/2b137ccbd5ba5421c1e1391a227af0ab94a9beb5/")));
-        assert!(!selected_download_active(
-            &dir,
-            Some(&model_dir_for(Precision::Int8))
-        ));
+        assert_isolated_download(&dir, model_dir_for(Precision::Int8));
     }
 
     #[test]
@@ -3487,7 +3517,7 @@ mod premerge_state_tests {
         let december = model_dir_for_kind(new).unwrap();
         assert_eq!(original, base_model_dir().with_file_name("canary-v2"));
         assert_eq!(december, original.with_file_name("canary-v2-2026-12"));
-        assert!(!selected_download_active(&december, Some(&original)));
+        assert_isolated_download(&december, original.clone());
         assert_eq!(selected_progress(&december, Some(&(original, 42))), None);
         for (engine, key, other) in [
             (old, "canary", "canary_202612"),
@@ -4324,38 +4354,6 @@ mod premerge_state_tests {
         assert_eq!(serde_json::to_value(&status).unwrap()["reason"], "missing");
         assert!(status.message.unwrap().contains("Download"));
         assert_eq!(status.pct, None);
-    }
-
-    #[test]
-    fn download_slot_preserves_inflight_destination_and_releases_for_explicit_retry() {
-        let slot = Mutex::new(None);
-        let first = PathBuf::from("models/parakeet-v3");
-        let second = PathBuf::from("models/canary-v2");
-        let guard = claim_model_download(&slot, first.clone()).unwrap().unwrap();
-        assert!(claim_model_download(&slot, first.clone())
-            .unwrap()
-            .is_none());
-        assert!(claim_model_download(&slot, second.clone()).is_err());
-        assert_eq!(*slot.lock().unwrap(), Some(first));
-        drop(guard);
-        assert_eq!(*slot.lock().unwrap(), None);
-        let retry = claim_model_download(&slot, second.clone())
-            .unwrap()
-            .unwrap();
-        assert_eq!(*slot.lock().unwrap(), Some(second));
-        drop(retry);
-        assert_eq!(*slot.lock().unwrap(), None);
-    }
-
-    #[test]
-    fn another_engines_download_does_not_mark_selected_absent_model_downloading() {
-        let selected = Path::new("models/canary-v2");
-        assert!(!selected_download_active(
-            selected,
-            Some(Path::new("models/parakeet-v3"))
-        ));
-        assert!(!selected_download_active(selected, None));
-        assert!(selected_download_active(selected, Some(selected)));
     }
 
     #[test]

@@ -526,6 +526,11 @@ test('a blocked translation needs configuration, not another model download', as
   await boot();
   expect(label()).toContain('Settings → Speech');
   expect(label()).not.toContain('download');
+  reason = 'damaged';
+  events['model-status']({ payload: null });
+  await settle();
+  expect(label()).toContain('Repair');
+  expect(label()).toContain('Settings → Speech');
   reason = 'missing';
   events['auth-state-changed']({ payload: null });
   await settle();

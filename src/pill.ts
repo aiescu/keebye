@@ -378,6 +378,7 @@ async function queryModel(): Promise<void> {
     if (generation !== modelGeneration) return;
     modelAdvice = status.model === "cloud"
       ? "Cloud unavailable. Choose an on-device engine in Settings → Speech."
+      : status.reason === "damaged" ? "Repair your speech model in Settings → Speech."
       : status.reason === "configuration" ? "Check your model and language in Settings → Speech." : undefined;
     // A transfer can advance after the native snapshot was taken.
     if (modelName !== status.model || progressGeneration !== generation) downloadPct = status.pct;

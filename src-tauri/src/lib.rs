@@ -201,6 +201,7 @@ pub fn run() {
             app_state::set_autostart,
             app_state::get_autostart,
             app_state::start_model_download,
+            app_state::verify_speech_model,
             app_state::start_effective_model_download,
             app_state::effective_model_status,
             app_state::model_status,
