@@ -802,6 +802,25 @@ describe("shortcut", () => {
 });
 
 describe("shortcut admission", () => {
+  it("only trusts the exact saved key after the OS listener confirms it", async () => {
+    const { hotkeyId, hotkeyActive } = await import("../src/hotkey-status");
+    const requested = "Custom:Ctrl+Shift+KeyK";
+    const status = { requested, armed: requested };
+    expect(hotkeyActive(backend, status)).toBe(false);
+    expect(hotkeyActive(backend, { requested: "RightCmd", armed: "RightCmd" })).toBe(true);
+    backend.hotkey = "Custom";
+    expect(hotkeyId(backend)).toBeNull();
+    expect(hotkeyActive(backend, null)).toBe(false);
+    backend.custom_hotkey = { ctrl: true, alt: false, shift: true, meta: false, code: "KeyK" };
+    expect(hotkeyId(backend)).toBe(requested);
+    expect(hotkeyActive(backend, status)).toBe(true);
+    expect(hotkeyActive(backend, { requested, armed: "RightCmd" })).toBe(false);
+    expect(hotkeyActive(backend, { requested, armed: null })).toBe(false);
+    backend.custom_hotkey.alt = backend.custom_hotkey.meta = true;
+    expect(hotkeyId(backend)).toBe("Custom:Ctrl+Alt+Shift+Meta+KeyK");
+    expect(hotkeyActive(backend, status)).toBe(false);
+  });
+
   async function picker() {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
     await boot();
