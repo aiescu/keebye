@@ -60,13 +60,21 @@ const REMARKS: usize = 100;
 pub(super) fn asks_for_input(text: &str) -> bool {
     let mut words: Vec<Word> = Vec::new();
     let mut listed = false;
-    for line in own_words(text).lines() {
+    let own = own_words(text);
+    let end = own.trim_end().trim_end_matches('*');
+    for line in own.lines() {
         let (item, blank) = (marks_list(line), line.trim().is_empty());
         if item || blank {
             words.push(Word::new("", true));
         }
         // An indented line still belongs to the item above it.
         listed = item || listed && (blank || line.starts_with(char::is_whitespace));
+        let answered =
+            own_question(line).filter(|title| !item && !end.ends_with(title.trim_end_matches('*')));
+        let line = match answered {
+            Some(title) => line.replacen(title, &title.replace('?', ""), 1),
+            None => line.to_string(),
+        };
         words.extend(line.split_whitespace().map(|word| Word::new(word, listed)));
     }
     let mut after = 0;
@@ -139,6 +147,28 @@ fn marks_list(line: &str) -> bool {
         || number.is_some_and(|n| n.len() == 1 || n.parse::<u16>().is_ok())
 }
 
+/// A heading, or bold words at the start of a line, with a question that the
+/// report answers right after it, like "What changed?". One that turns to the
+/// user or offers a choice is not among them: "Which one do you prefer?".
+fn own_question(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let title = match line.strip_prefix("**") {
+        Some(bold) => bold.split_once("**")?.0,
+        None => line.strip_prefix('#')?,
+    };
+    let lower = title.to_lowercase();
+    let mut words = lower.split(|c: char| !c.is_alphanumeric());
+    let first = words.find(|word| word.starts_with(char::is_alphabetic));
+    (matches!(first?, "what" | "why" | "how" | "when" | "where")
+        && !words.any(|word| {
+            matches!(
+                word,
+                "you" | "your" | "should" | "shall" | "about" | "proceed"
+            )
+        }))
+    .then_some(title)
+}
+
 /// One word of a message, or an empty one where a paragraph or an item starts.
 struct Word {
     /// As written. A provider can emphasize any part of a request.
@@ -191,7 +221,7 @@ fn asks(words: &[Word], i: usize) -> bool {
     };
     if says(REQUESTS) {
         // "Set the label to: Please select a file" repeats what a screen says.
-        return !word.starts_with(['P', 'W'])
+        return !word.starts_with(['L', 'P', 'T', 'W'])
             || !matches!(
                 before(&[]),
                 "to" | "as" | "says" | "reads" | "shows" | "message" | "label" | "text"
@@ -202,7 +232,9 @@ fn asks(words: &[Word], i: usize) -> bool {
         && (matches!(
             before(&["am", "also", "currently", "now", "still", "will", "would"]),
             "" | "i" | "i'll" | "i'd" | "i'm" | "we" | "we're"
-        ) || words[i - 1].text.ends_with(['.', '!', '?', ':']))
+        ) || words[i - 1].text.ends_with(['.', '!', '?', ':'])
+            // "If you agree, reply with yes"
+            || word == "reply" && words[i - 1].text.ends_with(','))
 }
 
 const REQUESTS: &[&str] = &[
@@ -212,11 +244,27 @@ const REQUESTS: &[&str] = &[
     "please provide",
     "please allow",
     "please select",
-    "please let me know",
     "please respond",
+    "please reply with",
+    "please tell me",
+    "please specify",
+    "please advise",
     "please choose",
     "please approve",
     "please clarify",
+    // Not "let me know if": a finished report signs off with it.
+    "let me know which",
+    "let me know how",
+    "let me know what",
+    "let me know when",
+    "let me know where",
+    "let me know whether",
+    "let me know once",
+    "let me know your",
+    "tell me which",
+    "i need to know",
+    "once you approve",
+    "once you confirm",
     "need you to approve",
     "need you to confirm",
     "need your input",
@@ -235,10 +283,14 @@ const REQUESTS: &[&str] = &[
     "am nevoie de confirmarea",
     "am nevoie de acordul",
     "nu pot continua",
+    "aștept confirmarea",
+    "bitte bestätige",
 ];
 
-/// Requests only when the agent speaks of itself.
+/// Requests only when the agent speaks of itself, or at the start of a
+/// sentence: two routes can reply with JSON.
 const OWN_NEEDS: &[&str] = &[
+    "reply with",
     "need permission",
     "need approval",
     "need confirmation",
@@ -860,6 +912,30 @@ mod tests {
             &format!("Which one do you want?\n\n{}", "- One more option.\n".repeat(60)),
             "```npm test``` passes.\n\nShould I continue?",
             "```\nnpm test\n\nShould I continue?",
+            // Without a question mark.
+            "I found two ways.\n\n1. Refresh early.\n2. Retry once.\n\nLet me know which one you prefer and I'll implement it.",
+            "The limit is set in three places. Let me know how you'd like to proceed.",
+            "Please let me know whether the old helper can go.",
+            "Both ways keep the old table. Please let me know your choice.",
+            "The staging key is missing. Let me know once you have added it.",
+            "The project configures two databases. Tell me which one to use and I'll write the migration.",
+            "Please tell me which of the two files is the right one.",
+            "Please specify the folder you want me to clean up.",
+            "Please advise on how to handle the duplicates.",
+            "I have not changed anything yet. Reply with 1 or 2 and I'll make the change.",
+            "Both ways keep the old table. If you agree, reply with yes and I'll go on.",
+            "Once you approve, I'll start with step 1.",
+            "I'll delete the table once you confirm.",
+            "I need to know which of the two login screens you mean.",
+            "Aștept confirmarea ta înainte să șterg fișierele.",
+            "Bitte bestätige, dass ich die alte Tabelle löschen soll.",
+            // Headings that offer a choice or turn to the user, and one that
+            // nothing answers.
+            "### Which one do you prefer?\n\n1. Keep both tables.\n2. Drop the old one.",
+            "### Ce variantă preferi?\n\n1. Păstrez ambele tabele.\n2. O șterg pe cea veche.",
+            "**Which database?**\nBoth are configured, and 5432 is taken.",
+            "**What should happen to the old table?** Nothing reads it.",
+            "## What changed?\n\nNothing yet.\n\n## **What now?**",
         ] {
             assert!(asks_for_input(text), "{text}");
         }
@@ -889,6 +965,15 @@ mod tests {
             "Made the field optional with `name?` and documented it.",
             "Added the check.\n\n```sh\nread -p \"Continue?\" answer\necho Which one?\n```\n\nTests pass.",
             &format!("Why did it fail? The token had expired.\n\n{answered}"),
+            "The button says Save now. Let me know if you want me to change anything else.",
+            "The rename is complete. Please let me know if you have any questions.",
+            "## What was wrong?\n\nThe token had expired.\n\n## What changed?\n\nThe refresh now runs earlier.",
+            "### What changed?\n- The refresh runs earlier.\n- A test covers it.",
+            "**What changed?**\nThe refresh now runs earlier.",
+            "**Why did it fail?** The token had expired. All tests pass now.",
+            "If something looks off, please let me know.",
+            "Both routes reply with JSON now.",
+            "The hint below the field now reads: Let me know what you are looking for.",
         ] {
             assert!(!asks_for_input(text), "{text}");
         }
