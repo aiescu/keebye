@@ -801,9 +801,9 @@ fn word_ends(rest: &[String]) -> bool {
 /// One-letter options said as one word, "dash it" or "dash lah": never the
 /// rest of a name or of a long option.
 const OPTION_LETTERS: &[&str] = &[
-    "it", "ti", "rf", "la", "am", "lah", "alh", "lha", "lat", "ltr", "lrt", "lart", "avz", "avzh",
-    "avzp", "avzn", "avp", "xzf", "xvf", "czf", "cvf", "xzvf", "czvf", "rni", "rin", "fssl", "itd",
-    "dit", "vvv", "xvs", "tulpn", "fdx",
+    "it", "ti", "rf", "rfv", "la", "am", "lah", "alh", "lha", "lat", "ltr", "lrt", "lart", "avz",
+    "avzh", "avzp", "avzn", "avp", "xzf", "xvf", "czf", "cvf", "xzvf", "czvf", "rni", "rin",
+    "fssl", "itd", "dit", "vvv", "xvs", "tulpn", "fdx",
 ];
 
 fn option_letters(word: &str) -> bool {
@@ -899,10 +899,31 @@ fn joins_option(option: &str, next: &str) -> bool {
 }
 
 /// Commands that act on the names after them. macOS reads their options only
-/// before the first name, and `rm -rf app -old` deletes `app`.
+/// before the first name, and `rm -rf app -old` deletes `app`. When the words
+/// can be read in two ways, the reading that touches less is the right one.
 const FILE_COMMANDS: &[&str] = &[
     "cd", "chmod", "chown", "cp", "ln", "mkdir", "mv", "rm", "rmdir", "touch", "trash",
 ];
+
+/// Whether `word` is a file command wherever it stands. A folder can be called
+/// "cd" or "touch".
+fn acts_anywhere(word: &str) -> bool {
+    FILE_COMMANDS.contains(&word) && !matches!(word, "cd" | "touch")
+}
+
+/// Where the file command in `command` is: at "rm" in "sudo -u www rm", "ssh
+/// prod rm" and "git rm". It acts on the names after it, whoever runs it.
+fn acting(command: &[String]) -> usize {
+    let from = match command.first().map_or("", String::as_str) {
+        "find" => command.iter().take_while(|w| *w != "-exec").count(),
+        // Packages are no files, and what takes paths itself runs no command.
+        "npm" | "pnpm" | "yarn" | "bun" => return 0,
+        name if FILE_COMMANDS.contains(&name) || PATH_COMMANDS.contains(&name) => return 0,
+        _ => 0,
+    };
+    let runs = command[from..].iter().position(|w| acts_anywhere(w));
+    runs.map_or(0, |n| from + n)
+}
 
 /// Commands whose options are whole words after one dash, as in "openssl
 /// s_client -connect" and "java -version".
@@ -1133,6 +1154,8 @@ pub fn spoken_shell(text: &str) -> String {
         {
             command = out.len();
         }
+        let acts = command + acting(&out[command..]);
+        let quoted = in_quote;
         let starts_command =
             command == out.len() && !w.starts_with('-') || (i > 0 && closes[i - 1]);
 
@@ -1173,7 +1196,10 @@ pub fn spoken_shell(text: &str) -> String {
             let rest = &lower[i + dashes..];
             let alone = word_ends(rest)
                 || rest[0].starts_with(['/', '.'])
-                || matches!(rest[0].as_str(), "dot" | "slash" | "star" | "quote");
+                || matches!(rest[0].as_str(), "dot" | "slash" | "star" | "quote")
+                // "kubectl exec web dash dash rm", but "docker run dash dash rm".
+                || FILE_COMMANDS.contains(&rest[0].as_str())
+                    && out[command..].iter().any(|t| t == "exec");
             (
                 "--".into(),
                 dashes,
@@ -1188,7 +1214,10 @@ pub fn spoken_shell(text: &str) -> String {
             let joined = joins_option(&out[out.len() - 1], after_dash);
             ("-".into(), 1, dash_glue(joined))
         } else if w == "dash" || w == "minus" {
-            let joined = joins_name(&out[command..], command == 0, after_dash, &lower[i + 1..]);
+            // Right after it, "ssh prod rm dash rf" is an option and "git
+            // checkout rm dash old" a name.
+            let words = if acts + 1 == out.len() { command } else { acts };
+            let joined = joins_name(&out[words..], words == 0, after_dash, &lower[i + 1..]);
             ("-".into(), 1, dash_glue(joined))
         } else if two("and", "and") || two("double", "ampersand") {
             ("&&".into(), 2, Glue::None)
@@ -1214,7 +1243,7 @@ pub fn spoken_shell(text: &str) -> String {
                 w.strip_prefix('.')
                     .is_some_and(|w| w.starts_with(char::is_alphanumeric))
             });
-            let joined = match &out[command..] {
+            let joined = match &out[acts..] {
                 [name, .., last] if !last.starts_with('-') && last != "/" => {
                     last.ends_with(['/', '-'])
                         || matches!(name.as_str(), "rm" | "mv")
@@ -1242,7 +1271,7 @@ pub fn spoken_shell(text: &str) -> String {
             (
                 "/".into(),
                 1,
-                if starts_argument(&out[command..], command == 0) {
+                if starts_argument(&out[acts..], acts == 0) {
                     Glue::Next
                 } else {
                     Glue::Both
@@ -1267,9 +1296,9 @@ pub fn spoken_shell(text: &str) -> String {
             let in_name = decimal
                 || last.starts_with('-')
                     && last.ends_with('i')
-                    && matches!(out[command].as_str(), "sed" | "gsed" | "perl")
+                    && matches!(out[acts].as_str(), "sed" | "gsed" | "perl")
                 || last.starts_with('-') && names_setting(&lower[i + 1..])
-                || !starts_argument(&out[command..], command == 0);
+                || !starts_argument(&out[acts..], acts == 0);
             (
                 ".".into(),
                 1,
@@ -1293,8 +1322,7 @@ pub fn spoken_shell(text: &str) -> String {
             let prev = out.last().map(String::as_str).unwrap_or("");
             let word = if glue_next && prev == "-" {
                 // `chmod -r 755 docs` would take away the right to read docs.
-                let inside =
-                    w == "r" && out[command] == "chmod" && next.as_deref().is_some_and(mode);
+                let inside = w == "r" && out[acts] == "chmod" && next.as_deref().is_some_and(mode);
                 match number(&w) {
                     Some(n) => n.to_string(),
                     None if inside => "R".into(),
@@ -1312,7 +1340,7 @@ pub fn spoken_shell(text: &str) -> String {
                 // A subcommand is lowercase ("Gid Push" is `git push`).
                 match heard_git_subcommand(&w) {
                     Some(real) => real.to_string(),
-                    None if GIT_SUBCOMMANDS.contains(&w.as_str()) => w.clone(),
+                    None if GIT_SUBCOMMANDS.contains(&w.as_str()) || acts_anywhere(&w) => w.clone(),
                     None => words[i].clone(),
                 }
             } else if starts_command && !glue_next {
@@ -1327,6 +1355,9 @@ pub fn spoken_shell(text: &str) -> String {
                         .map(str::to_string)
                         .unwrap_or_else(|| w.clone())
                 }
+            } else if !glue_next && acts_anywhere(&w) {
+                // "ssh prod RM" is `ssh prod rm`.
+                w.clone()
             } else {
                 words[i].clone()
             };
@@ -1336,6 +1367,11 @@ pub fn spoken_shell(text: &str) -> String {
         let attach = glue_next || matches!(glue, Glue::Both | Glue::Previous);
         match out.last_mut() {
             Some(last) if attach => last.push_str(&symbol),
+            // The words of a quotation are one argument.
+            Some(last) if quoted => {
+                last.push(' ');
+                last.push_str(&symbol);
+            }
             _ => out.push(symbol),
         }
         glue_next = matches!(glue, Glue::Both | Glue::Next);
@@ -2013,6 +2049,85 @@ mod tests {
             ),
             ("npm run test dash ci", "npm run test-ci"),
             ("sudo apt dash get install jq", "sudo apt-get install jq"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn a_file_command_acts_on_its_names_whoever_runs_it() {
+        for (spoken, command) in [
+            (
+                "sudo dash u www rm dash rf slash var slash www slash example dot com dash old",
+                "sudo -u www rm -rf /var/www/example.com-old",
+            ),
+            (
+                "Sudo dash capital E RM dash RF slash srv slash postgres dash 14 slash star.",
+                "sudo -E rm -rf /srv/postgres-14/*",
+            ),
+            (
+                "ssh prod rm dash rf release dash 2 slash star",
+                "ssh prod rm -rf release-2/*",
+            ),
+            (
+                "ssh prod rm slash tmp slash plan dash b slash star",
+                "ssh prod rm /tmp/plan-b/*",
+            ),
+            (
+                "time rm dash rfv node underscore modules dash 2",
+                "time rm -rfv node_modules-2",
+            ),
+            (
+                "ls pipe xargs rm dash rf app dash 2 slash star",
+                "ls | xargs rm -rf app-2/*",
+            ),
+            (
+                "docker exec web rm dash rf cache dash 2 slash star",
+                "docker exec web rm -rf cache-2/*",
+            ),
+            (
+                "kubectl exec web dash dash rm dash rf cache dash 2 slash star",
+                "kubectl exec web -- rm -rf cache-2/*",
+            ),
+            (
+                "find dot dash type d dash exec rm dash rf app dash 2 slash star",
+                "find . -type d -exec rm -rf app-2/*",
+            ),
+            (
+                "ssh prod mv app dash new slash star app dash 2",
+                "ssh prod mv app-new/* app-2",
+            ),
+            (
+                "sudo dash u root chmod dash r 755 slash srv slash app dash 2",
+                "sudo -u root chmod -R 755 /srv/app-2",
+            ),
+            (
+                "sudo dash u root chown dash capital r me slash srv slash app dash 2",
+                "sudo -u root chown -R me /srv/app-2",
+            ),
+            ("git rm dash r app dash 2", "git rm -r app-2"),
+            ("git rm dot env", "git rm .env"),
+            ("git mv app dash 2 app dash 3", "git mv app-2 app-3"),
+            ("docker rm dash f web dash 1", "docker rm -f web-1"),
+            ("docker rm web dash f", "docker rm web -f"),
+            // In a name, a package command or a message it is only a word.
+            (
+                "git checkout rm dash unused dash code",
+                "git checkout rm-unused-code",
+            ),
+            ("cat trash slash my dash notes", "cat trash/my-notes"),
+            ("rm dash rf touch slash old", "rm -rf touch/old"),
+            ("rm dash rf mv slash old", "rm -rf mv/old"),
+            ("npm rm react dash g", "npm rm react -g"),
+            (
+                "find dot dash name trash dash type d dash delete",
+                "find . -name trash -type d -delete",
+            ),
+            (
+                "git commit dash m quote please rm old files unquote dash a",
+                "git commit -m \"please rm old files\" -a",
+            ),
+            ("grep dash n rm notes dot txt", "grep -n rm notes.txt"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
