@@ -725,6 +725,8 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 
 /* --- Status bar: a toast for failures only ------------------------------------ */
 .statusbar { position: absolute; left: 50%; bottom: 18px; z-index: 30; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: min(560px, calc(100% - 32px)); padding: 8px 14px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--error) 35%, var(--line)); background: var(--raised); box-shadow: var(--shadow-pop); font-size: 12.5px; }
+@media (prefers-reduced-motion: no-preference) { .statusbar { animation: toast var(--t-2) var(--ease-out) backwards; } }
+@keyframes toast { from { opacity: 0; transform: translate(-50%, 8px); } }
 .statusbar:has(.status:empty):not(:has(button:not([hidden]))) { display: none; }
 .statusbar button { min-height: 26px; padding: 2px 10px; border-radius: 999px; font-size: 12px; }
 
