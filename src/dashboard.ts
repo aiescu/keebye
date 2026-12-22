@@ -477,6 +477,7 @@ function wireWindowControls(reportError: (message: string) => void): void {
       const maximized = await getCurrentWindow().isMaximized();
       document.body.dataset.maximized = String(maximized);
       maximize.setAttribute("aria-label", maximized ? "Restore dashboard size" : "Maximize dashboard");
+      maximize.dataset.hover = maximized ? "Return to the size before" : "Make this window fill the screen";
     } catch { /* Older permissions: the frame simply keeps its corners. */ }
   };
   for (const [id, action] of [["window-close", "close"], ["window-minimize", "minimize"], ["window-maximize", "toggleMaximize"]] as const) {
@@ -593,6 +594,8 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   byId("home-status-action").addEventListener("keydown", preventHeldActivation);
   wireSpotlight(document);
   const toggle = byId("sidebar-toggle");
+  const railTexts = [...tabs, byId("refer-open")].map(button =>
+    [button, button.getAttribute("aria-label") ?? "Invite friends", button.dataset.hover ?? ""] as const);
   let collapsed = false;
   try { const saved = localStorage.getItem(COLLAPSE_KEY); if (saved !== null) collapsed = saved === "true"; } catch { /* UI remains usable without storage. */ }
   const renderCollapse = (animate = false) => {
@@ -602,7 +605,9 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     document.body.dataset.collapsed = String(compact);
     toggle.setAttribute("aria-expanded", String(!compact));
     toggle.setAttribute("aria-label", compact ? "Expand sidebar" : "Collapse sidebar");
-    toggle.title = compact ? "Expand sidebar" : "Collapse sidebar";
+    toggle.dataset.hover = compact ? "Show the page names" : "Show only icons in the sidebar";
+    // Without the names beside the icons the text says which page it is.
+    for (const [button, name, text] of railTexts) button.dataset.hover = compact ? `${name}. ${text}` : text;
     const selected = tabs.find(tab => tab.getAttribute("aria-selected") === "true");
     if (selected) moveIndicator(selected);
   };

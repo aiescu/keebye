@@ -58,6 +58,17 @@ test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
   expect(el('sidebar-toggle').getAttribute('aria-label')).toBe('Expand sidebar');
   el('sidebar-toggle').click();expect(document.body.dataset.collapsed).toBe('false');
 });
+test('without the names in the sidebar the hover text says which page it is', async()=>{
+  await boot();
+  expect(el('tab-insights').dataset.hover).toBe('Your words, pace and streak from the last 30 days');
+  expect(el('sidebar-toggle').dataset.hover).toBe('Show only icons in the sidebar');
+  el('sidebar-toggle').click();
+  expect(el('tab-insights').dataset.hover).toBe('Insights. Your words, pace and streak from the last 30 days');
+  expect(el('refer-open').dataset.hover).toBe('Invite friends. Shows your personal invite link to copy');
+  expect(el('sidebar-toggle').dataset.hover).toBe('Show the page names');
+  el('sidebar-toggle').click();
+  expect(el('tab-insights').dataset.hover).toBe('Your words, pace and streak from the last 30 days');
+});
 test('a saved rail opens at its final width and only animates deliberate changes', async () => {
   localStorage.setItem('keebye.sidebar.collapsed', 'true');
   await boot();

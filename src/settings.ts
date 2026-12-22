@@ -204,7 +204,10 @@ const integrations = createIntegrations(openPricing, () => void openPage("accoun
 
 // Project names and the list of terminals need what runs in the focused
 // terminal, which only the Mac app can read. Drop them from Settings search too.
-if (isWindows()) for (const node of document.querySelectorAll("[data-mac-only]")) node.remove();
+if (isWindows()) {
+  for (const node of document.querySelectorAll("[data-mac-only]")) node.remove();
+  for (const node of document.querySelectorAll<HTMLElement>("[data-hover-windows]")) node.dataset.hover = node.dataset.hoverWindows;
+}
 
 /** Re-sync every control from `pending`. */
 function renderAll(): void {
