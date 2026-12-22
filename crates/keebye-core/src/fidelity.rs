@@ -790,10 +790,19 @@ fn adds_text(said: &[String], kept: &[String], output: &str) -> bool {
 /// starts over means the second version.
 fn lost_words(in_tokens: &[String], out_tokens: &[String]) -> Vec<usize> {
     let mut available: HashMap<&str, usize> = HashMap::new();
+    let mut spoken: HashMap<&str, usize> = HashMap::new();
+    for t in in_tokens {
+        *spoken.entry(t.as_str()).or_insert(0) += 1;
+    }
     for t in out_tokens {
         *available.entry(t.as_str()).or_insert(0) += 1;
         // A joined word also accounts for its spoken parts: "parse_config"
         // for "parse config", "src/config.rs" for "src slash config dot rs".
+        // One that was said like that accounts for itself only.
+        if let Some(count @ 1..) = spoken.get_mut(t.as_str()) {
+            *count -= 1;
+            continue;
+        }
         let pieces: Vec<&str> = t
             .split(|c: char| !c.is_alphanumeric())
             .filter(|p| !p.is_empty())
@@ -2299,6 +2308,12 @@ mod tests {
     #[test]
     fn a_correction_followed_the_wrong_way_fails() {
         for (spoken, right, wrong) in [
+            // The "i" in "i'd" does not stand for the one in "i mean".
+            (
+                "i'd like to invite anna i mean maria to the party on saturday",
+                "I'd like to invite Maria to the party on Saturday.",
+                "I'd like to invite Anna to the party on Saturday.",
+            ),
             (
                 "send it by thursday i mean friday to the whole team",
                 "Send it by Friday to the whole team.",
