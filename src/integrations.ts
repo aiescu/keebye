@@ -11,6 +11,7 @@
 // sell: the same buttons lead to that check in Account.
 
 import { invoke } from "@tauri-apps/api/core";
+import { write } from "./activation";
 import { confirmCopied, copyShortcut, copyText } from "./copy";
 import { isWindows } from "./custom-hotkey";
 import { targetIcon, terminalIcon } from "./app-icons";
@@ -75,7 +76,7 @@ export function createIntegrations(openPricing: () => void, openCheck: () => voi
       status.dataset.hover = row.dataset.follows ? "Follows the Terminal mode switch above"
         : !row.dataset.agent ? "" : state === "on" ? "Keebye found this command on your computer" : "Keebye did not find this command on your computer";
     }
-    for (const button of document.querySelectorAll(".int-unlock, #factory-unlock")) button.textContent = checkDue ? "Check Pro access" : "Unlock with Pro";
+    for (const button of document.querySelectorAll(".int-unlock, #factory-unlock")) write(button, checkDue ? "Check Pro access" : "Unlock with Pro");
     const banner = document.getElementById("factory-locked");
     if (!banner) return;
     banner.hidden = !locked("aiFactory");

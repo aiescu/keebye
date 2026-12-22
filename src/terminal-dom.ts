@@ -43,10 +43,7 @@ export function textButton(label: string, className = "quiet"): HTMLButtonElemen
   return button;
 }
 
-/** Write only what changed, so a screen reader does not repeat itself. */
-export function write(node: HTMLElement, text: string): void {
-  if (node.textContent !== text) node.textContent = text;
-}
+export { write } from "./activation";
 
 /** "⌘⇧↩" on a Mac, "Ctrl+Shift+Enter" on Windows. */
 export function keys(key: string, shift = false): string {

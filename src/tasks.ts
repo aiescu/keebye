@@ -18,7 +18,7 @@
 //   * What the user typed is theirs. Re-rendering after a settings save or a
 //     list refresh never rewrites a field with text in it.
 
-import { deliberateReturn, preventHeldActivation, preventHeldSubmit } from "./activation";
+import { deliberateReturn, preventHeldActivation, preventHeldSubmit, write } from "./activation";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
@@ -297,10 +297,10 @@ export function createTasks(apply: Apply) {
     el("start-notice").hidden = state !== "off" && state !== "down";
     if (state === "off" && settings) {
       el("start-notice-text").textContent = "Turn on Factory to create a coding task and review it here.";
-      el("start-notice-action").textContent = "Turn on Factory";
+      write(el("start-notice-action"), "Turn on Factory");
     } else if (state === "down" && availability.kind === "down") {
       el("start-notice-text").textContent = availability.message;
-      el("start-notice-action").textContent = "Check again";
+      write(el("start-notice-action"), "Check again");
     }
   }
 
@@ -809,7 +809,7 @@ export function createTasks(apply: Apply) {
 
   function renderEasyControls(): void {
     const toggle = el<HTMLButtonElement>("easy-edit");
-    toggle.textContent = editorOpen ? "Done" : easyTasks().length === 0 ? "Add" : "Edit";
+    write(toggle, editorOpen ? "Done" : easyTasks().length === 0 ? "Add" : "Edit");
     toggle.setAttribute("aria-expanded", String(editorOpen));
     el("easy-editor").hidden = !editorOpen;
     el("easy-form-heading").textContent = editing ? "Change this easy task" : "Add an easy task";
@@ -1359,7 +1359,7 @@ export function createTasks(apply: Apply) {
     const needs = (jobs ?? []).filter(job => job.state === "needs_you").length;
     const badge = el("tasks-badge");
     badge.hidden = needs === 0 || !turnedOn();
-    badge.textContent = String(needs);
+    write(badge, String(needs));
     badge.title = needs === 1 ? "1 task needs you" : `${needs} tasks need you`;
     badge.setAttribute("aria-label", badge.title);
     if (waiting) return; // The placeholder rows from the page stay until the first answer.
@@ -1372,7 +1372,7 @@ export function createTasks(apply: Apply) {
     const show = (text: string, button: string, target: "retry" | "compose") => {
       list.replaceChildren(); list.hidden = true; message.hidden = false;
       el("tasks-message-text").textContent = text;
-      action.textContent = button; action.dataset.target = target;
+      write(action, button); action.dataset.target = target;
     };
     if (!turnedOn()) { stopPolling(); return; }
     if (jobsError !== null) { show(`Could not load your tasks: ${jobsError}`, "Try again", "retry"); return; }

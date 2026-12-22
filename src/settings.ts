@@ -1,6 +1,6 @@
 import { wireHover } from "./hover";
 import { wireThemeChange } from "./motion";
-import { deliberateReturn, preventHeldActivation } from "./activation";
+import { deliberateReturn, preventHeldActivation, write } from "./activation";
 import { createFactory } from "./factory";
 import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
@@ -285,12 +285,12 @@ function renderAccount(auth: AuthState): void {
   premiumVerificationRequired = auth.authenticated && auth.premium_verification_required === true;
   document.getElementById("account-verification")!.hidden = !premiumVerificationRequired;
   document.getElementById("account-retry")!.hidden = !premiumVerificationRequired;
-  document.getElementById("account-retry")!.textContent = premiumVerificationRequired ? "Check Pro access online" : "Retry account";
+  write(document.getElementById("account-retry")!, premiumVerificationRequired ? "Check Pro access online" : "Retry account");
   document.getElementById("account-storage-error")!.hidden = !auth.storage_error;
   if (auth.storage_error) {
     console.error("Account storage failed", auth.storage_error);
     document.getElementById("account-storage-message")!.textContent = "Keebye could not access secure sign-in storage. Your sign-in may not be retained correctly after restarting. You can sign out, then sign in again to retry.";
-    document.getElementById("storage-sign-out")!.textContent = "Sign out";
+    write(document.getElementById("storage-sign-out")!, "Sign out");
     if (shownStorageError !== auth.storage_error) document.querySelector<HTMLButtonElement>(".sidebar-account")?.click();
   }
   shownStorageError = auth.storage_error ?? null;
@@ -430,7 +430,7 @@ function showPolishStatus(message: string, action?: PolishAction, downloading = 
   if (!action || downloading) disablePolishAction();
   else polishButton.disabled = false;
   polishButton.hidden = !action;
-  polishButton.textContent = action === "load" ? "Retry loading" : action === "check" ? "Check again" : downloadPolishLabel;
+  write(polishButton, action === "load" ? "Retry loading" : action === "check" ? "Check again" : downloadPolishLabel);
 }
 
 async function renderPolishModelState(failure?: string): Promise<void> {
@@ -532,8 +532,8 @@ function wirePermissions(): void {
         const action = document.getElementById(`permission-${id}`)!;
         if (id === "ax") {
           action.toggleAttribute("data-request-typing", scope === "blocked");
-          action.textContent = scope === "blocked" ? "Request typing access"
-            : p.accessibility ? "Review access" : "Allow Accessibility";
+          write(action, scope === "blocked" ? "Request typing access"
+            : p.accessibility ? "Review access" : "Allow Accessibility");
           if (p.accessibility && (scope === "selected" || scope === "blocked")) {
             state.textContent = scope === "selected" ? "Selected apps" : "Insertion blocked";
             state.dataset.state = "needed";
@@ -563,7 +563,7 @@ function wirePermissions(): void {
         state.dataset.state = "unknown";
         const action = document.getElementById(`permission-${id}`)!;
         action.removeAttribute("data-request-typing");
-        if (id === "ax") action.textContent = "Review access";
+        if (id === "ax") write(action, "Review access");
         action.hidden = false;
       }
       status.textContent = `Could not check permissions: ${uiError(e)}. Check again to retry.`;
@@ -1262,7 +1262,7 @@ async function renderEngineModelState(): Promise<void> {
     speechHint.textContent = `${reason} Repair may download ${files.size}.`
       + (fallback ? " Your Canary preferences will stay saved." : "");
     download.dataset.repair = "true";
-    download.textContent = `Repair ${files.name}`;
+    write(download, `Repair ${files.name}`);
     download.dataset.hover = "Downloads the damaged files again. Your settings stay as they are.";
     setSpeechActions("available");
     return;
@@ -1279,9 +1279,9 @@ async function renderEngineModelState(): Promise<void> {
   const size = SPEECH_MODELS.get(model)?.size ?? "size unknown";
   download.dataset.hover = downloading ? "" : "Downloads the model once. Your speech then stays on this device.";
   const action = downloading ? "Downloading" : failure || !status ? "Retry" : "Download";
-  download.textContent = fallback
+  write(download, fallback
     ? `${action} Parakeet Standard`
-    : `${downloading ? action : action === "Retry" ? "Retry download" : "Download model"} (${size})`;
+    : `${downloading ? action : action === "Retry" ? "Retry download" : "Download model"} (${size})`);
   if (downloading) speechHint.textContent = speechDownloadText(status?.pct);
   else if (failure) speechHint.textContent = failure;
   else if (fallback) speechHint.textContent = `Download Parakeet Standard (${size}) to dictate on Free. Your Canary preferences will stay saved.`;

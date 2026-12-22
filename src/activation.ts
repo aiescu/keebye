@@ -11,3 +11,12 @@ export const deliberateReturn = (event: KeyboardEvent): boolean =>
 export function preventHeldSubmit(field: HTMLInputElement): void {
   field.addEventListener("keydown", event => { if (event.key === "Enter" && event.repeat) event.preventDefault(); });
 }
+
+/**
+ * Write a label only when it changes. A click on a window that is not in front focuses it between
+ * press and release, and WebKit drops the click if the pressed label is written again meanwhile.
+ * A screen reader does not repeat itself either.
+ */
+export function write(node: Element, text: string | null): void {
+  if (node.textContent !== text) node.textContent = text;
+}

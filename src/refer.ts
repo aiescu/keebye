@@ -32,7 +32,9 @@ export function wireRefer(): void {
     // Preview links can be copied, but only a live program advertises rewards.
     const live = info !== null && !info.poc;
     const badge = document.createElement("span"); badge.className = "nav-preview"; badge.textContent = " · Preview";
-    byId("refer-label").replaceChildren(...(live ? ["Get a free month"] : ["Invite friends", badge]));
+    const label = live ? "Get a free month" : "Invite friends";
+    // Written again only when it changes: a label that is pressed must stay in place.
+    if (byId("refer-label").textContent !== label + (live ? "" : badge.textContent)) byId("refer-label").replaceChildren(...(live ? [label] : [label, badge]));
     byId("refer-title").textContent = live ? "Refer and earn" : "Invite friends";
     byId("refer-terms").hidden = !live;
     dialog.querySelector<HTMLElement>(".refer-steps")!.hidden = !live;

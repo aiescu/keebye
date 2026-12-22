@@ -711,6 +711,35 @@ test("Start offers to turn voice tasks on instead of showing a button that does 
   expect(el("#start-workspace").hidden).toBe(false);
 });
 
+// Clicking a window that is not in front focuses it between press and release.
+// WebKit drops the click when the pressed label is written again in that moment.
+test("coming back to the window leaves every label alone, so the first click counts", async () => {
+  // Pages of earlier tests still listen on the shared window, so start one whose listeners are known.
+  const focus: EventListener[] = [];
+  const add = window.addEventListener.bind(window);
+  const listening = vi.spyOn(window, "addEventListener").mockImplementation((type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) => {
+    if (type === "focus" && typeof listener === "function") focus.push(listener); else add(type, listener!, options);
+  });
+  vi.resetModules();
+  document.documentElement.innerHTML = html;
+  await import("../src/settings");
+  await settle();
+  listening.mockRestore();
+  expect(focus.length).toBeGreaterThan(3);
+  const written = new Set<string>();
+  const watch = new MutationObserver(records => {
+    for (const record of records) {
+      const control = (record.target as Element).closest?.("button, label, summary, a, [role=tab]");
+      if (control) written.add(control.id || control.outerHTML.slice(0, 80));
+    }
+  });
+  watch.observe(document.body, { childList: true, subtree: true });
+  for (const listener of focus) listener(new Event("focus"));
+  await settle();
+  watch.disconnect();
+  expect([...written]).toEqual([]);
+});
+
 test("Factory is off by default and says no agent was found", async () => {
   expect(el("#factory-target").checked).toBe(false);
   expect(el("#factory-modifier").disabled).toBe(true);

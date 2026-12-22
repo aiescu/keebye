@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { preventHeldActivation } from "./activation";
+import { preventHeldActivation, write } from "./activation";
 import { copyText, confirmCopied } from "./copy";
 import { factoryKeys, factoryShortcut, formatHotkey, isWindows, shortcutFailure } from "./custom-hotkey";
 import { altGrHint, conflictingKeys, desktopNote, destinations, draftGesture, isDestination, quickPair, reservedForAltGr, shortcutOrder, type Destination } from "./factory-route";
@@ -369,7 +369,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       input(id).checked = on;
       input(id).dataset.hover = on ? "On. Turning it off stops active tasks and clears drafts." : "Off. Turn it on to use the second shortcut.";
     }
-    el("draft-enabled-label").textContent = on ? "On" : "Off";
+    write(el("draft-enabled-label"), on ? "On" : "Off");
     for (const r of radios()) r.checked = dest === r.value;
     el("coding-setup").hidden = desktop;
     el("factory-guide").hidden = desktop;
@@ -379,10 +379,11 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       : "Review your task before the agent starts.";
     el("int-destination").textContent = name;
     el("int-destination-icon").replaceChildren(known ? destinationIcon(dest, next.task_agent) : glyph("terminal"));
-    el("coding-icon").replaceChildren(destinationIcon("tasks", next.task_agent));
+    const codingIcon = destinationIcon("tasks", next.task_agent);
+    if (!el("coding-icon").firstChild?.isEqualNode(codingIcon)) el("coding-icon").replaceChildren(codingIcon);
     const agent = next.task_agent ?? "auto";
-    el("coding-agent-name").textContent = agent === "auto" ? "Claude Code or Codex" : agentName(agent);
-    el("desktop-paste").textContent = "Paste in " + name;
+    write(el("coding-agent-name"), agent === "auto" ? "Claude Code or Codex" : agentName(agent));
+    write(el("desktop-paste"), "Paste in " + name);
     el("desktop-paste").dataset.hover = isWindows() ? `Pastes this text into the open ${name} window. It does not press Send.`
       : `Brings ${name} forward and pastes this text. It does not press Send.`;
     el("desktop-note").textContent = desktop ? desktopNote(dest) : "";
@@ -407,10 +408,10 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     el("start-shortcut-note").textContent = note + warning;
     const quick = el<HTMLButtonElement>("draft-quick");
     quick.hidden = next.hotkey === quickPair.hotkey && next.factory_modifier === quickPair.factory_modifier;
-    quick.textContent = "Use " + factoryShortcut(quickPair);
     quick.title = `Set ${formatHotkey(quickPair)} for dictation. For Factory, hold ${shortcutOrder({ ...quickPair, dictation_mode: next.dictation_mode })}.`;
     quick.setAttribute("aria-label", quick.title);
-    if (!quick.hidden && next.hotkey !== quickPair.hotkey) quick.textContent = "Set " + formatHotkey(quickPair) + " for speech and " + factoryShortcut(quickPair) + " for drafts";
+    write(quick, next.hotkey === quickPair.hotkey ? "Use " + factoryShortcut(quickPair)
+      : "Set " + formatHotkey(quickPair) + " for speech and " + factoryShortcut(quickPair) + " for drafts");
     const modifier = el<HTMLSelectElement>("factory-modifier");
     for (const option of Array.from(modifier.options)) {
       option.disabled = reservedForAltGr({ hotkey: next.hotkey, factory_modifier: option.value as Settings["factory_modifier"] });

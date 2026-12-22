@@ -1,4 +1,4 @@
-import { preventHeldActivation } from "./activation";
+import { preventHeldActivation, write } from "./activation";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession } from "./correction";
 import { appIcon, appLabel, destinationIcon, glyph, terminalIcon } from "./app-icons";
@@ -224,12 +224,12 @@ export function renderHomeAccount(auth: HomeAuth): void {
   renderTalkHint(talkSettings);
   const name = auth.authenticated ? displayName(auth.user?.name?.trim() ?? "") : "";
   const first = name.split(/\s+/)[0];
-  byId("sidebar-name").textContent = name || (auth.authenticated ? "Your account" : "Sign in");
-  byId("sidebar-avatar").textContent = name ? Array.from(name)[0].toLocaleUpperCase() : "K";
-  byId("sidebar-plan").textContent = !auth.authenticated ? "Account"
+  write(byId("sidebar-name"), name || (auth.authenticated ? "Your account" : "Sign in"));
+  write(byId("sidebar-avatar"), name ? Array.from(name)[0].toLocaleUpperCase() : "K");
+  write(byId("sidebar-plan"), !auth.authenticated ? "Account"
     : auth.premium_verification_required ? "Pro · verification needed"
     : auth.plan_label?.trim() ? auth.plan_label.trim()
-    : auth.entitlement?.status === "pro" ? "Pro plan" : "Free plan";
+    : auth.entitlement?.status === "pro" ? "Pro plan" : "Free plan");
   const greeting = byId("home-greeting");
   if (first) {
     const em = document.createElement("em");
@@ -241,7 +241,7 @@ export function renderHomeAccount(auth: HomeAuth): void {
   // "Pro · verification needed" takes the whole line and says Pro itself, so the badge makes room for it.
   byId("sidebar-pro").hidden = !pro || proCheckDue;
   byId("sidebar-plan").hidden = pro && !proCheckDue;
-  byId("sidebar-pro").textContent = auth.plan_label?.trim() || "Pro";
+  write(byId("sidebar-pro"), auth.plan_label?.trim() || "Pro");
 }
 
 async function refreshReadiness(): Promise<void> {
@@ -290,8 +290,8 @@ async function refreshReadiness(): Promise<void> {
     }[reason]);
     byId("home-paste-hint").hidden = reason !== "insertion";
     // While Keebye listens there is nothing to repair, so the button stays as it was.
-    [action.textContent, action.dataset.navigate, action.dataset.focus] =
-      routes[reason === "busy" ? "ready" : reason] ?? ["Open settings", "settings", ""];
+    const [label, page, field] = routes[reason === "busy" ? "ready" : reason] ?? ["Open settings", "settings", ""];
+    write(action, label); action.dataset.navigate = page; action.dataset.focus = field;
     byId("home-retry").hidden = true;
     renderSpeechRoute();
   } catch {
@@ -303,7 +303,7 @@ async function refreshReadiness(): Promise<void> {
     setHover("home-status", ""); setHover("home-status-action", "");
     byId("home-retry").hidden = false;
     byId("home-paste-hint").hidden = true;
-    action.textContent = "Open settings"; action.dataset.navigate = "account"; action.dataset.focus = "";
+    write(action, "Open settings"); action.dataset.navigate = "account"; action.dataset.focus = "";
     renderSpeechRoute();
   }
 }
