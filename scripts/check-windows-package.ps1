@@ -30,6 +30,16 @@ foreach ($name in @("onnxruntime.dll", "onnxruntime_providers_shared.dll", "Dire
   }
 }
 
+# Record the runtime which actually shipped. No development copy of a DLL
+# should rescue an installer that would not start on a user's machine.
+$vswhere = Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) 'Microsoft Visual Studio\Installer\vswhere.exe'
+$tool = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+if (!$tool) { throw 'MSVC dependency inspector unavailable.' }
+$dependencies = & $tool /nologo /dependents $binary.FullName
+if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect packaged Windows client.' }
+$dependencies | Where-Object { $_ -match '\.dll\s*$' } | ForEach-Object { Write-Host "Application dependency $($_.Trim())" }
+$debugRuntime = $dependencies -match '(?i)\b(?:ucrtbased|vcruntime\d+(?:_\d+)?d|msvcp\d+d)\.dll\b'
+
 # The test step adds debug/ to PATH for Cargo tests. A user won't have it.
 $env:PATH = ($env:PATH.Split(';') | Where-Object { $_ -notlike "$build*" }) -join ';'
 # A visible pill and the sign-in form can coexist. MainWindowTitle may pick
@@ -86,6 +96,7 @@ try {
     $titles = [ClientWindows]::Titles($client.Id)
     if ($titles -contains 'Microsoft Visual C++ Runtime Library') { break }
     if ($titles -contains 'Sign in to Keebye') {
+      if ($debugRuntime) { throw "Packaged client imports a development runtime: $debugRuntime" }
       Write-Host 'The extracted application reached sign-in. Both installers list the client and speech dependencies.'
       return
     }

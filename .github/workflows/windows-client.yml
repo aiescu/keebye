@@ -83,8 +83,13 @@ jobs:
           $env:KEEBYE_MODEL_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'parakeet'
           $env:KEEBYE_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'december'
           $env:KEEBYE_CANARY_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary'
-          cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1
-      - name: Verify packaged sign-in and native startup diagnostics
+          # Re-open both engines in a new process to cover cold-load variance.
+          foreach ($trial in 1..2) {
+            Write-Host "Local model test pass $trial"
+            cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Verify packaged runtime dependencies and sign-in
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
