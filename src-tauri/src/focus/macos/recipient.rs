@@ -74,7 +74,7 @@ fn running(pid: i32) -> Option<Retained<NSRunningApplication>> {
 
 /// The front app can show a control of a helper process in its own window, such
 /// as a web page or the Save panel, and hands the keys on itself. So ask it
-/// before sending them past it.
+/// before sending them past it. If it hangs, a panel above it still gets them.
 fn is_panel(pid: i32, front: Option<i32>) -> bool {
     running(pid).is_some()
         && !front
