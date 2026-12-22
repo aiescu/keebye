@@ -127,6 +127,23 @@ pub(crate) fn set_question_pending(app: &AppHandle, pending: bool) {
     }
 }
 
+/// Terminals run on without their window, so the menu tells when one waits.
+struct TerminalsEntry(MenuItem<Wry>);
+
+pub(crate) fn set_terminals_waiting(app: &AppHandle, waiting: usize) {
+    if let Some(item) = app.try_state::<TerminalsEntry>() {
+        let _ = item.0.set_text(terminals_label(waiting));
+    }
+}
+
+fn terminals_label(waiting: usize) -> String {
+    match waiting {
+        0 => "Terminals…".into(),
+        1 => "Terminals… (1 needs you)".into(),
+        _ => format!("Terminals… ({waiting} need you)"),
+    }
+}
+
 /// Build the menu-bar tray icon and wire its menu actions.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     // Reflect the live dictation-enabled flag (default on).
@@ -142,7 +159,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let recover_item =
         MenuItemBuilder::with_id("recover_last", "Copy Last Dictation").build(app)?;
     let history_item = MenuItemBuilder::with_id("history", "Dictation History…").build(app)?;
-    let terminals_item = MenuItemBuilder::with_id("terminals", "Terminals…").build(app)?;
+    let terminals_item = MenuItemBuilder::with_id("terminals", terminals_label(0)).build(app)?;
+    app.manage(TerminalsEntry(terminals_item.clone()));
 
     let language = LanguageMenu::build(app)?;
     for event in ["settings-changed", "auth-state-changed"] {
@@ -223,7 +241,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 // history window on the main thread.
                 let _ = app.emit("open-history", ());
             }
-            "terminals" => crate::windows::show_terminals_deferred(app),
+            "terminals" => crate::windows::show_terminals_from_tray(app),
             "settings" => {
                 // A global `open-settings` listener (registered in `lib.rs`)
                 // creates/focuses the settings window on the main thread.
@@ -255,6 +273,13 @@ fn availability_label(reason: &str) -> &'static str {
 mod tests {
     use super::*;
     use crate::app_state::AvailabilityReason::{self, *};
+
+    #[test]
+    fn the_menu_tells_how_many_terminals_wait() {
+        assert_eq!(terminals_label(0), "Terminals…");
+        assert_eq!(terminals_label(1), "Terminals… (1 needs you)");
+        assert_eq!(terminals_label(3), "Terminals… (3 need you)");
+    }
 
     #[test]
     fn the_menu_names_every_reason_dictation_is_unavailable() {

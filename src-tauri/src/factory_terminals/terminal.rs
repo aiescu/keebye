@@ -372,6 +372,11 @@ impl Live {
         self.state().running
     }
 
+    pub fn needs_person(&self) -> bool {
+        let state = self.state();
+        state.running && state.phase() == Phase::NeedsYou
+    }
+
     /// Everything the running program printed, or the last one that ran.
     pub fn attach(&self) -> Attached {
         let state = self.state();

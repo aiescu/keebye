@@ -161,6 +161,15 @@ pub fn show_terminals_deferred(app: &AppHandle) {
     show_deferred(app, "terminals", show_terminals);
 }
 
+/// The tray's "Terminals…". An unfinished setup comes first.
+pub fn show_terminals_from_tray(app: &AppHandle) {
+    if app.get_webview_window(ONBOARDING).is_some() {
+        show_onboarding_deferred(app);
+    } else {
+        show_terminals_deferred(app);
+    }
+}
+
 /// Show (creating if needed) and focus Factory's terminals. The programs
 /// belong to the app, so closing this window ends none of them.
 pub fn show_terminals(app: &AppHandle) -> tauri::Result<()> {

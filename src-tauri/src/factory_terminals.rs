@@ -200,6 +200,11 @@ impl Terminals {
         self.list().open.clone()
     }
 
+    /// How many wait for the person.
+    fn waiting(&self) -> usize {
+        self.all().iter().filter(|live| live.needs_person()).count()
+    }
+
     fn find(&self, id: &str) -> Result<Arc<Live>, String> {
         let list = self.list();
         let found = list.open.iter().find(|live| live.id == id);
@@ -329,6 +334,12 @@ impl Page for TerminalsWindow {
 
     fn changed(&self) {
         let _ = self.0.emit_to(WINDOW, "terminals-changed", ());
+        // Nobody holds a terminal while telling this, so all can be asked.
+        let app = self.0.clone();
+        let _ = self.0.run_on_main_thread(move || {
+            let waiting = TERMINALS.get().map_or(0, |terminals| terminals.waiting());
+            crate::tray::set_terminals_waiting(&app, waiting);
+        });
     }
 }
 
