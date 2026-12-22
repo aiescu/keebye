@@ -1055,7 +1055,7 @@ test("a waiting task says until when, stops polling and offers Continue now and 
   const page = { lines: [], next: 0, running: true }; replies.tasks_activity = () => page;
   await openTasks([waiting("known", reset), waiting("unknown", null)]);
   const note = (id: string) => row(id).querySelector(".task-row-summary")!.textContent!.replace(/\u202f/g, " ");
-  expect(note("known")).toBe("Waiting for your limit to reset, 3:45 AM");
+  expect(note("known")).toBe("Waiting for your limit to reset at 3:45 AM.");
   expect(note("unknown")).toBe("Waiting for your limit to reset. The agent gave no time, so Keebye tries again at 10:30 PM.");
   expect(row("known").querySelector(".state-pill")!.textContent).toBe("Waiting");
   expect(row("known").textContent).not.toContain("Live activity");

@@ -172,18 +172,20 @@ export function resetTime(iso: string, now = Date.now()): string {
   return new Date(at).toLocaleString(undefined, { ...day, hour: "numeric", minute: "2-digit" });
 }
 
+/** The same inside a sentence: "at 3:45 AM", or "on" with the day. */
+const atReset = (iso: string, now = Date.now()): string =>
+  `${Date.parse(iso) - now >= 86_400_000 ? "on" : "at"} ${resetTime(iso, now)}`;
+
 /** The sentence after "Codex reached its usage limit." */
-function resetNote(iso: string, now = Date.now()): string {
-  if (Date.parse(iso) <= now) return "The limit has reset.";
-  return `The limit resets ${Date.parse(iso) - now >= 86_400_000 ? "on" : "at"} ${resetTime(iso, now)}.`;
-}
+const resetNote = (iso: string): string =>
+  Date.parse(iso) <= Date.now() ? "The limit has reset." : `The limit resets ${atReset(iso)}.`;
 
 /** The task waits for its account's usage limit. Nothing runs meanwhile. */
 const waits = (job: Job): boolean => job.state === "running" && !!job.limit;
 
 function waitNote({ resets_at, retry_at }: NonNullable<Job["limit"]>): string {
-  if (resets_at) return `Waiting for your limit to reset, ${resetTime(resets_at)}`;
-  return `Waiting for your limit to reset. The agent gave no time, so Keebye tries again${retry_at ? ` at ${resetTime(retry_at)}` : " later"}.`;
+  if (resets_at) return `Waiting for your limit to reset ${atReset(resets_at)}.`;
+  return `Waiting for your limit to reset. The agent gave no time, so Keebye tries again${retry_at ? ` ${atReset(retry_at)}` : " later"}.`;
 }
 
 /** What a state means for the person, for the text at the pointer. */
