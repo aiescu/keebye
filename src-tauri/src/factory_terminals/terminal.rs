@@ -81,6 +81,8 @@ struct State {
     autonomy: Autonomy,
     log: VecDeque<LogEntry>,
     last_output: Instant,
+    /// When autonomous mode last sent something.
+    last_said: Option<Instant>,
     /// When to look at the screen next. `None` while nothing happens.
     look_at: Option<Instant>,
 }
@@ -122,6 +124,7 @@ impl State {
             autonomy: Autonomy::new(agent, Plan::default()),
             log: VecDeque::new(),
             last_output: Instant::now(),
+            last_said: None,
             look_at: None,
         }
     }
@@ -192,7 +195,7 @@ impl State {
         }
     }
 
-    fn carry_out(&mut self, act: Act) {
+    fn carry_out(&mut self, act: Act, now: &Moment) {
         let Ok(program) = self.program().cloned() else {
             return;
         };
@@ -205,6 +208,7 @@ impl State {
                     .write_and_return(keys::paste(&text, self.bracketed))
                     .is_ok()
                 {
+                    self.last_said = Some(now.instant);
                     if again {
                         self.note(Event::Repeated, None);
                         self.prompt = Some(text);
@@ -231,7 +235,7 @@ impl State {
             drafting: self.typing.take_news(),
         });
         self.note_phase(&before);
-        self.carry_out(act);
+        self.carry_out(act, now);
     }
 
     /// Whether a question is open right now. The phase is as old as the last
@@ -590,7 +594,10 @@ impl Live {
             return false;
         }
         match state.autonomy.phase() {
-            Phase::Watching => now.instant.duration_since(state.last_output) < WORKING,
+            Phase::Watching => {
+                let last = state.last_said.max(Some(state.last_output));
+                last.is_some_and(|last| now.instant.duration_since(last) < WORKING)
+            }
             Phase::Waiting { until } => until.is_none_or(|at| stays_awake(now.unix, at)),
             Phase::Off | Phase::NeedsYou | Phase::Stopped { .. } => false,
         }

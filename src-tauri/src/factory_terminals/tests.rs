@@ -693,6 +693,12 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
         desk.text(&id).ends_with("\x08 \x08")
     });
     let sent = desk.wait_for(&id, afternoon + 600, "took:Continue");
+    // It must not fall asleep before the agent answers.
+    let just_sent = Moment {
+        instant: Instant::now() + Duration::from_secs(600),
+        ..Moment::now()
+    };
+    assert!(desk.terminals.need_computer(&just_sent));
     desk.until_seen(&id, sent, "all done");
     let view = desk.view(&id);
     assert_eq!(view.sent, 1);
