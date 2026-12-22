@@ -230,6 +230,13 @@ impl ChordMachine {
             false
         }
     }
+    /// The listener was off and can have missed the release. A key that is up
+    /// again owns nothing, or its next press would be taken for a repeat.
+    pub fn resync(&mut self, down: bool) {
+        if !down {
+            self.held = Held::Up;
+        }
+    }
     /// The physical key can be up while a tap recording is still active.
     pub fn cap_deadline_ms(&self) -> Option<u64> {
         self.machine.cap_deadline_ms()
@@ -302,6 +309,38 @@ mod tests {
             |_| false,
             |_| panic!("cancelled release")
         ));
+    }
+    #[test]
+    fn a_missed_release_does_not_swallow_the_next_press() {
+        let mut m = ChordMachine::new(chord("KeyK", 5), false);
+        let press = |m: &mut ChordMachine, event| {
+            let mut sent = Cmd::None;
+            let owned = m.key_event(
+                event,
+                |_| true,
+                |cmd| {
+                    sent = cmd;
+                    true
+                },
+            );
+            (owned, sent)
+        };
+        assert_eq!(press(&mut m, event(true, 0)), (true, Cmd::StartRecording));
+        // macOS paused the listener. The key is still down at first.
+        assert!(m.cancel(|_| true));
+        m.resync(true);
+        let mut repeat = event(true, 500);
+        repeat.repeat = true;
+        assert_eq!(press(&mut m, repeat), (true, Cmd::None));
+        // This time it was released before the listener was back.
+        m.resync(false);
+        assert_eq!(press(&mut m, event(true, 900)), (true, Cmd::StartRecording));
+        assert!(m.cancel(|_| true));
+        m.resync(false);
+        // A plain K is ordinary typing.
+        let mut letter = event(true, 1500);
+        letter.modifiers = Modifiers::default();
+        assert_eq!(press(&mut m, letter), (false, Cmd::None));
     }
     #[test]
     fn disarmed_mismatched_altgr_and_rejected_presses_pass_without_latching() {

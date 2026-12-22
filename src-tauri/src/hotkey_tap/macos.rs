@@ -645,6 +645,11 @@ fn handle_event(
             if let Some(tap) = tap_cell.borrow().as_ref() {
                 tap.enable();
             }
+            // Look after the tap is back, so no release falls in between.
+            if let (HotKey::Custom(chord), Some(custom)) = (key, &shared.custom) {
+                let down = physical_key_down(chord.code.mac_keycode());
+                custom.borrow_mut().resync(down);
+            }
             CallbackResult::Keep
         }
         CGEventType::FlagsChanged => {
