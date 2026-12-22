@@ -29,3 +29,8 @@ pub use windows::{
     draft_snapshot, owns_write, read_plain_text, restore_if_owned, set_plain_text, snapshot,
     write_draft, write_tagged, PasteboardSnapshot, WriteSession,
 };
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{generation, write_piece};
+#[cfg(target_os = "windows")]
+pub(crate) use windows::{generation, write_piece};

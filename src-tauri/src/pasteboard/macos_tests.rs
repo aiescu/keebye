@@ -322,3 +322,22 @@ fn invalid_inputs_and_unrestorable_items_do_not_clear_the_board() {
         assert!(restore_if_owned(&before, &session));
     });
 }
+
+#[test]
+fn a_new_copy_before_the_first_piece_or_between_pieces_wins() {
+    with_board(|pb| {
+        set_plain_text("Original");
+        let before = generation();
+        set_plain_text("Newer copy");
+        assert!(write_piece("first", before, None).unwrap().is_none());
+        assert_eq!(read_plain_text().as_deref(), Some("Newer copy"));
+
+        let before = generation();
+        let first = write_piece("first", before, None).unwrap().unwrap();
+        let next = write_piece("next", before, Some(&first)).unwrap().unwrap();
+        assert_eq!(read_plain_text().as_deref(), Some("next"));
+        replace_bytes(pb, UTTI_PLAIN_TEXT, b"Another copy");
+        assert!(write_piece("third", before, Some(&next)).unwrap().is_none());
+        assert_eq!(read_plain_text().as_deref(), Some("Another copy"));
+    });
+}

@@ -198,6 +198,28 @@ fn capture(strict: bool) -> Option<PasteboardSnapshot> {
     })
 }
 
+/// Remember which clipboard we intend to replace, before a slow snapshot or
+/// a focus check. A continuation must still own the preceding piece.
+pub(crate) fn generation() -> isize {
+    clipboard().changeCount()
+}
+
+pub(crate) fn write_piece(
+    text: &str,
+    initial: isize,
+    previous: Option<&WriteSession>,
+) -> anyhow::Result<Option<WriteSession>> {
+    write_when(
+        text,
+        None,
+        |pb| match previous {
+            Some(session) => owned(pb, session),
+            None => pb.changeCount() == initial,
+        },
+        NSPasteboard::writeObjects,
+    )
+}
+
 /// Clear the pasteboard and write a single tagged, transient item carrying
 /// `text`. Returns the session used to guard a later restore.
 pub fn write_tagged(text: &str) -> anyhow::Result<WriteSession> {
@@ -213,6 +235,15 @@ fn write(
     snap: Option<&PasteboardSnapshot>,
     publish: impl FnOnce(&NSPasteboard, &NSArray<ProtocolObject<dyn NSPasteboardWriting>>) -> bool,
 ) -> anyhow::Result<WriteSession> {
+    write_when(text, snap, |_| true, publish)?.ok_or_else(|| anyhow::anyhow!("Clipboard changed"))
+}
+
+fn write_when(
+    text: &str,
+    snap: Option<&PasteboardSnapshot>,
+    current: impl FnOnce(&NSPasteboard) -> bool,
+    publish: impl FnOnce(&NSPasteboard, &NSArray<ProtocolObject<dyn NSPasteboardWriting>>) -> bool,
+) -> anyhow::Result<Option<WriteSession>> {
     anyhow::ensure!(!text.contains('\0'), "Clipboard text contains a NUL");
     anyhow::ensure!(
         snap.is_none() || text.len() <= MAX_DRAFT_BYTES,
@@ -258,9 +289,13 @@ fn write(
     if let Some(snap) = snap {
         anyhow::ensure!(snap.matches(&pb), "Clipboard changed");
     }
+    let written = text.to_owned();
+    if !current(&pb) {
+        return Ok(None);
+    }
     let session = WriteSession {
         uuid,
-        written: text.to_owned(),
+        written,
         draft: snap.is_some(),
         change_count: pb.clearContents(),
     };
@@ -282,7 +317,7 @@ fn write(
         }
         anyhow::bail!("Could not confirm the clipboard write");
     }
-    Ok(session)
+    Ok(Some(session))
 }
 
 pub fn owns_write(session: &WriteSession) -> bool {

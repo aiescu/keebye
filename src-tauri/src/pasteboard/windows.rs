@@ -272,6 +272,30 @@ pub fn write_tagged(text: &str) -> Result<WriteSession> {
     clipboard.finish(text)
 }
 
+pub(crate) fn generation() -> u32 {
+    sequence()
+}
+
+/// Check while the clipboard is open so a copy made during focus checks,
+/// allocation or an OpenClipboard retry cannot be overwritten by this piece.
+pub(crate) fn write_piece(
+    text: &str,
+    initial: u32,
+    previous: Option<&WriteSession>,
+) -> Result<Option<WriteSession>> {
+    let data = Block::text(text)?;
+    let clipboard = Clipboard::open(true)?;
+    let current = match previous {
+        Some(session) => clipboard.owns(session),
+        None => initial != 0 && sequence() == initial,
+    };
+    if !current {
+        return Ok(None);
+    }
+    clipboard.replace(Some(data))?;
+    clipboard.finish(text).map(Some)
+}
+
 pub fn write_draft(text: &str, snap: &PasteboardSnapshot) -> Result<WriteSession> {
     write_draft_with(text, snap, |block| block.publish(UNICODE))
 }

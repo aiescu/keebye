@@ -16,8 +16,8 @@ use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan};
 
 use crate::paste_key::{press_cmd_v, type_while};
 use crate::pasteboard::{
-    draft_snapshot, owns_write, restore_if_owned, snapshot, write_draft, write_tagged,
-    PasteboardSnapshot, WriteSession,
+    draft_snapshot, generation, owns_write, restore_if_owned, snapshot, write_draft, write_piece,
+    write_tagged, PasteboardSnapshot, WriteSession,
 };
 
 /// Delay before restoring the user's clipboard, giving the target app time to
@@ -156,15 +156,17 @@ fn report_outcome(outcome: InjectionOutcome, emit: &impl Fn(InjectEvent)) {
 /// copied a different item wins. That item must never be pasted or replaced.
 fn write_then_paste<T>(
     ready: &impl Fn() -> bool,
-    write: impl FnOnce() -> anyhow::Result<T>,
+    write: impl FnOnce() -> anyhow::Result<Option<T>>,
     owned: impl FnOnce(&T) -> bool,
     paste: impl FnOnce() -> anyhow::Result<()>,
 ) -> (InjectionOutcome, Option<T>) {
     if !ready() {
         return (InjectionOutcome::Refused, None);
     }
-    let Ok(session) = write() else {
-        return (InjectionOutcome::Failed, None);
+    let session = match write() {
+        Ok(Some(session)) => session,
+        Ok(None) => return (InjectionOutcome::Refused, None),
+        Err(_) => return (InjectionOutcome::Failed, None),
     };
     // The focus and secure-input checks can block. Read ownership last.
     let outcome = if !ready() || !owned(&session) {
@@ -247,18 +249,16 @@ fn paste_pieces<'a>(
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
     // A snapshot can materialize large, promised clipboard items.
+    let initial = generation();
     let snap = restore_clipboard.then(snapshot);
     let mut last_session = None;
     for piece in pieces {
-        if let Some(previous) = &last_session {
+        if last_session.is_some() {
             sleep(CHUNK_GAP);
-            if !owns_write(previous) {
-                return interrupted(emit);
-            }
         }
         let (outcome, session) = write_then_paste(
             ready,
-            || write_tagged(piece),
+            || write_piece(piece, initial, last_session.as_ref()),
             owns_write,
             || press_cmd_v().map_err(|_| anyhow::anyhow!("Paste synthesis failed")),
         );
@@ -355,7 +355,7 @@ mod tests {
                 || {
                     assert!(start);
                     enabled.set(end);
-                    Ok(11)
+                    Ok(Some(11))
                 },
                 |_| owned,
                 || panic!("a stopped recording must not be pasted"),
@@ -380,7 +380,7 @@ mod tests {
             },
             || {
                 version.set(1);
-                Ok(1)
+                Ok(Some(1))
             },
             |id| version.get() == *id,
             || {
@@ -394,6 +394,17 @@ mod tests {
     }
 
     #[test]
+    fn declining_a_stale_write_never_pastes_or_falls_back_to_copy() {
+        let result = write_then_paste::<()>(
+            &|| true,
+            || Ok(None),
+            |_| panic!("no write to own"),
+            || panic!("must not paste a newer copy"),
+        );
+        assert_eq!(result, (InjectionOutcome::Refused, None));
+    }
+
+    #[test]
     fn clipboard_failure_never_pastes_and_paste_failure_is_fallback() {
         let (outcome, _) = write_then_paste::<()>(
             &|| true,
@@ -404,14 +415,14 @@ mod tests {
         assert_eq!(outcome, InjectionOutcome::Failed);
         let (outcome, session) = write_then_paste(
             &|| true,
-            || Ok(42),
+            || Ok(Some(42)),
             |_| true,
             || Err(anyhow::anyhow!("paste failed")),
         );
         assert_eq!(outcome, InjectionOutcome::Fallback);
         assert_eq!(session, Some(42));
         assert_eq!(
-            write_then_paste(&|| true, || Ok(()), |_| true, || Ok(())).0,
+            write_then_paste(&|| true, || Ok(Some(())), |_| true, || Ok(())).0,
             InjectionOutcome::Inserted
         );
     }

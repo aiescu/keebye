@@ -103,6 +103,16 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
     ensure!(!owns_write(&draft) && !restore_if_owned(&snap, &draft));
     ensure!(owns_write(&newer));
 
+    let before = generation();
+    let replacement = write_tagged(PRIOR)?;
+    ensure!(write_piece("first", before, None)?.is_none() && owns_write(&replacement));
+    let before = generation();
+    let first = write_piece("first", before, None)?.context("Initial piece rejected")?;
+    let next = write_piece("next", before, Some(&first))?.context("Next piece rejected")?;
+    ensure!(owns_write(&next));
+    let copy = write_tagged("Another copy")?;
+    ensure!(write_piece("last", before, Some(&next))?.is_none() && owns_write(&copy));
+
     // Keep a registered format beside text. No write or restore may discard it.
     let stale = prepared()?;
     let extra = unsafe { RegisterClipboardFormatW(w!("Keebye.Factory.CI.Attachment")) };
