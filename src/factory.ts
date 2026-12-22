@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { preventHeldActivation } from "./activation";
 import { copyText, confirmCopied } from "./copy";
 import { factoryKeys, factoryShortcut, formatHotkey, isWindows, shortcutFailure } from "./custom-hotkey";
 import { altGrHint, conflictingKeys, desktopNote, destinations, draftGesture, isDestination, quickPair, reservedForAltGr, shortcutOrder, type Destination } from "./factory-route";
@@ -99,12 +100,33 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     }
   }
 
+  // Saving and sending switch controls off, and a finished draft goes away. Each of these drops the keyboard focus.
+  // Call the result when the work is done: it goes back to the same control, to the same one of a neighbouring
+  // draft or to the destination, unless the person went on meanwhile.
+  function holdFocus(): () => void {
+    const held = document.activeElement as HTMLElement;
+    if (!held.matches(":focus-visible")) return () => {};
+    const draft = held.closest("#unsent-list article");
+    const beside = draft?.nextElementSibling ?? draft?.previousElementSibling;
+    const same = held.hasAttribute("data-dismiss") ? "[data-dismiss]" : "[data-retry-draft]";
+    return () => {
+      if (document.activeElement !== held && document.activeElement !== document.body) return;
+      const choice = current?.factory_target ? document.querySelector<HTMLElement>("#draft-modes input:checked") : el("draft-enabled");
+      [held, beside?.querySelector<HTMLElement>(same), choice].some(next => {
+        if (!next || next.closest("[hidden]")) return false;
+        next.focus({ preventScroll: next === held });
+        return document.activeElement === next;
+      });
+    };
+  }
+
   async function paste(text: string, draft?: Draft): Promise<void> {
     const destination = mode();
     if (sending || saving || !owner || !text.trim() || !current?.factory_target ||
         !isDestination(destination) || destination === "tasks" ||
         (draft && draft.destination !== destination)) return;
     const epoch = lifetime;
+    const giveBack = holdFocus();
     sending = true;
     const show = (message: string) => {
       if (!draft) el("desktop-status").textContent = message;
@@ -127,18 +149,20 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     } catch (error) {
       if (epoch === lifetime && mode() === destination) show(typeof error === "string" ? error : "Select the message box, then try again or copy the draft.");
     } finally {
-      if (epoch === lifetime) { sending = false; refreshControls(); }
+      if (epoch === lifetime) { sending = false; refreshControls(); giveBack(); }
     }
   }
 
   async function discard(id: string): Promise<void> {
     const epoch = lifetime;
+    const giveBack = holdFocus();
     try {
       await invoke("factory_discard", { id });
       if (epoch !== lifetime) return;
       generation++;
       drafts = drafts.filter(d => d.id !== id);
       renderDrafts();
+      giveBack();
     } catch {
       const status = el("draft-msg-" + id);
       if (status) status.textContent = "Could not dismiss this draft. Try again.";
@@ -177,6 +201,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
         const retry = button("Retry " + destinations[draft.destination], "primary");
         retry.dataset.retryDraft = draft.destination;
         retry.onclick = () => void paste(text.value, draft);
+        retry.onkeydown = preventHeldActivation;
         choose.textContent = `Choose ${destinations[draft.destination]} above to retry.`;
         row.append(retry);
       }
@@ -186,6 +211,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       dismiss.dataset.dismiss = "";
       // A double-click must not also dismiss the draft that moves up.
       dismiss.onclick = event => { if (event.detail < 2) void discard(draft.id); };
+      dismiss.onkeydown = preventHeldActivation;
       const message = document.createElement("p");
       message.className = "hint";
       message.id = "draft-msg-" + draft.id;
@@ -224,6 +250,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
   async function change(mutate: (s: Settings) => void, changingKeys = false): Promise<void> {
     if (saving) return;
     const before = current;
+    const giveBack = holdFocus();
     saving = true;
     refreshControls();
     try {
@@ -235,6 +262,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     } finally {
       saving = false;
       if (current) render(current);
+      giveBack();
     }
   }
 
@@ -292,20 +320,10 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       const dest = radio.value;
       if (radio.checked && !radio.disabled && isDestination(dest)) void change(s => { s.factory_destination = dest; });
     });
-    const quick = el("draft-quick");
-    quick.onclick = async () => {
-      const focused = document.activeElement === quick;
-      const epoch = lifetime;
-      await change(s => { Object.assign(s, quickPair); }, true);
-      // Saving hides the preset. Keep keyboard users on the next choice
-      // unless they already moved elsewhere while the write was pending.
-      if (!focused || epoch !== lifetime || el("panel-factory").hidden ||
-          (document.activeElement !== quick && document.activeElement !== document.body)) return;
-      const next = current?.factory_target ? document.querySelector<HTMLElement>("#draft-modes input:checked") : el("draft-enabled");
-      (quick.hidden ? next : quick)?.focus();
-    };
+    el("draft-quick").onclick = () => void change(s => { Object.assign(s, quickPair); }, true);
     prompt().oninput = () => { el("desktop-status").textContent = ""; refreshControls(); };
     el("desktop-paste").onclick = () => void paste(prompt().value);
+    el("desktop-paste").onkeydown = preventHeldActivation;
     const copy = el<HTMLButtonElement>("desktop-copy");
     copy.onclick = async () => confirmCopied(copy, await copyText(prompt().value));
     const modifier = el<HTMLSelectElement>("factory-modifier");

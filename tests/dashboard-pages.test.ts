@@ -897,6 +897,43 @@ test("a double-click on Dismiss leaves the next unsent draft alone", async () =>
   expect(el("draft-text-second").value).toBe("second");
 });
 
+test("the keyboard keeps its place in Factory after saving, sending and dismissing", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  replies.factory_drafts = () => ["first", "second"].map(id => ({ id, destination:"chatgpt", reason:"Missing field", text:id }));
+  replies.factory_discard = () => undefined;
+  await boot();
+  el("tab-factory").click();
+  const to = (value: string) => document.querySelector<HTMLInputElement>(`#draft-modes input[value="${value}"]`)!;
+  const inDraft = (id: string, action: string) => document.querySelector<HTMLButtonElement>(`#draft-${id} [data-${action}]`)!;
+  const press = async (control: HTMLElement) => {
+    control.focus(); control.click();
+    // A browser takes the focus from a control that is switched off. jsdom leaves it there.
+    if (control.matches(":disabled")) { const other = document.body.appendChild(document.createElement("button")); other.focus(); other.remove(); }
+    await settle();
+    return document.activeElement;
+  };
+  expect(await press(to("claude"))).toBe(to("claude"));
+  expect(await press(to("chatgpt"))).toBe(to("chatgpt"));
+  replies.factory_paste = () => { throw "Open ChatGPT."; };
+  expect(await press(inDraft("first", "retry-draft"))).toBe(inDraft("first", "retry-draft"));
+  replies.factory_paste = () => "Review in ChatGPT before sending";
+  expect(await press(inDraft("first", "retry-draft"))).toBe(inDraft("second", "retry-draft"));
+  // Enter that is still held down must not act on the control that the focus came to.
+  for (const control of [inDraft("second", "retry-draft"), inDraft("second", "dismiss"), el("desktop-paste")]) {
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    control.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+  }
+  expect(await press(inDraft("second", "dismiss"))).toBe(to("chatgpt"));
+  // Someone who went on is left alone.
+  let finish!: () => void;
+  replies.set_settings = () => new Promise<void>(resolve => { finish = resolve; });
+  await press(to("claude"));
+  el("dashboard-search").focus();
+  finish(); await settle();
+  expect(document.activeElement).toBe(el("dashboard-search"));
+});
+
 test("the native deadline removes even an edited draft without polling or persisting it", async () => {
   vi.useFakeTimers();
   try {
