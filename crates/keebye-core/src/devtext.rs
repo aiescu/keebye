@@ -1151,6 +1151,34 @@ fn closing_quote(rest: &[String]) -> usize {
     }
 }
 
+/// Whether the next word glued to `token` goes on with the name of a variable:
+/// "$", "${" and "$BUILD_", but not "$HOME/my_" or "$1_".
+fn in_variable(token: &str) -> bool {
+    let Some((_, name)) = token.rsplit_once('$') else {
+        return false;
+    };
+    let name = name.trim_start_matches('{');
+    let digit = |c: char| c.is_ascii_digit();
+    name.is_empty()
+        || name.ends_with('_')
+            && !name.starts_with(digit)
+            && name
+                .chars()
+                .all(|c| c == '_' || c.is_ascii_uppercase() || digit(c))
+}
+
+/// How many words at the start of `rest` say a curly bracket: "curly", "left
+/// curly bracket" or "close brace".
+fn curly_bracket(rest: &[String]) -> usize {
+    let word = |n: usize| rest.get(n).map_or("", String::as_str);
+    let side = usize::from(matches!(word(0), "left" | "open" | "right" | "close"));
+    match (word(side), word(side + 1)) {
+        ("curly", "bracket" | "brace") => side + 2,
+        ("curly" | "brace", _) => side + 1,
+        _ => 0,
+    }
+}
+
 /// Turn a spoken command into the command.
 ///
 /// "git push dash dash force dash with dash lease" becomes
@@ -1333,7 +1361,19 @@ pub fn spoken_shell(text: &str) -> String {
         } else if w == "tilde" {
             ("~".into(), 1, Glue::Next)
         } else if w == "dollar" {
-            ("$".into(), 1, Glue::Next)
+            // "dollar sign home" too, but "echo dollar sign underscore in".
+            let sign = next.as_deref() == Some("sign")
+                && !word_ends(&lower[i + 2..])
+                && lower[i + 2] != "underscore";
+            let used = 1 + usize::from(sign);
+            match curly_bracket(&lower[i + used..]) {
+                0 => ("$".into(), used, Glue::Next),
+                bracket => ("${".into(), used + bracket, Glue::Next),
+            }
+        } else if curly_bracket(&lower[i..]) > 0
+            && out.last().is_some_and(|t| t.rfind("${") > t.rfind('}'))
+        {
+            ("}".into(), curly_bracket(&lower[i..]), Glue::Previous)
         } else if w == "slash" {
             (
                 "/".into(),
@@ -1401,8 +1441,11 @@ pub fn spoken_shell(text: &str) -> String {
                     Some(n) if w.starts_with(char::is_alphabetic) => n.to_string(),
                     _ => words[i].clone(),
                 }
-            } else if glue_next && prev.ends_with('$') {
-                words[i].to_ascii_uppercase()
+            } else if glue_next && in_variable(prev) {
+                // The model may type the path after it: "dollar home/app".
+                let end = words[i].find(|c: char| !c.is_alphanumeric() && c != '_');
+                let (name, path) = words[i].split_at(end.unwrap_or(words[i].len()));
+                name.to_ascii_uppercase() + path
             } else if out.last().is_some_and(|t| t == "git") && !glue_next {
                 // A subcommand is lowercase ("Gid Push" is `git push`).
                 match heard_git_subcommand(&w) {
@@ -2227,6 +2270,42 @@ mod tests {
                 "chmod 755 -R /usr/local",
             ),
             ("chown me dash capital r star", "chown me -R *"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn a_variable_is_upper_case_up_to_its_end() {
+        for (spoken, command) in [
+            // `$BUILD_dir` does not exist, and what is left is `/*`.
+            (
+                "rm dash rf dollar build underscore dir slash star",
+                "rm -rf $BUILD_DIR/*",
+            ),
+            (
+                "rm dash rf $BUILD underscore dir slash star",
+                "rm -rf $BUILD_DIR/*",
+            ),
+            (
+                "cd dollar home slash my underscore app",
+                "cd $HOME/my_app",
+            ),
+            ("cd dollar home/my_app", "cd $HOME/my_app"),
+            ("echo dollar 1 underscore old", "echo $1_old"),
+            ("rm dash rf dollar sign home slash old", "rm -rf $HOME/old"),
+            // In curly brackets.
+            (
+                "rm dash rf dollar left curly bracket build underscore dir right curly bracket slash star",
+                "rm -rf ${BUILD_DIR}/*",
+            ),
+            (
+                "rm dash rf dollar open curly app close curly underscore old",
+                "rm -rf ${APP}_old",
+            ),
+            ("echo dollar curly home curly pipe sort", "echo ${HOME} | sort"),
+            ("echo dollar left curly", "echo ${"),
+            ("echo dollar left", "echo $LEFT"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
