@@ -116,6 +116,7 @@ body { margin: 0; }
 h1, h2, p { overflow-wrap: anywhere; }
 h1 { font-family: var(--font-display); font-size: var(--fs-2xl); line-height: 1.08; letter-spacing: -.042em; font-weight: 700; margin: 0 0 8px; }
 h1 em, h2 em, .display em { font-style: normal; color: var(--accent); }
+@media (prefers-color-scheme: dark) { h1 em, h2 em, .display em { color: inherit; } }
 h2 { font-family: var(--font-text); font-size: 14px; line-height: 1.35; letter-spacing: 0; font-weight: 600; margin: 0 0 8px; }
 code, kbd, pre, samp { font-family: var(--font-mono); font-size: .92em; }
 time, .tabular { font-variant-numeric: tabular-nums; }

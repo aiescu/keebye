@@ -800,6 +800,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 /* Night: day keeps the colors above. */
 @media (prefers-color-scheme: dark) {
   .home-head { background: var(--sky); box-shadow: none; }
+  #home-greeting em, .upgrade-title em { color: inherit; }
   .keycap { color: var(--accent-ink); background: var(--sky-key); border-color: transparent; box-shadow: 0 3px 0 var(--sky-key-edge); }
   .readiness[data-ready="true"]::before { background: var(--success); }
   .ready-copy p, #home-engine, #home-speech .glyph:first-child { color: var(--sky-text); }
