@@ -47,6 +47,7 @@ beforeEach(() => {
     model_status: () => ({ status: "ready", model: backend.stt_engine }),
     effective_model_status: () => ({ status: "ready", model: backend.stt_engine }),
     permissions_status: () => ({ microphone: true, accessibility: true }),
+    insertion_access: () => "granted",
     update_status: () => ({ status: "idle" }), get_autostart: () => false,
     history_list: () => [], tasks_list: () => [], tasks_projects: () => [],
     llm_model_status: () => ({ status: "missing" }),

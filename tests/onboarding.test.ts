@@ -293,6 +293,18 @@ describe("resume", () => {
 describe("permissions polling", () => {
   const polls = () => calls.filter(name => name === "permissions_status").length;
 
+  it("retries a failed insertion probe instead of showing an enabled badge", async () => {
+    perms.microphone = perms.accessibility = true;
+    overrides.insertion_access = () => { throw "interrupted"; };
+    await boot();
+    expect($("#perm-ax-ok").hidden).toBe(true);
+    expect($("#ob-note").textContent).toContain("try again");
+    expect(next().disabled).toBe(true);
+    delete overrides.insertion_access;
+    vi.advanceTimersByTime(1500); await settle();
+    expect(next().disabled).toBe(false);
+  });
+
   it("does not mistake listener access for permission to insert text", async () => {
     perms.microphone = perms.accessibility = true;
     overrides.insertion_access = () => "blocked";
@@ -2912,6 +2924,15 @@ describe("dictation availability during practice", () => {
     events["model-status"]({ payload: { status: "ready" } }); await settle();
     expect($("#try-practice").hidden).toBe(true);
     expect($("#try-model").textContent).toMatch(/permission/i);
+  });
+
+  it("keeps an insertion denial visible when the live availability check fails", async () => {
+    await practice();
+    overrides.dictation_availability = () => { throw "interrupted"; };
+    overrides.insertion_access = () => "blocked";
+    events["model-status"]({ payload: { status: "ready" } }); await settle();
+    expect($("#try-practice").hidden).toBe(true);
+    expect($("#try-model").textContent).toMatch(/blocking text insertion/i);
   });
 
   it("only starts practicing once the running dictation finishes and an account is available", async () => {

@@ -5,6 +5,7 @@ import { openPage } from "./dashboard";
 import { hotkeyActive, type HotkeyStatus } from "./hotkey-status";
 import type { Settings } from "./settings-types";
 import { uiError } from "./ui-error";
+import { insertionScope } from "./permissions";
 
 // The native command accepts only a choice of method and supplies this
 // fixed sample itself. A successful IPC response is not proof of insertion.
@@ -90,7 +91,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     void Promise.all([
       invoke<HotkeyStatus>("hotkey_status"),
       invoke<{ available: boolean; reason: string }>("dictation_availability"),
-      windows ? undefined : invoke<string>("insertion_access").catch(() => undefined),
+      windows ? undefined : insertionScope(),
     ]).then(([key, status, scope]) => {
       if (!panel.open || id !== revision) return;
       if (!status.available) {

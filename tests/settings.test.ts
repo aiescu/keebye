@@ -66,6 +66,7 @@ beforeEach(async () => {
       case "tasks_status": return { available: false };
       case "llm_model_status": return {status:"error"};
       case "permissions_status": return {microphone:true, accessibility:true};
+      case "insertion_access": return "granted";
       case "update_status": return {status:"idle", version:null, body:null, error:null};
       default: throw new Error(`Unexpected IPC: ${command}`);
     }
@@ -1192,6 +1193,14 @@ test('permission rows show granted states, needed actions and query recovery', a
   expect(el('#permission-ax-state').textContent).toBe('Unknown'); expect(el('#permission-ax-state').dataset.state).toBe('unknown'); expect(el('#permissions-status').textContent).toContain('Check again');
 });
 
+
+test('a failed insertion check never becomes a Mac grant', async () => {
+  const previous = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation((cmd, args) => cmd === 'insertion_access' ? Promise.reject('interrupted') : previous(cmd,args));
+  el('#permissions-retry').click(); await settle();
+  expect(el('#permission-ax-state').textContent).toBe('Unknown');
+  expect(el('#permissions-status').textContent).toContain('Check again');
+});
 
 test('partial Mac access is actionable even when basic Accessibility is granted', async () => {
   const previous = ipc.invoke.getMockImplementation()!;

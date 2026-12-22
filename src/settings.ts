@@ -3,6 +3,7 @@ import { createFactory } from "./factory";
 import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
 import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
+import { checkPermissions } from "./permissions";
 import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
 import { wireDictationCheck } from "./dictation-check";
 import { createSnippetEditor } from "./voice-snippets";
@@ -503,10 +504,8 @@ function wirePermissions(): void {
     const request = ++generation;
     status.textContent = "Checking permissions…";
     try {
-      const [p, scope] = await Promise.all([
-        invoke<{ microphone: boolean; accessibility: boolean }>("permissions_status"),
-        windows ? undefined : invoke<string>("insertion_access").catch(() => undefined),
-      ]);
+      const p = await checkPermissions(windows);
+      const { scope } = p;
       if (request !== generation) return;
       for (const [id, key] of rows) {
         const state = document.getElementById(`permission-${id}-state`)!;

@@ -26,7 +26,8 @@ import { canTranslate, sameSpeechSelection, selectSpeechEngine } from "./speech-
 import { wireSpelling } from "./onboarding-spelling";
 import { prefersMotion, splitWords } from "./motion";
 import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
-import type { CustomHotkey, PermissionsStatus, Settings } from "./settings-types";
+import type { CustomHotkey, Settings } from "./settings-types";
+import { checkPermissions } from "./permissions";
 import { uiError } from "./ui-error";
 
 const STEPS = ["permissions", "languages", "use", "shortcut", "setup", "download", "try", "done"] as const;
@@ -247,6 +248,7 @@ let permissionReturn: number | undefined;
 // badges and prevent Continue until the first fresh check has answered.
 function reviewPermissions(): void {
   micOk = axOk = false;
+  insertion = undefined;
   show(0);
   void pollPermissions();
 }
@@ -295,12 +297,9 @@ function renderPermissions(): void {
 async function pollPermissions(): Promise<void> {
   const generation = ++permissionGeneration;
   try {
-    const [status, scope] = await Promise.all([
-      invoke<PermissionsStatus>("permissions_status"),
-      isWindows() ? undefined : quiet<string | undefined>("insertion_access", undefined),
-    ]);
+    const status = await checkPermissions(isWindows());
     if (generation !== permissionGeneration) return;
-    insertion = status.accessibility ? scope : undefined;
+    insertion = status.scope;
     micOk = status.microphone;
     axOk = isWindows() || (status.accessibility && insertion !== "blocked");
     permissionCheckFailed = false;
@@ -1438,9 +1437,10 @@ function accessHint(reason: string): string {
 async function checkAvailability(): Promise<Availability> {
   const live = await quiet<Availability | null>("dictation_availability", null);
   if (typeof live?.available === "boolean") return live;
-  const permissions = await quiet<PermissionsStatus | null>("permissions_status", null);
+  const permissions = await checkPermissions(isWindows()).catch(() => null);
   if (!permissions) return { available: false, reason: "unknown" };
   const granted = permissions.microphone && (isWindows() || permissions.accessibility);
+  if (granted && permissions.scope === "blocked") return { available: false, reason: "insertion" };
   return { available: granted, reason: granted ? "ready" : "permissions" };
 }
 async function showSpeechReadiness(entering = false, change?: Availability): Promise<void> {
