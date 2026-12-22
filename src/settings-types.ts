@@ -78,7 +78,7 @@ export interface Settings {
   dictation_mode: "hold" | "tap";
   /** Show the words heard so far in the pill while recording. */
   live_preview: boolean;
-  /** Correct names against the project, git branch and Factory projects. */
+  /** Correct names against the project and git branch. */
   recognition_hints: boolean;
   /** Enables the optional draft shortcut and reviewed local coding tasks. */
   factory_target: boolean;

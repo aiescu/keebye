@@ -214,8 +214,8 @@ pub struct Settings {
     /// Show the words heard so far in the pill while recording. Default on.
     #[serde(default = "default_true")]
     pub live_preview: bool,
-    /// Correct names in the transcript against the working folder's project,
-    /// git branch and Factory projects. Default on.
+    /// Correct names in the transcript against the working folder's project
+    /// and git branch. Default on.
     #[serde(default = "default_true")]
     pub recognition_hints: bool,
     /// Enable the separate assistant gesture. Off by default.
