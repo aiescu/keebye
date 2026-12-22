@@ -2032,12 +2032,14 @@ pub fn start_effective_model_download(app: AppHandle, model: String) -> Result<(
 /// requesting a checksum never grants permission to fetch a replacement.
 #[tauri::command]
 pub async fn verify_speech_model(app: AppHandle, model: String) -> Result<&'static str, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let events = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         if !state.auth_ok.load(Ordering::Acquire) {
             return Err("Sign in to check model files.".to_owned());
         }
         let reservation = maintenance::reserve_verification(&state.admission)?;
+        emit_availability(&app);
         let selected = state.current_settings();
         let caps = capabilities(&app);
         speech_engine(&selected, caps)?;
@@ -2069,8 +2071,11 @@ pub async fn verify_speech_model(app: AppHandle, model: String) -> Result<&'stat
         }
         Ok("verified")
     })
-    .await
-    .map_err(|_| "Could not finish the model check.")?
+    .await;
+    // A check can begin and end between availability polls. Always unpin
+    // Home after the reservation drops, including on an I/O failure.
+    emit_availability(&events);
+    result.map_err(|_| "Could not finish the model check.")?
 }
 
 fn requested_download_kind(
@@ -2225,10 +2230,7 @@ fn model_status_for_kind(kind: SttEngineKind) -> ModelStatusPayload {
         return ModelStatusPayload::ready(model_name(kind));
     };
     let present = model_fetch::manifest_present(&dir, &manifest);
-    let mut status = maintenance::FILES
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .status(model_name(kind), &dir, present);
+    let mut status = maintenance::status(&maintenance::FILES, model_name(kind), &dir, present);
     if status.status == "downloading" {
         status.pct = selected_progress(
             &dir,
@@ -3478,11 +3480,7 @@ mod premerge_state_tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            files
-                .lock()
-                .unwrap()
-                .status("speech", selected, false)
-                .reason,
+            maintenance::status(&files, "speech", selected, false).reason,
             Some("missing")
         );
     }

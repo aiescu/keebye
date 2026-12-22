@@ -45,6 +45,12 @@ select **Check files**. Keebye reads the local files and checks them
 against the published model checksums. This takes no network access.
 If a file is damaged, select **Repair** to allow a download. The app
 keeps intact files and reuses verified downloads where possible.
+A check temporarily pauses new recordings. A failed check blocks that
+model and leaves a small marker in its directory. On restart Keebye
+checks flagged files locally when preparing that model. If the files
+have been restored, the marker clears without a download. If the model
+folder is read-only and the marker cannot be created, the block lasts
+for the current run. Repair the model before restarting.
 
 Checking files confirms the model on disk. Microphone and input
 permissions are separate. On Free, the check applies to the available

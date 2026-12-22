@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 pub(super) static FILES: Mutex<SpeechFiles> = Mutex::new(SpeechFiles {
     active: None,
-    damaged: Vec::new(),
+    checked: Vec::new(),
 });
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,9 +19,9 @@ pub(super) enum Operation {
 #[derive(Default)]
 pub(super) struct SpeechFiles {
     active: Option<(Operation, PathBuf)>,
-    // At most one entry per local export. Never persist a stale verdict
-    // about files another install may have replaced between app launches.
-    damaged: Vec<PathBuf>,
+    // At most one entry per local export. A successful recheck also
+    // covers read-only directories where an old marker cannot be removed.
+    checked: Vec<(PathBuf, bool)>,
 }
 
 pub(super) struct Guard<'a>(&'a Mutex<SpeechFiles>);
@@ -34,9 +34,24 @@ impl Guard<'_> {
         let Some((_, dir)) = files.active.clone() else {
             return;
         };
-        files.damaged.retain(|d| d != &dir);
+        files.checked.retain(|(d, _)| d != &dir);
         if !good {
-            files.damaged.push(dir);
+            files.checked.push((dir.clone(), false));
+        }
+        drop(files);
+
+        // Only touch an empty directory never followed as a file. The
+        // installed files and partial downloads are left untouched.
+        let marker = dir.join(RECHECK);
+        if good {
+            // Normally leave no positive cache. Another running copy may
+            // flag this model later. Override only a marker we could not clear.
+            if std::fs::remove_dir(&marker).is_err() && marker.exists() {
+                let mut files = self.0.lock().unwrap_or_else(|p| p.into_inner());
+                files.checked.push((dir, true));
+            }
+        } else if std::fs::create_dir(&marker).is_err() && !marker.exists() {
+            eprintln!("keebye: could not preserve a failed speech file check across restarts");
         }
     }
 }
@@ -83,31 +98,130 @@ pub(super) fn claim(
 
 pub(super) const DAMAGED: &str = "Repair your speech model in Settings → Speech.";
 
+const RECHECK: &str = ".keebye-recheck-required";
+
 impl SpeechFiles {
-    pub(super) fn status(
-        &self,
-        model: &'static str,
-        dir: &Path,
-        present: bool,
-    ) -> ModelStatusPayload {
-        let downloading = matches!(&self.active, Some((Operation::Download, path)) if path == dir);
-        if self.damaged.iter().any(|d| d == dir) {
-            if downloading {
-                return ModelStatusPayload::downloading(model);
-            }
-            return ModelStatusPayload {
-                reason: Some("damaged"),
-                ..ModelStatusPayload::error(model, DAMAGED)
-            };
-        }
-        model_status_for(model, present, downloading)
+    fn verdict(&self, dir: &Path) -> Option<bool> {
+        self.checked
+            .iter()
+            .find(|(d, _)| d == dir)
+            .map(|(_, good)| *good)
     }
+}
+
+/// A failed check must still block loading after restarting the app. A
+/// marker requests verification, never an automatic network operation.
+pub(super) fn status(
+    files: &Mutex<SpeechFiles>,
+    model: &'static str,
+    dir: &Path,
+    present: bool,
+) -> ModelStatusPayload {
+    let flagged = dir.join(RECHECK).try_exists().unwrap_or(true);
+    let slot = files.lock().unwrap_or_else(|p| p.into_inner());
+    let downloading = matches!(&slot.active, Some((Operation::Download, path)) if path == dir);
+    if !slot.verdict(dir).unwrap_or(!flagged) {
+        if downloading {
+            return ModelStatusPayload::downloading(model);
+        }
+        return ModelStatusPayload {
+            reason: Some("damaged"),
+            ..ModelStatusPayload::error(model, DAMAGED)
+        };
+    }
+    model_status_for(model, present, downloading)
+}
+
+/// Called off the UI thread on warm-up. Another install may have repaired
+/// the files since the last run. Untouched models never incur this hash.
+pub(super) fn recheck_on_warmup(
+    files: &Mutex<SpeechFiles>,
+    dir: &Path,
+    verify: impl FnOnce() -> Option<bool>,
+) -> bool {
+    if !dir.join(RECHECK).try_exists().unwrap_or(true) {
+        return false;
+    }
+    let Ok(Some(guard)) = claim(files, Operation::Verify, dir.to_owned()) else {
+        return false;
+    };
+    if files
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .verdict(dir)
+        .is_some()
+    {
+        return false;
+    }
+    if let Some(good) = verify() {
+        guard.verified(good);
+        return good;
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use Operation::{Download, Verify};
+
+    fn scratch_model() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("keebye-check-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn offline_damage_survives_restart_until_a_complete_local_recheck() {
+        let dir = scratch_model();
+        let launch = || Mutex::new(SpeechFiles::default());
+        let first = launch();
+        assert!(!recheck_on_warmup(&first, &dir, || panic!("healthy model")));
+        let guard = claim(&first, Verify, dir.clone()).unwrap().unwrap();
+        guard.verified(false);
+        drop(guard);
+        assert!(dir.join(RECHECK).exists());
+        drop(first);
+
+        let second = launch();
+        assert_eq!(status(&second, "model", &dir, true).reason, Some("damaged"));
+        assert!(!recheck_on_warmup(&second, &dir, || None));
+        let repair = claim(&second, Download, dir.clone()).unwrap().unwrap();
+        assert!(!recheck_on_warmup(&second, &dir, || panic!("busy")));
+        drop(repair);
+        assert!(!recheck_on_warmup(&second, &dir, || Some(false)));
+        assert!(!recheck_on_warmup(&second, &dir, || panic!(
+            "already checked"
+        )));
+        assert_eq!(status(&second, "model", &dir, true).reason, Some("damaged"));
+        drop(second);
+
+        let third = launch();
+        assert!(recheck_on_warmup(&third, &dir, || Some(true)));
+        assert!(!dir.join(RECHECK).exists());
+        assert_eq!(status(&third, "model", &dir, true).status, "ready");
+        assert_eq!(status(&launch(), "model", &dir, true).status, "ready");
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn offline_check_notices_new_damage_after_a_second_client_checks_the_same_model() {
+        let dir = scratch_model();
+        let first = Mutex::new(SpeechFiles::default());
+        let second = Mutex::new(SpeechFiles::default());
+        let check = |files, intact| {
+            let guard = claim(files, Verify, dir.clone()).unwrap().unwrap();
+            guard.verified(intact);
+        };
+        check(&first, true);
+        check(&second, false);
+        assert_eq!(status(&first, "model", &dir, true).reason, Some("damaged"));
+        assert!(recheck_on_warmup(&first, &dir, || Some(true)));
+        check(&second, false);
+        assert_eq!(status(&first, "model", &dir, true).reason, Some("damaged"));
+        check(&second, true);
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn offline_check_excludes_a_new_press_and_releases_after_success_or_damage() {
@@ -117,7 +231,7 @@ mod tests {
         admission.release();
         for intact in [true, false] {
             let files = Mutex::new(SpeechFiles::default());
-            let dir = PathBuf::from("parakeet-v3");
+            let dir = scratch_model();
             let check = reserve_verification(&admission).unwrap();
             let guard = claim(&files, Verify, dir.clone()).unwrap().unwrap();
             assert!(!admission.admit(Cmd::StartRecording));
@@ -126,13 +240,17 @@ mod tests {
             assert!(!admission.admit(Cmd::StartRecording));
             drop(guard);
             assert_eq!(
-                files.lock().unwrap().status("model", &dir, true).status == "ready",
+                status(&files, "model", &dir, true).status == "ready",
                 intact
             );
             drop(check);
             assert!(admission.admit(Cmd::StartRecording));
             assert!(reserve_verification(&admission).is_err());
             assert!(admission.finished(Cmd::StartRecording, true));
+            if !intact {
+                std::fs::remove_dir(dir.join(RECHECK)).unwrap();
+            }
+            std::fs::remove_dir(dir).unwrap();
         }
     }
 
@@ -145,7 +263,7 @@ mod tests {
         assert!(claim(&files, Download, first.clone()).unwrap().is_none());
         assert!(claim(&files, Download, second.clone()).is_err());
         assert!(claim(&files, Verify, first.clone()).is_err());
-        let status = |dir: &Path| files.lock().unwrap().status("model", dir, false);
+        let status = |dir: &Path| status(&files, "model", dir, false);
         assert_eq!(status(&first).status, "downloading");
         assert_eq!(status(&second).reason, Some("missing"));
         drop(guard);
@@ -159,9 +277,9 @@ mod tests {
     #[test]
     fn checking_never_looks_like_a_download_and_failed_repair_stays_retryable() {
         let files = Mutex::new(SpeechFiles::default());
-        let dir = PathBuf::from("canary-v2");
-        let other = PathBuf::from("canary-v2-2026-12");
-        let status = |d: &Path| files.lock().unwrap().status("model", d, true);
+        let dir = scratch_model();
+        let other = dir.join("other");
+        let status = |d: &Path| status(&files, "model", d, true);
         let check = claim(&files, Verify, dir.clone()).unwrap().unwrap();
         assert_eq!(status(&dir).status, "ready");
         assert!(claim(&files, Verify, dir.clone()).is_err());
@@ -185,5 +303,6 @@ mod tests {
         retry.verified(true);
         drop(retry);
         assert_eq!(status(&dir).status, "ready");
+        std::fs::remove_dir(dir).unwrap();
     }
 }

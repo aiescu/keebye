@@ -156,6 +156,17 @@ impl AppState {
             let Some(state) = app.try_state::<AppState>() else {
                 return;
             };
+            if let Some(kind) = state.wanted_model() {
+                if let Some(dir) = model_dir_for_kind(kind) {
+                    if maintenance::recheck_on_warmup(&maintenance::FILES, &dir, || {
+                        crate::model_fetch::verify_installed_files(&dir, &kind.download_manifest()?)
+                            .ok()
+                    }) {
+                        use tauri::Emitter;
+                        let _ = app.emit("model-status", super::model_status());
+                    }
+                }
+            }
             state.models.access(
                 || {
                     state.models.queued.store(false, Ordering::Release);
