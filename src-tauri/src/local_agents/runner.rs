@@ -11,7 +11,7 @@ use super::{
 };
 use serde_json::Value;
 use std::io::{BufReader, Write};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{atomic::Ordering, mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -227,42 +227,24 @@ impl Ticket {
         if registered != Some(true) {
             return Err(STOPPED.into());
         }
-        let budget = turn
-            .remaining()?
-            .map(|left| process.limit(left))
-            .transpose()
-            .map_err(|_| IO_FAILED)?;
-        let (mut stdin, stdout, stderr) = process.pipes().ok_or(IO_FAILED)?;
-        let diagnostics = thread::Builder::new()
-            .name("keebye-agent-err".into())
-            .spawn(move || command::failure_hint(stderr))
-            .map_err(|_| IO_FAILED)?;
-        self.check()?;
-        let input = match turn {
-            Turn::Task(text) => command::input(&autonomy, text),
-            Turn::Review { repair, .. } => {
-                let mut input = command::review_input(agent, &autonomy);
-                if repair {
-                    input.push_str("Address only the failed check from the last review. Rerun that same check after the fix. Stop if a decision, permissions or an external dependency are required.\n");
+        let input = || {
+            self.check()?;
+            Ok(match turn {
+                Turn::Task(text) => command::input(&autonomy, text),
+                Turn::Review { repair, .. } => {
+                    let mut input = command::review_input(agent, &autonomy);
+                    if repair {
+                        input.push_str("Address only the failed check from the last review. Rerun that same check after the fix. Stop if a decision, permissions or an external dependency are required.\n");
+                    }
+                    input
                 }
-                input
-            }
+            })
         };
-        // Keep draining both output streams even when the prompt exceeds
-        // the OS pipe buffer. The process guard reaps on every early return.
-        let writer = thread::Builder::new()
-            .name("keebye-agent-in".into())
-            .spawn(move || stdin.write_all(input.as_bytes()))
-            .map_err(|_| IO_FAILED)?;
         let mut transcript = Transcript::default();
-        let mut reader = BufReader::new(stdout);
-        let mut scratch = Vec::new();
-        while command::next_event(&mut reader, &mut scratch, &mut evidence.incomplete)
-            .map_err(|_| IO_FAILED)?
-        {
-            let Ok(mut value) = serde_json::from_slice::<Value>(&scratch) else {
+        let (failure, incomplete) = exchange(process, &turn, input, |line| {
+            let Ok(mut value) = serde_json::from_slice::<Value>(line) else {
                 evidence.incomplete = true;
-                continue;
+                return Ok(());
             };
             check_edits(&value, agent, &project, &autonomy)?;
             evidence.observe(agent, &mut value);
@@ -284,17 +266,9 @@ impl Ticket {
             {
                 return Err(STOPPED.into());
             }
-            transcript.observe(event, expected.as_deref())?;
-        }
-        let status = process.wait().map_err(|_| IO_FAILED)?;
-        let written = writer.join().is_ok_and(|written| written.is_ok());
-        let failure = diagnostics.join().unwrap_or(IO_FAILED);
-        if budget.is_some_and(|budget| budget.expired()) {
-            return Err(REVIEW_EXPIRED.into());
-        }
-        if !status.success() || !written {
-            return Err(failure.into());
-        }
+            transcript.observe(event, expected.as_deref())
+        })?;
+        evidence.incomplete |= incomplete;
         transcript.outcome(expected.as_deref(), failure, evidence)
     }
 
@@ -360,6 +334,106 @@ impl Ticket {
             (self.context.alert)(line);
         }
     }
+}
+
+/// Keep the group leader unreaped until every pipe has closed. A helper can
+/// inherit any one of them after the CLI exits. Only the supervisor may update
+/// a job, so a reader that outlives cancellation cannot publish a late result.
+fn exchange(
+    process: Process,
+    turn: &Turn<'_>,
+    input: impl FnOnce() -> Result<String, String>,
+    mut observe: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(&'static str, bool), String> {
+    enum Pipe {
+        Line(Vec<u8>),
+        End(std::io::Result<bool>),
+        Written(bool),
+        Diagnostics(&'static str),
+    }
+
+    let budget = turn
+        .remaining()?
+        .map(|left| process.limit(left))
+        .transpose()
+        .map_err(|_| IO_FAILED)?;
+    let (mut stdin, stdout, stderr) = process.pipes().ok_or(IO_FAILED)?;
+    // Backpressure keeps a chatty agent from buffering unbounded output.
+    let (input_tx, rx) = mpsc::sync_channel(1);
+    let diagnostics = input_tx.clone();
+    thread::Builder::new()
+        .name("keebye-agent-err".into())
+        .spawn(move || {
+            let _ = diagnostics.send(Pipe::Diagnostics(command::failure_hint(stderr)));
+        })
+        .map_err(|_| IO_FAILED)?;
+    let output = input_tx.clone();
+    thread::Builder::new()
+        .name("keebye-agent-out".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut incomplete = false;
+            loop {
+                let mut line = Vec::new();
+                match command::next_event(&mut reader, &mut line, &mut incomplete) {
+                    Ok(true) => {
+                        if output.send(Pipe::Line(line)).is_err() {
+                            break;
+                        }
+                    }
+                    end => {
+                        let _ = output.send(Pipe::End(end.map(|_| incomplete)));
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|_| IO_FAILED)?;
+    let input = input()?;
+    turn.remaining()?;
+    thread::Builder::new()
+        .name("keebye-agent-in".into())
+        .spawn(move || {
+            let written = stdin.write_all(input.as_bytes()).is_ok();
+            drop(stdin);
+            let _ = input_tx.send(Pipe::Written(written));
+        })
+        .map_err(|_| IO_FAILED)?;
+
+    let mut written = false;
+    let mut failure = None;
+    let mut incomplete = None;
+    loop {
+        // A pipe may even escape the process group. Never join a blocked
+        // reader or writer on the cancellation or deadline path.
+        let interval = Duration::from_millis(100);
+        let stopped = process.stopped();
+        let wait = turn.remaining()?.unwrap_or(interval).min(interval);
+        if stopped {
+            return Err(STOPPED.into());
+        }
+        match rx.recv_timeout(wait) {
+            Ok(Pipe::Line(line)) => observe(&line)?,
+            Ok(Pipe::End(result)) => incomplete = Some(result.map_err(|_| IO_FAILED)?),
+            Ok(Pipe::Diagnostics(hint)) => failure = Some(hint),
+            Ok(Pipe::Written(ok)) => written = ok,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let status = process.wait().map_err(|_| IO_FAILED)?;
+    if budget.is_some_and(|budget| budget.expired()) {
+        return Err(REVIEW_EXPIRED.into());
+    }
+    turn.remaining()?;
+    if process.stopped() {
+        return Err(STOPPED.into());
+    }
+    let failure = failure.ok_or(IO_FAILED)?;
+    if !status.success() || !written {
+        return Err(failure.into());
+    }
+    Ok((failure, incomplete.ok_or(IO_FAILED)?))
 }
 
 struct Outcome {
@@ -512,3 +586,7 @@ fn retry_failed_checks_spends_only_the_time_left_in_the_original_review() {
     assert_eq!(expired.remaining().unwrap_err(), REVIEW_EXPIRED);
     assert_eq!(Turn::Task("ordinary").remaining().unwrap(), None);
 }
+
+#[cfg(test)]
+#[path = "runner_io_tests.rs"]
+mod io_tests;

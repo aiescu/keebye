@@ -3,15 +3,13 @@
 //! whole process group. Never issue a late kill against a recycled PID.
 use std::io;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 
 struct ChildState {
     child: Child,
+    #[cfg(windows)]
+    job: job::Job,
     reaped: bool,
     stopped: bool,
 }
@@ -20,7 +18,10 @@ impl ChildState {
     fn stop(&mut self) {
         if !self.reaped && !self.stopped {
             self.stopped = true;
+            #[cfg(unix)]
             kill_group(self.child.id());
+            #[cfg(windows)]
+            self.job.stop();
             // Also stop the direct child if group termination was unavailable.
             let _ = self.child.kill();
         }
@@ -54,46 +55,56 @@ pub(super) struct Process(Arc<Mutex<ChildState>>);
 
 pub(super) struct Budget {
     _done: mpsc::Sender<()>,
-    expired: Arc<AtomicBool>,
+    deadline: Instant,
 }
 
 impl Budget {
     pub fn expired(&self) -> bool {
-        self.expired.load(Ordering::Acquire)
+        Instant::now() >= self.deadline
     }
 }
 
 impl Process {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        Ok(Self(Arc::new(Mutex::new(ChildState {
-            child: command.spawn()?,
+        #[cfg(windows)]
+        let job = job::Job::new()?;
+        let child = command.spawn()?;
+        let state = ChildState {
+            child,
+            #[cfg(windows)]
+            job,
             reaped: false,
             stopped: false,
-        }))))
+        };
+        // Assign before exposing the prompt pipe. If an enclosing Windows
+        // job disallows nesting, dropping state stops and reaps this child.
+        #[cfg(windows)]
+        state.job.assign(&state.child)?;
+        Ok(Self(Arc::new(Mutex::new(state))))
     }
 
     pub fn cancellation(&self) -> Cancellation {
         Cancellation(Arc::downgrade(&self.0))
     }
 
+    pub fn stopped(&self) -> bool {
+        lock(&self.0).stopped
+    }
+
     /// An extra review has a wall-clock bound even if its CLI never closes
     /// stdout. Dropping the sender wakes the timer immediately on early exit.
     pub fn limit(&self, duration: Duration) -> io::Result<Budget> {
         let (_done, receiver) = mpsc::channel();
-        let budget = Budget {
-            _done,
-            expired: Arc::new(AtomicBool::new(false)),
-        };
-        let expired = Arc::clone(&budget.expired);
+        let deadline = Instant::now() + duration;
+        let budget = Budget { _done, deadline };
         let child = self.cancellation();
         std::thread::Builder::new()
             .name("keebye-agent-limit".into())
             .spawn(move || {
                 if matches!(
-                    receiver.recv_timeout(duration),
+                    receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())),
                     Err(mpsc::RecvTimeoutError::Timeout)
                 ) {
-                    expired.store(true, Ordering::Release);
                     child.stop();
                 }
             })?;
@@ -137,24 +148,44 @@ fn kill_group(pid: u32) {
     }
 }
 
+// A process tree lookup by PID fails after the CLI exits. Keep an owned
+// handle to a private job so cancellation still reaches its descendants.
 #[cfg(windows)]
-fn kill_group(pid: u32) {
-    use std::os::windows::process::CommandExt;
-    use std::path::PathBuf;
-    use std::process::Stdio;
-    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
-    let mut system = [0u16; 32768];
-    // SAFETY: Win32 writes within the supplied system directory buffer.
-    let len = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
-    if len == 0 || len >= system.len() || pid == 0 {
-        return;
+mod job {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::process::Child;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+    };
+
+    pub(super) struct Job(OwnedHandle);
+
+    impl Job {
+        pub(super) fn new() -> io::Result<Self> {
+            // SAFETY: null name and default security create a fresh,
+            // non-inheritable handle. OwnedHandle closes it exactly once.
+            let handle =
+                unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(io::Error::other)?;
+            Ok(Self(unsafe { OwnedHandle::from_raw_handle(handle.0) }))
+        }
+
+        pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
+            // SAFETY: both owned handles remain live throughout this call.
+            unsafe {
+                AssignProcessToJobObject(
+                    HANDLE(self.0.as_raw_handle()),
+                    HANDLE(child.as_raw_handle()),
+                )
+            }
+            .map_err(io::Error::other)
+        }
+
+        pub(super) fn stop(&self) {
+            // SAFETY: the handle identifies only the job we created.
+            let _ = unsafe { TerminateJobObject(HANDLE(self.0.as_raw_handle()), 1) };
+        }
     }
-    let exe = PathBuf::from(String::from_utf16_lossy(&system[..len])).join("taskkill.exe");
-    let _ = Command::new(exe)
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .creation_flags(0x0800_0000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
 }
