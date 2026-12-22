@@ -229,6 +229,7 @@ pub(crate) fn dispatch(
     recording: CapturePermit,
     destination: FactoryDestination,
     text: &str,
+    translated: bool,
 ) -> Result<String, String> {
     validate(text)?;
     let account = recording.account;
@@ -238,7 +239,14 @@ pub(crate) fn dispatch(
     }
     let result = if destination == FactoryDestination::Tasks {
         if factory_tasks::ai_factory_pro(app) {
-            factory_tasks::draft_from_gesture(app, text, &active)
+            factory_tasks::draft_from_gesture(
+                app,
+                text,
+                crate::local_agents::VoiceDraft {
+                    active: &active,
+                    translated,
+                },
+            )
         } else {
             Err(factory_tasks::TASKS_NEED_PRO.into())
         }

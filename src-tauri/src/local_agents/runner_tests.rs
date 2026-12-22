@@ -39,7 +39,10 @@ impl Sandbox {
             std::slice::from_ref(&self.project),
             agent,
             self.scope,
-            pending.then_some(&|| true),
+            pending.then_some(VoiceDraft {
+                active: &|| true,
+                translated: false,
+            }),
             install::Installed {
                 claude: Some(binary.clone()),
                 codex: Some(binary),
@@ -90,6 +93,47 @@ impl Drop for Sandbox {
 mod picker_tests;
 
 #[test]
+fn translation_keeps_the_chosen_agent_and_all_words_until_review() {
+    let sandbox = Sandbox::new();
+    let binary = install::Binary::native(sandbox.root.join("fixture"));
+    let task = "With Claude Code, fix this";
+    let draft = prepare(
+        task,
+        None,
+        std::slice::from_ref(&sandbox.project),
+        "codex",
+        sandbox.scope,
+        Some(VoiceDraft {
+            active: &|| true,
+            translated: true,
+        }),
+        install::Installed {
+            claude: Some(binary.clone()),
+            codex: Some(binary),
+            path: None,
+        },
+    )
+    .unwrap();
+    assert!(draft.translated);
+    assert_eq!(draft.specialist.as_deref(), Some("Codex"));
+    assert_eq!(draft.task, task);
+    assert_eq!(take_pending(sandbox.scope), Some(draft.clone()));
+    let mut request = sandbox.request(&draft);
+    request.task_agent = "codex";
+    assert!(reserve(sandbox.scope, request)
+        .unwrap_err()
+        .contains("names another agent"));
+    let mut request = sandbox.request(&draft);
+    request.task_agent = "codex";
+    request.task = Some("Fix this");
+    assert!(reserve(sandbox.scope, request).is_ok());
+    let other = sandbox.compose(task, "codex", true);
+    assert!(!other.translated);
+    assert_eq!(other.specialist.as_deref(), Some("Claude Code"));
+    assert_eq!(other.task, "Fix this");
+}
+
+#[test]
 fn a_paused_voice_task_cannot_take_a_queue_slot_after_discovery() {
     let sandbox = Sandbox::new();
     let previous = sandbox.compose("First", "auto", true);
@@ -100,9 +144,12 @@ fn a_paused_voice_task_cannot_take_a_queue_slot_after_discovery() {
         std::slice::from_ref(&sandbox.project),
         "auto",
         sandbox.scope,
-        Some(&|| {
-            stopped.set(true);
-            false
+        Some(VoiceDraft {
+            active: &|| {
+                stopped.set(true);
+                false
+            },
+            translated: false,
         }),
         install::Installed {
             claude: Some(install::Binary::native(sandbox.root.join("fixture"))),

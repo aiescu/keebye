@@ -1091,6 +1091,7 @@ impl Dispatcher for AppDispatcher {
             return Err("Factory is off. Nothing was sent.".into());
         }
         let destination = s.factory_destination;
+        let translated = source.translated;
         if !permit.active(&self.app) {
             return Err(utterance::CHANGED.into());
         }
@@ -1104,7 +1105,7 @@ impl Dispatcher for AppDispatcher {
             );
         }
         drop(s);
-        crate::assistant::dispatch(&self.app, permit, destination, text)
+        crate::assistant::dispatch(&self.app, permit, destination, text, translated)
     }
 }
 

@@ -1081,6 +1081,12 @@ pub fn take_pending(scope: Scope) -> Option<Draft> {
     Some(prepared.draft.clone())
 }
 
+#[derive(Clone, Copy)]
+pub struct VoiceDraft<'a> {
+    pub active: &'a dyn Fn() -> bool,
+    pub translated: bool,
+}
+
 /// Compose binds the CLI, permission ceiling, and native project choices.
 /// The webview selects from this snapshot. No agent process runs here.
 pub fn compose(
@@ -1089,17 +1095,9 @@ pub fn compose(
     projects: &[Project],
     task_agent: &str,
     scope: Scope,
-    voice_active: Option<&dyn Fn() -> bool>,
+    voice: Option<VoiceDraft<'_>>,
 ) -> Result<Draft, String> {
-    prepare(
-        text,
-        hint,
-        projects,
-        task_agent,
-        scope,
-        voice_active,
-        installed(),
-    )
+    prepare(text, hint, projects, task_agent, scope, voice, installed())
 }
 
 fn prepare(
@@ -1108,12 +1106,16 @@ fn prepare(
     projects: &[Project],
     task_agent: &str,
     scope: Scope,
-    voice_active: Option<&dyn Fn() -> bool>,
+    voice: Option<VoiceDraft<'_>>,
     i: install::Installed,
 ) -> Result<Draft, String> {
-    let explicit = addressed_task(text).map(|(agent, _)| agent);
+    // A translated name may be invented or shortened. Show the entire
+    // sentence for review and route only by the user's saved choice.
+    let translated = voice.is_some_and(|v| v.translated);
+    let address = if translated { "" } else { text };
+    let explicit = addressed_task(address).map(|(agent, _)| agent);
     let agent = choose_agent(
-        text,
+        address,
         i.claude.is_some(),
         i.codex.is_some(),
         preferred_agent(task_agent),
@@ -1134,11 +1136,16 @@ fn prepare(
     let project = hint
         .and_then(|id| projects.iter().find(|p| p.id == id))
         .map(picker::Checkout::project);
-    let task = strip_agent(text);
+    let task = if translated {
+        text.trim().to_owned()
+    } else {
+        strip_agent(text)
+    };
     let draft = Draft {
         draft_id: new_id("d"),
         project,
         specialist: Some(agent.label().to_string()),
+        translated,
         label: label_for(&task),
         autonomy: guess_autonomy(&task).to_string(),
         task,
@@ -1146,10 +1153,10 @@ fn prepare(
     };
     // Discovery and checkout resolution can outlive a pause. Check once
     // they finish, before acquiring the store lock or claiming a queue slot.
-    if voice_active.is_some_and(|active| !active()) {
+    if voice.is_some_and(|v| !(v.active)()) {
         return Err("Dictation stopped. No task was added.".into());
     }
-    let pending = voice_active.is_some();
+    let pending = voice.is_some();
     let mut store = store();
     if store.revision != scope.revision {
         return Err(STALE.into());

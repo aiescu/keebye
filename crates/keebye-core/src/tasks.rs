@@ -65,6 +65,9 @@ pub struct Draft {
     /// The chosen coding agent. Older drafts can omit it or send `null`.
     #[serde(default)]
     pub specialist: Option<String>,
+    /// English text produced by the translation model, awaiting human review.
+    #[serde(default)]
+    pub translated: bool,
     pub task: String,
     #[serde(default)]
     pub label: String,

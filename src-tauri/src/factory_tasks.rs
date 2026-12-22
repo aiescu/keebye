@@ -150,7 +150,7 @@ fn compose_with_hint(
     cwd: Option<&Path>,
     task_agent: &str,
     scope: local_agents::Scope,
-    voice_active: Option<&dyn Fn() -> bool>,
+    voice: Option<local_agents::VoiceDraft<'_>>,
 ) -> Result<Composed, String> {
     validate_task_text(text)?;
     let mut discovered = local_agents::projects();
@@ -166,22 +166,26 @@ fn compose_with_hint(
             .map(|c| c.project.id.clone())
     });
     let projects: Vec<Project> = choices.into_iter().map(|c| c.project).collect();
-    let task = local_agents::strip_agent(text);
-    // An explicitly named project wins, then the actual terminal checkout
-    // (including linked worktrees with duplicate names), then the last choice.
-    let last = local_agents::last_project(scope);
-    let hint = tasks::project_hint(&task, &projects, None, None)
-        .or(here)
-        .or_else(|| tasks::project_hint(&task, &projects, cwd, last.as_deref()));
-    local_agents::compose(
-        text,
-        hint.as_deref(),
-        &projects,
-        task_agent,
-        scope,
-        voice_active,
-    )
-    .map(composed)
+    let hint = if voice.is_some_and(|v| v.translated) {
+        // Only a verified checkout in the focused terminal is reliable here.
+        // Never guess a repository from translated words or the previous task.
+        here
+    } else {
+        let task = local_agents::strip_agent(text);
+        // An explicitly named project wins, then the actual terminal checkout
+        // (including linked worktrees with duplicate names), then the last choice.
+        tasks::project_hint(&task, &projects, None, None)
+            .or(here)
+            .or_else(|| {
+                tasks::project_hint(
+                    &task,
+                    &projects,
+                    cwd,
+                    local_agents::last_project(scope).as_deref(),
+                )
+            })
+    };
+    local_agents::compose(text, hint.as_deref(), &projects, task_agent, scope, voice).map(composed)
 }
 
 #[derive(Default)]
@@ -221,14 +225,14 @@ fn feature_on(app: &AppHandle) -> bool {
 pub fn draft_from_gesture(
     app: &AppHandle,
     text: &str,
-    active: &dyn Fn() -> bool,
+    voice: local_agents::VoiceDraft<'_>,
 ) -> Result<String, String> {
     let scope = work_scope(app).ok_or(TASKS_NEED_PRO)?;
     if !feature_on(app) {
         return Err(TURNED_OFF.into());
     }
     let cwd = crate::terminal::focused_cwd();
-    compose_with_hint(text, cwd.as_deref(), &task_agent(app), scope, Some(active))?;
+    compose_with_hint(text, cwd.as_deref(), &task_agent(app), scope, Some(voice))?;
     if !feature_on(app) || work_scope(app) != Some(scope) {
         return Err("The session changed. Dictate a new task.".into());
     }
@@ -608,6 +612,7 @@ mod tests {
                 name: p.to_string(),
             }),
             specialist: None,
+            translated: false,
             task: "t".to_string(),
             label: String::new(),
             autonomy: "edit".to_string(),
