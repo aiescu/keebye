@@ -53,6 +53,17 @@
 //!    of starting over a capture that delivers nothing. A late reply also
 //!    stops this take, so a partially captured instruction cannot be sent.
 //!
+//! ## A start that has to wait
+//!
+//! A running stream confirms a start at once. A device that is still being
+//! opened (the first dictation, one after an idle spell, a headset that just
+//! connected) gets up to [`OPEN_PATIENCE`]. The driver's open, the device
+//! check and the stream's first sound share that time, so the gate opens and
+//! the pill says "Listening" only when sound is coming in. A wait longer than
+//! [`CONNECTING_AFTER`] is explained in the pill. A gesture that ends first
+//! ends the wait too ([`StreamCheck::Ended`]), and the device stays open for
+//! the next one.
+//!
 //! What is still not handled, on purpose rather than by a risky rewrite:
 //!
 //! - There is no CoreAudio property listener. A swap *during* a recording is
@@ -76,8 +87,8 @@
 //! drops the stream after five minutes without a recording, so macOS stops
 //! showing the microphone as in use (`keebye_core::mic_idle` decides). The
 //! next recording's [`CaptureHandle::ensure_current`] builds it again before
-//! the gate opens; that recording has no pre-roll, and may lose the first
-//! fraction of a second while the device opens. Turning the setting off
+//! the gate opens; that recording has no pre-roll, and does not include what
+//! was said while the device was opening. Turning the setting off
 //! reopens a released stream at once. The setting is read live from
 //! [`set_idle_release`]. A release or a reopen is not a loss event.
 
@@ -184,6 +195,8 @@ pub enum StreamCheck {
     NoStream,
     /// Timed out waiting for the device. It may still be rebuilding.
     Late,
+    /// The gesture ended while the device was opening. Nothing to report.
+    Ended,
 }
 
 impl StreamCheck {
@@ -193,7 +206,7 @@ impl StreamCheck {
         match self {
             Self::Live => Ok(()),
             Self::NoStream => Err(anyhow!(NO_MICROPHONE)),
-            Self::Late => Err(anyhow!(
+            Self::Late | Self::Ended => Err(anyhow!(
                 "The microphone is still connecting. Wait a moment and try again."
             )),
         }
@@ -324,6 +337,14 @@ const SLOW_POLL: Duration = Duration::from_secs(5);
 /// How often the watcher wakes for the cheap checks: the stream's error flag,
 /// the quick id, and whether it has been told to stop.
 const WATCH_SLICE: Duration = Duration::from_millis(100);
+/// How long a recording's start waits for its microphone. A running stream
+/// answers in well under a millisecond. Opening a device can take a second
+/// or two, most of all a Bluetooth headset.
+pub(crate) const OPEN_PATIENCE: Duration = Duration::from_secs(3);
+/// A start that waits longer than this says that it is connecting.
+const CONNECTING_AFTER: Duration = Duration::from_millis(300);
+/// How often a waiting start looks whether its gesture has ended.
+const OPEN_SLICE: Duration = Duration::from_millis(20);
 /// Rolling pre-roll retained ahead of a keypress. Because the mic is kept warm
 /// (the stream runs continuously), the audio from just *before* the user presses
 /// the hotkey is flushed into the utterance on record-start, so the first word is
@@ -352,6 +373,13 @@ impl CaptureHandle {
     /// running for the next press. Where there is no quick id
     /// (off macOS) only the missing stream is looked for.
     pub fn ensure_current(&self, patience: Duration) -> StreamCheck {
+        self.check_with(|answer| answer.recv_timeout(patience))
+    }
+
+    fn check_with(
+        &self,
+        wait: impl FnOnce(&mpsc::Receiver<bool>) -> Result<bool, mpsc::RecvTimeoutError>,
+    ) -> StreamCheck {
         let Some(check) = &self.check else {
             return StreamCheck::NoStream;
         };
@@ -359,7 +387,7 @@ impl CaptureHandle {
         if check.send(done_tx).is_err() {
             return StreamCheck::NoStream;
         }
-        let answer = match done_rx.recv_timeout(patience) {
+        let answer = match wait(&done_rx) {
             Ok(live) => Some(live),
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(false),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -401,7 +429,7 @@ pub fn start_capture(
     gate: Arc<MicGate>,
 ) -> Result<CaptureHandle> {
     // The standalone recording probe expects the first build result here.
-    let (handle, ready) = spawn_capture(ring, level_tx, gate)?;
+    let (handle, ready) = spawn_capture(ring, level_tx, gate, Arc::default())?;
     ready
         .recv()
         .map_err(|_| anyhow!(START_DISCONNECTED))?
@@ -412,12 +440,63 @@ pub fn start_capture(
 const START_DISCONNECTED: &str = "audio thread exited before reporting first build";
 type FirstBuild = mpsc::Receiver<Result<(), String>>;
 
+/// One gesture waiting for its microphone, a short slice at a time: the
+/// gesture may end first, or the wait become long enough to explain.
+struct Wait<'a> {
+    deadline: Instant,
+    gate: &'a MicGate,
+    /// When to call `connecting`. `None` once that was done.
+    notice: Option<Instant>,
+    connecting: &'a dyn Fn(),
+}
+
+impl Wait<'_> {
+    /// Why there is nothing left to wait for, if so.
+    fn over(&self) -> Option<StreamCheck> {
+        if !self.gate.is_armed() {
+            Some(StreamCheck::Ended)
+        } else if Instant::now() >= self.deadline {
+            Some(StreamCheck::Late)
+        } else {
+            None
+        }
+    }
+
+    fn goes_on(&mut self) -> bool {
+        if self.over().is_some() {
+            return false;
+        }
+        if self.notice.is_some_and(|at| Instant::now() >= at) {
+            self.notice = None;
+            (self.connecting)();
+        }
+        true
+    }
+
+    /// The answer on `rx`, or a timeout once the wait is over.
+    fn recv<T>(&mut self, rx: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
+        loop {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(OPEN_SLICE.min(left)) {
+                Err(mpsc::RecvTimeoutError::Timeout) if self.goes_on() => {}
+                answer => return answer,
+            }
+        }
+    }
+}
+
 /// One audio worker per recorder, including while its first device is opening.
 /// A missed deadline rejects only that gesture. The next one must still perform
 /// its own device check, even if the first build succeeded in the meantime.
 pub(crate) struct PressCapture {
     handle: CaptureHandle,
     starting: Option<FirstBuild>,
+    /// Whether the current stream has delivered any audio yet.
+    delivering: Arc<AtomicBool>,
+    /// Armed for as long as the gesture still wants its recording.
+    gate: Arc<MicGate>,
+    /// Called once per start that has to wait for its microphone.
+    connecting: Box<dyn Fn() + Send>,
 }
 
 impl PressCapture {
@@ -425,35 +504,58 @@ impl PressCapture {
         ring: Arc<Mutex<RingBuffer>>,
         level_tx: mpsc::SyncSender<f32>,
         gate: Arc<MicGate>,
+        connecting: impl Fn() + Send + 'static,
     ) -> Result<Self> {
-        let (handle, ready) = spawn_capture(ring, level_tx, gate)?;
+        let delivering = Arc::new(AtomicBool::new(false));
+        let (handle, ready) =
+            spawn_capture(ring, level_tx, Arc::clone(&gate), Arc::clone(&delivering))?;
         Ok(Self {
             handle,
             starting: Some(ready),
+            delivering,
+            gate,
+            connecting: Box::new(connecting),
         })
     }
 
+    /// Wait until this gesture can record from the current microphone, at
+    /// most until `deadline`.
     pub(crate) fn ensure_current(&mut self, deadline: Instant) -> Result<StreamCheck> {
+        let mut wait = Wait {
+            deadline,
+            gate: &self.gate,
+            notice: Some(Instant::now() + CONNECTING_AFTER),
+            connecting: &self.connecting,
+        };
         if let Some(ready) = &self.starting {
-            match ready.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            match wait.recv(ready) {
                 Ok(Ok(())) => self.starting = None,
                 Ok(Err(message)) => return Err(anyhow!(message)),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(anyhow!(START_DISCONNECTED))
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(StreamCheck::Late),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Ok(wait.over().unwrap_or(StreamCheck::Late))
+                }
             }
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(StreamCheck::Late);
+        if let Some(over) = wait.over() {
+            return Ok(over);
         }
-        let check = self.handle.ensure_current(remaining);
+        let check = self.handle.check_with(|answer| wait.recv(answer));
+        if check == StreamCheck::NoStream {
+            return Ok(check);
+        }
+        // Starting a stream does not wait for the device to produce sound.
+        // Until it has, a recording would only look as if it were running.
+        while check == StreamCheck::Live
+            && !self.delivering.load(Ordering::SeqCst)
+            && wait.goes_on()
+        {
+            thread::sleep(OPEN_SLICE);
+        }
         // A ready reply can win recv_timeout after a delayed thread resumes.
-        if check == StreamCheck::Live && Instant::now() >= deadline {
-            return Ok(StreamCheck::Late);
-        }
-        Ok(check)
+        Ok(wait.over().unwrap_or(check))
     }
 }
 
@@ -471,6 +573,7 @@ fn spawn_capture(
     ring: Arc<Mutex<RingBuffer>>,
     level_tx: mpsc::SyncSender<f32>,
     gate: Arc<MicGate>,
+    delivering: Arc<AtomicBool>,
 ) -> Result<(CaptureHandle, FirstBuild)> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
@@ -481,7 +584,17 @@ fn spawn_capture(
 
     let join = thread::Builder::new()
         .name("keebye-audio".into())
-        .spawn(move || audio_thread(ring, level_tx, gate, stop_thread, ready_tx, check_rx))
+        .spawn(move || {
+            audio_thread(
+                ring,
+                level_tx,
+                gate,
+                delivering,
+                stop_thread,
+                ready_tx,
+                check_rx,
+            )
+        })
         .context("spawn audio thread")?;
 
     Ok((
@@ -513,6 +626,7 @@ fn audio_thread(
     ring: Arc<Mutex<RingBuffer>>,
     level_tx: mpsc::SyncSender<f32>,
     gate: Arc<MicGate>,
+    delivering: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     ready_tx: Sender<Result<(), String>>,
     check_rx: mpsc::Receiver<Sender<bool>>,
@@ -522,7 +636,7 @@ fn audio_thread(
 
     // Initial build. Report the outcome exactly once.
     let mut current: Option<(Stream, Signature)> =
-        match build_stream(&host, &ring, &level_tx, &gate, &rebuild, &stop) {
+        match build_stream(&host, &ring, &level_tx, &gate, &delivering, &rebuild, &stop) {
             Ok(built) => {
                 let _ = ready_tx.send(Ok(()));
                 built
@@ -589,7 +703,7 @@ fn audio_thread(
                 last_active = Instant::now();
                 last_full_check = Instant::now();
                 rebuild.store(false, Ordering::SeqCst);
-                match build_stream(&host, &ring, &level_tx, &gate, &rebuild, &stop) {
+                match build_stream(&host, &ring, &level_tx, &gate, &delivering, &rebuild, &stop) {
                     Ok(built) => {
                         suspended = built.is_none();
                         released = suspended;
@@ -633,7 +747,7 @@ fn audio_thread(
             }
             // Drop the old stream first (frees the device) before rebuilding.
             current = None;
-            match build_stream(&host, &ring, &level_tx, &gate, &rebuild, &stop) {
+            match build_stream(&host, &ring, &level_tx, &gate, &delivering, &rebuild, &stop) {
                 Ok(built) => {
                     suspended = built.is_none();
                     released = suspended;
@@ -663,6 +777,7 @@ fn build_stream(
     ring: &Arc<Mutex<RingBuffer>>,
     level_tx: &mpsc::SyncSender<f32>,
     gate: &Arc<MicGate>,
+    delivering: &Arc<AtomicBool>,
     rebuild: &Arc<AtomicBool>,
     stop: &AtomicBool,
 ) -> Result<Option<(Stream, Signature)>> {
@@ -689,6 +804,9 @@ fn build_stream(
         level_tx.clone(),
         Arc::clone(gate),
     )?;
+    // Any previous stream is gone by now, and with it its callback.
+    delivering.store(false, Ordering::SeqCst);
+    pipe.delivering = Arc::clone(delivering);
 
     let losses = Arc::clone(&pipe.loss_events);
     let err_flag = Arc::clone(rebuild);
@@ -764,6 +882,8 @@ struct Pipe {
     preroll: VecDeque<i16>,
     /// Whether the gate was open at the last chunk, for edge detection.
     was_recording: bool,
+    /// Set as soon as this stream delivers anything.
+    delivering: Arc<AtomicBool>,
 }
 
 impl Pipe {
@@ -795,6 +915,7 @@ impl Pipe {
             gate,
             preroll: VecDeque::with_capacity(PREROLL_SAMPLES),
             was_recording: false,
+            delivering: Arc::default(),
         })
     }
 
@@ -874,6 +995,7 @@ impl Pipe {
 
     /// Feeds every complete `required`-frame chunk through the resampler.
     fn drain(&mut self) {
+        self.delivering.store(true, Ordering::SeqCst);
         if self.in_buf.len() < self.required {
             return;
         }
@@ -1392,6 +1514,9 @@ mod tests {
                 join: None,
             },
             starting: Some(ready),
+            delivering: Arc::new(AtomicBool::new(true)),
+            gate: Arc::new(MicGate::new()),
+            connecting: Box::new(|| {}),
         }
     }
 
@@ -1422,6 +1547,103 @@ mod tests {
                 .unwrap();
             assert_eq!(press.join().unwrap().unwrap(), StreamCheck::Live);
         });
+    }
+
+    #[test]
+    fn a_microphone_that_is_slow_to_open_is_waited_for() {
+        let (ready, opened) = mpsc::channel();
+        let (check, answers) = mpsc::channel::<Sender<bool>>();
+        let mut capture = pending_press(check, opened);
+        let (tell, told) = mpsc::channel();
+        capture.connecting = Box::new(move || tell.send(()).unwrap());
+        thread::scope(|s| {
+            s.spawn(move || {
+                // About what AirPods need.
+                thread::sleep(Duration::from_millis(600));
+                let _ = ready.send(Ok(()));
+                if let Ok(answer) = answers.recv_timeout(Duration::from_secs(2)) {
+                    let _ = answer.send(true);
+                }
+            });
+            let check = capture.ensure_current(Instant::now() + OPEN_PATIENCE);
+            assert_eq!(check.unwrap(), StreamCheck::Live);
+        });
+        assert_eq!(told.try_iter().count(), 1, "the user is told once");
+    }
+
+    #[test]
+    fn an_answer_that_is_there_is_taken_without_mentioning_a_connection() {
+        let (answer, answers) = mpsc::channel();
+        answer.send(true).unwrap();
+        let mut wait = Wait {
+            deadline: Instant::now() + Duration::from_secs(2),
+            gate: &MicGate::new(),
+            notice: Some(Instant::now()),
+            connecting: &|| panic!("a running microphone is not connecting"),
+        };
+        assert_eq!(wait.recv(&answers), Ok(true));
+    }
+
+    #[test]
+    fn a_stream_confirms_a_start_only_once_it_has_delivered_sound() {
+        let (ready, opened) = mpsc::channel();
+        let (check, answers) = mpsc::channel::<Sender<bool>>();
+        let mut capture = pending_press(check, opened);
+        capture.delivering = Arc::default();
+        ready.send(Ok(())).unwrap();
+        thread::spawn(move || answers.iter().for_each(|answer| answer.send(true).unwrap()));
+
+        // The device was opened and started, but nothing comes from it yet.
+        let silent = capture.ensure_current(Instant::now() + Duration::from_millis(100));
+        assert_eq!(silent.unwrap(), StreamCheck::Late);
+
+        let ring = Arc::new(Mutex::new(RingBuffer::new(16_000)));
+        let (tx, _rx) = level_channel();
+        let mut pipe = Pipe::new(48_000, 1, ring, tx, Arc::clone(&capture.gate)).unwrap();
+        pipe.delivering = Arc::clone(&capture.delivering);
+        pipe.feed_i16(&[0; 64]);
+        let heard = capture.ensure_current(Instant::now() + Duration::from_secs(2));
+        assert_eq!(heard.unwrap(), StreamCheck::Live);
+    }
+
+    #[test]
+    fn a_gesture_that_ends_while_the_microphone_opens_is_not_kept_waiting() {
+        let endings: [fn(&MicGate); 3] = [
+            |gate| gate.release(clock_ms()), // the key came up
+            |gate| gate.close(),             // Escape
+            |gate| gate.suspend(),           // signed out or turned off
+        ];
+        // Before the device opened, before it was checked, before any sound.
+        for stage in 0..3 {
+            for end in endings {
+                let (ready, opened) = mpsc::channel();
+                let (check, answers) = mpsc::channel::<Sender<bool>>();
+                let mut capture = pending_press(check, opened);
+                capture.delivering = Arc::default();
+                let gate = Arc::clone(&capture.gate);
+                if stage > 0 {
+                    ready.send(Ok(())).unwrap();
+                }
+                let ending = Arc::clone(&gate);
+                let user = thread::spawn(move || {
+                    let answer =
+                        (stage > 0).then(|| answers.recv_timeout(Duration::from_secs(2)).unwrap());
+                    if stage > 1 {
+                        answer.as_ref().unwrap().send(true).unwrap();
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                    end(&ending);
+                    // Leave an unanswered request open while the start ends.
+                    thread::sleep(Duration::from_millis(100));
+                });
+                let started = Instant::now();
+                let check = capture.ensure_current(started + OPEN_PATIENCE).unwrap();
+                assert_eq!(check, StreamCheck::Ended, "stage {stage}");
+                assert!(started.elapsed() < OPEN_PATIENCE / 2);
+                user.join().unwrap();
+                assert!(!gate.open(), "an ended gesture started recording");
+            }
+        }
     }
 
     #[test]

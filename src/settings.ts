@@ -1250,7 +1250,7 @@ function wireSttEngine(): void {
   }
   if (isWindows()) {
     document.getElementById("mic-idle-release-hint")!.textContent =
-      "Keebye releases the microphone after five idle minutes. It can take a moment to hear the first word when you return.";
+      "Keebye releases the microphone after five idle minutes. The next time, start speaking when the pill says Listening.";
     select.querySelector('option[value="native"]')?.remove();
     const placeholder = new Option("Choose a Windows engine", "");
     placeholder.hidden = placeholder.disabled = true;

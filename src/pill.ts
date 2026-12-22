@@ -34,6 +34,7 @@ import { appIcon } from "./app-icons";
 type PipelineState =
   | "idle"
   | "loading"
+  | "connecting"
   | "recording"
   | "transcribing"
   | "injecting"
@@ -50,6 +51,7 @@ const preview = pill.querySelector(".preview") as HTMLElement;
 const PIPELINE_LABEL: Record<Exclude<PipelineState, "idle">, string> = {
   loading: "Preparing dictation…",
   updating: "Installing update…",
+  connecting: "Connecting microphone…",
   recording: "Listening.",
   transcribing: "Transcribing…",
   injecting: "Inserting…",
@@ -284,13 +286,16 @@ function cancelPipelineRetry(): void {
   pipelineRetryTimer = undefined;
 }
 
-/** A new recording must always be visible, even just after a failed paste.
- * The idle event after an error, on the other hand, keeps its explanation. */
+/** A new recording must always be visible, even just after a failed paste,
+ * and so must the wait for its microphone. The idle event after an error, on
+ * the other hand, keeps its explanation. */
 function applyPipeline({ state, destination: target, elapsedMs = 0 }: PipelineSnapshot): void {
-  if (state === "recording" && pipeline !== "recording") {
-    previewBlocked = accessLost(availability);
+  if (state === "connecting" || (state === "recording" && pipeline !== "recording")) {
     window.clearTimeout(messageTimer);
     messageTimer = undefined;
+  }
+  if (state === "recording" && pipeline !== "recording") {
+    previewBlocked = accessLost(availability);
     const offset = Number.isFinite(elapsedMs) ? Math.min(RECORDING_LIMIT_SECONDS * 1000, Math.max(0, elapsedMs)) : 0;
     recordedAt = performance.now() - offset;
     scheduleClock();

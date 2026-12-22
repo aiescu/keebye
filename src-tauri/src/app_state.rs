@@ -104,10 +104,6 @@ const ACCESSIBILITY_POLL: Duration = Duration::from_secs(2);
 /// How often the session worker checks whether the recording in flight has
 /// finished sentences to transcribe ahead of release (see `Session::tick`).
 const LIVE_PART_INTERVAL: Duration = Duration::from_millis(250);
-/// How long a recording's start waits for the capture thread to confirm the
-/// stream is on the current default microphone. Normally well under a
-/// millisecond; this bounds the wait when a changed device is slow to open.
-const DEVICE_CHECK_PATIENCE: Duration = Duration::from_millis(400);
 /// How long a release waits for a terminal read that is still running.
 const TERMINAL_READ_GRACE: Duration = Duration::from_millis(150);
 /// Application-support subdirectory for this product (mirrors `settings.rs`).
@@ -306,7 +302,8 @@ fn ax_trusted() -> bool {
 /// use — an accepted decision for reliable first-word capture. With
 /// `mic_idle_release` on, the capture thread lets the device go after five
 /// idle minutes and `ensure_current` reopens it at the next start; see
-/// `audio`'s module docs.)
+/// `audio`'s module docs. A start waits for a device that is still opening,
+/// and the pill says "Connecting microphone…" until it can record.)
 struct AppRecorder {
     app: AppHandle,
     utterance: Rc<Utterance>,
@@ -415,12 +412,18 @@ impl AppRecorder {
         self.utterance.start_terminal(&self.app);
         // The first driver open and the device check share one budget. A late
         // open stays available for retries but cannot authorize a partial take.
-        let deadline = Instant::now() + DEVICE_CHECK_PATIENCE;
+        let deadline = Instant::now() + audio::OPEN_PATIENCE;
         if self.warm.is_none() {
+            let app = self.app.clone();
             match audio::PressCapture::begin(
                 Arc::clone(&self.ring),
                 self.level_tx.clone(),
                 Arc::clone(&self.gate),
+                // The session publishes a state however this start ends, so
+                // the pill cannot be left saying that it is connecting.
+                move || {
+                    let _ = app.emit("pill-state", PipelineSnapshot::plain("connecting"));
+                },
             ) {
                 Ok(handle) => self.warm = Some(handle),
                 Err(e) => return Err(anyhow::anyhow!("Microphone capture failed: {e:#}")),
@@ -442,9 +445,12 @@ impl AppRecorder {
                 // A disconnected capture thread cannot answer future checks.
                 self.warm = None;
             }
-            check
-                .map_err(|e| anyhow::anyhow!("Microphone capture failed: {e:#}"))?
-                .require_live()?;
+            let check = check.map_err(|e| anyhow::anyhow!("Microphone capture failed: {e:#}"))?;
+            if check == audio::StreamCheck::Ended {
+                // As above: the pending stop or cancel receives empty audio.
+                return Ok(());
+            }
+            check.require_live()?;
         }
         self.loss_events_at_start = self
             .ring

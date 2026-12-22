@@ -116,6 +116,7 @@ body {
 }
 .pill[data-state="transcribing"] .dot,
 .pill[data-state="loading"] .dot,
+.pill[data-state="connecting"] .dot,
 .pill[data-state="updating"] .dot {
   width: 11px;
   height: 11px;

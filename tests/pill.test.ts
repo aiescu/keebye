@@ -274,6 +274,37 @@ test('an error survives the return to idle but cannot cover the next dictation',
   expect(label()).toBe('Listening 0:02');
 });
 
+test('a slow microphone says it is connecting until sound can be recorded', async () => {
+  await boot();
+  // The message about the previous dictation must not hide it.
+  events['inject-refused']({ payload: { reason: 'the app changed' } });
+  state({ state: 'connecting' });
+  expect(label()).toBe('Connecting microphone…');
+  expect(announcement().textContent).toBe('Connecting microphone…');
+  events['dictation-availability']({ payload: { available: false, reason: 'busy' } });
+  await settle();
+  expect(label()).toBe('Connecting microphone…');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(label()).toBe('Connecting microphone…');
+  state({ state: 'recording' });
+  expect(label()).toBe('Listening 0:00');
+  state('idle');
+  events['dictation-availability']({ payload: { available: true, reason: 'ready' } });
+  expect(label()).toBe('');
+});
+
+test('a microphone that cannot connect gives its reason and then rests', async () => {
+  await boot();
+  state({ state: 'connecting' });
+  events['session-error']({ payload: { message: 'The microphone is still connecting. Wait a moment and try again.' } });
+  state('idle');
+  expect(label()).toBe('The microphone is still connecting. Wait a moment and try again.');
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(label()).toBe('');
+  expect(pill().dataset.rest).toBe('mic');
+  expect(announcement().textContent).toBe('Ready to dictate');
+});
+
 test('an audio sample catches up a delayed clock without creating a second timer', async () => {
   await boot();
   state('recording');
