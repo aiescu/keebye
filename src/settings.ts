@@ -1263,6 +1263,7 @@ async function renderEngineModelState(): Promise<void> {
       + (fallback ? " Your Canary preferences will stay saved." : "");
     download.dataset.repair = "true";
     download.textContent = `Repair ${files.name}`;
+    download.dataset.hover = "Downloads the damaged files again. Your settings stay as they are.";
     setSpeechActions("available");
     return;
   }
@@ -1276,6 +1277,7 @@ async function renderEngineModelState(): Promise<void> {
     return;
   }
   const size = SPEECH_MODELS.get(model)?.size ?? "size unknown";
+  download.dataset.hover = downloading ? "" : "Downloads the model once. Your speech then stays on this device.";
   const action = downloading ? "Downloading" : failure || !status ? "Retry" : "Download";
   download.textContent = fallback
     ? `${action} Parakeet Standard`

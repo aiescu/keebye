@@ -304,6 +304,7 @@ it("checks and repairs only the Free fallback speech files without switching the
   check.click(); await settle();
   const repair = el("engine-download");
   expect(repair.textContent).toBe("Repair Parakeet Standard");
+  expect(repair.dataset.hover).toBe("Downloads the damaged files again. Your settings stay as they are.");
   expect(el("engine-hint").textContent).toMatch(/damaged.*~671 MB.*Canary/i);
   expect(calls("start_effective_model_download")).toHaveLength(0);
   replies.start_effective_model_download = () => { throw new Error("/private/path"); };
@@ -336,6 +337,7 @@ it("recovers a failed speech file check on demand and offers Download if the fil
   check.click(); await settle();
   expect(check.hidden).toBe(true);
   expect(el("engine-download").textContent).toContain("Download model");
+  expect(el("engine-download").dataset.hover).toBe("Downloads the model once. Your speech then stays on this device.");
   expect(calls("start_model_download")).toHaveLength(0);
 });
 
