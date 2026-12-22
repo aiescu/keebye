@@ -802,14 +802,20 @@ where
         let text = match snippet {
             Some(literal) => literal.to_string(),
             None => {
-                let dictionaried = hints::apply_with_dictionary(&raw, &ctx.names, &ctx.dictionary);
+                let mut initial = crate::dictionary::Initial::default();
+                let dictionaried =
+                    hints::apply_with_dictionary(&raw, &ctx.names, &ctx.dictionary, &mut initial);
                 // Product and agent names the model has never seen; after
                 // the user's own entries, which win.
-                let dictionaried =
-                    lexicon::apply(&dictionaried, &ctx.dictionary, ctx.terminal.is_some());
+                let dictionaried = lexicon::apply_with_initial(
+                    &dictionaried,
+                    &ctx.dictionary,
+                    ctx.terminal.is_some(),
+                    &mut initial,
+                );
                 // Only a plain dictation can become a terminal command.
                 // Drafts and answers keep their original wording.
-                match ctx
+                let mut text = match ctx
                     .terminal
                     .as_ref()
                     .filter(|_| self.destination == Destination::Paste)
@@ -825,7 +831,11 @@ where
                         }
                     }
                     None => self.polish(&dictionaried, ctx.enhancement_enabled),
+                };
+                if ctx.enhancement_enabled || !prose {
+                    initial.restore(&mut text);
                 }
+                text
             }
         };
 
@@ -2186,6 +2196,97 @@ mod tests {
             s.handle(Cmd::StopAndInsert);
             assert_eq!(s.injector.injected, [expected]);
         }
+    }
+
+    #[test]
+    fn an_applied_leading_alias_keeps_the_spelling_shown_in_history() {
+        for (speech, heard, written) in [
+            ("Jay queue can filter 25 rows, not 52.", "Jay queue", "jq"),
+            (
+                "Um, package runner is still slow.",
+                "package runner",
+                "pnpm",
+            ),
+            (
+                "Start tool, then start tool again.",
+                "start tool",
+                "cargo-audit",
+            ),
+            ("Our compiler nu trebuie schimbat.", "our compiler", "rustc"),
+            (
+                "Formatter flag must stay off.",
+                "formatter flag",
+                "--no-format",
+            ),
+            ("CubaNeets cluster settings.", "Kubernetes", "kube"),
+            ("Kibi is offline.", "Keebye", "kb"),
+            ("Start tool, not start tool.", "start tool", "șir"),
+        ] {
+            for target in [None, terminal(devtext::Target::Agent)] {
+                let run = |entries| {
+                    let mut s = session(loud(3), FakeStt::ok(speech), true, entries);
+                    s.policy.terminal = target.clone();
+                    s.handle(Cmd::StartRecording);
+                    s.handle(Cmd::StopAndInsert);
+                    s.injector.injected.remove(0)
+                };
+                let expected =
+                    crate::dictionary::preview(&run(vec![]), heard.into(), written.into())
+                        .unwrap()
+                        .join(written);
+                assert_eq!(run(dict(heard, written)), expected, "{speech}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_leading_project_alias_wins_over_a_later_personal_match() {
+        let mut s = session(
+            loud(3),
+            FakeStt::ok("Geek bye needs package runner, not version 7."),
+            true,
+            vec![
+                ("GeekBye".into(), "myrepo".into()),
+                ("package runner".into(), "pnpm".into()),
+                ("myrepo".into(), "wrong".into()),
+            ],
+        );
+        s.policy.names = vec![hints::Hint::project("GeekBye")];
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, ["myrepo needs pnpm, not version 7."]);
+    }
+
+    #[test]
+    fn alias_casing_belongs_to_the_actual_match_only() {
+        for (raw, expected) in [
+            ("go to the park", "Go to the park."),
+            ("go to the park with team alias", "Go to the park with go."),
+            ("team alias must run twice", "go must run twice."),
+            ("a teammate said team alias", "A teammate said go."),
+            ("go, never change 15 to 50", "Go, never change 15 to 50."),
+            ("nu modifica numerele", "Nu modifica numerele."),
+        ] {
+            let mut s = session(loud(3), FakeStt::ok(raw), true, dict("team alias", "go"));
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.injector.injected, [expected]);
+        }
+    }
+
+    #[test]
+    fn mixed_case_shell_executable_aliases_survive_command_normalization() {
+        let mut s = session(
+            loud(3),
+            FakeStt::ok("Trade tool --no-cache -P 52."),
+            true,
+            dict("trade tool", "tradeCLI"),
+        );
+        s.policy.terminal = terminal(devtext::Target::Shell);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, ["tradeCLI --no-cache -P 52"]);
+        assert!(s.injector.pressed.is_empty());
     }
 
     #[test]

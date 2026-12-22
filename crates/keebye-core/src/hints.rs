@@ -381,7 +381,7 @@ fn judge<'a>(
 /// spell or nearly spell (see the module docs for what counts). Text is
 /// returned unchanged when `names` is empty or holds nothing usable.
 pub fn apply(text: &str, names: &[Hint]) -> String {
-    apply_with_dictionary(text, names, &[])
+    apply_with_dictionary(text, names, &[], &mut dictionary::Initial::default())
 }
 
 /// Personal replacements take priority over project names on the same
@@ -390,6 +390,7 @@ pub(crate) fn apply_with_dictionary(
     text: &str,
     names: &[Hint],
     user: &[(String, String)],
+    initial: &mut dictionary::Initial,
 ) -> String {
     let names: Vec<Name<'_>> = names
         .iter()
@@ -405,11 +406,11 @@ pub(crate) fn apply_with_dictionary(
         })
         .collect();
     if names.is_empty() {
-        return dictionary::apply(text, user);
+        return dictionary::apply_tracking(text, user, None, initial);
     }
 
     let mut personal = dictionary::Protected::default();
-    let text = dictionary::apply_tracking(text, user, Some(&mut personal));
+    let text = dictionary::apply_tracking(text, user, Some(&mut personal), initial);
     let tokens = tokenize(&text, &personal);
     let mut spelling = dictionary::name_spellings(user);
     let mut out = String::with_capacity(text.len());
@@ -442,7 +443,11 @@ pub(crate) fn apply_with_dictionary(
                             }
                             out.push_str(name);
                         } else if boundary == Boundary::Whole {
-                            out.push_str(spelling(name).unwrap_or(name));
+                            out.push_str(
+                                spelling(name)
+                                    .map(|s| initial.remember(&out, s))
+                                    .unwrap_or(name),
+                            );
                         } else {
                             out.push_str(name);
                         }
@@ -481,7 +486,12 @@ mod tests {
         );
         let user = [("GeekBye".into(), "MyRepo".into())];
         assert_eq!(
-            apply_with_dictionary(text, &[Hint::project("GeekBye")], &user),
+            apply_with_dictionary(
+                text,
+                &[Hint::project("GeekBye")],
+                &user,
+                &mut dictionary::Initial::default()
+            ),
             text.replacen("geekbye", "MyRepo", 1)
         );
     }

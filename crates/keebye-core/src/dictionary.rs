@@ -4,6 +4,41 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+/// Remember the first word only when a personal rule actually supplied
+/// it. A matching word elsewhere should never change sentence casing.
+#[derive(Default)]
+pub(crate) struct Initial(Option<String>);
+
+impl Initial {
+    pub fn remember<'a>(&mut self, before: &str, spelling: &'a str) -> &'a str {
+        if self.0.is_none()
+            && before
+                .split_whitespace()
+                .all(|w| crate::cleanup::is_hesitation(w.trim_end_matches([',', '.', '…'])))
+        {
+            self.0 = spelling.split_whitespace().next().map(str::to_owned);
+        }
+        spelling
+    }
+
+    /// Polish capitalizes prose and the shell lowercases commands. Undo
+    /// only a case change to the same whole word. Never replay a rule.
+    pub fn restore(&self, text: &mut String) {
+        let Some(expected) = &self.0 else { return };
+        let first = text
+            .split(char::is_whitespace)
+            .next()
+            .unwrap_or("")
+            .trim_end_matches([',', '.', ':', ';', '!', '?', '…']);
+        if first != expected
+            && (first.eq_ignore_ascii_case(expected)
+                || !expected.is_ascii() && first.to_lowercase() == expected.to_lowercase())
+        {
+            text.replace_range(..first.len(), expected);
+        }
+    }
+}
+
 /// The same spelling can arrive from the keyboard or the speech model.
 fn key(s: &str) -> String {
     let lower = s.to_lowercase();
@@ -173,7 +208,7 @@ struct Rule<'a> {
 }
 
 pub fn apply(text: &str, entries: &[(String, String)]) -> String {
-    apply_tracking(text, entries, None)
+    apply_tracking(text, entries, None, &mut Initial::default())
 }
 
 /// When project names are active, mark the exact occurrences the user
@@ -182,11 +217,12 @@ pub(crate) fn apply_tracking(
     text: &str,
     entries: &[(String, String)],
     personal: Option<&mut Protected>,
+    initial: &mut Initial,
 ) -> String {
     if entries.is_empty() {
         return text.to_string();
     }
-    replace(text, entries.iter(), personal)
+    replace(text, entries.iter(), personal, initial)
 }
 
 /// Only a whole phrase can bridge a name correction or a removed filler.
@@ -198,6 +234,7 @@ pub(crate) fn apply_phrases(text: &str, entries: &[(String, String)]) -> String 
             .iter()
             .filter(|(heard, _)| heard.split_whitespace().nth(1).is_some()),
         None,
+        &mut Initial::default(),
     )
 }
 
@@ -205,6 +242,7 @@ fn replace<'a>(
     text: &str,
     entries: impl Iterator<Item = &'a (String, String)>,
     mut personal: Option<&mut Protected>,
+    initial: &mut Initial,
 ) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
@@ -213,7 +251,7 @@ fn replace<'a>(
         if let Some(personal) = &mut personal {
             personal.0.push(out.len()..out.len() + write.len());
         }
-        out.push_str(write);
+        out.push_str(initial.remember(&out, write));
         copied = span.end;
     });
     out.push_str(&text[copied..]);

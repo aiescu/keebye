@@ -255,11 +255,25 @@ fn candidates(word: &str) -> &'static [Entry] {
 
 /// Correct product and agent names. The user's own spellings always win.
 pub fn apply(text: &str, user_dictionary: &[(String, String)], tech_context: bool) -> String {
+    apply_with_initial(
+        text,
+        user_dictionary,
+        tech_context,
+        &mut dictionary::Initial::default(),
+    )
+}
+
+pub(crate) fn apply_with_initial(
+    text: &str,
+    user_dictionary: &[(String, String)],
+    tech_context: bool,
+    initial: &mut dictionary::Initial,
+) -> String {
     // Names fixed on their own evidence first; their presence is then
     // context for the rest. A terminal already supplies that context.
-    let first = rewrite(text, user_dictionary, tech_context);
+    let first = rewrite(text, user_dictionary, tech_context, initial);
     if !tech_context && has_context(&first) {
-        rewrite(&first, user_dictionary, true)
+        rewrite(&first, user_dictionary, true, initial)
     } else {
         first
     }
@@ -325,7 +339,12 @@ fn protect_personal(tokens: &mut [Token], user: &[(String, String)]) {
     }
 }
 
-fn rewrite(text: &str, user: &[(String, String)], context: bool) -> String {
+fn rewrite(
+    text: &str,
+    user: &[(String, String)],
+    context: bool,
+    initial: &mut dictionary::Initial,
+) -> String {
     let mut tokens = tokenize(text);
     if !tokens
         .iter()
@@ -356,7 +375,9 @@ fn rewrite(text: &str, user: &[(String, String)], context: bool) -> String {
                     && allowed(&tokens, i, end, e, context, media)
                 {
                     out.push_str(if boundary == Boundary::Whole {
-                        spelling(e.name).unwrap_or(e.name)
+                        spelling(e.name)
+                            .map(|s| initial.remember(&out, s))
+                            .unwrap_or(e.name)
                     } else {
                         e.name
                     });

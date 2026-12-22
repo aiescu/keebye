@@ -53,7 +53,7 @@ pub fn strip_fillers(text: &str) -> String {
         } else {
             word.strip_suffix(',').unwrap_or(word)
         };
-        let hesitation = matches!(bare, "uh" | "Uh" | "erm" | "Erm" | "um" | "Um")
+        let hesitation = is_hesitation(bare)
             && !(word.eq_ignore_ascii_case("um")
                 && next.is_some_and(|s| s.starts_with(char::is_numeric)));
         // "We should you know move it" is a hesitation. A blanket
@@ -92,6 +92,10 @@ pub fn strip_fillers(text: &str) -> String {
         i += 1;
     }
     words.join(" ")
+}
+
+pub(crate) fn is_hesitation(bare: &str) -> bool {
+    matches!(bare, "uh" | "Uh" | "erm" | "Erm" | "um" | "Um")
 }
 
 fn one_of(word: &str, choices: &[&str]) -> bool {
