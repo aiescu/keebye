@@ -158,13 +158,27 @@ test('a late webview shows the remaining limit from the native recording clock',
     : cmd === 'effective_model_status' ? { status: 'ready' } : { available: true, reason: 'ready' });
   await boot();
   expect(label()).toBe('Translate to English 4:29');
-  await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(499);
+  expect(label()).toBe('Translate to English 4:29');
+  await vi.advanceTimersByTimeAsync(1);
   expect(label()).toBe('Translate to English 4:30 / 5:00');
   state({ state: 'recording', elapsedMs: 0 });
   expect(label()).toBe('Listening 4:30 / 5:00');
   state('idle');
   state({state: 'recording', elapsedMs: -5000});
   expect(label()).toBe('Listening 0:00');
+});
+
+test('elapsed time stays on the native second after a webview joins mid-recording', async () => {
+  await boot();
+  state({ state: 'recording', destination: 'chatgpt', elapsedMs: 925 });
+  expect(label()).toBe('ChatGPT draft 0:00');
+  await vi.advanceTimersByTimeAsync(75);
+  expect(label()).toBe('ChatGPT draft 0:01');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(label()).toBe('ChatGPT draft 0:03');
+  state('idle');
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 test('only recognized native values may label a recording', async () => {

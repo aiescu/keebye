@@ -147,6 +147,17 @@ function clockText(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+// A newly attached pill can start partway through a second. Recalculate
+// the next boundary after every tick, including late WebKit callbacks.
+function scheduleClock(): void {
+  const withinSecond = Math.max(0, performance.now() - recordedAt) % 1000;
+  recordingTimer = window.setTimeout(() => {
+    if (pipeline !== "recording") return;
+    updateClock();
+    scheduleClock();
+  }, Math.ceil(1000 - withinSecond));
+}
+
 function updateClock(): void {
   // Flatten a stale waveform if the device stopped producing samples.
   if (lastLevelAt !== undefined && performance.now() - lastLevelAt > 600) clearMeter();
@@ -247,9 +258,9 @@ function applyPipeline({ state, destination: target, elapsedMs = 0 }: PipelineSn
     messageTimer = undefined;
     const offset = Number.isFinite(elapsedMs) ? Math.min(RECORDING_LIMIT_SECONDS * 1000, Math.max(0, elapsedMs)) : 0;
     recordedAt = performance.now() - offset;
-    recordingTimer = window.setInterval(updateClock, 1000);
+    scheduleClock();
   } else if (state !== "recording" && pipeline === "recording") {
-    window.clearInterval(recordingTimer);
+    window.clearTimeout(recordingTimer);
     recordingTimer = undefined;
     pill.classList.remove("near-limit");
     preview.textContent = "";
