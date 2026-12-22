@@ -610,17 +610,31 @@ fn a_review_that_breaks_off_leaves_the_finished_task_done_and_says_so() {
         let visits = sandbox.read("visits").lines().count();
         assert_eq!(visits, if retries { 3 } else { 2 }, "{agent} {scenario}");
         assert_eq!(job.state, JobState::Done, "{agent} {scenario}");
-        assert_eq!(job.verification, Some(Verification::Unfinished));
+        // A repair that breaks off leaves the failing check as it was.
+        let (verification, title, spoken) = if retries {
+            (
+                Verification::ChecksFailed,
+                "The repair did not finish.",
+                "Task in reviewed repo: done. A local check still failed.",
+            )
+        } else {
+            (
+                Verification::Unfinished,
+                "The extra review did not finish.",
+                "Task in reviewed repo: done. The extra review did not finish.",
+            )
+        };
+        assert_eq!(job.verification, Some(verification), "{agent} {scenario}");
         assert_eq!(job.summary.as_deref(), Some(summary));
         let lines = activity(sandbox.scope, &id, 0).unwrap().lines;
         let told = lines.iter().rfind(|line| line.kind == "error").unwrap();
-        assert_eq!(told.title, "The extra review did not finish.");
+        assert_eq!(told.title, title);
         assert_eq!(told.detail.as_deref(), Some(reason));
         assert_eq!(lines.last().unwrap().title, "Finished");
         until(|| !SPOKEN.lock().unwrap().is_empty());
         assert_eq!(
             SPOKEN.lock().unwrap().drain(..).collect::<Vec<_>>(),
-            ["Task in reviewed repo: done. The extra review did not finish."]
+            [spoken]
         );
     }
     // Breaking a rule of the task is still a failure, even in the review.
@@ -753,6 +767,7 @@ fn an_expired_budget_and_a_replaced_login_both_stop_a_silent_process() {
 
 #[test]
 fn retry_failed_checks_requires_opt_in_and_stops_after_two_repairs() {
+    static SPOKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let sandbox = Sandbox::new();
     sandbox.install_fixture();
     for (scenario, retries, visits, passed) in [
@@ -775,7 +790,9 @@ fn retry_failed_checks_requires_opt_in_and_stops_after_two_repairs() {
         let mut request = sandbox.request(&draft);
         request.verify = true;
         request.retry_failed_checks = retries;
-        let (id, _) = start(sandbox.context(), request).unwrap();
+        let mut context = sandbox.context();
+        context.alert = |line| SPOKEN.lock().unwrap().push(line);
+        let (id, _) = start(context, request).unwrap();
         let job = sandbox.settled(&id);
         assert_eq!(sandbox.read("visits").lines().count(), visits, "{scenario}");
         assert_eq!(
@@ -807,6 +824,14 @@ fn retry_failed_checks_requires_opt_in_and_stops_after_two_repairs() {
         if scenario == "repair-never" || (scenario == "repair-once" && !retries) {
             assert_eq!(job.verification, Some(Verification::ChecksFailed));
         }
+        // Whoever only hears the task end hears what its card says.
+        until(|| !SPOKEN.lock().unwrap().is_empty());
+        let spoken = SPOKEN.lock().unwrap().drain(..).collect::<String>();
+        assert_eq!(
+            spoken.ends_with("done. A local check still failed."),
+            job.verification == Some(Verification::ChecksFailed),
+            "{scenario}: {spoken}"
+        );
         if visits > 2 {
             assert!(sandbox.read("resume-stdin").contains("failed check"));
             assert!(!sandbox.read("resume-stdin").contains("test result:"));

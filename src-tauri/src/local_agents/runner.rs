@@ -208,14 +208,17 @@ impl Ticket {
         evidence.begin_review();
         match self.turn(Turn::Review { deadline, repair }, evidence) {
             Err(Halt::Unfinished(reason)) if self.check().is_ok() => {
+                // A repair starts on a recorded failing check. Until a repair
+                // finishes, that result stands.
+                let (verification, title) = if repair {
+                    (Verification::ChecksFailed, "The repair did not finish.")
+                } else {
+                    (Verification::Unfinished, "The extra review did not finish.")
+                };
                 self.with_run(|run| {
                     if !run.cancelled {
-                        run.job.verification = Some(Verification::Unfinished);
-                        run.log(Activity::new(
-                            "error",
-                            "The extra review did not finish.",
-                            Some(reason),
-                        ));
+                        run.job.verification = Some(verification);
+                        run.log(Activity::new("error", title, Some(reason)));
                     }
                 });
                 Ok(Outcome {

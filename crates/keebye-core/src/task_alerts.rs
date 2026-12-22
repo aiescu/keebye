@@ -4,10 +4,11 @@
 //! Only a run that ends on its own is announced: Running to Done, Needs you
 //! or Failed. A cancelled task was stopped by the user, who needs no telling,
 //! and a job that did not change says nothing. A finished task whose extra
-//! review broke off is done, and the line says the review did not finish. The
-//! line names the task by its label, cut to [`LABEL_WORDS`] words. The agent's
-//! question is never read aloud: it shows on the card, and speech could be
-//! picked up by a microphone that is recording.
+//! review broke off is done, and the line says the review did not finish. It
+//! also says when a local check still failed, as the card does. The line names
+//! the task by its label, cut to [`LABEL_WORDS`] words. The agent's question
+//! is never read aloud: it shows on the card, and speech could be picked up by
+//! a microphone that is recording.
 
 use crate::tasks::{JobState, Verification};
 
@@ -29,6 +30,9 @@ pub fn alert_line(
     let line = match after {
         JobState::Done if review == Some(Verification::Unfinished) => {
             format!("{label}: done. The extra review did not finish.")
+        }
+        JobState::Done if review == Some(Verification::ChecksFailed) => {
+            format!("{label}: done. A local check still failed.")
         }
         JobState::Done => format!("{label}: done."),
         JobState::Failed => format!("{label} failed."),
@@ -126,7 +130,6 @@ mod tests {
         );
         for review in [
             Verification::ReportedPass,
-            Verification::ChecksFailed,
             Verification::Unverified,
             Verification::Skipped,
         ] {
@@ -136,6 +139,15 @@ mod tests {
                 "{review:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_finished_task_says_when_a_local_check_still_failed() {
+        let review = Some(Verification::ChecksFailed);
+        assert_eq!(
+            alert_line(Running, Done, review, "Task in demo-repo").as_deref(),
+            Some("Task in demo-repo: done. A local check still failed.")
+        );
     }
 
     #[test]

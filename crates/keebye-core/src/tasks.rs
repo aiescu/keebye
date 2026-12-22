@@ -107,7 +107,8 @@ pub enum Verification {
     ReportedPass,
     ChecksFailed,
     Unverified,
-    /// The task finished, but its review or a repair broke off.
+    /// The task finished, but its review broke off. A repair that breaks off
+    /// leaves `ChecksFailed`: the failing check that started it still stands.
     Unfinished,
     Skipped,
 }

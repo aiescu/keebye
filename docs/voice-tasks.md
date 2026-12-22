@@ -53,7 +53,7 @@ The agent receives your request and instructions to check its work and address f
 
 For an editable Codex task, select a project and turn on review to see **If checks fail, allow up to two more fixes and retest**. Each task starts with retries off. Keebye looks for a recognized local check that failed during review. The agent must also report a defect it can fix within the permissions you granted. Only then can Keebye ask that same session to repair the defect and rerun the check. The review and both repairs share **10 minutes total**, in addition to the initial task. Every turn can use provider credits.
 
-If the review runs out of time or the agent stops early, the task is still **Done**, and its card says **Review did not finish**. Open its activity to see why.
+If the review runs out of time or the agent stops early, the task is still **Done**, and its card says **Review did not finish**. If a repair stops early, the card says **A local check still failed**, as it does when the repairs did not help. Open its activity to see why.
 
 Keebye stops requesting repairs when the check passes, the agent needs input, access changes or a run is incomplete. It checks for missing tools, connection failures and skipped suites. A failure message without a recorded local check cannot trigger a repair. Replying to a question does not start another review cycle.
 
