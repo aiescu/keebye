@@ -247,6 +247,22 @@ test("the app hears of a pane that got the keyboard while its program was still 
   expect(calls("terminals_focus").at(-1)).toEqual({ id: "t1" });
 });
 
+test("a terminal closed while it was still starting does not come back", async () => {
+  await start();
+  const invoke = bridge.invoke;
+  let ready!: () => void;
+  const started = new Promise<void>(done => { ready = done; });
+  bridge.invoke = (command: string, args: unknown) => command === "terminals_open" ? started.then(() => invoke(command, args)) : invoke(command, args);
+  await click("#empty-open");
+  panes()[0].querySelector<HTMLElement>('.pane-buttons button[aria-label="Close terminal"]')!.click();
+  await settle(50);
+  expect(panes()).toHaveLength(0);
+  ready();
+  await settle(50);
+  expect(panes()).toHaveLength(0);
+  expect(calls("terminals_close")).toEqual([{ id: "t1" }]);
+});
+
 test("a paste the app does not take is reported instead of lost", async () => {
   app.add();
   await start();

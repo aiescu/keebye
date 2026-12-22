@@ -304,9 +304,13 @@ async function open(wish: Wish, count: number): Promise<string> {
   let done = 0, problem = "", quiet = "";
   try {
     for (const pane of made) {
+      const gone = () => !panes.includes(pane);
+      if (gone()) { done++; continue; }
       // A pane on another page has no size yet. It takes the one beside it.
       const size = pane.root.hidden ? current!.view.size : pane.view.size;
       const terminal = await calls.open({ agent: wish.agent, project: wish.project, access: wish.access, ...(wish.prompt ? { prompt: wish.prompt } : {}), ...size });
+      // Someone closed it while it was starting.
+      if (gone()) { await calls.close(terminal.id); done++; continue; }
       pane.view.started(size);
       pane.update(terminal);
       done++;
