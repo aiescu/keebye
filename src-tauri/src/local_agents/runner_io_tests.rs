@@ -118,10 +118,22 @@ fn cancel_after_cli_exit_interrupts_a_helper_holding_only_stderr() {
 #[test]
 fn dropping_supervisor_terminates_the_stdout_holder() {
     let process = launch("stdout");
-    let (stdin, mut stdout, mut stderr) = process.pipes().unwrap();
+    let (stdin, mut stdout, stderr) = process.pipes().unwrap();
     drop(stdin);
-    // Only the leader inherited stderr. Its EOF precedes the helper's exit.
-    io::copy(&mut stderr, &mut io::sink()).unwrap();
+    #[cfg(windows)]
+    {
+        // A Windows descendant can inherit the original pipe handle even
+        // with its standard error redirected. Wait on the wrapper itself.
+        // Its private job must still own the helper after the wrapper exits.
+        assert!(process.wait().unwrap().success());
+        drop(stderr);
+    }
+    #[cfg(not(windows))]
+    {
+        // Keep the leader unreaped so the process-group ID stays reserved.
+        let mut stderr = stderr;
+        io::copy(&mut stderr, &mut io::sink()).unwrap();
+    }
     let (send, done) = mpsc::channel();
     let reader = thread::spawn(move || {
         let mut output = Vec::new();
