@@ -200,7 +200,7 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .new-path { margin: 5px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 
 .new-count { display: flex; align-items: center; justify-content: space-between; }
-.new-count > label { margin: 0; }
+.term-dialog .new-count > label { margin: 0; }
 .term-stepper { display: flex; align-items: center; gap: 2px; }
 .term-stepper button { display: grid; place-items: center; width: 32px; min-height: 32px; height: 32px; padding: 0; border-color: transparent; border-radius: 50%; background: transparent; color: var(--muted); }
 .term-stepper button:hover:not(:disabled) { border-color: transparent; background: var(--hover); color: var(--ink); }
