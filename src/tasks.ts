@@ -25,8 +25,8 @@ import type { Autonomy, EasyTask, Settings } from "./settings-types";
 import { factoryKeys, isWindows, shortcutFailure } from "./custom-hotkey";
 import { conflictingKeys, shortcutOrder, tapStopHint } from "./factory-route";
 import { uiError } from "./ui-error";
-import { targetIcon } from "./app-icons";
-import { AGENT_NAMES as SHARED_AGENT_NAMES, FACTORY_AGENTS, supportedTargets } from "./targets";
+import { appLabel, targetIcon } from "./app-icons";
+import { AGENT_NAMES, agentName, FACTORY_AGENTS, supportedTargets } from "./targets";
 
 export interface Project { id: string; name: string; detail?: string }
 
@@ -116,7 +116,6 @@ const MAX_EASY = 12;
 const NO_SPECIALIST = "Factory could not pick Claude Code or Codex for this, so it cannot be started. Reword the task and compose it again.";
 /** Shown for a task that waits with no question: a plan to approve. */
 const APPROVE_IN_FACTORY = "Approve the plan where the agent runs. It cannot be answered from here.";
-const AGENT_NAMES: Record<string, string> = { ...SHARED_AGENT_NAMES, auto: "Automatic" };
 /** What `supported_targets` answers: where voice commands and tasks work. */
 export type { SupportedTargets } from "./targets";
 
@@ -361,7 +360,8 @@ export function createTasks(apply: Apply) {
     autonomy.dataset.beyond = String(beyond);
     autonomy.dataset.level = level ?? "";
     const agent = el("task-card-agent");
-    agent.textContent = agentLabel(draft, phase);
+    const name = agentLabel(draft, phase);
+    if (agent.textContent !== name) agent.replaceChildren(appLabel(name));
     agent.dataset.missing = String(noSpecialist(draft));
     if (beyond) autonomy.append(make("span", "beyond-note", level === "edit_pr"
       ? "Local edits only" : "Extra confirmation required"));
@@ -428,11 +428,11 @@ export function createTasks(apply: Apply) {
 
   /** Who the card's task runs on, in words. */
   function agentLabel(draft: Draft | null, phase: Card["phase"]): string {
-    if (draft?.specialist) return AGENT_NAMES[draft.specialist.toLowerCase()] ?? draft.specialist;
+    if (draft?.specialist) return draft.specialist.toLowerCase() === "auto" ? "Automatic" : agentName(draft.specialist)!;
     if (noSpecialist(draft)) return "No agent available";
     if (phase === "composing") return "…";
     const choice = settings?.task_agent ?? "auto";
-    return choice === "auto" ? "Claude Code or Codex" : AGENT_NAMES[choice] ?? choice;
+    return choice === "auto" ? "Claude Code or Codex" : agentName(choice)!;
   }
 
   /** The Factory gesture as keycaps on Start, or why there is none. */

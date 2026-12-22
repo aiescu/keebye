@@ -294,6 +294,20 @@ test("a project the Factory picked stays selectable when the project list could 
   expect([...el<HTMLSelectElement>("task-project").options].map(option => option.textContent)).toEqual(["Choose a project…", "keebye"]);
 });
 
+test("the review card identifies the selected agent and clears stale artwork", async () => {
+  await boot();
+  for (const [specialist, name, icon] of [
+    ["claude", "Claude Code", "claude-code"], ["Codex", "Codex", "codex"], ["builder", "builder", null],
+    ["constructor", "constructor", null],
+  ] as const) {
+    replies.tasks_compose = () => draft({ specialist });
+    await composeFromInput();
+    const agent = el("task-card-agent");
+    expect(agent.textContent).toBe(name);
+    expect(agent.querySelector("img")?.getAttribute("src")).toBe(icon ? "/icons/apps/" + icon + ".png" : undefined);
+  }
+});
+
 test("a task can be downgraded to read-only and an extra review costs a separate turn", async () => {
   replies.tasks_compose = () => draft({ autonomy: "edit", specialist: "Claude Code" });
   await boot({ task_autonomy_cap: "read" }); await composeFromInput();
