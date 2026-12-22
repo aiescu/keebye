@@ -1595,11 +1595,17 @@ impl AppState {
     /// the device suspended until the next permitted press, even if the
     /// user's preference normally keeps it warm.
     pub(crate) fn suspend_capture(&self) {
+        self.stop_capture();
+        self.ask_desk().cancel_review();
+    }
+
+    /// Nothing can be recorded for now. A reply that waits to be approved
+    /// needs no microphone or shortcut and stays.
+    fn stop_capture(&self) {
         // A stop already being decoded can no longer be dequeued by Cancel.
         // Invalidate it as well as a press waiting for the worker to start.
         self.capture_generation.fetch_add(1, Ordering::AcqRel);
         self.mic_gate.suspend();
-        self.ask_desk().cancel_review();
         self.show_preview("");
         self.cancel_recording();
     }
@@ -4686,6 +4692,19 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn a_reply_under_review_outlives_a_password_field_but_not_the_account() {
+        use AvailabilityReason::*;
+        for reason in [SecureInput, Permissions, Shortcut] {
+            assert_eq!(reason.ends(true), Some(Ends::Recording), "{reason:?}");
+            assert_eq!(reason.ends(false), Some(Ends::RecordingAndReview));
+        }
+        assert_eq!(SignedOut.ends(false), Some(Ends::RecordingAndReview));
+        for reason in [Ready, Busy, Insertion, Disabled] {
+            assert_eq!(reason.ends(true), None, "{reason:?}");
+        }
+    }
+
+    #[test]
     fn free_preserves_cached_premium_preferences_but_uses_free_engine() {
         let caps = crate::entitlements::Capabilities::default();
         let old = Settings {
@@ -4979,6 +4998,25 @@ pub enum AvailabilityReason {
     Shortcut,
     Busy,
 }
+/// What is over when dictation becomes unavailable.
+#[derive(Debug, PartialEq)]
+enum Ends {
+    Recording,
+    RecordingAndReview,
+}
+
+impl AvailabilityReason {
+    /// Only a lost account takes a reply with it that waits to be approved. A
+    /// password field, a permission or the shortcut stops the recording.
+    fn ends(&self, signed_in: bool) -> Option<Ends> {
+        match self {
+            _ if !signed_in => Some(Ends::RecordingAndReview),
+            Self::Permissions | Self::SecureInput | Self::Shortcut => Some(Ends::Recording),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DictationAvailability {
     pub available: bool,
@@ -5138,15 +5176,12 @@ pub(crate) fn watch_availability(app: AppHandle) {
             app.state::<AppState>().expire_hotkey_capture();
             let current = dictation_availability(app.clone()).await;
             if previous.as_ref() != Some(&current) {
-                if !app.state::<AppState>().auth_ok.load(Ordering::Acquire)
-                    || matches!(
-                        current.reason,
-                        AvailabilityReason::Permissions
-                            | AvailabilityReason::SecureInput
-                            | AvailabilityReason::Shortcut
-                    )
-                {
-                    app.state::<AppState>().suspend_capture();
+                let state = app.state::<AppState>();
+                let signed_in = state.auth_ok.load(Ordering::Acquire);
+                match current.reason.ends(signed_in) {
+                    Some(Ends::RecordingAndReview) => state.suspend_capture(),
+                    Some(Ends::Recording) => state.stop_capture(),
+                    None => {}
                 }
                 let _ = app.emit("dictation-availability", &current);
                 previous = Some(current);
