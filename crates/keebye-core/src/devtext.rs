@@ -973,9 +973,20 @@ fn has_extension(path: &str) -> bool {
 }
 
 /// Whether `rest` starts with an extension, as in "dot jpg".
-fn extension(rest: &[String]) -> bool {
+fn starts_with_extension(rest: &[String]) -> bool {
     matches!(rest, [dot, next, ..] if dot == "dot" && !matches!(next.as_str(), "dot" | "slash"))
         && !word_ends(&rest[1..])
+}
+
+/// Whether a tilde said before `rest` ends a name, as in "rm star tilde": the
+/// copies an editor leaves. Before a slash, and as the place that "mv star
+/// tilde" moves to, it is the home folder.
+fn ends_in_tilde(command: &str, rest: &[String]) -> bool {
+    let place = matches!(command, "cp" | "ln" | "mv") && word_ends(rest);
+    !place
+        && rest
+            .first()
+            .is_none_or(|w| w != "slash" && !w.starts_with('/'))
 }
 
 /// Whether `rest`, said after a name and a dash, is an option of `command`:
@@ -996,7 +1007,8 @@ fn late_option(command: &str, rest: &[String]) -> bool {
     (options.contains(&word(0)) || command == ">" && option_letters(word(0)))
         && match word(1) {
             "slash" | "star" | "asterisk" | "underscore" => false,
-            "dot" => !extension(&rest[1..]),
+            "dot" => !starts_with_extension(&rest[1..]),
+            "tilde" => !ends_in_tilde(command, &rest[2..]),
             w if dash(w) => dash(word(2)) || late_option(command, &rest[2..]),
             _ => true,
         }
@@ -1014,7 +1026,7 @@ fn joins_name(command: &[String], first: bool, rest: &[String]) -> bool {
     // No option has an extension, "report dash 2024 dot pdf", unless in its
     // value: "photo dot ppm dash mapfile=colors dot ppm".
     let value = next.contains('=') || rest.get(1).is_some_and(|w| w == "equals");
-    let extended = !value && extension(&rest[1..]);
+    let extended = !value && starts_with_extension(&rest[1..]);
 
     if before.is_empty() {
         // "sudo apt dash get", "./run dash all dot sh", but "cd dash".
@@ -1087,9 +1099,12 @@ const PATH_COMMANDS: &[&str] = &[
     "mv", "nano", "open", "rm", "rmdir", "sh", "source", "tail", "tee", "touch", "vi", "vim",
 ];
 
-/// Whether `word` is what chmod sets: "755", "u+x".
+/// Whether `word` is what chmod sets: "755", "u+x", "go-w".
 fn mode(word: &str) -> bool {
-    number(word).is_some() || word.contains(['+', '='])
+    let takes = word.split_once('-').is_some_and(|(who, rights)| {
+        who.chars().all(|c| "ugoa".contains(c)) && rights.chars().all(|c| "rwxst".contains(c))
+    });
+    takes || number(word).is_some() || word.contains(['+', '='])
 }
 
 /// Whether a path said after the words of `command` is an argument of its
@@ -1244,6 +1259,9 @@ pub fn spoken_shell(text: &str) -> String {
             command = out.len();
         }
         let acts = command + acting(&out[command..]);
+        // The words so far end in a name the command acts on.
+        let named = matches!(&out[acts..], [name, _, ..] if FILE_COMMANDS.contains(&name.as_str()))
+            && !starts_argument(&out[acts..], acts == 0);
         let quoted = in_quote;
         let starts_command =
             command == out.len() && !w.starts_with('-') || (i > 0 && closes[i - 1]);
@@ -1331,20 +1349,20 @@ pub fn spoken_shell(text: &str) -> String {
         } else if w == "semicolon" {
             (";".into(), 1, Glue::None)
         } else if w == "star" || w == "asterisk" {
-            // "rm build star" is `build*`, "dist/ star" is `dist/*` and
-            // "star .log" is `*.log`. On its own the star would take every
-            // file there is.
+            // "rm build star" is `build*`, "dist/ star" is `dist/*`, "star
+            // star" is `**` and "star .log" is `*.log`. On its own the star
+            // would take every file there is, so only "notes dot txt star dot
+            // log" is read as two names.
             let extension = next.as_deref().is_some_and(|w| {
                 w.strip_prefix('.')
                     .is_some_and(|w| w.starts_with(char::is_alphanumeric))
             });
+            let again = i > 0 && matches!(lower[i - 1].as_str(), "star" | "asterisk");
             let joined = match &out[acts..] {
-                [name, .., last] if !last.starts_with('-') && last != "/" => {
-                    last.ends_with(['/', '-'])
-                        || matches!(name.as_str(), "rm" | "mv")
-                            && last.ends_with(char::is_alphanumeric)
-                            && !extension
-                            && next.as_deref() != Some("dot")
+                [.., last] if again && last.ends_with('*') => true,
+                [_, .., last] if !last.starts_with('-') && last != "/" => {
+                    let another = extension || starts_with_extension(&lower[i + 1..]);
+                    last.ends_with(['/', '-']) || named && !(another && has_extension(last))
                 }
                 _ => false,
             };
@@ -1359,7 +1377,12 @@ pub fn spoken_shell(text: &str) -> String {
                 },
             )
         } else if w == "tilde" {
-            ("~".into(), 1, Glue::Next)
+            let copy = named && ends_in_tilde(&out[acts], &lower[i + 1..]);
+            (
+                "~".into(),
+                1,
+                if copy { Glue::Previous } else { Glue::Next },
+            )
         } else if w == "dollar" {
             // "dollar sign home" too, but "echo dollar sign underscore in".
             let sign = next.as_deref() == Some("sign")
@@ -2306,6 +2329,49 @@ mod tests {
             ("echo dollar curly home curly pipe sort", "echo ${HOME} | sort"),
             ("echo dollar left curly", "echo ${"),
             ("echo dollar left", "echo $LEFT"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn a_star_or_a_tilde_goes_on_with_the_name_before_it() {
+        for (spoken, command) in [
+            (
+                "rm dash rf star star slash node underscore modules",
+                "rm -rf **/node_modules",
+            ),
+            ("rm logs star dot gz", "rm logs*.gz"),
+            ("mv app star dot dot slash backup", "mv app* ../backup"),
+            (
+                "rm dash rf quote my folder end quote star",
+                "rm -rf \"my folder\"*",
+            ),
+            ("rm dash rf dollar curly app curly star", "rm -rf ${APP}*"),
+            ("rm dash rf dot dot star", "rm -rf ..*"),
+            ("trash build star", "trash build*"),
+            ("cp config star backup", "cp config* backup"),
+            ("chmod dash x build star", "chmod -x build*"),
+            ("chown me app star", "chown me app*"),
+            // The copies an editor leaves, not the home folder.
+            ("rm dash rf star tilde", "rm -rf *~"),
+            ("rm dash rf build tilde", "rm -rf build~"),
+            ("rm app dash r tilde", "rm app-r~"),
+            (
+                "mv notes dot txt tilde notes dot txt",
+                "mv notes.txt~ notes.txt",
+            ),
+            // A name of its own.
+            ("chmod 755 star", "chmod 755 *"),
+            ("chmod go dash w star dot log", "chmod go-w *.log"),
+            ("sudo dash u www trash star", "sudo -u www trash *"),
+            ("mv star tilde", "mv * ~"),
+            ("cp star tilde slash backup", "cp * ~/backup"),
+            (
+                "rm notes dot txt tilde slash old dot txt",
+                "rm notes.txt ~/old.txt",
+            ),
+            ("git add src star", "git add src *"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
