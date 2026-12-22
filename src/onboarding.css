@@ -206,8 +206,13 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   font-weight: 400;
 }
 .ob-capture:hover:not(:disabled) { border-color: var(--line); background: var(--card); }
+.ob-capture:disabled { opacity: 1; cursor: progress; }
 .ob-step .ob-capture.is-listening { border-color: var(--accent); }
-.ob-capture-hint { color: var(--muted); font-size: 13px; }
+.ob-capture-hint { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; min-height: 16px; }
+.ob-capture-hint svg { display: none; width: 15px; height: 15px; fill: currentColor; }
+.ob-capture-hint path { fill: none; stroke: var(--accent-ink); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.is-saved .ob-capture-hint { color: var(--accent); font-weight: 575; }
+.is-saved .ob-capture-hint svg { display: block; }
 .ob-listening { font-size: 22px; font-weight: 600; letter-spacing: -.025em; color: var(--accent); }
 .ob-keys {
   display: flex; align-items: center; justify-content: center; gap: 10px;
@@ -233,10 +238,13 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 }
 .ob-capture.is-listening .ob-glyph { color: var(--accent); }
 @keyframes ob-listen { 50% { box-shadow: 0 0 0 4px var(--accent-soft); } }
-@keyframes ob-key-down { 0% { opacity: 0; transform: translateY(-11px); } 58% { transform: translateY(-1px); } }
+@keyframes ob-key-down { 0% { transform: translateY(-8px); } 58% { transform: translateY(-1px); } }
+@keyframes ob-tick { from { stroke-dashoffset: 1; } }
 @media (prefers-reduced-motion: no-preference) {
   .ob-step .ob-capture.is-listening { animation: ob-listen 1.65s ease-in-out 2; }
-  .ob-keycap { animation: ob-key-down .43s var(--ease-out) backwards; }
+  .ob-keys-done .ob-keycap, .ob-capture:not(.is-listening) .ob-keycap { animation: ob-key-down .28s var(--ease-out) backwards; }
+  .is-saved .ob-capture-hint svg { animation: ob-pop .27s var(--ease-spring) backwards; }
+  .is-saved .ob-capture-hint path { stroke-dasharray: 1; animation: ob-tick .23s var(--ease-out) .1s backwards; }
 }
 
 .ob-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin: 13px 0 0; }

@@ -770,6 +770,47 @@ describe("shortcut admission", () => {
     box.dispatchEvent(new KeyboardEvent("keydown", { code, ctrlKey: code === "KeyK", bubbles: true }));
   }
 
+  it("keeps the recorded key visible while saving and confirms only an accepted shortcut", async () => {
+    const box = await picker();
+    let accept!: () => void;
+    overrides.set_settings = async args => {
+      await new Promise<void>(resolve => { accept = resolve; });
+      backend = structuredClone((args as { new: typeof backend }).new);
+    };
+    press(box, "AltLeft");
+    const preview = $("#hk-keys kbd");
+    expect(preview.textContent).toContain("⌥");
+    box.dispatchEvent(new KeyboardEvent("keyup", { code: "AltLeft", bubbles: true })); await settle();
+    expect($("#hk-keys kbd")).toBe(preview);
+    expect($("#hk-status").textContent).toContain("Saving");
+    expect(box.classList.contains("is-saved")).toBe(false);
+    expect(next().disabled).toBe(true);
+    accept(); await settle();
+    expect($("#hk-keys kbd")).toBe(preview);
+    expect(box.classList.contains("is-saved")).toBe(true);
+    expect($("#hk-status").textContent).toContain("Saved");
+    expect(backend.hotkey).toBe("LeftOption");
+    expect(document.activeElement).toBe(box);
+    box.click(); await settle();
+    expect(box.classList.contains("is-saved")).toBe(false);
+  });
+
+  it("holds the chosen mode during save and restores the original on failure without replaying the key", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    const preview = $("#hk-keys kbd");
+    const tap = $<HTMLInputElement>('input[value="tap"]');
+    let reject!: () => void;
+    overrides.set_settings = () => new Promise((_resolve, fail) => { reject = () => fail("Disk full"); });
+    tap.click(); await settle();
+    expect(tap.checked).toBe(true);
+    expect($("#hk-keys kbd")).toBe(preview);
+    reject(); await settle();
+    expect(tap.checked).toBe(false);
+    expect($("#hk-keys kbd")).toBe(preview);
+    expect($("#ob-note").textContent).toContain("Disk full");
+  });
+
   it("waits for the native capture lease, returning that lease if Escape comes first", async () => {
     let grant!: (lease: number) => void;
     overrides.set_hotkey_capture = args => (args as {active: boolean}).active
@@ -816,6 +857,8 @@ describe("shortcut admission", () => {
     overrides.set_settings = () => { throw "Disk full"; };
     press(box, "KeyK"); await settle();
     expect($("#hk-status").textContent).not.toMatch(/saved/i);
+    expect(box.classList.contains("is-saved")).toBe(false);
+    expect($("#hk-keys").textContent).toContain("right command");
     expect($("#ob-note").textContent).toContain("Disk full");
     expect(backend.hotkey).toBe("RightCmd");
   });

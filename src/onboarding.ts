@@ -482,6 +482,10 @@ const hotkeyOf = (): Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifi
 
 function drawKeys(id: string, keys: Keycap[]): void {
   const box = $(id);
+  // Keep the key stable across mode changes, save acknowledgements and
+  // repeated model status events. Replacing it restarts the entrance effect.
+  const shown = box.querySelectorAll("kbd");
+  if (shown.length === keys.length && keys.every(({ glyph, label }, i) => shown[i].textContent === glyph + label)) return;
   box.replaceChildren();
   keys.forEach(({ glyph, label }, index) => {
     if (index) {
@@ -504,14 +508,17 @@ function drawKeys(id: string, keys: Keycap[]): void {
 
 function renderShortcut(): void {
   const settings = hotkeyOf();
-  if (!capture) drawKeys("hk-keys", keycapsFor(settings));
+  if (!capture && !hotkeySaving) drawKeys("hk-keys", keycapsFor(settings));
   $<HTMLButtonElement>("hk-capture").disabled = hotkeySaving > 0;
   document.querySelectorAll<HTMLButtonElement>("#hk-chips button").forEach(chip => {
     chip.disabled = hotkeySaving > 0;
     chip.setAttribute("aria-pressed", String(chip.dataset.hotkey === settings.hotkey));
   });
   const mode = current?.dictation_mode ?? "hold";
-  document.querySelectorAll<HTMLInputElement>('input[name="dictation-mode"]').forEach(radio => { radio.disabled = hotkeySaving > 0; radio.checked = radio.value === mode; });
+  document.querySelectorAll<HTMLInputElement>('input[name="dictation-mode"]').forEach(radio => {
+    radio.disabled = hotkeySaving > 0;
+    if (!hotkeySaving) radio.checked = radio.value === mode;
+  });
   renderDrafts(settings);
   if (STEPS[step] === "shortcut") {
     backBtn.disabled = hotkeySaving > 0;
@@ -558,9 +565,9 @@ function renderDrafts(settings: ReturnType<typeof hotkeyOf>): void {
   if (!on && !quick.hidden) hint.append(" Choosing keys leaves drafts off.");
   // A legacy desktop can accept factory_target but still send the task to
   // its old service. Only a client reporting a known destination can opt in.
-  select.value = supported ? destination : "";
+  if (!hotkeySaving) select.value = supported ? destination : "";
   select.disabled = hotkeySaving > 0 || !supported;
-  enabled.checked = on;
+  if (!hotkeySaving) enabled.checked = on;
   enabled.disabled = hotkeySaving > 0 || (!on && (!supported || !usable));
   $("hk-destination-note").textContent = draftNote(destination);
   const label = on ? (supported ? destinations[destination] : "On") : "Off";
@@ -590,14 +597,17 @@ function wireDrafts(): void {
   });
 }
 
-function setCaptureStatus(text: string): void { $("hk-status").textContent = text; }
+function setCaptureStatus(text: string, saved = false): void {
+  $("hk-capture").classList.toggle("is-saved", saved);
+  if ($("hk-status").textContent !== text) $("hk-status").textContent = text;
+}
 
 async function releaseLease(lease: number): Promise<void> {
   try { await invoke("set_hotkey_capture", { active: false, lease }); }
   catch { note("Shortcut recording ended. Dictation will resume shortly."); }
 }
 
-async function endCapture(status = "Click to change"): Promise<void> {
+async function endCapture(status = "Record a shortcut"): Promise<void> {
   const request = capture;
   if (!request) return;
   capture = undefined;
@@ -614,13 +624,13 @@ async function startCapture(): Promise<void> {
   // End before the native 30-second admission lease expires, even when
   // validation stalls. Returning a late lease cannot end a newer capture.
   request.timer = window.setTimeout(() => {
-    if (capture === request) void endCapture("Recording timed out. Click to try again.");
+    if (capture === request) void endCapture("Recording timed out. Try again.");
   }, 25_000);
   setCaptureStatus("Preparing shortcut recorder…");
   renderNav();
   try {
     const lease = await invoke<number>("set_hotkey_capture", { active: true });
-    if (!Number.isSafeInteger(lease)) throw new Error("Could not pause dictation. Click to retry.");
+    if (!Number.isSafeInteger(lease)) throw new Error("Could not pause dictation. Try again.");
     if (capture !== request) { await releaseLease(lease); return; }
     request.lease = lease;
     $("hk-capture").classList.add("is-listening");
@@ -634,11 +644,14 @@ async function startCapture(): Promise<void> {
 async function saveHotkey(mutate: (s: Settings) => void): Promise<void> {
   const previous = current;
   const focused = document.activeElement;
+  const recorded = Boolean(capture);
   ++hotkeySaving;
-  const released = endCapture();
-  renderShortcut();
+  const released = endCapture("Saving…");
+  if (!recorded) {
+    setCaptureStatus("Saving…");
+    renderShortcut();
+  }
   await released;
-  setCaptureStatus("Saving…");
   const saved = await saveChange(s => {
     // The user approved the combination and destination they could see.
     if (previous && (s.factory_target !== previous.factory_target || s.factory_destination !== previous.factory_destination
@@ -648,7 +661,8 @@ async function saveHotkey(mutate: (s: Settings) => void): Promise<void> {
     mutate(s);
   });
   --hotkeySaving;
-  setCaptureStatus(saved ? "Saved. Click to change." : "Click to try again.");
+  const confirmed = saved && (recorded || previous?.hotkey !== current?.hotkey);
+  setCaptureStatus(confirmed ? "Saved. Press to change." : "Record a shortcut", confirmed);
   renderShortcut();
   if (focused instanceof HTMLElement && document.activeElement === document.body && STEPS[step] === "shortcut") {
     (focused.hidden ? $("hk-destination") : focused).focus({ preventScroll: true });

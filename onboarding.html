@@ -124,10 +124,13 @@
         <!-- 4. Shortcut -->
         <section class="ob-step" data-step="shortcut" aria-labelledby="t-shortcut" hidden>
           <h1 id="t-shortcut" tabindex="-1">Choose your <em>dictation key</em></h1>
-          <p class="ob-lede">Pick a key below or click the keycap and press your shortcut.</p>
+          <p class="ob-lede">Pick a key below or select the keycap and press your shortcut.</p>
           <button type="button" class="ob-capture" id="hk-capture" aria-describedby="hk-status">
             <span class="ob-keys" id="hk-keys"></span>
-            <span class="ob-capture-hint" id="hk-status" role="status">Click to change</span>
+            <span class="ob-capture-hint">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8"/><path d="m4.5 8 2.4 2.4 4.7-5" pathLength="1"/></svg>
+              <span id="hk-status" role="status">Record a shortcut</span>
+            </span>
           </button>
           <div class="ob-chips" id="hk-chips" role="group" aria-label="Recommended keys"></div>
           <div class="ob-mode" role="radiogroup" aria-label="How you dictate">
