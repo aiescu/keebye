@@ -1989,6 +1989,9 @@ async function boot(): Promise<void> {
     $("perm-mic-btn").setAttribute("aria-label", "Open settings for microphone access");
     $("perm-mic-btn").setAttribute("aria-describedby", "perm-mic-info perm-windows");
   }
+  const problem = current?.onboarding_done ? null : await quiet<string | null>("settings_problem", null);
+  $("settings-problem").textContent = problem;
+  $("settings-problem").hidden = !problem;
   document.querySelectorAll<HTMLElement>(".ob-step h1").forEach(splitWords);
   wireNav();
   wirePermissions();

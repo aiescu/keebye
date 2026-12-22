@@ -95,6 +95,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   transform: rotate(45deg); transition: transform .24s var(--ease-out);
 }
 .ob-step details[open] summary::after { transform: translateY(3px) rotate(225deg); }
+#settings-problem { overflow-wrap: anywhere; }
 #perm-help { margin-top: 18px; }
 #perm-help summary { color: var(--accent); margin-bottom: 5px; }
 #perm-help[open] { text-wrap: pretty; }

@@ -66,6 +66,7 @@ beforeEach(() => {
     switch (command) {
       case "open_dashboard": return;
       case "get_settings": return structuredClone(backend);
+      case "settings_problem": return null;
       case "set_settings": { const value = structuredClone(args!.new!) as typeof backend; writes.push(value); backend = value; return; }
       case "permissions_status": return { ...perms };
       case "insertion_access": return perms.accessibility ? "granted" : "blocked";
@@ -104,6 +105,30 @@ describe("step navigation", () => {
     expect($("#perm-ax-btn").getAttribute("aria-describedby")).toBe("perm-ax-info");
     expect($("#perm-ax-info").textContent).toMatch(/type where your cursor is/);
     expect($("#ob-back").hidden).toBe(true);
+  });
+
+  it("says why setup starts again when the saved settings could not be read", async () => {
+    const problem = "Keebye could not read your settings, so it is starting with new ones.";
+    overrides.settings_problem = () => problem;
+    await boot();
+    expect(visibleStep()).toBe("permissions");
+    expect($("#settings-problem").hidden).toBe(false);
+    expect($("#settings-problem").textContent).toBe(problem);
+    // It stays while permissions are checked and granted.
+    $("#perm-mic-btn").click(); await settle();
+    vi.advanceTimersByTime(1600); await settle();
+    expect($("#settings-problem").textContent).toBe(problem);
+  });
+
+  it("does not repeat that on an ordinary start or when setup runs again", async () => {
+    await boot();
+    expect($("#settings-problem").hidden).toBe(true);
+    vi.resetModules();
+    document.documentElement.innerHTML = html;
+    overrides.settings_problem = () => "Keebye could not read your settings.";
+    backend.onboarding_done = true;
+    await boot();
+    expect($("#settings-problem").hidden).toBe(true);
   });
 
   it("keeps Continue disabled and ignores Escape until both permissions are granted", async () => {

@@ -1458,6 +1458,8 @@ pub struct AppState {
     preview_visible: Mutex<bool>,
     cmd_tx: Sender<WorkerMsg>,
     settings: Arc<Mutex<Settings>>,
+    /// Why this launch began with default settings, for the setup window.
+    settings_problem: Option<String>,
     /// Whether the global hotkey tap is currently installed. Shared with the
     /// tap-controller thread (an `Arc` clone), which updates it on every spawn
     /// attempt — including a re-key that finally succeeds after the user grants
@@ -1732,6 +1734,12 @@ pub fn preview_correction(
 #[tauri::command]
 pub fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
     state.current_settings()
+}
+
+/// What to tell the user when the saved settings could not be read at launch.
+#[tauri::command]
+pub fn settings_problem(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.settings_problem.clone()
 }
 
 /// Validate without saving; Settings saves run this same Rust policy.
@@ -2725,7 +2733,8 @@ pub fn start_llm_download(
 /// tap. Never panics on a missing model or absent Accessibility grant — those
 /// degrade gracefully and emit events that onboarding (Chunk 5) handles.
 pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
-    let settings = Arc::new(Mutex::new(settings::load()));
+    let (settings, settings_problem) = settings::load_at_start();
+    let settings = Arc::new(Mutex::new(settings));
     let ring = Arc::new(Mutex::new(RingBuffer::with_default_capacity()));
     let dictation_enabled = Arc::new(AtomicBool::new(true));
     let admission = Arc::new(Admission::default());
@@ -2803,6 +2812,7 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
         preview_visible: Mutex::new(false),
         cmd_tx,
         settings,
+        settings_problem,
         permissions_ok,
         installed_hotkey,
         capture_lease: keebye_core::hotkey_capture::CaptureLease::default(),

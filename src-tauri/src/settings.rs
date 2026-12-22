@@ -4,10 +4,12 @@
 //! (`dirs::config_dir()` resolves the platform base). Loading is infallible: a
 //! missing or corrupt file yields [`Settings::default`] so the app always
 //! launches (onboarding — Chunk 5 — fixes real gaps like missing model or
-//! permissions). Saving creates the parent directory as needed.
+//! permissions). Saving creates the parent directory as needed and replaces the
+//! file in one step. A file that cannot be read is renamed, never overwritten.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -581,15 +583,21 @@ fn migrate_legacy_engine(value: &mut serde_json::Value) {
     );
 }
 
+/// Known fields that a save can leave out, unlike those of a newer version.
+const OMITTED_KEYS: [&str; 2] = ["previous_canary_language", LEGACY_PRECISION_KEY];
+
 /// Parse settings JSON, falling back to [`Settings::default`] on any error.
+fn parse_or_default(bytes: &[u8]) -> Settings {
+    parse(bytes).unwrap_or_default()
+}
+
+/// Parse settings JSON; `None` when this version cannot read it.
 ///
 /// Runs [`migrate_legacy_engine`] between the JSON parse and the struct
 /// deserialize so an older file's `stt_precision` upgrades to `stt_engine`
 /// without resetting the rest of the user's settings.
-fn parse_or_default(bytes: &[u8]) -> Settings {
-    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-        return Settings::default();
-    };
+fn parse(bytes: &[u8]) -> Option<Settings> {
+    let mut value = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
     migrate_legacy_engine(&mut value);
     // A malformed added field must not reset a user's unrelated preferences.
     if let Some(object) = value.as_object_mut() {
@@ -626,7 +634,7 @@ fn parse_or_default(bytes: &[u8]) -> Settings {
             );
         }
     }
-    let mut settings: Settings = serde_json::from_value(value).unwrap_or_default();
+    let mut settings: Settings = serde_json::from_value(value).ok()?;
     strip_self_overrides(&mut settings);
     settings.normalize_stored_speech();
     // Old profiles could offer publishing. Only local editing survives the
@@ -650,31 +658,122 @@ fn parse_or_default(bytes: &[u8]) -> Settings {
             settings.factory_target = false;
         }
     }
-    settings
+    Some(settings)
 }
 
 /// Load settings from disk. A missing or corrupt file yields
 /// [`Settings::default`]; this function never panics and never errors.
 pub fn load() -> Settings {
-    let Some(path) = settings_path() else {
-        return Settings::default();
-    };
-    match std::fs::read(&path) {
+    settings_path().map_or_else(Settings::default, |path| load_from(&path))
+}
+
+fn load_from(path: &Path) -> Settings {
+    match std::fs::read(path) {
         Ok(bytes) => parse_or_default(&bytes),
         Err(_) => Settings::default(),
     }
 }
 
+/// [`load`] for the start of the app: a file that cannot be read is set aside,
+/// and the second value tells the user.
+pub fn load_at_start() -> (Settings, Option<String>) {
+    settings_path().map_or_else(Default::default, |path| load_at_start_from(&path))
+}
+
+fn load_at_start_from(path: &Path) -> (Settings, Option<String>) {
+    match std::fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Default::default(),
+        Err(e) => eprintln!("keebye: could not read the settings file: {e}"),
+        Ok(bytes) => {
+            if let Some(settings) = parse(&bytes) {
+                return (settings, None);
+            }
+        }
+    }
+    let kept = match set_aside(path) {
+        Ok(kept) => format!(
+            " Nothing was deleted: the old file is now {}.",
+            kept.display()
+        ),
+        Err(e) => {
+            eprintln!("keebye: could not set the unreadable settings file aside: {e}");
+            String::new()
+        }
+    };
+    let problem = format!(
+        "Keebye could not read your settings, so it is starting with new ones.{kept} \
+         Please go through setup again."
+    );
+    (Settings::default(), Some(problem))
+}
+
+/// Rename an unreadable settings file and return its new path. Never replaces
+/// a copy kept earlier.
+fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let mut kept = path.with_extension("json.damaged");
+    let mut copy = 2;
+    while kept.exists() {
+        kept = path.with_extension(format!("json.damaged-{copy}"));
+        copy += 1;
+    }
+    std::fs::rename(path, &kept)?;
+    Ok(kept)
+}
+
 /// Persist settings to disk, creating the parent directory if needed.
 pub fn save(settings: &Settings) -> anyhow::Result<()> {
-    let path = settings_path().context("resolve platform config directory")?;
+    save_to(
+        &settings_path().context("resolve platform config directory")?,
+        settings,
+    )
+}
+
+/// Save in one step: after a crash the file holds all of the old settings or
+/// all of the new ones. A file that cannot be read is never replaced.
+fn save_to(path: &Path, settings: &Settings) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create settings directory {}", parent.display()))?;
     }
-    let json = serde_json::to_vec_pretty(settings).context("serialize settings")?;
-    std::fs::write(&path, json).with_context(|| format!("write settings to {}", path.display()))?;
-    Ok(())
+    let stored = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("read settings in {}", path.display())),
+    };
+    let damaged = stored.as_ref().is_some_and(|bytes| parse(bytes).is_none());
+    let mut json = serde_json::to_value(settings).context("serialize settings")?;
+    // Keep what a newer version added, for when it is installed again.
+    let stored = stored.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    if let (Some(new), Some(serde_json::Value::Object(stored))) = (json.as_object_mut(), stored) {
+        for (key, value) in stored {
+            if !OMITTED_KEYS.contains(&key.as_str()) {
+                new.entry(key).or_insert(value);
+            }
+        }
+    }
+    let json = serde_json::to_vec_pretty(&json).context("serialize settings")?;
+
+    // Through a link, as writing in place did.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tmp = target.with_extension("json.tmp");
+    let replace = || {
+        let mut file = std::fs::File::create(&tmp)?;
+        if let Ok(old) = std::fs::metadata(&target) {
+            let _ = file.set_permissions(old.permissions());
+        }
+        file.write_all(&json)?;
+        file.sync_all()?;
+        drop(file);
+        if damaged {
+            set_aside(&target)?;
+        }
+        std::fs::rename(&tmp, &target)
+    };
+    replace()
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+        .with_context(|| format!("write settings to {}", path.display()))
 }
 
 #[cfg(test)]
@@ -1042,6 +1141,171 @@ mod tests {
                 "{m} is accepted but does not parse"
             );
         }
+    }
+
+    /// An empty folder of its own, with the path of a settings file in it.
+    fn settings_file(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("keebye-settings-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(SETTINGS_FILE)
+    }
+
+    /// The names of the files next to the settings file, and its own.
+    fn files_beside(path: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn with_a_dictionary(from: &str) -> Settings {
+        Settings {
+            dictionary: vec![(from.into(), "Keebye".into())],
+            onboarding_done: true,
+            ..Settings::default()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_previous_settings_stay_whole_while_new_ones_are_written() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+        let path = settings_file("atomic");
+        let first = with_a_dictionary("first");
+        save_to(&path, &first).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Whoever has the old file open, or loses power now, still has all of it.
+        let mut previous = std::fs::File::open(&path).unwrap();
+        let second = with_a_dictionary("second");
+        save_to(&path, &second).unwrap();
+        let mut bytes = Vec::new();
+        previous.read_to_end(&mut bytes).unwrap();
+        assert_eq!(parse_or_default(&bytes), first);
+
+        assert_eq!(load_from(&path), second);
+        assert_eq!(files_beside(&path), ["settings.json"]);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // A save that cannot finish, or cannot read what it would replace,
+        // changes nothing and says so.
+        for (locked, normal) in [(path.parent().unwrap(), 0o700), (path.as_path(), 0o600)] {
+            let mode = std::fs::Permissions::from_mode;
+            std::fs::set_permissions(locked, mode(normal & 0o100)).unwrap();
+            let failed = save_to(&path, &first);
+            std::fs::set_permissions(locked, mode(normal)).unwrap();
+            assert!(failed.is_err(), "{}", locked.display());
+            assert_eq!(files_beside(&path), ["settings.json"]);
+            assert_eq!(load_from(&path), second);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_follows_a_link_to_the_settings_file() {
+        let path = settings_file("link");
+        let elsewhere = path.with_file_name("synced.json");
+        save_to(&elsewhere, &with_a_dictionary("first")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        let second = with_a_dictionary("second");
+        save_to(&path, &second).unwrap();
+        assert!(path.is_symlink());
+        assert_eq!(load_from(&elsewhere), second);
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_kept_and_reported() {
+        let path = settings_file("damaged");
+        // Nothing to report on a first launch or with a healthy file.
+        assert_eq!(load_at_start_from(&path), (Settings::default(), None));
+        let healthy = with_a_dictionary("healthy");
+        save_to(&path, &healthy).unwrap();
+        assert_eq!(load_at_start_from(&path), (healthy, None));
+
+        // Half written, zeroed and emptied by a power cut, or of another shape.
+        let whole = std::fs::read(&path).unwrap();
+        let damaged: [&[u8]; 4] = [
+            &whole[..whole.len() / 2],
+            &[0; 64],
+            b"",
+            br#"{"hotkey":{"newer":"shape"}}"#,
+        ];
+        for (index, bytes) in damaged.iter().enumerate() {
+            std::fs::write(&path, bytes).unwrap();
+            let (settings, problem) = load_at_start_from(&path);
+            assert_eq!(settings, Settings::default());
+            let kept = path.with_file_name(match index {
+                0 => "settings.json.damaged".to_string(),
+                n => format!("settings.json.damaged-{}", n + 1),
+            });
+            let problem = problem.expect("the user must be told");
+            assert!(problem.contains(&kept.display().to_string()), "{problem}");
+            save_to(&path, &settings).unwrap();
+            assert_eq!(load_at_start_from(&path), (settings, None));
+        }
+        // Every copy is still there, byte for byte.
+        for (name, bytes) in files_beside(&path)[1..].iter().zip(damaged) {
+            assert_eq!(std::fs::read(path.with_file_name(name)).unwrap(), bytes);
+        }
+        assert_eq!(files_beside(&path).len(), 5);
+
+        // The same when the file may not even be opened.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let (settings, problem) = load_at_start_from(&path);
+            assert_eq!(settings, Settings::default());
+            assert!(problem.unwrap().contains("settings.json.damaged-5"));
+            assert_eq!(files_beside(&path).len(), 5);
+        }
+    }
+
+    #[test]
+    fn a_save_never_replaces_a_file_it_cannot_read() {
+        let path = settings_file("damaged_later");
+        std::fs::write(&path, "{ half").unwrap();
+        save_to(&path, &Settings::default()).unwrap();
+        let kept = path.with_file_name("settings.json.damaged");
+        assert_eq!(std::fs::read(kept).unwrap(), b"{ half");
+    }
+
+    #[test]
+    fn saving_keeps_what_a_newer_version_added() {
+        let path = settings_file("newer");
+        let mut file = serde_json::to_value(Settings {
+            previous_canary_language: Some(PreviousLanguage {
+                source: "fr".into(),
+                translate: false,
+            }),
+            ..with_a_dictionary("first")
+        })
+        .unwrap();
+        file["from_a_newer_version"] = serde_json::json!({ "level": 3 });
+        file[LEGACY_PRECISION_KEY] = "int8".into();
+        std::fs::write(&path, file.to_string()).unwrap();
+
+        let mut settings = load_from(&path);
+        settings.previous_canary_language = None;
+        settings.live_preview = false;
+        save_to(&path, &settings).unwrap();
+
+        assert_eq!(load_from(&path), settings);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["from_a_newer_version"],
+            serde_json::json!({ "level": 3 })
+        );
+        // Fields this version knows are not mistaken for newer ones.
+        assert!(saved.get("previous_canary_language").is_none());
+        assert!(saved.get(LEGACY_PRECISION_KEY).is_none());
     }
 
     #[test]
