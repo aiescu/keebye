@@ -1,6 +1,7 @@
 // The hosted page owns credentials. Native code issues the five-minute state,
 // verifies the browser callback, and closes this window after a successful login.
 import { wireHover } from "./hover";
+import { wireThemeChange } from "./motion";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -142,3 +143,4 @@ void listen<{ message: string }>("login-error", ({ payload }) => {
   if (!active && !notice) status("Couldn’t receive sign-in updates. Reopen this window.", true);
 });
 wireHover();
+wireThemeChange();

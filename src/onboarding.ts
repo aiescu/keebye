@@ -27,7 +27,7 @@ import {
 import { isCanary } from "./canary";
 import { canTranslate, sameSpeechSelection, selectSpeechEngine } from "./speech-language";
 import { wireSpelling } from "./onboarding-spelling";
-import { prefersMotion, splitWords } from "./motion";
+import { prefersMotion, splitWords, wireThemeChange } from "./motion";
 import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
 import type { CustomHotkey, Settings } from "./settings-types";
 import { checkPermissions } from "./permissions";
@@ -2026,3 +2026,4 @@ async function boot(): Promise<void> {
 
 void boot();
 wireHover();
+wireThemeChange();

@@ -4,7 +4,7 @@
 // (`history-updated`). History rows contain text and metadata only.
 
 import { wireHover } from "./hover";
-import { glide } from "./motion";
+import { glide, wireThemeChange } from "./motion";
 import { preventHeldActivation } from "./activation";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
@@ -440,3 +440,4 @@ void listen("history-updated", () => {
 
 void refresh();
 wireHover();
+wireThemeChange();

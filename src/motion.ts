@@ -105,3 +105,13 @@ export function glide(rows: () => Iterable<Element>, id: (row: HTMLElement) => u
     }
   };
 }
+
+/** Day and night change every color in one step, not each element at a pace of its own. */
+export function wireThemeChange(): void {
+  if (typeof matchMedia !== "function") return;
+  matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
+    const root = document.documentElement;
+    root.toggleAttribute("data-theme-moving", true);
+    requestAnimationFrame(() => requestAnimationFrame(() => root.removeAttribute("data-theme-moving")));
+  });
+}

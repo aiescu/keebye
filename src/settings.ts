@@ -1,4 +1,5 @@
 import { wireHover } from "./hover";
+import { wireThemeChange } from "./motion";
 import { deliberateReturn, preventHeldActivation } from "./activation";
 import { createFactory } from "./factory";
 import type { HotkeyStatus } from "./hotkey-status";
@@ -1964,3 +1965,4 @@ void boot().catch((e) => {
   flash(`Settings failed to start: ${uiError(e)}`, true);
 });
 wireHover();
+wireThemeChange();

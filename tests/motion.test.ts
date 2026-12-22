@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { countChange, countUp, glide, splitWords } from "../src/motion";
+import { countChange, countUp, glide, splitWords, wireThemeChange } from "../src/motion";
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ""; });
 
@@ -97,4 +97,20 @@ test("rows glide to their new place and a new one fades in, but only where someo
   motionAllowed(false);
   expect(show("a")).toEqual([]);
   expect(show("b", "a")).toEqual([]);
+});
+
+test("day and night change all colors in one step", () => {
+  const frames: FrameRequestCallback[] = [];
+  let change = () => {};
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, addEventListener: (_: string, run: () => void) => { if (query.includes("color-scheme")) change = run; } }));
+  wireThemeChange();
+  const root = document.documentElement;
+  expect(root.hasAttribute("data-theme-moving")).toBe(false);
+  change();
+  expect(root.hasAttribute("data-theme-moving")).toBe(true);
+  frames.shift()!(0);
+  expect(root.hasAttribute("data-theme-moving")).toBe(true);
+  frames.shift()!(16);
+  expect(root.hasAttribute("data-theme-moving")).toBe(false);
 });
