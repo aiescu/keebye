@@ -224,7 +224,7 @@ function wireNav(): void {
     const top = end ? -stage.scrollTop : Math.max(stage.clientHeight - 36, 1);
     stage.scrollBy({ top, behavior: prefersMotion() ? "smooth" : "auto" });
   });
-  $("ob-dots").innerHTML = STEPS.map((_, i) => `<li aria-label="Step ${i + 1} of ${STEPS.length}"></li>`).join("");
+  $("ob-dots").innerHTML = STEPS.map((id, i) => `<li aria-label="Step ${i + 1} of ${STEPS.length}" data-hover="Step ${i + 1} of ${STEPS.length}: ${STEP_NAMES[id]}"></li>`).join("");
   nextBtn.addEventListener("click", () => {
     const spec = specs[STEPS[step]] ?? {};
     if (spec.ready && !spec.ready()) return;
@@ -495,7 +495,7 @@ function wireLanguages(): void {
   function showSelected(): void {
     const choices = [...languages];
     picked.innerHTML = choices.map((lang, i) => `<button type="button" data-code="${lang.code}" tabindex="${i ? -1 : 0}"
-      aria-label="Remove ${lang.name}">${lang.name}<span aria-hidden="true">×</span></button>`).join("");
+      aria-label="Remove ${lang.name}" data-hover="Takes ${lang.name} off your list">${lang.name}<span aria-hidden="true">×</span></button>`).join("");
     $("lang-hint").textContent = !choices.length ? "Select at least one language to continue."
       : choices.some(lang => lang.code !== "en")
         ? "Canary (Pro) translates into English. Pick a source language in Settings → Speech."
@@ -1612,6 +1612,7 @@ function renderDownload(item: Download): void {
     choose.hidden = item.state !== "error";
     choose.removeAttribute("aria-label");
     choose.textContent = "Choose an on-device engine";
+    delete choose.dataset.hover;
     return;
   }
   const total = item.total || item.size;
@@ -1643,9 +1644,11 @@ function renderDownload(item: Download): void {
   if (missing) {
     action.removeAttribute("aria-label");
     action.textContent = `Download ${item.name}`;
+    delete action.dataset.hover;
   } else {
     action.setAttribute("aria-label", `Retry ${item.id} download`);
     action.textContent = "Retry";
+    action.dataset.hover = "Starts this download again";
   }
 }
 
@@ -1990,6 +1993,7 @@ async function boot(): Promise<void> {
     $("perm-mic-btn").textContent = "Open settings";
     $("perm-mic-btn").setAttribute("aria-label", "Open settings for microphone access");
     $("perm-mic-btn").setAttribute("aria-describedby", "perm-mic-info perm-windows");
+    $("perm-mic-btn").dataset.hover = $("perm-mic-btn").dataset.hoverWindows;
   }
   const problem = current?.onboarding_done ? null : await quiet<string | null>("settings_problem", null);
   $("settings-problem").textContent = problem;

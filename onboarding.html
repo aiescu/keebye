@@ -51,7 +51,7 @@
                 <span class="glyph g-mic" aria-hidden="true"></span>
               </span>
               <span class="ob-row-text"><strong>Microphone</strong><span id="perm-mic-info">Local dictation can include up to half a second of audio before you press the key.</span></span>
-              <button type="button" class="ob-enable" id="perm-mic-btn" aria-label="Enable microphone access" aria-describedby="perm-mic-info">Enable</button>
+              <button type="button" class="ob-enable" id="perm-mic-btn" aria-label="Enable microphone access" aria-describedby="perm-mic-info" data-hover="Asks your computer to let Keebye hear you" data-hover-windows="Opens the microphone page of Windows Settings">Enable</button>
               <span class="ob-pill" id="perm-mic-ok" hidden>Enabled ✓</span>
             </li>
             <li class="ob-row" id="perm-ax">
@@ -59,7 +59,7 @@
                 <span class="glyph g-keyboard" aria-hidden="true"></span>
               </span>
               <span class="ob-row-text"><strong>Accessibility</strong><span id="perm-ax-info">Keebye uses this to type where your cursor is.</span></span>
-              <button type="button" class="ob-enable" id="perm-ax-btn" aria-label="Enable Accessibility" aria-describedby="perm-ax-info">Enable</button>
+              <button type="button" class="ob-enable" id="perm-ax-btn" aria-label="Enable Accessibility" aria-describedby="perm-ax-info" data-hover="Opens the Mac setting that lets Keebye type for you">Enable</button>
               <span class="ob-pill" id="perm-ax-ok" hidden>Enabled ✓</span>
             </li>
           </ul>
@@ -121,7 +121,7 @@
               <div class="ob-spell-actions">
                 <p id="spell-preview" role="status" aria-atomic="true" dir="auto"></p>
                 <button type="button" class="ob-link" id="spell-clear" hidden>Clear</button>
-                <button type="button" id="spell-save" aria-describedby="spell-preview" disabled>Save to Dictionary</button>
+                <button type="button" id="spell-save" aria-describedby="spell-preview" disabled data-hover="Keebye then writes it this way in every dictation">Save to Dictionary</button>
               </div>
             </details>
           </fieldset>
@@ -131,7 +131,7 @@
         <section class="ob-step" data-step="shortcut" aria-labelledby="t-shortcut" hidden>
           <h1 id="t-shortcut" tabindex="-1">Choose your <em>dictation key</em></h1>
           <p class="ob-lede">Pick a key below or select the keycap and press your shortcut.</p>
-          <button type="button" class="ob-capture" id="hk-capture" aria-describedby="hk-status">
+          <button type="button" class="ob-capture" id="hk-capture" aria-describedby="hk-status" data-hover="Click, then press the key or keys you want">
             <span class="ob-keys" id="hk-keys"></span>
             <span class="ob-capture-hint">
               <span class="glyph g-check-circle" aria-hidden="true"></span>
@@ -182,8 +182,8 @@
               <span class="ob-row-text">
                 <strong>Dictation</strong>
                 <span class="ob-mode ob-where" id="setup-where" role="radiogroup" aria-label="Where dictation runs" hidden>
-                  <label><input type="radio" name="setup-where" value="local" /><span><strong>On this device</strong></span></label>
-                  <label><input type="radio" name="setup-where" value="cloud" /><span><strong>In the cloud</strong> · Pro</span></label>
+                  <label data-hover="The speech model runs on this computer"><input type="radio" name="setup-where" value="local" /><span><strong>On this device</strong></span></label>
+                  <label data-hover="Your audio is sent to Keebye and a speech provider"><input type="radio" name="setup-where" value="cloud" /><span><strong>In the cloud</strong> · Pro</span></label>
                 </span>
                 <span id="setup-dictation-label"></span>
                 <span class="ob-reason" id="setup-dictation-reason"></span>
@@ -219,7 +219,7 @@
             <div class="ob-bubble">
               <div class="ob-prompt">
                 <span id="try-label">Try saying</span>
-                <button class="ob-link" type="button" id="try-another" aria-controls="try-example">
+                <button class="ob-link" type="button" id="try-another" aria-controls="try-example" data-hover="Shows another sentence to read aloud">
                   Next example
                   <span class="glyph g-refresh" aria-hidden="true"></span>
                 </button>
@@ -248,10 +248,10 @@
 
       <footer class="ob-nav">
         <div class="ob-nav-start">
-          <button type="button" class="ob-back" id="ob-back" aria-label="Back">
+          <button type="button" class="ob-back" id="ob-back" aria-label="Back" data-hover="Go to the step before. Your choices stay.">
             <span class="glyph g-arrow-back" aria-hidden="true"></span>
           </button>
-          <button type="button" class="ob-link" id="ob-more" aria-controls="ob-stage" hidden>More ↓</button>
+          <button type="button" class="ob-link" id="ob-more" aria-controls="ob-stage" hidden data-hover="This step continues below">More ↓</button>
         </div>
         <ol class="ob-dots" id="ob-dots" aria-label="Setup progress"></ol>
         <button type="button" class="primary ob-next" id="ob-next">Continue</button>
