@@ -21,7 +21,7 @@
 .draft-modes input { position:absolute; width:1px; height:1px; opacity:0; }
 .destination-card {
   width:100%; min-width:0; display:flex; padding:11px 14px; gap:12px; align-items:center;
-  border:1px solid var(--hairline); background:var(--surface); border-radius:var(--radius-lg);
+  border:1px solid var(--edge); background:var(--surface); border-radius:var(--radius-lg);
   transition:background .22s, border-color .22s, transform .2s var(--ease-spring);
 }
 .destination-card .app-icon { width:40px; height:40px; }
@@ -45,7 +45,7 @@
 .draft-keys[data-active=false] .draft-path { opacity:.5; }
 .draft-shortcut .hero-shortcut-note { order:3; flex-basis:100%; max-width:none; font-size:13px; }
 #draft-quick { white-space:normal; }
-.draft-desktop, .draft-recovery { background:var(--card); padding:18px; border:1px solid var(--hairline); border-radius:var(--radius-lg); }
+.draft-desktop, .draft-recovery { background:var(--card); padding:18px; border:1px solid var(--edge); border-radius:var(--radius-lg); }
 .draft-recovery { border-color:var(--amber); margin-bottom:18px; }
 .draft-desktop .row, .draft-recovery .row { display:flex; align-items:center; gap:10px; margin-top:12px; flex-wrap:wrap; }
 .draft-desktop textarea, .draft-recovery textarea { width:100%; display:block; min-height:84px; padding:13px; margin:10px 0 8px; font:inherit; font-size:15px; color:var(--ink); border:1px solid var(--field-line); resize:vertical; }
@@ -150,4 +150,9 @@
 @media (forced-colors: active) {
   .draft-modes input:checked + span { outline:3px solid Highlight; outline-offset:-2px; }
   .draft-modes input:checked:focus-visible + span { outline:7px double Highlight; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .destination-card { background:var(--card); }
+  .draft-modes input:checked + span { background:color-mix(in srgb, var(--accent) 15%, var(--card)); }
 }

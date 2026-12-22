@@ -11,6 +11,7 @@
   --card: #212c3c;
   --field: #121b27;
   --field-line: #70829a;
+  --edge: transparent;
   --raised: #2e3c4f;
   --accent: #8fc7f9;
   --accent-strong: #b6dbfc;
@@ -40,8 +41,8 @@
   --radius-sm: 8px;
   --radius: 11px;
   --radius-lg: 16px;
-  --shadow: 0 2px 6px #03081729, inset 0 1px 0 #ffffff06;
-  --shadow-pop: 0 18px 40px -16px #020617a6, 0 0 0 1px var(--hairline);
+  --shadow: 0 0 0 transparent;
+  --shadow-pop: 0 18px 40px -16px #0a1018b3, 0 0 0 1px var(--line);
   --focus: var(--accent);
   --state-idle: var(--muted);
   --state-running: var(--teal);
@@ -72,6 +73,7 @@
     --card: #fff;
     --field: var(--bg);
     --field-line: var(--line);
+    --edge: var(--hairline);
     --raised: #edf2fb;
     --accent: #2257b8;
     --accent-strong: #143f96;

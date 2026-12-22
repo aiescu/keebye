@@ -29,7 +29,7 @@ body { min-height: 100vh; background: var(--haze), var(--bg); background-attachm
 .day { grid-column: 1 / -1; margin: 22px 0 8px 2px; color: var(--muted); font-size: 13px; }
 .day:first-child { margin-top: 0; }
 .entries, .entry { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
-.entries { margin: 0; padding: 0; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); overflow: hidden; list-style: none; }
+.entries { margin: 0; padding: 0; border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--card); overflow: hidden; list-style: none; }
 .entry { padding: 11px 16px; font-size: 14px; line-height: 21px; }
 .entry + .entry { border-top: 1px solid var(--hairline); }
 .entry:is(:hover, :has(:focus-visible)) { background: var(--row); }
