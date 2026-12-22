@@ -978,13 +978,28 @@ test("the placeholder rows stay until the first answer, so nothing jumps", async
   expect(document.querySelectorAll("#tasks-list .skeleton-row")).toHaveLength(0); expect(row("a")).not.toBeNull();
 });
 
-test("with voice tasks off the list is not requested and points at Integrations", async () => {
+test("with Factory off the list is not requested and its box stays away", async () => {
   await boot({ factory_target: false }); el("tab-factory").click(); await settle();
   expect(calls("tasks_list")).toHaveLength(0);
-  expect(el("tasks-message-text").textContent).toBe("Voice tasks are turned off.");
-  expect(el("tasks-message-action").textContent).toBe("Open Integrations");
-  el("tasks-message-action").click();
-  expect(el("panel-integrations").hidden).toBe(false);
+  expect(el("factory-jobs").hidden).toBe(true);
+  await apply(next => { next.factory_target = true; }); await settle();
+  expect(el("factory-jobs").hidden).toBe(false);
+});
+
+test("without an agent the box with the tasks does not send anyone to a field that is not there", async () => {
+  replies.tasks_status = () => ({ available: false, name: null });
+  await openTasks([]);
+  expect(el("start-workspace").hidden).toBe(true); expect(el("factory-jobs").hidden).toBe(true);
+  // Earlier tasks can still be read.
+  replies.tasks_list = () => [job("a", "done")];
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(el("factory-jobs").hidden).toBe(false); expect(row("a")).not.toBeNull();
+  replies.tasks_list = () => [];
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(el("factory-jobs").hidden).toBe(true);
+  replies.tasks_status = () => ({ available: true, name: "Factory" });
+  el("start-notice-action").click(); await settle();
+  expect(el("factory-jobs").hidden).toBe(false); expect(el("tasks-message-text").textContent).toContain("Draft one above");
 });
 
 test("starting a task re-reads the list", async () => {

@@ -247,6 +247,7 @@ export function createTasks(apply: Apply) {
     const state = hasCard ? "ready" : !settings ? "loading" : off ? "off"
       : availability.kind === "ok" ? "ready" : availability.kind;
     el("start-tasks").dataset.state = state;
+    showJobs();
     el("start-loading").hidden = state !== "loading";
     el("start-workspace").hidden = state !== "ready";
     el("start-notice").hidden = state !== "off" && state !== "down";
@@ -1184,11 +1185,18 @@ export function createTasks(apply: Apply) {
     return null;
   };
 
+  /** The box with the tasks stays away while it could only repeat what stands above it. */
+  function showJobs(): void {
+    const state = el("start-tasks").dataset.state;
+    el("factory-jobs").hidden = !granted || state === "off" ||
+      (jobs?.length === 0 && state === "down") || (settings?.factory_destination !== "tasks" && !jobs?.length);
+  }
+
   function renderJobs(force = false): void {
     const list = el("tasks-list");
     const message = el("tasks-message");
     const action = el<HTMLButtonElement>("tasks-message-action");
-    el("factory-jobs").hidden = !granted || (settings?.factory_destination !== "tasks" && !jobs?.length);
+    showJobs();
     const waiting = turnedOn() && jobs === null && jobsError === null;
     const needs = (jobs ?? []).filter(job => job.state === "needs_you").length;
     const badge = el("tasks-badge");
@@ -1203,12 +1211,12 @@ export function createTasks(apply: Apply) {
     renderedJobs = key;
     list.setAttribute("aria-busy", "false");
 
-    const show = (text: string, button: string, target: "retry" | "compose" | "integrations") => {
+    const show = (text: string, button: string, target: "retry" | "compose") => {
       list.replaceChildren(); list.hidden = true; message.hidden = false;
       el("tasks-message-text").textContent = text;
       action.textContent = button; action.dataset.target = target;
     };
-    if (!turnedOn()) { stopPolling(); show("Voice tasks are turned off.", "Open Integrations", "integrations"); return; }
+    if (!turnedOn()) { stopPolling(); return; }
     if (jobsError !== null) { show(`Could not load your tasks: ${jobsError}`, "Try again", "retry"); return; }
     if (!jobs || jobs.length === 0) { show("No tasks yet. Draft one above and it will show up here.", "Draft a task", "compose"); return; }
 
@@ -1372,7 +1380,6 @@ export function createTasks(apply: Apply) {
       const target = el("tasks-message-action").dataset.target;
       if (target === "retry") void refreshJobs(true);
       else if (target === "compose") { el("start-tasks").scrollIntoView?.({ block: "start" }); el("task-input")?.focus(); }
-      else if (target) go(target);
     });
 
     el("task-next").addEventListener("click", () => {
