@@ -83,6 +83,9 @@ const elapsed = document.createTextNode("");
 
 /** How long a transient message stays up before reverting to the live state. */
 const MESSAGE_MS = 2600;
+/** Reading time per character for longer messages, about 170 words a minute. */
+const MESSAGE_MS_PER_CHAR = 60;
+const LONGEST_MESSAGE_MS = 10_000;
 /** Mirrors hotkey::MAX_UTTERANCE. The native hotkey still decides when to stop. */
 const RECORDING_LIMIT_SECONDS = 300;
 
@@ -234,7 +237,7 @@ function showMessage(text: string, tone: "error" | "warn" | "ok"): void {
   messageTimer = window.setTimeout(() => {
     messageTimer = undefined;
     render();
-  }, MESSAGE_MS);
+  }, Math.min(LONGEST_MESSAGE_MS, Math.max(MESSAGE_MS, text.length * MESSAGE_MS_PER_CHAR)));
 }
 
 /** Re-render the persistent state unless a transient message is showing. */

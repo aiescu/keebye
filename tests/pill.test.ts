@@ -588,3 +588,17 @@ test('blocked cloud access calls for a local choice and clears on engine change'
   await settle();
   expect(pill().dataset.rest).toBe('mic');
 });
+
+test('a long failure stays long enough to read, and a short one does not linger', async () => {
+  await boot();
+  const label = () => document.querySelector('.label')?.textContent;
+  const reason = 'Keebye couldn’t verify the same terminal session and command access. No key was pressed. Keep one terminal tab open and try again.';
+  events['inject-refused']({ payload: { reason } });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(label()).toContain(reason);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(label()).not.toContain(reason);
+  events['inject-refused']({ payload: { reason: 'Try again.' } });
+  await vi.advanceTimersByTimeAsync(2700);
+  expect(label()).not.toContain('Try again.');
+});
