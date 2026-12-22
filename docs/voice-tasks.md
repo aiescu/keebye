@@ -30,7 +30,7 @@ A new Windows installation starts with Right Windows for ordinary dictation. The
 
 Open the desktop app and put the cursor in the message box of the conversation you intend to use. On Windows, use the Microsoft Store app. For example, hold the Factory keys and say “Turn my notes into a short update for the team.” Keebye checks the target before pasting. It never presses Enter for you.
 
-If the app is closed, focus is ambiguous, or the clipboard cannot be replaced safely, look under **Factory → Unsent drafts**. Check the message box first, then retry. If the text already appeared, discard the extra draft. You can also copy the text yourself. The explicit Copy action replaces your clipboard.
+If the app is closed, focus is ambiguous, or the clipboard cannot be replaced safely, look under **Factory → Unsent drafts**. Check the message box first, then retry. If the draft says Keebye cannot put back what you last copied, copy some plain text before you retry. If the text already appeared, discard the extra draft. You can also copy the text yourself. The explicit Copy action replaces your clipboard.
 
 Keebye keeps up to eight unsent drafts in memory for 15 minutes. Turning Factory off, signing out or quitting clears them. Dictation history, clipboard managers and the receiving app have separate retention settings.
 

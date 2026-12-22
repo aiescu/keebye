@@ -209,16 +209,21 @@ fn take_back(snap: Option<&PasteboardSnapshot>, staged: &WriteSession, why: Stop
     }
 }
 
+/// Why a draft was not pasted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unpasted {
+    /// Keebye could not have put back what the user last copied.
+    Clipboard,
+    /// The receiver or the clipboard changed, or the shortcut failed.
+    Interrupted,
+}
+
 /// Drafts may switch apps. Recheck the intended receiver after materializing
 /// promises, and once more between the transient write and the paste shortcut.
 /// Never synthesize Return, type into an unknown app, or fall back to Copy.
-pub(crate) fn paste_draft(text: &str, ready: impl FnMut() -> bool) -> bool {
-    let Some(lease) = Lease::acquire() else {
-        return false;
-    };
-    let Some(snap) = draft_snapshot() else {
-        return false;
-    };
+pub(crate) fn paste_draft(text: &str, ready: impl FnMut() -> bool) -> Result<(), Unpasted> {
+    let lease = Lease::acquire().ok_or(Unpasted::Interrupted)?;
+    let snap = draft_snapshot().ok_or(Unpasted::Clipboard)?;
     let paste = prepare_paste(None);
     let (pasted, session) = guarded_paste(
         ready,
@@ -233,7 +238,7 @@ pub(crate) fn paste_draft(text: &str, ready: impl FnMut() -> bool) -> bool {
             restore_if_owned(&snap, &session);
         }
     }
-    pasted
+    pasted.then_some(()).ok_or(Unpasted::Interrupted)
 }
 
 pub(crate) fn guarded_paste<T>(

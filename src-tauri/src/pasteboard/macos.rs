@@ -155,13 +155,15 @@ fn supported(item: &NSPasteboardItem) -> bool {
             UTTI_PLAIN_TEXT => text = true,
             UTTI_SESSION => session = true,
             UTTI_TRANSIENT => transient = true,
-            // Some editors include generic text aliases and Chromium adds
-            // source metadata. Preserve them only alongside UTF-8 text on
-            // this item, and never publish them with our draft.
+            // Some editors include generic text aliases. Chromium adds source
+            // metadata and, for Electron editors, the app's own formats.
+            // Preserve them only alongside UTF-8 text on this item, and never
+            // publish them with our draft.
             "public.text"
             | "public.plain-text"
             | "org.chromium.source-url"
-            | "org.chromium.internal.source-rfh-token" => requires_plain_text = true,
+            | "org.chromium.internal.source-rfh-token"
+            | "org.chromium.web-custom-data" => requires_plain_text = true,
             // Copied screenshots can carry a UIKit representation alongside
             // the public image formats. Keep it opaque and restore it only.
             "com.apple.uikit.image" => uikit_image = true,

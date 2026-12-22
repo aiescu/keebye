@@ -43,7 +43,7 @@ fn run(window: tauri::WebviewWindow, typing: bool) -> Result<(), String> {
         if crate::paste_key::type_while(SAMPLE, None, &ready) != Ok(true) {
             return Err("Typing stopped. Keep this window in front and try again.".into());
         }
-    } else if !injector::paste_draft(SAMPLE, ready) {
+    } else if injector::paste_draft(SAMPLE, ready).is_err() {
         // The draft path intentionally rejects private or unresolvable
         // clipboard data. Never overwrite it to make a test pass.
         return Err(

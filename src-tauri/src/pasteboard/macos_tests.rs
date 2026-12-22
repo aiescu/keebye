@@ -154,11 +154,14 @@ fn chromium_text_round_trips_without_pasting_its_source_metadata() {
     with_board(|board| {
         let url = "org.chromium.source-url";
         let frame = "org.chromium.internal.source-rfh-token";
+        // Code copied in an Electron editor comes with the editor's own data.
+        let custom = "org.chromium.web-custom-data";
         put(
             board,
             &[&[
                 (url, b"https://example.test/"),
                 (frame, b"\0\x01\xff"),
+                (custom, b"\x20\0\0\0v\0s\0c\0o\0d\0e\0\xff"),
                 ("public.html", b"<b>hello</b>"),
                 (UTTI_PLAIN_TEXT, b"hello"),
             ]],
@@ -167,37 +170,40 @@ fn chromium_text_round_trips_without_pasting_its_source_metadata() {
         let session = write_draft(TEXT, &original).unwrap();
         assert!(owns_write(&session));
         assert_eq!(read_plain_text().as_deref(), Some(TEXT));
-        for ty in [url, frame] {
+        for ty in [url, frame, custom] {
             assert!(board.dataForType(&NSString::from_str(ty)).is_none());
         }
         assert!(restore_if_owned(&original, &session));
         assert_eq!(snapshot().items, original.items);
-        let before = draft_snapshot().unwrap();
-        replace_bytes(board, frame, b"updated");
-        assert!(write_draft(TEXT, &before).is_err());
+        for ty in [frame, custom] {
+            let before = draft_snapshot().unwrap();
+            replace_bytes(board, ty, b"updated");
+            assert!(write_draft(TEXT, &before).is_err());
+        }
     });
 }
 
 #[test]
 fn chromium_metadata_does_not_authorize_protected_or_arbitrary_items() {
     with_board(|board| {
-        let source = ("org.chromium.source-url", b"fixture".as_slice());
-        put(board, &[&[source], &[(UTTI_PLAIN_TEXT, b"separate")]]);
-        assert!(draft_snapshot().is_none());
-        for marker in [
-            UTTI_CONCEALED,
-            UTTI_TRANSIENT,
-            "org.chromium.web-custom-data",
-            "org.chromium.private",
-            "public.file-url",
-        ] {
-            put(
-                board,
-                &[&[source, (UTTI_PLAIN_TEXT, b"hello"), (marker, b"1")]],
-            );
-            let count = board.changeCount();
-            assert!(draft_snapshot().is_none(), "{marker}");
-            assert_eq!(board.changeCount(), count);
+        for source in ["org.chromium.source-url", "org.chromium.web-custom-data"] {
+            let source = (source, b"fixture".as_slice());
+            put(board, &[&[source], &[(UTTI_PLAIN_TEXT, b"separate")]]);
+            assert!(draft_snapshot().is_none());
+            for marker in [
+                UTTI_CONCEALED,
+                UTTI_TRANSIENT,
+                "org.chromium.private",
+                "public.file-url",
+            ] {
+                put(
+                    board,
+                    &[&[source, (UTTI_PLAIN_TEXT, b"hello"), (marker, b"1")]],
+                );
+                let count = board.changeCount();
+                assert!(draft_snapshot().is_none(), "{marker}");
+                assert_eq!(board.changeCount(), count);
+            }
         }
     });
 }

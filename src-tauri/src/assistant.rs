@@ -9,6 +9,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::app_state::{AppState, CapturePermit};
 use crate::auth::AuthState;
+use crate::injector::Unpasted;
 use crate::settings::FactoryDestination;
 use crate::{factory_tasks, focus, injector};
 
@@ -16,6 +17,7 @@ const DASHBOARD: &str = "settings";
 const EXPIRED: &str = "Sign in again before opening a draft.";
 const CHANGED: &str = "Factory is off or its destination changed.";
 const DISMISSED: &str = "This draft expired or was dismissed. Copy your edits before leaving.";
+const KEPT_CLIPBOARD: &str = "Keebye cannot put back what you last copied, so nothing was pasted. Choose Copy, then paste the draft yourself. Or copy some plain text and try again.";
 const MAX_DRAFTS: usize = 8;
 const EXPIRY: Duration = Duration::from_secs(15 * 60);
 const MAX_BYTES: usize = 64 * 1024;
@@ -189,7 +191,7 @@ pub(crate) fn handoff(
     check: impl Fn() -> Result<(), &'static str>,
     activate: impl FnOnce() -> bool,
     focused: impl Fn() -> bool,
-    inject: impl FnOnce(&mut dyn FnMut() -> bool) -> bool,
+    inject: impl FnOnce(&mut dyn FnMut() -> bool) -> Result<(), Unpasted>,
 ) -> Result<String, String> {
     check()?;
     if !activate() {
@@ -213,11 +215,14 @@ pub(crate) fn handoff(
     }
     // Focus checks and materializing the clipboard can block. An expired
     // or discarded retry must stop even between the write and the shortcut.
-    if !inject(&mut || focused() && check().is_ok()) {
+    if let Err(why) = inject(&mut || focused() && check().is_ok()) {
         check()?;
-        return Err(format!(
-            "Check the {name} message box and clipboard, then try again."
-        ));
+        return Err(match why {
+            Unpasted::Clipboard => KEPT_CLIPBOARD.into(),
+            Unpasted::Interrupted => {
+                format!("Check the {name} message box and clipboard, then try again.")
+            }
+        });
     }
     Ok(format!("Review in {name} before sending"))
 }
@@ -329,6 +334,10 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    fn pasted(ok: bool) -> Result<(), Unpasted> {
+        ok.then_some(()).ok_or(Unpasted::Interrupted)
+    }
+
     #[test]
     fn a_recovered_draft_must_survive_activation_and_each_paste_check() {
         let drafts = Drafts::default();
@@ -366,7 +375,7 @@ mod tests {
                     }
                     true
                 },
-                |ready| ready() && ready(),
+                |ready| pasted(ready() && ready()),
             );
             assert_eq!(result, Err(DISMISSED.into()));
             assert_eq!(probes.get(), cancel_at);
@@ -377,11 +386,49 @@ mod tests {
             check,
             || true,
             || true,
-            |ready| ready() && ready()
+            |ready| pasted(ready() && ready())
         )
         .is_ok());
         drafts.clear();
-        assert!(handoff("ChatGPT", check, || panic!("stale"), || false, |_| false).is_err());
+        assert!(handoff(
+            "ChatGPT",
+            check,
+            || panic!("stale"),
+            || false,
+            |_| pasted(false)
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_clipboard_that_cannot_be_put_back_is_named_as_the_reason() {
+        let checks = Cell::new(0);
+        let refuse = |why, session_ends_at| {
+            checks.set(0);
+            handoff(
+                "ChatGPT",
+                || {
+                    checks.set(checks.get() + 1);
+                    (checks.get() != session_ends_at)
+                        .then_some(())
+                        .ok_or(CHANGED)
+                },
+                || true,
+                || true,
+                |_| Err(why),
+            )
+            .unwrap_err()
+        };
+        assert_eq!(
+            refuse(Unpasted::Clipboard, 0),
+            "Keebye cannot put back what you last copied, so nothing was pasted. Choose Copy, then paste the draft yourself. Or copy some plain text and try again."
+        );
+        assert_eq!(
+            refuse(Unpasted::Interrupted, 0),
+            "Check the ChatGPT message box and clipboard, then try again."
+        );
+        // Turning Factory off meanwhile is still the first thing to say.
+        assert_eq!(refuse(Unpasted::Clipboard, 4), CHANGED);
     }
 
     #[test]
@@ -404,7 +451,7 @@ mod tests {
             |ready| {
                 assert!(ready());
                 focused.set(false);
-                ready()
+                pasted(ready())
             },
         );
         assert!(result.is_err());

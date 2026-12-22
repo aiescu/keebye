@@ -142,6 +142,8 @@ impl Dispatcher for Receiver {
                 );
                 assert_eq!(session, Some(text));
                 pasted
+                    .then_some(())
+                    .ok_or(crate::injector::Unpasted::Interrupted)
             },
         )
     }
