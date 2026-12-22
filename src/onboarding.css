@@ -559,8 +559,6 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 @media (min-width: 700px) {
   .ob:has([data-step="shortcut"]:not([hidden])) {
     --content: 728px;
-    .ob-header { height: clamp(72px, 16vh, 142px); }
-    #ob-sky { width: 100%; margin-top: 0; top: 56%; }
     .ob-stage { padding-block: 10px; }
     .ob-nav { padding-block: 8px 14px; }
   }
@@ -586,10 +584,12 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   #hk-keys:has(.ob-plus) .ob-glyph { font-size: 17px; }
 }
 @media (min-width: 700px) and (max-height: 650px) {
+  .ob:has([data-step="shortcut"]:not([hidden])) {
+    .ob-header { height: 60px; }
+    #ob-sky { width: 676px; margin-top: -19px; }
+    .ob-script { display: none; }
+  }
   .ob:has([data-step="shortcut"]:not([hidden]) #hk-routing[open]) {
-    .ob-header { height: 46px; }
-    .ob-wordmark { padding-top: 9px; }
-    #ob-sky { display: none; }
     .ob-step[data-step="shortcut"] { row-gap: 8px; }
     .ob-factory summary { padding-block: 7px; }
     .ob-nav { padding-block: 5px 8px; }
