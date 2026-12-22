@@ -839,7 +839,21 @@ fn word_option(command: &str, word: &str) -> bool {
         ),
         "go" => matches!(
             word,
-            "run" | "race" | "count" | "bench" | "cover" | "timeout" | "tags" | "short"
+            "run"
+                | "race"
+                | "count"
+                | "bench"
+                | "benchmem"
+                | "cover"
+                | "coverprofile"
+                | "failfast"
+                | "gcflags"
+                | "ldflags"
+                | "parallel"
+                | "timeout"
+                | "tags"
+                | "trimpath"
+                | "short"
         ),
         _ => false,
     }
@@ -856,6 +870,7 @@ const OPTION_STARTS: &[&str] = &[
     "--unidiff",
     "--with",
     "--without",
+    "-auto",
     "-enable",
     "-fno",
     "-no",
@@ -955,8 +970,9 @@ fn joins_name(command: &[String], first: bool, next: &str, rest: &[String]) -> b
 
     let segment = last.rsplit('/').next().unwrap_or(last);
     if option_letters(next) {
-        // "feature slash x dash y", but "feature slash x dash f".
-        return last.contains('/')
+        // "feature slash x dash y", but "feature slash x dash f" and
+        // "dot slash x dash y".
+        return last.trim_start_matches("./").contains('/')
             && matches!((segment.to_ascii_lowercase().as_bytes(), next.as_bytes()), ([a], [b]) if a + 1 == *b);
     }
     if word_option(name, next) || !last.ends_with(|c: char| c.is_alphanumeric() || c == '*') {
@@ -2090,6 +2106,16 @@ mod tests {
                 "curl localhost:3000/users -ssl",
             ),
             ("pytest tests slash unit dash xvs", "pytest tests/unit -xvs"),
+            (
+                "terraform apply prod dot tfplan dash auto dash approve",
+                "terraform apply prod.tfplan -auto-approve",
+            ),
+            (
+                "go test dot slash pkg dash failfast",
+                "go test ./pkg -failfast",
+            ),
+            ("cat old slash x dash y dot txt", "cat old/x-y.txt"),
+            ("diff a dot txt dot slash x dash y", "diff a.txt ./x -y"),
             (
                 "defaults write com dot apple dot dock autohide dash delay dash float 0",
                 "defaults write com.apple.dock autohide-delay -float 0",
