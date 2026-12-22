@@ -144,6 +144,7 @@ fn supported(item: &NSPasteboardItem) -> bool {
     }
     let (mut text, mut session, mut transient) = (false, false, false);
     let mut chromium_source = false;
+    let (mut uikit_image, mut image) = (false, false);
     for i in 0..types.count() {
         match types.objectAtIndex(i).to_string().as_str() {
             UTTI_PLAIN_TEXT => text = true,
@@ -155,22 +156,22 @@ fn supported(item: &NSPasteboardItem) -> bool {
             "org.chromium.source-url" | "org.chromium.internal.source-rfh-token" => {
                 chromium_source = true;
             }
+            // Copied screenshots can carry a UIKit representation alongside
+            // the public image formats. Keep it opaque and restore it only.
+            "com.apple.uikit.image" => uikit_image = true,
+            "public.png" | "public.tiff" | "public.jpeg" | "public.heic" => image = true,
             "public.utf16-plain-text"
             | "public.utf16-external-plain-text"
             | "public.rtf"
             | "public.html"
             | "com.apple.flat-rtfd"
-            | "public.png"
-            | "public.tiff"
-            | "public.jpeg"
-            | "public.heic"
             | "com.adobe.pdf"
             | "public.url"
             | "public.url-name" => {}
             _ => return false,
         }
     }
-    if chromium_source && !text {
+    if (chromium_source && !text) || (uikit_image && !image) {
         return false;
     }
     // Keebye's explicit Copy fallback is plain tagged text. Do not treat

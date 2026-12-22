@@ -182,6 +182,49 @@ fn chromium_metadata_does_not_authorize_protected_or_arbitrary_items() {
 }
 
 #[test]
+fn screenshot_representations_are_restored_but_not_delivered_with_a_draft() {
+    with_board(|board| {
+        let uikit = "com.apple.uikit.image";
+        put(
+            board,
+            &[&[
+                (uikit, b"opaque"),
+                ("public.heic", b"heic"),
+                ("public.jpeg", b"jpeg"),
+                ("public.png", b"png"),
+            ]],
+        );
+        let original = draft_snapshot().expect("a copied screenshot");
+        let session = write_draft(TEXT, &original).unwrap();
+        assert_eq!(read_plain_text().as_deref(), Some(TEXT));
+        assert!(board.dataForType(&NSString::from_str(uikit)).is_none());
+        assert!(restore_if_owned(&original, &session));
+        assert_eq!(snapshot().items, original.items);
+        replace_bytes(board, uikit, b"changed");
+        assert!(write_draft(TEXT, &original).is_err());
+    });
+}
+
+#[test]
+fn an_image_tag_cannot_authorize_an_unrelated_or_private_item() {
+    with_board(|board| {
+        let uikit: (&str, &[u8]) = ("com.apple.uikit.image", b"opaque");
+        let png: (&str, &[u8]) = ("public.png", b"png");
+        put(board, &[&[uikit, (UTTI_PLAIN_TEXT, b"hello")], &[png]]);
+        assert!(draft_snapshot().is_none());
+        for marker in [
+            UTTI_CONCEALED,
+            UTTI_TRANSIENT,
+            "com.apple.private",
+            "public.file-url",
+        ] {
+            put(board, &[&[uikit, png, (marker, b"1")]]);
+            assert!(draft_snapshot().is_none(), "{marker}");
+        }
+    });
+}
+
+#[test]
 fn a_new_copy_before_or_after_writing_always_wins() {
     with_board(|_| {
         set_plain_text("Original");
