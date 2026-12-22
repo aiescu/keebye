@@ -52,7 +52,7 @@
 //!    tries to build one, and answers [`StreamCheck::NoStream`] if it still
 //!    cannot: the recording is then refused with [`NO_MICROPHONE`] instead
 //!    of starting over a capture that delivers nothing. A late reply also
-//!    stops this take, so a partially captured instruction cannot be sent.
+//!    stops this take.
 //!
 //! ## A start that has to wait
 //!
@@ -64,6 +64,10 @@
 //! [`CONNECTING_AFTER`] is explained in the pill. A gesture that ends first
 //! ends the wait too ([`StreamCheck::Ended`]), and the device stays open for
 //! the next one.
+//!
+//! What was said during the wait is lost. A recording that then begins in the
+//! middle of speech is not complete (`CapturedAudio::check_start`), so an
+//! answer to an agent is not sent without its first words.
 //!
 //! What is still not handled, on purpose rather than by a risky rewrite:
 //!

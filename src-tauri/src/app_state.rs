@@ -318,6 +318,8 @@ struct AppRecorder {
     timed_words: bool,
     history_enabled_at_start: bool,
     loss_events_at_start: u64,
+    /// How long the start of the recording in flight waited for its microphone.
+    waited: Duration,
     /// When the gate was opened for the recording in flight.
     opened_at: Option<Instant>,
 }
@@ -414,8 +416,10 @@ impl AppRecorder {
         }
         #[cfg(target_os = "macos")]
         self.utterance.start_terminal(&self.app);
-        // The first driver open and the device check share one budget. A late
-        // open stays available for retries but cannot authorize a partial take.
+        // The first driver open and the device check share one budget. A
+        // microphone that opens later is kept for the next press. One that
+        // opens in time can have missed the first words: `stop_and_take`
+        // looks whether it did.
         let deadline = Instant::now() + audio::OPEN_PATIENCE;
         if self.warm.is_none() {
             let app = self.app.clone();
@@ -444,7 +448,9 @@ impl AppRecorder {
         // recording must not start: the pill would say "Recording" over a
         // microphone that delivers nothing.
         if let Some(warm) = &mut self.warm {
+            let asked = Instant::now();
             let check = warm.ensure_current(deadline);
+            self.waited = asked.elapsed();
             if matches!(check, Err(_) | Ok(audio::StreamCheck::NoStream)) {
                 // A disconnected capture thread cannot answer future checks.
                 self.warm = None;
@@ -527,6 +533,7 @@ impl Recorder for AppRecorder {
         drop(ring);
         let keep = plan.keep(capture.samples.len());
         capture.samples.truncate(keep);
+        capture.check_start(self.waited);
         capture.open_ms = open_ms;
         capture.chorded = self.gate.chorded();
         capture
@@ -2992,6 +2999,7 @@ fn spawn_session_worker(
                 timed_words: false,
                 history_enabled_at_start: false,
                 loss_events_at_start: 0,
+                waited: Duration::ZERO,
                 opened_at: None,
             };
             let stt = AppStt::new(app.clone(), Arc::clone(&settings), utterance.clone());

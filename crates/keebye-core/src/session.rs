@@ -44,6 +44,8 @@
 //! It runs synchronously: `handle` drives one command to completion. Threading
 //! is a concern of the host, not of this pure machine.
 
+use std::time::Duration;
+
 use crate::ask::{self, Destination, QuestionId};
 use crate::gesture::Gesture;
 use crate::hotkey;
@@ -154,6 +156,12 @@ impl CapturedAudio {
             open_ms: 0,
             chorded: false,
         }
+    }
+
+    /// What was said while the start `waited` for its microphone is missing
+    /// too, although no chunk was dropped. For the finished recording.
+    pub fn check_start(&mut self, waited: Duration) {
+        self.complete &= !segment::missed_the_start(waited, &self.samples);
     }
 }
 
@@ -1024,6 +1032,27 @@ mod tests {
         assert!(!CapturedAudio::take(&mut ring, 0, true).complete);
         ring.push_slice(&[1]);
         assert!(CapturedAudio::take(&mut ring, 1, true).complete);
+    }
+
+    #[test]
+    fn words_said_while_the_microphone_was_opening_are_missing_from_a_recording() {
+        let at_once: Vec<_> = (0..16_000).map(tone).chain((0..8_000).map(hush)).collect();
+        let after_a_moment: Vec<_> = (0..8_000).map(hush).chain((0..16_000).map(tone)).collect();
+        for (said, waited, losses_at_start, complete) in [
+            (&at_once, 600, 0, false),
+            (&after_a_moment, 600, 0, true),
+            // It was already running and also has what came before the press.
+            (&at_once, 2, 0, true),
+            // A chunk was dropped later on. A good start does not repair that.
+            (&after_a_moment, 600, 1, false),
+            (&at_once, 2, 1, false),
+        ] {
+            let mut ring = crate::ring::RingBuffer::new(24_000);
+            ring.push_slice(said);
+            let mut capture = CapturedAudio::take(&mut ring, losses_at_start, true);
+            capture.check_start(Duration::from_millis(waited));
+            assert_eq!(capture.complete, complete, "{waited} ms, {losses_at_start}");
+        }
     }
 
     /// `n` samples well above the silence floor: a capture with sound in it.

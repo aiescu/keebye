@@ -36,6 +36,8 @@
 //! so a level between them earned a tail after release while the same audio
 //! still counted as quiet after the look.
 
+use std::time::Duration;
+
 use crate::vad::rms;
 
 /// Samples per analysis frame: 20 ms at 16 kHz.
@@ -52,6 +54,8 @@ const MIN_FRAMES: usize = 7;
 const PAUSE_RATIO: f32 = 0.08;
 /// Below this speech level the audio is room noise: nothing to decide.
 const SPEECH_FLOOR: f32 = 0.003;
+/// A microphone that is already running answers well within this time.
+const RUNNING: Duration = Duration::from_millis(100);
 
 /// Whether a stretch of audio at loudness `level` is speech, given the level
 /// `speech` sits at in the same recording. Nothing is voiced when `speech`
@@ -345,6 +349,34 @@ pub fn may_hold_a_word(clip: &[i16]) -> bool {
     let quiet = *levels.select_nth_unstable_by(fifth, f32::total_cmp).1;
     let above = levels.iter().filter(|level| **level > 5.0 * quiet).count();
     above >= 8 || has_voice(clip)
+}
+
+/// Whether the first words are missing from a `recording` that `waited` for
+/// its microphone: what was said while the device was opening is lost, and a
+/// voice is under way as the recording begins, for at least 140 ms of the
+/// first 400 ms. A sentence that pauses right there is not noticed.
+///
+/// A voice rises a fifth of the way or more from the quietest tenth of the
+/// recording to its loudest 100 ms. A share of the speech level alone, as in
+/// [`voiced`], is a level that many rooms reach. Everyone who waits for the
+/// microphone and then speaks would seem to have lost something.
+pub fn missed_the_start(waited: Duration, recording: &[i16]) -> bool {
+    if waited <= RUNNING {
+        return false;
+    }
+    let levels: Vec<_> = recording.chunks(FRAME).map(rms).collect();
+    if levels.len() < MIN_FRAMES {
+        return false;
+    }
+    let mut sorted = levels.clone();
+    sorted.sort_unstable_by(f32::total_cmp);
+    let (quiet, loud) = (sorted[sorted.len() / 10], sorted[sorted.len() - 5]);
+    let voice = quiet + (loud - quiet) / 5.0;
+    let begins = levels
+        .iter()
+        .take(QUIET_WINDOW)
+        .map(|&level| level >= voice);
+    loud >= SPEECH_FLOOR && sustained(begins)
 }
 
 /// The longest audio worth transcribing ahead in one go: 30 s. Speech that
@@ -737,6 +769,84 @@ mod tests {
             let word: Vec<i16> = speech(0.3).iter().map(|s| s / divisor).collect();
             let clip = audio(&[fan(0.5), word, fan(0.1)]);
             assert!(may_hold_a_word(&clip), "{divisor}");
+        }
+    }
+
+    // -- a microphone that opened late --------------------------------------
+
+    const OPENED: Duration = Duration::from_millis(600);
+
+    #[test]
+    fn speech_that_is_under_way_when_the_microphone_opens_has_lost_its_start() {
+        let after = |ms| audio(&[pause(ms), speech(0.6), pause(300)]);
+        for ms in [0, 100, 250] {
+            assert!(missed_the_start(OPENED, &after(ms)), "{ms} ms");
+            // A running microphone also has what came before the press.
+            let running = Duration::from_millis(2);
+            assert!(!missed_the_start(running, &after(ms)), "{ms} ms");
+        }
+        for ms in [300, 600] {
+            assert!(!missed_the_start(OPENED, &after(ms)), "{ms} ms");
+        }
+        let click = audio(&[speech(0.05), pause(550), speech(0.6)]);
+        for nothing in [vec![], speech(0.05), pause(900), click] {
+            assert!(!missed_the_start(OPENED, &nothing));
+        }
+    }
+
+    /// The samples of a recording in the app's test folder.
+    fn recorded(wav: &[u8]) -> Vec<i16> {
+        let header = wav.windows(4).position(|name| name == b"data").unwrap() + 8;
+        wav[header..]
+            .chunks_exact(2)
+            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+            .collect()
+    }
+
+    /// The same with a hiss of this loudness (RMS, 0..1) over it.
+    fn with_hiss(clip: &[i16], level: f32) -> Vec<i16> {
+        let mut seed = 9u64;
+        clip.iter()
+            .map(|&sample| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let hiss = (seed >> 40) as f32 / (1u64 << 23) as f32 - 1.0;
+                // Evenly spread values have an RMS of their peak over √3.
+                let hiss = hiss * level * 3f32.sqrt() * 32_768.0;
+                (f32::from(sample) + hiss) as i16
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_recorded_sentence_shows_whether_its_start_is_missing() {
+        // One is close and clear. The other is from a room that is a tenth as
+        // loud as the voice, and starts 740 ms before the first word.
+        let clear = recorded(include_bytes!(
+            "../../../src-tauri/tests/fixtures/harvard_16k.wav"
+        ));
+        let room = recorded(include_bytes!(
+            "../../../src-tauri/tests/fixtures/fleurs-ro-satellite.wav"
+        ));
+        let missed = |clip: &[i16]| missed_the_start(OPENED, clip);
+        // As recorded, and with a hiss at 5 and 10 % of the voice.
+        for part in [0.0, 0.05, 0.1] {
+            let (clear, room) = (with_hiss(&clear, 0.2 * part), with_hiss(&room, 0.04 * part));
+            // Someone who waits for the microphone is quiet for a moment.
+            for ms in (300..=700).step_by(100) {
+                let from = (740 - ms) * 16;
+                assert!(!missed(&room[from..]), "room after {ms} ms, {part}");
+                let before = with_hiss(&vec![0; ms * 16], 0.2 * part);
+                let clear = audio(&[before, clear.clone()]);
+                assert!(!missed(&clear), "clear after {ms} ms, {part}");
+            }
+            for ms in [950, 1_200, 2_000, 2_500, 3_800, 4_500, 5_300, 6_000] {
+                assert!(missed(&room[ms * 16..]), "room from {ms} ms, {part}");
+            }
+            for ms in (0..2_000).step_by(100) {
+                assert!(missed(&clear[ms * 16..]), "clear from {ms} ms, {part}");
+            }
         }
     }
 
