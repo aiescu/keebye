@@ -111,11 +111,11 @@ body[data-collapsed="true"] .nav-badge { position: absolute; top: -1px; right: -
 [role="tabpanel"]:focus { outline: none; }
 [role="tabpanel"]:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }
 [role="tabpanel"] > * { max-width: 880px; }
-/* Opening a page fades it in once; its parts do not arrive one by one. */
+/* A page settles into place once; its parts do not arrive one by one. */
 @media (prefers-reduced-motion: no-preference) {
-  [role="tabpanel"]:not([hidden]) { animation: page-in .22s var(--ease-out) both; }
+  [role="tabpanel"]:not([hidden]) { animation: page-in var(--t-2) var(--ease-out) backwards; }
 }
-@keyframes page-in { from { opacity: 0; } }
+@keyframes page-in { from { opacity: 0; transform: translateY(6px); } }
 .page-head { margin: 12px 0 20px; }
 .page-head h1 { font-size: 30px; line-height: 1.1; margin: 0; }
 .page-head .lede { margin: 6px 0 0; font-size: 13.5px; color: var(--muted); max-width: 62ch; }
