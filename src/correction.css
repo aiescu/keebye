@@ -33,3 +33,5 @@
   .correction-fields { grid-template-columns: 1fr; }
   .correction-actions button { width: 100%; }
 }
+
+@media (prefers-color-scheme: dark) { .correction textarea { background: var(--field); } }

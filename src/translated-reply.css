@@ -54,3 +54,5 @@
   #translated-reply[open] { animation: reply-enter .18s var(--ease-out); }
   @keyframes reply-enter { from { opacity: 0; transform: translateY(6px); } }
 }
+
+@media (prefers-color-scheme: dark) { #translated-reply textarea { background: var(--field); } }
