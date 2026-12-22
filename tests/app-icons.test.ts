@@ -59,7 +59,7 @@ test("app names remain text and unknown names cannot select an external icon", (
 });
 
 test("only the speech illustrations use vector paths in the desktop screens", () => {
-  for (const page of ["settings", "history", "onboarding", "login", "pill"]) {
+  for (const page of ["settings", "history", "onboarding", "login", "pill", "terminals"]) {
     const dom = new DOMParser().parseFromString(readFileSync(page + ".html", "utf8"), "text/html");
     for (const svg of dom.querySelectorAll("svg")) {
       expect(svg.matches("#ob-sky, .example, .draft-path svg")).toBe(true);

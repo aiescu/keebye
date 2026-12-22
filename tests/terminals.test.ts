@@ -1,0 +1,395 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { FakeTerminals } from "./fake-terminals";
+import { made } from "./fake-xterm";
+
+const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: new Map<string, (e: { payload: unknown }) => void>(), emitted: [] as string[], window: {} as Record<string, any>, openUrl: undefined as any }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: (command: string, args: unknown) => new Promise((done, fail) => { try { done(bridge.invoke(command, args)); } catch (e) { fail(e); } }) }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, fn: (e: { payload: unknown }) => void) => { bridge.listeners.set(name, fn); return () => {}; },
+  emit: async (name: string) => { bridge.emitted.push(name); },
+}));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => bridge.window }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: (url: string) => bridge.openUrl(url) }));
+vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("./fake-xterm")).FakeTerm }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+
+let app: FakeTerminals;
+let store: Map<string, string>;
+let dispose: Array<() => void> = [];
+const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
+const panes = () => all(".pane");
+const visible = () => panes().filter(pane => !pane.hidden);
+const labels = () => panes().map(pane => pane.getAttribute("aria-label"));
+const chip = (i = 0) => panes()[i].querySelector(".term-chip")!.textContent;
+const calls = (command: string) => app.called.filter(call => call.command === command).map(call => call.args);
+const settle = async (ms = 0) => { await vi.advanceTimersByTimeAsync(ms); await vi.advanceTimersByTimeAsync(0); };
+const click = async (target: string | HTMLElement) => { (typeof target === "string" ? $(target) : target).click(); await settle(50); };
+const button = (within: ParentNode, name: string) => [...within.querySelectorAll<HTMLElement>("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent) === name || b.textContent === name)!;
+const press = async (key: string, more: KeyboardEventInit = {}) => {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more });
+  (document.activeElement ?? document.body).dispatchEvent(event);
+  await settle(50);
+  return event.defaultPrevented;
+};
+const cmd = (key: string, more: KeyboardEventInit = {}) => press(key, { metaKey: true, code: /\d/.test(key) ? "Digit" + key : "", ...more });
+const type = async (selector: string, value: string) => { const field = $<HTMLInputElement>(selector); field.value = value; field.dispatchEvent(new Event("input", { bubbles: true })); field.dispatchEvent(new Event("change", { bubbles: true })); await settle(); };
+
+async function start(size: [number, number] = [1280, 800]) {
+  [window.innerWidth, window.innerHeight] = size;
+  document.documentElement.innerHTML = readFileSync("terminals.html", "utf8").replace(/^[\s\S]*?<html[^>]*>/, "");
+  vi.resetModules();
+  // Listeners of an earlier page would answer the keys of this one.
+  const added: typeof dispose = [];
+  for (const target of [window, document]) {
+    const add = target.addEventListener.bind(target);
+    vi.spyOn(target, "addEventListener").mockImplementation(((name: string, fn: EventListener, options?: boolean) => { add(name, fn, options); added.push(() => target.removeEventListener(name, fn, options)); }) as never);
+  }
+  dispose = added;
+  await import("../src/terminals");
+  await settle(50);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date(2026, 11, 22, 23, 0) });
+  made.length = 0;
+  store = new Map();
+  bridge.listeners.clear();
+  bridge.emitted.length = 0;
+  bridge.window = { close: vi.fn(async () => {}), minimize: vi.fn(async () => {}), toggleMaximize: vi.fn(async () => {}), isMaximized: vi.fn(async () => false), onResized: vi.fn(async () => () => {}) };
+  bridge.openUrl = vi.fn(async () => {});
+  app = new FakeTerminals((name, payload) => bridge.listeners.get(name)?.({ payload }));
+  bridge.invoke = (command: string, args: unknown) => app.invoke(command, args);
+  vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event("close")); };
+});
+afterEach(() => { for (const undo of dispose) undo(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+test("with nothing open, one click opens the usual agent in the usual project", async () => {
+  await start();
+  expect($("#term-empty").hidden).toBe(false);
+  expect($("#empty-open").textContent).toBe("Open Claude Code in keebye");
+  await click("#empty-open");
+  expect(calls("terminals_open")).toEqual([{ request: { agent: "claude", project: "p1", access: "ask", cols: 80, rows: 24 } }]);
+  expect(labels()).toEqual(["Claude Code in keebye, Ready"]);
+  expect($("#term-empty").hidden).toBe(true);
+  expect(document.activeElement).toBe(made[0].area);
+});
+
+test("without a project the first click asks for a folder, and Cancel opens nothing", async () => {
+  app.projects = [];
+  await start();
+  expect($("#empty-open").textContent).toBe("Choose a folder for Claude Code");
+  await click("#empty-open");
+  expect(calls("terminals_open")).toHaveLength(0);
+  app.picked = { id: "p9", name: "notes", detail: "/Users/ada/notes" };
+  app.projects = [app.picked];
+  await click("#empty-open");
+  expect(calls("terminals_open")[0].request.project).toBe("p9");
+});
+
+test("signed out or without Pro, the page says so and leads back to Keebye", async () => {
+  app.agents = { claude: true, codex: true, blocked: "Terminals need Keebye Pro." };
+  await start();
+  expect($("#empty-text").textContent).toBe("Terminals need Keebye Pro.");
+  await click("#empty-open");
+  expect(bridge.emitted).toEqual(["open-settings"]);
+  app.agents.blocked = null;
+  await click("#empty-more");
+  expect($("#empty-open").textContent).toBe("Open Claude Code in keebye");
+});
+
+test("without an agent a plain shell still opens", async () => {
+  app.agents = { claude: false, codex: false, blocked: null };
+  await start();
+  expect($("#empty-title").textContent).toBe("No coding agent found");
+  await click("#empty-more");
+  expect(calls("terminals_open")[0].request).toMatchObject({ agent: "shell", project: "" });
+  expect(labels()).toEqual(["Shell in Home folder"]);
+  expect(panes()[0].querySelector('[aria-haspopup="dialog"]')).toBeNull();
+});
+
+test("the sheet opens several with a prompt and autonomous mode, and remembers the choices", async () => {
+  await start();
+  await cmd("t");
+  expect($<HTMLDialogElement>("#new-dialog").open).toBe(true);
+  $<HTMLInputElement>('input[value="codex"]').click();
+  $<HTMLInputElement>('input[value="auto"]').click();
+  await type("#new-project", "p2");
+  await type("#new-prompt", "Fix the login test.");
+  $<HTMLInputElement>("#new-plan input[role=switch]").click();
+  await click("#new-another");
+  await click("#new-another");
+  expect($("#new-submit").textContent).toBe("Open 3 terminals");
+  await click("#new-submit");
+  expect(calls("terminals_open").map(c => c.request)).toEqual(Array(3).fill({ agent: "codex", project: "p2", access: "auto", prompt: "Fix the login test.", cols: 80, rows: 24 }));
+  expect(calls("terminals_plan").map(c => c.plan)).toEqual(Array(3).fill({ keepGoing: true, repeat: null }));
+  expect(panes()).toHaveLength(3);
+  expect($<HTMLDialogElement>("#new-dialog").open).toBe(false);
+  await cmd("t");
+  expect($<HTMLInputElement>('input[value="codex"]').checked).toBe(true);
+  expect($<HTMLSelectElement>("#new-project").value).toBe("p2");
+  expect($<HTMLTextAreaElement>("#new-prompt").value).toBe("");
+});
+
+test("an agent that is not installed says so and cannot be chosen", async () => {
+  app.agents.claude = false;
+  await start();
+  await cmd("t");
+  expect($<HTMLInputElement>('input[value="claude"]').disabled).toBe(true);
+  expect($("#new-agents small").textContent).toBe("Not installed");
+  expect($<HTMLInputElement>('input[value="codex"]').checked).toBe(true);
+});
+
+test("when only some open, the sheet stays and says how many", async () => {
+  await start();
+  await cmd("t");
+  await click("#new-another");
+  const open = app.invoke.bind(app);
+  let n = 0;
+  bridge.invoke = (command: string, args: unknown) => { if (command === "terminals_open" && ++n === 2) throw "The folder is gone."; return open(command, args); };
+  await click("#new-submit");
+  expect($("#new-error").textContent).toBe("1 of 2 opened. The folder is gone.");
+  expect($<HTMLDialogElement>("#new-dialog").open).toBe(true);
+  expect(panes()).toHaveLength(1);
+});
+
+test("opening the window again shows running terminals as they were, and says once that they went on", async () => {
+  app.add({ projectName: "keebye" }, "old output\x1b[6n");
+  app.add({ agent: "codex", projectName: "website" });
+  await start();
+  expect(made.map(term => term.written)).toEqual(["old output\x1b[6n", ""]);
+  expect($("#term-notice-text").textContent).toContain("kept running");
+  app.output("t1", "new");
+  expect(made[0].written).toMatch(/new$/);
+  expect(store.get("keebye.terminals.told")).toBe("yes");
+});
+
+test("keys go to the terminal they were typed in", async () => {
+  app.add();
+  app.add();
+  await start();
+  made[1].type!("ls\r");
+  await settle();
+  expect(calls("terminals_input")).toEqual([{ id: "t2", data: "ls\r" }]);
+});
+
+test("the header says who needs a person, and the bar leads there", async () => {
+  for (let i = 0; i < 3; i++) app.add({ projectName: "project " + i });
+  await start();
+  app.phase("t3", { state: "needsYou" });
+  await settle();
+  expect(chip(2)).toBe("Needs you");
+  expect($("#term-needs").textContent).toBe("1 needs you");
+  expect($("#term-announce").textContent).toBe("Claude Code in project 2, Needs you");
+  await click("#term-needs");
+  expect(document.activeElement).toBe(made[2].area);
+  app.phase("t3", { state: "off" });
+  await settle();
+  expect($("#term-needs").hidden).toBe(true);
+});
+
+test("output that goes on counts as work, and quiet after it as finished", async () => {
+  app.add();
+  await start();
+  for (let i = 0; i < 4; i++) { app.output("t1", "."); await settle(700); }
+  await settle(1000);
+  expect(chip()).toBe("Working");
+  expect($("#term-summary").textContent).toBe("1 working");
+  await settle(5000);
+  expect(chip()).toBe("Finished");
+});
+
+test("the app hears which terminal has the keyboard", async () => {
+  app.add();
+  app.add();
+  await start();
+  await cmd("2");
+  expect(calls("terminals_focus").at(-1)).toEqual({ id: "t2" });
+  $("#new-open").focus();
+  await settle();
+  expect(calls("terminals_focus").at(-1)).toEqual({ id: null });
+});
+
+test("Cmd and Shift with an arrow moves between panes, and F6 leads out of a terminal", async () => {
+  for (let i = 0; i < 4; i++) app.add();
+  await start();
+  await cmd("1");
+  await cmd("ArrowRight", { shiftKey: true });
+  expect(document.activeElement).toBe(made[1].area);
+  await cmd("ArrowDown", { shiftKey: true });
+  expect(document.activeElement).toBe(made[3].area);
+  await press("F6");
+  expect(panes()[3].querySelector(".pane-head")!.contains(document.activeElement)).toBe(true);
+  await press("F6");
+  expect(document.activeElement).toBe($("#new-open"));
+  await press("F6");
+  expect(document.activeElement).toBe(made[3].area);
+  expect(await press("ArrowRight")).toBe(false);
+});
+
+test("enlarge shows one pane and a strip to the others, and goes back", async () => {
+  for (let i = 0; i < 5; i++) app.add({ projectName: "p" + i });
+  await start();
+  expect(visible()).toHaveLength(5);
+  expect($(".pane-spare")).not.toBeNull();
+  await cmd("2");
+  await cmd("Enter", { shiftKey: true });
+  expect(visible()).toEqual([panes()[1]]);
+  expect(all(".term-tab")).toHaveLength(5);
+  await click(all(".term-tab")[4]);
+  expect(visible()).toEqual([panes()[4]]);
+  await cmd("Enter", { shiftKey: true });
+  expect(visible()).toHaveLength(5);
+  expect($("#term-strip").hidden).toBe(true);
+});
+
+test("a layout can be chosen, and a small window shows one at a time whatever was chosen", async () => {
+  for (let i = 0; i < 5; i++) app.add();
+  await start();
+  await click(button($("#term-layout"), "Show 2 at once"));
+  expect(visible()).toHaveLength(2);
+  window.innerWidth = 460;
+  window.dispatchEvent(new Event("resize"));
+  await settle(50);
+  expect(visible()).toHaveLength(1);
+  expect($("#term-layout").hidden).toBe(true);
+});
+
+test("a running terminal is closed only after a second click, an ended one at once", async () => {
+  app.add();
+  app.add();
+  await start();
+  await click(button(panes()[0], "Close terminal"));
+  expect(calls("terminals_close")).toHaveLength(0);
+  expect(document.activeElement!.textContent).toBe("Keep it");
+  await click(button(panes()[0], "Keep it"));
+  expect(panes()).toHaveLength(2);
+  await click(button(panes()[0], "Close terminal"));
+  await click(button(panes()[0], "End terminal"));
+  expect(calls("terminals_close")).toEqual([{ id: "t1" }]);
+  app.exit("t2", 1);
+  await settle();
+  expect(panes()[0].querySelector(".pane-ended")!.textContent).toContain("has ended with code 1");
+  await click(button(panes()[0], "Remove"));
+  expect(panes()).toHaveLength(0);
+  expect($("#term-empty").hidden).toBe(false);
+});
+
+test("an ended terminal starts again on an empty screen", async () => {
+  app.add({}, "old");
+  await start();
+  app.exit("t1", 0);
+  await settle();
+  await click(button(panes()[0], "Start again"));
+  expect(calls("terminals_restart")).toEqual([{ id: "t1", cols: 80, rows: 24 }]);
+  expect(panes()[0].querySelector(".pane-ended")).toBeNull();
+});
+
+test("autonomous mode is switched on in the pane and repeats the last prompt", async () => {
+  app.add({ prompt: "Run the tests." });
+  await start();
+  await click(panes()[0].querySelector<HTMLElement>('[aria-haspopup="dialog"]')!);
+  const [going, again] = all(".plan-panel input[role=switch]");
+  await click(going);
+  await click(again);
+  expect(calls("terminals_plan").at(-1)).toEqual({ id: "t1", plan: { keepGoing: true, repeat: { prompt: "Run the tests.", times: 3 } } });
+  expect(panes()[0].querySelector("[data-on]")).not.toBeNull();
+  await press("Escape");
+  expect($(".plan-panel")).toBeNull();
+});
+
+test("at the limit the panel shows the time, continues now, or hands over to the other agent for review", async () => {
+  const until = new Date(2026, 11, 23, 3, 45).getTime() / 1000;
+  app.add({ prompt: "Fix the parser.", access: "auto", projectName: "website", project: "/Users/ada/work/website" });
+  await start();
+  app.phase("t1", { state: "waiting", until }, { at: Date.now(), what: "limit", until });
+  await settle();
+  expect(chip()).toMatch(/^Waiting until 3:45/);
+  await click(panes()[0].querySelector<HTMLElement>(".term-chip")!);
+  expect($(".plan-log").textContent).toContain("Reached the usage limit");
+  await click(button($(".plan-panel"), "Continue now"));
+  expect(calls("terminals_send")[0].ids).toEqual(["t1"]);
+  await click(button($(".plan-panel"), "Continue with Codex"));
+  expect($(".plan-panel")).toBeNull();
+  expect($<HTMLDialogElement>("#new-dialog").open).toBe(true);
+  expect(calls("terminals_open")).toHaveLength(0);
+  expect($<HTMLInputElement>('input[value="codex"]').checked).toBe(true);
+  expect($<HTMLInputElement>('input[value="auto"]').checked).toBe(true);
+  expect($<HTMLSelectElement>("#new-project").value).toBe("p2");
+  expect($<HTMLTextAreaElement>("#new-prompt").value).toMatch(/^Fix the parser\.\n\nAnother agent worked on this/);
+});
+
+test("a hand-over is offered only when the other agent is installed, and never guesses a folder", async () => {
+  app.add({ project: "/Users/ada/gone" });
+  app.agents.codex = false;
+  await start();
+  app.phase("t1", { state: "waiting", until: null });
+  await settle();
+  await click(panes()[0].querySelector<HTMLElement>(".term-chip")!);
+  expect(button($(".plan-panel"), "Continue with Codex")).toBeUndefined();
+  await press("Escape");
+  app.agents.codex = true;
+  window.dispatchEvent(new Event("focus"));
+  await settle(50);
+  await click(panes()[0].querySelector<HTMLElement>(".term-chip")!);
+  await click(button($(".plan-panel"), "Continue with Codex"));
+  expect($<HTMLSelectElement>("#new-project").value).toBe("");
+  expect($<HTMLButtonElement>("#new-submit").disabled).toBe(true);
+});
+
+test("send to several says who was skipped and why", async () => {
+  for (const projectName of ["one", "two", "three", "four"]) app.add({ projectName });
+  app.add({ agent: "shell", projectName: "" });
+  app.phase("t2", { state: "needsYou" });
+  app.exit("t3", 0);
+  app.drafting.add("t4");
+  await start();
+  await click("#send-open");
+  expect(all(".send-row small").map(note => note.textContent)).toEqual(["", "Needs an answer first", "Ended", ""]);
+  await type("#send-text", "Run the tests.");
+  expect($("#send-submit").textContent).toBe("Send to 2");
+  await click("#send-submit");
+  expect(calls("terminals_send")).toEqual([{ ids: ["t1", "t4"], text: "Run the tests." }]);
+  expect($("#send-result").textContent).toBe("Sent to 1 agent. Claude Code in four was skipped: it has half-typed text.");
+});
+
+test("closing the window tells once that the terminals go on", async () => {
+  app.add();
+  await start();
+  store.delete("keebye.terminals.told");
+  await click("#window-close");
+  expect($<HTMLDialogElement>("#leave-dialog").open).toBe(true);
+  expect(bridge.window.close).not.toHaveBeenCalled();
+  await click("#leave-submit");
+  expect(bridge.window.close).toHaveBeenCalledTimes(1);
+  $<HTMLDialogElement>("#leave-dialog").close();
+  await click("#window-close");
+  expect(bridge.window.close).toHaveBeenCalledTimes(2);
+});
+
+test("nine is the most, and the page says so instead of failing", async () => {
+  for (let i = 0; i < 9; i++) app.add();
+  await start();
+  expect(visible()).toHaveLength(9);
+  expect($<HTMLButtonElement>("#new-open").disabled).toBe(true);
+  expect($(".pane-spare")).toBeNull();
+  await cmd("t");
+  expect($<HTMLDialogElement>("#new-dialog").open).toBe(false);
+});
+
+test("every control has a name and a longer text to point at", async () => {
+  app.add();
+  app.add();
+  await start();
+  for (const control of all("button").filter(b => !b.closest("[hidden]"))) {
+    expect(control.getAttribute("aria-label") || control.textContent!.trim(), control.outerHTML).toBeTruthy();
+    if (!control.textContent!.trim()) expect(control.dataset.tip, control.outerHTML).toBeTruthy();
+  }
+});

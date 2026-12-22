@@ -18,6 +18,7 @@ export default defineConfig(async () => ({
         settings: fileURLToPath(new URL("./settings.html", import.meta.url)),
         onboarding: fileURLToPath(new URL("./onboarding.html", import.meta.url)),
         history: fileURLToPath(new URL("./history.html", import.meta.url)),
+        terminals: fileURLToPath(new URL("./terminals.html", import.meta.url)),
         login: fileURLToPath(new URL("./login.html", import.meta.url)),
       },
     },
