@@ -63,6 +63,25 @@ if (Get-Command cl -ErrorAction SilentlyContinue) {
   Warn "cl.exe not on PATH. Ensure Visual Studio Build Tools with the 'Desktop development with C++' workload (MSVC + Windows SDK) is installed. Running from a 'Developer PowerShell for VS' avoids PATH surprises."
 }
 
+# Windows does not include Microsoft's C++ runtime, and the app cannot start
+# without it. Ship the release copies that Visual Studio offers for
+# redistribution, never its debug_nonredist folder or a copy from System32.
+$runtime = @("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+$redist = $null
+$vswhere = Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) "Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path -LiteralPath $vswhere) {
+  $redist = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll' |
+    Get-Item |
+    Sort-Object { [version]$_.Directory.Parent.Parent.Name } |
+    Select-Object -Last 1 -ExpandProperty DirectoryName
+}
+foreach ($name in $runtime) {
+  if (!$redist -or !(Test-Path -LiteralPath (Join-Path $redist $name) -PathType Leaf)) {
+    Fail "$name not found in Visual Studio's redistributable files. Add the C++ redistributable update (Microsoft.VisualStudio.Component.VC.Redist.14.Latest) in the Visual Studio Installer."
+  }
+}
+Ok "Visual C++ runtime -> $redist"
+
 # Confirm the MSVC Rust target is installed.
 $targets = (rustup target list --installed) 2>$null
 if ($targets -match 'x86_64-pc-windows-msvc') {
@@ -106,8 +125,11 @@ foreach ($name in @("onnxruntime.dll", "onnxruntime_providers_shared.dll", "Dire
     Ok "Including $name"
   }
 }
-$bundle = @{createUpdaterArtifacts = $false}
-if ($resources.Count) { $bundle.resources = $resources }
+foreach ($name in $runtime) {
+  $resources[(Join-Path $redist $name).Replace('\', '/')] = $name
+  Ok "Including $name"
+}
+$bundle = @{createUpdaterArtifacts = $false; resources = $resources}
 $config = Join-Path $output "keebye-unsigned-bundle.json"
 [IO.File]::WriteAllText($config, (@{bundle = $bundle} | ConvertTo-Json -Depth 5))
 Section "Creating NSIS and MSI installers"

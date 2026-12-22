@@ -42,6 +42,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Microsoft Visual C++ runtime
+
+- Used in: the Windows installers, which place `msvcp140.dll`,
+  `msvcp140_1.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` beside
+  `keebye.exe`.
+- The files come unmodified from the redistributable folder of Visual Studio on
+  the build machine. Copyright Microsoft Corporation. Microsoft lists them as
+  [distributable code](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).
+
 ## Desktop app and control icons
 
 Keebye packages icons locally under `public/icons`. Product icons identify

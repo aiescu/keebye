@@ -43,6 +43,20 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect packaged Windows client.' }
 $dependencies | Where-Object { $_ -match '\.dll\s*$' } | ForEach-Object { Write-Host "Application dependency $($_.Trim())" }
 $debugRuntime = $dependencies -match '(?i)\b(?:ucrtbased|vcruntime\d+(?:_\d+)?d|msvcp\d+d)\.dll\b'
 
+# This runner has Visual Studio and with it the C++ runtime. A user's PC may
+# not. Every copy that the app or a DLL beside it imports has to be packaged.
+$packaged = @(Get-ChildItem $binary.DirectoryName -File | Where-Object { $_.Extension -in '.exe', '.dll' })
+foreach ($file in $packaged) {
+  $imports = & $tool /nologo /dependents $file.FullName
+  if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $($file.Name)." }
+  $needed = @($imports | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(?:msvcp|vcruntime|concrt)\d\w*\.dll$' })
+  foreach ($name in $needed) {
+    if (!(Test-Path -LiteralPath (Join-Path $binary.DirectoryName $name)) -or $archive -notmatch [regex]::Escape($name)) {
+      throw "$($file.Name) needs $name, which is missing from the packaged app."
+    }
+  }
+}
+
 # The test step adds debug/ to PATH for Cargo tests. A user won't have it.
 $env:PATH = ($env:PATH.Split(';') | Where-Object { $_ -notlike "$target\*" }) -join ';'
 
