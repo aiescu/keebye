@@ -360,6 +360,28 @@ mod tests {
     }
 
     #[test]
+    fn a_long_pause_does_not_lose_the_dictation() {
+        use super::super::parts::takes;
+        let text = |part: &[i16]| {
+            let words: Vec<_> = takes::heard(part).into_iter().map(|(w, _)| w).collect();
+            words.join(" ")
+        };
+        for translating in [false, true] {
+            for (name, pcm, expected) in takes::with_pauses() {
+                let out = transcribe_parts(&pcm, translating, |p| Ok(text(p)));
+                assert_eq!(out.expect(name), expected, "{name}, {translating}");
+            }
+            let quiet = transcribe_parts(&takes::room(100.0), translating, |_| Ok(String::new()));
+            assert_eq!(quiet.unwrap(), "");
+            for level in [1.0, 0.35, 0.15] {
+                let pcm = takes::with_quieter_speaker(level);
+                let out = transcribe_parts(&pcm, translating, |p| Ok(text(p)));
+                assert!(out.is_err(), "{level}: {out:?}");
+            }
+        }
+    }
+
+    #[test]
     fn interrupted_decoding_shows_a_retry_without_disclosing_a_prefix_or_runtime_details() {
         let pcm = vec![5200; PART_LIMIT + SECOND];
         for translating in [false, true] {

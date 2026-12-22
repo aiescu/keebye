@@ -299,6 +299,40 @@ pub fn quiet_after(audio: &[i16], from: usize) -> bool {
     !quiet_speech_with_reference(&levels, reference)
 }
 
+/// Whether a `part` that an engine found no words in was spoken, judged
+/// against the whole `recording`: sound at the level of the speech in it for
+/// at least 140 ms within 400 ms. A pause that only holds the room does not.
+///
+/// The speech level is the one the loudest second reaches. A percentile sinks
+/// into the room noise when someone speaks briefly and leaves a long recording
+/// running, and the noise would then be compared with itself. The same goes
+/// for a single word, so when less than a second stands out from the room,
+/// the middle level of what does is used.
+pub fn holds_speech(part: &[i16], recording: &[i16]) -> bool {
+    const SECOND: usize = 16_000 / FRAME;
+    let mut levels: Vec<_> = recording.chunks(FRAME).map(rms).collect();
+    if levels.is_empty() {
+        return false;
+    }
+    let room = quiet_threshold(lower_quartile(&mut levels));
+    levels.sort_unstable_by(|a, b| b.total_cmp(a));
+    let heard = levels.partition_point(|level| *level >= room);
+    let speech = if (MIN_FRAMES..SECOND).contains(&heard) {
+        levels[heard / 2]
+    } else {
+        levels[SECOND.min(levels.len()) - 1]
+    };
+    sustained(part.chunks(FRAME).map(|frame| voiced(rms(frame), speech)))
+}
+
+/// Whether a voice stands out from the room noise anywhere in `audio`. A
+/// steady fan never does, and typing does not repeat itself like a voice.
+pub fn has_voice(audio: &[i16]) -> bool {
+    let mut levels: Vec<_> = audio.chunks(FRAME).map(rms).collect();
+    !levels.is_empty()
+        && speech_offset(audio, true, quiet_threshold(lower_quartile(&mut levels))).is_some()
+}
+
 /// The longest audio worth transcribing ahead in one go: 30 s. Speech that
 /// runs longer without a closed sentence is left to the pass at release.
 pub const MAX_PART: usize = 16_000 * 30;
@@ -605,6 +639,74 @@ mod tests {
     #[test]
     fn quiet_after_refuses_to_judge_audio_without_speech() {
         assert!(!quiet_after(&pause(3_000), 16_000));
+    }
+
+    // -- a part without words ----------------------------------------------
+
+    /// Steady noise that is loud enough to pass for speech on its own.
+    fn fan(seconds: f32) -> Vec<i16> {
+        (0..(16_000.0 * seconds) as usize)
+            .map(|n| if n % 2 == 0 { 240 } else { -240 })
+            .collect()
+    }
+
+    #[test]
+    fn a_pause_holds_no_speech_however_briefly_someone_spoke() {
+        for seconds in [0.2, 0.9, 5.0, 60.0] {
+            let recording = audio(&[speech(seconds), fan(100.0)]);
+            assert!(!holds_speech(&fan(20.0), &recording), "{seconds}");
+            assert!(holds_speech(&recording[..30 * 16_000], &recording));
+        }
+    }
+
+    #[test]
+    fn a_quieter_voice_is_never_taken_for_the_room() {
+        for divisor in [1, 3, 7, 12] {
+            let quieter: Vec<i16> = speech(20.0).iter().map(|s| s / divisor).collect();
+            for loud in [0.2, 5.0] {
+                let recording = audio(&[speech(loud), fan(30.0), quieter.clone()]);
+                assert!(holds_speech(&quieter, &recording), "{divisor} {loud}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_knock_in_a_pause_is_not_speech_but_a_short_word_is() {
+        let recording = audio(&[speech(5.0), fan(60.0)]);
+        let with = |seconds| audio(&[fan(10.0), speech(seconds), fan(10.0)]);
+        assert!(!holds_speech(&with(0.1), &recording));
+        assert!(holds_speech(&with(0.2), &recording));
+        // One loud knock does not make the speech look like the room either.
+        let knock: Vec<i16> = speech(0.3).iter().map(|s| s * 5).collect();
+        let recording = audio(&[knock, speech(5.0), fan(60.0)]);
+        assert!(holds_speech(&speech(20.0), &recording));
+    }
+
+    #[test]
+    fn a_recording_at_one_level_gives_no_reason_to_skip_any_of_it() {
+        assert!(holds_speech(&speech(20.0), &speech(70.0)));
+        assert!(holds_speech(&fan(20.0), &fan(70.0)));
+        // Below the level any speech has, there is nothing to miss.
+        assert!(!holds_speech(&pause(20_000), &pause(70_000)));
+        assert!(!holds_speech(&[], &[]));
+    }
+
+    #[test]
+    fn a_voice_is_told_from_a_steady_or_clattering_room() {
+        let mut typing = fan(60.0);
+        let mut seed = 9u64;
+        for key in 0..200 {
+            for sample in &mut typing[key * 4_000..][..1_600] {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                *sample = ((seed >> 33) % 8_001) as i16 - 4_000;
+            }
+        }
+        for silent in [vec![], vec![0; 160_000], fan(60.0), typing] {
+            assert!(!has_voice(&silent));
+        }
+        assert!(has_voice(&audio(&[fan(60.0), speech(0.4), fan(10.0)])));
     }
 
     // -- what to keep -------------------------------------------------------

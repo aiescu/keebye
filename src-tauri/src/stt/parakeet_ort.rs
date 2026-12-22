@@ -41,7 +41,10 @@ use std::sync::{Arc, Mutex};
 
 use super::parakeet_tdt::TdtParakeet;
 use anyhow::Context;
-use keebye_core::{segment::Word, vad};
+use keebye_core::{
+    segment::{self, Word},
+    vad,
+};
 
 use super::{parts, tdt::TimedWord, trim, SttEngine};
 use crate::model_fetch::Precision;
@@ -163,8 +166,10 @@ fn timed_parts(
         let start = offset + range.start;
         let words = decode(&part[range])?;
         anyhow::ensure!(
-            pcm.len() <= parts::LIMIT || words.iter().any(|w| !w.text.trim().is_empty()),
-            "Parakeet missed part of the recording. Try shorter sections."
+            pcm.len() <= parts::LIMIT
+                || words.iter().any(|w| !w.text.trim().is_empty())
+                || !segment::holds_speech(part, pcm),
+            parts::missed("Parakeet")
         );
         // Model padding can put a timestamp outside the part. Keep all
         // positions in the original sample coordinates, even across gaps.
@@ -315,5 +320,67 @@ mod tests {
         })
         .is_err());
         assert!(timed_parts(&pcm, |_| Ok(vec![]), false).is_err());
+    }
+
+    fn timed(part: &[i16]) -> Vec<TimedWord> {
+        parts::takes::heard(part)
+            .into_iter()
+            .map(|(word, at)| TimedWord {
+                text: word.into(),
+                start: at as f32 / SECOND as f32,
+                end: (at + SECOND) as f32 / SECOND as f32,
+            })
+            .collect()
+    }
+
+    fn text(part: &[i16]) -> String {
+        timed(part)
+            .into_iter()
+            .map(|w| w.text)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn a_long_pause_does_not_lose_the_dictation() {
+        for (name, pcm, expected) in parts::takes::with_pauses() {
+            let out = parts::transcribe("Parakeet", &pcm, quiet_boundary, |p| Ok(text(p)));
+            assert_eq!(out.expect(name), expected, "{name}");
+
+            let words = timed_parts(&pcm, |p| Ok(timed(p)), false).expect(name);
+            assert_eq!(segment::text(&words), expected, "{name}");
+            // Positions still refer to the original recording.
+            for word in &words {
+                let start = parts::takes::heard(&pcm)
+                    .into_iter()
+                    .find(|(w, _)| *w == word.text)
+                    .unwrap()
+                    .1;
+                assert!(word.start.abs_diff(start) <= 1, "{name}: {word:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_spoken_part_without_words_fails_however_quiet_it_is() {
+        for level in [1.0, 0.35, 0.15] {
+            let pcm = parts::takes::with_quieter_speaker(level);
+            let out = parts::transcribe("Parakeet", &pcm, quiet_boundary, |p| Ok(text(p)));
+            assert!(out.is_err(), "{level}: {out:?}");
+            let words = timed_parts(&pcm, |p| Ok(timed(p)), false);
+            assert!(words.is_err(), "{level}: {words:?}");
+        }
+    }
+
+    #[test]
+    fn no_words_in_a_quiet_room_is_not_an_engine_failure() {
+        let nothing =
+            |pcm: &[i16]| parts::transcribe("Parakeet", pcm, quiet_boundary, |_| Ok(String::new()));
+        // The session answers an empty text with "No words recognised".
+        assert_eq!(nothing(&parts::takes::room(100.0)).unwrap(), "");
+        // A voice that no part gave words for was missed. Sentences kept
+        // earlier in the recording must not pass for all of it.
+        let voice = [parts::takes::voice(2_000, 3.0), parts::takes::room(100.0)].concat();
+        assert!(nothing(&voice).is_err());
     }
 }

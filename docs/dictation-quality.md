@@ -200,9 +200,10 @@ for official metrics.
 
 Keebye keeps a recording of up to 45 seconds together. Longer recordings
 are split near quiet points with separate rules for [Parakeet](../src-tauri/src/stt/parakeet_ort.rs)
-and [Canary](../src-tauri/src/stt/canary.rs). If a voiced part returns no
-words, Keebye stops instead of treating the remaining pieces as a complete
-instruction. A recognizer can still skip words within an individual part.
+and [Canary](../src-tauri/src/stt/canary.rs). A part that only holds a pause
+has no words and is left out. If a part with sound at the level of the speech
+returns no words, Keebye stops instead of treating the remaining pieces as a
+complete instruction. A recognizer can still skip words within an individual part.
 
 For a stress test we joined read-speech recordings with 200 ms gaps.
 Each row covers four composites, two each in English and Romanian.
