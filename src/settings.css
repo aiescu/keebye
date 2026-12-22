@@ -226,19 +226,14 @@ input.switch:disabled { opacity: .4; cursor: default; }
   #home-speech:is(:hover, :focus-visible) .glyph:last-child { transform: translateX(2px); }
 }
 
-.today-stats { overflow: hidden; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); }
-.today-stat { padding: 11px 16px 12px; min-width: 0; border-radius: var(--radius-lg); }
-.today-stat + .today-stat { border-left: 1px solid var(--hairline); border-radius: 0; }
-.today-stat:last-child { border-radius: 0 var(--radius-lg) var(--radius-lg) 0; }
-.today-stat dt { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 540; }
-.today-stat dt .glyph { width: 15px; height: 15px; flex: none; color: var(--accent); }
-.today-stat dd { margin: 2px 0 0; text-wrap: balance; overflow-wrap: anywhere; }
-.today-value { font: 660 26px/1.15 var(--font-display); letter-spacing: -.035em; font-variant-numeric: lining-nums tabular-nums; color: var(--ink); }
-.today-unit { color: var(--faint); font-size: 12px; }
-
 .home-grid { display: flex; flex-direction: column; gap: 16px; }
-.today-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 0 8px 2px; }
+.today-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; padding: 0 0 8px 2px; }
 .today-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.today-head button { margin-left: auto; }
+.today-stats { flex: 1 1 260px; display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 0; font-size: 13px; }
+.today-stat { display: flex; flex-direction: row-reverse; gap: 4px; }
+.today-stat dt { color: var(--muted); }
+.today-stat dd { margin: 0; font-weight: 650; font-variant-numeric: lining-nums tabular-nums; }
 .today-card { border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); overflow: hidden; }
 /* All rows share these columns, so the words line up in any clock format. */
 .recent-list { --row: color-mix(in srgb, var(--card), var(--ink) 4%); display: grid; grid-template-columns: auto 20px minmax(0, 1fr); column-gap: 12px; margin: 0; padding: 0; list-style: none; }
@@ -705,12 +700,6 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 .statusbar button { min-height: 26px; padding: 2px 10px; border-radius: 999px; font-size: 12px; }
 
 /* --- Narrow windows ----------------------------------------------------------- */
-@media (min-width: 701px) and (max-width: 930px) {
-  .today-stats { grid-template-columns: 1fr 1fr 1.1fr 1.25fr; }
-  .today-stat { padding-inline: clamp(8px, 3vw - 13px, 14px); }
-  .today-stat dt .glyph { display: none; }
-  .today-value { font-size: clamp(20px, 3vw, 26px); }
-}
 @media (max-width: 860px) {
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .talk-hint { padding: 14px; }
@@ -726,9 +715,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 }
 @media (max-width: 700px) {
   .talk-hint { align-self: start; }
-  .today-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .today-stat:nth-child(3) { border-left: 0; }
-  .today-stat:nth-child(n + 3) { border-top: 1px solid var(--hairline); border-top-right-radius: 0; }
+  .today-stats { order: 1; flex-basis: 100%; }
   #sidebar-toggle { display: none; }
   .page { --gutter: 16px; }
   body[data-collapsed="true"] .tabs { margin-top: 0; }
@@ -749,8 +736,6 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 }
 @media (max-width: 420px) {
   .home-head { padding: 12px; }
-  .today-stat { padding-inline: 8px; }
-  .today-value { font-size: clamp(18px, 5.75vw, 24px); }
   #home-factory-keys { flex-wrap: wrap; }
 }
 .group-list.dev-block > * { border-top: 0; }

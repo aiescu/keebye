@@ -320,6 +320,27 @@ test("Home shows today's words, dictations, pace and time saved from the local c
   expect(el("home-saved").textContent).toBe("22 min");
 });
 
+test("the day's numbers read as words beside Today and stay away when there is nothing to count", async () => {
+  const stats = (words: number, dictations: number, wpm: number | null) => () => ({ words_total: words, dictations_total: dictations, wpm,
+    streak_current: 1, streak_longest: 1, days: [{ date: todayKey(), words, dictations }] });
+  replies.insights_stats = stats(1, 1, null);
+  replies.history_list = () => [{ id: 1, text: "Yes", created_at: Date.now() }];
+  await boot();
+  const line = document.querySelector<HTMLElement>(".today-head .today-stats")!;
+  const read = () => [...line.querySelectorAll<HTMLElement>(".today-stat:not([hidden])")]
+    .map(part => part.querySelector("dd")!.textContent + " " + part.querySelector("dt")!.textContent);
+  // Without measured speech there is no pace, so no dash stands in for one.
+  await vi.waitFor(() => expect(read()).toEqual(["1 word", "1 dictation"]));
+  expect(line.hidden).toBe(false);
+  replies.insights_stats = stats(1200, 24, 150);
+  events["history-updated"]({ payload: null });
+  await vi.waitFor(() => expect(read()).toEqual([(1200).toLocaleString() + " words", "24 dictations", "150 wpm", "22 min saved"]));
+  replies.insights_stats = stats(0, 0, 150);
+  replies.history_list = () => [];
+  events["history-updated"]({ payload: null }); await settle();
+  expect(line.hidden).toBe(true);
+});
+
 test("Home counts today from the recent list when the insights command is missing", async () => {
   const now = Date.now();
   replies.history_list = () => [

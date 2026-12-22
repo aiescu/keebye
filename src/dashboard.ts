@@ -301,6 +301,7 @@ export function formatSaved(minutes: number): string {
 const todayTargets = new WeakMap<HTMLElement, number>();
 function updateTotal(id: string, value: number | null, format = (n: number) => n.toLocaleString()): void {
   const node = byId(id);
+  node.closest<HTMLElement>(".today-stat")!.hidden = value === null;
   if (value === null) {
     todayTargets.delete(node);
     countUp(node, 0, () => "—");
@@ -309,10 +310,11 @@ function updateTotal(id: string, value: number | null, format = (n: number) => n
   const previous = todayTargets.get(node);
   if (previous === value) return;
   todayTargets.set(node, value);
-  const start = Math.round(previous ?? 0);
+  // The first reading appears as it is. Only what a new dictation adds counts up.
+  const start = Math.round(previous ?? value);
   const change = Math.round(value) - start;
   // Keep the exact final value so a fraction of a minute stays “<1 min”.
-  countUp(node, change, n => format(n === change ? value : start + n), previous === undefined ? 650 : 300);
+  countUp(node, change, n => format(n === change ? value : start + n), 300);
 }
 
 let today: TodayStats | null = null;
@@ -321,9 +323,15 @@ let historyPaused = false;
 function renderToday(): void {
   // The totals come from History. While it is paused, no rows means unknown, not zero.
   const counted = historyPaused && today?.dictations === 0 ? null : today;
-  updateTotal("home-words", counted?.words ?? null);
-  updateTotal("home-dictations", counted?.dictations ?? null);
-  byId("home-wpm").textContent = today?.wpm?.toLocaleString() ?? "—";
+  // An empty day is described by the list. A line of zeros would add nothing.
+  byId("home-stats").hidden = !today?.dictations;
+  const count = (id: string, value: number | undefined, one: string) => {
+    updateTotal(id, value ?? null);
+    byId(id).previousElementSibling!.textContent = value === 1 ? one : one + "s";
+  };
+  count("home-words", counted?.words, "word");
+  count("home-dictations", counted?.dictations, "dictation");
+  updateTotal("home-wpm", today?.wpm ?? null);
   updateTotal("home-saved", counted?.savedMinutes ?? null, formatSaved);
 }
 

@@ -70,15 +70,18 @@
               <span class="glyph g-keyboard-arrow-right" aria-hidden="true"></span>
             </button>
           </header>
-          <dl class="today-stats" aria-label="Today so far">
-            <div class="today-stat spot"><dt><span class="glyph g-notes" aria-hidden="true"></span>Words today</dt><dd id="home-words" class="today-value">—</dd></div>
-            <div class="today-stat spot"><dt><span class="glyph g-graphic-eq" aria-hidden="true"></span>Dictations</dt><dd id="home-dictations" class="today-value">—</dd></div>
-            <div class="today-stat spot"><dt><span class="glyph g-speed" aria-hidden="true"></span>Speaking pace</dt><dd><span id="home-wpm" class="today-value">—</span> <span class="today-unit">wpm</span></dd></div>
-            <div class="today-stat spot" title="Compared with typing at 40 words per minute"><dt><span class="glyph g-schedule" aria-hidden="true"></span>Time saved</dt><dd id="home-saved" class="today-value">—</dd></div>
-          </dl>
           <div class="home-grid">
             <section class="today" aria-labelledby="home-today-title">
-              <div class="today-head"><h2 id="home-today-title">Today</h2><button type="button" id="home-history" class="quiet">View all</button></div>
+              <div class="today-head">
+                <h2 id="home-today-title">Today</h2>
+                <dl id="home-stats" class="today-stats" aria-label="Today so far" hidden>
+                  <div class="today-stat"><dt>words</dt><dd id="home-words">—</dd></div>
+                  <div class="today-stat"><dt>dictations</dt><dd id="home-dictations">—</dd></div>
+                  <div class="today-stat" title="Your average speaking pace, in words per minute"><dt>wpm</dt><dd id="home-wpm">—</dd></div>
+                  <div class="today-stat" title="Compared with typing at 40 words per minute"><dt>saved</dt><dd id="home-saved">—</dd></div>
+                </dl>
+                <button type="button" id="home-history" class="quiet">View all</button>
+              </div>
               <div class="today-card">
                 <ul id="home-recent" class="recent-list"></ul>
                 <p id="home-history-message" class="recent-empty" data-kind="loading">Loading today’s dictations…</p>
