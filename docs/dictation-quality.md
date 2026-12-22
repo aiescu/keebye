@@ -23,10 +23,32 @@ or choose any of the 25 spoken languages. The next recording uses the new
 choice without reloading Canary. Choosing English or another engine clears
 translation.
 
+To move between two languages, use **Switch to…** at the top of the
+Canary menu. It remembers the previous spoken language and its output.
+For example, after Romanian translation and then English dictation, choose
+**Switch to Romanian → English** to translate again. Choose **Switch to
+English dictation** to go back. Picking Romanian from the regular list
+while dictating in English keeps translation off. Both choices keep
+your current Canary version.
+
 If access lapses during translation, the preference stays saved and dictation
 pauses. Restore access or choose Parakeet in **Settings → Speech** for ordinary
 dictation. Check numbers, names and dates before sending a translation.
-Translated text skips commands, snippets and automatic rewrites.
+Translated text skips commands, snippets and automatic rewrites. If the
+recorder reports lost audio, Keebye withholds the translation and asks
+you to repeat it. A dropped word can reverse an instruction.
+
+## Check the installed speech files
+
+If a downloaded engine stops working, open **Settings → Speech** and
+select **Check files**. Keebye reads the local files and checks them
+against the published model checksums. This takes no network access.
+If a file is damaged, select **Repair** to allow a download. The app
+keeps intact files and reuses verified downloads where possible.
+
+Checking files confirms the model on disk. Microphone and input
+permissions are separate. On Free, the check applies to the available
+Parakeet model and leaves your saved Canary preferences in place.
 
 ## Correcting what you heard
 
@@ -35,6 +57,10 @@ misheard text or enter a phrase. Check the highlighted matches and choose
 **Copy corrected text** for one use, or **Save to Dictionary** for future
 dictations. Neither action rewrites the saved history entry or text in other
 apps. Use **Dictionary** to find, edit or remove a rule.
+
+For a translated entry, edit the English text and copy the corrected
+version once. This leaves the original translation in History and
+creates no automatic rule. Review a copied correction before sending it.
 
 In Dictionary, enter a spelling and open **Try a sentence**. The highlights
 show where that replacement would apply. The example stays local and
@@ -210,6 +236,59 @@ time, including two loads per configuration, fell from 303 to 205 seconds.
 The latency rows exclude loading, microphone capture, paste and user
 interface delays. These small samples on one machine describe the tested
 workload. Timing varies with the recording, processor and other apps.
+
+### Caching work inside the decoder
+
+We then compared the original Canary decoder in `cfb9615` with the
+[optimized one](../src-tauri/src/stt/canary/decoder.rs) in `fb3b07b`.
+Both used the same shared CPU pool, quantized weights and gain
+normalization. In this separate experiment we sampled ten recordings per
+language by duration from the English and Romanian sets above. We
+dictated each of the 20 clips and translated the ten Romanian clips.
+
+| Warm engine call | Pairs | Median before → after | 95th percentile before → after | Faster calls |
+| --- | ---: | ---: | ---: | ---: |
+| English dictation | 40 | 1,060 → 855 ms | 3,694 → 2,343 ms | 34 |
+| Romanian dictation | 40 | 2,036 → 1,518 ms | 3,762 → 2,668 ms | 38 |
+| Romanian to English | 40 | 1,866 → 1,396 ms | 3,415 → 2,178 ms | 38 |
+| Combined | 120 | 1,651 → 1,282 ms | 3,762 → 2,506 ms | 110 |
+
+Each build ran those 30 calls in four fresh processes on the same M2.
+Each process warmed up on the first three seconds and then the full
+Romanian fixture. Those two calls are excluded from the latency rows.
+We reversed both the build order and the clip order and timed gain
+normalization through recognition.
+All 120 pairs returned identical, nonempty text. The 95th percentile
+uses the nearest rank. Total CPU time across launches, including model
+loading, fell from 551 to 383 seconds. The highest process memory
+footprint rose from 1,669 to 1,775 MiB. Both measurements come from
+`/usr/bin/time -l`. These numbers exclude key handling, recording and
+insertion. Compare within each experiment because machine load varied
+between them.
+
+### Switching between the two exports
+
+A separate run used all six possible orders of three configurations.
+We reused the 30 clip and language combinations above, giving six
+observations of each combination per configuration. Numbers in this
+table are the median and 95th percentile in milliseconds, in that order.
+
+| Warm engine call | Earlier decoder | Optimized, same model | December export |
+| --- | ---: | ---: | ---: |
+| English dictation | 901 / 2,624 | 659 / 1,757 | 665 / 1,691 |
+| Romanian dictation | 1,603 / 3,067 | 1,182 / 2,225 | 1,071 / 1,978 |
+| Romanian to English | 1,550 / 2,647 | 1,153 / 1,920 | 978 / 1,865 |
+| All 180 calls | 1,333 / 2,710 | 1,004 / 1,960 | 931 / 1,882 |
+
+The two decoders for the original model produced the same text on all
+180 calls. Switching from the optimized decoder to the December export
+reduced translation time in 45 of 60 paired calls and changed the output
+in 42. The December export also used more peak memory, 1,848 MiB against
+1,763 MiB for the optimized decoder. Both used about 498 seconds of
+process CPU time. The earlier decoder used 1,689 MiB
+and 714 seconds. All 540 calls returned text. Six repetitions of a clip
+measure timing variability, so the accuracy comparisons below count
+each recording once.
 
 ### What changes in translation
 
