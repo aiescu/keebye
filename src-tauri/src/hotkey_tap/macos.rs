@@ -301,6 +301,12 @@ pub struct TapHandle {
 }
 
 impl TapHandle {
+    pub(crate) fn is_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+
     pub fn stop(self) {
         // Drop impl does the work.
     }

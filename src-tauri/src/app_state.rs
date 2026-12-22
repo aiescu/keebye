@@ -96,7 +96,7 @@ const MISSING_SPEECH_MODEL: &str = "The selected speech model is unavailable. Op
 
 /// How often the secure-input poll thread re-checks the fail-closed guard.
 const SECURE_INPUT_POLL: Duration = Duration::from_secs(5);
-/// How often the accessibility-watch thread re-checks the grant so the hotkey
+/// How often the tap controller re-checks the grant so the hotkey
 /// tap can self-arm once the user grants access (no restart needed).
 const ACCESSIBILITY_POLL: Duration = Duration::from_secs(2);
 /// How often the session worker checks whether the recording in flight has
@@ -2723,19 +2723,6 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
         Arc::clone(&admission),
     );
 
-    // If the tap could not install (no Accessibility grant — e.g. a fresh
-    // install or a rename/update that reset it), the onboarding window is the
-    // repair surface: auth::start reopens it at launch, and lib.rs reopens it
-    // when a later re-key emits `permissions-needed`. Its Grant buttons prompt
-    // with context — deliberately no context-free OS dialog here, before any
-    // window exists. This watch then re-arms the hotkey once the grant lands,
-    // without a restart.
-    spawn_accessibility_watch(
-        Arc::clone(&settings),
-        tap_tx.clone(),
-        Arc::clone(&permissions_ok),
-    );
-
     AppState {
         app: app.clone(),
         models: models::LocalModels::default(),
@@ -3029,41 +3016,10 @@ fn spawn_secure_input_poll(app: AppHandle, last_frontmost: Arc<Mutex<Option<Stri
     }
 }
 
-/// Spawn a thread that re-arms the hotkey tap the moment Accessibility trust is
-/// granted, so the hotkey starts working without an app restart.
-///
-/// The tap otherwise only re-arms on an explicit re-key (a Settings hotkey
-/// change), so a tap that failed to install at launch — e.g. a fresh install or
-/// a rename/update that reset the grant — would stay dead until the user
-/// restarts. This closes that gap: while the tap is unarmed and trust is present
-/// it sends a `RestartWith` for the current hotkey; once armed it idles.
-fn spawn_accessibility_watch(
-    settings: Arc<Mutex<Settings>>,
-    tap_tx: Sender<TapMsg>,
-    permissions_ok: Arc<AtomicBool>,
-) {
-    let build = thread::Builder::new()
-        .name("keebye-accessibility-watch".into())
-        .spawn(move || loop {
-            thread::sleep(ACCESSIBILITY_POLL);
-            // Already armed — nothing to do. (A grant revoked mid-session is left
-            // to the OS; if a later failed spawn clears the flag, this re-arms
-            // via the same path.)
-            if permissions_ok.load(Ordering::Relaxed) {
-                continue;
-            }
-            if ax_trusted() {
-                let key = lock_settings(&settings).hotkey_enum();
-                // Best-effort: a closed channel means the controller is gone
-                // (process exiting), so stop watching.
-                if tap_tx.send(TapMsg::RestartWith(key)).is_err() {
-                    break;
-                }
-            }
-        });
-    if let Err(e) = build {
-        eprintln!("keebye: failed to spawn accessibility watch: {e}");
-    }
+/// A live incumbent may survive a refused key change. Never advertise it
+/// as active after macOS revokes trust or its native run loop has exited.
+fn keep_listener(trusted: bool, running: bool) -> bool {
+    trusted && running
 }
 
 /// Spawn the tap-controller thread that owns the `!Send` [`TapHandle`] for the
@@ -3103,7 +3059,33 @@ fn spawn_tap_controller(
                 &admission,
             );
             let _ = ready_tx.send(());
-            while let Ok(TapMsg::RestartWith(key)) = msg_rx.recv() {
+            loop {
+                // Check the actual owner instead of polling an installation
+                // flag from a separate thread. A stopped tap used to keep
+                // reporting "ready" until the user chose a different key.
+                let queued = match msg_rx.recv_timeout(ACCESSIBILITY_POLL) {
+                    Ok(TapMsg::RestartWith(key)) => Some(key),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                };
+                let trusted = ax_trusted();
+                if let Some(tap) = &current {
+                    if !keep_listener(trusted, tap.is_running()) {
+                        permissions_ok.store(false, Ordering::Release);
+                        *lock_installed(&installed_hotkey) = None;
+                        if let Some(state) = app.try_state::<AppState>() {
+                            state.cancel_recording();
+                        }
+                        drop(current.take());
+                        emit_availability(&app);
+                    } else if queued.is_none() {
+                        continue;
+                    }
+                }
+                if !trusted && queued.is_none() {
+                    continue;
+                }
+                let key = queued.unwrap_or_else(|| lock_settings(&settings).hotkey_enum());
                 let Some(key) = tap_replacement_key(
                     key,
                     lock_settings(&settings).hotkey_enum(),
@@ -3154,8 +3136,12 @@ fn spawn_tap_controller(
                             // Refused. Keep the working tap on the old key and
                             // restore the cell `try_spawn_tap` just cleared, so
                             // it keeps naming the key that is actually armed.
-                            if current.is_some() {
+                            if current
+                                .as_ref()
+                                .is_some_and(|tap| keep_listener(ax_trusted(), tap.is_running()))
+                            {
                                 *lock_installed(&installed_hotkey) = previous;
+                                permissions_ok.store(previous.is_some(), Ordering::Release);
                             }
                             eprintln!("keebye: re-key to {key:?} refused; keeping {previous:?}");
                         }
@@ -4387,6 +4373,14 @@ mod premerge_state_tests {
             tap_replacement_key(HotKey::Fn, HotKey::RightCmd, Some(HotKey::Fn)),
             Some(HotKey::RightCmd)
         );
+    }
+
+    #[test]
+    fn only_a_trusted_live_listener_can_survive_a_refused_rekey() {
+        assert!(keep_listener(true, true));
+        assert!(!keep_listener(true, false));
+        assert!(!keep_listener(false, true));
+        assert!(!keep_listener(false, false));
     }
 
     #[test]

@@ -379,6 +379,12 @@ pub struct TapHandle {
 }
 
 impl TapHandle {
+    pub(crate) fn is_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+
     pub fn stop(self) {
         // Drop impl does the work.
     }
@@ -389,8 +395,10 @@ impl Drop for TapHandle {
         // Break the `GetMessageW` loop; the thread then tears the hook down.
         // SAFETY: FFI post to a thread we own; harmless if the thread already
         // exited (the post simply fails).
-        unsafe {
-            let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+        if self.is_running() {
+            unsafe {
+                let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
