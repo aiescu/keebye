@@ -177,7 +177,9 @@ impl State {
     /// Writes down what a look or the end of the program changed.
     fn note_phase(&mut self, before: &Phase) {
         let phase = self.autonomy.phase().clone();
-        if phase == *before || !on(self.autonomy.plan()) {
+        // With the last repeat the plan can become empty.
+        let stopped = matches!(phase, Phase::Stopped { .. });
+        if phase == *before || !on(self.autonomy.plan()) && !stopped {
             return;
         }
         match phase {

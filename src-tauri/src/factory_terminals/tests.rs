@@ -806,6 +806,7 @@ fn autonomous_mode_sends_the_prompt_as_often_as_asked() {
     let view = desk.view(&id);
     assert_eq!(desk.text(&id).matches("took:one more.").count(), 2);
     assert_eq!(view.sent, 2);
+    assert_eq!(view.plan.repeat, None);
     assert_eq!(view.prompt.as_deref(), Some("one more"));
     assert_eq!(
         desk.log(&id),

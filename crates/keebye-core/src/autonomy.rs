@@ -259,6 +259,7 @@ impl Autonomy {
 
     /// The program in the terminal ended.
     pub fn closed(&mut self) {
+        self.worked = None;
         self.phase = if self.is_on() {
             Phase::Stopped {
                 reason: Stop::AgentClosed,
@@ -297,7 +298,13 @@ impl Autonomy {
             self.phase = if asks { Phase::NeedsYou } else { Phase::Off };
             return Act::Nothing;
         }
-        if matches!(self.phase, Phase::Stopped { .. }) {
+        let stopped = match self.phase {
+            // Only the repeats are over.
+            Phase::Stopped { reason } => reason != Stop::RepeatsDone,
+            _ => false,
+        };
+        // The person got it to work again.
+        if stopped && self.worked.is_none() {
             return Act::Nothing;
         }
         self.phase = self.phase_at_rest();
@@ -406,10 +413,12 @@ impl Autonomy {
     fn at_rest(&mut self, seen: &Seen, view: &View) -> Act {
         let new = view.limit.as_ref().filter(|limit| !self.is_answered(limit));
         match new {
-            Some(limit) if limit.kind == LimitKind::Pay => return self.stop(Stop::AccountProblem),
+            Some(limit) if limit.kind == LimitKind::Pay => {
+                return self.stop_at(limit, Stop::AccountProblem);
+            }
             Some(limit) if limit.kind == LimitKind::Account => {
                 if !self.start_waiting(limit, seen) {
-                    return self.stop(Stop::TooManyLimits);
+                    return self.stop_at(limit, Stop::TooManyLimits);
                 }
             }
             _ if seen.drafting => {}
@@ -552,7 +561,11 @@ impl Autonomy {
             return Act::Nothing;
         };
         if self.repeats >= repeat.times.min(MOST_REPEATS) {
-            return self.stop(Stop::RepeatsDone);
+            self.plan.repeat = None;
+            self.phase = Phase::Stopped {
+                reason: Stop::RepeatsDone,
+            };
+            return Act::Nothing;
         }
         self.repeats += 1;
         self.say(repeat.prompt.clone())
@@ -574,8 +587,12 @@ impl Autonomy {
         self.progress = false;
     }
 
-    fn stop(&mut self, reason: Stop) -> Act {
+    /// Until the person gets the agent to work again.
+    fn stop_at(&mut self, limit: &Limit, reason: Stop) -> Act {
         self.wait = None;
+        self.worked = None;
+        // The message may stay on the screen, above what comes next.
+        self.answered = Some(limit.place.clone());
         self.phase = Phase::Stopped { reason };
         Act::Nothing
     }
@@ -2002,6 +2019,7 @@ mod tests {
         terminal.pass(1);
         assert_eq!(terminal.autonomy.phase(), &stopped(Stop::RepeatsDone));
         terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
         assert_eq!(terminal.autonomy.sent(), 3);
     }
 
@@ -2382,7 +2400,7 @@ mod tests {
         });
         terminal.answer();
         terminal.pass(60);
-        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::RepeatsDone));
+        assert_eq!(terminal.autonomy.phase(), &Phase::Off);
         terminal.autonomy.set_plan(repeating(1));
         assert_eq!(terminal.autonomy.sent(), 0);
         assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
@@ -2418,6 +2436,76 @@ mod tests {
         }
         assert_eq!(terminal.autonomy.sent(), 50);
         assert_eq!(terminal.autonomy.phase(), &stopped(Stop::RepeatsDone));
+    }
+
+    #[test]
+    fn the_rest_of_the_plan_goes_on_after_the_last_repeat() {
+        let after_repeats = |keep_going| {
+            let mut terminal = Terminal::new(Plan {
+                keep_going,
+                ..repeating(1)
+            });
+            terminal.person("fix the login", 60);
+            terminal.answer();
+            assert_eq!(terminal.next_act().1, say("Check it again."));
+            terminal.work("Check it again.", 60);
+            terminal.answer();
+            terminal.pass(60);
+            assert_eq!(terminal.autonomy.plan().repeat, None);
+            terminal
+        };
+        for keep_going in [true, false] {
+            let mut terminal = after_repeats(keep_going);
+            let rest = terminal.autonomy.phase().clone();
+            assert!(!matches!(rest, Phase::Stopped { .. }), "{rest:?}");
+            terminal.person("and the logout", 60);
+            terminal.menu = Some(PROCEED);
+            terminal.quiet_ms = 0;
+            terminal.pass(60);
+            assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+        }
+        let mut terminal = after_repeats(true);
+        terminal.person("and the logout", 60);
+        terminal.limit(THREE);
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        assert_eq!(terminal.now, at_three() + 60);
+    }
+
+    #[test]
+    fn a_new_prompt_after_a_stop_is_watched_again() {
+        let mut spent = Terminal::new(keep_going());
+        spent.person("fix the login", 60);
+        spent.limit(PAY[0]);
+        spent.pass(60);
+        assert_eq!(spent.autonomy.phase(), &stopped(Stop::AccountProblem));
+        // A draft that was taken back changes nothing.
+        spent.drafting = true;
+        spent.pass(5);
+        spent.drafting = false;
+        spent.pass(HOUR);
+        assert_eq!(spent.autonomy.phase(), &stopped(Stop::AccountProblem));
+
+        let (_, limited) = limits_until_stopped(NO_TIME, 2);
+        for mut terminal in [spent, limited] {
+            // The old message may still stand above the new answer.
+            terminal.person("go on", 60);
+            terminal.answer();
+            terminal.pass(60);
+            assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+            terminal.person("and the logout", 60);
+            terminal.menu = Some(PROCEED);
+            terminal.quiet_ms = 0;
+            terminal.pass(60);
+            assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+            terminal.menu = None;
+            terminal.work("yes", 60);
+            terminal.limit("You've hit your limit · resets in 9m");
+            assert_eq!(terminal.next_act(), (9 * 60 + 60, say(CONTINUE)));
+            terminal.work(CONTINUE, 60);
+            terminal.limit(PAY[0]);
+            terminal.pass(60);
+            assert_eq!(terminal.autonomy.phase(), &stopped(Stop::AccountProblem));
+        }
     }
 
     #[test]
