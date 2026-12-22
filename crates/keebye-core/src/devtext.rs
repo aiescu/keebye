@@ -318,7 +318,7 @@ fn file_words(text: &str) -> Vec<FileWord<'_>> {
                 // Paths, literal code, addresses, flags and bare symbols are
                 // already meaningful. Never reinterpret them as spoken names.
                 blocked: literal
-                    || word.contains(['/', '\\', '@', '=', '\'', '’', '‘', 'ʼ'])
+                    || word.contains(['/', '\\', '@', '=', '\'', '’', '‘', 'ʼ', '*', '~', '$'])
                     || core.starts_with('-')
                     || !core.chars().any(char::is_alphanumeric),
             }
@@ -2472,6 +2472,36 @@ mod tests {
             ("echo dollar left", "echo $LEFT"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    /// A star, a tilde or a variable is no letter of a name, so such a word is
+    /// not the file that has the same letters.
+    #[test]
+    fn a_pattern_or_a_copy_is_never_replaced_by_the_real_file() {
+        let shell = Context {
+            target: Target::Shell,
+            files: [
+                "notes.txt",
+                "logs/app.log",
+                ".env",
+                "src/user.json",
+                "name.txt",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+        };
+        for (said, command) in [
+            ("rm notes dot txt tilde", "rm notes.txt~"),
+            ("rm dash f app dash star dot log", "rm -f app-*.log"),
+            ("rm app dot log star", "rm app.log*"),
+            ("rm star dot env", "rm *.env"),
+            ("rm user star dot json", "rm user*.json"),
+            ("rm dollar name dot txt", "rm $NAME.txt"),
+            ("rm notes dot txt", "rm notes.txt"),
+            ("rm app dot log", "rm logs/app.log"),
+        ] {
+            assert_eq!(apply(said, &shell).0, command, "{said:?}");
         }
     }
 
