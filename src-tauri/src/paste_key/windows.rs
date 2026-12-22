@@ -6,6 +6,7 @@
 //! [`PasteError::NotTrusted`].
 
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+use keebye_core::inject_plan::{keystrokes, Keystroke};
 
 use super::PasteError;
 
@@ -60,12 +61,18 @@ pub fn type_text(text: &str) -> Result<(), PasteError> {
 
 pub(crate) fn type_while(text: &str, ready: &impl Fn() -> bool) -> Result<bool, PasteError> {
     let mut enigo = Enigo::new(&Settings::default()).map_err(|_| PasteError::EventCreateFailed)?;
-    if !ready() {
-        return Ok(false);
-    }
-    enigo
-        .text(text)
+    for step in keystrokes(text) {
+        // Enter or Tab can open another window.
+        if !ready() {
+            return Ok(false);
+        }
+        match step {
+            Keystroke::Text(text) => enigo.text(text),
+            Keystroke::Enter => enigo.key(Key::Return, Direction::Click),
+            Keystroke::Tab => enigo.key(Key::Tab, Direction::Click),
+        }
         .map_err(|_| PasteError::EventCreateFailed)?;
+    }
     Ok(true)
 }
 

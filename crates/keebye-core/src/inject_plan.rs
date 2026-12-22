@@ -282,9 +282,59 @@ pub fn safe_to_type(text: &str) -> bool {
     !text.contains(['\n', '\r', '\t'])
 }
 
+/// One step of typing a text on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keystroke<'a> {
+    /// Characters, whatever the keyboard layout.
+    Text(&'a str),
+    Enter,
+    Tab,
+}
+
+/// The steps that type `text`. A line break or a tab is one key and not a
+/// character as well, or programs would act on it twice.
+pub fn keystrokes(mut text: &str) -> Vec<Keystroke<'_>> {
+    let mut steps = Vec::new();
+    while let Some(at) = text.find(['\n', '\r', '\t']) {
+        let (before, key) = text.split_at(at);
+        if !before.is_empty() {
+            steps.push(Keystroke::Text(before));
+        }
+        let (step, length) = if key.starts_with('\t') {
+            (Keystroke::Tab, 1)
+        } else if key.starts_with("\r\n") {
+            (Keystroke::Enter, 2)
+        } else {
+            (Keystroke::Enter, 1)
+        };
+        steps.push(step);
+        text = &key[length..];
+    }
+    if !text.is_empty() {
+        steps.push(Keystroke::Text(text));
+    }
+    steps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_break_or_a_tab_is_typed_as_one_key() {
+        use Keystroke::{Enter, Tab, Text};
+        assert_eq!(keystrokes("a\nb"), [Text("a"), Enter, Text("b")]);
+        assert_eq!(
+            keystrokes("a\r\nb\rc"),
+            [Text("a"), Enter, Text("b"), Enter, Text("c")]
+        );
+        assert_eq!(
+            keystrokes("Iași\t🎙\n\n"),
+            [Text("Iași"), Tab, Text("🎙"), Enter, Enter]
+        );
+        assert_eq!(keystrokes("one line."), [Text("one line.")]);
+        assert_eq!(keystrokes(""), []);
+    }
 
     #[test]
     fn only_a_single_line_is_typed_in_place_of_a_paste() {
