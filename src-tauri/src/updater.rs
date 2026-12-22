@@ -159,6 +159,9 @@ pub async fn install_update(app: AppHandle) -> Result<UpdateDto, String> {
             .map_err(|error| error.to_string())?;
         // A task can have started since. On Windows, install never returns.
         spare_tasks(cfg!(windows))?;
+        // It also skips what Keebye does when it quits.
+        #[cfg(windows)]
+        crate::injector::finish_restore();
         update.install(installer).map_err(|error| error.to_string())
     }
     .await;

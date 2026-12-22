@@ -1529,6 +1529,8 @@ impl AppState {
         self.ask.sync(false);
         self.models.close();
         self.cleanup.close();
+        // Last, so that the time all this took already counts.
+        injector::finish_restore();
     }
 
     /// The desk holding the question an agent may have waiting.

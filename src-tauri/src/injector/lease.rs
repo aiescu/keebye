@@ -18,7 +18,7 @@ impl Lease {
         Self::within(super::RESTORE_DELAY * 2)
     }
 
-    fn within(limit: Duration) -> Option<Self> {
+    pub(super) fn within(limit: Duration) -> Option<Self> {
         let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         let (mut active, _) = FINISHED
             .wait_timeout_while(active, limit, |busy| *busy)

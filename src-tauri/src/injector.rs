@@ -427,6 +427,13 @@ fn spawn_restore(snap: PasteboardSnapshot, session: WriteSession, lease: Lease) 
     });
 }
 
+/// Give a restore that is still due the time to happen, because it ends with
+/// the process. The rest of its delay is needed too, or the app that gets the
+/// words could paste the old copy. Never holds up quitting for much over a second.
+pub(crate) fn finish_restore() {
+    drop(Lease::within(RESTORE_DELAY + Duration::from_millis(300)));
+}
+
 /// Split `text` into chunks of at most `max_chunk` bytes without ever cutting a
 /// multibyte UTF-8 char. Accumulates whole chars until adding the next would
 /// exceed the budget. A single char wider than `max_chunk` is emitted alone.
@@ -759,6 +766,34 @@ mod tests {
             assert_eq!(said.take(), Some(InjectEvent::Fallback { rest: false }));
             assert_eq!(read_plain_text().as_deref(), Some("words"));
         }
+    }
+
+    // In tests every thread has its own private pasteboard, so this checks
+    // the wait. What a restore puts back is tested next to the pasteboard.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quitting_right_after_a_paste_waits_until_the_copy_is_back() {
+        use std::time::Instant;
+        let _turn = lease::turn();
+        let sent = Cell::new(Instant::now());
+        let outcome = paste_pieces(std::iter::once("words"), true, &|| Ok(()), &|_| {}, || {
+            || {
+                sent.set(Instant::now());
+                Ok(())
+            }
+        });
+        assert_eq!(outcome, InjectionOutcome::Inserted);
+        assert!(Lease::within(Duration::ZERO).is_none());
+        finish_restore();
+        assert!(Lease::within(Duration::ZERO).is_some());
+        assert!(sent.get().elapsed() >= RESTORE_DELAY);
+        // Nothing is due any more, then one hangs.
+        let begun = Instant::now();
+        finish_restore();
+        assert!(begun.elapsed() < Duration::from_millis(500));
+        let _hangs = Lease::acquire().unwrap();
+        finish_restore();
+        assert!(begun.elapsed() < Duration::from_secs(3));
     }
 
     #[cfg(target_os = "macos")]
