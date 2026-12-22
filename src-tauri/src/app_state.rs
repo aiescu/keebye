@@ -347,12 +347,11 @@ struct AppRecorder {
 }
 
 impl AppRecorder {
-    /// Clear any stale ring content so a new utterance starts empty.
-    fn clear_ring(&self) {
-        match self.ring.lock() {
-            Ok(mut ring) => ring.drain_all(),
-            Err(poisoned) => poisoned.into_inner().drain_all(),
-        };
+    fn prepare_ring(&self) {
+        self.ring
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .prepare_capture();
     }
 }
 
@@ -362,7 +361,7 @@ impl Recorder for AppRecorder {
         self.utterance
             .begin(self.app.state::<crate::auth::AuthState>().session_epoch());
         self.history_enabled_at_start = false;
-        self.clear_ring();
+        self.prepare_ring();
         if !self.gate.is_armed() {
             // The gesture ended in the queue. Its pending stop will receive
             // empty audio without starting a device or reporting a mic error.
