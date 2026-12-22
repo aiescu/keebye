@@ -65,12 +65,14 @@ A question that is refused for one of the last three reasons is never shown.
 - A recording in progress holds the question while you speak and transcribe,
   within the capture limit. The agent can still withdraw its question.
   If that happens, a late answer cannot reach a new question or the cursor.
-  With history enabled an ordinary, untranslated recording can still appear
-  there.
+  With history enabled, an answer that needs no review can still appear there.
 - For an English translation, open **Review reply** in Keebye, check the
   numbers, names and intended action, then choose **Send reply**. Only the
   approved text goes to the agent. With history on, only that text is saved.
   Further dictation types at the cursor while the review is open.
+- A reply waits for the same review when its first words may be missing. That
+  can happen if you speak at once after five idle minutes, while the microphone
+  is still opening: "do not approve" could arrive as "approve".
 - **Record again** discards the draft and keeps the question open. Wait for
   the pill to invite another answer. **Dismiss question** ends the request.
   Escape closes the editor so you can reopen the draft. If the question's time
@@ -170,7 +172,7 @@ is `-32700`, an unknown method `-32601`, an unknown tool `-32602`, a batch
   password field has focus: the same rule dictation follows.
 - The answer goes only to the request that asked. A late answer to a question
   that has ended cannot be pasted or reused for a different question.
-  Unapproved translations are discarded with the question.
+  Unapproved drafts are discarded with the question.
 - Neither the question nor the answer is logged.
 
 ### A discovery file left behind

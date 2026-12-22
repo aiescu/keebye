@@ -3,7 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import "./translated-reply.css";
 
 type Action = "send" | "retry" | "dismiss";
-interface Review { id: string; text: string }
+/** A reply waits because it was translated, because its first words may be missing, or both. */
+interface Review { id: string; text: string; translated: boolean; start_in_doubt: boolean }
 interface Draft { id: string; edit?: string; busy?: boolean }
 interface Account { authenticated: boolean; session_revision?: number; user?: { email: string } | null }
 
@@ -12,6 +13,12 @@ function invalid(text: string): string {
   if (text.includes("\0")) return "Remove the null character before sending.";
   if (text.length > 16_384 || new TextEncoder().encode(text).length > 16_384) return "Shorten your reply to 16,384 UTF-8 bytes or less.";
   return "";
+}
+
+function whatToCheck({ translated, start_in_doubt }: Review): string {
+  if (!start_in_doubt) return "Check names and numbers before sending.";
+  return translated ? "Check names and numbers, and whether the first words are missing."
+    : "The first words may be missing. Check before sending.";
 }
 
 /** A notification never carries the question, opens a modal, or grants consent.
@@ -77,18 +84,18 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
       draft = { id: reply.id };
       open.disabled = banner.hidden = false;
       page.classList.add("has-translated-reply");
-      live.textContent = "Your agent is waiting. Review your English reply before sending.";
+      live.textContent = `Your agent is waiting. Review your ${reply.translated ? "English " : ""}reply before sending.`;
     }
     // A profile event can supersede the click's own request. Only the newest
     // valid snapshot may consume this intent, and only for the same draft.
     const request = pendingOpen;
     pendingOpen = undefined;
     if (request?.target === draft && request.focus === document.activeElement && !draft.busy && !editor) {
-      show(draft, draft.edit ?? reply.text);
+      show(draft, reply);
     }
   }
 
-  function show(target: Draft, text: string): void {
+  function show(target: Draft, reply: Review): void {
     const dialog = document.createElement("dialog");
     dialog.id = "translated-reply";
     dialog.setAttribute("aria-labelledby", "translated-reply-title");
@@ -99,8 +106,8 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
         <button id="translated-reply-close" type="button" aria-label="Close review without sending" title="Close review">×</button>
       </div>
       <p id="translated-reply-description">Your agent is waiting. Nothing is sent until you choose <strong>Send reply</strong>.</p>
-      <label for="translated-reply-text">English translation</label>
-      <textarea id="translated-reply-text" lang="en" dir="auto" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-describedby="translated-reply-status" autofocus></textarea>
+      <label for="translated-reply-text">${reply.translated ? "English translation" : "Your reply"}</label>
+      <textarea id="translated-reply-text" lang="${reply.translated ? "en" : ""}" dir="auto" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-describedby="translated-reply-status" autofocus></textarea>
       <p id="translated-reply-status" role="status" aria-atomic="true"></p>
       <p class="reply-note"><strong>Record again</strong> clears this draft and keeps the question open.</p>
       <div class="reply-actions">
@@ -112,7 +119,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
     const status = dialog.querySelector<HTMLElement>("#translated-reply-status")!;
     const button = (name: string) => dialog.querySelector<HTMLButtonElement>("#translated-reply-" + name)!;
     const native = typeof dialog.showModal === "function";
-    field.value = text;
+    field.value = target.edit ?? reply.text;
     field.setSelectionRange(0, 0);
 
     // Older webviews with no modal dialog support may also lack inert.
@@ -144,7 +151,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
       field.setAttribute("aria-invalid", String(Boolean(problem)));
       button("send").disabled = !!target.busy || !!problem;
       status.dataset.tone = message || problem ? "error" : "neutral";
-      const next = message || problem || "Check names and numbers before sending.";
+      const next = message || problem || whatToCheck(reply);
       if (status.textContent !== next) status.textContent = next;
     }
     async function resolve(action: Action): Promise<void> {

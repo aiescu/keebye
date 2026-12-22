@@ -6,7 +6,7 @@ const bridge = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: bridge.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: bridge.listen }));
 
-const original = { id: "one", text: "Allow 100 items." };
+const original = { id: "one", text: "Allow 100 items.", translated: true, start_in_doubt: false };
 type Review = typeof original | null;
 const el = (name: string) => document.getElementById("translated-reply-" + name) as HTMLButtonElement;
 const dialog = () => document.querySelector<HTMLDialogElement>("dialog#translated-reply");
@@ -65,6 +65,38 @@ it("announces a waiting reply without exposing the transcript or interrupting th
   expect(dialog()?.textContent).toMatch(/until.*send reply/i);
   expect(resolutions()).toEqual([]);
 });
+
+it.each([
+  { translated: true, start_in_doubt: false, label: "English translation", lang: "en",
+    hint: "Check names and numbers before sending.",
+    live: "Your agent is waiting. Review your English reply before sending." },
+  { translated: false, start_in_doubt: true, label: "Your reply", lang: "",
+    hint: "The first words may be missing. Check before sending.",
+    live: "Your agent is waiting. Review your reply before sending." },
+  { translated: true, start_in_doubt: true, label: "English translation", lang: "en",
+    hint: "Check names and numbers, and whether the first words are missing.",
+    live: "Your agent is waiting. Review your English reply before sending." },
+])("says what to check (translated: $translated, start in doubt: $start_in_doubt)",
+  async ({ translated, start_in_doubt, label, lang, hint, live }) => {
+    review = { ...original, text: "Approve.", translated, start_in_doubt };
+    await boot();
+    expect(document.body.querySelector('[role="status"]')?.textContent).toBe(live);
+    for (const reopened of [false, true]) {
+      await open();
+      expect(dialog()!.querySelector("label")!.textContent, String(reopened)).toBe(label);
+      // An empty value says that the language is not known. Without it the
+      // field would take over the window's English.
+      expect(field().getAttribute("lang")).toBe(lang);
+      expect(el("status").textContent).toBe(hint);
+      expect(dialog()!.textContent!.includes("English")).toBe(translated);
+      change(" ");
+      expect(el("status").textContent).not.toBe(hint);
+      change("Do not approve.");
+      expect(el("status").textContent).toBe(hint);
+      el("close").click();
+    }
+    expect(resolutions()).toEqual([]);
+  });
 
 it("keeps local edits and the selection through focus and repeated snapshots, and safely reopens after Escape", async () => {
   await boot(); await open();
@@ -155,7 +187,7 @@ it("ignores superseded reads and stale action results without carrying consent t
   old.click();
   load = () => slow.promise;
   events["ask-review-changed"]({});
-  load = () => ({ id: "two", text: "Replacement" });
+  load = () => ({ ...original, id: "two", text: "Replacement" });
   await signal();
   expect(dialog()).toBeNull();
   await open();
@@ -167,7 +199,7 @@ it("ignores superseded reads and stale action results without carrying consent t
 
 it("rechecks before opening and revokes an open draft immediately on a replacement signal", async () => {
   await boot();
-  review = { id: "two", text: "Next" };
+  review = { ...original, id: "two", text: "Next" };
   await open();
   expect(dialog()).toBeNull();
   await open();
@@ -230,7 +262,7 @@ it("removes the old editor when initial account synchronization finds a differen
   await boot(); await open();
   change("Private edit");
   const old = field();
-  review = { id: "two", text: "New question" };
+  review = { ...original, id: "two", text: "New question" };
   auth(true, 13); await settle();
   expect(old.value).toBe("");
   expect(dialog()).toBeNull();
@@ -255,7 +287,7 @@ it("removes text on hide, ignores earlier reads and rejects obsolete login event
   slow.done(original); await settle();
   expect(dialog()).toBeNull();
   expect(el("banner").hidden).toBe(true);
-  load = () => ({ id: "new", text: "New session" });
+  load = () => ({ ...original, id: "new", text: "New session" });
   auth(true, 5); await settle(); await open();
   expect(field().value).toBe("New session");
   auth(false, 6);
@@ -399,7 +431,7 @@ it("guards the background in older webviews and ignores detached dialog controls
 });
 
 it("opens a long draft at its beginning", async () => {
-  review = { id: "one", text: "First sentence. ".repeat(60) };
+  review = { ...original, text: "First sentence. ".repeat(60) };
   await boot(); await open();
   expect(field().selectionStart).toBe(0);
 });
