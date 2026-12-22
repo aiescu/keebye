@@ -50,6 +50,11 @@ test("the copy button shows how it went while the pointer is still on it", () =>
   expect(rule(css, '.recent-actions .recent-copy[data-copied="true"]')).toContain("color: var(--accent)");
   expect(rule(css, '.recent-actions .recent-copy[data-copied="false"]')).toContain("color: var(--amber)");
 });
+test("the text beside a wide control keeps room for a few words in a narrow window", () => {
+  const css = read("settings.css");
+  expect(rule(css, ".set-row:has(#factory-modifier) {")).toContain("flex-wrap: wrap");
+  expect(rule(css, ".set-row:has(#factory-modifier) .set-copy {")).toMatch(/flex-basis: [12]\d\dpx/);
+});
 test("a long address wraps on Account at every width", () => {
   const css = read("settings.css");
   const at = css.indexOf("#panel-account .set-copy { overflow-wrap: anywhere; }");
