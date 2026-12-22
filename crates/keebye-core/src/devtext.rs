@@ -907,7 +907,7 @@ fn joins_option(option: &str, next: &str) -> bool {
 /// before the first name, and `rm -rf app -old` deletes `app`. When the words
 /// can be read in two ways, the reading that touches less is the right one.
 const FILE_COMMANDS: &[&str] = &[
-    "cd", "chmod", "chown", "cp", "ln", "mkdir", "mv", "rm", "rmdir", "touch", "trash",
+    "cd", "chmod", "chown", "cp", "ln", "mkdir", "mv", "rm", "rmdir", "tee", "touch", "trash",
 ];
 
 /// Whether `word` is a file command wherever it stands. A folder can be called
@@ -964,6 +964,14 @@ const WORD_OPTION_COMMANDS: &[&str] = &[
 /// Two-letter words that end a name. Any other two letters are options.
 const NAME_ENDINGS: &[&str] = &["ui", "js", "ts", "db", "ai", "qa", "ci", "py"];
 
+/// Whether `path` ends in a file name like "notes.txt", not in "app" or "v1.2".
+fn has_extension(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty() && extension.starts_with(char::is_alphabetic)
+    })
+}
+
 /// Whether `rest` starts with an extension, as in "dot jpg".
 fn extension(rest: &[String]) -> bool {
     matches!(rest, [dot, next, ..] if dot == "dot" && !matches!(next.as_str(), "dot" | "slash"))
@@ -981,10 +989,11 @@ fn late_option(command: &str, rest: &[String]) -> bool {
         "mv" | "ln" => &["f", "v", "i", "n"],
         "chmod" | "chown" => &["r", "f", "rf", "fr", "v"],
         "mkdir" | "rmdir" => &["p", "v"],
+        "tee" => &["a", "i"],
         _ => &[],
     };
     let dash = |w: &str| w == "minus" || spoken_dash(w);
-    options.contains(&word(0))
+    (options.contains(&word(0)) || command == ">" && option_letters(word(0)))
         && match word(1) {
             "slash" | "star" | "asterisk" | "underscore" => false,
             "dot" => !extension(&rest[1..]),
@@ -1024,6 +1033,11 @@ fn joins_name(command: &[String], first: bool, rest: &[String]) -> bool {
     }
 
     let segment = last.rsplit('/').next().unwrap_or(last);
+    // ">" empties the file after it: "config dot yml dash backup" is another
+    // file. Only letters after a whole file are an option: "out dot txt dash la".
+    if before.last().is_some_and(|t| t.ends_with('>')) {
+        return !(has_extension(last) && late_option(">", rest));
+    }
     if option_letters(next) {
         // "feature slash x dash y", but "feature slash x dash f" and
         // "dot slash x dash y".
@@ -1047,9 +1061,7 @@ fn joins_name(command: &[String], first: bool, rest: &[String]) -> bool {
     // After a file or an address a word is an option: "in dot mp4 dash
     // vcodec", "localhost colon 443 dash servername". A version ("3 dot 11
     // dash slim") and an image ("node colon 20 dash alpine") are neither.
-    let file = segment.rsplit_once('.').is_some_and(|(stem, extension)| {
-        !stem.is_empty() && extension.starts_with(char::is_alphabetic)
-    });
+    let file = has_extension(last);
     let port = segment
         .rsplit_once(':')
         .is_some_and(|(_, n)| number(n).is_some());
@@ -1089,7 +1101,7 @@ fn starts_argument(command: &[String], first: bool) -> bool {
         [] => true,
         [name] if name.contains('/') || name.ends_with('~') || name == ".." => false,
         [name] => first || PATH_COMMANDS.contains(&name.as_str()),
-        [.., last] if option(last) => true,
+        [.., last] if option(last) || last.ends_with('>') => true,
         [name, sub] if name == "git" => GIT_SUBCOMMANDS.contains(&sub.as_str()),
         // A mode or an owner comes before the path, and so does a line count.
         // In "chmod -x scripts/run.sh" the option is the mode.
@@ -2556,6 +2568,33 @@ mod tests {
             spoken_shell("export port equals three thousand"),
             "export port=three thousand"
         );
+    }
+
+    #[test]
+    fn a_file_that_is_written_keeps_the_end_of_its_name() {
+        for (spoken, command) in [
+            (
+                "cat config dot yml greater than config dot yml dash backup",
+                "cat config.yml > config.yml-backup",
+            ),
+            ("echo hello greater than app dash 2", "echo hello > app-2"),
+            (
+                "echo hello double greater than slash tmp slash plan dash b",
+                "echo hello >> /tmp/plan-b",
+            ),
+            (
+                "ls pipe sudo tee slash etc slash app dash 2",
+                "ls | sudo tee /etc/app-2",
+            ),
+            (
+                "echo hello greater than example dot com dash b dot log",
+                "echo hello > example.com-b.log",
+            ),
+            ("ls greater than out dot txt dash la", "ls > out.txt -la"),
+            ("ls pipe tee log dash a", "ls | tee log -a"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
     }
 
     #[test]
