@@ -6,9 +6,8 @@
 //! delivered to the installing thread and only fires while that thread pumps
 //! messages). Key-down / key-up events for the configured hotkey are fed into
 //! [`HotkeyMachine`]; resulting [`Cmd`]s are forwarded to the caller via
-//! `on_cmd` (invoked on the hook thread). A ~100 ms `SetTimer` callback drives
-//! [`HotkeyMachine::tick`] for the max-utterance cap, exactly like the macOS
-//! `CFRunLoopTimer`.
+//! `on_cmd` (invoked on the hook thread). A thread timer drives the recording
+//! limit only during a gesture. An idle hook just waits for messages.
 //!
 //! As on macOS, the machine is told before every hotkey event whether the key
 //! is held or tapped (`trigger`), and it hears about every other physical,
@@ -52,16 +51,60 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, KillTimer, PostThreadMessageW, SetTimer,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetMessageW, KillTimer, PeekMessageW, PostThreadMessageW,
+    SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK,
+    KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use super::{HotKey, TapError};
 
-/// Tick interval for the max-utterance cap timer, in milliseconds (matches the
-/// macOS arm's 100 ms `CFRunLoopTimer`).
+/// Keep the same maximum-utterance check cadence while recording.
 const TICK_INTERVAL_MS: u32 = 100;
+
+fn register_timer() -> usize {
+    // SAFETY: null HWND ties the timer and callback to this thread's queue.
+    let id = unsafe { SetTimer(None, 0, TICK_INTERVAL_MS, Some(tick_timer_proc)) };
+    if id == 0 {
+        eprintln!("keebye: recording timer unavailable, try the shortcut again");
+    }
+    id
+}
+
+struct CapTimer {
+    id: usize,
+    register: fn() -> usize,
+}
+
+impl CapTimer {
+    fn new() -> Self {
+        Self {
+            id: 0,
+            register: register_timer,
+        }
+    }
+
+    /// Require a failsafe before starting capture, even for custom chords.
+    fn arm(&mut self) -> bool {
+        if self.id == 0 {
+            self.id = (self.register)();
+        }
+        self.id != 0
+    }
+
+    fn stop(&mut self) {
+        if self.id != 0 {
+            // SAFETY: this timer lives only on the thread that installed it.
+            let _ = unsafe { KillTimer(None, std::mem::take(&mut self.id)) };
+        }
+    }
+}
+
+impl Drop for CapTimer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 thread_local! {
     /// Per-hook-thread state. `Some` only between [`install_hook`] and
@@ -91,9 +134,7 @@ struct HookState {
     held: bool,
     anchor: Instant,
     hook: HHOOK,
-    /// Timer id from [`SetTimer`] (0 if the timer failed to install; the tick is
-    /// non-critical, so a failure degrades gracefully).
-    timer_id: usize,
+    timer: CapTimer,
 }
 
 impl HookState {
@@ -131,6 +172,25 @@ impl HookState {
     }
 
     fn process_key(&mut self, msg: u32, kbd: &KBDLLHOOKSTRUCT, held: impl Fn(u32) -> bool) -> bool {
+        let swallowed = self.route_key(msg, kbd, held);
+        self.stop_timer_if_idle();
+        swallowed
+    }
+
+    fn stop_timer_if_idle(&mut self) {
+        if self.timer.id != 0
+            && !self.machine.is_active()
+            && self
+                .custom
+                .as_ref()
+                .and_then(ChordMachine::cap_deadline_ms)
+                .is_none()
+        {
+            self.timer.stop();
+        }
+    }
+
+    fn route_key(&mut self, msg: u32, kbd: &KBDLLHOOKSTRUCT, held: impl Fn(u32) -> bool) -> bool {
         // Never let an app-generated paste start, stop or cancel a recording.
         if kbd.flags.contains(LLKHF_INJECTED) {
             return false;
@@ -161,7 +221,10 @@ impl HookState {
                         now_ms: self.anchor.elapsed().as_millis() as u64,
                     },
                     &self.armed,
-                    |cmd| (self.on_cmd)(cmd, HeldModifiers::default()),
+                    |cmd| {
+                        (cmd != Cmd::StartRecording || self.timer.arm())
+                            && (self.on_cmd)(cmd, HeldModifiers::default())
+                    },
                 );
             }
             if is_down && vk == VK_ESCAPE.0 as u32 {
@@ -195,6 +258,10 @@ impl HookState {
                 };
                 self.held = true;
                 let was_active = self.machine.is_active();
+                if !was_active && !self.timer.arm() {
+                    // Pass this press, including repeats and its release.
+                    return false;
+                }
                 let now = self.now_ms();
                 let cmd = self
                     .machine
@@ -245,14 +312,30 @@ impl HookState {
     }
 
     /// Drive the max-utterance cap timer.
-    fn tick(&mut self) {
-        let now = self.now_ms();
-        if let Some(custom) = &mut self.custom {
-            custom.tick(now, |cmd| (self.on_cmd)(cmd, HeldModifiers::default()));
+    fn tick(&mut self, id: usize, now: u64) {
+        // A WM_TIMER already in the queue can outlive KillTimer. The machine
+        // rechecks the current deadline even if Windows reused the same id.
+        if id == 0 || id != self.timer.id {
             return;
         }
-        let cmd = self.machine.tick(now);
-        self.emit(cmd, HeldModifiers::default());
+        // A failed mic start or worker cancellation can end a toggle without
+        // any further input. Retire it locally without sending another Cancel.
+        if !(self.armed)(true) {
+            if let Some(custom) = &mut self.custom {
+                custom.cancel(|_| true);
+            } else {
+                self.machine.escape();
+            }
+            self.timer.stop();
+            return;
+        }
+        if let Some(custom) = &mut self.custom {
+            custom.tick(now, |cmd| (self.on_cmd)(cmd, HeldModifiers::default()));
+        } else {
+            let cmd = self.machine.tick(now);
+            self.emit(cmd, HeldModifiers::default());
+        }
+        self.stop_timer_if_idle();
     }
 }
 
@@ -377,7 +460,11 @@ fn hook_thread(
     ready_tx: mpsc::Sender<Result<u32, TapError>>,
 ) {
     let thread_id = unsafe { GetCurrentThreadId() };
-    // SAFETY: installs the hook + timer on this thread and stores their handles
+    // Establish the thread queue before signaling readiness so an immediate
+    // shutdown can post WM_QUIT even before the first GetMessageW.
+    // SAFETY: the call uses a local buffer and leaves queued messages intact.
+    let _ = unsafe { PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE) };
+    // SAFETY: installs the hook on this thread and stores its handle
     // in the thread-local. All FFI here targets the current thread only.
     match unsafe { install_hook(key, armed, on_cmd, trigger, on_note) } {
         Ok(()) => {
@@ -417,7 +504,7 @@ fn key_to_vk(key: HotKey) -> u32 {
     }
 }
 
-/// Install the keyboard hook + tick timer and store the thread-local state.
+/// Install the keyboard hook and store the thread-local state.
 ///
 /// # Safety
 /// Must be called on the hook thread; the installed hook and timer are torn down
@@ -434,10 +521,6 @@ unsafe fn install_hook(
 
     let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), Some(hinstance), 0)
         .map_err(|_| TapError::CreateFailed)?;
-
-    // Thread timer (null HWND + a TimerProc): WM_TIMER is posted to this thread's
-    // queue and the pump dispatches it to `tick_timer_proc`. Non-fatal on failure.
-    let timer_id = SetTimer(None, 0, TICK_INTERVAL_MS, Some(tick_timer_proc));
 
     let (custom, target_scan) = match key {
         HotKey::Custom(chord) => {
@@ -463,7 +546,7 @@ unsafe fn install_hook(
             held: false,
             anchor: Instant::now(),
             hook,
-            timer_id,
+            timer: CapTimer::new(),
         });
     });
     Ok(())
@@ -476,9 +559,6 @@ unsafe fn install_hook(
 unsafe fn teardown_hook() {
     HOOK_STATE.with(|cell| {
         if let Some(state) = cell.borrow_mut().take() {
-            if state.timer_id != 0 {
-                let _ = KillTimer(None, state.timer_id);
-            }
             let _ = UnhookWindowsHookEx(state.hook);
         }
     });
@@ -521,10 +601,10 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
 }
 
 /// Timer callback driving [`HotkeyMachine::tick`] on the hook thread.
-unsafe extern "system" fn tick_timer_proc(_hwnd: HWND, _msg: u32, _id: usize, _time: u32) {
+unsafe extern "system" fn tick_timer_proc(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
     HOOK_STATE.with(|cell| {
         if let Some(state) = cell.borrow_mut().as_mut() {
-            state.tick();
+            state.tick(id, state.now_ms());
         }
     });
 }
@@ -549,7 +629,7 @@ mod tests {
                 held: false,
                 anchor: Instant::now(),
                 hook: HHOOK::default(),
-                timer_id: 0,
+                timer: CapTimer::new(),
             },
             rx,
         )
@@ -561,6 +641,141 @@ mod tests {
             ..Default::default()
         };
         hook.process_key(msg, &event, |vk| held.contains(&(vk as u16)))
+    }
+
+    #[test]
+    fn no_timer_means_no_start_and_the_next_press_can_retry() {
+        let (mut hook, rx) = harness(HotKey::RightCmd);
+        hook.timer.register = || 0;
+        assert!(!press(&mut hook, WM_KEYDOWN, &[]));
+        hook.timer.register = register_timer;
+        assert!(!press(&mut hook, WM_KEYDOWN, &[]), "repeat of passed key");
+        assert!(!press(&mut hook, WM_KEYUP, &[]));
+        assert_eq!(hook.timer.id, 0);
+        assert!(rx.try_recv().is_err());
+        assert!(press(&mut hook, WM_KEYDOWN, &[]));
+        assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
+        let id = hook.timer.id;
+        assert_ne!(id, 0);
+        assert!(press(&mut hook, WM_KEYUP, &[]));
+        assert_eq!(hook.timer.id, id, "tap still active");
+        hook.tick(id.wrapping_add(1), 400_000);
+        assert_eq!(hook.timer.id, id);
+        assert!(press(&mut hook, WM_KEYDOWN, &[]));
+        assert!(press(&mut hook, WM_KEYUP, &[]));
+        assert_eq!(hook.timer.id, 0);
+        assert_eq!(rx.try_recv().unwrap().0, Cmd::StopAndInsert);
+    }
+
+    #[test]
+    fn worker_cancellation_retires_the_timer_without_another_key_or_command() {
+        let (mut hook, rx) = harness(HotKey::RightCmd);
+        assert!(press(&mut hook, WM_KEYDOWN, &[]));
+        assert!(press(&mut hook, WM_KEYUP, &[]));
+        assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
+        let id = hook.timer.id;
+        hook.armed = Box::new(|active| !active);
+        hook.tick(id, 100);
+        assert_eq!(hook.timer.id, 0);
+        assert!(!hook.machine.is_active());
+        hook.tick(id, 500_000);
+        assert!(rx.try_recv().is_err());
+        assert!(press(&mut hook, WM_KEYDOWN, &[]));
+        assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
+    }
+
+    #[test]
+    fn custom_shortcuts_need_a_timer_and_do_not_restart_it_on_repeat_or_tap() {
+        use keebye_core::custom_hotkey::{Chord, KeyCode};
+        let chord = Chord {
+            code: KeyCode::parse("KeyK").unwrap(),
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        };
+        let event = KBDLLHOOKSTRUCT {
+            vkCode: u32::from(b'K'),
+            scanCode: u32::from(chord.code.windows_scan_code()),
+            ..Default::default()
+        };
+        let held = |vk| matches!(vk, 0xA2 | 0xA0);
+        for trigger in [Trigger::Tap, Trigger::Hold] {
+            let (mut hook, rx) = harness(HotKey::Custom(chord));
+            hook.custom = Some(ChordMachine::new(chord, false));
+            hook.target_scan = event.scanCode;
+            hook.trigger = Box::new(move || trigger);
+            hook.timer.register = || 0;
+            assert!(!hook.process_key(WM_KEYDOWN, &event, held));
+            hook.timer.register = register_timer;
+            assert!(!hook.process_key(WM_KEYDOWN, &event, held));
+            assert!(!hook.process_key(WM_KEYUP, &event, held));
+            assert!(rx.try_recv().is_err());
+            assert!(hook.process_key(WM_KEYDOWN, &event, held));
+            let id = hook.timer.id;
+            assert_ne!(id, 0);
+            assert!(hook.process_key(WM_KEYDOWN, &event, held));
+            if trigger == Trigger::Tap {
+                assert!(hook.process_key(WM_KEYUP, &event, held));
+            }
+            assert_eq!(hook.timer.id, id);
+            let end = hook.custom.as_ref().unwrap().cap_deadline_ms().unwrap();
+            hook.tick(id, end - 1);
+            assert_eq!(hook.timer.id, id);
+            hook.tick(id, end);
+            assert_eq!(hook.timer.id, 0);
+            hook.tick(id, end + 1);
+            assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
+            assert_eq!(rx.try_recv().unwrap().0, Cmd::StopAndInsert);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn private_thread_timer_wakes_for_a_missing_release_and_retires_at_the_cap() {
+        use std::time::Duration;
+        use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE, WM_TIMER};
+        // The worker has no hook or windows. Only dispatch our own timer.
+        thread::spawn(|| {
+            let (mut hook, rx) = harness(HotKey::Fn);
+            assert_eq!(hook.timer.id, 0);
+            assert!(press(&mut hook, WM_KEYDOWN, &[]));
+            let id = hook.timer.id;
+            assert_ne!(id, 0);
+            HOOK_STATE.with(|cell| *cell.borrow_mut() = Some(hook));
+            let started = Instant::now();
+            loop {
+                let mut msg = MSG::default();
+                // SAFETY: this test owns the thread queue and the timer.
+                if unsafe { PeekMessageW(&mut msg, None, WM_TIMER, WM_TIMER, PM_REMOVE) }.as_bool()
+                {
+                    assert_eq!(msg.wParam.0, id);
+                    unsafe { DispatchMessageW(&msg) };
+                    break;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(3),
+                    "timer never fired"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            let mut hook = HOOK_STATE.with(|cell| cell.borrow_mut().take().unwrap());
+            assert_eq!(hook.timer.id, id);
+            // Advance the gesture clock instead of requiring five minutes of OS uptime.
+            hook.tick(id, hook.machine.cap_deadline_ms().unwrap());
+            assert_eq!(hook.timer.id, 0);
+            assert!(
+                unsafe { KillTimer(None, id) }.is_err(),
+                "timer is still active"
+            );
+            assert!(!press(&mut hook, WM_KEYUP, &[]));
+            assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
+            assert_eq!(rx.try_recv().unwrap().0, Cmd::StopAndInsert);
+            assert!(rx.try_recv().is_err());
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -594,6 +809,7 @@ mod tests {
         assert!(!hook.process_key(WM_KEYDOWN, &letter, |_| false));
         assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
         assert_eq!(rx.try_recv().unwrap().0, Cmd::Cancel);
+        assert_eq!(hook.timer.id, 0);
         assert!(!press(&mut hook, WM_KEYUP, &[]));
         assert!(rx.try_recv().is_err());
     }
@@ -605,6 +821,7 @@ mod tests {
         assert!(!press(&mut hook, WM_KEYDOWN, &[]));
         assert!(!press(&mut hook, WM_KEYUP, &[]));
         assert!(!hook.machine.is_active());
+        assert_eq!(hook.timer.id, 0);
     }
 
     #[test]
