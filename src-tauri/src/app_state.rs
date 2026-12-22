@@ -2272,17 +2272,42 @@ pub fn resolve_llm_model_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_LLM_DIR))
 }
 
-/// Background-download the LLM polish model unless one is already in flight.
-/// Single-flight via [`LLM_DOWNLOADING`]; reuses the shared `model-status` /
-/// `model-progress` pill events (the LLM fetch only runs when the user opts into
-/// `polish_mode = "local_llm"`, and the STT model is already present by then).
-/// Retries transient failures with the same bounded, deterministic backoff as
-/// the STT downloader; the resident polisher lazy-loads the file on the next
-/// utterance once it lands (no restart, no done-event needed).
-fn spawn_llm_download_if_needed(app: AppHandle) {
-    if !capabilities(&app).local_llm {
-        return;
+/// Settings starts a download directly. A delayed onboarding request also
+/// carries the sign-in and engine for which the user chose both downloads.
+fn cleanup_request_owner(
+    current: Option<u64>,
+    settings: &Settings,
+    expected_session: Option<u64>,
+    expected_engine: Option<&str>,
+) -> Result<u64, &'static str> {
+    let owner = current.ok_or("Local AI cleanup requires Pro.")?;
+    match (expected_session, expected_engine) {
+        (None, None) => Ok(owner),
+        (Some(session), Some(engine))
+            if session == owner
+                && engine == settings.stt_engine
+                && settings.polish_mode == POLISH_MODE_LOCAL_LLM =>
+        {
+            Ok(owner)
+        }
+        _ => Err("Your account or model choice changed. Review the download in Settings."),
     }
+}
+
+fn cleanup_owner(
+    app: &AppHandle,
+    session: Option<u64>,
+    engine: Option<&str>,
+) -> Result<u64, &'static str> {
+    let current = app.state::<crate::auth::AuthState>().cleanup_epoch();
+    let state = app.state::<AppState>();
+    let settings = state.settings.lock().unwrap_or_else(|p| p.into_inner());
+    cleanup_request_owner(current, &settings, session, engine)
+}
+
+/// A speech download may still be running when setup closes. Keep a
+/// separate single flight for cleanup and warm it as soon as it lands.
+fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<String>) {
     if LLM_DOWNLOADING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -2296,12 +2321,19 @@ fn spawn_llm_download_if_needed(app: AppHandle) {
         crate::model_progress::TRACKER.begin(LLM_MODEL);
 
         for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
-            if !capabilities(&app).local_llm {
+            // Revalidate at dispatch and on each retry. A new Pro account
+            // cannot inherit the first account's download request.
+            let expected = engine.as_ref().map(|_| owner);
+            let accepted = cleanup_owner(&app, expected, engine.as_deref());
+            if accepted != Ok(owner) {
                 drop(guard);
                 crate::model_progress::TRACKER.fail(LLM_MODEL);
+                let message = accepted
+                    .err()
+                    .unwrap_or("Your account changed. Retry from Settings.");
                 let _ = app.emit(
                     "model-download-error",
-                    ModelStatusPayload::error(LLM_MODEL, "Local AI cleanup requires Pro."),
+                    ModelStatusPayload::error(LLM_MODEL, message),
                 );
                 return;
             }
@@ -2344,13 +2376,13 @@ fn spawn_llm_download_if_needed(app: AppHandle) {
 /// Start the LLM polish model download (Pro), or report it ready when it is
 /// already on disk.
 #[tauri::command]
-pub fn start_llm_download(app: AppHandle, load_only: Option<bool>) -> Result<(), String> {
-    if !capabilities(&app).local_llm {
-        return Err("Local LLM polish requires Pro.".into());
-    }
-    // An explicit request is the opt-in: start even if the `polish_mode`
-    // save that came with it has not landed yet (onboarding sends both at
-    // once, and waiting on the setting left the download at 0 %).
+pub fn start_llm_download(
+    app: AppHandle,
+    load_only: Option<bool>,
+    expected_session_revision: Option<u64>,
+    expected_engine: Option<String>,
+) -> Result<(), String> {
+    let owner = cleanup_owner(&app, expected_session_revision, expected_engine.as_deref())?;
     if model_fetch::llm_model_present(&resolve_llm_model_dir()) {
         app.state::<AppState>().prepare_cleanup(true);
         let _ = app.emit("model-download-done", ModelStatusPayload::ready(LLM_MODEL));
@@ -2361,7 +2393,7 @@ pub fn start_llm_download(app: AppHandle, load_only: Option<bool>) -> Result<(),
             "The cleanup model is no longer installed. Choose Download to install it.".into(),
         );
     }
-    spawn_llm_download_if_needed(app);
+    spawn_llm_download_if_needed(app, owner, expected_engine);
     Ok(())
 }
 
@@ -3041,6 +3073,30 @@ fn try_spawn_tap(
 mod premerge_state_tests {
     use super::*;
     use crate::entitlements::Capabilities;
+
+    #[test]
+    fn queued_cleanup_requires_the_original_login_and_settings() {
+        let mut settings = Settings {
+            polish_mode: POLISH_MODE_LOCAL_LLM.into(),
+            ..Default::default()
+        };
+        let approved = settings.stt_engine.clone();
+        let wanted = Some(approved.as_str());
+        // Zero is a valid revision for a restored account.
+        assert_eq!(
+            cleanup_request_owner(Some(0), &settings, Some(0), wanted),
+            Ok(0)
+        );
+        assert_eq!(cleanup_request_owner(Some(4), &settings, None, None), Ok(4));
+        assert!(cleanup_request_owner(None, &settings, None, None).is_err());
+        assert!(cleanup_request_owner(None, &settings, Some(0), wanted).is_err());
+        assert!(cleanup_request_owner(Some(1), &settings, Some(0), wanted).is_err());
+        assert!(cleanup_request_owner(Some(0), &settings, None, wanted).is_err());
+        assert!(cleanup_request_owner(Some(0), &settings, Some(0), None).is_err());
+        assert!(cleanup_request_owner(Some(0), &settings, Some(0), Some("canary")).is_err());
+        settings.polish_mode = "rule_based".into();
+        assert!(cleanup_request_owner(Some(0), &settings, Some(0), wanted).is_err());
+    }
 
     #[test]
     fn history_requires_start_and_end_consent_and_only_insertions_have_metrics() {

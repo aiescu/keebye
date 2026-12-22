@@ -339,14 +339,22 @@ impl AuthState {
         entitled
     }
 
-    /// One snapshot for an agent question: the signed-in session and its
-    /// current access must belong to the same account.
-    pub(crate) fn question_epoch(&self) -> Option<u64> {
+    // Account and capability must describe one sign-in, even while a
+    // profile refresh or a replacement login is completing.
+    fn authorized_epoch(&self, allowed: fn(Capabilities) -> bool) -> Option<u64> {
         let generation = lock(&self.generation);
         (self.is_authenticated()
             && !self.login_in_progress()
-            && self.current_capabilities().agent_tools)
-            .then_some(*generation)
+            && allowed(self.current_capabilities()))
+        .then_some(*generation)
+    }
+
+    pub(crate) fn question_epoch(&self) -> Option<u64> {
+        self.authorized_epoch(|caps| caps.agent_tools)
+    }
+
+    pub(crate) fn cleanup_epoch(&self) -> Option<u64> {
+        self.authorized_epoch(|caps| caps.local_llm)
     }
 
     pub fn capabilities(&self) -> Capabilities {
@@ -2429,26 +2437,31 @@ mod tests {
     }
 
     #[test]
-    fn question_access_survives_refresh_but_not_account_or_plan_changes() {
+    fn premium_actions_survive_refresh_but_not_account_or_plan_changes() {
         let state = bare_state();
         assert_eq!(state.question_epoch(), None);
         let session = cached_session();
         assert!(state.install(0, session.clone(), true, |_| Ok(())));
         let first = state.question_epoch().unwrap();
+        assert_eq!(state.cleanup_epoch(), Some(first));
         assert!(state.finish_request(first, Ok(session.clone()), |_| Ok(())));
         assert_eq!(state.question_epoch(), Some(first));
+        assert_eq!(state.cleanup_epoch(), Some(first));
 
         let nonce = state.issue_state_nonce();
         let login = state.begin_login(&nonce).unwrap();
         assert_eq!(state.question_epoch(), None);
+        assert_eq!(state.cleanup_epoch(), None);
         assert!(state.install(login, session.clone(), true, |_| Ok(())));
         let second = state.question_epoch().unwrap();
+        assert_eq!(state.cleanup_epoch(), Some(second));
         assert_ne!(first, second);
 
         let mut free = session;
         free.set_verified_profile(free.user.clone().unwrap(), None);
         assert!(state.finish_request(second, Ok(free), |_| Ok(())));
         assert_eq!(state.question_epoch(), None);
+        assert_eq!(state.cleanup_epoch(), None);
         assert!(state.is_authenticated());
     }
 
