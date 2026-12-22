@@ -236,7 +236,13 @@ fn paste_whole(
     ready: &impl Fn() -> bool,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
-    paste_pieces(std::iter::once(text), restore_clipboard, ready, emit)
+    paste_pieces(
+        std::iter::once(text),
+        restore_clipboard,
+        ready,
+        emit,
+        prepare_paste,
+    )
 }
 
 fn paste_chunked(
@@ -252,14 +258,16 @@ fn paste_chunked(
         restore_clipboard,
         ready,
         emit,
+        prepare_paste,
     )
 }
 
-fn paste_pieces<'a>(
+fn paste_pieces<'a, P: FnOnce() -> Result<(), crate::paste_key::PasteError>>(
     pieces: impl Iterator<Item = &'a str>,
     restore_clipboard: bool,
     ready: &impl Fn() -> bool,
     emit: &impl Fn(InjectEvent),
+    prepare: impl Fn() -> P,
 ) -> InjectionOutcome {
     let Some(lease) = Lease::acquire() else {
         return interrupted(emit);
@@ -268,17 +276,50 @@ fn paste_pieces<'a>(
     let initial = generation();
     let snap = restore_clipboard.then(snapshot);
     let mut last_session = None;
-    for piece in pieces {
+    let mut pieces = pieces.peekable();
+    while let Some(piece) = pieces.next() {
         if last_session.is_some() {
             sleep(CHUNK_GAP);
         }
-        let paste = prepare_paste();
+        let paste = prepare();
         let (outcome, session) = write_then_paste(
             ready,
             || write_piece(piece, initial, last_session.as_ref(), snap.as_ref()),
             owns_write,
             || paste().map_err(|_| anyhow::anyhow!("Paste synthesis failed")),
         );
+        if outcome == InjectionOutcome::Fallback {
+            let Some(current) = session else {
+                return interrupted(emit);
+            };
+            if !ready() {
+                if let Some(snap) = snap {
+                    restore_if_owned(&snap, &current);
+                }
+                return interrupted(emit);
+            }
+            // A terminal paste can fail partway through a long prompt.
+            // Keep the failed piece plus every unsent byte for manual paste.
+            // Never replay the successful prefix or replace a newer Copy.
+            let manual = if pieces.peek().is_some() {
+                let rest: String = std::iter::once(piece).chain(pieces).collect();
+                match write_piece(&rest, initial, Some(&current), snap.as_ref()) {
+                    Ok(Some(updated)) => updated,
+                    Ok(None) => return interrupted(emit),
+                    Err(_) => {
+                        emit(InjectEvent::Failed);
+                        return InjectionOutcome::Failed;
+                    }
+                }
+            } else {
+                current
+            };
+            if !owns_write(&manual) {
+                return interrupted(emit);
+            }
+            emit(InjectEvent::Fallback);
+            return InjectionOutcome::Fallback;
+        }
         if outcome == InjectionOutcome::Refused {
             if let Some((snap, session)) = snap.zip(session.or(last_session)) {
                 restore_if_owned(&snap, &session);
@@ -443,6 +484,49 @@ mod tests {
             write_then_paste(&|| true, || Ok(Some(())), |_| true, || Ok(())).0,
             InjectionOutcome::Inserted
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_fallback_keeps_the_unsent_tail_on_the_private_pasteboard() {
+        use crate::pasteboard::{read_plain_text, set_plain_text};
+        use std::cell::Cell;
+        // Test builds use NSPasteboard::pasteboardWithUniqueName. The fake
+        // sender never posts keystrokes or changes the foreground application.
+        let chunks = ["This ", "is 🎤 ", "a test."];
+        for failed_at in 0..chunks.len() {
+            set_plain_text("Original copy");
+            let count = Cell::new(0);
+            let result = paste_pieces(chunks.into_iter(), true, &|| true, &|_| {}, || {
+                || {
+                    let i = count.get();
+                    count.set(i + 1);
+                    assert_eq!(read_plain_text().as_deref(), Some(chunks[i]));
+                    if i == failed_at {
+                        Err(crate::paste_key::PasteError::NotTrusted)
+                    } else {
+                        Ok(())
+                    }
+                }
+            });
+            assert_eq!(result, InjectionOutcome::Fallback);
+            assert_eq!(count.get(), failed_at + 1);
+            assert_eq!(read_plain_text().unwrap(), chunks[failed_at..].concat());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_fallback_never_replaces_a_new_copy() {
+        use crate::pasteboard::{read_plain_text, set_plain_text};
+        let result = paste_pieces(["one", "two"].into_iter(), true, &|| true, &|_| {}, || {
+            || {
+                set_plain_text("New copy");
+                Err(crate::paste_key::PasteError::NotTrusted)
+            }
+        });
+        assert_eq!(result, InjectionOutcome::Refused);
+        assert_eq!(read_plain_text().as_deref(), Some("New copy"));
     }
 
     #[test]
