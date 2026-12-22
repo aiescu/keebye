@@ -600,17 +600,25 @@ function wireHotkey(): void {
   }
 }
 
+let shortcutWarning = "";
 /** Refresh the shortcut cues only. Keep drafts, focus and edits intact. */
 function showShortcutStatus({ requested, armed }: HotkeyStatus, fromEvent: boolean): void {
   if (loadFailed) return;
   renderHomeSettings(pending, false);
   renderFactory();
   tasks.renderShortcut();
-  if (!fromEvent || requested !== pending.hotkey || armed === requested) return;
+  if (requested !== pending.hotkey) return;
+  if (armed === requested) {
+    // The shortcut works again. Clear its own warning and no other message.
+    if (shortcutWarning && statusEl.textContent === shortcutWarning) flash("");
+    return;
+  }
+  if (!fromEvent) return;
   const key = formatHotkey(pending);
-  flash(armed ? `Couldn’t switch to ${key}. Still using ${physicalKey(armed)}.`
+  shortcutWarning = armed ? `Couldn’t switch to ${key}. Still using ${physicalKey(armed)}.`
     : isWindows() ? `Couldn’t activate ${key}. Choose another shortcut and try again.`
-    : `Couldn’t activate ${key}. Check Accessibility access, then try again.`, true);
+    : `Couldn’t activate ${key}. Check Accessibility access, then try again.`;
+  flash(shortcutWarning, true);
 }
 
 // --- Dictionary -----------------------------------------------------------

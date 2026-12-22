@@ -1266,6 +1266,21 @@ test('shared hotkey status ignores custom identifiers and stale presets', async 
 });
 
 
+test('a shortcut warning goes away once that shortcut works, and never clears another error', async () => {
+  const armed = ipc.listen.mock.calls.find(([name]) => name === 'hotkey-armed')![1];
+  change('input[value="LeftCmd"]', true); await settle();
+  armed({payload:{requested:'LeftCmd', armed:null}});
+  expect(el('#status').textContent).toContain('Couldn’t activate Left ⌘');
+  armed({payload:{requested:'LeftCmd', armed:'LeftCmd'}});
+  expect(el('#status').textContent).toBe('');
+  armed({payload:{requested:'LeftCmd', armed:null}});
+  el('#dict-from').value = 'only one side';
+  el('#dict-add').click();
+  expect(el('#status').textContent).toContain('Enter both spellings');
+  armed({payload:{requested:'LeftCmd', armed:'LeftCmd'}});
+  expect(el('#status').textContent).toContain('Enter both spellings');
+});
+
 test('expired Pro verification has an online recovery action without an upgrade prompt', async () => {
   const expired = {authenticated:true, user:null, entitlement:{status:'pro'}, capabilities:{canary:false,localLlm:false}, premium_verification_required:true, premium_valid_until_ms:1};
   (events['auth-state-changed'] as Function)({payload:expired});
