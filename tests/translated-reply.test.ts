@@ -333,6 +333,38 @@ it("accepts a deliberate Space release and ignores a repeated keydown", async ()
   expect(resolutions()).toEqual([{ id: original.id, action: "retry", text: null }]);
 });
 
+it("keeps a focused review click across a newer same-account check of the same reply", async () => {
+  await boot();
+  auth(true, 13);
+  await settle();
+  const late = deferred<Review>();
+  load = () => late.promise;
+  el("open").focus();
+  el("open").click();
+  load = async () => original;
+  auth(true, 13);
+  await settle();
+  expect(dialog()).not.toBeNull();
+  late.done(original);
+  await settle();
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
+  expect(resolutions()).toEqual([]);
+});
+
+it("drops a pending open on window blur even if a fresh profile check sees the same reply", async () => {
+  await boot();
+  const late = deferred<Review>();
+  load = () => late.promise;
+  el("open").focus();
+  el("open").click();
+  window.dispatchEvent(new Event("blur"));
+  load = async () => original;
+  auth(true, 13);
+  late.done(original);
+  await settle();
+  expect(dialog()).toBeNull();
+});
+
 it("doesn’t open an old editor after another field or window took focus", async () => {
   await boot();
   const late = deferred<Review>();

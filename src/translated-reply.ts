@@ -36,6 +36,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
   let editor: { dispose: () => void } | undefined;
   let retired: string | undefined;
   let generation = 0;
+  let pendingOpen: { target: Draft; focus: Element | null } | undefined;
   let checking = false;
   let signedOut = false;
   let revision: number | undefined;
@@ -45,6 +46,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
   function clear(): void {
     ++generation;
     checking = false;
+    pendingOpen = undefined;
     if (draft) draft.edit = undefined;
     draft = undefined;
     editor?.dispose();
@@ -53,7 +55,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
     live.textContent = "";
   }
 
-  async function refresh(request?: { target: Draft; focus: Element | null }): Promise<void> {
+  async function refresh(): Promise<void> {
     if (!visible()) { clear(); return; }
     const check = ++generation;
     checking = true;
@@ -77,6 +79,10 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
       page.classList.add("has-translated-reply");
       live.textContent = "Your agent is waiting. Review your English reply before sending.";
     }
+    // A profile event can supersede the click's own request. Only the newest
+    // valid snapshot may consume this intent, and only for the same draft.
+    const request = pendingOpen;
+    pendingOpen = undefined;
     if (request?.target === draft && request.focus === document.activeElement && !draft.busy && !editor) {
       show(draft, draft.edit ?? reply.text);
     }
@@ -220,7 +226,9 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
   }
 
   open.addEventListener("click", () => {
-    if (draft && !draft.busy && !editor) void refresh({ target: draft, focus: document.activeElement });
+    if (!draft || draft.busy || editor) return;
+    pendingOpen = { target: draft, focus: document.activeElement };
+    void refresh();
   });
   const watching = new Set<string>();
   async function watch<T>(name: string, handler: (data: T) => void): Promise<void> {
@@ -254,7 +262,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
     ]);
     if (check === generation && visible()) await refresh();
   }
-  window.addEventListener("blur", () => { ++generation; checking = true; });
+  window.addEventListener("blur", () => { ++generation; checking = true; pendingOpen = undefined; });
   window.addEventListener("focus", resume);
   document.addEventListener("visibilitychange", resume);
   window.addEventListener("pagehide", clear);
