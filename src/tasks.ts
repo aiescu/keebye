@@ -957,13 +957,13 @@ export function createTasks(apply: Apply) {
     lastRun: HTMLDetailsElement | null;
   }
   const feeds = new Map<string, Feed>();
-  /** The user's own open/closed choice per job; otherwise running is open. */
+  /** The user's own open/closed choice per job; otherwise one that works is open. */
   const opened = new Map<string, boolean>();
   /** No `tasks_activity` in this backend: show no feeds at all. */
   let activityMissing = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const isOpen = (job: Job): boolean => opened.get(job.id) ?? job.state === "running";
+  const isOpen = (job: Job): boolean => opened.get(job.id) ?? (job.state === "running" && !waits(job));
   const active = (job: Job): boolean => ACTIVE.includes(job.state);
   /** New lines can come at any moment. */
   const live = (job: Job): boolean => active(job) && !waits(job);

@@ -1107,7 +1107,10 @@ test("a waiting task says until when, stops polling and offers Continue now and 
   expect(note("known")).toBe("Waiting for your limit to reset at 3:45 AM.");
   expect(note("unknown")).toBe("Waiting for your limit to reset. The agent gave no time, so Keebye tries again at 10:30 PM.");
   expect(row("known").querySelector(".state-pill")!.textContent).toBe("Waiting");
-  expect(row("known").textContent).not.toContain("Live activity");
+  // Nothing happens in it now, so what it did is folded until someone wants to see it.
+  expect(row("known").querySelector(".activity")).toBeNull(); expect(part("known", "activity-toggle").textContent).toBe("Show what it did");
+  part("unknown", "activity-toggle").click(); await settle();
+  expect(row("unknown").querySelector(".activity")).not.toBeNull(); expect(row("unknown").textContent).not.toContain("Live activity");
   // Read once, then nothing until it goes on.
   const reads = calls("tasks_activity").length;
   await vi.advanceTimersByTimeAsync(1700); await settle();

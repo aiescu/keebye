@@ -98,7 +98,9 @@ body[data-collapsed="true"] #open-terminals { align-self:center; }
 .review-setting:has(input:checked), .repeat-setting[data-on="true"] { border-color:var(--accent); background:var(--accent-soft); }
 .review-setting:has(:focus-visible) { outline:2px solid var(--focus); outline-offset:2px; }
 #task-privacy { margin:10px 0; font-size:12px; }
-.state-pill[data-state="waiting"] { border-style:dashed; }
+/* The hollow amber ring of a terminal that waits. */
+.state-pill[data-state="waiting"] { --tone:var(--state-needs); }
+.state-pill[data-state="waiting"] .state-icon { width:9px; height:9px; margin:0 3px; border-width:2px; font-size:0; }
 .review-state { font-size:12px; color:var(--accent); margin:4px 0 0; }
 .review-state[data-state="checks_failed"], .review-state[data-state="unverified"], .review-state[data-state="unfinished"], .review-state[data-state="skipped"] { color:var(--amber); }
 @container factory (max-width:485px) {
