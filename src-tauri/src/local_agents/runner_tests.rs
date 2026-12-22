@@ -199,6 +199,23 @@ fn pending_drafts_are_fifo_single_use_bounded_and_account_scoped() {
 }
 
 #[test]
+fn an_update_that_closes_keebye_waits_until_no_task_is_open() {
+    use crate::updater::spare_tasks;
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let draft = sandbox.compose("Fix this", "auto", false);
+    assert!(spare_tasks(true).is_ok(), "a draft is not a task yet");
+    let (id, _, _) = reserve(who, sandbox.request(&draft)).unwrap();
+    for state in [JobState::Running, JobState::NeedsYou] {
+        store().runs[0].job.state = state;
+        assert!(spare_tasks(true).unwrap_err().contains("coding task"));
+        assert!(spare_tasks(false).is_ok(), "a Mac keeps the task running");
+    }
+    cancel(who, &id).unwrap();
+    assert!(spare_tasks(true).is_ok());
+}
+
+#[test]
 fn a_concurrent_start_claims_a_reviewed_draft_exactly_once() {
     let sandbox = Sandbox::new();
     let draft = sandbox.compose("Fix this", "auto", true);

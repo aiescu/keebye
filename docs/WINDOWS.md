@@ -26,6 +26,8 @@ extraction directory.
 
 The output includes an NSIS executable and an MSI. Look in the Cargo target directory under `debug\bundle` or `release\bundle`. The script prints the paths and respects `CARGO_TARGET_DIR`. These local installers are unsigned and do not produce signed updater artifacts. Windows may show a SmartScreen warning. Use a disposable machine for installation tests.
 
+On Windows the installer has to close a running Keebye. Settings refuses to install an update while a coding task is running or waiting for an answer, because the task would end with it.
+
 For frontend development with hot reload, use a separate development profile. Quit any other running copy before testing global shortcuts or sign-in callbacks.
 
 ```powershell

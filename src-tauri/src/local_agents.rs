@@ -1328,6 +1328,11 @@ pub fn jobs(scope: Scope) -> Vec<Job> {
         .collect()
 }
 
+/// Whether a task is running or waits for an answer. Both end with Keebye.
+pub fn any_open() -> bool {
+    store().runs.iter().any(|r| r.job.state.is_active())
+}
+
 fn job(scope: Scope, job_id: &str) -> Result<Job, String> {
     store()
         .runs

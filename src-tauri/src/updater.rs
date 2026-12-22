@@ -115,11 +115,21 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateDto, String> {
     Ok(inner.dto.clone())
 }
 
+/// The Windows installer closes Keebye, and a coding task would end halfway.
+/// On macOS the update applies at the next launch.
+pub(crate) fn spare_tasks(installer_closes_keebye: bool) -> Result<(), String> {
+    if installer_closes_keebye && crate::local_agents::any_open() {
+        return Err("A coding task is still open, and Keebye closes to install the update. Finish or cancel the task first".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<UpdateDto, String> {
     if crate::settings::PREVIEW {
         return Ok(update_status(app));
     }
+    spare_tasks(cfg!(windows))?;
     let pipeline = app.state::<AppState>();
     let reservation = pipeline.admission.reserve_update().ok_or(
         "Dictation is busy. Stop recording and wait for processing to finish before installing.",
@@ -142,7 +152,16 @@ pub async fn install_update(app: AppHandle) -> Result<UpdateDto, String> {
         status: "installing",
         completed: false,
     };
-    let result = update.download_and_install(|_, _| {}, || {}).await;
+    let result = async {
+        let installer = update
+            .download(|_, _| {}, || {})
+            .await
+            .map_err(|error| error.to_string())?;
+        // A task can have started since. On Windows, install never returns.
+        spare_tasks(cfg!(windows))?;
+        update.install(installer).map_err(|error| error.to_string())
+    }
+    .await;
     drop(reservation);
     app_state::emit_availability(&app);
     let state = app.state::<UpdateState>();
@@ -154,7 +173,7 @@ pub async fn install_update(app: AppHandle) -> Result<UpdateDto, String> {
         }
         Err(error) => {
             inner.dto.status = "error";
-            inner.dto.error = Some(error.to_string());
+            inner.dto.error = Some(error);
         }
     }
     operation.completed = true;

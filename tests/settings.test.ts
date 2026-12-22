@@ -791,6 +791,18 @@ test("updates only install after explicit click and recover from rejection", asy
   expect(el('#update-state').textContent).toContain('busy');
   expect(el('#update-check').disabled).toBe(false);
 });
+test("Windows says before and during an update that Keebye closes", () => {
+  const show = (status: string) => {
+    (events['update-status'] as Function)({payload: {status, version:'1.2', body:null, error:null}});
+    return el('#update-state').textContent;
+  };
+  expect(show('available')).toBe('Version 1.2 is available. Install when you have finished dictating.');
+  expect(show('installing')).toBe('Installing update…');
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  try {
+    for (const status of ['available', 'installing']) expect(show(status)).toContain('Keebye closes');
+  } finally { agent.mockRestore(); }
+});
 test("bridge exceptions are actionable in account, permission and updater failures", async () => {
   const failure = new TypeError("Cannot read properties of undefined (reading 'transformCallback')");
   ipc.invoke.mockRejectedValue(failure);
