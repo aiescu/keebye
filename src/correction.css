@@ -24,6 +24,8 @@
 .correction-preview:empty { display: none; }
 #correction-message { color: var(--muted); margin: 12px 0 18px; font-size: 12.5px; }
 #correction-message.failed { color: var(--error); }
+#translation-copy + #correction-note { margin: 8px 0 0; }
+#translation-copy ~ #correction-message { min-height: 1.5em; margin: 4px 0 12px; }
 .correction-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .correction-actions button { padding: 7px 12px; font-size: 13px; }
 #cancel-correction { margin-right: auto; }

@@ -336,7 +336,7 @@ async function refreshHistory(): Promise<void> {
   const list = byId("home-recent");
   try {
     const [items, stats] = await Promise.all([
-      invoke<Array<{ id: number; text: string; created_at: number; target_bundle?: string | null }>>("history_list", { limit: 50, offset: 0 }),
+      invoke<Array<{ id: number; text: string; created_at: number; translated?: boolean; target_bundle?: string | null }>>("history_list", { limit: 50, offset: 0 }),
       Promise.resolve().then(() => invoke<unknown>("insights_stats")).then(readStats, () => null),
     ]);
     if (generation !== historyGeneration) return;
@@ -348,6 +348,7 @@ async function refreshHistory(): Promise<void> {
     const unchanged = list.children.length === todays.length && todays.every((item, index) => {
       const row = list.children[index] as HTMLElement;
       return row.dataset.id === String(item.id)
+        && row.hasAttribute("data-translated") === (item.translated === true)
         && row.querySelector("time")?.dateTime === new Date(item.created_at).toISOString()
         && row.querySelector(".recent-text")?.textContent === item.text
         && (row.querySelector(".recent-app")?.textContent ?? "") === (item.target_bundle ? appName(item.target_bundle) : "");
@@ -355,6 +356,7 @@ async function refreshHistory(): Promise<void> {
     if (!unchanged) list.replaceChildren(...todays.map(item => {
       const row = document.createElement("li");
       row.dataset.id = String(item.id);
+      row.toggleAttribute("data-translated", item.translated === true);
       row.className = "recent-card";
       const head = document.createElement("div"); head.className = "recent-head";
       const time = document.createElement("time");
@@ -364,7 +366,7 @@ async function refreshHistory(): Promise<void> {
       head.append(time);
       const app = typeof item.target_bundle === "string" ? appName(item.target_bundle) : "";
       if (app) { const chip = document.createElement("span"); chip.className = "recent-app"; chip.textContent = app; head.append(chip); }
-      if (!item.text.startsWith("[command] ")) head.append(correctionButton(item.text));
+      if (item.translated || !item.text.startsWith("[command] ")) head.append(correctionButton(item.text, item.translated));
       head.append(copyButton(item.text));
       const text = document.createElement("p"); text.className = "recent-text"; text.textContent = item.text;
       row.append(head, text);

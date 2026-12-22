@@ -128,6 +128,41 @@ test('history uses bounded local reads, text content, and truthful error recover
   expect(el('home-history-message').textContent).toBe('Could not load recent dictations.');expect(el('home-history-retry').hidden).toBe(false);
   ipc.invoke.mockResolvedValue([]);el('home-history-retry').click();await settle();expect(el('home-history-message').textContent).toContain('Hold your key');
 });
+test('Home chooses corrections per saved row even when history is paused and the speech mode changed', async () => {
+  const item = { id: 8, created_at: Date.now(), text: 'Send the project notes', target_bundle: 'Factory' };
+  let latest = { ...item, translated: false };
+  ipc.invoke.mockImplementation(async command => command === 'history_list'
+    ? [latest, { ...item, id: 7 }, { ...item, id: 6, text: '[command] return' }] : []);
+  const home = await boot();
+  home.renderHomeAccount({ ...signedIn, session_revision: 10 });
+  home.renderHomeSettings({ ...spoken, history_enabled: false }, false);
+  expect(el('home-history-note').textContent).toContain('paused');
+  const buttons = () => el('home-recent').querySelectorAll<HTMLButtonElement>('.correct');
+  expect(buttons()).toHaveLength(2);
+  buttons()[0].click();
+  expect(el('save-correction')).not.toBeNull();
+  el('cancel-correction').click();
+  // Only metadata changes. A cached button must not keep the previous route.
+  latest = { ...latest, translated: true };
+  events['history-updated'](); await settle();
+  home.renderHomeSettings({ ...spoken, translate_to_english: false, history_enabled: false }, false);
+  buttons()[0].click();
+  const draft = el('translation-copy');
+  expect(draft.value).toBe(item.text);
+  expect(el('save-correction')).toBeNull();
+  draft.value = 'Private edit';
+  home.renderHomeAccount({ ...signedIn, session_revision: 10 });
+  expect(draft.isConnected).toBe(true);
+  home.renderHomeAccount({ ...signedIn, session_revision: 11 });
+  expect(draft.isConnected).toBe(false);
+  expect(draft.value).toBe('');
+  buttons()[1].click();
+  expect(el('save-correction')).not.toBeNull();
+  el('cancel-correction').click();
+  expect(el('home-recent').textContent).not.toContain('Private edit');
+  expect(ipc.invoke.mock.calls.some(([cmd]) => /set_settings|preview_correction/.test(cmd))).toBe(false);
+});
+
 test('Home keeps visible totals on focus, animates only the change and cancels stale frames on error', async () => {
   const pending: FrameRequestCallback[] = [];
   vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => pending.push(fn));

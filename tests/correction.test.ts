@@ -31,6 +31,96 @@ beforeEach(() => {
 
 afterEach(() => { vi.useRealTimers(); write.mockReset(); });
 
+function translation(text = original) {
+  el("#cancel-correction").click();
+  document.body.replaceChildren(correctionButton(text, true));
+  el(".correct").click();
+  return document.querySelector<HTMLTextAreaElement>("#translation-copy")!;
+}
+
+test("editing one occurrence in a translation copies the exact draft without rules or history writes", async () => {
+  const field = translation("Ask Even about Even.\n<pre>key by</pre>");
+  expect(document.activeElement).toBe(field);
+  expect(el("#correction-title").textContent).toContain("translation");
+  expect(el("#correction-note").textContent).toMatch(/Dictionary.*History/);
+  expect(document.querySelector("#save-correction, #heard, #written, pre")).toBeNull();
+  const copy = el("#copy-corrected");
+  expect(copy.disabled).toBe(true);
+  field.setSelectionRange(4, 8);
+  field.setRangeText("Évin");
+  field.dispatchEvent(new Event("input"));
+  expect(copy.disabled).toBe(false);
+  field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(write).not.toHaveBeenCalled();
+  copy.click(); copy.click();
+  await vi.runAllTimersAsync();
+  expect(write.mock.calls).toEqual([["Ask Évin about Even.\n<pre>key by</pre>"]]);
+  expect(el("#correction-message").textContent).toContain("copied");
+  expect(el("#cancel-correction").textContent).toBe("Done");
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+test.each([["Macintosh", "⌘C"], ["Windows", "Ctrl+C"]])("translation copy validates edits and falls back to the %s shortcut", async (platform, shortcut) => {
+  const field = translation();
+  const copy = el("#copy-corrected");
+  for (const value of ["   ", original]) {
+    input("#translation-copy", value);
+    expect(copy.disabled).toBe(true);
+  }
+  field.value = corrected;
+  field.dispatchEvent(new InputEvent("input", { isComposing: true }));
+  expect(copy.disabled).toBe(true);
+  field.dispatchEvent(new Event("compositionend"));
+  expect(copy.disabled).toBe(false);
+  write.mockRejectedValueOnce(new Error("Denied"));
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(platform);
+  try {
+    copy.click();
+    await vi.runAllTimersAsync();
+  } finally { agent.mockRestore(); }
+  expect(document.activeElement).toBe(field);
+  expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe(corrected);
+  expect(el("#correction-message").textContent).toContain(shortcut);
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+test("an older clipboard refusal cannot select or replace a newer translation edit", async () => {
+  const field = translation();
+  let deny!: () => void;
+  write.mockReturnValueOnce(new Promise((_, reject) => { deny = () => reject(new Error("Denied")); }));
+  input("#translation-copy", corrected);
+  el("#copy-corrected").click();
+  input("#translation-copy", "A different name");
+  el("#copy-corrected").click();
+  deny();
+  await vi.runAllTimersAsync();
+  expect(write).toHaveBeenCalledOnce();
+  expect(field.selectionStart).toBe(field.selectionEnd);
+  expect(el("#correction-message").textContent).not.toContain("⌘C");
+  expect(el("#copy-corrected").disabled).toBe(false);
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+test("signing out during copy clears the draft and prevents late selection or a second write", async () => {
+  const field = translation();
+  let deny!: () => void;
+  write.mockReturnValueOnce(new Promise((_, reject) => { deny = () => reject(new Error("Denied")); }));
+  input("#translation-copy", corrected);
+  const copy = el("#copy-corrected");
+  copy.click();
+  const select = vi.spyOn(field, "select");
+  syncCorrectionSession({ authenticated: false });
+  deny();
+  await vi.runAllTimersAsync();
+  expect(field.value).toBe("");
+  expect(select).not.toHaveBeenCalled();
+  select.mockRestore();
+  expect(document.activeElement).toBe(el(".correct"));
+  copy.click();
+  expect(write).toHaveBeenCalledOnce();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 test("selection suggests only a phrase, preview is plain text, copying never persists", async () => {
   const quote = document.querySelector<HTMLTextAreaElement>("#original-words")!;
   expect(quote.value).toBe(original);

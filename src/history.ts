@@ -110,7 +110,7 @@ function render(items: Dictation[]): void {
       }
     });
     actions.append(copy);
-    if (!d.text.startsWith("[command] ")) actions.append(correctionButton(d.text));
+    if (d.translated || !d.text.startsWith("[command] ")) actions.append(correctionButton(d.text, d.translated));
     actions.append(del);
 
     li.append(meta, body, actions);

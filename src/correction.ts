@@ -9,26 +9,31 @@ let dismiss: (() => void) | undefined;
 /** History belongs to this device. Unfinished edits belong to one session. */
 export function syncCorrectionSession({ authenticated, session_revision }: CorrectionSession): void {
   if (session_revision !== undefined && session_revision < revision) return;
-  const changed = revision >= 0 && session_revision !== undefined && session_revision !== revision;
+  // History may open between auth events without a baseline revision.
+  // An unrecognized sign-in cannot inherit a draft from that window.
+  const changed = session_revision !== undefined && session_revision !== revision;
   if (!authenticated || changed) dismiss?.();
   if (session_revision !== undefined) revision = session_revision;
 }
 
-export function correctionButton(text: string): HTMLButtonElement {
+export function correctionButton(text: string, translated = false): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "correct";
   button.textContent = "Correct";
-  button.title = "Correct a word or phrase";
-  button.addEventListener("click", () => openCorrection(text, button));
+  button.title = translated ? "Correct a copy of this translation" : "Correct a word or phrase";
+  button.setAttribute("aria-haspopup", "dialog");
+  if (translated) button.setAttribute("aria-label", button.title);
+  button.addEventListener("click", () => openCorrection(text, button, translated));
   return button;
 }
 
-function openCorrection(text: string, opener: HTMLButtonElement): void {
+function openCorrection(text: string, opener: HTMLButtonElement, translated: boolean): void {
   if (!opener.isConnected || document.querySelector("dialog.correction")) return;
   const dialog = document.createElement("dialog");
   dialog.className = "correction";
   dialog.setAttribute("aria-labelledby", "correction-title");
+  if (translated) return editTranslation(dialog, opener, text);
   dialog.innerHTML = `
     <form>
       <h2 id="correction-title">Correct a word or phrase</h2>
@@ -132,8 +137,6 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
       ? `Press ${copyShortcut()} to copy the selected text.`
       : "Select the preview and copy it manually.", true);
   });
-  // Enter in a text field must not create a global rule or write the clipboard.
-  dialog.querySelector("form")!.addEventListener("submit", event => event.preventDefault());
   save.addEventListener("click", async () => {
     if (!dialog.isConnected || save.disabled) return;
     const pair = reviewedPair();
@@ -169,14 +172,75 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
   });
 }
 
+// The translated wording can differ from the words the user spoke.
+// Keep edits literal and local to this copy.
+function editTranslation(dialog: HTMLDialogElement, opener: HTMLButtonElement, text: string): void {
+  dialog.innerHTML = `
+    <form>
+      <h2 id="correction-title">Correct this translation</h2>
+      <label for="translation-copy">Edit the English text to copy</label>
+      <textarea id="translation-copy" rows="5" lang="en" dir="auto" required aria-describedby="correction-note"
+        spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off"></textarea>
+      <p class="hint" id="correction-note">Translations skip Dictionary rules. Your original stays in History.</p>
+      <p id="correction-message" role="status" aria-atomic="true"></p>
+      <div class="correction-actions">
+        <button type="button" id="cancel-correction">Cancel</button>
+        <button type="button" id="copy-corrected" class="primary" disabled>Copy corrected text</button>
+      </div>
+    </form>`;
+  const field = dialog.querySelector("textarea")!;
+  const message = dialog.querySelector<HTMLElement>("#correction-message")!;
+  const copy = dialog.querySelector<HTMLButtonElement>("#copy-corrected")!;
+  const cancel = dialog.querySelector<HTMLButtonElement>("#cancel-correction")!;
+  field.value = text;
+  field.setSelectionRange(0, 0);
+  const original = field.value; // Text areas normalize line endings.
+  let pending = false;
+  let composing = false;
+  let generation = 0;
+  const canCopy = () => !composing && field.value !== original && !!field.value.trim();
+  function edit(inProgress = false) {
+    ++generation;
+    composing = inProgress;
+    copy.disabled = pending || !canCopy();
+    cancel.textContent = "Cancel";
+    const empty = !composing && !field.value.trim();
+    field.setAttribute("aria-invalid", String(empty));
+    message.textContent = empty ? "Enter the text you want to copy." : "";
+    message.classList.toggle("failed", empty);
+  }
+  field.addEventListener("compositionstart", () => edit(true));
+  field.addEventListener("input", event => edit((event as InputEvent).isComposing ?? composing));
+  field.addEventListener("compositionend", () => edit());
+  copy.addEventListener("click", async () => {
+    if (!dialog.isConnected || pending || !canCopy()) return;
+    const current = generation;
+    const draft = field.value;
+    pending = copy.disabled = true;
+    const ok = await copyText(draft);
+    if (!dialog.isConnected) return;
+    pending = false;
+    copy.disabled = !canCopy();
+    if (current !== generation || field.value !== draft) return;
+    message.classList.toggle("failed", !ok);
+    if (ok) {
+      message.textContent = "Corrected text copied.";
+      cancel.textContent = "Done";
+    } else {
+      field.focus();
+      field.select();
+      message.textContent = `Press ${copyShortcut()} to copy the selected text.`;
+    }
+  });
+  showCorrection(dialog, opener, field, () => { ++generation; });
+}
+
 function showCorrection(
   dialog: HTMLDialogElement, opener: HTMLButtonElement,
   initial: HTMLInputElement | HTMLTextAreaElement, invalidate: () => void,
 ): void {
   const quote = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
   const cancel = dialog.querySelector<HTMLButtonElement>("#cancel-correction")!;
-  const copy = dialog.querySelector<HTMLButtonElement>("#copy-corrected")!;
-  const save = dialog.querySelector<HTMLButtonElement>("#save-correction");
   const native = typeof dialog.showModal === "function";
   let backdrop: HTMLDivElement | undefined;
   function keepInside(event: Event) {
@@ -202,8 +266,13 @@ function showCorrection(
     target?.focus();
   }
   dismiss = dispose;
+  // Only an explicit button press can save a rule or write the clipboard.
+  dialog.querySelector("form")!.addEventListener("submit", event => event.preventDefault());
   dialog.addEventListener("close", dispose, { once: true });
-  dialog.addEventListener("cancel", e => { if (cancel.disabled) e.preventDefault(); });
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    if (!cancel.disabled) dispose();
+  });
   cancel.addEventListener("click", dispose);
   document.body.append(dialog);
   if (native) dialog.showModal();
@@ -222,7 +291,8 @@ function showCorrection(
     dialog.addEventListener("keydown", e => {
       if (e.key === "Escape") cancel.click();
       if (e.key !== "Tab") return;
-      const last = save && !save.disabled ? save : copy.disabled ? cancel : copy;
+      const controls = dialog.querySelectorAll<HTMLElement>("textarea, input:enabled, .correction-preview:not(:empty), button:enabled");
+      const last = controls[controls.length - 1];
       if (e.shiftKey && e.target === quote) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && e.target === last) { e.preventDefault(); quote.focus(); }
     });
