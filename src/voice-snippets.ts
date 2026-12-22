@@ -77,6 +77,7 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
       const actions = document.createElement("div"); actions.className = "row";
       const edit = document.createElement("button"); edit.type = "button"; edit.textContent = "Edit";
       edit.setAttribute("aria-label", `Edit snippet ${phrase}`);
+      edit.dataset.hover = "Change this phrase or the text it inserts";
       edit.addEventListener("click", () => {
         if (busy) return;
         editing = [phrase, text]; trigger().value = phrase; expansion().value = text;
@@ -84,6 +85,7 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
       });
       const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Delete";
       remove.setAttribute("aria-label", `Delete snippet ${phrase}`);
+      remove.dataset.hover = "Removes it. The phrase is then written as you say it.";
       remove.addEventListener("click", event => {
         // A double-click must not also delete the snippet that moves up.
         if (busy || event.detail > 1) return;

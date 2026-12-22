@@ -787,6 +787,7 @@ function renderDictionary(): void {
     const edit = document.createElement("button");
     edit.type = "button";
     edit.dataset.edit = "";
+    edit.dataset.hover = "Change this replacement";
     edit.textContent = "Edit";
     edit.setAttribute("aria-label", `Edit "${from}" → "${to}"`);
     edit.addEventListener("click", () => {
@@ -808,6 +809,7 @@ function renderDictionary(): void {
     });
     const rm = document.createElement("button");
     rm.dataset.remove = "";
+    rm.dataset.hover = "Removes it. Later dictations keep the word as heard.";
     rm.type = "button";
     rm.textContent = "Remove";
     rm.setAttribute("aria-label", `Remove "${from}" → "${to}"`);
