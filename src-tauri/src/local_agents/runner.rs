@@ -150,7 +150,7 @@ impl Ticket {
         if repair {
             for attempt in 1..=REPAIR_LIMIT {
                 if !outcome.can_continue()
-                    || !outcome.evidence.retryable_failure()
+                    || !outcome.evidence.repair_requested()
                     || self.check().is_err()
                 {
                     break;
@@ -189,13 +189,14 @@ impl Ticket {
 
     fn turn(&self, turn: Turn<'_>, mut evidence: Evidence) -> Result<Outcome, String> {
         self.check()?;
-        let (agent, project, autonomy, expected, cmd) = self
+        let (agent, project, autonomy, expected, allow_repair, cmd) = self
             .with_run(|r| {
                 (
                     r.agent,
                     r.project.clone(),
                     r.autonomy.clone(),
                     r.session.clone(),
+                    r.retry_failed_checks,
                     command::command_for(r, &r.binary),
                 )
             })
@@ -228,7 +229,7 @@ impl Ticket {
             Ok(match turn {
                 Turn::Task(text) => command::input(&autonomy, text),
                 Turn::Review { repair, .. } => {
-                    let mut input = command::review_input(agent, &autonomy);
+                    let mut input = command::review_input(agent, &autonomy, allow_repair);
                     if repair {
                         input.push_str("Address only the failed check from the last review. Rerun that same check after the fix. Stop if a decision, permissions or an external dependency are required.\n");
                     }

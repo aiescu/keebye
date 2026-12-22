@@ -6,6 +6,49 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 pub(super) const MARKER: &str = "KEEBYE_CHECKS_PASSED";
+pub(super) const REPAIR_MARKER: &str = "KEEBYE_CHECKS_REPAIRABLE";
+
+#[derive(Default, Debug, Eq, PartialEq)]
+enum Report {
+    #[default]
+    None,
+    Passed,
+    Repairable,
+}
+
+impl Report {
+    // Accept one exact final status line after a human-readable explanation.
+    // Even a valid report is never sufficient without the observed check.
+    fn extract(text: &mut Value) -> Self {
+        let answer = text.as_str().unwrap_or("").trim_end();
+        let mut body = answer;
+        let mut result = Self::None;
+        while let Some(last) = body.lines().next_back() {
+            let status = match last {
+                MARKER => Self::Passed,
+                REPAIR_MARKER => Self::Repairable,
+                _ => break,
+            };
+            result = if body.len() == answer.len() {
+                status
+            } else {
+                Self::None
+            };
+            body = body[..body.len() - last.len()].trim_end();
+        }
+        if body.len() < answer.len() {
+            if body.is_empty()
+                || body
+                    .lines()
+                    .any(|line| matches!(line.trim(), MARKER | REPAIR_MARKER))
+            {
+                result = Self::None;
+            }
+            *text = Value::String(body.to_string());
+        }
+        result
+    }
+}
 
 /// Pause on a question even when an agent adds a sign-off after it.
 pub(super) fn asks_for_input(text: &str) -> bool {
@@ -112,7 +155,7 @@ pub(super) struct Evidence {
     paired_commands: bool,
     prelude: Prelude,
     passed: bool,
-    reported: bool,
+    report: Report,
     pub incomplete: bool,
     pub blocked: bool,
 }
@@ -123,6 +166,10 @@ impl Evidence {
             && !self.blocked
             && self.pending_commands.is_empty()
             && !matches!(self.prelude, Prelude::AwaitingTurn)
+    }
+
+    pub(super) fn repair_requested(&self) -> bool {
+        self.report == Report::Repairable && self.retryable_failure()
     }
 
     pub(super) fn retryable_failure(&self) -> bool {
@@ -185,11 +232,11 @@ impl Evidence {
         self.blocked |= matches!(self.prelude, Prelude::AwaitingTurn);
         self.prelude = Prelude::Start;
         self.passed = false;
-        self.reported = false;
+        self.report = Report::None;
     }
 
     pub fn passed(&self) -> bool {
-        self.passed && self.reported && self.ready() && self.failures.is_empty()
+        self.passed && self.report == Report::Passed && self.ready() && self.failures.is_empty()
     }
 
     pub fn observe(&mut self, agent: Agent, value: &mut Value) {
@@ -237,25 +284,21 @@ impl Evidence {
         let done = value["type"] == "item.completed";
         match item["type"].as_str() {
             Some("agent_message") if done => {
-                if let Some(text) = value.pointer_mut("/item/text") {
-                    let answer = text.as_str().unwrap_or("").trim_end();
-                    self.reported = answer.lines().next_back() == Some(MARKER);
-                    if self.reported {
-                        *text =
-                            Value::String(answer.trim_end_matches(MARKER).trim_end().to_owned());
-                    }
-                }
+                self.report = value
+                    .pointer_mut("/item/text")
+                    .map(Report::extract)
+                    .unwrap_or_default();
             }
             Some("file_change" | "mcp_tool_call") => {
                 self.passed = false;
-                self.reported = false;
+                self.report = Report::None;
                 self.expire_retries();
             }
             Some("request_user_input" | "user_input_request" | "error") => self.blocked = true,
             Some("command_execution") => {
                 // An unrecognized command might itself modify the worktree.
                 self.passed = false;
-                self.reported = false;
+                self.report = Report::None;
                 let command = item["command"].as_str().and_then(check_command);
                 if value["type"] == "item.started" || done {
                     self.track_command(item, command.map(|check| check.command), !done);
@@ -1026,6 +1069,52 @@ mod tests {
 
     fn report() -> Value {
         json!({"type":"item.completed","item":{"type":"agent_message","text":format!("All checks passed.\n{MARKER}")}})
+    }
+
+    #[test]
+    fn repair_requires_one_fresh_explanation_and_a_matching_failure() {
+        let requested = |text: &str| {
+            let mut item = report();
+            item["item"]["text"] = json!(text);
+            item
+        };
+        let request = || {
+            requested(&format!(
+                "I can fix the assertion here.\r\n{REPAIR_MARKER}\r\n"
+            ))
+        };
+        let mut evidence = Evidence::default();
+        evidence.begin_review();
+        evidence.observe(Agent::Codex, &mut request());
+        assert!(!evidence.repair_requested());
+        evidence.observe(Agent::Codex, &mut check("pytest", "1 failed", 1));
+        assert!(!evidence.repair_requested());
+        for text in [
+            REPAIR_MARKER.to_string(),
+            format!("Noted\n{MARKER}\n{REPAIR_MARKER}"),
+            format!("Noted\n{REPAIR_MARKER}\n{REPAIR_MARKER}"),
+            format!("Noted\n{REPAIR_MARKER}\nBut no."),
+            format!("Noted\n{MARKER}\nActually no\n{REPAIR_MARKER}"),
+        ] {
+            evidence.observe(Agent::Codex, &mut requested(&text));
+            assert!(!evidence.repair_requested(), "{text}");
+        }
+        let mut confirmed = request();
+        evidence.observe(Agent::Codex, &mut confirmed);
+        assert!(evidence.repair_requested());
+        assert_eq!(confirmed["item"]["text"], "I can fix the assertion here.");
+        assert!(!evidence.passed());
+        evidence.observe(Agent::Codex, &mut requested("I am blocked."));
+        assert!(!evidence.repair_requested());
+        evidence.observe(Agent::Codex, &mut request());
+        evidence.begin_review();
+        assert!(!evidence.repair_requested());
+        evidence.observe(
+            Agent::Codex,
+            &mut check("pytest", "1 failed\nConnection refused", 1),
+        );
+        evidence.observe(Agent::Codex, &mut request());
+        assert!(!evidence.repair_requested());
     }
 
     #[test]

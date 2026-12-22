@@ -83,10 +83,24 @@ fn main() {
                 text = r#"Checked the changes.\nKEEBYE_CHECKS_PASSED"#;
                 (0, "test result: ok. 1 passed; 0 failed")
             } else {
-                text = if scenario == "repair-ask" {
-                    "Which setting should I use?"
-                } else {
-                    "The local test is still failing."
+                text = match scenario.as_str() {
+                    "repair-ask" => r#"Which setting should I use?\nKEEBYE_CHECKS_REPAIRABLE"#,
+                    "repair-ask-bold" => {
+                        r#"Please **confirm** before I edit the project.\nKEEBYE_CHECKS_REPAIRABLE"#
+                    }
+                    "repair-ask-break" => {
+                        r#"Please\nconfirm before I continue.\nKEEBYE_CHECKS_REPAIRABLE"#
+                    }
+                    "repair-ask-approval" => {
+                        r#"I need **your approval** to change this file.\nKEEBYE_CHECKS_REPAIRABLE"#
+                    }
+                    "repair-unconfirmed" => "Tests still fail.",
+                    "repair-conflicting" => {
+                        r#"Tests failed.\nKEEBYE_CHECKS_PASSED\nKEEBYE_CHECKS_REPAIRABLE"#
+                    }
+                    _ => {
+                        r#"The shade assertion still fails. I can correct the label locally.\nKEEBYE_CHECKS_REPAIRABLE"#
+                    }
                 };
                 (1, "test result: FAILED. 0 passed; 1 failed")
             };

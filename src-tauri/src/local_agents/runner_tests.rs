@@ -497,7 +497,12 @@ fn one_opted_in_review_reuses_the_session_and_only_reports_observed_checks() {
         let job = sandbox.settled(&id);
         assert_eq!(
             job.verification,
-            Some(Verification::Unverified),
+            // A recorded test failure outweighs the agent's claim that it passed.
+            Some(if scenario == "failed-check" {
+                Verification::ChecksFailed
+            } else {
+                Verification::Unverified
+            }),
             "{scenario}"
         );
         if scenario == "switched" {
@@ -634,7 +639,12 @@ fn retry_failed_checks_requires_opt_in_and_stops_after_two_repairs() {
         ("repair-twice", true, 4, true),
         ("repair-never", true, 4, false),
         ("repair-ask", true, 2, false),
-        ("failed-check", true, 2, false), // no actionable diagnostics
+        ("repair-ask-bold", true, 2, false),
+        ("repair-ask-break", true, 2, false),
+        ("repair-ask-approval", true, 2, false),
+        ("repair-unconfirmed", true, 2, false),
+        ("repair-conflicting", true, 2, false),
+        ("failed-check", true, 2, false), // a pass claim contradicts the failed command
         ("no-check", true, 2, false),
         ("review", true, 2, true),
     ] {
@@ -653,13 +663,25 @@ fn retry_failed_checks_requires_opt_in_and_stops_after_two_repairs() {
         );
         assert_eq!(
             job.state == JobState::NeedsYou,
-            scenario == "repair-ask",
+            scenario.starts_with("repair-ask"),
             "{scenario}"
         );
         assert!(sandbox.read("resume-args").contains("workspace-write"));
         assert!(sandbox
             .read("resume-args")
             .contains("019fe8f3-e859-7f6d-90fd-b72a079d5050"));
+        assert_eq!(
+            sandbox
+                .read("resume-stdin")
+                .contains("KEEBYE_CHECKS_REPAIRABLE"),
+            retries,
+            "{scenario}"
+        );
+        assert!(!job
+            .summary
+            .as_deref()
+            .unwrap_or("")
+            .contains("KEEBYE_CHECKS_"));
         if scenario == "repair-never" || (scenario == "repair-once" && !retries) {
             assert_eq!(job.verification, Some(Verification::ChecksFailed));
         }

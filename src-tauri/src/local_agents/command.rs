@@ -19,7 +19,7 @@ pub(super) fn input(level: &str, task: &str) -> String {
     format!("{SCOPE}\n{instructions}\n\n{task}\n")
 }
 
-pub(super) fn review_input(agent: Agent, level: &str) -> String {
+pub(super) fn review_input(agent: Agent, level: &str, allow_repair: bool) -> String {
     let instructions = if editable(level) {
         "Fix only defects in the previous change. If a check fails, correct the cause and rerun that check."
     } else {
@@ -32,7 +32,11 @@ pub(super) fn review_input(agent: Agent, level: &str) -> String {
             super::verification::MARKER
         ),
     };
-    format!("{SCOPE}\nOne verification pass on the preceding task in this session. Do not start another task, delegate or install tools. {instructions}\n{checks}\n")
+    let mut prompt = format!("{SCOPE}\nOne verification pass on the preceding task in this session. Do not start another task, delegate or install tools. {instructions}\n{checks}\n");
+    if allow_repair && agent == Agent::Codex && editable(level) {
+        prompt.push_str(&format!("If a local check is still failing because of a defect in this change, name the check and describe one specific fix you can make under the existing permissions. Only in that case, finish with {} on its own line instead. For missing tools, external failures, ambiguity or a required decision, stop and explain the blocker without a status line.\n", super::verification::REPAIR_MARKER));
+    }
+    prompt
 }
 
 // Both CLIs also accept names and other selectors. Never resume by name,
