@@ -62,7 +62,17 @@ fn main() {
             );
         }
     }
-    let mut text = if !resume && scenario == "question" || resume && scenario == "review-question" {
+    let long: String = (1..=60)
+        .map(|n| format!(r"{n}. Field {n} of the form accepts an empty name. Check it before the form is saved.\n"))
+        .chain([if scenario == "long-question" {
+            "Which of these should I fix first?".into()
+        } else {
+            "That is all I found.".into()
+        }])
+        .collect();
+    let mut text = if scenario.starts_with("long-") {
+        &long
+    } else if !resume && scenario == "question" || resume && scenario == "review-question" {
         "Which label should I use?"
     } else if !resume && scenario == "decision" {
         "Please confirm the new label before I continue."

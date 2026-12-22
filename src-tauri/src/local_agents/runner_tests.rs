@@ -405,6 +405,32 @@ fn both_adapters_use_stdin_safely_and_resume_only_on_an_answer() {
 }
 
 #[test]
+fn a_long_report_and_the_question_after_one_can_be_read_to_the_last_line() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for agent in ["Claude Code", "Codex"] {
+        for (scenario, state, last) in [
+            ("long-report", JobState::Done, "That is all I found."),
+            (
+                "long-question",
+                JobState::NeedsYou,
+                "Which of these should I fix first?",
+            ),
+        ] {
+            sandbox.scenario(scenario);
+            let draft = sandbox.compose(&format!("{agent}, review the form"), "auto", false);
+            let (id, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+            let job = sandbox.settled(&id);
+            assert_eq!(job.state, state, "{agent} {scenario}");
+            let text = job.question.or(job.summary).unwrap();
+            assert_eq!(text.lines().last(), Some(last), "{agent}: {text}");
+            // Every finding is there, each on its own line.
+            assert_eq!(text.lines().count(), 61, "{agent} {scenario}");
+        }
+    }
+}
+
+#[test]
 fn failed_incomplete_and_out_of_scope_turns_fail_closed_and_cancel_reaps_a_blocked_cli() {
     let sandbox = Sandbox::new();
     sandbox.install_fixture();

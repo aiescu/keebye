@@ -17,6 +17,8 @@ use serde::Serialize;
 pub const NAME: &str = "Factory";
 /// Most characters kept for a step or summary shown on the dashboard.
 const MAX_SHOWN: usize = 600;
+/// Most bytes kept of an agent's closing message, its answer or question.
+const MAX_ANSWER: usize = 64 * 1024;
 /// Most projects listed.
 const MAX_PROJECTS: usize = 300;
 /// Jobs kept in memory.
@@ -405,6 +407,18 @@ fn clip(text: &str, max: usize) -> String {
     format!("{}…", &text[..end])
 }
 
+/// [`clip`] for a text that matters most at its end: the start is cut.
+fn clip_start(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut start = text.len() - max.saturating_sub('…'.len_utf8());
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &text[start..])
+}
+
 /// A path as shown: relative to the job's folder when inside it.
 fn shown_path(path: &str, dir: &Path) -> String {
     Path::new(path)
@@ -790,6 +804,8 @@ fn activity_for(agent: Agent, v: &serde_json::Value, dir: &Path) -> Vec<Activity
 
 /// A request for a decision waits for the user, even without a trailing
 /// question mark. Errors take precedence over a question in a diagnostic.
+/// The agent's own words are kept whole up to [`MAX_ANSWER`]. A message that
+/// asks for something asks for it at the end.
 pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Option<String>) {
     let text = text.map(|t| t.trim()).filter(|t| !t.is_empty());
     if error {
@@ -804,9 +820,9 @@ pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Opt
     }
     match text {
         Some(t) if verification::asks_for_input(t) => {
-            (JobState::NeedsYou, Some(shorten(t, MAX_SHOWN)), None)
+            (JobState::NeedsYou, Some(clip_start(t, MAX_ANSWER)), None)
         }
-        Some(t) => (JobState::Done, None, Some(shorten(t, MAX_SHOWN))),
+        Some(t) => (JobState::Done, None, Some(clip(t, MAX_ANSWER))),
         None => (JobState::Done, None, Some("Finished".to_string())),
     }
 }
@@ -1984,5 +2000,28 @@ mod tests {
         assert_eq!(question.as_deref(), Some("Should I also update the docs?"));
         assert_eq!(settle(Some("Is that right?"), true).0, JobState::Failed);
         assert_eq!(settle(None, false).0, JobState::Done);
+    }
+
+    #[test]
+    fn a_long_message_keeps_the_question_it_ends_with() {
+        let question = "Should I delete the old sessions table, or keep both?";
+        let findings = "Nothing reads this table.\n".repeat(40);
+        let message = format!("{findings}\n{question}");
+        let (state, shown, _) = settle(Some(&message), false);
+        assert_eq!(state, JobState::NeedsYou);
+        assert_eq!(shown.as_deref(), Some(message.as_str()));
+        let (state, _, shown) = settle(Some(&findings), false);
+        assert_eq!(state, JobState::Done);
+        assert_eq!(shown.as_deref(), Some(findings.trim()));
+        // Over the limit a question loses its start and an answer its end.
+        let endless = "é ".repeat(MAX_ANSWER);
+        let shown = settle(Some(&format!("{endless}{question}")), false)
+            .1
+            .unwrap();
+        assert!(shown.starts_with('…') && shown.ends_with(question));
+        assert!(shown.len() <= MAX_ANSWER);
+        let shown = settle(Some(&endless), false).2.unwrap();
+        assert!(shown.starts_with('é') && shown.ends_with('…'));
+        assert!(shown.len() <= MAX_ANSWER);
     }
 }

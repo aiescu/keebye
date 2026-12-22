@@ -160,6 +160,9 @@ export function relativeTime(iso: string, now = Date.now()): string {
 const sameEasy = (a: EasyTask, b: EasyTask): boolean =>
   a.label === b.label && a.task === b.task && (a.project ?? null) === (b.project ?? null) && a.autonomy === b.autonomy;
 
+/** Too long to show open in a list of tasks. */
+const isLong = (text: string): boolean => text.length > 600 || text.split("\n").length > 12;
+
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -1066,6 +1069,17 @@ export function createTasks(apply: Apply) {
     row.dataset.job = job.id;
     row.setAttribute("aria-busy", String(busy));
     const control = <T extends HTMLElement>(node: T, role: string): T => { node.dataset.role = role; node.dataset.job = job.id; return node; };
+    // The agent's words, whole. Long ones scroll in a box the keyboard can reach.
+    const message = (name: string, text: string, className = ""): HTMLElement => {
+      const node = make("p", className, text);
+      if (isLong(text)) {
+        control(node, "message").classList.add("task-row-long");
+        node.tabIndex = 0;
+        node.setAttribute("role", "group");
+        node.setAttribute("aria-label", `${name}: ${job.task}`);
+      }
+      return node;
+    };
 
     const head = make("div", "task-row-head");
     const copy = make("div", "task-row-copy");
@@ -1099,11 +1113,11 @@ export function createTasks(apply: Apply) {
       row.append(box);
     } else if (state === "needs_you") {
       const box = make("div", "task-row-question");
-      if (job.question) box.append(make("p", "", job.question));
+      if (job.question) box.append(message("Question", job.question));
       const field = control(make("input"), "answer");
       field.value = answers.get(job.id) ?? "";
       field.placeholder = "Type or say your answer";
-      field.setAttribute("aria-label", job.question ? `Answer: ${job.question}` : "Your answer");
+      field.setAttribute("aria-label", job.question && !isLong(job.question) ? `Answer: ${job.question}` : "Your answer");
       field.disabled = busy;
       const send = control(make("button", "primary", "Send answer"), "respond");
       send.type = "button";
@@ -1121,7 +1135,7 @@ export function createTasks(apply: Apply) {
       box.append(line);
       row.append(box);
     }
-    if ((state === "done" || state === "failed" || state === "running") && job.summary) row.append(make("p", "task-row-summary", job.summary));
+    if ((state === "done" || state === "failed" || state === "running") && job.summary) row.append(message("Result", job.summary, "task-row-summary"));
     const problem = rowErrors.get(job.id);
     if (problem) { const alert = make("p", "task-row-error", problem); alert.setAttribute("role", "alert"); row.append(alert); }
     activityPart(job, row, control);
@@ -1149,9 +1163,9 @@ export function createTasks(apply: Apply) {
     return row;
   }
 
-  const focusControl = (job: string, role: string) => {
+  const focusControl = (job: string, role: string, options?: FocusOptions) => {
     for (const node of el("tasks-list").querySelectorAll<HTMLElement>("[data-role]")) {
-      if (node.dataset.job === job && node.dataset.role === role) { node.focus(); return node; }
+      if (node.dataset.job === job && node.dataset.role === role) { node.focus(options); return node; }
     }
     return null;
   };
@@ -1193,12 +1207,16 @@ export function createTasks(apply: Apply) {
     for (const id of confirming) if (!live.has(id)) confirming.delete(id);
     for (const store of [feeds, opened]) for (const id of store.keys()) if (!live.has(id)) store.delete(id);
     message.hidden = true; list.hidden = false;
+    const long = () => list.querySelectorAll<HTMLElement>(".task-row-long");
+    const places = new Map([...long()].map(node => [node.dataset.job, node.scrollTop]));
     list.replaceChildren(...jobs.map(jobRow));
+    for (const node of long()) node.scrollTop = places.get(node.dataset.job) ?? 0;
     // A moved feed forgets where it was scrolled to.
     for (const feed of feeds.values()) if (list.contains(feed.node)) feed.log.scrollTop = feed.stuck ? feed.log.scrollHeight : feed.top;
     kickActivity();
     if (held) {
-      const node = focusControl(held.job, held.role);
+      // Where the page is scrolled to is the reader's choice too.
+      const node = focusControl(held.job, held.role, { preventScroll: true });
       if (node instanceof HTMLInputElement && held.at !== null) node.setSelectionRange(held.at, held.at);
     }
   }

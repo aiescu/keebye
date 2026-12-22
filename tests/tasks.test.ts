@@ -790,6 +790,39 @@ test("task text is shown as text, never as markup", async () => {
   expect(el("tasks-list").querySelector("img, b")).toBeNull(); expect(row("x").textContent).toContain("<img");
 });
 
+test("a long answer is shown whole in a box the keyboard can scroll, and keeps its place", async () => {
+  const report = Array.from({ length: 60 }, (_, n) => `${n + 1}. Field ${n + 1} accepts an empty name.`).join("\n");
+  const list = (step: string) => [job("busy", "running", { summary: step }), job("long", "done", { summary: report }), job("short", "done")];
+  await openTasks(list("Reading files"));
+  const box = part("long", "message");
+  expect(box.textContent).toBe(report); expect(box.tabIndex).toBe(0);
+  expect(box.getAttribute("role")).toBe("group"); expect(box.getAttribute("aria-label")).toBe("Result: Task long");
+  // A short answer needs no box, and no extra stop on the way through the list.
+  expect(part("short", "message")).toBeNull(); expect(row("short").textContent).toContain("Fixed in two files.");
+  // Another task's progress redraws the list under someone who is reading.
+  box.focus(); box.scrollTop = 240;
+  const focus = vi.spyOn(HTMLElement.prototype, "focus");
+  replies.tasks_list = () => list("Running the tests");
+  events["tasks-changed"]({ payload: null }); await settle();
+  const redrawn = part("long", "message");
+  expect(redrawn).not.toBe(box); expect(redrawn.scrollTop).toBe(240);
+  expect(document.activeElement).toBe(redrawn); expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+});
+
+test("a long message that asks something is whole too, and opens where it asks", async () => {
+  const question = `${"Nothing reads this table.\n".repeat(40)}\nShould I delete it, or keep both?`;
+  await openTasks([job("long", "needs_you", { question })]);
+  const box = part("long", "message");
+  expect(box.textContent).toBe(question); expect(box.tabIndex).toBe(0); expect(box.getAttribute("aria-label")).toBe("Question: Task long");
+  expect(part("long", "answer").getAttribute("aria-label")).toBe("Your answer");
+  const css = readFileSync("src/settings.css", "utf8");
+  const rule = (selector: string) => css.split("\n").find(line => line.startsWith(`${selector} {`)) ?? "";
+  expect(rule(".task-row-long")).toMatch(/max-height: \d+px; overflow: auto;/);
+  // The browser keeps a reversed column at its end until someone scrolls up.
+  expect(rule(".task-row-question .task-row-long")).toContain("flex-direction: column-reverse;");
+  expect(rule(".task-row-question > p")).toContain("white-space: pre-wrap;");
+});
+
 test("answering a task that needs you sends the job id and the text", async () => {
   await openTasks(allStates());
   part("needs", "respond").click(); await settle();
