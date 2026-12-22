@@ -69,6 +69,8 @@ fn physical_key_down(keycode: u16) -> bool {
 
 /// Virtual keycode for the Escape key (kVK_Escape).
 const ESCAPE_KEYCODE: i64 = 53;
+/// The key press of its own that macOS adds when Fn is tapped, for Globe.
+const GLOBE_KEYCODE: i64 = 179;
 /// `kCGScrollWheelEventMomentumPhase`: non-zero while a scroll coasts on
 /// after the fingers have left the trackpad.
 const SCROLL_MOMENTUM_PHASE: u32 = 123;
@@ -672,8 +674,11 @@ fn handle_event(
             if keycode != ESCAPE_KEYCODE {
                 // A physical key pressed while the hotkey is down makes that
                 // press a shortcut, not a tap. Keys Keebye itself posts (the
-                // paste) are not the user's and do not count.
-                if event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) == 0 {
+                // paste) are not the user's and do not count. Neither does
+                // Globe when Fn is the hotkey, since they are one key.
+                let posted =
+                    event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) != 0;
+                if !posted && (key, keycode) != (HotKey::Fn, GLOBE_KEYCODE) {
                     shared.other_key();
                 }
                 return CallbackResult::Keep;
@@ -900,6 +905,29 @@ mod tests {
         assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
         assert!(rx.try_recv().is_err());
         assert!(shared.machine.borrow().is_active());
+    }
+
+    // macOS 27 adds the Globe press right after the Fn release. Here it comes
+    // before, the order that could turn a quick tap into a shortcut.
+    #[test]
+    fn the_globe_press_macos_adds_to_a_quick_fn_tap_is_not_another_key() {
+        use core_graphics::event::CGEvent;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        for (key, keeps_recording) in [(HotKey::Fn, true), (HotKey::LeftCmd, false)] {
+            let (shared, admission, _rx) = harness();
+            admission.release();
+            let shared = Rc::new(shared);
+            let cell = Rc::new(RefCell::new(None));
+            let globe =
+                CGEvent::new_keyboard_event(source.clone(), GLOBE_KEYCODE as u16, true).unwrap();
+            globe.set_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID, 0);
+            shared.gesture(true, 0, HeldModifiers::default());
+            let seen = handle_event(&shared, &cell, key, CGEventType::KeyDown, &globe);
+            assert!(matches!(seen, CallbackResult::Keep));
+            shared.gesture(false, 100, HeldModifiers::default());
+            assert_eq!(shared.machine.borrow().is_active(), keeps_recording);
+        }
     }
 
     #[test]
