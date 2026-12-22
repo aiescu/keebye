@@ -17,15 +17,18 @@ const DIB: u32 = 8;
 const PALETTE: u32 = 9;
 const UNICODE_TEXT: u32 = 13;
 const ENHANCED_METAFILE: u32 = 14;
+const FILE_LIST: u32 = 15;
 const DIB_V5: u32 = 17;
 
 /// Names that only mean something while the app that copied them still owns the
 /// clipboard. Office can also show a message or change the document when a
 /// program asks for one of its links.
-const LIVE: [&str; 9] = [
+const LIVE: [&str; 11] = [
     "AsyncFlag",
     "DataObject",
     "Embed Source",
+    FILE_CONTENTS,
+    "FileGroupDescriptorW",
     "Link Source",
     "Link Source Descriptor",
     "Native",
@@ -35,7 +38,8 @@ const LIVE: [&str; 9] = [
 ];
 
 /// Files that exist only inside the app that copied them, such as a mail
-/// attachment. Windows hands out one of them at a time, on request.
+/// attachment. Windows hands out one of them at a time, on request. Explorer can
+/// offer ordinary files like this too, beside the plain list of their paths.
 const FILE_CONTENTS: &str = "FileContents";
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -46,9 +50,10 @@ const MAX_TIME: Duration = Duration::from_millis(300);
 pub fn formats_to_save(formats: &[(u32, String)]) -> Option<Vec<u32>> {
     let has = |any: &[u32]| formats.iter().any(|(format, _)| any.contains(format));
     let named = |name: &str, names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(name));
-    if formats
-        .iter()
-        .any(|(_, name)| named(name, &[FILE_CONTENTS]))
+    if !has(&[FILE_LIST])
+        && formats
+            .iter()
+            .any(|(_, name)| named(name, &[FILE_CONTENTS]))
     {
         return None;
     }
@@ -131,6 +136,8 @@ mod tests {
                 (0xC0B2, "AsyncFlag"),
                 (15, none),
                 (0xC0B3, "FileNameW"),
+                (0xC0B4, "FileContents"),
+                (0xC0B5, "FileGroupDescriptorW"),
                 (0xC013, "Ole Private Data"),
             ]),
             Some(vec![0xC0B0, 0xC0B1, 15, 0xC0B3])
