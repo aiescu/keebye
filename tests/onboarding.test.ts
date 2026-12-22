@@ -311,7 +311,7 @@ describe("permissions polling", () => {
     await boot();
     expect($("#perm-mic-ok").hidden).toBe(false);
     expect($("#perm-ax-ok").hidden).toBe(true);
-    expect($("#perm-ax-btn").textContent).toBe("Review access");
+    expect($("#perm-ax-btn").textContent).toBe("Request typing access");
     expect($("#perm-ax-info").textContent).toContain("type");
     expect(next().disabled).toBe(true);
     overrides.insertion_access = () => "granted";

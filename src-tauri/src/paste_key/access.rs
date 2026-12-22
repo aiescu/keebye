@@ -8,11 +8,22 @@ use std::ffi::CStr;
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGPreflightPostEventAccess() -> bool;
+    fn CGRequestPostEventAccess() -> bool;
 }
 
 pub(crate) fn posting_allowed() -> bool {
     // SAFETY: a read-only system predicate. Never prompt during a status check.
     unsafe { CGPreflightPostEventAccess() }
+}
+
+/// Only for an explicit "Request typing access" click. The OS owns the
+/// decision. Availability checks and actual insertions must never prompt.
+pub(crate) fn request_posting() {
+    if !posting_allowed() {
+        // SAFETY: this parameterless CoreGraphics request presents system UI.
+        // Verify the live grant again on return instead of caching the reply.
+        unsafe { CGRequestPostEventAccess() };
+    }
 }
 
 fn can_post() -> bool {

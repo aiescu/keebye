@@ -1999,12 +1999,17 @@ pub fn insertion_access() -> &'static str {
 /// shows the pane; the grant is then observed by polling [`permissions_status`].
 /// No-op on Windows (no Accessibility equivalent).
 #[tauri::command]
-pub async fn request_accessibility() -> Result<(), String> {
+pub async fn request_accessibility(typing: Option<bool>) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = typing;
     #[cfg(target_os = "macos")]
     {
         // Register with macOS even on first use. Later trust requests can be silent.
         if !ax_trusted() {
             tauri_plugin_macos_permissions::request_accessibility_permission().await;
+        } else if typing == Some(true) {
+            // A working event tap does not mean macOS will let us type.
+            crate::paste_key::request_posting();
         }
         if crate::paste_key::insertion_access() != "granted" {
             tauri_plugin_opener::open_url(

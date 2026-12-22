@@ -511,7 +511,9 @@ function wirePermissions(): void {
         const state = document.getElementById(`permission-${id}-state`)!;
         const action = document.getElementById(`permission-${id}`)!;
         if (id === "ax") {
-          action.textContent = p.accessibility ? "Review access" : "Allow Accessibility";
+          action.toggleAttribute("data-request-typing", scope === "blocked");
+          action.textContent = scope === "blocked" ? "Request typing access"
+            : p.accessibility ? "Review access" : "Allow Accessibility";
           if (p.accessibility && (scope === "selected" || scope === "blocked")) {
             state.textContent = scope === "selected" ? "Selected apps" : "Insertion blocked";
             state.dataset.state = "needed";
@@ -528,7 +530,7 @@ function wirePermissions(): void {
       status.textContent = p.accessibility && scope === "selected"
         ? "Keebye can type only in the apps you allow. Check the destination app under System & App Protection Override or Accessibility."
         : p.accessibility && scope === "blocked"
-        ? "Open Privacy & Security → System & App Protection Override or Accessibility. Check the apps Keebye can control, then return here."
+        ? "Request typing access to let Keebye paste at your cursor. Review the apps it can control in Privacy & Security under System & App Protection Override or Accessibility."
         : windows && !p.microphone
         ? "In Windows Settings, turn on microphone access and allow desktop apps to use it." : "";
     } catch (e) {
@@ -537,7 +539,10 @@ function wirePermissions(): void {
         const state = document.getElementById(`permission-${id}-state`)!;
         state.textContent = "Unknown";
         state.dataset.state = "unknown";
-        document.getElementById(`permission-${id}`)!.hidden = false;
+        const action = document.getElementById(`permission-${id}`)!;
+        action.removeAttribute("data-request-typing");
+        if (id === "ax") action.textContent = "Review access";
+        action.hidden = false;
       }
       status.textContent = `Could not check permissions: ${uiError(e)}. Check again to retry.`;
     }
@@ -552,7 +557,8 @@ function wirePermissions(): void {
       const request = ++generation;
       action.setAttribute("aria-busy", "true");
       try {
-        await invoke(command);
+        if (id === "ax" && action.hasAttribute("data-request-typing")) await invoke(command, { typing: true });
+        else await invoke(command);
         if (request === generation) await check();
       } catch (e) {
         if (request === generation) status.textContent = windows

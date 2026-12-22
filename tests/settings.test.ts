@@ -67,6 +67,7 @@ beforeEach(async () => {
       case "llm_model_status": return {status:"error"};
       case "permissions_status": return {microphone:true, accessibility:true};
       case "insertion_access": return "granted";
+      case "request_accessibility": return;
       case "update_status": return {status:"idle", version:null, body:null, error:null};
       default: throw new Error(`Unexpected IPC: ${command}`);
     }
@@ -1213,6 +1214,10 @@ test('partial Mac access is actionable even when basic Accessibility is granted'
   scope = 'blocked';
   el('#permissions-retry').click(); await settle();
   expect(el('#permission-ax-state').textContent).toBe('Insertion blocked');
+  expect(el('#permission-ax').textContent).toBe('Request typing access');
+  expect(ipc.invoke).not.toHaveBeenCalledWith('request_accessibility', { typing: true });
+  el('#permission-ax').click(); await settle();
+  expect(ipc.invoke).toHaveBeenCalledWith('request_accessibility', { typing: true });
   scope = 'granted';
   el('#permissions-retry').click(); await settle();
   expect(el('#permission-ax-state').textContent).toBe('Granted');

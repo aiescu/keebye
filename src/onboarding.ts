@@ -267,10 +267,10 @@ function renderPermissions(): void {
     const blocked = insertion === "blocked";
     const limited = insertion === "selected";
     $("perm-ax-ok").textContent = limited ? "Selected apps" : "Enabled ✓";
-    $("perm-ax-btn").textContent = blocked ? "Review access" : "Enable";
-    $("perm-ax-btn").setAttribute("aria-label", blocked ? "Review Accessibility access" : "Enable Accessibility");
+    $("perm-ax-btn").textContent = blocked ? "Request typing access" : "Enable";
+    $("perm-ax-btn").setAttribute("aria-label", blocked ? "Request typing access" : "Enable Accessibility");
     $("perm-ax-info").textContent = blocked
-      ? "Your shortcut can listen, but macOS won’t let Keebye type. Review the apps it can control."
+      ? "macOS lets Keebye detect your shortcut but won’t let it type. Review which apps it can control."
       : limited ? "Keebye can type only in the apps you allow." : "Keebye uses this to type where your cursor is.";
   }
   let advanceFocus = document.activeElement === nextBtn && !(micOk && axOk);
@@ -347,12 +347,14 @@ function wirePermissions(): void {
   ax.addEventListener("click", async () => {
     if (ax.hidden || ax.hasAttribute("aria-busy")) return;
     ax.setAttribute("aria-busy", "true");
+    const requestTyping = insertion === "blocked";
     axHint = "Opening Accessibility settings…";
     renderPermissions();
     try {
       // Granting Accessibility can restart Keebye. Save the resume step first.
       await saveStep(permissionReturn ?? 0);
-      await invoke("request_accessibility");
+      if (requestTyping) await invoke("request_accessibility", { typing: true });
+      else await invoke("request_accessibility");
       axHint = "In Privacy & Security → Accessibility or System & App Protection Override, review Keebye. Use + if it’s missing.";
     } catch {
       axHint = "Open Privacy & Security → Accessibility or System & App Protection Override and review Keebye.";
