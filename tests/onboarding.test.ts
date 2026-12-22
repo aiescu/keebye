@@ -146,14 +146,19 @@ describe("step navigation", () => {
     stage.scrollBy = vi.fn();
     stage.dispatchEvent(new Event("scroll"));
     expect(more.hidden).toBe(false);
+    expect(stage.classList.contains("is-scrolled")).toBe(false);
     expect(more.textContent).toContain("More");
     more.click();
     expect(stage.scrollBy).toHaveBeenCalledWith({ top: 264, behavior: "auto" });
     stage.scrollTop = 200;
     stage.dispatchEvent(new Event("scroll"));
+    expect(stage.classList.contains("is-scrolled")).toBe(true);
     expect(more.textContent).toContain("Top");
     more.click();
     expect(stage.scrollBy).toHaveBeenCalledWith({ top: -200, behavior: "auto" });
+    stage.scrollTop = 0;
+    stage.dispatchEvent(new Event("scroll"));
+    expect(stage.classList.contains("is-scrolled")).toBe(false);
   });
 
   it("personalizes only the decorative example from saved choices, keeping free text private", async () => {
@@ -626,6 +631,21 @@ describe("optional onboarding spelling", () => {
 });
 
 describe("shortcut", () => {
+  it("keeps keyboard focus below the scrolled setup edge after expanding drafts", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    const key = $("#hk-capture");
+    key.scrollIntoView = vi.fn();
+    key.focus();
+    expect(key.scrollIntoView).not.toHaveBeenCalled();
+    $<HTMLDetailsElement>("#hk-routing").open = true;
+    $("#hk-routing summary").focus();
+    $("#ob-stage").scrollTop = 66;
+    key.focus();
+    expect(key.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(writes).toHaveLength(0);
+  });
+
   it("saves a preset chip and the Hold/Tap mode", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
     await boot();

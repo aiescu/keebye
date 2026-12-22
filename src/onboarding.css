@@ -58,6 +58,14 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   display: flex; flex-direction: column; min-height: 0;
   padding: 18px var(--gutter);
   overflow: hidden auto; overscroll-behavior: contain;
+  scroll-padding-top: 21px;
+}
+/* Keep the top of a scrolled step distinct from the banner. Leave the focus
+   ring below this static edge when moving back through the controls. */
+.ob-stage.is-scrolled {
+  --edge: linear-gradient(to bottom, transparent 3px, #000 17px);
+  -webkit-mask-image: var(--edge);
+  mask-image: var(--edge);
 }
 .ob-stage[data-dir="back"] { --from: -12px; }
 .ob-step { flex: none; width: 100%; max-width: var(--content); margin: auto; text-align: center; }
@@ -247,7 +255,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-mode input:checked + span strong { color: var(--accent); }
 .ob-mode input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
 
-.ob-factory { margin: 13px 0 0; padding: 0 15px; text-align: left; background: var(--card); border-radius: var(--radius); border: 1px solid var(--hairline); }
+.ob-factory { margin: 13px 0 0; scroll-margin-bottom: 18px; padding: 0 15px; text-align: left; background: var(--card); border-radius: var(--radius); border: 1px solid var(--hairline); }
 .ob-factory summary { display: flex; align-items: center; padding: 11px 0; }
 .ob-factory summary > span { margin-left: auto; font-size: 13px; font-weight: 525; color: var(--muted); }
 .ob-factory summary::after { color: var(--muted); }
@@ -459,7 +467,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-spell-fields > span { line-height: 34px; }
   .ob-spell-actions { margin-block: 8px; }
   .ob-spelling summary, .ob-factory summary { padding-block: 6px; }
-  .ob-factory { padding-inline: 10px; }
+  .ob-factory { padding-inline: 10px; scroll-margin-bottom: 8px; }
   .ob-factory summary > span, .ob-draft-controls { font-size: 12px; }
   .ob-draft-controls, .ob-draft-switch { gap: 7px; }
   .ob-capture { padding: 9px 8px 5px; gap: 6px; }

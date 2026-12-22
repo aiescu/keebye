@@ -134,6 +134,7 @@ function showScrollHint(): void {
   const more = $("ob-more");
   const overflow = stage.scrollHeight - stage.clientHeight;
   const end = overflow - stage.scrollTop < 6;
+  stage.classList.toggle("is-scrolled", overflow > 0 && stage.scrollTop > 0);
   more.hidden = overflow < 6;
   const label = end ? "Top ↑" : "More ↓";
   if (more.textContent !== label) more.textContent = label;
@@ -191,8 +192,12 @@ function wireNav(): void {
   stage.addEventListener("focusin", event => {
     const target = event.target as HTMLElement;
     if (target.matches(":active:not(:focus-visible)")) return;
-    target.closest<HTMLElement>(".ob-picked button, .ob-lang, .ob-use, .ob-spelling label, .ob-spell-actions button")
-      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const option = target.closest<HTMLElement>(".ob-picked button, .ob-lang, .ob-use, .ob-spelling label, .ob-spell-actions button");
+    // Native focus scrolling can stop inside the top fade. Respect the
+    // stage's scroll padding, without moving the step's opening heading.
+    if (option || (stage.scrollTop > 0 && target.tabIndex >= 0)) {
+      (option ?? target).scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
   });
   if (typeof ResizeObserver !== "undefined") {
     const observer = new ResizeObserver(showScrollHint);
