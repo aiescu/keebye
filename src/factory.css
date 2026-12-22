@@ -13,6 +13,7 @@
 .factory-switch label { color:#fff; font-weight:650; font-size:13px; }
 .factory-switch input.switch:focus-visible { outline-color:white; }
 #factory-off-note { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px 14px; margin-block:8px; border-radius:var(--radius-sm); border:1px solid var(--hairline); background:var(--surface); }
+.group-list > #factory-off-note { margin:0; border-width:1px 0 0; border-radius:0; }
 #factory-off-explain { margin:0; flex:1 1 270px; font-size:13px; line-height:1.45; }
 #factory-off-confirm { border:1px solid var(--line); color:var(--error); }
 .draft-modes { border:0; padding:0; margin:14px 0 8px; display:grid; gap:10px; grid-template-columns:repeat(3,minmax(0,1fr)); min-width:0; }
