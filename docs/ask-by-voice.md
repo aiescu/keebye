@@ -70,9 +70,9 @@ A question that is refused for one of the last three reasons is never shown.
   numbers, names and intended action, then choose **Send reply**. Only the
   approved text goes to the agent. With history on, only that text is saved.
   Further dictation types at the cursor while the review is open.
-- A reply waits for the same review when its first words may be missing. That
-  can happen if you speak at once after five idle minutes, while the microphone
-  is still opening: "do not approve" could arrive as "approve".
+- A reply waits for the same review if its recording had to wait for the
+  microphone, for example after five idle minutes. Words you say while the
+  microphone opens are lost: "do not approve" could arrive as "approve".
 - **Record again** discards the draft and keeps the question open. Wait for
   the pill to invite another answer. **Dismiss question** ends the request.
   Escape closes the editor so you can reopen the draft. If the question's time

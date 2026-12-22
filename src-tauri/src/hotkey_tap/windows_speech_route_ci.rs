@@ -31,7 +31,7 @@ impl Recorder for Clip {
             open_ms: self.0.len() as u64 / 16,
             samples: std::mem::take(&mut self.0),
             complete: true,
-            start_in_doubt: false,
+            start: keebye_core::session::Start::Whole,
             history_enabled_at_start: false,
             chorded: false,
         }

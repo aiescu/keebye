@@ -3,7 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import "./translated-reply.css";
 
 type Action = "send" | "retry" | "dismiss";
-/** A reply waits because it was translated, because its first words may be missing, or both. */
+/** A reply waits because it was translated or because its start had to wait for the microphone.
+ * `start_in_doubt` says that its first words may then be missing. */
 interface Review { id: string; text: string; translated: boolean; start_in_doubt: boolean }
 interface Draft { id: string; edit?: string; busy?: boolean }
 interface Account { authenticated: boolean; session_revision?: number; user?: { email: string } | null }
@@ -16,9 +17,10 @@ function invalid(text: string): string {
 }
 
 function whatToCheck({ translated, start_in_doubt }: Review): string {
-  if (!start_in_doubt) return "Check names and numbers before sending.";
-  return translated ? "Check names and numbers, and whether the first words are missing."
-    : "The first words may be missing. Check before sending.";
+  if (!translated) return start_in_doubt ? "The first words may be missing. Check before sending."
+    : "Check that your reply is complete before sending.";
+  return start_in_doubt ? "Check names and numbers, and whether the first words are missing."
+    : "Check names and numbers before sending.";
 }
 
 /** A notification never carries the question, opens a modal, or grants consent.

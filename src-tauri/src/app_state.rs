@@ -78,7 +78,7 @@ use keebye_core::inject_plan::{may_continue, plan_injection, FocusInfo, InjectPl
 use keebye_core::ring::RingBuffer;
 use keebye_core::session::{
     Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Recorder,
-    Session, Stt, Ui,
+    Session, Start, Stt, Ui,
 };
 
 use crate::db::{self, Db};
@@ -1193,8 +1193,8 @@ const ASK_HISTORY_TARGET: &str = "Agent question";
 /// ([`plan_injection`]): with a password field focused or secure input on,
 /// nothing is returned and the question keeps waiting. An answer is saved to
 /// history only when history was on at the recording's start and still is.
-/// A translation, or an answer whose first words may be missing, waits for
-/// the user's approval, and only the approved text is saved.
+/// A translation, or an answer whose start had to wait for the microphone,
+/// waits for the user's approval, and only the approved text is saved.
 ///
 /// While the answer is being recorded the desk holds the question, so it
 /// cannot time out under the user's words. It can still go away: the user
@@ -1231,7 +1231,7 @@ impl Answerer for AppAnswerer {
         question: QuestionId,
         text: &str,
         history_enabled_at_start: bool,
-        start_in_doubt: bool,
+        start: Start,
     ) -> Result<String, String> {
         match plan_injection(&focus::focus_info(), text) {
             InjectPlan::Skip => {
@@ -1242,11 +1242,8 @@ impl Answerer for AppAnswerer {
         }
         let text = text.trim();
         let (permit, source) = self.utterance.finish(&self.app)?;
-        if let Some(draft) = ask::review::Draft::needed(text, source.translated, start_in_doubt) {
-            let confirmation = match source.translated {
-                true => "Review your English reply in Keebye",
-                false => "Review your reply in Keebye",
-            };
+        if let Some(draft) = ask::review::Draft::needed(text, source.translated, start) {
+            let confirmation = draft.confirmation();
             let history = (history_enabled_at_start
                 && lock_settings(&self.settings).history_enabled)
                 .then_some(source);

@@ -55,7 +55,7 @@ const PAUSE_RATIO: f32 = 0.08;
 /// Below this speech level the audio is room noise: nothing to decide.
 const SPEECH_FLOOR: f32 = 0.003;
 /// A microphone that is already running answers well within this time.
-const RUNNING: Duration = Duration::from_millis(100);
+pub(crate) const RUNNING: Duration = Duration::from_millis(100);
 
 /// Whether a stretch of audio at loudness `level` is speech, given the level
 /// `speech` sits at in the same recording. Nothing is voiced when `speech`

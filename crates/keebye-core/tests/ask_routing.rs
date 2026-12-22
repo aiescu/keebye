@@ -12,7 +12,7 @@ use keebye_core::hotkey::Cmd;
 use keebye_core::metrics::DictationMetrics;
 use keebye_core::session::{
     Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Recorder,
-    RuleBasedPolisher, Session, Stt, Ui,
+    RuleBasedPolisher, Session, Start, Stt, Ui,
 };
 
 /// Everything the fakes saw, shared with the test.
@@ -39,8 +39,9 @@ struct Seen {
     history_off: bool,
     incomplete: bool,
     /// How long the start waited for the microphone. Every recording here
-    /// begins in the middle of a voice.
+    /// begins in the middle of a voice, or else with half a second of quiet.
     waited_ms: u64,
+    quiet_start: bool,
     translated: bool,
     terminal: Option<devtext::Context>,
 }
@@ -57,11 +58,14 @@ impl Recorder for Mic {
         let mut capture = CapturedAudio {
             samples: vec![900; 16_000], // loud enough to count as speech
             complete: !self.0.borrow().incomplete,
-            start_in_doubt: false,
+            start: Start::Whole,
             history_enabled_at_start: self.1,
             open_ms: 1_000,
             chorded: false,
         };
+        if self.0.borrow().quiet_start {
+            capture.samples[..8_000].fill(20);
+        }
         capture.check_start(Duration::from_millis(self.0.borrow().waited_ms));
         capture
     }
@@ -123,8 +127,8 @@ impl Dispatcher for Factory {
     }
 }
 
-/// Like the app's answerer: a delivered answer ends the question. One that
-/// may lack its first words is kept for review, and the question stays.
+/// Like the app's answerer: a delivered answer ends the question. One whose
+/// start had to wait is kept for review, and the question stays.
 struct Desk(Shared);
 impl Answerer for Desk {
     fn pending(&mut self) -> Option<ask::Pending> {
@@ -148,7 +152,7 @@ impl Answerer for Desk {
         question: QuestionId,
         text: &str,
         history_enabled_at_start: bool,
-        start_in_doubt: bool,
+        start: Start,
     ) -> Result<String, String> {
         let mut seen = self.0.borrow_mut();
         if let Some(reason) = seen.refuse.take() {
@@ -157,7 +161,7 @@ impl Answerer for Desk {
         if seen.pending != Some(question) {
             return Err("That question is no longer waiting".to_string());
         }
-        if start_in_doubt {
+        if start != Start::Whole {
             seen.reviews
                 .push((question, text.to_string(), history_enabled_at_start));
             return Ok("Review your reply in Keebye".to_string());
@@ -551,6 +555,31 @@ fn a_reply_that_may_lack_its_first_words_is_kept_for_review_and_never_sent() {
             [(question, "approve".to_string(), true)]
         );
         assert_eq!(seen.borrow().notices[1..], ["Answer sent"]);
+    }
+}
+
+#[test]
+fn a_reply_that_had_to_wait_for_its_microphone_is_never_sent_unseen() {
+    // Nothing seems to be missing here. Some cut starts look just like that.
+    for (waited_ms, reviewed) in [(600, true), (101, true), (100, false), (0, false)] {
+        let (mut s, seen) = session("approve");
+        let question = QuestionId(23);
+        seen.borrow_mut().pending = Some(question);
+        seen.borrow_mut().quiet_start = true;
+        seen.borrow_mut().waited_ms = waited_ms;
+        dictate(&mut s);
+
+        let seen = seen.borrow();
+        assert_eq!(seen.answers.is_empty(), reviewed, "{waited_ms} ms");
+        assert_eq!(seen.reviews.len(), usize::from(reviewed), "{waited_ms} ms");
+        // It must not claim that words may be missing.
+        let said = if reviewed {
+            "Review your reply in Keebye"
+        } else {
+            "Answer sent"
+        };
+        assert_eq!(seen.notices, [said], "{waited_ms} ms");
+        assert!(seen.errors.is_empty(), "{:?}", seen.errors);
     }
 }
 

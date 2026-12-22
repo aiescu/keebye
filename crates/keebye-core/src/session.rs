@@ -25,9 +25,11 @@
 //! tasks and replies require a complete recording.
 //!
 //! A complete recording whose first words only *may* be missing
-//! ([`CapturedAudio::start_in_doubt`]) is never thrown away. It goes where it
-//! was meant to go, and unless that is a plain dictation, the user is told. A
-//! reply waits for their approval. No key is pressed and no snippet expanded.
+//! ([`Start::InDoubt`]) is never thrown away. It goes where it was meant to
+//! go, and unless that is a plain dictation, the user is told. No key is
+//! pressed and no snippet expanded. A reply to an agent waits for the user's
+//! approval whenever the start had to wait for its microphone, even if
+//! nothing seems to be missing.
 //!
 //! Each look also gives the words heard so far, which go to [`Ui::preview`]
 //! for the pill to show. Nothing is inserted before release; the preview is
@@ -94,7 +96,7 @@ const NO_TRANSLATION: &str =
 /// Speech was recognised, but all of it was removed during cleanup.
 const NO_TEXT: &str = "No words left after cleanup. Try dictating again.";
 
-/// Said about a recording that was kept with [`CapturedAudio::start_in_doubt`].
+/// Said about a recording that was kept with [`Start::InDoubt`].
 const FIRST_WORDS: &str = "The first words may be missing.";
 
 /// What the user is told when the speech engine fails on a capture.
@@ -117,17 +119,29 @@ pub fn download_failed(error: &anyhow::Error) -> &'static str {
     }
 }
 
+/// What is known about the first words of a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// The microphone was running, so they are all there.
+    Whole,
+    /// The recording had to wait for its microphone. What was said meanwhile
+    /// is lost. Nothing suggests that anything was, but [`segment`] does not
+    /// notice every start that was cut.
+    Waited,
+    /// It had to wait and begins in the middle of a voice. That proves
+    /// nothing: a whole sentence that began at once looks the same. So the
+    /// words are kept, but nothing may act on them before the user has seen
+    /// them.
+    InDoubt,
+}
+
 /// One capture; privacy eligibility is snapshotted when the microphone gate opens.
 pub struct CapturedAudio {
     pub samples: Vec<i16>,
     /// No chunk was dropped and the buffer never ran full. What is left of a
     /// recording that did lose something can say the opposite of what was said.
     pub complete: bool,
-    /// The first words may be missing: the recording had to wait for its
-    /// microphone and begins in the middle of a voice. Nothing proves it. A
-    /// whole sentence that began at once looks the same, so the words are
-    /// kept, but nothing may act on them before the user has seen them.
-    pub start_in_doubt: bool,
+    pub start: Start,
     pub history_enabled_at_start: bool,
     /// How long the recording ran, from its start to the key coming up, by
     /// the recorder's clock. Used for empty streams and short pre-rolls.
@@ -167,7 +181,7 @@ impl CapturedAudio {
         Self {
             samples: ring.drain_all(),
             complete,
-            start_in_doubt: false,
+            start: Start::Whole,
             history_enabled_at_start,
             open_ms: 0,
             chorded: false,
@@ -177,7 +191,13 @@ impl CapturedAudio {
     /// What was said while the start `waited` for its microphone may be
     /// missing, although no chunk was dropped. For the finished recording.
     pub fn check_start(&mut self, waited: Duration) {
-        self.start_in_doubt = segment::missed_the_start(waited, &self.samples);
+        self.start = if segment::missed_the_start(waited, &self.samples) {
+            Start::InDoubt
+        } else if waited > segment::RUNNING {
+            Start::Waited
+        } else {
+            Start::Whole
+        };
     }
 }
 
@@ -292,15 +312,15 @@ pub trait Answerer {
     /// confirmation to show; `Err` carries a plain, user-visible reason (the
     /// question is gone, or nothing was heard). Nothing is pasted either way.
     ///
-    /// With `start_in_doubt` ([`CapturedAudio::start_in_doubt`]) the text can
-    /// say the opposite of what was said. It must not reach the agent before
-    /// the user has approved it.
+    /// Unless its `start` is [`Start::Whole`], the text can say the opposite
+    /// of what was said. It must not reach the agent before the user has
+    /// approved it.
     fn answer(
         &mut self,
         question: QuestionId,
         text: &str,
         history_enabled_at_start: bool,
-        start_in_doubt: bool,
+        start: Start,
     ) -> Result<String, String>;
 }
 
@@ -314,7 +334,7 @@ impl Answerer for NoAnswerer {
     fn now_ms(&mut self) -> u64 {
         0
     }
-    fn answer(&mut self, _: QuestionId, _: &str, _: bool, _: bool) -> Result<String, String> {
+    fn answer(&mut self, _: QuestionId, _: &str, _: bool, _: Start) -> Result<String, String> {
         Err("No question is waiting for an answer".to_string())
     }
 }
@@ -844,7 +864,7 @@ where
         // by the model, so "approve" cannot authorize Return, expand a
         // snippet, or be interpreted as spoken shell syntax.
         if translated {
-            if capture.start_in_doubt && self.destination == Destination::Paste {
+            if capture.start == Start::InDoubt && self.destination == Destination::Paste {
                 // Before the insertion: the pill keeps the last message, and
                 // that must be what went wrong there, if anything does.
                 self.ui.notice(FIRST_WORDS);
@@ -857,7 +877,7 @@ where
         // A dropped chunk or a late start can leave only "send" from a
         // longer sentence. Keep recoverable dictation, but only an intact
         // utterance can trigger a snippet or a key press.
-        let intact = capture.complete && !capture.start_in_doubt;
+        let intact = capture.complete && capture.start != Start::InDoubt;
         let snippet = if intact {
             snippets::expand(&raw, &ctx.voice_snippets)
         } else {
@@ -953,12 +973,12 @@ where
         capture: &CapturedAudio,
     ) {
         let history_enabled_at_start = capture.history_enabled_at_start;
-        let start_in_doubt = capture.start_in_doubt;
+        let start = capture.start;
         if let Destination::Answer(question) = self.destination {
-            let delivered =
-                self.answerer
-                    .answer(question, text, history_enabled_at_start, start_in_doubt);
-            self.report(delivered, start_in_doubt);
+            let delivered = self
+                .answerer
+                .answer(question, text, history_enabled_at_start, start);
+            self.report(delivered, start);
             self.set_state(PillState::Idle);
             return;
         }
@@ -977,7 +997,7 @@ where
             Gesture::SendToFactory => {
                 self.set_state(PillState::Dispatching);
                 let dispatched = self.dispatcher.dispatch(text, history_enabled_at_start);
-                self.report(dispatched, start_in_doubt);
+                self.report(dispatched, start);
             }
         }
 
@@ -986,9 +1006,9 @@ where
 
     /// Say where the words went, and whether the first may be missing, or
     /// why they went nowhere.
-    fn report(&mut self, outcome: Result<String, String>, start_in_doubt: bool) {
+    fn report(&mut self, outcome: Result<String, String>, start: Start) {
         match outcome {
-            Ok(confirmation) if start_in_doubt => {
+            Ok(confirmation) if start == Start::InDoubt => {
                 self.ui.notice(&format!("{confirmation}. {FIRST_WORDS}"));
             }
             Ok(confirmation) => self.ui.notice(&confirmation),
@@ -1070,23 +1090,26 @@ mod tests {
     fn words_said_while_the_microphone_was_opening_may_be_missing_from_a_recording() {
         let at_once: Vec<_> = (0..16_000).map(tone).chain((0..8_000).map(hush)).collect();
         let after_a_moment: Vec<_> = (0..8_000).map(hush).chain((0..16_000).map(tone)).collect();
-        for (said, waited, losses_at_start, in_doubt) in [
-            (&at_once, 600, 0, true),
-            (&after_a_moment, 600, 0, false),
+        for (said, waited, losses_at_start, start) in [
+            (&at_once, 600, 0, Start::InDoubt),
+            (&after_a_moment, 600, 0, Start::Waited),
+            (&after_a_moment, 101, 0, Start::Waited),
             // It was already running and also has what came before the press.
-            (&at_once, 2, 0, false),
+            (&after_a_moment, 100, 0, Start::Whole),
+            (&at_once, 100, 0, Start::Whole),
+            (&at_once, 2, 0, Start::Whole),
             // A chunk was dropped later on. That is certain, and says
             // nothing about the start.
-            (&at_once, 600, 1, true),
-            (&after_a_moment, 600, 1, false),
-            (&at_once, 2, 1, false),
+            (&at_once, 600, 1, Start::InDoubt),
+            (&after_a_moment, 600, 1, Start::Waited),
+            (&at_once, 2, 1, Start::Whole),
         ] {
             let mut ring = crate::ring::RingBuffer::new(24_000);
             ring.push_slice(said);
             let mut capture = CapturedAudio::take(&mut ring, losses_at_start, true);
             capture.check_start(Duration::from_millis(waited));
             let case = format!("{waited} ms, {losses_at_start}");
-            assert_eq!(capture.start_in_doubt, in_doubt, "{case}");
+            assert_eq!(capture.start, start, "{case}");
             assert_eq!(capture.complete, losses_at_start == 0, "{case}");
         }
     }
@@ -1129,7 +1152,7 @@ mod tests {
             let mut capture = CapturedAudio {
                 samples: std::mem::take(&mut self.samples),
                 complete: !self.incomplete,
-                start_in_doubt: false,
+                start: Start::Whole,
                 history_enabled_at_start: !self.history_off,
                 open_ms: self.open_ms,
                 chorded: self.chorded,
@@ -1654,6 +1677,29 @@ mod tests {
                 assert_eq!(*sent.lock().unwrap(), [heard]);
             }
         }
+    }
+
+    #[test]
+    fn a_wait_that_seems_to_have_cost_nothing_changes_no_translation_and_no_task() {
+        let quiet_start = |s: &mut TestSession, gesture| {
+            begin_late(s, gesture);
+            s.recorder.samples = (0..8_000).map(hush).chain((0..16_000).map(tone)).collect();
+        };
+        let mut stt = FakeStt::ok("Approve!");
+        stt.translated = true;
+        let mut s = session(vec![], stt, true, vec![]);
+        quiet_start(&mut s, Gesture::Dictate);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, ["Approve!"]);
+        assert!(s.ui.notices.is_empty());
+
+        let ready = Ok("Review your task in Keebye".into());
+        let (mut s, sent) = factory_session(FakeStt::ok("approve"), vec![], ready);
+        s.policy.snippets = dict("approve", "Ship it.");
+        quiet_start(&mut s, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(*sent.lock().unwrap(), ["Ship it."]);
+        assert_eq!(s.ui.notices, ["Review your task in Keebye"]);
     }
 
     #[test]
@@ -2526,7 +2572,7 @@ mod tests {
                 _: QuestionId,
                 _: &str,
                 _: bool,
-                _: bool,
+                _: Start,
             ) -> Result<String, String> {
                 unreachable!()
             }
@@ -3331,7 +3377,7 @@ mod tests {
         CapturedAudio {
             samples: vec![900; samples],
             complete: true,
-            start_in_doubt: false,
+            start: Start::Whole,
             history_enabled_at_start: true,
             open_ms,
             chorded,

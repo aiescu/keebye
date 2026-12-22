@@ -1,13 +1,14 @@
 //! Translation can change a number, a name or even the intent of a reply. So
-//! can a start that had to wait for its microphone, if the first words are
-//! missing. Keep a draft with its original question until the user approves
-//! the text.
+//! can a start that had to wait for its microphone: what was said meanwhile is
+//! missing, and that is not always noticed. Keep a draft with its original
+//! question until the user approves the text.
 //! A review holds its question like a recording does, also after the user
 //! discards the draft to record again. The existing timeout, account and
 //! disconnect paths own the draft's lifetime.
 
 use super::{Desk, Ending, Outcome, QuestionId};
 use crate::app_state::{AppState, Recognition};
+use keebye_core::session::Start;
 use serde::{Deserialize, Serialize};
 
 pub(super) const EVENT: &str = "ask-review-changed";
@@ -22,7 +23,8 @@ pub(super) struct Review {
 pub(crate) struct Draft {
     id: String,
     text: String,
-    /// Why it waits, so the editor can say what to check.
+    /// Why it waits, so the editor can say what to check. If neither is set,
+    /// the start had to wait and nothing seems to be missing.
     translated: bool,
     start_in_doubt: bool,
 }
@@ -30,13 +32,22 @@ pub(crate) struct Draft {
 impl Draft {
     /// The draft of a reply the user has to approve first, or `None` if the
     /// reply is whole and in their own words and can go out as it is.
-    pub(crate) fn needed(text: &str, translated: bool, start_in_doubt: bool) -> Option<Self> {
-        (translated || start_in_doubt).then(|| Self {
+    pub(crate) fn needed(text: &str, translated: bool, start: Start) -> Option<Self> {
+        (translated || start != Start::Whole).then(|| Self {
             id: uuid::Uuid::new_v4().to_string(),
             text: text.to_owned(),
             translated,
-            start_in_doubt,
+            start_in_doubt: start == Start::InDoubt,
         })
+    }
+
+    /// What the pill says once it waits.
+    pub(crate) fn confirmation(&self) -> &'static str {
+        match (self.translated, self.start_in_doubt) {
+            (true, _) => "Review your English reply in Keebye",
+            (false, true) => "Review your reply in Keebye",
+            (false, false) => "Check your reply in Keebye before it is sent",
+        }
     }
 }
 

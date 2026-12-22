@@ -43,12 +43,12 @@ fn source() -> Recognition {
 }
 
 fn translated(text: &str) -> Draft {
-    Draft::needed(text, true, false).unwrap()
+    Draft::needed(text, true, Start::Whole).unwrap()
 }
 
 /// Said in the user's own words, after a start that waited for its microphone.
 fn in_doubt(text: &str) -> Draft {
-    Draft::needed(text, false, true).unwrap()
+    Draft::needed(text, false, Start::InDoubt).unwrap()
 }
 
 fn reject_save(_: Recognition, _: &str) {
@@ -98,12 +98,26 @@ fn translated_answer_waits_for_the_edited_reply_and_records_only_that_reply() {
 
 #[test]
 fn only_a_whole_reply_in_the_users_own_words_goes_out_without_approval() {
-    assert!(Draft::needed("yes", false, false).is_none());
-    for (translated, start_in_doubt) in [(true, false), (false, true), (true, true)] {
-        let draft = Draft::needed("yes", translated, start_in_doubt).unwrap();
+    assert!(Draft::needed("yes", false, Start::Whole).is_none());
+    let english = "Review your English reply in Keebye";
+    for (translated, start, confirmation) in [
+        (true, Start::Whole, english),
+        (true, Start::Waited, english),
+        (true, Start::InDoubt, english),
+        (false, Start::InDoubt, "Review your reply in Keebye"),
+        // Nothing seems to be missing, so this must not sound as if it were.
+        (
+            false,
+            Start::Waited,
+            "Check your reply in Keebye before it is sent",
+        ),
+    ] {
+        let case = format!("{translated}, {start:?}");
+        let draft = Draft::needed("yes", translated, start).expect(&case);
         assert_eq!(draft.text, "yes");
-        assert_eq!(draft.translated, translated);
-        assert_eq!(draft.start_in_doubt, start_in_doubt);
+        assert_eq!(draft.translated, translated, "{case}");
+        assert_eq!(draft.start_in_doubt, start == Start::InDoubt, "{case}");
+        assert_eq!(draft.confirmation(), confirmation, "{case}");
     }
 }
 

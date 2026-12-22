@@ -73,6 +73,10 @@ it.each([
   { translated: false, start_in_doubt: true, label: "Your reply", lang: "",
     hint: "The first words may be missing. Check before sending.",
     live: "Your agent is waiting. Review your reply before sending." },
+  // The start had to wait, and nothing seems to be missing.
+  { translated: false, start_in_doubt: false, label: "Your reply", lang: "",
+    hint: "Check that your reply is complete before sending.",
+    live: "Your agent is waiting. Review your reply before sending." },
   { translated: true, start_in_doubt: true, label: "English translation", lang: "en",
     hint: "Check names and numbers, and whether the first words are missing.",
     live: "Your agent is waiting. Review your English reply before sending." },
