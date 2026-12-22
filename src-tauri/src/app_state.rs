@@ -757,17 +757,14 @@ static AUDIO_DUMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// When `KEEBYE_DUMP_AUDIO` is set, write the exact 16 kHz mono i16 buffer that
 /// feeds the STT engine to a WAV file, so audio-capture quality can be inspected
 /// on its own (garbled output = model confusion vs. bad audio). The env var's
-/// value is the destination directory; `1` or empty selects the app-support
-/// `debug/` dir. Best-effort and non-fatal: any error is logged, never raised.
+/// Use `1` for the profile's `debug/` directory or specify a directory.
+/// Empty and disabled flags do not enable recording. Any errors are nonfatal.
 fn maybe_dump_audio(samples: &[i16]) {
     let Some(val) = std::env::var_os("KEEBYE_DUMP_AUDIO") else {
         return;
     };
-    let dir = match val.to_str() {
-        Some("") | Some("1") | None => dirs::config_dir()
-            .map(|b| b.join(APP_DIR).join("debug"))
-            .unwrap_or_else(|| PathBuf::from("keebye-debug")),
-        Some(path) => PathBuf::from(path),
+    let Some(dir) = diagnostic_dir(val, dirs::config_dir()) else {
+        return;
     };
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!(
@@ -777,7 +774,10 @@ fn maybe_dump_audio(samples: &[i16]) {
         return;
     }
     let seq = AUDIO_DUMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("utterance-{seq:04}.wav"));
+    let path = dir.join(format!(
+        "utterance-{seq:04}-{}.wav",
+        uuid::Uuid::new_v4().simple()
+    ));
     match write_wav_16k_mono(&path, samples) {
         Ok(()) => eprintln!(
             "keebye: KEEBYE_DUMP_AUDIO: wrote {} ({} samples)",
@@ -791,10 +791,38 @@ fn maybe_dump_audio(samples: &[i16]) {
     }
 }
 
+// Speech weights are shared, diagnostic speech recordings are private
+// to this profile. Never fall back to writing audio into the working tree.
+fn diagnostic_dir(value: std::ffi::OsString, config: Option<PathBuf>) -> Option<PathBuf> {
+    if value.to_str().is_some_and(|s| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "off" | "no"
+        )
+    }) {
+        return None;
+    }
+    if value == "1" {
+        config.map(|base| base.join(settings::data_dir_name()).join("debug"))
+    } else {
+        Some(PathBuf::from(value))
+    }
+}
+
 /// Write `samples` as a 16 kHz mono 16-bit PCM WAV, for the
 /// [`maybe_dump_audio`] diagnostic.
 fn write_wav_16k_mono(path: &Path, samples: &[i16]) -> std::io::Result<()> {
-    std::fs::write(path, stt::cloud::wav_16k_mono(samples))
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(path)?
+        .write_all(&stt::cloud::wav_16k_mono(samples))
 }
 
 /// [`Injector`] port over the clipboard-paste orchestrator.
@@ -3237,6 +3265,42 @@ fn try_spawn_tap(
 mod premerge_state_tests {
     use super::*;
     use crate::entitlements::Capabilities;
+
+    #[test]
+    fn diagnostic_recordings_never_replace_files_and_are_private_by_default() {
+        let path = std::env::temp_dir().join(format!("keebye-audio-{}.wav", uuid::Uuid::new_v4()));
+        write_wav_16k_mono(&path, &[21, -22]).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        assert_eq!(&data[..4], b"RIFF");
+        assert_eq!(
+            write_wav_16k_mono(&path, &[0]).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn diagnostic_audio_uses_only_the_active_profile_or_an_explicit_destination() {
+        let root = PathBuf::from("support");
+        let target = root.join(settings::data_dir_name()).join("debug");
+        for value in ["", " ", "0", "False", "OFF", "no"] {
+            assert_eq!(diagnostic_dir(value.into(), Some(root.clone())), None);
+        }
+        assert_eq!(diagnostic_dir("1".into(), Some(root.clone())), Some(target));
+        assert_eq!(diagnostic_dir("1".into(), None), None);
+        assert_eq!(
+            diagnostic_dir("chosen".into(), Some(root)),
+            Some(PathBuf::from("chosen"))
+        );
+    }
 
     #[test]
     fn mac_presses_recheck_grants_and_leave_an_approved_gate_armed() {
