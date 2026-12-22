@@ -120,6 +120,8 @@ impl Db {
         }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // Blank deleted text in the file. SQLCipher does so for keyed DBs only.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         migrate(&conn).with_context(|| {
             if key.is_some() {
                 "apply schema to encrypted db (wrong key or not an encrypted db?)"
@@ -131,6 +133,10 @@ impl Db {
             conn: Mutex::new(conn),
         };
         db.prune()?;
+        // Only tidying: a full disk must not make a working history unavailable.
+        if let Err(e) = empty_log(&db.lock()) {
+            eprintln!("keebye: could not empty the history log ({e:#})");
+        }
         Ok(db)
     }
 
@@ -246,17 +252,20 @@ impl Db {
 
     /// Delete one dictation by id.
     pub fn delete(&self, id: i64) -> Result<()> {
-        self.lock().execute(
+        let conn = self.lock();
+        conn.execute(
             "DELETE FROM dictations WHERE id = ?1",
             rusqlite::params![id],
         )?;
-        Ok(())
+        empty_log(&conn)
     }
 
-    /// Delete all history.
+    /// Delete all history, with what earlier versions left in free pages.
     pub fn clear(&self) -> Result<()> {
-        self.lock().execute("DELETE FROM dictations", [])?;
-        Ok(())
+        let conn = self.lock();
+        conn.execute("DELETE FROM dictations", [])?;
+        conn.execute("VACUUM", [])?;
+        empty_log(&conn)
     }
 
     /// Prune rows older than the retention window.
@@ -264,6 +273,13 @@ impl Db {
         let conn = self.lock();
         prune_conn(&conn, now_ms())
     }
+}
+
+/// Move the write-ahead log into the DB file and empty it. Until then the log
+/// still holds the text of rows that were saved and deleted since.
+fn empty_log(conn: &Connection) -> Result<()> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .context("empty the write-ahead log")
 }
 
 /// Delete history rows older than `now - RETENTION_MS`.
@@ -805,6 +821,113 @@ mod tests {
         assert_eq!(db.latest().unwrap().unwrap().text, "secret transcript");
         // Search still works over the encrypted DB (pages decrypt in memory).
         assert_eq!(db.search("transcript", 10).unwrap().len(), 1);
+    }
+
+    const MARKER: &str = "blue heron at noon";
+
+    /// Copies of the marker in the database and its write-ahead log, read as
+    /// anyone with access to the folder could. The app never closes its
+    /// connection, so neither does a test before it looks.
+    fn readable_copies(path: &Path) -> usize {
+        [path.to_path_buf(), sidecar(path, "-wal")]
+            .iter()
+            .filter_map(|file| std::fs::read(file).ok())
+            .map(|bytes| {
+                bytes
+                    .windows(MARKER.len())
+                    .filter(|window| *window == MARKER.as_bytes())
+                    .count()
+            })
+            .sum()
+    }
+
+    /// An unlocked history with the marker in a short dictation, in one too
+    /// long for a page, in the database file and in the log.
+    fn unlocked_history(path: &Path) -> (Db, Vec<i64>) {
+        let db = Db::open(path).unwrap();
+        let long = format!("{}{MARKER}", "a long dictation. ".repeat(600));
+        let mut ids = vec![
+            db.record(&sample(MARKER)).unwrap(),
+            db.record(&sample(&long)).unwrap(),
+        ];
+        db.lock()
+            .query_row("PRAGMA wal_checkpoint", [], |_| Ok(()))
+            .unwrap();
+        ids.push(db.record(&sample(MARKER)).unwrap());
+        assert!(readable_copies(path) >= 3);
+        (db, ids)
+    }
+
+    #[test]
+    fn deleted_text_is_gone_from_an_unlocked_file() {
+        let path = tmp_db("deleted_text");
+        let (db, ids) = unlocked_history(&path);
+        db.record(&sample("keep me")).unwrap();
+        for id in ids {
+            db.delete(id).unwrap();
+        }
+        assert_eq!(readable_copies(&path), 0);
+        assert_eq!(db.latest().unwrap().unwrap().text, "keep me");
+
+        let path = tmp_db("cleared_text");
+        let (db, _) = unlocked_history(&path);
+        db.clear().unwrap();
+        assert_eq!(readable_copies(&path), 0);
+        // The store is still usable.
+        db.record(&sample("next one")).unwrap();
+        assert_eq!(db.list(10, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_locked_history_stays_locked_and_usable_after_clearing() {
+        let path = tmp_db("cleared_locked");
+        let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+        db.record(&sample(MARKER)).unwrap();
+        db.clear().unwrap();
+        db.record(&sample("next one")).unwrap();
+        drop(db);
+        assert!(is_locked(&path));
+        let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+        let all = db.list(10, 0).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].text, "next one");
+    }
+
+    #[test]
+    fn expired_text_is_gone_from_an_unlocked_file_at_the_next_start() {
+        let path = tmp_db("expired_text");
+        let (db, _) = unlocked_history(&path);
+        db.lock()
+            .execute(
+                "UPDATE dictations SET created_at = ?1",
+                [now_ms() - RETENTION_MS - 1000],
+            )
+            .unwrap();
+        // The app ends without closing its connection.
+        std::mem::forget(db);
+        let _db = Db::open(&path).unwrap();
+        assert_eq!(readable_copies(&path), 0);
+    }
+
+    #[test]
+    fn clearing_also_removes_text_an_earlier_version_left_behind() {
+        let path = tmp_db("left_behind");
+        drop(Db::open(&path).unwrap());
+        {
+            // Deleting as earlier versions did leaves the words in free pages.
+            let conn = Connection::open(&path).unwrap();
+            let long = format!("{}{MARKER}", "a long dictation. ".repeat(600));
+            conn.execute(
+                "INSERT INTO dictations (created_at, text, engine, language) VALUES (?1, ?2, 'native', 'en')",
+                rusqlite::params![now_ms(), long],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM dictations", []).unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(readable_copies(&path), 1);
+        db.clear().unwrap();
+        assert_eq!(readable_copies(&path), 0);
     }
 
     #[test]
