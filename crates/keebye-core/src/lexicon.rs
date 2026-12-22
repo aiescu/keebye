@@ -224,9 +224,9 @@ const MEDIA_WORDS: &[&str] = &[
 ];
 
 /// What may follow "key by" when it is the name: the end, punctuation, or
-/// a word that cannot be the object of "by".
+/// a word that cannot be the object of "by". "The key by now" is a deadline.
 const AFTER_KEY_BY: &[&str] = &[
-    "and", "or", "but", "so", "is", "was", "works", "app", "now", "today", "to", "please",
+    "and", "or", "but", "so", "is", "was", "works", "app", "to", "please",
 ];
 
 /// The shipped list is immutable. Compile it once, with the most specific
@@ -571,6 +571,13 @@ mod tests {
             fix("Sort the rows key by key."),
             "Sort the rows key by key."
         );
+        for spoken in [
+            "You should have the key by now.",
+            "We need the API key by today, not tomorrow.",
+        ] {
+            assert_eq!(fix(spoken), spoken);
+            assert_eq!(apply(spoken, &[], true), spoken);
+        }
     }
 
     #[test]
