@@ -103,8 +103,11 @@ export class Pane {
 
   /** The app's newest word about this terminal. */
   update(terminal: Terminal): void {
-    if (!this.terminal) this.activity = new Activity(terminal.log[terminal.log.length - 1]?.what === "finished");
+    const first = !this.terminal;
+    if (first) this.activity = new Activity(terminal.log[terminal.log.length - 1]?.what === "finished");
     this.terminal = terminal;
+    // Someone clicked into the pane while its program was still starting.
+    if (first && this.view.focused) this.owner.keyboard(this, true);
     this.refresh();
   }
 

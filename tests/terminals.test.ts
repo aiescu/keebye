@@ -232,6 +232,21 @@ test("the app hears which terminal has the keyboard", async () => {
   expect(calls("terminals_focus").at(-1)).toEqual({ id: null });
 });
 
+test("the app hears of a pane that got the keyboard while its program was still starting", async () => {
+  await start();
+  const invoke = bridge.invoke;
+  let ready!: () => void;
+  const started = new Promise<void>(done => { ready = done; });
+  bridge.invoke = (command: string, args: unknown) => command === "terminals_open" ? started.then(() => invoke(command, args)) : invoke(command, args);
+  await click("#empty-open");
+  panes()[0].querySelector<HTMLElement>(".pane-head")!.click();
+  await settle(50);
+  expect(document.activeElement).toBe(made[0].area);
+  ready();
+  await settle(50);
+  expect(calls("terminals_focus").at(-1)).toEqual({ id: "t1" });
+});
+
 test("Cmd and Shift with an arrow moves between panes, and F6 leads out of a terminal", async () => {
   for (let i = 0; i < 4; i++) app.add();
   await start();
