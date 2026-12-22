@@ -1,8 +1,8 @@
 # Give a task to the assistant you already use
 
-Factory is part of Keebye. Choose where a separate shortcut sends your words. A normal press of your dictation key still types at the cursor. There is no Factory server, sign-in or plug-in to install.
+Factory is built into Keebye. Use your Keebye sign-in and the chat app or coding tool you already have. Your ordinary dictation key still types at the cursor. The Factory shortcut chooses a separate destination.
 
-| Destination | What happens when you release | What you decide |
+| Destination | When you finish speaking | What you decide |
 | --- | --- | --- |
 | ChatGPT or Claude | Keebye tries to paste a draft into the selected desktop app. These destinations work on Free. | Check the conversation and the text. Send it yourself. |
 | Coding task | Keebye opens a task for review. This destination requires Pro and a supported coding CLI on this computer. | Check the project, agent, task and file access. Choose **Start task** to run it. |
@@ -11,7 +11,13 @@ Factory is part of Keebye. Choose where a separate shortcut sends your words. A 
 
 1. Open **Factory** in Keebye, choose a destination and turn Factory on. The shortcut is optional.
 2. Keep the keys shown or choose the right-side preset. The preset also sets your ordinary dictation key.
-3. Hold the modifier first. While holding it, press the dictation key and speak. Release to finish. Press Esc during recording to cancel.
+3. Press the modifier first. Use the same **Hold** or **Tap** setting as ordinary dictation. The pill shows the destination before you finish.
+
+**Hold to talk.** Hold both keys while you speak. Release the dictation key to finish.
+
+**Tap to start.** Hold the modifier, tap the dictation key, then let go of the modifier. Speak hands-free. Tap just the dictation key again to finish. The destination stays the same.
+
+Press **Esc** during recording to cancel.
 
 | Preset | Ordinary dictation | Factory |
 | --- | --- | --- |
