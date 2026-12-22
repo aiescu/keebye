@@ -914,7 +914,7 @@ const WORKING: [&str; 3] = [
 ];
 
 /// Hints under a menu that waits for an answer.
-const MENU_HINTS: [&str; 12] = [
+const MENU_HINTS: [&str; 17] = [
     "enter to confirm",
     "enter to select",
     "enter to continue",
@@ -927,6 +927,12 @@ const MENU_HINTS: [&str; 12] = [
     "↑↓ to navigate",
     "/→ to navigate",
     "arrow keys to navigate",
+    // Codex 0.179
+    "enter confirm",
+    "enter select",
+    "enter continue",
+    "esc skip",
+    "esc dismiss",
 ];
 
 /// Questions of both agents that can stand without a menu.
@@ -1726,6 +1732,7 @@ mod tests {
         "Do you trust the files in this folder?\n\n❯ Yes, proceed\n  No, exit\n\nEnter to confirm · Esc to exit",
         "  Would you like to run the following command?\n\n  $ npm test\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel",
         "Overwrite the file? (y/n)",
+        "  Your 2026 Codex Recap\n\n› Watch now\n  Don’t ask again for 2026\n\n  ↑↓ choose · enter select · esc dismiss\n",
     ];
 
     #[test]
