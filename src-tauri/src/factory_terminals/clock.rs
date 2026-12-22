@@ -92,14 +92,27 @@ fn utc_offset(unix: i64) -> i32 {
 #[cfg(windows)]
 fn utc_offset(unix: i64) -> i32 {
     use std::os::raw::c_int;
-    // `struct tm` of the C runtime is nine numbers.
-    extern "C" {
-        fn _localtime64_s(result: *mut [c_int; 9], time: *const i64) -> c_int;
-        fn _mkgmtime64(time: *mut [c_int; 9]) -> i64;
+    // `struct tm` as the UCRT lays it out.
+    #[repr(C)]
+    struct Tm {
+        tm_sec: c_int,
+        tm_min: c_int,
+        tm_hour: c_int,
+        tm_mday: c_int,
+        tm_mon: c_int,
+        tm_year: c_int,
+        tm_wday: c_int,
+        tm_yday: c_int,
+        tm_isdst: c_int,
     }
-    let mut local = [0; 9];
-    // SAFETY: both structures live through both calls.
+    extern "C" {
+        fn _localtime64_s(result: *mut Tm, time: *const i64) -> c_int;
+        fn _mkgmtime64(time: *mut Tm) -> i64;
+    }
+    // SAFETY: both structures live through both calls, and all zeros is a valid
+    // value of the plain `Tm`.
     unsafe {
+        let mut local: Tm = std::mem::zeroed();
         if _localtime64_s(&mut local, &unix) != 0 {
             return 0;
         }

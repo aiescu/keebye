@@ -685,8 +685,8 @@ fn a_question_is_the_persons_to_answer() {
     desk.look(Duration::from_secs(8));
     assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
     // Neither the waiting first prompt nor one for all terminals.
-    let delivery = desk.terminals.send(&[id.clone()], "Yes");
-    assert_eq!(delivery.skipped, [id.clone()]);
+    let delivery = desk.terminals.send(std::slice::from_ref(&id), "Yes");
+    assert_eq!(delivery.skipped, std::slice::from_ref(&id));
     desk.look(Duration::from_secs(10));
     assert!(!desk.text(&id).contains("Fix"));
     desk.live(&id).input("1".into()).unwrap();
