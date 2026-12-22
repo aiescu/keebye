@@ -357,6 +357,38 @@ test("extra review is reported separately from completion or an unverified pass"
   ]);
 });
 
+test.each(["lost", "moved", "hidden"])("task confirmation stays visible and handles %s focus after a slow refusal", async state => {
+  const request = deferred<void>();
+  replies.tasks_compose = () => draft({ autonomy: "edit" });
+  replies.tasks_start = () => request.promise;
+  await boot({ task_autonomy_cap: "read" });
+  el("tab-factory").click(); await settle();
+  await composeFromInput();
+  const status = el("task-status");
+  const button = el("task-start");
+  const reveal = status.scrollIntoView = vi.fn();
+  button.focus();
+  button.click(); await settle();
+  expect(status.textContent).toContain("locally");
+  expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ block: "nearest" }));
+  expect(document.activeElement).toBe(button);
+  button.click(); await settle();
+  expect(button.disabled).toBe(true);
+  // A disabled button loses focus in a webview, but not in jsdom.
+  button.blur();
+  if (state === "moved") el("task-input").focus();
+  if (state === "hidden") el("tab-settings").click();
+  const prior = document.activeElement;
+  reveal.mockClear();
+  request.reject("Check access and try again."); await settle();
+  expect(button.disabled).toBe(false);
+  expect(button.dataset.confirm).toBe("false");
+  expect(status.textContent).toContain("Could not start");
+  expect(document.activeElement).toBe(state === "lost" ? button : prior);
+  if (state === "lost") expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ block: "nearest" }));
+  else expect(reveal).not.toHaveBeenCalled();
+});
+
 test("a task beyond the limit needs a second, differently worded click", async () => {
   replies.tasks_compose = () => draft({ autonomy: "edit_pr" });
   await boot(); await composeFromInput();

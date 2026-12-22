@@ -594,12 +594,14 @@ export function createTasks(apply: Apply) {
         card.armed = true;
         say("This agent can edit files locally in the selected project. Confirm to proceed.", false, false, "warn");
         renderCard();
+        el("task-status").scrollIntoView?.({ block: "nearest" });
         return;
       }
       // The second half of a double-click is not a second decision.
       if (event.detail > 1) return;
     }
     const generation = ++cardGeneration;
+    const beforeStart = document.activeElement;
     card.phase = "starting";
     say("Starting…");
     renderCard();
@@ -625,6 +627,16 @@ export function createTasks(apply: Apply) {
       card.armed = false;
       if (needsPro(e)) say(NEEDS_PRO_TEXT, false, false, "warn");
       else say(`Could not start the task: ${taskError(e)}`, true);
+      renderCard();
+      const start = el("task-start");
+      if (start.closest("[hidden]") || document.hidden) return;
+      // Disabling Start drops keyboard focus in a webview. Restore it only
+      // if the user hasn't moved to another control while the agent replied.
+      if (document.activeElement === document.body && beforeStart === start) start.focus({ preventScroll: true });
+      if (document.activeElement === beforeStart || document.activeElement === document.body) {
+        el("task-status").scrollIntoView?.({ block: "nearest" });
+      }
+      return;
     }
     renderCard();
   }

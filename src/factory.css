@@ -75,6 +75,7 @@
 .task-facts select { min-width:0; text-overflow:ellipsis; }
 .task-actions { margin-top:10px; }
 .task-status-row:has(.status:empty + [hidden]) { display:none; }
+#task-status { scroll-margin-block:12px; }
 #task-project-path { margin:0; overflow-wrap:anywhere; }
 .task-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr)); gap:8px; margin:12px 0 10px; }
 .review-setting { display:flex; gap:11px; align-items:flex-start; font-size:14px; cursor:pointer; padding:9px 10px; border:1px solid var(--hairline); border-radius:var(--radius-sm); }
