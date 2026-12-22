@@ -1,3 +1,4 @@
+import { preventHeldActivation } from "./activation";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession } from "./correction";
 import { appIcon, appLabel, destinationIcon, glyph, terminalIcon } from "./app-icons";
@@ -568,6 +569,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
       }
       if (button.id === "home-status-action" && button.dataset.navigate === "resume") {
         if (button.disabled) return;
+        const held = button.matches(":focus-visible");
         button.disabled = true;
         try {
           await invoke("resume_dictation");
@@ -575,6 +577,8 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
           reportError("Couldn’t resume. Try Enable Dictation in the Keebye menu.");
         } finally {
           button.disabled = false;
+          // Switched off, the button lost the keyboard. It comes back unless the person went on.
+          if (held && document.activeElement === document.body) button.focus({ preventScroll: true });
           void refreshReadiness();
         }
         return;
@@ -582,6 +586,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
       navigate(button.dataset.navigate ?? "", button.dataset.focus || undefined);
     });
   }
+  byId("home-status-action").addEventListener("keydown", preventHeldActivation);
   wireSpotlight(document);
   const toggle = byId("sidebar-toggle");
   let collapsed = false;

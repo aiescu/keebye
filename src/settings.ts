@@ -746,6 +746,19 @@ function resetDictionaryDraft(returnFocus = true, sample = dictExample.value): v
   if (returnFocus) dictFrom.focus();
 }
 
+/**
+ * A removed row takes the keyboard with it. Call the result once the list is drawn again: the focus goes to
+ * Remove on the next row, on the one before or to `empty`, unless the person went on meanwhile.
+ */
+function holdPlace(button: HTMLButtonElement, list: HTMLElement, empty: HTMLElement): () => void {
+  const removes = () => [...list.querySelectorAll<HTMLElement>("[data-remove]")];
+  const place = button.matches(":focus-visible") ? removes().indexOf(button) : -1;
+  return () => {
+    if (place < 0 || (document.activeElement !== button && document.activeElement !== document.body)) return;
+    (removes()[place] ?? removes()[place - 1] ?? empty).focus();
+  };
+}
+
 function renderDictionary(): void {
   const body = document.getElementById("dict-body") as HTMLElement;
   const head = document.getElementById("dict-head") as HTMLElement;
@@ -794,9 +807,11 @@ function renderDictionary(): void {
     rm.type = "button";
     rm.textContent = "Remove";
     rm.setAttribute("aria-label", `Remove "${from}" → "${to}"`);
+    rm.addEventListener("keydown", preventHeldActivation);
     rm.addEventListener("click", event => {
       // A double-click must not also remove the row that moves up.
       if (event.detail > 1 || rm.disabled) return;
+      const moveOn = holdPlace(rm, body, dictFrom);
       rm.disabled = true;
       let at = -1;
       void apply((s) => {
@@ -817,6 +832,7 @@ function renderDictionary(): void {
       }).then((saved) => {
         row.removed = saved;
         rm.disabled = saved;
+        moveOn();
         if (!saved || !editing) return;
         // Keep an open edit on its own row when one above it goes away. When its
         // own row goes, what was typed can still be added as a new replacement.
@@ -958,9 +974,11 @@ function renderPerApp(): void {
     rm.className = "pill-button";
     rm.textContent = "Remove";
     rm.setAttribute("aria-label", `Remove override for ${appTitle(bundle)}`);
+    rm.dataset.remove = "";
+    rm.addEventListener("keydown", preventHeldActivation);
     rm.addEventListener("click", event => {
       if (event.detail > 1) return;
-      void apply((s) => delete s.per_app_enhancement[bundle]);
+      void apply((s) => delete s.per_app_enhancement[bundle]).then(holdPlace(rm, list, document.getElementById("enh-default")!));
     });
     li.append(label, rm);
     list.append(li);

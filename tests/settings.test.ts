@@ -1501,6 +1501,28 @@ test.each([
   expect(count()).toBe(2);
 });
 
+test("after Remove the keyboard is on the next replacement, then on the one before, then on the empty field", async () => {
+  backend.per_app_enhancement = { "app.one": true, "app.two": true };
+  await showDictionary([["a", "A"], ["b", "B"], ["c", "C"]]);
+  const remove = async (label: string) => {
+    const button = el(`#dict-body [aria-label='Remove "${label}" → "${label.toUpperCase()}"']`);
+    button.focus(); button.click(); await settle();
+    return document.activeElement!.getAttribute("aria-label");
+  };
+  expect(await remove("b")).toBe('Remove "c" → "C"');
+  // Enter that is still held down must not remove that one as well.
+  const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+  document.activeElement!.dispatchEvent(held);
+  expect(held.defaultPrevented).toBe(true);
+  expect(await remove("c")).toBe('Remove "a" → "A"');
+  expect(await remove("a")).toBe(el("#dict-from").getAttribute("aria-label"));
+  // The apps with their own polish setting behave the same.
+  const app = el("#perapp-list [data-remove]");
+  app.focus(); app.click(); await settle();
+  expect(document.activeElement).toBe(el("#perapp-list [data-remove]"));
+  expect(document.querySelectorAll("#perapp-list [data-remove]")).toHaveLength(1);
+});
+
 test("cancel or conflicting dictionary edits never overwrite a new rule", async () => {
   await showDictionary([["open", "Open"]]);
   el("#dict-body [data-edit]").click();

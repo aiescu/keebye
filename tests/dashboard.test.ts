@@ -156,6 +156,27 @@ test.each([['Resume dictation', 'disabled'], ['Check again', 'secure_input']])('
   expect(el('panel-home').hidden).toBe(false);
 });
 
+test('Resume dictation keeps the keyboard on its button, and a held Enter goes no further', async () => {
+  let paused = true;
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'dictation_availability') return { available: !paused, reason: paused ? 'disabled' : 'ready' };
+    if (cmd === 'effective_model_status') return { status: 'ready' };
+    if (cmd === 'resume_dictation') paused = false;
+    return [];
+  });
+  await boot();
+  const action = el('home-status-action');
+  action.focus(); action.click();
+  // A browser takes the focus from a control that is switched off. jsdom leaves it there.
+  const other = document.body.appendChild(document.createElement('button')); other.focus(); other.remove();
+  await settle();
+  expect(action.textContent).toBe('Change shortcut');
+  expect(document.activeElement).toBe(action);
+  const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  action.dispatchEvent(held);
+  expect(held.defaultPrevented).toBe(true);
+});
+
 test('a failed resume leaves a retry and points to the menu', async () => {
   ipc.invoke.mockImplementation(async cmd => {
     if (cmd === 'dictation_availability') return { available: false, reason: 'disabled' };

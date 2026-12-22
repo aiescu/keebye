@@ -72,8 +72,10 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     if (!drafts.length) return;
     const next = Math.min(...drafts.map(d => d.expiresAt));
     deadline = setTimeout(() => {
+      const giveBack = holdFocus(true);
       drafts = drafts.filter(d => d.expiresAt > Date.now());
       renderDrafts();
+      giveBack();
     }, Math.max(0, next - Date.now()));
   }
 
@@ -102,11 +104,12 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
 
   // Saving and sending switch controls off, and a finished draft goes away. Each of these drops the keyboard focus.
   // Call the result when the work is done: it goes back to the same control, to the same one of a neighbouring
-  // draft or to the destination, unless the person went on meanwhile.
-  function holdFocus(): () => void {
+  // draft or to the destination, unless the person went on meanwhile. A draft that expires leaves by itself, so
+  // Enter meant for it must not act on another draft: then only the destination takes the focus.
+  function holdFocus(expiring = false): () => void {
     const held = document.activeElement as HTMLElement;
     if (!held.matches(":focus-visible")) return () => {};
-    const draft = held.closest("#unsent-list article");
+    const draft = expiring ? null : held.closest("#unsent-list article");
     const beside = draft?.nextElementSibling ?? draft?.previousElementSibling;
     const same = held.hasAttribute("data-dismiss") ? "[data-dismiss]" : "[data-retry-draft]";
     return () => {

@@ -952,6 +952,20 @@ test("the native deadline removes even an edited draft without polling or persis
   } finally { vi.clearAllTimers(); vi.useRealTimers(); }
 });
 
+test("when a draft expires under the keyboard, the focus goes to the destination and not to another draft", async () => {
+  vi.useFakeTimers();
+  try {
+    Object.assign(backend, {factory_destination:"chatgpt"});
+    replies.factory_drafts = () => [["short", 750], ["long", 5000]].map(([id, expires_in_ms]) => ({ id, destination:"chatgpt", reason:"Missing field", text:id, expires_in_ms }));
+    await boot();
+    el("tab-factory").click();
+    document.querySelector<HTMLElement>("#draft-short [data-dismiss]")!.focus();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(document.getElementById("draft-short")).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('#draft-modes input[value="chatgpt"]'));
+  } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+});
+
 test("a successful retry invalidates a recovery already in flight and keeps edits frozen while sending", async () => {
   Object.assign(backend, {factory_destination:"chatgpt"});
   const draft = { id:"held", destination:"chatgpt", reason:"Select the message box.", text:"Original" };
