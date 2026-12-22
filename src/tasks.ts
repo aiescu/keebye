@@ -1221,7 +1221,8 @@ export function createTasks(apply: Apply) {
 
     const head = make("div", "task-row-head");
     const copy = make("div", "task-row-copy");
-    copy.append(prose("task-row-title", job.task));
+    // A task handed over ends with a note for the agent (task_limit.rs). The person asked only for what is before it.
+    copy.append(prose("task-row-title", job.task.split("\n\nAnother coding agent worked on this task")[0]));
     const meta = make("p", "task-row-meta");
     const time = make("time", "", relativeTime(job.updated_at));
     time.dateTime = job.updated_at;

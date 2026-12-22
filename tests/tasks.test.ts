@@ -1534,6 +1534,12 @@ test("Works with lists supported agents and terminals as chips", async () => {
   expect(el("works-with-terminals").lastElementChild?.querySelector(".glyph")).not.toBeNull();
 });
 
+test("a task handed to the other agent is named by the request, without the note for the agent", async () => {
+  const note = "Another coding agent worked on this task in the same folder until it reached its usage limit, so look at the current state first and do not redo finished steps.";
+  await openTasks([job("a", "done", { task: `Sort the list.\n\nThen say why.\n\n${note}` })]);
+  expect(row("a").querySelector(".task-row-title")!.textContent).toBe("Sort the list.\n\nThen say why.");
+});
+
 test("Works with lists only the agents Factory runs, not every terminal-mode agent", async () => {
   replies.supported_targets = () => ({ terminals: ["Terminal"], agents: ["Claude Code", "Codex", "Gemini CLI", "opencode", "Aider"] }); // the names the app really sends
   await boot();
