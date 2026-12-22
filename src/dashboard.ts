@@ -556,7 +556,9 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     });
   });
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-navigate]")) {
-    button.addEventListener("click", async () => {
+    button.addEventListener("click", async event => {
+      // Once Resume has worked, the same button opens Settings. A double click is still only for Resume.
+      if (event.detail > 1) return;
       if (button.id === "home-status-action" && button.dataset.navigate === "recheck") {
         await refreshReadiness();
         return;

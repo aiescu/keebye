@@ -139,6 +139,23 @@ test('a pause can be resumed once from Home without changing the saved hotkey', 
   expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === 'set_settings')).toHaveLength(0);
 });
 
+test.each([['Resume dictation', 'disabled'], ['Check again', 'secure_input']])('a double click on %s does not also open Settings', async (label, reason) => {
+  let blocked = true;
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'dictation_availability') return { available: !blocked, reason: blocked ? reason : 'ready' };
+    if (cmd === 'effective_model_status') return { status: 'ready' };
+    return [];
+  });
+  await boot();
+  const action = el('home-status-action');
+  expect(action.textContent).toBe(label);
+  blocked = false;
+  // The second click lands on what the button says by then.
+  for (const detail of [1, 2]) { action.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })); await settle(); }
+  expect(action.textContent).toBe('Change shortcut');
+  expect(el('panel-home').hidden).toBe(false);
+});
+
 test('a failed resume leaves a retry and points to the menu', async () => {
   ipc.invoke.mockImplementation(async cmd => {
     if (cmd === 'dictation_availability') return { available: false, reason: 'disabled' };
