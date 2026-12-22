@@ -44,6 +44,8 @@ const FRAME: usize = 320;
 const MIN_AUDIO: usize = 16_000 * 2;
 /// How long the speaker must have been quiet: 500 ms.
 const MIN_PAUSE_FRAMES: usize = 25;
+/// Room-level reference and activity window: 400 ms.
+const QUIET_WINDOW: usize = 20;
 /// A frame is quiet below this fraction of the speech level.
 const PAUSE_RATIO: f32 = 0.08;
 /// Below this speech level the audio is room noise: nothing to decide.
@@ -109,22 +111,37 @@ pub(crate) fn pause_start_cached(pending: &[i16], levels: &mut Vec<f32>) -> Opti
 /// activity in a 400 ms window so a single click or steady fan won't
 /// invalidate a preview. This never changes the microphone gate.
 pub fn quiet_speech(levels: &[f32]) -> bool {
-    const WINDOW: usize = 20;
+    quiet_speech_with_reference(levels, None)
+}
+
+fn lower_quartile(levels: &mut [f32]) -> f32 {
+    *levels
+        .select_nth_unstable_by(levels.len() / 4, f32::total_cmp)
+        .1
+}
+
+fn quiet_speech_with_reference(levels: &[f32], prior: Option<f32>) -> bool {
     const MIN_FRAMES: usize = 7;
     use crate::gain::SILENCE_FLOOR;
-    if levels.len() < WINDOW || levels.iter().all(|level| *level < SILENCE_FLOOR) {
+    if levels.len() < MIN_FRAMES || levels.iter().all(|level| *level < SILENCE_FLOOR) {
         return false;
     }
-    let mut sorted = levels.to_vec();
-    let floor = *sorted
-        .select_nth_unstable_by(levels.len() / 4, f32::total_cmp)
-        .1;
+    // A resumed word may fill the entire tail and mask its own onset.
+    // A prior reference can only lower the threshold for a fresh pass.
+    let floor = if levels.len() >= QUIET_WINDOW {
+        let local = lower_quartile(&mut levels.to_vec());
+        prior.map_or(local, |before| before.min(local))
+    } else if let Some(before) = prior {
+        before
+    } else {
+        return false;
+    };
     let threshold = (3.5 * floor).max(SILENCE_FLOOR);
     let mut active = 0;
     for (i, &v) in levels.iter().enumerate() {
         active += usize::from(v >= threshold);
-        if i >= WINDOW {
-            active -= usize::from(levels[i - WINDOW] >= threshold);
+        if i >= QUIET_WINDOW {
+            active -= usize::from(levels[i - QUIET_WINDOW] >= threshold);
         }
         if active >= MIN_FRAMES {
             return true;
@@ -139,7 +156,14 @@ pub fn quiet_after(audio: &[i16], from: usize) -> bool {
     if from >= audio.len() {
         return true;
     }
-    let Some(speech) = speech_level(audio.chunks_exact(FRAME).map(rms).collect()) else {
+    let mut levels: Vec<_> = audio.chunks_exact(FRAME).map(rms).collect();
+    // Estimate room noise just before the look. Reorder only whole frames
+    // already heard, before the whole-recording percentile discards order.
+    let end = from / FRAME;
+    let reference = end
+        .checked_sub(QUIET_WINDOW)
+        .map(|start| lower_quartile(&mut levels[start..end]));
+    let Some(speech) = speech_level(levels) else {
         return false;
     };
     // Neither a look nor release needs to fall on a frame boundary.
@@ -153,7 +177,7 @@ pub fn quiet_after(audio: &[i16], from: usize) -> bool {
         }
         levels.push(level);
     }
-    !quiet_speech(&levels)
+    !quiet_speech_with_reference(&levels, reference)
 }
 
 /// The longest audio worth transcribing ahead in one go: 30 s. Speech that
@@ -374,7 +398,36 @@ mod tests {
         let fan: Vec<_> = (0..100)
             .flat_map(|i| std::iter::repeat_n(60 + (i % 3) * 55, FRAME))
             .collect();
-        assert!(quiet_after(&audio(&[speech(2.0), fan]), 32_000));
+        let recording = audio(&[speech(2.0), fan]);
+        assert!(quiet_after(&recording, 32_000));
+        assert!(quiet_after(&recording, recording.len() - 15 * FRAME));
+    }
+
+    #[test]
+    fn a_quiet_word_can_fill_the_entire_tail_after_a_pause() {
+        for pause_ms in [500, 650, 800] {
+            let heard = audio(&[speech(2.5), pause(pause_ms)]);
+            assert!(pause_start(&heard).is_some());
+            for frames in [7, 10, 19, 20, 32] {
+                let mut recording = heard.clone();
+                // 5% of the earlier speech, well above the intervening room.
+                recording.extend(vec![300; frames * FRAME]);
+                assert!(
+                    !quiet_after(&recording, heard.len()),
+                    "{pause_ms}ms, {frames} frames"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_quiet_word_inside_the_preview_does_not_count_as_new_speech() {
+        let mut heard = audio(&[speech(2.5), pause(600)]);
+        heard.extend(vec![300; 8 * FRAME]);
+        let from = heard.len();
+        heard.extend(pause(80));
+        heard.extend(vec![300; 2 * FRAME]); // a single click
+        assert!(quiet_after(&heard, from));
     }
 
     #[test]

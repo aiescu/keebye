@@ -1449,6 +1449,39 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_correction_after_a_pause_cannot_submit_a_stale_approval() {
+        let mut s = live_session(FakeStt::ok("Approve? Nu."));
+        s.policy.command_target = Some(devtext::Target::Agent);
+        s.stt.words = Some(timed(&[("Approve.", 0, 112_000)]));
+        for _ in 0..2 {
+            s.recorder.samples = at_the_look();
+            s.handle(Cmd::StartRecording);
+            s.tick();
+            s.recorder.samples.extend((0..3_200).map(|i| tone(i) / 20));
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.injector.pressed.is_empty());
+        }
+        assert_eq!(s.stt.transcribe_calls, 2);
+        assert_eq!(s.injector.injected, ["Approve? Nu.", "Approve? Nu."]);
+    }
+
+    #[test]
+    fn a_quiet_final_constraint_reaches_the_reviewed_task() {
+        let final_text = "Use 15, not 50.";
+        let (mut s, sent) = factory_session(FakeStt::ok(final_text), vec![], Ok("Ready".into()));
+        s.recorder.peekable = true;
+        s.recorder.samples = at_the_look();
+        s.stt.words = Some(timed(&[("Use 15.", 0, 112_000)]));
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.tick();
+        s.recorder.samples.extend((0..7_360).map(|i| tone(i) / 20));
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, [LOOK, LOOK + 7_360]);
+        assert_eq!(*sent.lock().unwrap(), [final_text]);
+        assert!(s.injector.injected.is_empty());
+    }
+
+    #[test]
     fn each_look_previews_what_was_heard_and_release_takes_it_away() {
         let mut s = live_session(FakeStt::ok("Second one and more."));
         s.handle(Cmd::StartRecording);
