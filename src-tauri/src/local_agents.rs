@@ -1751,7 +1751,7 @@ pub fn revoke_superseded(scope: Scope) {
 }
 
 mod command;
-mod process;
+pub(crate) mod process;
 mod runner;
 mod verification;
 pub use runner::Context;

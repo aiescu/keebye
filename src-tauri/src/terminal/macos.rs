@@ -67,6 +67,16 @@ pub fn foreground_of(app: i32) -> Option<Foreground> {
     foreground_info(fg)
 }
 
+/// Name and folder of one process.
+pub(crate) fn process(pid: i32) -> Option<Foreground> {
+    foreground_info(&proc_info(pid)?)
+}
+
+/// When a process started. With its pid this names one process for good.
+pub(crate) fn started(pid: i32) -> Option<(u64, u64)> {
+    Some(proc_info(pid)?.started)
+}
+
 fn foreground_info(fg: &Proc) -> Option<Foreground> {
     Some(Foreground {
         process: fg.name.clone(),

@@ -179,14 +179,18 @@ impl Process {
 /// left running in the background, like a development server, survives Cancel.
 #[cfg(unix)]
 fn kill_tree(tool: u32) {
+    if let Ok(tool) = i32::try_from(tool) {
+        kill_trees(vec![tool]);
+    }
+}
+
+/// [`kill_tree`] for several tools at once.
+#[cfg(unix)]
+pub(crate) fn kill_trees(mut tree: Vec<i32>) {
     // A start already under way when its parent froze still goes through, a
     // moment later. Do not wait forever for a tree that keeps growing.
     const SETTLED: Duration = Duration::from_millis(50);
     const LIMIT: Duration = Duration::from_secs(1);
-    let Ok(tool) = i32::try_from(tool) else {
-        return;
-    };
-    let mut tree = vec![tool];
     let start = Instant::now();
     let mut grown = start;
     while grown.elapsed() < SETTLED && start.elapsed() < LIMIT {
@@ -212,7 +216,7 @@ fn kill_tree(tool: u32) {
 /// Signal `pid` and the group it leads, if any. While `pid` exists, no one
 /// else can lead a group with that number.
 #[cfg(unix)]
-fn signal(pid: i32, number: i32) -> bool {
+pub(crate) fn signal(pid: i32, number: i32) -> bool {
     // 0 and 1 would mean Keebye's own group and every process.
     if pid <= 1 {
         return false;
@@ -225,7 +229,7 @@ fn signal(pid: i32, number: i32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn children(parent: i32) -> Vec<i32> {
+pub(crate) fn children(parent: i32) -> Vec<i32> {
     // SAFETY: `proc_listchildpids` fills at most `buffersize` bytes of pids
     // and returns how many it wrote; a null buffer asks for enough room.
     unsafe {
@@ -247,4 +251,4 @@ fn children(_parent: i32) -> Vec<i32> {
 // A process tree lookup by PID fails after the CLI exits. Keep an owned
 // handle to a private job so cancellation still reaches its descendants.
 #[cfg(windows)]
-mod job;
+pub(crate) mod job;

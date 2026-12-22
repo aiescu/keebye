@@ -1,7 +1,7 @@
 //! The wrapper can start helpers before it reads stdin. Keep its primary
 //! thread suspended until the private job owns the wrapper and its descendants.
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
 use windows::core::PCWSTR;
@@ -32,10 +32,10 @@ pub(super) fn spawn_suspended(command: &mut Command) -> io::Result<Child> {
     child
 }
 
-pub(super) struct Job(OwnedHandle);
+pub(crate) struct Job(OwnedHandle);
 
 impl Job {
-    pub(super) fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         // SAFETY: null name and default security create a fresh, non-inheritable
         // handle. OwnedHandle owns the sole reference, even if setup fails.
         let job =
@@ -52,6 +52,13 @@ impl Job {
             )?;
         }
         Ok(Self(job))
+    }
+
+    /// Take in a program that already runs. What it started before this call
+    /// stays outside.
+    pub(crate) fn adopt(&self, process: RawHandle) -> io::Result<()> {
+        // SAFETY: the caller's process handle is open for this call.
+        Ok(unsafe { AssignProcessToJobObject(raw(&self.0), HANDLE(process))? })
     }
 
     pub(super) fn start(&self, child: &Child) -> io::Result<()> {
@@ -74,7 +81,7 @@ impl Job {
         }
     }
 
-    pub(super) fn stop(&self) {
+    pub(crate) fn stop(&self) {
         // SAFETY: the handle identifies only the job we created.
         let _ = unsafe { TerminateJobObject(raw(&self.0), 1) };
     }
