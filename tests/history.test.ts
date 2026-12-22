@@ -151,7 +151,7 @@ test('History still allows copying without enabling draft edits if session obser
   invoke.mockReset().mockResolvedValue([{ id: 22, created_at: 1700000000000, language: 'ro', translated: true,
     text: 'Notes for today', engine: 'canary', target_bundle: null }]);
   await import('../src/history');
-  await vi.waitFor(() => expect(document.querySelector('#list')?.textContent).toContain('Copy'));
+  await vi.waitFor(() => expect(document.querySelector('#list .copy')?.getAttribute('aria-label')).toBe('Copy dictation'));
   expect(document.querySelector('#list .correct')).toBeNull();
   expect(document.querySelector('#status')?.textContent).toContain('Reopen History');
 });
@@ -296,7 +296,7 @@ test('a history that cannot be read says so until trying again works', async () 
   }
 });
 
-interface Row { id: number; created_at: number; text: string; engine: string }
+interface Row { id: number; created_at: number; text: string; engine: string; target_bundle?: string | null }
 const note = (id: number): Row => ({ id, created_at: 1700000000000 + id * 60_000, text: `Note ${id}`, engine: 'parakeet' });
 const texts = () => Array.from(document.querySelectorAll('#list .text'), row => row.textContent);
 const newest = (rows: Row[], count: number) => rows.slice(0, count).map(row => row.text);
@@ -554,8 +554,146 @@ test('a dictation saved above the rows in view does not move them', async () => 
     expect(page.scrollTop).toBe(170);
     expect(inView.isConnected).toBe(true);
     expect(inView.getBoundingClientRect().top).toBe(top);
+    // The topmost one in view is deleted, and the next one takes its place.
+    document.querySelectorAll<HTMLButtonElement>('#list .danger')[4].click();
+    await vi.waitFor(() => expect(texts()).toHaveLength(21));
+    expect(page.scrollTop).toBe(170);
   } finally {
     layout.mockRestore();
     page.scrollTop = 0;
   }
+});
+
+test('History lists each day under its own heading and names today and yesterday', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 0, 2, 9, 30) });
+  try {
+    const moments = [new Date(2026, 0, 2, 9), new Date(2026, 0, 1, 23, 59), new Date(2026, 0, 1), new Date(2025, 11, 31, 18, 5)];
+    await openHistory(moments.map((at, i) => ({ ...note(9 - i), created_at: at.getTime() })));
+    const days = () => Array.from(document.querySelectorAll('#list h2'), heading => [heading.textContent,
+      ...Array.from(heading.nextElementSibling!.querySelectorAll('li .text'), text => text.textContent)]);
+    const date = (at: Date, year?: 'numeric') => new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', year }).format(at);
+    // The year only says something when it is not this one.
+    expect(days()).toEqual([['Today', 'Note 9'], ['Yesterday', 'Note 8', 'Note 7'], [date(moments[3], 'numeric'), 'Note 6']]);
+    const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+    expect(Array.from(document.querySelectorAll<HTMLTimeElement>('#list li time'), time => [time.dateTime, time.textContent]))
+      .toEqual(moments.map(at => [at.toISOString(), clock.format(at)]));
+    // A window left open overnight says so when it is used again, without reading anything.
+    const reads = invoke.mock.calls.length;
+    vi.setSystemTime(new Date(2026, 0, 3, 8));
+    window.dispatchEvent(new Event('focus'));
+    expect(days().map(([name]) => name)).toEqual(['Yesterday', date(moments[1]), date(moments[3], 'numeric')]);
+    expect(invoke.mock.calls).toHaveLength(reads);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a dictation in History reads like one on Home, with all of its words and its speech model', async () => {
+  const long = 'First line\n\n  Second line. ' + 'word '.repeat(300).trim();
+  await openHistory([
+    { ...note(3), text: long, target_bundle: 'com.tinyspeck.slackmacgap' },
+    { ...note(2), target_bundle: 'com.example.notebook' },
+    { ...note(1), target_bundle: null },
+  ]);
+  const rows = Array.from(document.querySelectorAll<HTMLElement>('#list li'));
+  expect(Array.from(rows[0].children, part => part.className || part.localName)).toEqual(['time', 'app', 'text', 'badge', 'actions']);
+  expect(Array.from(rows[0].querySelectorAll('.actions button'), button => button.className)).toEqual(['correct', 'copy', 'danger']);
+  expect(rows[0].querySelector('.text')!.textContent).toBe(long);
+  expect(rows[0].querySelector('.danger')!.textContent).toBe('Delete');
+  // Only the icon or the first letter is drawn. The name is the tooltip and what a screen reader says.
+  const app = (row: HTMLElement) => row.querySelector<HTMLElement>('.app');
+  expect([app(rows[0])!.textContent, app(rows[0])!.title, app(rows[0])!.dataset.initial]).toEqual(['Slack', 'Slack', undefined]);
+  expect(app(rows[0])!.querySelector('img')).not.toBeNull();
+  expect([app(rows[1])!.textContent, app(rows[1])!.title, app(rows[1])!.dataset.initial]).toEqual(['Notebook', 'Notebook', 'N']);
+  expect(app(rows[2])).toBeNull();
+});
+
+test('copying in History confirms on the button, as on Home, and a refused clipboard says how to copy', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { userAgent: 'Mac', clipboard: { writeText } });
+  try {
+    await openHistory([note(1)]);
+    const copy = document.querySelector<HTMLButtonElement>('#list .copy')!;
+    const said = () => [copy.getAttribute('aria-label'), copy.title, copy.dataset.copied];
+    expect(said()).toEqual(['Copy dictation', 'Copy', undefined]);
+    copy.click();
+    await vi.waitFor(() => expect(said()).toEqual(['Copied', 'Copied', 'true']));
+    expect(writeText).toHaveBeenCalledWith('Note 1');
+    writeText.mockRejectedValueOnce(Error('denied'));
+    copy.click();
+    await vi.waitFor(() => expect(said()).toEqual(['Could not copy', 'Could not copy. Select the text and press ⌘C.', 'false']));
+    await vi.waitFor(() => expect(said()).toEqual(['Copy dictation', 'Copy', undefined]), 3000);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('rows do not move away while a button is being pressed', async () => {
+  const rows = longHistory(3);
+  await openHistory(rows);
+  const button = document.querySelector('#list button')!;
+  const pointer = (type: string, target: Element = button, which = 0) =>
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, button: which }));
+  const add = async (wait: number) => {
+    rows.unshift(note(rows.length + 1));
+    send('history-updated');
+    await vi.advanceTimersByTimeAsync(wait);
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    pointer('pointerdown');
+    await add(1500);
+    expect(texts()).toEqual(['Note 3', 'Note 2', 'Note 1']);
+    // Wherever the button is let go.
+    pointer('pointerup', document.body);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(texts()).toEqual(['Note 4', 'Note 3', 'Note 2', 'Note 1']);
+    // Not for ever, if nothing reports the end of the press.
+    pointer('pointerdown');
+    await add(2000);
+    expect(texts()[0]).toBe('Note 5');
+    // A press that became something else, a click for the menu, and a selection of words hold nothing back.
+    pointer('pointercancel');
+    await add(0);
+    expect(texts()[0]).toBe('Note 6');
+    pointer('pointerdown', button, 2);
+    await add(0);
+    expect(texts()[0]).toBe('Note 7');
+    pointer('pointerdown', document.querySelector('#list .text')!);
+    await add(0);
+    expect(texts()[0]).toBe('Note 8');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a new dictation leaves every other row and the focus alone', async () => {
+  const rows = longHistory(3);
+  await openHistory(rows);
+  const list = document.querySelector('#list')!;
+  const copy = list.querySelector<HTMLButtonElement>('.copy')!;
+  copy.focus();
+  const taken: Node[] = [];
+  const watch = new MutationObserver(changes => taken.push(...changes.flatMap(change => [...change.removedNodes])));
+  watch.observe(list, { childList: true, subtree: true });
+  // The first one of a new day, so its heading goes above the others.
+  rows.unshift({ ...note(4), created_at: rows[0].created_at + 86_400_000 });
+  send('history-updated');
+  await vi.waitFor(() => expect(texts()).toEqual(['Note 4', 'Note 3', 'Note 2', 'Note 1']));
+  expect(list.querySelectorAll('h2')).toHaveLength(2);
+  watch.takeRecords();
+  expect(taken).toEqual([]);
+  expect(document.activeElement).toBe(copy);
+  expect(copy.closest('li')!.querySelector('.text')!.textContent).toBe('Note 3');
+  watch.disconnect();
+});
+
+test('no button of a dictation can be pressed before it is seen, or is covered once it is', () => {
+  const css = readFileSync('src/history.css', 'utf8');
+  const [always, pointer] = css.split('@media (hover: hover) and (not (any-pointer: coarse)) {');
+  // A tap has no hover before it, so a touch screen shows every button from the start.
+  expect(always).not.toContain('opacity: 0');
+  expect(pointer).toMatch(/\.actions \{[^}]*opacity: 0/);
+  // The faded label is drawn above the buttons that take its place.
+  expect(pointer).toMatch(/\.badge \{[^}]*pointer-events: none/);
 });

@@ -5,7 +5,7 @@ body { min-height: 100vh; background: var(--haze), var(--bg); background-attachm
 .bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 26px 0 12px; }
 .bar::before { content: ''; position: absolute; inset: 0 -16px; z-index: -1; background: var(--bg); opacity: .97; border-radius: 0 0 16px 16px; }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  .bar::before { background: transparent; -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); }
+  .bar::before { background: transparent; opacity: 1; -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); }
 }
 .bar h1 { margin: 0; display: flex; align-items: center; gap: 12px; font-size: 28px; }
 .bar h1::before { content: ''; width: 32px; height: 32px; background: url("../src-tauri/icons/128x128.png") center / contain no-repeat; }
@@ -13,22 +13,54 @@ body { min-height: 100vh; background: var(--haze), var(--bg); background-attachm
 #search { width: 240px; min-width: 0; min-height: 34px; border-radius: 999px; background: var(--card); font-size: 13px; }
 #clear { min-height: 34px; border-radius: 999px; font-size: 13px; background: transparent; }
 .page > .hint { margin: 2px 0 22px; max-width: none; }
-.cards { list-style: none; margin: 0; padding: 0; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--shadow); overflow: hidden; }
-.cards:empty { display: none; }
-.card { padding: 15px 20px; border-top: 1px solid var(--hairline); }
-.card:first-child { border-top: 0; }
-.meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; color: var(--faint); font-size: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.badge { padding: 1px 8px; border-radius: 999px; color: var(--accent); background: var(--accent-soft); }
-.text { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.55; }
-.actions { display: flex; gap: 6px; }
-.actions button { min-height: 28px; padding: 3px 12px; border-radius: 999px; font-size: 12.5px; background: transparent; }
-.actions button:not(.danger) { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
-.actions button:not(.danger):hover { border-color: var(--accent); }
+/* The full version of Home's list. All days share these columns, so the words line up in any clock format. */
+#list { --row: color-mix(in srgb, var(--card), var(--ink) 4%); display: grid; grid-template-columns: auto 20px minmax(0, 1fr) auto; column-gap: 12px; }
+.day { grid-column: 1 / -1; margin: 22px 0 8px 2px; color: var(--muted); font-size: 13px; }
+.day:first-child { margin-top: 0; }
+.entries, .entry { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+.entries { margin: 0; padding: 0; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); overflow: hidden; list-style: none; }
+.entry { padding: 11px 16px; font-size: 14px; line-height: 21px; }
+.entry + .entry { border-top: 1px solid var(--hairline); }
+.entry:is(:hover, :has(:focus-visible)) { background: var(--row); }
+.entry time, .badge { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.entry time, .app { grid-row: 1; }
+.app { grid-column: 2; display: flex; width: 20px; height: 20px; border-radius: 5px; overflow: hidden; }
+.app > .app-icon, .app[data-initial]::before { flex: none; width: 20px; height: 20px; margin: 0; }
+.app[data-initial]::before { content: attr(data-initial); display: grid; place-items: center; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 650; }
+.text { grid-area: 1 / 3 / auto / -1; max-width: 78ch; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.actions { grid-area: 3 / 3 / auto / -1; justify-self: start; display: flex; align-items: center; gap: 2px; margin: 2px 0 -4px -10px; }
+.badge { grid-area: 3 / -2; justify-self: end; align-self: center; margin: 2px 0 -4px; }
+.actions button { min-height: 28px; padding: 2px 10px; border: 0; border-radius: 999px; background: transparent; font-size: 12.5px; }
+.actions button:not(.danger) { color: var(--muted); }
+.actions button:hover { background: var(--hover); }
+.actions button:not(.danger):hover { color: var(--ink); }
+.actions .copy { display: grid; place-items: center; width: 30px; padding: 0; }
+.copy .glyph { width: 14px; height: 14px; }
+.actions button.copy[data-copied="true"] { color: var(--accent); }
+.actions button.copy[data-copied="false"] { color: var(--amber); }
+/* In a narrow window the words go under the first line and get the whole width. */
+@media (max-width: 620px) {
+  #list { grid-template-columns: auto 20px minmax(0, 1fr); }
+  .text { grid-area: 2 / 1 / auto / -1; margin-top: 4px; }
+  .actions { grid-column-start: 1; }
+}
+/* The pointer or the keyboard brings the actions up in the place of the model. Both keep their room, so
+   nothing moves. A finger would press a button it cannot see yet, so a touch screen always shows them. */
+@media (hover: hover) and (not (any-pointer: coarse)) {
+  .text { grid-column-end: 4; }
+  .badge, .actions { grid-area: 1 / -2; place-self: start end; transition: opacity .12s; }
+  /* Faded out it still lies over the buttons, so clicks go through it. */
+  .badge { margin: 0; pointer-events: none; }
+  .actions { margin: -4px -10px -4px 0; opacity: 0; }
+  .entry:is(:hover, :has(:focus-visible, [data-copied])) .actions { opacity: 1; }
+  .entry:is(:hover, :has(:focus-visible, [data-copied])) .badge { opacity: 0; }
+}
 /* After the last row: the way to older ones, or a sentence about them. */
 .end { text-align: center; }
 #note { margin: 0; color: var(--muted); font-size: 13px; }
 #note:not(:empty), #older { margin-top: 16px; }
-.end button { min-width: 108px; min-height: 30px; padding: 3px 14px; border-radius: 999px; font-size: 12.5px; }
+.end button { min-width: 108px; min-height: 30px; padding: 3px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
+.end button:hover:not([aria-disabled="true"]) { background: var(--accent-soft); }
 #older[aria-disabled="true"] { color: var(--muted); cursor: progress; }
 .empty { margin: 12vh auto 28px; max-width: 38ch; color: var(--muted); text-align: center; text-wrap: balance; }
 .empty.problem { max-width: 56ch; color: var(--ink); overflow-wrap: anywhere; }

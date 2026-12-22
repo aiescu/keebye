@@ -7,7 +7,8 @@ import { preventHeldActivation } from "./activation";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
 import { appName } from "./app-name";
-import { appLabel } from "./app-icons";
+import { appLabel, glyph } from "./app-icons";
+import { copyShortcut, copyText } from "./copy";
 import { historyProblem } from "./history-problem";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -30,7 +31,7 @@ const PAGE = 200;
 const SEARCH_LIMIT = 500;
 
 const barEl = document.querySelector<HTMLElement>(".bar")!;
-const listEl = document.getElementById("list") as HTMLUListElement;
+const listEl = document.getElementById("list") as HTMLElement;
 const noteEl = document.getElementById("note") as HTMLElement;
 const olderEl = document.getElementById("older") as HTMLButtonElement;
 const retryEl = document.getElementById("retry") as HTMLButtonElement;
@@ -45,11 +46,21 @@ function flash(text: string, error = false): void {
   statusEl.textContent = text;
   statusEl.dataset.tone = error ? "error" : "ok";
   if (statusTimer !== undefined) clearTimeout(statusTimer);
-  // An error says what to do about it, which takes longer to read than "Copied".
+  // An error says what to do about it, which takes longer to read than "History cleared".
   statusTimer = window.setTimeout(() => (statusEl.textContent = ""), error ? 6000 : 1600);
 }
 
-const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const thisYear = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
+const otherYear = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+
+function dayName(date: Date): string {
+  const now = new Date();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (date.toDateString() === now.toDateString()) return "Today";
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return (date.getFullYear() === now.getFullYear() ? thisYear : otherYear).format(date);
+}
 
 function engineLabel(engine: string, language: string, translated: boolean): string {
   if (isCanary(engine)) return `${canaryLabel(engine)} · ${language}${translated ? " → en" : ""}`;
@@ -67,45 +78,59 @@ function engineLabel(engine: string, language: string, translated: boolean): str
   }
 }
 
-async function copyText(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-    flash("Copied");
-  } catch {
-    flash("Copy failed", true);
-  }
+/** The copy button of Home's rows. A refused clipboard only relabels it. */
+function copyButton(text: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "copy";
+  button.setAttribute("aria-label", "Copy dictation");
+  button.title = "Copy";
+  button.append(glyph("content-copy"));
+  let timer: number | undefined;
+  button.addEventListener("click", async () => {
+    const ok = await copyText(text);
+    button.setAttribute("aria-label", ok ? "Copied" : "Could not copy");
+    button.title = ok ? "Copied" : `Could not copy. Select the text and press ${copyShortcut()}.`;
+    button.dataset.copied = String(ok);
+    if (timer !== undefined) clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      button.setAttribute("aria-label", "Copy dictation");
+      button.title = "Copy";
+      delete button.dataset.copied;
+    }, 1600);
+  });
+  return button;
 }
 
 function createRow(d: Dictation, canEdit: boolean): HTMLLIElement {
   const li = document.createElement("li");
-  li.className = "card";
+  li.className = "entry";
 
-  const meta = document.createElement("div");
-  meta.className = "meta";
-  const time = document.createElement("span");
-  time.className = "time";
-  time.textContent = timestamp.format(d.created_at);
-  const badge = document.createElement("span");
-  badge.className = "badge";
-  badge.textContent = engineLabel(d.engine, d.language, d.translated);
-  meta.append(time, badge);
-  if (d.target_bundle) {
-    const app = appLabel(appName(d.target_bundle));
+  const time = document.createElement("time");
+  const date = new Date(d.created_at);
+  time.dateTime = date.toISOString();
+  time.textContent = clock.format(date);
+  li.append(time);
+  const name = d.target_bundle ? appName(d.target_bundle) : "";
+  if (name) {
+    // Only the icon is drawn, or the first letter. The name is its tooltip.
+    const app = appLabel(name);
     app.className = "app";
-    app.title = d.target_bundle;
-    meta.append(app);
+    app.title = name;
+    if (!app.querySelector("img")) app.dataset.initial = Array.from(name)[0].toLocaleUpperCase();
+    li.append(app);
   }
 
   const body = document.createElement("p");
   body.className = "text";
   body.textContent = d.text;
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  badge.textContent = engineLabel(d.engine, d.language, d.translated);
 
   const actions = document.createElement("div");
   actions.className = "actions";
-  const copy = document.createElement("button");
-  copy.type = "button";
-  copy.textContent = "Copy";
-  copy.addEventListener("click", () => void copyText(d.text));
+  if (canEdit && (d.translated || !d.text.startsWith("[command] "))) actions.append(correctionButton(d.text, d.translated));
   const del = document.createElement("button");
   del.type = "button";
   del.className = "danger";
@@ -120,12 +145,20 @@ function createRow(d: Dictation, canEdit: boolean): HTMLLIElement {
       flash(`Delete failed: ${e}`, true);
     }
   });
-  actions.append(copy);
-  if (canEdit && (d.translated || !d.text.startsWith("[command] "))) actions.append(correctionButton(d.text, d.translated));
-  actions.append(del);
+  actions.append(copyButton(d.text), del);
 
-  li.append(meta, body, actions);
+  li.append(body, badge, actions);
   return li;
+}
+
+interface Day { date: Date; heading: HTMLElement; list: HTMLElement }
+
+function createDay(date: Date): Day {
+  const heading = document.createElement("h2");
+  heading.className = "day";
+  const list = document.createElement("ul");
+  list.className = "entries";
+  return { date, heading, list };
 }
 
 /** Make `nodes` the children of `parent`. What is already in place is left alone, with its focus and any press on it. */
@@ -142,6 +175,14 @@ function arrange(parent: Element, nodes: Element[]): void {
 // The mounted rows by everything they show. An id alone is not enough: SQLite
 // gives the id of a deleted newest dictation to the next one.
 let rows = new Map<string, HTMLLIElement>();
+let days = new Map<string, Day>();
+
+function nameDays(): void {
+  for (const { date, heading } of days.values()) {
+    const name = dayName(date);
+    if (heading.textContent !== name) heading.textContent = name;
+  }
+}
 
 /** Show `items`. With `inPlace`, what the user is looking at stays where it is. */
 function render(items: Dictation[], canEdit: boolean, inPlace: boolean): void {
@@ -151,19 +192,34 @@ function render(items: Dictation[], canEdit: boolean, inPlace: boolean): void {
   // nothing is held, so a new dictation comes into view.
   const edge = barEl.getBoundingClientRect().bottom;
   const scrolled = inPlace && before.length > 0 && before[0].getBoundingClientRect().top < edge;
-  const first = scrolled ? before.findIndex(row => row.getBoundingClientRect().bottom > edge) : -1;
-  const top = first < 0 ? 0 : before[first].getBoundingClientRect().top;
+  const held = scrolled ? before.findIndex(row => row.getBoundingClientRect().bottom > edge) : -1;
+  const top = held < 0 ? 0 : before[held].getBoundingClientRect().top;
 
-  const mounted = rows;
-  rows = new Map(items.map(d => {
+  const nextRows: typeof rows = new Map();
+  const nextDays: typeof days = new Map();
+  const entries = new Map<string, HTMLLIElement[]>();
+  for (const d of items) {
     const key = JSON.stringify(d);
-    return [key, mounted.get(key) ?? createRow(d, canEdit)];
-  }));
-  arrange(listEl, [...rows.values()]);
+    const row = rows.get(key) ?? createRow(d, canEdit);
+    nextRows.set(key, row);
+    const date = new Date(d.created_at);
+    const day = date.toDateString();
+    if (!nextDays.has(day)) {
+      nextDays.set(day, days.get(day) ?? createDay(date));
+      entries.set(day, []);
+    }
+    entries.get(day)!.push(row);
+  }
+  rows = nextRows;
+  days = nextDays;
+  days.forEach(({ list }, day) => arrange(list, entries.get(day)!));
+  arrange(listEl, [...days.values()].flatMap(({ heading, list }) => [heading, list]));
+  nameDays();
   emptyEl.hidden = items.length > 0;
 
   if (!inPlace) document.documentElement.scrollTop = 0;
-  const anchor = first < 0 ? undefined : before.slice(first).find(row => row.isConnected);
+  // If the row that was held is gone, the next one takes its place.
+  const anchor = held < 0 ? undefined : before.slice(held).find(row => row.isConnected);
   const moved = anchor ? anchor.getBoundingClientRect().top - top : 0;
   if (moved) document.documentElement.scrollTop += moved;
 }
@@ -175,6 +231,15 @@ function renderEnd(more: boolean, note = ""): void {
   olderEl.removeAttribute("aria-disabled");
   retryEl.hidden = true;
   noteEl.textContent = note;
+}
+
+// Rows must not move away from under a press, or the click that ends it is lost.
+let pressed = false;
+document.addEventListener("pointerdown", event => { pressed = event.button === 0 && !!(event.target as Element).closest("button"); });
+for (const end of ["pointerup", "pointercancel"]) document.addEventListener(end, () => { pressed = false; });
+/** Waits for the press to end, but not for one that never does. */
+async function released(): Promise<void> {
+  for (let i = 0; pressed && i < 40; i++) await new Promise(resolve => setTimeout(resolve, 50));
 }
 
 // A new search or deletion can finish before the previous IPC call returns.
@@ -213,9 +278,10 @@ async function refresh(older = false): Promise<void> {
       }
     }
     const canEdit = await sessionReady;
+    await released();
     if (request !== generation) return;
     emptyEl.textContent = q ? "No matching dictations. Try a different word or phrase." : emptyHistory;
-    const pressed = [olderEl, retryEl].find(button => button === document.activeElement);
+    const asked = [olderEl, retryEl].find(button => button === document.activeElement);
     const loading = olderEl.hasAttribute("aria-disabled");
     const had = shown.length;
     const items = [...found.values()];
@@ -227,8 +293,9 @@ async function refresh(older = false): Promise<void> {
     renderEnd(more, q && items.length >= SEARCH_LIMIT
       ? `Only the newest ${SEARCH_LIMIT} matches are shown. Use a longer phrase to find older ones.` : "");
     // The button that was pressed has moved down or gone, so the keyboard goes on at the first row that was added.
-    if (pressed && (pressed.hidden || loading)) {
-      const row = listEl.children[had] ?? listEl.lastElementChild;
+    if (asked && (asked.hidden || loading)) {
+      const mounted = [...rows.values()];
+      const row = mounted[had] ?? mounted[mounted.length - 1];
       (row?.querySelector("button") ?? searchEl).focus({ preventScroll: true });
     }
   } catch (e) {
@@ -320,6 +387,8 @@ async function observeSession(): Promise<boolean> {
 }
 const sessionReady = observeSession();
 searchEl.addEventListener("input", () => void refresh());
+// A window left open overnight still calls yesterday "Today".
+window.addEventListener("focus", nameDays);
 
 // Live-refresh when a new dictation is recorded while the window is open.
 void listen("history-updated", () => {
