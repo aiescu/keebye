@@ -17,7 +17,7 @@ const unavailable: Record<string, string> = {
   permissions: "Check microphone and Accessibility permissions.",
   shortcut: "The shortcut listener is off. Check permissions or retry in Settings.",
   insertion: "macOS blocked insertion. Review permissions.",
-  busy: "Wait for the current dictation to finish.",
+  busy: "Keebye is busy. Try again in a moment.",
   secure_input: secureHint,
 };
 // Windows has a microphone permission only. A shortcut needs none.

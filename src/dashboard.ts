@@ -238,7 +238,7 @@ async function refreshReadiness(): Promise<void> {
     const reasons: Record<string, string> = {
       signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating",
       insertion: "Text insertion needs permission",
-      secure_input: "Dictation paused for secure input", shortcut: "Dictation shortcut unavailable", busy: "Dictation in progress",
+      secure_input: "Dictation paused for secure input", shortcut: "Dictation shortcut unavailable", busy: "Keebye is busy",
     };
     status.textContent = ready ? "Ready to dictate" : !availability.available ? reasons[availability.reason] ?? "Dictation unavailable"
       : model.model === "cloud" && model.status === "error" ? "Cloud unavailable. Choose an on-device engine."

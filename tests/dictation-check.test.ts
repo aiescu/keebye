@@ -218,6 +218,13 @@ test("a silent listener or a blocked target gets actionable feedback", async () 
   expect(ipc.navigate).toHaveBeenCalledWith("settings", "hotkey-group");
 });
 
+test("busy does not claim a dictation, because an update keeps Keebye busy too", async () => {
+  const reply = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation(async command => command === "dictation_availability" ? { available: false, reason: "busy" } : reply(command));
+  el("home-test").click(); await vi.advanceTimersByTimeAsync(0);
+  expect(el("check-result").textContent).toBe("Keebye is busy. Try again in a moment.");
+});
+
 test.each(["busy", "permissions", "disabled", "signed_out", "shortcut"])("a %s warning clears when dictation is ready again", async reason => {
   ipc.invoke.mockResolvedValueOnce({ requested: "Fn", armed: "Fn" }).mockResolvedValueOnce({ available: false, reason });
   el("home-test").click();
