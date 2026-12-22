@@ -157,8 +157,9 @@ test("a title loses the mark that turns in front of it", () => {
   expect(plainTitle("Änderungen prüfen")).toBe("Änderungen prüfen");
 });
 
-test("a prompt is refused where Return would answer something else", () => {
+test("only a terminal that has ended cannot be chosen for a prompt", () => {
   expect(refusal(terminal())).toBe("");
-  expect(refusal(terminal({ state: "needsYou" }))).toBe("Needs an answer first");
+  // The app looks at the screen itself: a stopped agent takes a prompt, one with an open question does not.
+  expect(refusal(terminal({ state: "needsYou" }))).toBe("");
   expect(refusal(terminal({ state: "off" }, { running: false }))).toBe("Ended");
 });

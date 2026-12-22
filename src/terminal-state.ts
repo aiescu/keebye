@@ -169,11 +169,8 @@ export function logWords(entry: LogEntry, now: number): string {
   }
 }
 
-/** Why a prompt cannot go to this terminal now, or "". */
-export function refusal(terminal: Terminal): string {
-  if (!terminal.running) return "Ended";
-  return terminal.phase.state === "needsYou" ? "Needs an answer first" : "";
-}
+/** Why a prompt cannot go to this terminal, or "". */
+export const refusal = (terminal: Terminal): string => terminal.running ? "" : "Ended";
 
 /** The pane's name: its project, or the home folder of a shell. */
 export const placeName = (terminal: Pick<Terminal, "projectName">): string => terminal.projectName || "Home folder";

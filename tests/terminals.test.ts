@@ -415,12 +415,26 @@ test("send to several says who was skipped and why", async () => {
   app.drafting.add("t4");
   await start();
   await click("#send-open");
-  expect(all(".send-row small").map(note => note.textContent)).toEqual(["", "Needs an answer first", "Ended", ""]);
+  expect(all(".send-row small").map(note => note.textContent)).toEqual(["", "Needs you", "Ended", ""]);
   await type("#send-text", "Run the tests.");
   expect($("#send-submit").textContent).toBe("Send to 2");
   await click("#send-submit");
   expect(calls("terminals_send")).toEqual([{ ids: ["t1", "t4"], text: "Run the tests." }]);
   expect($("#send-result").textContent).toBe("Sent to 1 agent. Claude Code in four was skipped: it has half-typed text.");
+});
+
+test("an agent that waits for the person gets a common prompt only when it is ticked", async () => {
+  for (const projectName of ["one", "two"]) app.add({ projectName });
+  app.phase("t2", { state: "needsYou" });
+  await start();
+  await click("#send-open");
+  await type("#send-text", "Go on.");
+  const tick = all<HTMLInputElement>(".send-row input")[1];
+  expect([tick.checked, tick.disabled]).toEqual([false, false]);
+  await click(tick);
+  expect($("#send-submit").textContent).toBe("Send to 2");
+  await click("#send-submit");
+  expect(calls("terminals_send")).toEqual([{ ids: ["t1", "t2"], text: "Go on." }]);
 });
 
 test("closing the window tells once that the terminals go on", async () => {

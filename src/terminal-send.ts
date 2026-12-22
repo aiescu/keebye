@@ -4,7 +4,7 @@ import { deliberateReturn, preventHeldActivation } from "./activation";
 import { calls } from "./terminal-calls";
 import { el, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { agentIcon, type Pane } from "./terminal-pane";
-import { AGENTS, placeName, refusal } from "./terminal-state";
+import { AGENTS, placeName, refusal, type Terminal } from "./terminal-state";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 
@@ -13,12 +13,13 @@ export interface SendSheet { show(): void; refresh(): void }
 export function wireSendSheet(panes: () => Pane[], done: (message: string) => void): SendSheet {
   const dialog = el<HTMLDialogElement>("send-dialog"), text = el<HTMLTextAreaElement>("send-text");
   const list = el("send-to"), submit = el<HTMLButtonElement>("send-submit"), result = el("send-result");
-  /** Ids the person took the tick from. Everything else is meant. */
-  const left = new Set<string>();
+  /** Ticks the person set or took away. An agent that waits for them starts without one. */
+  const chosen = new Map<string, boolean>();
   let busy = false;
 
   const agents = () => panes().filter(pane => pane.agent !== "shell" && pane.terminal);
-  const meant = () => agents().filter(pane => !refusal(pane.terminal!) && !left.has(pane.terminal!.id)).map(pane => pane.terminal!.id);
+  const ticked = (terminal: Terminal) => !refusal(terminal) && (chosen.get(terminal.id) ?? terminal.phase.state !== "needsYou");
+  const meant = () => agents().filter(pane => ticked(pane.terminal!)).map(pane => pane.terminal!.id);
 
   /** Rows stay in place while the agents work, so a tick never moves under the pointer. */
   function refresh(): void {
@@ -30,8 +31,8 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
       rows.delete(terminal.id);
       const tick = row.querySelector("input")!;
       tick.disabled = busy || !!no;
-      tick.checked = !no && !left.has(terminal.id);
-      write(row.querySelector("small")!, no);
+      tick.checked = ticked(terminal);
+      write(row.querySelector("small")!, no || (terminal.phase.state === "needsYou" ? "Needs you" : ""));
       write(row.querySelector("strong")!, placeName(terminal));
     }
     for (const row of rows.values()) row.remove();
@@ -45,7 +46,7 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
     const row = make("label", "send-row"), tick = make("input"), names = make("span");
     row.dataset.id = id;
     tick.type = "checkbox";
-    tick.onchange = () => { if (tick.checked) left.delete(id); else left.add(id); refresh(); };
+    tick.onchange = () => { chosen.set(id, tick.checked); refresh(); };
     names.append(make("strong"), " ", make("span", "", AGENTS[pane.agent]));
     row.append(tick, agentIcon(pane.agent), names, make("small"));
     list.append(row);
@@ -86,5 +87,5 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
     if (deliberateReturn(event) && (isWindows() ? event.ctrlKey : event.metaKey)) { event.preventDefault(); void send(); }
   });
 
-  return { refresh, show() { left.clear(); write(result, ""); showDialog(dialog); refresh(); text.focus(); } };
+  return { refresh, show() { chosen.clear(); write(result, ""); showDialog(dialog); refresh(); text.focus(); } };
 }
