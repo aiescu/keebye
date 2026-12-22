@@ -61,8 +61,9 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    `src/config.rs`) and figures for spoken numbers are not counted as new.
    The words that both texts say equally often must come in the same order, so
    "anna owes bob money" cannot become "Bob owes Anna money", nor "is it ready"
-   become "It is ready". A cleanup that moves "please" or a day to another
-   place falls back too.
+   become "It is ready". A question that only loses its first word still passes
+   ("did you pay the bill" → "You paid the bill."). A cleanup that moves
+   "please" or a day to another place falls back too.
    Additional checks reject changes to recognized negation, command flags and
    quantities, including signs, scales, AM/PM markers, units, rates and
    direction words close to a number. For example, "5 ms" becoming "5 s" or
