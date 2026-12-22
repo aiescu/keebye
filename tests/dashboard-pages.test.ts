@@ -863,6 +863,7 @@ test("the person's own words run in their own direction on Home, in the dictiona
   const words = [...document.querySelectorAll<HTMLElement>("#home-recent .recent-text, #dict-body td:not(:last-child), #snippet-list li > :not(.row), #draft-text-draft1")];
   expect(words.map(part => [part.localName, part.dir])).toEqual(
     [["p", "auto"], ["textarea", "auto"], ["td", "auto"], ["td", "auto"], ["strong", "auto"], ["p", "auto"]]);
+  expect(el("dict-search").getAttribute("dir")).toBe("auto");
 });
 
 test("recovery fetches drafts only from the dashboard command and retries edited text once", async () => {

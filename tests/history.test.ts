@@ -624,6 +624,11 @@ test('after a change of the time zone every dictation has the day and the time o
   }
 });
 
+test('a search in Arabic or Hebrew runs in its own direction', async () => {
+  await openHistory([note(1)]);
+  expect(document.querySelector('#search')!.getAttribute('dir')).toBe('auto');
+});
+
 test('a dictation in History reads like one on Home, with all of its words and its speech model', async () => {
   const long = 'First line\n\n  Second line. ' + 'word '.repeat(300).trim();
   await openHistory([
