@@ -183,6 +183,24 @@ describe("step navigation", () => {
     expect($("#ob-sky").textContent).not.toContain("testele");
   });
 
+  it.each(["silent", "error"])("explains a %s Accessibility request and lets the user retry", async mode => {
+    perms.microphone = true;
+    overrides.request_accessibility = () => { if (mode === "error") throw Error("Unavailable"); };
+    await boot();
+    const button = $("#perm-ax-btn");
+    button.click();
+    button.click();
+    await settle();
+    expect(calls.filter(c => c === "request_accessibility")).toHaveLength(1);
+    expect($("#ob-note").textContent).toContain("Privacy & Security → Accessibility");
+    expect(next().disabled).toBe(true);
+    delete overrides.request_accessibility;
+    button.click(); await settle();
+    expect(button.hidden).toBe(true);
+    expect($("#ob-note").textContent).not.toContain("Accessibility");
+    expect(next().disabled).toBe(false);
+  });
+
   it("goes forward and back, moving the current dot", async () => {
     await boot();
     await grantAndContinue();

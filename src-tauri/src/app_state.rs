@@ -1981,13 +1981,24 @@ pub async fn request_microphone() -> Result<(), String> {
     }
 }
 
-/// Open the Accessibility pane in System Settings (onboarding step 3). macOS
+/// Open the Accessibility pane in System Settings. macOS
 /// shows the pane; the grant is then observed by polling [`permissions_status`].
 /// No-op on Windows (no Accessibility equivalent).
 #[tauri::command]
-pub async fn request_accessibility() {
+pub async fn request_accessibility() -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    tauri_plugin_macos_permissions::request_accessibility_permission().await;
+    {
+        // Register with macOS even on first use. Later trust requests can be silent.
+        tauri_plugin_macos_permissions::request_accessibility_permission().await;
+        if !ax_trusted() {
+            tauri_plugin_opener::open_url(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                None::<&str>,
+            )
+            .map_err(|_| "Open System Settings → Privacy & Security → Accessibility.".to_owned())?;
+        }
+    }
+    Ok(())
 }
 
 /// Enable/disable launch-at-login via the autostart plugin.

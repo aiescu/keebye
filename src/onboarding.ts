@@ -237,6 +237,7 @@ function wireNav(): void {
 let micOk = false;
 let axOk = false;
 let micHint = "";
+let axHint = "";
 let permissionCheckFailed = false;
 let permissionGeneration = 0;
 let permissionReturn: number | undefined;
@@ -270,7 +271,7 @@ function renderPermissions(): void {
   $("perm-windows").hidden = !isWindows() || micOk || permissionCheckFailed;
   if (STEPS[step] !== "permissions") return;
   const hint = permissionCheckFailed ? "Couldn’t check permissions. Keebye will try again automatically."
-    : micHint;
+    : axHint || micHint;
   if ($("ob-note").textContent !== hint) note(hint);
   renderNav();
   if (advanceFocus) {
@@ -288,6 +289,7 @@ async function pollPermissions(): Promise<void> {
     micOk = status.microphone; axOk = isWindows() || status.accessibility;
     permissionCheckFailed = false;
     if (micOk) micHint = "";
+    if (axOk) axHint = "";
   } catch (e) {
     if (generation !== permissionGeneration) return;
     console.warn("keebye onboarding: permissions check failed", e);
@@ -325,10 +327,22 @@ function wirePermissions(): void {
     await pollPermissions();
   });
   if (isWindows()) return;
-  $("perm-ax-btn").addEventListener("click", async () => {
-    // Granting Accessibility can restart Keebye: remember where we are first.
-    await saveStep(permissionReturn ?? 0);
-    await quiet("request_accessibility", undefined);
+  const ax = $("perm-ax-btn");
+  ax.addEventListener("click", async () => {
+    if (ax.hidden || ax.hasAttribute("aria-busy")) return;
+    ax.setAttribute("aria-busy", "true");
+    axHint = "Opening Accessibility settings…";
+    renderPermissions();
+    try {
+      // Granting Accessibility can restart Keebye. Save the resume step first.
+      await saveStep(permissionReturn ?? 0);
+      await invoke("request_accessibility");
+      axHint = "In System Settings → Privacy & Security → Accessibility, turn on Keebye. Use + if it’s missing.";
+    } catch {
+      axHint = "Open System Settings → Privacy & Security → Accessibility and turn on Keebye.";
+    } finally {
+      ax.removeAttribute("aria-busy");
+    }
     await pollPermissions();
   });
 }
