@@ -214,7 +214,7 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 :is(.new-error, .send-result):empty { display: none; }
 .term-dialog-body > .new-blocked { padding: 10px 14px; border-radius: 10px; background: var(--accent-soft); color: var(--ink); }
 
-.send-list #send-to { display: grid; gap: 2px; }
+.send-list #send-to { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .send-row { display: flex; align-items: center; gap: 10px; min-height: 36px; margin-inline: -8px; padding: 0 8px; border-radius: 8px; cursor: pointer; }
 .send-row:hover { background: var(--hover); }
 .send-row:has(:disabled) { cursor: default; background: none; }
