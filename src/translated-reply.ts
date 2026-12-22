@@ -165,14 +165,14 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
       }
     }
 
-    // Buttons have no implicit form submission. A held Return key must not
-    // approve a draft, including when a fresh editor replaces a stale one.
-    let enter: { button: HTMLButtonElement; generation: number } | undefined;
+    // Start and finish an approval on the same validated draft. A focus
+    // check in the middle must invalidate even an otherwise valid press.
+    let keyPress: { button: HTMLButtonElement; key: string; generation: number } | undefined;
     dialog.addEventListener("keydown", event => {
       if (event.key === "Escape") { event.preventDefault(); close(); return; }
-      if (event.key === "Enter" && event.target instanceof HTMLButtonElement) {
+      if ((event.key === "Enter" || event.key === " ") && event.target instanceof HTMLButtonElement) {
         event.preventDefault();
-        enter = event.repeat || event.isComposing || checking ? undefined : { button: event.target, generation };
+        keyPress = event.repeat || event.isComposing || checking ? undefined : { button: event.target, key: event.key, generation };
       }
       if (!native && event.key === "Tab") {
         const last = button("send").disabled ? button("retry").disabled ? field : button("retry") : button("send");
@@ -180,18 +180,28 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
         else if (!event.shiftKey && event.target === last) { event.preventDefault(); button("close").focus(); }
       }
     });
-    dialog.addEventListener("focusout", () => { enter = undefined; });
+    dialog.addEventListener("focusout", () => { keyPress = undefined; });
     dialog.addEventListener("keyup", event => {
-      if (event.key !== "Enter") return;
-      const pressed = enter;
-      enter = undefined;
-      if (pressed?.generation === generation && pressed.button === event.target && pressed.button === document.activeElement) pressed.button.click();
+      if (event.key !== keyPress?.key) return;
+      const pressed = keyPress;
+      keyPress = undefined;
+      if (pressed.generation === generation && pressed.button === event.target && pressed.button === document.activeElement) pressed.button.click();
     });
     dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
     button("close").addEventListener("click", close);
     field.addEventListener("input", () => validate());
     for (const action of ["retry", "dismiss", "send"] as const) {
-      button(action).addEventListener("click", () => void resolve(action));
+      const control = button(action);
+      let pointerGeneration: number | undefined;
+      control.addEventListener("pointerdown", () => { pointerGeneration = checking ? undefined : generation; });
+      control.addEventListener("pointercancel", () => { pointerGeneration = undefined; });
+      control.addEventListener("click", event => {
+        const started = pointerGeneration;
+        pointerGeneration = undefined;
+        // Keyboard and assistive activation can click without a pointer.
+        if (event.detail > 0 && started !== generation) return;
+        void resolve(action);
+      });
     }
     editor = { dispose };
     validate();

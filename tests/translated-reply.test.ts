@@ -292,6 +292,47 @@ it("blocks a pending click during foreground revalidation and ignores a released
   expect(resolutions()).toEqual([{ action: "send", text: original.text, id: original.id }]);
 });
 
+it.each(["before", "during"])("rejects pointer and Space presses begun %s a focus check", async phase => {
+  await boot(); await open();
+  const slow = deferred<Review>();
+  const send = el("send");
+  send.focus();
+  const press = () => {
+    send.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    const key = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
+    send.dispatchEvent(key);
+    return key.defaultPrevented;
+  };
+  const click = () => send.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  const release = () => send.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+  let blocked = phase === "before" && press();
+  window.dispatchEvent(new Event("blur"));
+  load = () => slow.promise;
+  window.dispatchEvent(new Event("focus"));
+  if (phase === "during") blocked = press();
+  await settle();
+  slow.done(original); await settle();
+  release(); click();
+  expect(resolutions()).toEqual([]);
+  expect(blocked).toBe(true);
+  // A fresh pointer click after revalidation still works.
+  send.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  click();
+  expect(resolutions()).toEqual([{ action: "send", text: original.text, id: original.id }]);
+});
+
+it("accepts a deliberate Space release and ignores a repeated keydown", async () => {
+  await boot(); await open();
+  const retry = el("retry");
+  retry.focus();
+  const key = (type: string, repeat = false) => retry.dispatchEvent(new KeyboardEvent(type, { key: " ", repeat, cancelable: true, bubbles: true }));
+  expect(key("keydown")).toBe(false);
+  key("keydown", true); key("keyup");
+  expect(resolutions()).toEqual([]);
+  key("keydown"); key("keyup");
+  expect(resolutions()).toEqual([{ id: original.id, action: "retry", text: null }]);
+});
+
 it("doesn’t open an old editor after another field or window took focus", async () => {
   await boot();
   const late = deferred<Review>();
