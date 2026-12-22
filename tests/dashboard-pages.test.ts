@@ -221,6 +221,7 @@ test("Home labels remote transcription without exposing a stored source or makin
 });
 
 test("Home greets the signed-in user by first name and lists only today's dictations", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
   const now = Date.now();
   replies.history_list = () => [
     { id: 1, text: "Ship the release notes", created_at: now },
@@ -379,6 +380,26 @@ test("a paused history says so above the list, and the privacy note stays below 
   backend.history_enabled = true;
   events["settings-changed"]({ payload: undefined }); await settle();
   expect(above()).toBe(false);
+});
+
+test("on Free, Home offers drafts only for the apps a Free account can use", async () => {
+  backend.factory_target = false;
+  await boot();
+  const row = el("home-talk-title").closest("aside")!;
+  const logos = () => row.querySelectorAll(".talk-apps > *").length;
+  expect(el("home-talk-text").textContent).toBe("Factory is off. Turn it on to draft for ChatGPT or Claude.");
+  expect(logos()).toBe(2);
+  // Coding task is the destination until another one is chosen.
+  backend.factory_target = true;
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(el("home-talk-title").textContent).toBe("Draft by voice");
+  expect(el("home-talk-text").textContent).toBe("Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Factory to draft by voice.");
+  expect(logos()).toBe(2);
+  chooseDestination("claude"); await settle();
+  expect(el("home-talk-title").textContent).toBe("Draft in Claude");
+  chooseDestination("tasks"); await settle();
+  events["auth-state-changed"]({ payload: { ...auth("pro", PRO), session_revision: 2 } }); await settle();
+  expect(el("home-talk-title").textContent).toBe("Start a coding task");
 });
 
 test("the coding card on Factory names the agent that will do the work", async () => {
@@ -987,6 +1008,7 @@ test.each(["claude", "chatgpt", "tasks"] as const)("the %s shortcut follows Tap 
 });
 
 test.each([["Fn", "RightOption"], ["RightOption", "Control"]])("reserves AltGr on Windows without replacing the saved %s and %s", async (hotkey, factory_modifier) => {
+  replies.auth_get_state = () => auth("pro", PRO);
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   Object.assign(backend, { hotkey, factory_modifier });
   await boot();
@@ -1010,6 +1032,7 @@ test.each([["Fn", "RightOption"], ["RightOption", "Control"]])("reserves AltGr o
 });
 
 test("Windows keeps Right Alt as a trigger and offers Left Alt as a modifier", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   backend.hotkey = "RightOption";
   backend.factory_modifier = "RightShift";
@@ -1111,6 +1134,7 @@ test("a rejected destination save restores the current recipient and draft", asy
 });
 
 test("Home and Factory never teach an inactive key, and recover when it installs", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   backend.hotkey = "Fn";
   backend.factory_modifier = "RightShift";

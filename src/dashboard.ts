@@ -126,18 +126,25 @@ function factoryKeycaps(settings: Settings): HTMLElement {
   return keys;
 }
 
+let talkSettings: Settings | null = null;
+/** Signed in without Pro, which coding tasks need. */
+let codingNeedsPro = false;
+
 /** Home's Factory row: the gesture as keycaps, or what to do instead. */
 function renderTalkHint(settings: Settings | null): void {
+  talkSettings = settings;
   const text = byId("home-talk-text");
   const dest = settings?.factory_destination;
   const target = isDestination(dest) ? destinations[dest] : "Factory";
   const unavailable = settings && shortcutFailure(settings);
-  const usable = !unavailable && !!settings && settings.factory_target && settings.hotkey !== "Custom" && !conflictingKeys(settings);
+  const locked = codingNeedsPro && dest === "tasks";
+  const usable = !locked && !unavailable && !!settings && settings.factory_target && settings.hotkey !== "Custom" && !conflictingKeys(settings);
   const logos = byId("home-talk-icons");
   if (usable && isDestination(dest)) {
     logos.replaceChildren(destinationIcon(dest, settings.task_agent));
   } else {
-    logos.replaceChildren(appIcon("chatgpt"), appIcon("claude"), terminalIcon());
+    logos.replaceChildren(appIcon("chatgpt"), appIcon("claude"));
+    if (!codingNeedsPro) logos.append(terminalIcon());
   }
   byId("home-talk-title").textContent = !usable ? "Draft by voice" : dest === "tasks" ? "Start a coding task" : "Draft in " + target;
   if (usable) {
@@ -145,9 +152,11 @@ function renderTalkHint(settings: Settings | null): void {
       settings.dictation_mode === "tap" ? "Hold the first key and tap the second to speak." : "Hold both keys in order and speak.",
       tapStopHint(settings), dest === "tasks" ? " Review before starting." : " Review before sending.");
   } else {
-    text.replaceChildren(!settings ? "Draft for ChatGPT, Claude, Claude Code or Codex."
+    const apps = codingNeedsPro ? "ChatGPT or Claude" : "ChatGPT, Claude, Claude Code or Codex";
+    text.replaceChildren(!settings ? `Draft for ${apps}.`
       : unavailable ? "Check your dictation shortcut in Settings before drafting by voice."
-      : !settings.factory_target ? "Factory is off. Turn it on to draft for ChatGPT, Claude, Claude Code or Codex."
+      : !settings.factory_target ? `Factory is off. Turn it on to draft for ${apps}.`
+      : locked ? "Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Factory to draft by voice."
       : settings.hotkey !== "Custom" && reservedForAltGr(settings) ? altGrHint
       : "Choose two different keys in Factory to dictate a draft.");
   }
@@ -202,6 +211,8 @@ export function renderHomeAccount(auth: HomeAuth): void {
     cloud: verified && auth.capabilities?.cloudStt === true,
   };
   renderSpeechRoute();
+  codingNeedsPro = auth.authenticated && !isPro(auth);
+  renderTalkHint(talkSettings);
   const name = auth.authenticated ? displayName(auth.user?.name?.trim() ?? "") : "";
   const first = name.split(/\s+/)[0];
   byId("sidebar-name").textContent = name || (auth.authenticated ? "Your account" : "Sign in");
@@ -528,7 +539,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     if (target) {
       target.scrollIntoView?.({ block: "center" });
       // A row's first control can be a hidden filter or a switch that needs Pro.
-      // Use the first one that takes focus, or the row itself.
+      // Use the first one that takes focus, or the row itself. Never signing out.
       const controls = [target, ...target.querySelectorAll<HTMLElement>("*")]
         .filter(node => node.matches("input, select, textarea, button:not(#sign-out)") && !node.closest("[hidden]"));
       const focused = controls.some(control => { control.focus({ preventScroll: true }); return document.activeElement === control; });
