@@ -174,12 +174,20 @@ impl HookWatch {
         self.quiet = false;
     }
     /// Look whether to put in a fresh hook now. `pressed` says that Windows saw a
-    /// modifier key go down since the last look. Never during a press or a
-    /// recording, because the fresh hook would not know the release.
-    pub fn may_renew(&mut self, pressed: bool, key_down: bool, recording: bool) -> bool {
+    /// modifier key go down since the last look. Never during a press, because the
+    /// fresh hook would not know the release. A recording can go on meanwhile if
+    /// the key is up. If its press is still Keebye's, the release may be lost, and
+    /// the next tap would then discard a tap recording.
+    pub fn may_renew(
+        &mut self,
+        pressed: bool,
+        key_down: bool,
+        recording: bool,
+        held: Held,
+    ) -> bool {
         let quiet = std::mem::replace(&mut self.quiet, true);
         self.missed = quiet && (self.missed || pressed);
-        self.missed && !key_down && !recording
+        self.missed && !key_down && !(recording && held == Held::Owned)
     }
 }
 /// Called only for the chord's physical terminal key; adapters pass all other keys through.
@@ -338,20 +346,23 @@ mod tests {
     fn a_hook_is_renewed_only_when_it_missed_a_key_and_nothing_depends_on_it() {
         let mut watch = HookWatch::default();
         // The first press can be older than the hook, and nobody typed later.
-        assert!(!watch.may_renew(true, false, false));
-        assert!(!watch.may_renew(false, false, false));
+        assert!(!watch.may_renew(true, false, false, Held::Up));
+        assert!(!watch.may_renew(false, false, false, Held::Up));
         // Windows saw a key that the hook was not called for. That is not
-        // forgotten while a key is down or a recording runs.
-        assert!(!watch.may_renew(true, true, false));
-        assert!(!watch.may_renew(false, false, true));
-        assert!(watch.may_renew(false, false, false));
+        // forgotten while a key is down or a recording waits for its release.
+        assert!(!watch.may_renew(true, true, false, Held::Up));
+        assert!(!watch.may_renew(false, false, true, Held::Owned));
+        // A recording that goes on with the key up needs the next press.
+        assert!(watch.may_renew(false, false, true, Held::Up));
+        // Without a recording, a missed release is no reason to wait.
+        assert!(watch.may_renew(false, false, false, Held::Owned));
         // There was no new hook to be had, so try again.
-        assert!(watch.may_renew(false, false, false));
+        assert!(watch.may_renew(false, false, false, Held::Up));
         // It is called after all.
         watch.called();
-        assert!(!watch.may_renew(true, false, false));
-        assert!(!watch.may_renew(false, false, false));
-        assert!(watch.may_renew(true, false, false));
+        assert!(!watch.may_renew(true, false, false, Held::Up));
+        assert!(!watch.may_renew(false, false, false, Held::Up));
+        assert!(watch.may_renew(true, false, false, Held::Up));
     }
     #[test]
     fn a_missed_release_does_not_swallow_the_next_press() {

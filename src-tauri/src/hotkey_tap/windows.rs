@@ -717,7 +717,7 @@ unsafe extern "system" fn watch_timer_proc(_hwnd: HWND, _msg: u32, _id: usize, _
         cell.borrow_mut().as_mut().is_some_and(|state| {
             let recording = state.timer.id != 0;
             let watch = &mut state.watch;
-            watch.may_renew(keys & 1 != 0, keys & 0x8000 != 0, recording)
+            watch.may_renew(keys & 1 != 0, keys & 0x8000 != 0, recording, state.held)
         })
     });
     if !renew {
@@ -1427,6 +1427,23 @@ mod tests {
             key.press(&mut hook, [Answer::InTime; 3]);
             assert_eq!(admission.state(), "recording", "{hotkey:?}");
             assert!(key.taken.is_empty(), "{hotkey:?}");
+        }
+    }
+
+    #[test]
+    fn a_recording_with_the_key_up_goes_on_until_the_next_press_on_a_fresh_hook() {
+        for hotkey in [HotKey::RightCmd, ctrl_shift_k()] {
+            for trigger in [Trigger::Hold, Trigger::Tap] {
+                let case = format!("{hotkey:?} {trigger:?}");
+                let (mut hook, admission, mut key) = wired_key(hotkey, trigger);
+                key.press(&mut hook, [Answer::InTime; 3]);
+                assert_eq!(hook.held, Held::Up, "{case}");
+                hook.renew(HHOOK::default());
+                assert_eq!(admission.state(), "recording", "{case}");
+                key.press(&mut hook, [Answer::InTime; 3]);
+                assert_eq!(admission.state(), "transcribing", "{case}");
+                assert!(key.taken.is_empty(), "{case}");
+            }
         }
     }
 }
