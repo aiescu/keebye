@@ -1856,6 +1856,10 @@ pub fn set_settings(
     if prepare_model {
         state.prepare_model();
     }
+    #[cfg(target_os = "macos")]
+    if chose_apple_speech(Some(&old), &new) {
+        stt::apple_speech::warm_up();
+    }
     if old.live_preview && !new.live_preview {
         state.show_preview("");
     }
@@ -2341,6 +2345,14 @@ fn should_prepare_model(
             && speech_engine(saved, caps).is_ok())
 }
 
+/// Whether Apple Speech has just become the engine. At launch there is no
+/// `old` one.
+#[cfg(any(target_os = "macos", test))]
+fn chose_apple_speech(old: Option<&Settings>, new: &Settings) -> bool {
+    let native = |s: &Settings| SttEngineKind::parse(&s.stt_engine) == SttEngineKind::Native;
+    native(new) && !old.is_some_and(native)
+}
+
 fn effective_status_with(
     settings: &Settings,
     caps: crate::entitlements::Capabilities,
@@ -2778,6 +2790,10 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
     };
     audio::set_idle_release(lock_settings(&settings).mic_idle_release);
     crate::local_agents::set_voice_alerts(lock_settings(&settings).task_voice_alerts);
+    #[cfg(target_os = "macos")]
+    if chose_apple_speech(None, &lock_settings(&settings)) {
+        stt::apple_speech::warm_up();
+    }
 
     // Ask by voice. Synced even when off, so a file left by a crash is removed.
     let ask = ask::Service::new(Arc::new(ask::AppHost {
@@ -4664,6 +4680,24 @@ mod premerge_state_tests {
         assert!(reason.contains("standard cleanup"), "{reason}");
         for state in [Off, Loading, Ready, Failed] {
             assert_eq!(check_processor(state), Ok(()), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn apple_speech_is_warmed_up_at_launch_and_when_it_is_chosen() {
+        let with = |engine: &str| Settings {
+            stt_engine: engine.into(),
+            ..Settings::default()
+        };
+        let native = with("native");
+        assert!(chose_apple_speech(None, &native));
+        // Another setting was saved.
+        assert!(!chose_apple_speech(Some(&native), &native));
+        for other in ["parakeet_int8", "parakeet_fp32", "canary", "cloud"] {
+            let other = with(other);
+            assert!(chose_apple_speech(Some(&other), &native));
+            assert!(!chose_apple_speech(Some(&native), &other));
+            assert!(!chose_apple_speech(None, &other));
         }
     }
 

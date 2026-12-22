@@ -289,6 +289,16 @@ pub fn check_before_recording() -> Result<()> {
     ensure_permitted(request_speech_authorization())
 }
 
+/// Wake the system service behind the recognizers, on a thread of its own.
+/// The first recognizer after a launch waits 0.2 seconds or more for it, and
+/// the first dictation would start recording that much later. Unlike
+/// [`check_before_recording`], this never makes macOS ask for the permission.
+pub fn warm_up() {
+    let _ = std::thread::Builder::new()
+        .name("keebye-apple-speech".into())
+        .spawn(|| drop(AppleSpeechEngine::new(None)));
+}
+
 fn ensure_permitted(status: SFSpeechRecognizerAuthorizationStatus) -> Result<()> {
     match status {
         SFSpeechRecognizerAuthorizationStatus::Authorized => Ok(()),
