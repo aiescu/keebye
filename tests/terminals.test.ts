@@ -345,6 +345,19 @@ test("a running terminal is closed only after a second click, an ended one at on
   expect($("#term-empty").hidden).toBe(false);
 });
 
+test("the keyboard stays in the window when a terminal ends", async () => {
+  for (let i = 0; i < 3; i++) app.add();
+  await start();
+  await click(button(panes()[0], "Close terminal"));
+  await click(button(panes()[0], "End terminal"));
+  expect(document.activeElement).toBe(made[1].area);
+  // The program can also end while the question is still open.
+  await click(button(panes()[0], "Close terminal"));
+  app.exit("t2", 0);
+  await settle();
+  expect(document.activeElement).toBe(made[1].area);
+});
+
 test("an ended terminal starts again on an empty screen", async () => {
   app.add({}, "old");
   await start();

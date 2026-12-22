@@ -183,7 +183,8 @@ export class Pane {
     const keep = textButton("Keep it", "pill-button"), end = textButton("End terminal", "pill-button danger");
     const settle = () => { box.remove(); this.asking = null; };
     keep.onclick = () => { settle(); this.focus(); };
-    end.onclick = () => { settle(); this.owner.close(this); };
+    // The keyboard waits in the terminal, so the next one gets it once this one is gone.
+    end.onclick = () => { settle(); this.view.focus(); this.owner.close(this); };
     box.onkeydown = event => { if (event.key === "Escape") { event.preventDefault(); keep.click(); } };
     box.append(text, keep, end);
     this.body.append(box);
@@ -193,6 +194,7 @@ export class Pane {
   private showEnded(on: boolean): void {
     if (on === !!this.ended) return;
     if (!on) { this.ended!.remove(); this.ended = null; return; }
+    if (this.asking?.contains(document.activeElement)) this.view.focus();
     this.asking?.remove();
     this.asking = null;
     const bar = this.ended = make("div", "pane-ended");
