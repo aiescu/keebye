@@ -9,7 +9,7 @@ the optional local AI cleanup pass.
 | --- | --- |
 | General text, short prompts and everyday names | Keep **Parakeet Standard**. It uses 671 MB. |
 | Romanian or a mix of English and Romanian | Try **Parakeet · December 2026** (660 MB). It detects the language. Switch back to compare the same sentences. |
-| A single language you can specify | **Canary** (Pro) takes a source language. For Romanian text, choose Romanian and leave translation off. |
+| A single language you can specify | Both **Canary** builds (Pro) take a source language. For Romanian text, try **Canary · Dec 2026**, choose Romanian and leave translation off. |
 | Repeated unusual names and project terms | Correct a specific spelling in **Dictionary**. Keep the engine that best recognizes the rest of the sentence. |
 
 ## Translate or keep the original language
@@ -213,32 +213,53 @@ workload. Timing varies with the recording, processor and other apps.
 
 ### What changes in translation
 
-In a separate replay of the 387 Romanian development recordings, we used
-the parallel English references for 147 distinct written sentences.
-The optimized decoder and the earlier build produced the same 387 strings.
-One recording returned no translation in both. Keebye asks you to check
-the language or repeat the phrase when a voiced recording has no translation.
+Both Canary models keep the source language and translation switch when
+you move between them. The [December export](https://huggingface.co/istupakov/canary-1b-v2-onnx/tree/dde2d9c2f15edb274b8751790c1437e361594838)
+is a separate 1.05 GB download. An existing installation keeps its model
+until you choose a different one. You can switch back without downloading
+the earlier model again.
 
-SacreBLEU 2.5.1 scored the output at **30.16 BLEU** (13a, mixed case) and
-**57.27 chrF++** (word order 2). These measure overlap with a reference.
-They do not give the percentage of translations with the right meaning.
-Only **62 of 67** standalone integer occurrences written in digits in both
-the source and reference survived verbatim. Check figures and names before
-you act on translated instructions.
+We replayed the same 387 Romanian development recordings against the parallel
+English references for 147 distinct written sentences. The columns compare
+two exports of the same model family. In a separate check, optimizing the
+original decoder left all 387 of its translation results unchanged.
+
+| Romanian input | Canary | Canary · Dec 2026 |
+| --- | ---: | ---: |
+| Romanian dictation, word error rate | 9.23% | 8.35% |
+| Romanian → English, BLEU | 30.16 | 31.19 |
+| Romanian → English, chrF++ | 57.27 | 58.17 |
+| Empty translations | 1 | 0 |
+| Shared integers preserved as digits | 62 of 67 | 63 of 67 |
+| Selected acronyms preserved | 13 of 21 | 11 of 21 |
+
+SacreBLEU 2.5.1 scored the translations using mixed-case BLEU with the 13a
+tokenizer and chrF++ with word order 2. Both measure overlap with a
+reference. Neither measures the percentage of translations with the right
+meaning. We counted standalone integers written as digits in both the
+source and English reference. The acronym check looked for preselected
+terms in the output, including WiFi. These are small diagnostic samples.
+
+A nonempty translation can be wrong. On the clip that returned no text
+with the first model, the December model supplied an unrelated phrase.
+Keebye asks you to check the language or repeat the phrase when a voiced
+recording has no translation. Review names, numbers and technical terms
+before you act on a translation.
 
 We also checked the first eight distinct development prompts with an English
 alignment in each of 25 [FLEURS](https://huggingface.co/datasets/google/fleurs)
-languages. The sample overlaps the Romanian set above. On the same 200
-recordings, the three recognizers returned text for all recordings.
-Canary returned text on 191 of 192 non-English translation attempts. The
-blank was the same Romanian recording. All 49 repeat checks with a regional
-language tag produced exactly the same text as the primary language code.
+languages. The sample overlaps the Romanian set above. All four models
+returned text for each of the 200 dictations. On 192 non-English translation
+attempts, Canary returned 191 texts and Canary December returned 192. The
+blank was the same Romanian recording. Both exports gave the same text on
+each of 49 repeat checks with a regional tag and its primary language code.
 
 | Raw dictation | Word edits over 3,989 reference words |
 | --- | ---: |
-| Standard | 722 (18.10%) |
-| December | 503 (12.61%) |
+| Parakeet Standard | 722 (18.10%) |
+| Parakeet December | 503 (12.61%) |
 | Canary with the source language selected | 404 (10.13%) |
+| Canary December with the source language selected | 352 (8.82%) |
 
 These checks cover switching languages, scripts and translation direction.
 Eight prompts per language cannot establish accuracy for individual
@@ -280,6 +301,16 @@ cargo test --locked -p keebye --lib cached_decoder_matches_original_after_langua
 The test explicitly requires the optimized path. It compares the Romanian
 and English public fixtures with the original decoder, translates Romanian
 into English and then switches back to Romanian on the same loaded model.
+
+The December export stores 16 key/value slices where the earlier model
+stored 10 hidden-state slices. It uses its own full graph. The client
+reads the cache dimensions from each decoder and resets the cache for
+each new input. Set `KEEBYE_CANARY_DECEMBER_DIR` to the verified December
+files to check the same language changes on both models.
+
+```sh
+cargo test --locked -p keebye --lib decoder_matches_original_after_language_and_direction_changes -- --ignored --test-threads=1
+```
 
 ### Recognition versus cleanup
 
