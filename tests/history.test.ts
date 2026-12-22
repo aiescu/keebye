@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, vi } from 'vitest';
 import { listen } from '@tauri-apps/api/event';
+import { lostClicks } from './first-click';
 import { appName } from '../src/app-name';
 
 const { invoke, session } = vi.hoisted(() => ({
@@ -737,6 +738,12 @@ test('copying in History confirms on the button, as on Home, and a refused clipb
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test('coming back to the window, or news that changes nothing, takes no click away', async () => {
+  await openHistory(longHistory(3));
+  expect(await lostClicks(async () => { window.dispatchEvent(new Event('focus')); await vi.waitFor(() => {}); })).toEqual([]);
+  expect(await lostClicks(async () => { send('history-updated'); await new Promise(resolve => setTimeout(resolve, 20)); })).toEqual([]);
 });
 
 test('rows do not move away while a button is being pressed', async () => {

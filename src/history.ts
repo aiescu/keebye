@@ -5,7 +5,8 @@
 
 import { wireHover } from "./hover";
 import { glide, wireThemeChange } from "./motion";
-import { preventHeldActivation } from "./activation";
+import { preventHeldActivation, write } from "./activation";
+import { released } from "./press";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
 import { appName } from "./app-name";
@@ -269,15 +270,6 @@ function renderEnd(more: boolean, note = ""): void {
   noteEl.textContent = note;
 }
 
-// Rows must not move away from under a press, or the click that ends it is lost.
-let pressed = false;
-document.addEventListener("pointerdown", event => { pressed = event.button === 0 && !!(event.target as Element).closest("button"); });
-for (const end of ["pointerup", "pointercancel"]) document.addEventListener(end, () => { pressed = false; });
-/** Waits for the press to end, but not for one that never does. */
-async function released(): Promise<void> {
-  for (let i = 0; pressed && i < 40; i++) await new Promise(resolve => setTimeout(resolve, 50));
-}
-
 // A new search or deletion can finish before the previous IPC call returns.
 let generation = 0;
 /** What is on screen, and the search it answers. */
@@ -381,7 +373,7 @@ function disarmClear(): void {
   if (clearTimer !== undefined) clearTimeout(clearTimer);
   clearTimer = undefined;
   clearArmed = false;
-  clearEl.textContent = "Clear all";
+  write(clearEl, "Clear all");
   clearEl.dataset.hover = "Deletes all saved text on this device. Keebye asks once more.";
 }
 disarmClear();

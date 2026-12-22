@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { EasyTask, Settings } from "../src/settings-types";
 import type { Draft, Job } from "../src/tasks";
+import { lostClicks } from "./first-click";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), emit: vi.fn(), close: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
@@ -74,7 +75,10 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const registrations = vi.spyOn(window, "addEventListener");
   const documentEvents = vi.spyOn(document, "addEventListener");
+  const timeouts = vi.spyOn(globalThis, "setTimeout");
+  // The page of an earlier test must not go on looking for news in the next one.
   removeWindowListeners = () => {
+    for (const { value } of timeouts.mock.results) clearTimeout(value);
     for (const [name, handler, options] of registrations.mock.calls) window.removeEventListener(name, handler, options);
     for (const [name, handler, options] of documentEvents.mock.calls) document.removeEventListener(name, handler, options);
   };
@@ -101,7 +105,7 @@ beforeEach(() => {
     return replies[command](args);
   });
 });
-afterEach(() => { removeWindowListeners(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); removeWindowListeners(); vi.restoreAllMocks(); });
 
 // --- Factory: compose and start ----------------------------------------------------------------
 
@@ -676,25 +680,41 @@ test("Factory offers one activation switch for coding tasks", async () => {
   expect(el("start-workspace").hidden).toBe(false); expect(el("start-notice").hidden).toBe(true);
 });
 
-// The click that brings the window to the front must still count: WebKit drops it
-// when the pressed button is drawn again between press and release.
-test("coming back to the window leaves the drafted task, the easy tasks and the task list in place", async () => {
-  replies.tasks_list = () => [job("a", "needs_you"), job("b", "running"), job("c", "done")];
-  await boot(); el("tab-factory").click(); await composeFromInput();
-  el("easy-edit").click(); await settle();
-  expect(el("task-start").textContent).toBe("Start task");
-  expect(document.querySelectorAll(".easy-button")).toHaveLength(easy.length);
-  const written = new Set<string>();
-  const watch = new MutationObserver(records => {
-    for (const { target, addedNodes } of records) {
-      const control = (target as Element).closest?.("button, label, summary, select");
-      if (control || [...addedNodes].some(node => node instanceof Element && (node.matches("button") || node.querySelector("button, input, select")))) written.add((control ?? target as Element).id);
-    }
-  });
-  watch.observe(document.body, { childList: true, subtree: true });
-  window.dispatchEvent(new Event("focus")); await settle();
-  watch.disconnect();
-  expect([...written]).toEqual([]);
+const everyState = () => [job("a", "needs_you"), job("b", "running"), job("c", "done"), job("d", "failed", { limit }), job("e", "cancelled"), job("f", "queued"), job("g", "running", { limit })];
+const limit = { resets_at: "2026-11-23T14:00:00Z", retry_at: null, other_agent: "Codex" };
+const easyEdit = async () => { el("easy-edit").click(); await settle(); };
+test.each<[string, () => Promise<unknown>]>([
+  ["a drafted task and the easy tasks", async () => { await composeFromInput(); await easyEdit(); expect(el("task-start").textContent).toBe("Start task"); expect(document.querySelectorAll(".easy-button")).toHaveLength(easy.length); }],
+  ["a draft that asks something", async () => { replies.tasks_compose = () => draft({ question: "Which page?" }); await composeFromInput(); expect(el("task-question").hidden).toBe(false); }],
+  ["a draft that wants a second click", async () => { await composeFromInput(); el("task-keep-going").click(); el("task-start").click(); await settle(); expect(el("task-start").textContent).toBe("Confirm local edits"); }],
+  ["a draft without a project", async () => { replies.tasks_compose = () => draft({ project: null }); await composeFromInput(); expect(el("task-project-hint").hidden).toBe(false); }],
+  ["a draft that failed", async () => { replies.tasks_compose = () => { throw "No answer."; }; await composeFromInput(); expect(el("task-start").textContent).toBe("Try again"); }],
+  ["a task that is starting", async () => { replies.tasks_start = () => new Promise(() => {}); await composeFromInput(); el("task-start").click(); await settle(); expect(el("task-start").textContent).toBe("Starting…"); }],
+  ["what a task did", async () => { part("c", "activity-toggle").click(); await settle(); expect(row("c").querySelector(".activity")).not.toBeNull(); }],
+  ["the question whether to stop", async () => { part("b", "cancel").click(); await settle(); expect(part("b", "cancel-confirm")).not.toBeNull(); }],
+])("the click that brings the window to the front counts with %s", async (_, prepare) => {
+  replies.tasks_list = everyState;
+  replies.tasks_activity = () => ({ lines: [{ seq: 1, at: 1, kind: "run", title: "npm test", detail: null }], next: 2, running: false });
+  await boot(); el("tab-factory").click(); await settle(); await prepare();
+  expect(await lostClicks(async () => { window.dispatchEvent(new Event("focus")); await settle(); })).toEqual([]);
+  expect(await lostClicks(async () => { events["tasks-changed"]({ payload: null }); await settle(); })).toEqual([]);
+});
+
+test("a task that goes on takes no click away, not from the others and not from itself", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  replies.tasks_list = everyState;
+  await boot(); el("tab-factory").click(); await settle();
+  const goesOn = (summary: string) => async () => { replies.tasks_list = () => everyState().map(each => each.id === "b" ? { ...each, summary } : each); events["tasks-changed"]({ payload: null }); await settle(); };
+  const lost = await lostClicks(goesOn("Reading files"));
+  expect(row("b").textContent).toContain("Reading files");
+  expect(lost).toEqual(expect.arrayContaining(["cancel"])); expect(lost).not.toEqual(expect.arrayContaining(["again"]));
+  // Under a press even its own row waits, and then catches up.
+  expect(await lostClicks(goesOn("Running the tests"), part("b", "cancel"))).toEqual([]);
+  expect(row("b").textContent).toContain("Reading files");
+  await vi.advanceTimersByTimeAsync(60); await settle();
+  expect(row("b").textContent).toContain("Running the tests");
+  // A press that never ends, as after a drag, does not hold the news for good.
+  expect(await lostClicks(async () => { await goesOn("Done soon")(); await vi.advanceTimersByTimeAsync(2100); await settle(); }, part("b", "cancel"))).not.toEqual([]);
 });
 
 test("Factory with no agent is explained, and Check again recovers", async () => {
@@ -894,6 +914,12 @@ test("a long answer is shown whole in a box the keyboard can scroll, and keeps i
   box.focus(); box.scrollTop = 240;
   const focus = vi.spyOn(HTMLElement.prototype, "focus");
   replies.tasks_list = () => list("Running the tests");
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(row("busy").textContent).toContain("Running the tests");
+  expect(part("long", "message")).toBe(box); expect(box.scrollTop).toBe(240);
+  expect(document.activeElement).toBe(box); expect(focus).not.toHaveBeenCalled();
+  // Its own news does draw it again.
+  replies.tasks_list = () => list("Running the tests").map(each => each.id === "long" ? { ...each, verification: "reported_pass" } : each);
   events["tasks-changed"]({ payload: null }); await settle();
   const redrawn = part("long", "message");
   expect(redrawn).not.toBe(box); expect(redrawn.scrollTop).toBe(240);

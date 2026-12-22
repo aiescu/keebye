@@ -19,6 +19,7 @@
 //     list refresh never rewrites a field with text in it.
 
 import { deliberateReturn, preventHeldActivation, preventHeldSubmit, write } from "./activation";
+import { released } from "./press";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
@@ -1162,6 +1163,7 @@ export function createTasks(apply: Apply) {
     if (!turnedOn()) { renderJobs(force); return; }
     try {
       const list = await invoke<Job[]>("tasks_list");
+      await released();
       if (generation !== jobsGeneration) return;
       if (!Array.isArray(list)) throw "Keebye could not read this task.";
       jobs = newestFirst(list.filter(job => job && typeof job.id === "string"));
@@ -1205,6 +1207,11 @@ export function createTasks(apply: Apply) {
     }
     renderJobs();
   }
+
+  /** Everything a row shows. */
+  const rowKey = (job: Job): string => JSON.stringify([job, relativeTime(job.updated_at), working.has(job.id), confirming.has(job.id), rowErrors.get(job.id),
+    opened.get(job.id), feeds.has(job.id), feeds.get(job.id)?.failed, activityMissing, drafting()]);
+  const drawn = new WeakMap<Element, string>();
 
   function jobRow(job: Job): HTMLLIElement {
     const state = STATE[job.state] ? job.state : "queued";
@@ -1351,6 +1358,7 @@ export function createTasks(apply: Apply) {
     }
     if (folded) actions.prepend(folded);
     if (actions.childElementCount) row.append(actions);
+    drawn.set(row, rowKey(job));
     return row;
   }
 
@@ -1409,13 +1417,17 @@ export function createTasks(apply: Apply) {
     const long = () => list.querySelectorAll<HTMLElement>(".task-row-long");
     const places = new Map([...long()].map(node => [node.dataset.job, node.scrollTop]));
     const settle = glide(() => list.children, row => row.dataset.job ?? row);
-    list.replaceChildren(...jobs.map(jobRow));
+    // A row that says the same stays where it is, with the button someone may be pressing.
+    const before = new Map([...list.children].map(row => [drawn.get(row), row]));
+    const rows = jobs.map(job => before.get(rowKey(job)) ?? jobRow(job));
+    for (const row of [...list.children]) if (!rows.includes(row)) row.remove();
+    rows.forEach((row, i) => { if (list.children[i] !== row) list.insertBefore(row, list.children[i] ?? null); });
     for (const node of long()) node.scrollTop = places.get(node.dataset.job) ?? 0;
     // A moved feed forgets where it was scrolled to.
     for (const feed of feeds.values()) if (list.contains(feed.node)) feed.log.scrollTop = feed.stuck ? feed.log.scrollHeight : feed.top;
     settle();
     kickActivity();
-    if (held) {
+    if (held && !active!.isConnected) {
       // Where the page is scrolled to is the reader's choice too.
       const node = focusControl(held.job, held.role, { preventScroll: true });
       if (node instanceof HTMLInputElement && held.at !== null) node.setSelectionRange(held.at, held.at);
