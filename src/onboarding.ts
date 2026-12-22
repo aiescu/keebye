@@ -1546,8 +1546,9 @@ function renderDownload(item: Download): void {
     ? formatEta(item.meter?.secondsLeft(item.bytes ?? 0, total) ?? null)
     : item.state === "ready" ? "Ready" : item.state === "error" ? item.message ?? "Download failed." : "";
   const action = el.querySelector<HTMLButtonElement>(".dl-retry")!;
-  if (item.state === "ready" && document.activeElement === action && STEPS[step] === "download") nextBtn.focus();
-  action.hidden = !missing && item.state !== "error";
+  const hideAction = !missing && item.state !== "error";
+  if (hideAction && document.activeElement === action && STEPS[step] === "download") nextBtn.focus();
+  action.hidden = hideAction;
   if (missing) {
     action.removeAttribute("aria-label");
     action.textContent = `Download ${item.name}`;

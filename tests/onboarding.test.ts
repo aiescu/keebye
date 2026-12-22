@@ -1678,6 +1678,25 @@ describe("setup and downloads", () => {
     expect(calls.filter(c => c === "start_effective_model_download")).toHaveLength(1);
   });
 
+  it.each(["start", "external", "retry"])("moves focus off a hidden December download action after %s", async transition => {
+    translateWithDecember();
+    decemberTransfer();
+    await resume(canaryDecember);
+    const action = $(".dl-retry");
+    if (transition === "retry") {
+      events["model-download-error"]({ payload: { model: canaryDecember, message: "Disk full" } });
+    }
+    action.focus();
+    if (transition === "external") {
+      decemberTransfer(23);
+      window.dispatchEvent(new Event("focus"));
+    } else action.click();
+    await settle();
+    expect(action.hidden).toBe(true);
+    expect(document.activeElement).toBe(next());
+    expect(calls.filter(c => c === "start_effective_model_download")).toHaveLength(transition === "external" ? 0 : 1);
+  });
+
   it("adopts a December Canary download started in Settings while setup was in the background", async () => {
     translateWithDecember();
     overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: canaryDecember });
