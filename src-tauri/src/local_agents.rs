@@ -989,6 +989,14 @@ impl Run {
     fn info(&mut self, title: impl AsRef<str>) {
         self.log(Activity::new("info", title, None));
     }
+
+    /// The job for the page, with the access that a reply runs with too.
+    fn shown(&self) -> Job {
+        Job {
+            autonomy: Some(self.autonomy.clone()),
+            ..self.job.clone()
+        }
+    }
 }
 
 /// Keep drafts scoped to both the account and a particular enabled period.
@@ -1284,6 +1292,7 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
         project: Some(name.clone()),
         task: prompt.clone(),
         state: JobState::Running,
+        autonomy: None,
         verification: request.verify.then_some(Verification::Pending),
         question: None,
         summary: Some(format!("Starting {}…", agent.label())),
@@ -1325,7 +1334,7 @@ pub fn jobs(scope: Scope) -> Vec<Job> {
         .runs
         .iter()
         .filter(|r| r.scope == scope)
-        .map(|r| r.job.clone())
+        .map(Run::shown)
         .collect()
 }
 
@@ -1339,7 +1348,7 @@ fn job(scope: Scope, job_id: &str) -> Result<Job, String> {
         .runs
         .iter()
         .find(|r| r.scope == scope && r.job.id == job_id)
-        .map(|r| r.job.clone())
+        .map(Run::shown)
         .ok_or_else(|| "That task can't be found".to_string())
 }
 
@@ -1955,6 +1964,7 @@ mod tests {
                 project: None,
                 task: "t".into(),
                 state: JobState::Running,
+                autonomy: None,
                 verification: None,
                 question: None,
                 summary: None,
@@ -1975,6 +1985,14 @@ mod tests {
             generation: 0,
             alive: false,
         }
+    }
+
+    #[test]
+    fn a_job_shows_the_access_its_replies_run_with() {
+        let mut run = test_run();
+        run.autonomy = "read".into();
+        let shown = serde_json::to_value(run.shown()).unwrap();
+        assert_eq!(shown["autonomy"], "read");
     }
 
     #[test]

@@ -124,6 +124,9 @@ pub struct Job {
     #[serde(default)]
     pub task: String,
     pub state: JobState,
+    /// The access the task and every reply to it run with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autonomy: Option<String>,
     /// Omitted for ordinary single-turn tasks and replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<Verification>,
@@ -449,6 +452,7 @@ mod tests {
             project: None,
             task: String::new(),
             state,
+            autonomy: None,
             verification: None,
             question: None,
             summary: None,

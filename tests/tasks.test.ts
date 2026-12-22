@@ -905,6 +905,18 @@ test("answering a task that needs you sends the job id and the text", async () =
   expect(part("needs", "answer")).toBeNull(); expect(el("tasks-badge").hidden).toBe(true);
 });
 
+test("a task that can only read says so where it waits for an answer", async () => {
+  const question = "The mock clock is wrong. Would you like me to fix it?";
+  const note = "This task can only read files. To change them, draft a new task.";
+  await openTasks([
+    job("reads", "needs_you", { question, autonomy: "read" }), job("edits", "needs_you", { question, autonomy: "edit" }),
+    job("read", "done", { autonomy: "read" }),
+  ]);
+  const box = [...row("reads").querySelector(".task-row-question")!.children].map(node => node.textContent);
+  expect(box).toEqual([question, note, "Send answer"]);
+  expect(row("edits").textContent).not.toContain(note); expect(row("read").textContent).not.toContain(note);
+});
+
 test("a rejected answer stays in the field with the reason beside it", async () => {
   await openTasks(allStates());
   replies.tasks_respond = () => { throw "This task is no longer waiting for an answer."; };

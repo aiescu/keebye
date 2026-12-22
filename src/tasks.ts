@@ -69,6 +69,7 @@ export interface Job {
   project: string;
   task: string;
   state: JobState;
+  autonomy?: Autonomy | null;
   verification?: "pending" | "running" | "reported_pass" | "checks_failed" | "unverified" | "unfinished" | "skipped" | null;
   question: string | null;
   summary: string | null;
@@ -1145,6 +1146,8 @@ export function createTasks(apply: Apply) {
       field.addEventListener("input", () => answers.set(job.id, field.value));
       field.addEventListener("keydown", event => { if (deliberateReturn(event)) respond(); });
       send.addEventListener("click", respond);
+      // An answer runs with the access the task was started with.
+      if (job.autonomy === "read") box.append(make("p", "hint", "This task can only read files. To change them, draft a new task."));
       const line = make("div", "row");
       line.append(field, send);
       box.append(line);
