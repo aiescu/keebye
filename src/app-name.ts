@@ -16,6 +16,10 @@ const WINDOWS_SHELLS: Record<string, string> = {
   cmd: "Command Prompt", powershell: "Windows PowerShell", pwsh: "PowerShell",
 };
 
+/** The name for a list of settings: an unknown bundle id stays whole, because its last word can be "Mac" or "Client". */
+export const appTitle = (bundle: string): string =>
+  /\.exe$/i.test(bundle.trim()) || typeof KNOWN_APPS[bundle.trim().toLowerCase()] === "string" ? appName(bundle) : bundle;
+
 /** A short, readable app name for a macOS bundle id or Windows executable. */
 export function appName(bundle: string): string {
   const id = bundle.trim();

@@ -1620,6 +1620,13 @@ test("a refused snippet is explained once, beside the form", async () => {
   await showSnippets([]); snippetDraft("", "text"); submitSnippet(); await settle();
   expect(el("#snippet-status").textContent).toContain("spoken phrase");
   expect(document.querySelector(".statusbar")!.textContent).not.toContain("spoken phrase");
+  expect(shown).toHaveBeenCalledWith({ block: "nearest" });
+});
+
+test("per-app cleanup keeps the whole id of an app Keebye has no name for", async () => {
+  backend.per_app_enhancement = { "com.microsoft.onenote.mac": true, "me.blueone.mac": false };
+  change("#history-enabled", false); await settle();
+  expect([...document.querySelectorAll("#perapp-list [title]")].map(node => node.textContent)).toEqual(["com.microsoft.onenote.mac", "me.blueone.mac"]);
 });
 
 test("per-app cleanup names the app and keeps its id in the tooltip", async () => {

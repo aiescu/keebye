@@ -396,6 +396,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .perapp:empty { display: none; }
 .perapp li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; overflow-wrap: anywhere; font-size: 13px; }
 .perapp .toggle { display: flex; align-items: center; gap: 8px; }
+.perapp .toggle > span:not(:has(.app-icon)) { padding-left: 20px; }
 #add-current-app { align-self: flex-start; }
 .permission-state { font-size: 12.5px; color: var(--muted); }
 .permission-state[data-state="granted"] { color: var(--accent); }
