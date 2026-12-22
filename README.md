@@ -140,7 +140,7 @@ The default Parakeet engine processes audio locally. While the microphone is act
 <details>
 <summary><b>Does it work offline?</b></summary>
 
-Yes, with a downloaded local model and a valid sign-in session.
+Yes, with a downloaded local model and a valid sign-in session. The session renews itself while you are online and lasts about a week without a connection.
 </details>
 
 <details>
