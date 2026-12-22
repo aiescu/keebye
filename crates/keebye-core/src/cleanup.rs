@@ -42,6 +42,7 @@ pub(crate) fn looks_like_identifier(word: &str) -> bool {
 pub fn strip_fillers(text: &str) -> String {
     let raw = words_outside_quotes(text);
     let mut words: Vec<&str> = Vec::with_capacity(raw.len());
+    let mut starts = Vec::new();
     let mut i = 0;
     while i < raw.len() {
         let word = raw[i];
@@ -66,6 +67,11 @@ pub fn strip_fillers(text: &str) -> String {
                     *prev = prev.trim_end_matches(',');
                 }
             }
+            // The next word now starts the sentence: "I agree. Um, but not today."
+            if word.starts_with(char::is_uppercase) && words.last().is_none_or(|w| ends_sentence(w))
+            {
+                starts.push(words.len());
+            }
             continue;
         }
         // Keep "had had", emphasis, repeated digits and developer terms
@@ -83,7 +89,29 @@ pub fn strip_fillers(text: &str) -> String {
         }
         i += 1;
     }
+    let capitalized = |(n, word): (usize, &&str)| match word.chars().next() {
+        Some(first) if starts.contains(&n) && !spelled_lowercase(word) => {
+            first.to_uppercase().collect::<String>() + &word[first.len_utf8()..]
+        }
+        _ => word.to_string(),
+    };
+    let words: Vec<String> = words.iter().enumerate().map(capitalized).collect();
     words.join(" ")
+}
+
+// The mark may be inside a closing quote or bracket: He said “stop.”
+fn ends_sentence(word: &str) -> bool {
+    word.rsplit(char::is_alphanumeric)
+        .next()
+        .is_some_and(|end| end.contains(['.', '!', '?', '…']))
+}
+
+// Names such as iPhone, and commands such as npm and jq, which have no vowel.
+fn spelled_lowercase(word: &str) -> bool {
+    looks_like_identifier(word)
+        || word
+            .chars()
+            .all(|c| c.is_ascii() && !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y'))
 }
 
 pub(crate) fn is_hesitation(bare: &str) -> bool {
@@ -451,6 +479,33 @@ mod tests {
         ] {
             assert_eq!(cleanup(&clean.replace(", ", ", uh, ")), clean);
         }
+    }
+
+    #[test]
+    fn a_removed_hesitation_leaves_its_capital_to_the_next_word() {
+        for (spoken, clean) in [
+            ("I agree. Um, but not today.", "I agree. But not today."),
+            (
+                "Is it ready? Um, uh, the client waits.",
+                "Is it ready? The client waits.",
+            ),
+            (
+                "He said “stop.” Uh, so we left.",
+                "He said “stop.” So we left.",
+            ),
+            (
+                "Mulțumesc. Um, îți scriu mâine.",
+                "Mulțumesc. Îți scriu mâine.",
+            ),
+            ("Okay... um, maybe later.", "Okay... maybe later."),
+            ("It works — Um, mostly.", "It works — mostly."),
+            ("Done. Um, iCloud is next.", "Done. iCloud is next."),
+            ("Done. Um, npm install fails.", "Done. npm install fails."),
+        ] {
+            assert_eq!(cleanup(spoken), clean);
+        }
+        assert_eq!(strip_fillers("Um, the second line"), "The second line");
+        assert_eq!(strip_fillers("um, the second line"), "the second line");
     }
 
     #[test]
