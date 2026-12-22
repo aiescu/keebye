@@ -559,9 +559,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 #hk-access { margin: 4px auto 0; font-size: 13px; }
 @media (min-width: 700px) {
   .ob:has([data-step="shortcut"]:not([hidden])) {
-    --content: 728px;
-    .ob-stage { padding-block: 10px; }
-    .ob-nav { padding-block: 8px 14px; }
+    .ob-stage { --content: 728px; padding-block: 10px; }
   }
   [data-step="shortcut"]:not([hidden]) {
     display: grid;
@@ -593,7 +591,6 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob:has([data-step="shortcut"]:not([hidden]) #hk-routing[open]) {
     .ob-step[data-step="shortcut"] { row-gap: 8px; }
     .ob-factory summary { padding-block: 7px; }
-    .ob-nav { padding-block: 5px 8px; }
     .ob-stage { padding-block: 6px; }
   }
 }
