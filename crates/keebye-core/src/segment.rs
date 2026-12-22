@@ -46,6 +46,8 @@ const MIN_AUDIO: usize = 16_000 * 2;
 const MIN_PAUSE_FRAMES: usize = 25;
 /// Room-level reference and activity window: 400 ms.
 const QUIET_WINDOW: usize = 20;
+/// At least 140 ms of activity in that window.
+const MIN_FRAMES: usize = 7;
 /// A frame is quiet below this fraction of the speech level.
 const PAUSE_RATIO: f32 = 0.08;
 /// Below this speech level the audio is room noise: nothing to decide.
@@ -121,7 +123,6 @@ fn lower_quartile(levels: &mut [f32]) -> f32 {
 }
 
 fn quiet_speech_with_reference(levels: &[f32], prior: Option<f32>) -> bool {
-    const MIN_FRAMES: usize = 7;
     use crate::gain::SILENCE_FLOOR;
     if levels.len() < MIN_FRAMES || levels.iter().all(|level| *level < SILENCE_FLOOR) {
         return false;
@@ -136,18 +137,65 @@ fn quiet_speech_with_reference(levels: &[f32], prior: Option<f32>) -> bool {
     } else {
         return false;
     };
-    let threshold = (3.5 * floor).max(SILENCE_FLOOR);
-    let mut active = 0;
-    for (i, &v) in levels.iter().enumerate() {
-        active += usize::from(v >= threshold);
-        if i >= QUIET_WINDOW {
-            active -= usize::from(levels[i - QUIET_WINDOW] >= threshold);
-        }
-        if active >= MIN_FRAMES {
-            return true;
-        }
+    let threshold = quiet_threshold(floor);
+    sustained(levels.iter().map(|&level| level >= threshold))
+}
+
+fn quiet_threshold(room: f32) -> f32 {
+    (3.5 * room).max(crate::gain::SILENCE_FLOOR)
+}
+
+// One bit per recent frame. Count the same seven active frames out of
+// twenty whether the levels were cached or are being checked on demand.
+fn sustained(mut frames: impl Iterator<Item = bool>) -> bool {
+    let mut recent = 0u32;
+    frames.any(|active| {
+        recent = ((recent << 1) | u32::from(active)) & ((1 << QUIET_WINDOW) - 1);
+        recent.count_ones() >= MIN_FRAMES as u32
+    })
+}
+
+/// Check the quiet audio beyond the last voiced frame (or before the first
+/// when leading). A soft correction may fill the entire proposed discard.
+/// Estimate room level from the 200 ms of the pause next to the correction
+/// instead of letting the correction set its own threshold.
+pub fn speech_beyond_pause(edge: &[i16], leading: bool) -> bool {
+    const PAUSE: usize = MIN_PAUSE_FRAMES * FRAME;
+    const ROOM: usize = QUIET_WINDOW / 2;
+    if edge.len() < PAUSE + MIN_FRAMES * FRAME {
+        return false;
     }
-    false
+    let (room, speech) = if leading {
+        let (speech, pause) = edge.split_at(edge.len() - PAUSE);
+        (&pause[..ROOM * FRAME], speech)
+    } else {
+        let (pause, speech) = edge.split_at(PAUSE);
+        (&pause[PAUSE - ROOM * FRAME..], speech)
+    };
+    let mut levels: [f32; ROOM] = std::array::from_fn(|i| rms(&room[i * FRAME..][..FRAME]));
+    let threshold = quiet_threshold(lower_quartile(&mut levels));
+    // A 250 ms preview tick can land halfway through a 20 ms frame.
+    [0, FRAME / 2].into_iter().any(|offset| {
+        sustained(
+            speech[offset..]
+                .chunks(FRAME)
+                .map(|frame| rms(frame) >= threshold && correlated(frame)),
+        )
+    })
+}
+
+// A sudden rise in broadband noise after a quiet pause can also clear the
+// level threshold. Require adjacent samples to vary less than the signal
+// itself. This extra check only governs the fallback for a proposed cut.
+fn correlated(frame: &[i16]) -> bool {
+    let mut energy = 0i64;
+    let mut changes = 0i64;
+    for pair in frame.windows(2) {
+        let sample = i64::from(pair[1]);
+        energy += sample * sample;
+        changes += (sample - i64::from(pair[0])).pow(2);
+    }
+    changes < energy
 }
 
 /// Whether `audio` holds nothing but quiet from sample `from` to its end,
@@ -418,6 +466,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn speech_beyond_a_pause_requires_a_sustained_rise_above_room_noise() {
+        let pause = vec![40; MIN_PAUSE_FRAMES * FRAME];
+        let beyond = |tail: &[i16]| {
+            let mut input = [pause.as_slice(), tail].concat();
+            let found = speech_beyond_pause(&input, false);
+            input.reverse();
+            assert_eq!(found, speech_beyond_pause(&input, true));
+            found
+        };
+        assert!(!beyond(&[]));
+        assert!(!beyond(&vec![40; 3 * QUIET_WINDOW * FRAME]));
+        let mut click = vec![40; QUIET_WINDOW * FRAME];
+        click[..2 * FRAME].fill(300);
+        assert!(!beyond(&click));
+        let noise: Vec<_> = (0..6400)
+            .map(|i| if i % 2 == 0 { 300 } else { -300 })
+            .collect();
+        assert!(!beyond(&noise));
+        let voice: Vec<_> = (0..7 * FRAME)
+            .map(|i| if i % 40 < 20 { 300 } else { -300 })
+            .collect();
+        assert!(beyond(&voice));
     }
 
     #[test]
