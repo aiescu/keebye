@@ -247,6 +247,16 @@ test("the app hears of a pane that got the keyboard while its program was still 
   expect(calls("terminals_focus").at(-1)).toEqual({ id: "t1" });
 });
 
+test("a paste the app does not take is reported instead of lost", async () => {
+  app.add();
+  await start();
+  app.refuse.terminals_input = "This text is too long for a terminal.";
+  made[0].type!("x");
+  await settle(50);
+  expect($("#term-notice").hidden).toBe(false);
+  expect($("#term-notice-text").textContent).toBe("This text is too long for a terminal.");
+});
+
 test("Cmd and Shift with an arrow moves between panes, and F6 leads out of a terminal", async () => {
   for (let i = 0; i < 4; i++) app.add();
   await start();

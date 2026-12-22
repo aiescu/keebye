@@ -47,7 +47,7 @@ export class Pane {
   private readonly closeButton = iconButton("close", "Close terminal");
   private asking: HTMLElement | null = null;
   private ended: HTMLElement | null = null;
-  private readonly input = inTurn<string>(data => this.call(id => calls.input(id, data)), (a, b) => a + b);
+  private readonly input = inTurn<string>(data => this.call(id => calls.input(id, data)).catch(error => { if (this.terminal?.running) this.owner.failed(error); }), (a, b) => a + b);
   private readonly resize = inTurn<Size>(size => this.call(id => calls.resize(id, size)), (_, last) => last);
 
   constructor(readonly agent: Agent, name: string, look: Look, private readonly owner: PaneOwner) {
