@@ -136,3 +136,16 @@ test("every dialog of the dashboard has the same corners, shadow and backdrop", 
     for (const name of ["#dictation-check {", ".modal-card {"]) expect(rule(css, name)).toContain(look);
   }
 });
+test("small texts on a coloured ground stay readable", () => {
+  const css = read("settings.css");
+  expect(rule(css, ".search-where {")).toContain("color: var(--muted)");
+  expect(Number(/var\(--success\) (\d+)%/.exec(rule(css, ".diff-add {"))![1])).toBeLessThanOrEqual(6);
+});
+test("the buttons in a card have one height and round ends", () => {
+  const css = read("settings.css");
+  expect(rule(css, "button.pill-button, .set-row button.primary {")).toContain("min-height: 30px");
+  for (const name of ["button.pill-button,", "#easy-save", "#easy-cancel"]) expect(rule(css, name)).toContain("border-radius: 999px");
+});
+test("the frame round a focused line of the dictionary has round corners", () => {
+  expect(/#dict-try summary \{([^}]*)\}/.exec(read("settings.css"))![1]).toContain("border-radius: var(--radius-sm)");
+});

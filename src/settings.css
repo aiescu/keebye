@@ -440,7 +440,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 #dict-try { padding-inline: 16px; }
 #dict-try[open] { padding-bottom: 12px; }
 #dict-try summary {
-  display: flex; align-items: center; gap: 8px; min-height: 34px;
+  display: flex; align-items: center; gap: 8px; min-height: 34px; border-radius: var(--radius-sm);
   cursor: pointer; list-style: none; color: var(--accent); font-size: 13px; font-weight: 600;
 }
 #dict-try summary::-webkit-details-marker { display: none; }
