@@ -229,14 +229,20 @@ function drawBar(): void {
   const waiting = needy(), button = el<HTMLButtonElement>("term-needs");
   const words = statuses().length ? summary(statuses()) : panes.length ? (panes.length === 1 ? "1 terminal" : panes.length + " terminals") : "";
   write(el("term-summary"), words);
+  const held = document.activeElement === button;
   button.hidden = !waiting.length;
   write(button, waiting.length === 1 ? "1 needs you" : waiting.length + " need you");
   el("send-open").hidden = panes.filter(pane => pane.agent !== "shell").length < 2;
   const full = panes.length >= MOST;
   el<HTMLButtonElement>("new-open").disabled = full;
   hover(el("new-open"), full ? `${MOST} terminals are open, which is the most at once` : `Open Claude Code, Codex or a shell (${keys("T")})`);
+  // Not into the terminal: a Return meant for the button would send what stands in its prompt.
+  if (held && button.hidden) barStart().focus();
   drawEmpty();
 }
+
+/** Where the keyboard enters the bar. With nine terminals open there is no new one to open. */
+const barStart = () => ["new-open", "send-open", "window-close"].map(id => el<HTMLButtonElement>(id)).find(button => !button.disabled && !button.hidden)!;
 
 /** From one pane that waits for an answer to the next. */
 function nextNeedy(): void {
@@ -513,9 +519,7 @@ function move(direction: Direction): void {
 
 /** Terminal, its header, the bar, and back: the way out for someone without a mouse, since Tab belongs to the program. */
 function cycle(back: boolean): void {
-  // With nine terminals open there is no new one to open.
-  const bar = ["new-open", "send-open", "window-close"].map(id => el<HTMLButtonElement>(id)).find(button => !button.disabled && !button.hidden)!;
-  const stops = [() => current?.focus(), () => current?.focusHeader(), () => bar.focus()];
+  const stops = [() => current?.focus(), () => current?.focusHeader(), () => barStart().focus()];
   const at = el("term-bar").contains(document.activeElement) ? 2 : current?.view.focused ? 0 : current?.root.contains(document.activeElement) ? 1 : 2;
   stops[(at + (back ? 2 : 1)) % 3]();
 }

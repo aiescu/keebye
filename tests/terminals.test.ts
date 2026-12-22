@@ -229,6 +229,25 @@ test("the header says who needs a person, and the bar leads there", async () => 
   expect($("#term-needs").hidden).toBe(true);
 });
 
+test("the keyboard stays in the bar when the last one that needed a person goes on", async () => {
+  app.add();
+  app.add();
+  await start();
+  app.phase("t2", { state: "needsYou" });
+  await settle();
+  $("#term-needs").focus();
+  app.phase("t2", { state: "off" });
+  await settle();
+  expect(document.activeElement).toBe($("#new-open"));
+  // Someone who is elsewhere stays there.
+  app.phase("t2", { state: "needsYou" });
+  await settle();
+  made[0].area.focus();
+  app.phase("t2", { state: "off" });
+  await settle();
+  expect(document.activeElement).toBe(made[0].area);
+});
+
 test("output that goes on counts as work, and quiet after it as finished", async () => {
   app.add();
   await start();
