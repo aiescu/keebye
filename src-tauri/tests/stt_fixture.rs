@@ -34,6 +34,9 @@ fn transcribe_fixture(variable: &str, precision: Precision) {
     let ro = romanian();
     let text = eng.transcribe(&ro).expect("transcribe Romanian");
     check_romanian(&text);
+    // A previous Windows CPU run returned an empty first result on the
+    // December export. Check both cold and warm runs after switching language.
+    check_parakeet(&mut eng, &samples);
 }
 
 #[test]

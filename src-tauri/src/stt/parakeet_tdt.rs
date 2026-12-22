@@ -1,7 +1,7 @@
 //! Parakeet-TDT v3 on ONNX Runtime with duration-following greedy decoding.
 //!
 //! The three ONNX graphs are the ones transcribe-rs loads. The default CPU
-//! path on Apple silicon schedules them separately. Other builds, including
+//! path on Apple silicon and Windows schedules them separately. Other builds, including
 //! `accel`, retain the transcribe-rs session builder. See [`super::tdt`] for
 //! the decoding rules.
 //!
@@ -44,8 +44,10 @@ impl Graph {
         let shared = super::shared_cpu_pool();
         if !int8
             || !cfg!(all(
-                target_os = "macos",
-                target_arch = "aarch64",
+                any(
+                    all(target_os = "macos", target_arch = "aarch64"),
+                    all(target_os = "windows", target_arch = "x86_64")
+                ),
                 not(feature = "accel")
             ))
         {
