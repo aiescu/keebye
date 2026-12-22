@@ -91,6 +91,8 @@ pub struct ActivityRow {
 /// process; contention is negligible and this keeps `Db` `Send + Sync`).
 pub struct Db {
     conn: Mutex<Connection>,
+    /// Whether the file is encrypted.
+    keyed: bool,
 }
 
 impl Db {
@@ -131,6 +133,7 @@ impl Db {
         })?;
         let db = Db {
             conn: Mutex::new(conn),
+            keyed: key.is_some(),
         };
         db.prune()?;
         tidy_log(&db.lock());
@@ -254,6 +257,13 @@ impl Db {
             "DELETE FROM dictations WHERE id = ?1",
             rusqlite::params![id],
         )?;
+        if !self.keyed {
+            // The text can have a second copy, from when SQLite moved its row
+            // to another page. Only a rebuilt file is certain to have none.
+            if let Err(e) = conn.execute("VACUUM", []) {
+                eprintln!("keebye: could not rebuild the history file ({e})");
+            }
+        }
         empty_log(&conn)
     }
 
@@ -478,6 +488,7 @@ mod tests {
         migrate(&conn).expect("migrate");
         Db {
             conn: Mutex::new(conn),
+            keyed: false,
         }
     }
 
@@ -884,6 +895,31 @@ mod tests {
         // The store is still usable.
         db.record(&sample("next one")).unwrap();
         assert_eq!(db.list(10, 0).unwrap().len(), 1);
+    }
+
+    /// SQLite can leave a copy of a row behind when it moves rows to other
+    /// pages, so this history has the lengths and the order that did it.
+    #[test]
+    fn deleted_text_leaves_no_copy_between_the_remaining_rows() {
+        let path = tmp_db("moved_rows");
+        let db = Db::open(&path).unwrap();
+        let mark = |id: i64| format!("<{id:02}>");
+        for (id, letters) in (1..).zip([
+            679, 690, 789, 239, 592, 85, 441, 342, 41, 931, 419, 663, 449, 691, 653, 713,
+        ]) {
+            let text = &mark(id).repeat(letters / 4 + 1)[..letters];
+            assert_eq!(db.record(&sample(text)).unwrap(), id);
+        }
+        let mut deleted = Vec::new();
+        for id in [12, 5, 8, 15, 4, 16, 7, 9, 11, 14] {
+            db.delete(id).unwrap();
+            deleted.push(mark(id));
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            let left: Vec<_> = deleted.iter().filter(|m| text.contains(*m)).collect();
+            assert!(left.is_empty(), "still readable: {left:?}");
+        }
+        assert_eq!(db.list(20, 0).unwrap().len(), 6);
     }
 
     #[test]
