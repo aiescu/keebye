@@ -145,26 +145,30 @@ fn quiet_threshold(room: f32) -> f32 {
     (3.5 * room).max(crate::gain::SILENCE_FLOOR)
 }
 
-// One bit per recent frame. Count the same seven active frames out of
-// twenty whether the levels were cached or are being checked on demand.
+// One bit per recent frame, whether the levels were cached or measured now.
+fn push_frame(window: &mut u32, active: bool) {
+    *window = ((*window << 1) | u32::from(active)) & ((1 << QUIET_WINDOW) - 1);
+}
+
 fn sustained(mut frames: impl Iterator<Item = bool>) -> bool {
     let mut recent = 0u32;
     frames.any(|active| {
-        recent = ((recent << 1) | u32::from(active)) & ((1 << QUIET_WINDOW) - 1);
+        push_frame(&mut recent, active);
         recent.count_ones() >= MIN_FRAMES as u32
     })
 }
 
-/// Check the quiet audio beyond the last voiced frame (or before the first
-/// when leading). A soft correction may fill the entire proposed discard.
-/// Estimate room level from the 200 ms of the pause next to the correction
-/// instead of letting the correction set its own threshold.
-pub fn speech_beyond_pause(edge: &[i16], leading: bool) -> bool {
+/// How much of an unvoiced edge may be discarded, in samples from its
+/// outside end, when another phrase is found across a pause. The input
+/// includes the entire pause. The caller also keeps its normal margin.
+pub fn speech_beyond_pause(edge: &[i16], leading: bool) -> Option<usize> {
     const PAUSE: usize = MIN_PAUSE_FRAMES * FRAME;
     const ROOM: usize = QUIET_WINDOW / 2;
     if edge.len() < PAUSE + MIN_FRAMES * FRAME {
-        return false;
+        return None;
     }
+    // A resumed word can fill the proposed discard. Sample the 200 ms
+    // of the pause next to that word so it cannot set its own threshold.
     let (room, speech) = if leading {
         let (speech, pause) = edge.split_at(edge.len() - PAUSE);
         (&pause[..ROOM * FRAME], speech)
@@ -174,28 +178,95 @@ pub fn speech_beyond_pause(edge: &[i16], leading: bool) -> bool {
     };
     let mut levels: [f32; ROOM] = std::array::from_fn(|i| rms(&room[i * FRAME..][..FRAME]));
     let threshold = quiet_threshold(lower_quartile(&mut levels));
-    // A 250 ms preview tick can land halfway through a 20 ms frame.
-    [0, FRAME / 2].into_iter().any(|offset| {
-        sustained(
-            speech[offset..]
-                .chunks(FRAME)
-                .map(|frame| rms(frame) >= threshold && correlated(frame)),
-        )
+    let strong = speech_offset(speech, leading, threshold)?;
+    if strong <= PAUSE {
+        return Some(0);
+    }
+
+    // Keep softer voiced endings too, plus a pause for final consonants.
+    // If even one frame rises above the remaining background, preserve
+    // that side conservatively. Only shorten a steady remainder.
+    let skip = speech_offset(speech, leading, crate::gain::SILENCE_FLOOR)?.saturating_sub(PAUSE);
+    if skip < QUIET_WINDOW * FRAME {
+        return Some(0);
+    }
+    let rest = if leading {
+        &speech[..skip]
+    } else {
+        &speech[speech.len() - skip..]
+    };
+    let mut residual: Vec<_> = rest.chunks(FRAME).map(rms).collect();
+    let threshold = quiet_threshold(lower_quartile(&mut residual));
+    Some(if residual.iter().any(|&v| v >= threshold) {
+        0
+    } else {
+        skip
     })
 }
 
-// A sudden rise in broadband noise after a quiet pause can also clear the
-// level threshold. Require adjacent samples to vary less than the signal
-// itself. This extra check only governs the fallback for a proposed cut.
-fn correlated(frame: &[i16]) -> bool {
-    let mut energy = 0i64;
-    let mut changes = 0i64;
-    for pair in frame.windows(2) {
-        let sample = i64::from(pair[1]);
-        energy += sample * sample;
-        changes += (sample - i64::from(pair[0])).pow(2);
+fn speech_offset(speech: &[i16], leading: bool, threshold: f32) -> Option<usize> {
+    // A 250 ms preview tick can land halfway through a 20 ms frame.
+    [0, FRAME / 2]
+        .into_iter()
+        .filter_map(|offset| {
+            let mut frames = speech[offset..].chunks(FRAME).enumerate();
+            let mut active = 0;
+            let mut periodic = 0;
+            // Start at the outside and keep the outermost supported frame.
+            while let Some((i, frame)) = if leading {
+                frames.next()
+            } else {
+                frames.next_back()
+            } {
+                let loud = rms(frame) >= threshold;
+                push_frame(&mut active, loud);
+                push_frame(&mut periodic, loud && repeats(frame));
+                // Noise can also rise for 140 ms. Look for a recurring
+                // waveform in a majority of the seven required frames.
+                if active.count_ones() >= MIN_FRAMES as u32
+                    && periodic.count_ones() >= MIN_FRAMES.div_ceil(2) as u32
+                {
+                    let age = periodic.ilog2() as usize;
+                    return Some(if leading {
+                        offset + (i - age) * FRAME
+                    } else {
+                        speech.len().saturating_sub(offset + (i + age + 1) * FRAME)
+                    });
+                }
+            }
+            None
+        })
+        .min()
+}
+
+// After removing the mean, require negative correlation followed by a
+// repeat whose difference energy is below the average signal energy.
+// Compare at least half a frame, pooling four samples to bound the work.
+fn repeats(frame: &[i16]) -> bool {
+    let mut x = [0i64; FRAME / 4];
+    if frame.len() != FRAME {
+        return false;
     }
-    changes < energy
+    let mean = frame.iter().map(|&s| i64::from(s)).sum::<i64>() / x.len() as i64;
+    for (n, p) in frame.chunks_exact(4).enumerate() {
+        x[n] = p.iter().map(|&s| i64::from(s)).sum::<i64>() - mean;
+    }
+    let mut crossed = false;
+    for lag in 1..=x.len() / 2 {
+        let mut power = 0;
+        let mut cross = 0;
+        for i in lag..x.len() {
+            let a = x[i];
+            let b = x[i - lag];
+            power += a * a + b * b;
+            cross += a * b;
+        }
+        crossed |= cross < 0;
+        if crossed && 4 * cross > power {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether `audio` holds nothing but quiet from sample `from` to its end,
@@ -473,9 +544,9 @@ mod tests {
         let pause = vec![40; MIN_PAUSE_FRAMES * FRAME];
         let beyond = |tail: &[i16]| {
             let mut input = [pause.as_slice(), tail].concat();
-            let found = speech_beyond_pause(&input, false);
+            let found = speech_beyond_pause(&input, false).is_some();
             input.reverse();
-            assert_eq!(found, speech_beyond_pause(&input, true));
+            assert_eq!(found, speech_beyond_pause(&input, true).is_some());
             found
         };
         assert!(!beyond(&[]));
@@ -487,6 +558,7 @@ mod tests {
             .map(|i| if i % 2 == 0 { 300 } else { -300 })
             .collect();
         assert!(!beyond(&noise));
+        assert!(!beyond(&[300; 6400]));
         let voice: Vec<_> = (0..7 * FRAME)
             .map(|i| if i % 40 < 20 { 300 } else { -300 })
             .collect();
