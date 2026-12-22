@@ -790,6 +790,34 @@ fn autonomous_mode_sends_the_prompt_as_often_as_asked() {
     assert!(!desk.terminals.need_computer(&Moment::now()));
 }
 
+#[test]
+fn continue_now_gets_past_the_menu_at_the_limit() {
+    let desk = Desk::new();
+    let menu = "printf \"● You've hit your limit · resets 3pm\\r\\n\\r\\nWhat do you want to do?\\r\\n❯ 1. Stop and wait for limit to reset\\r\\n  2. Upgrade your plan\\r\\nEnter to confirm · Esc to cancel\"";
+    let code = agent(&format!(
+        "prompt; {menu}; (stty raw -echo; dd bs=1 count=1 2>/dev/null | od -An -c); stty sane; printf '\\033[2J\\033[H'; prompt"
+    ));
+    let id = desk.open(Agent::Claude, &code, None).unwrap();
+    desk.live(&id).set_plan(Plan {
+        keep_going: true,
+        repeat: None,
+    });
+    desk.until_text(&id, "❯");
+    let morning = MIDNIGHT + 9 * HOUR;
+    desk.look_at(morning, 2);
+    desk.live(&id).input("start\r".into()).unwrap();
+    desk.until_seen(&id, morning, "Esc to cancel");
+    desk.look_at(morning, 8);
+    assert!(matches!(desk.view(&id).phase, Phase::Waiting { .. }));
+    // Any other prompt would answer the menu.
+    assert!(!desk.live(&id).say("something else"));
+    assert!(desk.live(&id).say(CONTINUE));
+    let sent = desk.wait_for(&id, morning + 20, "took:Continue");
+    assert!(sent < morning + 5 * 60, "{}", sent - morning);
+    assert!(desk.text(&id).contains("033"));
+    assert_eq!(desk.log(&id), [Event::Limit, Event::Continued]);
+}
+
 const ALLOW: &str =
     "printf 'Do you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n\\r\\nEsc to cancel'";
 /// Waits for one key.

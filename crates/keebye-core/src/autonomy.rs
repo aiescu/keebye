@@ -138,6 +138,8 @@ struct Wait {
     escaped: bool,
     /// The person typed since then.
     typed: bool,
+    /// The person does not want to wait any longer.
+    now: bool,
 }
 
 /// Autonomous mode for one terminal.
@@ -240,6 +242,19 @@ impl Autonomy {
     /// How many prompts Keebye sent on its own under this plan.
     pub fn sent(&self) -> u32 {
         self.sent
+    }
+
+    /// The person does not want to wait for the reset any longer: the next
+    /// looks close the menu of the limit and continue. `false` when nothing
+    /// waits.
+    pub fn continue_now(&mut self) -> bool {
+        let waits = matches!(self.phase, Phase::Waiting { .. });
+        let Some(wait) = self.wait.as_mut().filter(|_| waits) else {
+            return false;
+        };
+        wait.now = true;
+        self.forget_limits();
+        true
     }
 
     /// The program in the terminal ended.
@@ -463,6 +478,7 @@ impl Autonomy {
             since: self.time,
             escaped: false,
             typed: seen.drafting,
+            now: false,
         });
         true
     }
@@ -494,6 +510,9 @@ impl Autonomy {
     }
 
     fn is_due(&self, wait: &Wait, seen: &Seen) -> bool {
+        if wait.now {
+            return true;
+        }
         let patience = if wait.automatic {
             AFTER_ITS_OWN_RESET
         } else {
@@ -2253,6 +2272,28 @@ mod tests {
         terminal.menu = Some(LIMIT_MENU);
         terminal.pass(DAY);
         assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+    }
+
+    #[test]
+    fn a_person_who_does_not_want_to_wait_gets_past_the_menu_at_once() {
+        let mut terminal = Terminal::new(keep_going());
+        assert!(!terminal.autonomy.continue_now());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.menu = Some(LIMIT_MENU);
+        terminal.pass(600);
+        assert!(terminal.autonomy.continue_now());
+        assert_eq!(terminal.wait(1), Act::Press("\x1b"));
+        terminal.menu = None;
+        terminal.quiet_ms = 0;
+        assert_eq!(terminal.next_act(), (5, say(CONTINUE)));
+        assert!(!terminal.autonomy.continue_now());
+        // The next limit waits for its own reset again.
+        terminal.work(CONTINUE, 60);
+        terminal.limit(THREE);
+        terminal.pass(600);
+        let until = Some(at_three());
+        assert_eq!(terminal.autonomy.phase(), &Phase::Waiting { until });
     }
 
     #[test]

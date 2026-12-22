@@ -449,10 +449,21 @@ impl Live {
         let agent = self.about.agent;
         let open = agent == Agent::Shell
             || takes_prompt(agent, &state.screen.text()) && !state.asks(agent, &Moment::now());
-        if !open || state.unsent.is_some() || state.typing.drafting() {
+        if state.unsent.is_some() || state.typing.drafting() {
             return false;
         }
         let prompt = keys::prompt(text);
+        if !open {
+            // The agent's own menu at its limit is open. Autonomous mode knows
+            // how to close it.
+            let goes_on = prompt == CONTINUE && state.running && state.autonomy.continue_now();
+            if goes_on {
+                state.look_at = Some(Instant::now());
+                drop(state);
+                self.clock.wake();
+            }
+            return goes_on;
+        }
         let pasted = keys::paste(&prompt, state.bracketed);
         let sent = state
             .program()
