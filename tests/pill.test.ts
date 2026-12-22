@@ -77,7 +77,92 @@ test('a preview arriving outside a recording is dropped, and an empty one clears
 
 const pill = () => document.getElementById('pill') as HTMLElement;
 const label = () => pill().querySelector('.label')?.textContent;
-const state = (payload: string) => events['pill-state']({ payload });
+const state = (payload: unknown) => events['pill-state']({ payload });
+const announcement = () => document.getElementById('pill-status')!;
+
+test.each([
+  ['chatgpt', 'ChatGPT draft', /ChatGPT draft/],
+  ['claude', 'Claude draft', /Claude draft/],
+  ['task', 'Task for review', /coding task.*review/],
+  ['answer', 'Reply to agent', /reply.*agent/],
+  ['english', 'Translate to English', /translat.*English/],
+  ['factory', 'Factory draft', /Factory draft/],
+] as const)('recording for %s identifies the destination without reading the clock or transcript', async (destination, title, description) => {
+  await boot();
+  state({ state: 'recording', destination });
+  expect(label()).toBe(`${title} 0:00`);
+  const first = announcement().firstChild;
+  expect(announcement().textContent).toMatch(description);
+  expect(announcement().textContent).toContain('Press Escape to cancel');
+  events['live-preview']({ payload: { text: 'Private words' } });
+  await vi.advanceTimersByTimeAsync(2100);
+  state({ state: 'recording', destination });
+  expect(label()).toBe(`${title} 0:02`);
+  expect(announcement().firstChild).toBe(first);
+  expect(preview().textContent).toBe('Private words');
+  expect(announcement().textContent).not.toMatch(/Private|0:02/);
+  await vi.advanceTimersByTimeAsync(268_000);
+  expect(label()).toBe(`${title} 4:30 / 5:00`);
+  expect(announcement().textContent).toMatch(description);
+  expect(announcement().textContent).toContain('five minutes');
+  expect(announcement().textContent).toContain('Escape');
+  state({ state: 'transcribing', destination });
+  expect(label()).toBe('Transcribing…');
+  expect(preview().textContent).toBe('');
+  expect(vi.getTimerCount()).toBe(0);
+  state({ state: 'idle' });
+  state('recording');
+  expect(label()).toBe('Listening 0:00');
+});
+
+test('a late boot snapshot cannot replace a live destination and an error cannot leak it into the next gesture', async () => {
+  let resolve!: (value: unknown) => void;
+  const stale = new Promise(done => { resolve = done; });
+  ipc.invoke.mockImplementation(async command => command === 'pipeline_snapshot' ? stale
+    : command === 'effective_model_status' ? { status: 'ready' } : { available: true, reason: 'ready' });
+  await boot();
+  state({ state: 'recording', destination: 'chatgpt' });
+  resolve({ state: 'recording', destination: 'claude' });
+  await settle();
+  expect(label()).toBe('ChatGPT draft 0:00');
+  events['session-error']({ payload: { message: 'No sound detected' } });
+  state({ state: 'idle', destination: 'chatgpt' });
+  expect(label()).toBe('No sound detected');
+  state({ state: 'recording', destination: 'english' });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(label()).toBe('Translate to English 0:03');
+  state('idle');
+  state({ state: 'recording' });
+  expect(label()).toBe('Listening 0:00');
+  expect(announcement().textContent).toBe('Listening. Press Escape to cancel.');
+});
+
+test('a recording snapshot restores the caption across a temporary warning and releases it on idle', async () => {
+  ipc.invoke.mockImplementation(async cmd => cmd === 'pipeline_snapshot' ? { state: 'recording', destination: 'task' }
+    : cmd === 'effective_model_status' ? { status: 'ready' } : { available: true, reason: 'ready' });
+  await boot();
+  expect(label()).toBe('Task for review 0:00');
+  events['inject-refused']({ payload: { reason: 'Check the destination' } });
+  expect(label()).toContain('Check the destination');
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(label()).toBe('Task for review 0:03');
+  state({ state: 'idle' });
+  expect(label()).toBe('');
+  expect(announcement().textContent).toBe('Ready to dictate');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('only recognized native values may label a recording', async () => {
+  await boot();
+  state({ state: 'recording', destination: 'claude' });
+  for (const payload of [null, {}, { state: 'toString' }, 'unknown']) state(payload);
+  expect(label()).toBe('Claude draft 0:00');
+  for (const destination of ['__proto__', 'constructor', '<b>private</b>', ['claude'], null, undefined]) {
+    state({ state: 'recording', destination });
+    expect(label()).toBe('Listening 0:00');
+    expect(announcement().textContent).toBe('Listening. Press Escape to cancel.');
+  }
+});
 
 test('an error survives the return to idle but cannot cover the next dictation', async () => {
   await boot();

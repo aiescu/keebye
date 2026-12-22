@@ -162,6 +162,24 @@ test('the accessible status warns about routing without announcing an agent’s 
   expect(status.textContent).not.toContain('secret');
 });
 
+test('a pending question never selects the destination of a recording', async () => {
+  await boot();
+  const label = document.querySelector('#pill .label')!;
+  const status = document.getElementById('pill-status')!;
+  events['pill-state']({ payload: { state: 'recording', destination: 'claude' } });
+  await changeQuestion('Private question');
+  expect(label.textContent).toBe('Claude draft 0:00');
+  expect(status.textContent).toContain('Agent question open');
+  expect(status.textContent).not.toContain('Private');
+  events['pill-state']({ payload: 'idle' });
+  events['pill-state']({ payload: 'recording' });
+  expect(label.textContent).toBe('Listening 0:00');
+  events['pill-state']({ payload: { state: 'idle' } });
+  events['pill-state']({ payload: { state: 'recording', destination: 'answer' } });
+  expect(label.textContent).toBe('Reply to agent 0:00');
+  expect(status.textContent).toBe('Recording your reply to the agent. Press Escape to cancel.');
+});
+
 test('only a painted card inside the resized window can start the grace period', async () => {
   await boot();
   let top = -20;

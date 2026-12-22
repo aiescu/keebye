@@ -1085,14 +1085,29 @@ impl Answerer for AppAnswerer {
 /// [`Ui`] port: mirrors pill state and errors to the webview via events.
 struct AppUi {
     app: AppHandle,
-    phase: Arc<Mutex<&'static str>>,
+    phase: Arc<Mutex<PipelineSnapshot>>,
+}
+
+impl AppUi {
+    fn publish(&self, snapshot: PipelineSnapshot) {
+        *self.phase.lock().unwrap_or_else(|p| p.into_inner()) = snapshot;
+        let _ = self.app.emit("pill-state", snapshot);
+        emit_availability(&self.app);
+    }
 }
 
 impl Ui for AppUi {
     fn set_state(&mut self, state: PillState) {
-        *self.phase.lock().unwrap_or_else(|p| p.into_inner()) = pill_state_name(state);
-        let _ = self.app.emit("pill-state", pill_state_name(state));
-        emit_availability(&self.app);
+        self.publish(PipelineSnapshot::plain(pill_state_name(state)));
+    }
+
+    fn recording(&mut self, route: ask_rules::Destination) {
+        let state = self.app.state::<AppState>();
+        let snapshot = {
+            let settings = state.settings.lock().unwrap_or_else(|p| p.into_inner());
+            PipelineSnapshot::recording(route, &settings)
+        };
+        self.publish(snapshot);
     }
 
     fn error(&mut self, msg: &str) {
@@ -1408,7 +1423,7 @@ pub struct AppState {
     pub(crate) admission: Arc<Admission>,
     auth_ok: Arc<AtomicBool>,
     microphone_ok: AtomicBool,
-    phase: Arc<Mutex<&'static str>>,
+    phase: Arc<Mutex<PipelineSnapshot>>,
     /// The microphone gate the capture pipe accumulates under. The session
     /// worker opens it at a recording's start; the hotkey tap marks the
     /// moment the key comes up on it. From then the capture keeps at most a
@@ -2443,7 +2458,7 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
     let ring = Arc::new(Mutex::new(RingBuffer::with_default_capacity()));
     let dictation_enabled = Arc::new(AtomicBool::new(true));
     let admission = Arc::new(Admission::default());
-    let phase = Arc::new(Mutex::new("loading"));
+    let phase = Arc::new(Mutex::new(PipelineSnapshot::plain("loading")));
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerMsg>();
     let (level_tx, level_rx) = mpsc::channel::<f32>();
 
@@ -2638,7 +2653,7 @@ fn spawn_session_worker(
     cmd_rx: Receiver<WorkerMsg>,
     history: Option<Arc<Db>>,
     admission: Arc<Admission>,
-    phase: Arc<Mutex<&'static str>>,
+    phase: Arc<Mutex<PipelineSnapshot>>,
     ask_desk: Arc<ask::Desk>,
 ) {
     let build = thread::Builder::new()
@@ -3242,6 +3257,45 @@ mod premerge_state_tests {
         assert!(speech_engine(&selected, pro).is_err());
         selected.stt_engine = "parakeet_int8".into();
         assert!(speech_engine(&selected, pro).is_err());
+    }
+
+    #[test]
+    fn pill_follows_the_latched_route_and_never_replays_a_stale_destination() {
+        use ask_rules::Destination;
+        use settings::FactoryDestination;
+        let mut settings = Settings::default();
+        let plain = PipelineSnapshot::recording(Destination::Paste, &settings);
+        assert_eq!(
+            serde_json::to_value(plain).unwrap(),
+            serde_json::json!({"state": "recording"})
+        );
+        settings.translate_to_english = true;
+        assert_eq!(
+            PipelineSnapshot::recording(Destination::Paste, &settings).destination,
+            Some("english")
+        );
+        let answer = PipelineSnapshot::recording(Destination::Answer(QuestionId(42)), &settings);
+        assert_eq!(
+            serde_json::to_value(answer).unwrap(),
+            serde_json::json!({"state":"recording","destination":"answer"})
+        );
+        settings.factory_target = true;
+        for (target, label) in [
+            (FactoryDestination::ChatGpt, "chatgpt"),
+            (FactoryDestination::Claude, "claude"),
+            (FactoryDestination::Tasks, "task"),
+        ] {
+            settings.factory_destination = target;
+            let draft = PipelineSnapshot::recording(Destination::Factory, &settings);
+            assert_eq!(draft.reconcile("recording").destination, Some(label));
+            assert_eq!(draft.reconcile("idle"), PipelineSnapshot::plain("idle"));
+            assert_eq!(draft.reconcile("transcribing").destination, None);
+        }
+        let idle = PipelineSnapshot::plain("idle");
+        assert_eq!(
+            idle.reconcile("recording"),
+            PipelineSnapshot::plain("loading")
+        );
     }
 
     #[test]
@@ -4029,9 +4083,50 @@ pub struct DictationAvailability {
     pub available: bool,
     pub reason: AvailabilityReason,
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct PipelineSnapshot {
     pub state: &'static str,
+    // Only closed, non-identifying labels. Do not send question IDs,
+    // project paths, application data or recorded words to this indicator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination: Option<&'static str>,
+}
+
+impl PipelineSnapshot {
+    fn plain(state: &'static str) -> Self {
+        Self {
+            state,
+            destination: None,
+        }
+    }
+
+    fn recording(route: ask_rules::Destination, settings: &Settings) -> Self {
+        use ask_rules::Destination;
+        use settings::FactoryDestination;
+        let destination = match route {
+            Destination::Paste if settings.translate_to_english => Some("english"),
+            Destination::Paste => None,
+            Destination::Answer(_) => Some("answer"),
+            Destination::Factory if !settings.factory_target => Some("factory"),
+            Destination::Factory => Some(match settings.factory_destination {
+                FactoryDestination::ChatGpt => "chatgpt",
+                FactoryDestination::Claude => "claude",
+                FactoryDestination::Tasks => "task",
+            }),
+        };
+        Self {
+            state: "recording",
+            destination,
+        }
+    }
+
+    fn reconcile(self, admitted: &'static str) -> Self {
+        match (admitted, self.state) {
+            ("recording", "recording") | ("transcribing", "injecting" | "dispatching") => self,
+            ("recording", _) => Self::plain("loading"),
+            _ => Self::plain(admitted),
+        }
+    }
 }
 
 impl AppState {
@@ -4083,15 +4178,7 @@ pub async fn dictation_availability(app: AppHandle) -> DictationAvailability {
 pub fn pipeline_snapshot(state: tauri::State<'_, AppState>) -> PipelineSnapshot {
     let admitted = state.admission.state();
     let phase = *state.phase.lock().unwrap_or_else(|p| p.into_inner());
-    PipelineSnapshot {
-        state: if admitted == "transcribing" && matches!(phase, "injecting" | "dispatching") {
-            phase
-        } else if admitted == "recording" && phase != "recording" {
-            "loading"
-        } else {
-            admitted
-        },
-    }
+    phase.reconcile(admitted)
 }
 
 pub(crate) fn emit_availability(app: &AppHandle) {

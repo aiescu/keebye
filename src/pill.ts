@@ -12,8 +12,8 @@
 // then revert to the persistent resting state (never to hidden). Pure DOM + CSS.
 //
 // Event contract mirrored from app_state.rs:
-//   pill-state          : "idle" | "loading" | "recording" | "transcribing" | "injecting"
-//                         | "dispatching" | "updating"
+//   pill-state          : { state: PipelineState, destination?: Destination }
+//                         or a bare PipelineState from an older app
 //   audio-level         : number (f32, ~0.0..1.0)
 //   model-status        : { model: string, status: "ready" | "downloading" | "error", pct?, message? }
 //   model-progress      : { model: string, pct: number, bytes: number, total: number }
@@ -49,11 +49,36 @@ const preview = pill.querySelector(".preview") as HTMLElement;
 const PIPELINE_LABEL: Record<Exclude<PipelineState, "idle">, string> = {
   loading: "Preparing dictation…",
   updating: "Installing update…",
-  recording: "Listening. Press Escape to cancel.",
+  recording: "Listening.",
   transcribing: "Transcribing…",
   injecting: "Inserting…",
   dispatching: "Preparing your draft…",
 };
+
+// Only the session knows which gesture was accepted. Never infer a
+// destination from the settings, an open question, or the user's words.
+const CAPTIONS = {
+  chatgpt: { title: "ChatGPT draft", announcement: "Listening for a ChatGPT draft." },
+  claude: { title: "Claude draft", announcement: "Listening for a Claude draft." },
+  task: { title: "Task for review", announcement: "Listening for a coding task to review." },
+  answer: { title: "Reply to agent", announcement: "Recording your reply to the agent." },
+  english: { title: "Translate to English", announcement: "Listening for translation into English." },
+  factory: { title: "Factory draft", announcement: "Listening for a Factory draft." },
+};
+type Destination = keyof typeof CAPTIONS;
+interface PipelineSnapshot { state: PipelineState; destination?: Destination }
+type PipelinePayload = PipelineSnapshot | PipelineState;
+
+function readPipeline(value: PipelinePayload): PipelineSnapshot | undefined {
+  const next = typeof value === "string" ? { state: value } : value;
+  if (typeof next?.state !== "string" ||
+      (next.state !== "idle" && !Object.prototype.hasOwnProperty.call(PIPELINE_LABEL, next.state))) return;
+  return next;
+}
+
+const caption = document.createElement("span");
+caption.className = "recording-caption";
+const elapsed = document.createTextNode("");
 
 /** How long a transient message stays up before reverting to the live state. */
 const MESSAGE_MS = 2600;
@@ -61,6 +86,7 @@ const MESSAGE_MS = 2600;
 const RECORDING_LIMIT_SECONDS = 300;
 
 let pipeline: PipelineState = "idle";
+let destination: Destination | undefined;
 // Distinguish the initial status check from a failed model load.
 let model: ModelStatus | undefined;
 let cloudBlocked = false;
@@ -131,9 +157,14 @@ function updateClock(): void {
   const nearLimit = seconds >= RECORDING_LIMIT_SECONDS - 30;
   pill.classList.toggle("near-limit", nearLimit);
   const limit = nearLimit ? ` / ${clockText(RECORDING_LIMIT_SECONDS)}` : "";
-  label.textContent = `Listening ${clockText(seconds)}${limit}`;
-  const listening = nearLimit ? "Recording stops at five minutes. Press Escape to cancel." : PIPELINE_LABEL.recording;
-  announce(questionId === undefined ? listening : `Agent question open. ${listening}`);
+  const route = destination && CAPTIONS[destination];
+  if (label.lastChild !== elapsed) label.replaceChildren(caption, elapsed);
+  const title = route?.title ?? "Listening";
+  if (caption.textContent !== title) caption.textContent = title;
+  elapsed.data = ` ${clockText(seconds)}${limit}`;
+  const question = questionId !== undefined && destination !== "answer" ? "Agent question open. " : "";
+  const warning = nearLimit ? " Recording stops at five minutes." : "";
+  announce(question + (route?.announcement ?? PIPELINE_LABEL.recording) + warning + " Press Escape to cancel.");
 }
 
 /** Render the current persistent (non-message) state. */
@@ -212,7 +243,7 @@ function cancelPipelineRetry(): void {
 
 /** A new recording must always be visible, even just after a failed paste.
  * The idle event after an error, on the other hand, keeps its explanation. */
-function applyPipeline(state: PipelineState): void {
+function applyPipeline({ state, destination: target }: PipelineSnapshot): void {
   if (state === "recording" && pipeline !== "recording") {
     window.clearTimeout(messageTimer);
     messageTimer = undefined;
@@ -221,20 +252,25 @@ function applyPipeline(state: PipelineState): void {
   } else if (state !== "recording" && pipeline === "recording") {
     window.clearInterval(recordingTimer);
     recordingTimer = undefined;
+    pill.classList.remove("near-limit");
     preview.textContent = "";
     clearMeter();
   }
   pipeline = state;
+  destination = state === "recording" && typeof target === "string" &&
+    Object.prototype.hasOwnProperty.call(CAPTIONS, target) ? target : undefined;
   pill.dataset.state = state;
   pipelineQueryFailed = false;
   refresh();
 }
 
-const pipelineListening = listenWithRecovery<PipelineState>("pill-state", (event) => {
+const pipelineListening = listenWithRecovery<PipelinePayload>("pill-state", (event) => {
+  const next = readPipeline(event.payload);
+  if (!next) return;
   ++pipelineGeneration;
   cancelPipelineRetry();
-  liveDictation = event.payload !== "idle" && event.payload !== "loading" && event.payload !== "updating";
-  applyPipeline(event.payload);
+  liveDictation = next.state !== "idle" && next.state !== "loading" && next.state !== "updating";
+  applyPipeline(next);
 });
 
 // The words heard so far, while recording only. Plain text: a transcript is
@@ -255,11 +291,12 @@ async function queryPipeline(attempt = 0): Promise<void> {
     // Register the event listener before querying so no live transition is lost.
     await pipelineListening;
     if (generation !== pipelineGeneration) return;
-    const snapshot = await invoke<{ state: PipelineState }>("pipeline_snapshot");
+    const snapshot = readPipeline(await invoke<PipelinePayload>("pipeline_snapshot"));
     // An active snapshot without a listener could strand the pill on
     // Listening forever. Recovery takes a fresh snapshot after it connects.
     if (generation !== pipelineGeneration || failedListeners.has("pill-state")) return;
-    applyPipeline(snapshot.state);
+    if (!snapshot) throw new Error("Unrecognized dictation state");
+    applyPipeline(snapshot);
   } catch {
     if (generation !== pipelineGeneration) return;
     if (attempt < RETRY_DELAYS.length) {

@@ -260,6 +260,11 @@ impl Answerer for NoAnswerer {
 /// Drives the pill/overlay UI.
 pub trait Ui {
     fn set_state(&mut self, s: PillState);
+    /// The actual destination was latched when this recording was accepted.
+    /// A pending question or a modifier pressed later cannot change it.
+    fn recording(&mut self, _destination: Destination) {
+        self.set_state(PillState::Recording);
+    }
     fn error(&mut self, msg: &str);
     /// A brief confirmation such as "Review your draft in Keebye".
     fn notice(&mut self, _msg: &str) {}
@@ -644,7 +649,11 @@ where
                 self.answerer.release(question);
             }
         }
-        self.ui.set_state(s);
+        if s == PillState::Recording {
+            self.ui.recording(self.destination);
+        } else {
+            self.ui.set_state(s);
+        }
     }
 
     fn on_start(&mut self, gesture: Gesture) {
@@ -1055,11 +1064,16 @@ mod tests {
     #[derive(Default)]
     struct FakeUi {
         states: Vec<PillState>,
+        routes: Vec<Destination>,
         errors: Vec<String>,
         notices: Vec<String>,
         previews: Vec<String>,
     }
     impl Ui for FakeUi {
+        fn recording(&mut self, destination: Destination) {
+            self.routes.push(destination);
+            self.set_state(PillState::Recording);
+        }
         fn set_state(&mut self, s: PillState) {
             self.states.push(s);
         }
@@ -2085,6 +2099,36 @@ mod tests {
         assert_eq!(s.recorder.start_calls, 1);
         assert_eq!(s.state(), PillState::Recording);
         assert_eq!(s.ui.states, vec![PillState::Recording]);
+        assert_eq!(s.ui.routes, [Destination::Paste]);
+    }
+
+    #[test]
+    fn recording_reports_the_selected_recipient_even_with_a_pending_question() {
+        struct Waiting;
+        impl Answerer for Waiting {
+            fn pending(&mut self) -> Option<ask::Pending> {
+                Some(ask::Pending {
+                    id: QuestionId(7),
+                    since_ms: 0,
+                })
+            }
+            fn now_ms(&mut self) -> u64 {
+                60_000
+            }
+            fn answer(&mut self, _: QuestionId, _: &str, _: bool) -> Result<String, String> {
+                unreachable!()
+            }
+        }
+        for (gesture, expected) in [
+            (Gesture::SendToFactory, Destination::Factory),
+            (Gesture::Dictate, Destination::Answer(QuestionId(7))),
+        ] {
+            let mut s = session(loud(3), FakeStt::ok(""), false, vec![]).with_answerer(Waiting);
+            s.handle_for(Cmd::StartRecording, gesture);
+            assert_eq!(s.ui.routes, [expected]);
+            s.handle(Cmd::Cancel);
+            assert_eq!(s.ui.states, [PillState::Recording, PillState::Idle]);
+        }
     }
 
     #[test]
