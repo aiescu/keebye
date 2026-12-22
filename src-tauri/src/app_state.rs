@@ -315,6 +315,8 @@ struct AppRecorder {
     gate: Arc<MicGate>,
     /// One worker from the first press, including while its device is opening.
     warm: Option<audio::PressCapture>,
+    /// Effective recognizer at key-down, including the Free fallback.
+    timed_words: bool,
     history_enabled_at_start: bool,
     loss_events_at_start: u64,
     /// When the gate was opened for the recording in flight.
@@ -354,6 +356,7 @@ impl AppRecorder {
 
     fn start_checked(&mut self) -> anyhow::Result<()> {
         self.opened_at = None;
+        self.timed_words = false;
         self.history_enabled_at_start = false;
         self.prepare_ring();
         if !self.gate.is_armed() {
@@ -397,6 +400,7 @@ impl AppRecorder {
                 .models
                 .check_before_recording(kind, model_status_for_kind)
                 .map_err(anyhow::Error::msg)?;
+            self.timed_words = supports_timed_words(kind);
         }
         if !self.gate.is_armed() {
             return Ok(());
@@ -449,7 +453,15 @@ impl AppRecorder {
     }
 }
 
+fn supports_timed_words(kind: SttEngineKind) -> bool {
+    matches!(kind, SttEngineKind::Parakeet(_))
+}
+
 impl Recorder for AppRecorder {
+    fn supports_live_parts(&self) -> bool {
+        self.timed_words
+    }
+
     fn start(&mut self) -> anyhow::Result<()> {
         let result = self.start_checked();
         if result.is_err() {
@@ -680,7 +692,7 @@ impl AppStt {
         let (auto_gain, kind, source) = {
             let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
             let kind = speech_engine(&settings, caps).map_err(anyhow::Error::msg)?;
-            if !matches!(kind, SttEngineKind::Parakeet(_)) {
+            if !supports_timed_words(kind) {
                 return Ok(None);
             }
             (
@@ -2825,6 +2837,7 @@ fn spawn_session_worker(
                 level_tx,
                 gate: mic_gate,
                 warm: None,
+                timed_words: false,
                 history_enabled_at_start: false,
                 loss_events_at_start: 0,
                 opened_at: None,
@@ -2864,12 +2877,10 @@ fn spawn_session_worker(
                 .with_answerer(answerer);
             admission.release();
             emit_availability(&app);
-            // While a recording is in flight the wait is bounded, and
-            // each quiet interval lets the session transcribe the sentences
-            // finished so far (`Session::tick`), so release only waits for the
-            // last one or two.
+            // Only wake for timed recognition or to hide an existing
+            // preview. Other engines consume the final capture at release.
             loop {
-                let msg = if session.state() == PillState::Recording {
+                let msg = if session.needs_tick() {
                     match cmd_rx.recv_timeout(LIVE_PART_INTERVAL) {
                         Ok(msg) => msg,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -3649,6 +3660,36 @@ mod premerge_state_tests {
         english.prepare_speech_change(&fixed).unwrap();
         assert!(!english.translate_to_english);
         assert!(should_prepare_model(&fixed, &english, pro));
+    }
+
+    #[test]
+    fn live_audio_scans_follow_the_effective_recognizer_even_with_previews_hidden() {
+        let pro = Capabilities::for_status(Some("pro"));
+        let free = Capabilities::default();
+        for name in [
+            "parakeet_int8",
+            "parakeet_int8_202612",
+            "parakeet_fp32",
+            "canary",
+            "canary_202612",
+        ] {
+            let selected = Settings {
+                stt_engine: name.into(),
+                stt_language: "ro".into(),
+                translate_to_english: false,
+                live_preview: false,
+                ..Settings::default()
+            };
+            assert_eq!(
+                supports_timed_words(speech_engine(&selected, pro).unwrap()),
+                name.starts_with("parakeet")
+            );
+            assert!(supports_timed_words(
+                speech_engine(&selected, free).unwrap()
+            ));
+        }
+        assert!(!supports_timed_words(SttEngineKind::Native));
+        assert!(!supports_timed_words(SttEngineKind::Cloud));
     }
 
     #[test]
