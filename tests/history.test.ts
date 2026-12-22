@@ -217,6 +217,37 @@ test('a double-click on Delete removes only the dictation that was clicked', asy
   expect(rows.map(row => row.id)).toEqual([2, 3]);
 });
 
+test('a deletion that could not clean the file says so and shows what is left', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  let rows = [1, 2].map(id => ({ id, created_at: 1700000000000, text: `Note ${id}`, engine: 'parakeet' }));
+  let cleaned = false;
+  invoke.mockReset().mockImplementation(async (command: string, args: { id: number }) => {
+    if (command === 'history_list') return rows;
+    rows = command === 'history_delete' ? rows.filter(row => row.id !== args.id) : [];
+    return cleaned;
+  });
+  await import('../src/history');
+  const buttons = () => document.querySelectorAll<HTMLButtonElement>('#list .danger');
+  const status = document.querySelector<HTMLElement>('#status')!;
+  const clear = document.querySelector<HTMLButtonElement>('#clear')!;
+  await vi.waitFor(() => expect(buttons()).toHaveLength(2));
+  buttons()[0].click();
+  await vi.waitFor(() => expect(status.textContent).toMatch(/^Deleted, but the history file could not be cleaned completely\./));
+  expect(status.dataset.tone).toBe('error');
+  expect(buttons()).toHaveLength(1);
+  status.textContent = '';
+  clear.click();
+  clear.click();
+  await vi.waitFor(() => expect(status.textContent).toMatch(/^Deleted, but the history file could not be cleaned completely\./));
+  expect(buttons()).toHaveLength(0);
+  // It can be tried again with an empty list.
+  cleaned = true;
+  clear.click();
+  clear.click();
+  await vi.waitFor(() => expect(status.textContent).toBe('History cleared'));
+});
+
 test('History says why it cannot be opened for as long as that lasts', async () => {
   vi.resetModules();
   document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
@@ -321,6 +352,7 @@ async function openHistory(rows: Row[]): Promise<void> {
     if (command !== 'history_delete') return undefined;
     rows.splice(rows.findIndex(row => row.id === args.id), 1);
     send('history-updated');
+    return true;
   });
   await import('../src/history');
   await vi.waitFor(() => expect(texts().length).toBe(Math.min(rows.length, 200)));

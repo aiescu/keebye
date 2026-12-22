@@ -250,25 +250,26 @@ impl Db {
         Ok(self.list(1, 0)?.into_iter().next())
     }
 
-    /// Delete one dictation by id.
-    pub fn delete(&self, id: i64) -> Result<()> {
+    /// Delete one dictation by id. An error means that it is still there. The
+    /// answer is whether the file could be cleaned too. If not, its words may
+    /// still be in the file, until a later deletion cleans it.
+    pub fn delete(&self, id: i64) -> Result<bool> {
         let conn = self.lock();
         conn.execute(
             "DELETE FROM dictations WHERE id = ?1",
             rusqlite::params![id],
         )?;
-        if !self.keyed {
-            rebuild(&conn);
-        }
-        empty_log(&conn)
+        let rebuilt = self.keyed || rebuild(&conn);
+        Ok(tidy_log(&conn) && rebuilt)
     }
 
     /// Delete all history, with what earlier versions left in free pages.
-    pub fn clear(&self) -> Result<()> {
+    /// Answers like [`Db::delete`].
+    pub fn clear(&self) -> Result<bool> {
         let conn = self.lock();
         conn.execute("DELETE FROM dictations", [])?;
-        conn.execute("VACUUM", [])?;
-        empty_log(&conn)
+        let rebuilt = rebuild(&conn);
+        Ok(tidy_log(&conn) && rebuilt)
     }
 
     /// Prune rows older than the retention window.
@@ -281,25 +282,28 @@ impl Db {
 /// Move the write-ahead log into the DB file and empty it. Until then the log
 /// still holds the text of rows that were saved and deleted since.
 fn empty_log(conn: &Connection) -> Result<()> {
-    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-        .context("empty the write-ahead log")
+    let busy: bool = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+        .context("empty the write-ahead log")?;
+    anyhow::ensure!(!busy, "another program is reading the history");
+    Ok(())
 }
 
-/// [`empty_log`] when nobody asked to delete anything: a full disk must not
-/// fail a save or make a working history unavailable.
-fn tidy_log(conn: &Connection) {
-    if let Err(e) = empty_log(conn) {
-        eprintln!("keebye: could not empty the history log ({e:#})");
-    }
+/// [`empty_log`] after the rows are saved or gone: a full disk must not fail
+/// that, or make a working history unavailable. Returns whether it worked.
+fn tidy_log(conn: &Connection) -> bool {
+    empty_log(conn)
+        .inspect_err(|e| eprintln!("keebye: could not empty the history log ({e:#})"))
+        .is_ok()
 }
 
 /// Rebuild an unlocked file after a row is gone. The text can have a second
 /// copy, from when SQLite moved its row to another page. Only a rebuilt file is
-/// certain to have none.
-fn rebuild(conn: &Connection) {
-    if let Err(e) = conn.execute("VACUUM", []) {
-        eprintln!("keebye: could not rebuild the history file ({e})");
-    }
+/// certain to have none. Returns whether it worked.
+fn rebuild(conn: &Connection) -> bool {
+    conn.execute("VACUUM", [])
+        .inspect_err(|e| eprintln!("keebye: could not rebuild the history file ({e})"))
+        .is_ok()
 }
 
 /// Delete history rows older than `now - RETENTION_MS`.
@@ -903,6 +907,46 @@ mod tests {
         // The store is still usable.
         db.record(&sample("next one")).unwrap();
         assert_eq!(db.list(10, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_deletion_that_cannot_clean_the_file_says_so_and_can_be_repeated() {
+        let path = tmp_db("not_cleaned");
+        let (db, ids) = unlocked_history(&path);
+        // A full disk stops the rebuild, but not the deletion before it. Here
+        // it stops at a table that cannot be created again.
+        db.lock()
+            .execute_batch(
+                "CREATE TABLE broken (x);
+                 PRAGMA writable_schema = ON;
+                 UPDATE sqlite_master SET sql = 'CREATE nonsense' WHERE name = 'broken';",
+            )
+            .unwrap();
+        assert!(!db.delete(ids[0]).unwrap());
+        assert_eq!(db.list(10, 0).unwrap().len(), 2);
+        assert!(!db.clear().unwrap());
+        assert!(db.list(10, 0).unwrap().is_empty());
+        // Emptying the log does not depend on the rebuild.
+        assert_eq!(std::fs::metadata(sidecar(&path, "-wal")).unwrap().len(), 0);
+
+        db.lock()
+            .execute("DELETE FROM sqlite_master WHERE name = 'broken'", [])
+            .unwrap();
+        assert!(db.clear().unwrap());
+        assert_eq!(readable_copies(&path), 0);
+
+        // Another program that reads the file keeps the log from being emptied.
+        db.record(&sample(MARKER)).unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM dictations;")
+            .unwrap();
+        db.lock().busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert!(!db.clear().unwrap());
+        assert!(readable_copies(&path) > 0);
+        drop(reader);
+        assert!(db.clear().unwrap());
+        assert_eq!(readable_copies(&path), 0);
     }
 
     /// SQLite can leave a copy of a row behind when it moves rows to other

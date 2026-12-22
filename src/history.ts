@@ -41,6 +41,9 @@ const emptyHistory = emptyEl.textContent;
 const clearEl = document.getElementById("clear") as HTMLButtonElement;
 const statusEl = document.getElementById("status") as HTMLElement;
 
+/** The rows are gone, but their words may still be in the file. Any later deletion cleans all of it. */
+const NOT_CLEANED = "Deleted, but the history file could not be cleaned completely. Free up disk space, then delete another dictation or clear all.";
+
 let statusTimer: number | undefined;
 function flash(text: string, error = false): void {
   statusEl.textContent = text;
@@ -140,8 +143,9 @@ function createRow(d: Dictation, at: string, canEdit: boolean): HTMLLIElement {
     // The list moves up after a delete, so a double-click would take the next one too.
     if (event.detail > 1) return;
     try {
-      await invoke("history_delete", { id: d.id });
+      const cleaned = await invoke<boolean>("history_delete", { id: d.id });
       await refresh();
+      if (!cleaned) flash(NOT_CLEANED, true);
     } catch (e) {
       flash(`Delete failed: ${e}`, true);
     }
@@ -379,9 +383,10 @@ clearEl.addEventListener("click", async event => {
   }
   disarmClear();
   try {
-    await invoke("history_clear");
+    const cleaned = await invoke<boolean>("history_clear");
     await refresh();
-    flash("History cleared");
+    if (cleaned) flash("History cleared");
+    else flash(NOT_CLEANED, true);
   } catch (e) {
     flash(`Clear failed: ${e}`, true);
   }

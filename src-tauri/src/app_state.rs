@@ -2016,28 +2016,31 @@ pub async fn history_search(
     }
 }
 
-/// Delete one saved dictation by id.
+/// Delete one saved dictation by id. Returns whether the file is rid of its
+/// words too (see [`Db::delete`]).
 #[tauri::command]
 pub fn history_delete(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     id: i64,
-) -> Result<(), String> {
-    if let Some(db) = state.saved_history()? {
-        db.delete(id).map_err(|e| format!("{e:#}"))?;
-        let _ = app.emit("history-updated", ());
-    }
-    Ok(())
+) -> Result<bool, String> {
+    let Some(db) = state.saved_history()? else {
+        return Ok(true);
+    };
+    let cleaned = db.delete(id).map_err(|e| format!("{e:#}"))?;
+    let _ = app.emit("history-updated", ());
+    Ok(cleaned)
 }
 
-/// Delete all saved dictations.
+/// Delete all saved dictations. Answers like [`history_delete`].
 #[tauri::command]
-pub fn history_clear(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    if let Some(db) = state.saved_history()? {
-        db.clear().map_err(|e| format!("{e:#}"))?;
-        let _ = app.emit("history-updated", ());
-    }
-    Ok(())
+pub fn history_clear(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<bool, String> {
+    let Some(db) = state.saved_history()? else {
+        return Ok(true);
+    };
+    let cleaned = db.clear().map_err(|e| format!("{e:#}"))?;
+    let _ = app.emit("history-updated", ());
+    Ok(cleaned)
 }
 
 /// Copy the most recent dictation back onto the clipboard ("recover last") and
