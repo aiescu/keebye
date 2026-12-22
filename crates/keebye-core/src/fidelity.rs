@@ -79,6 +79,11 @@ const UNFINISHED: &str = "
     io voglio volevo posso quero queria um uma
 ";
 
+/// What has a number and no time: "room one twenty three".
+const NUMBERED: &str = "
+    room flight page gate route highway chapter section line number apartment suite extension
+";
+
 /// Negations in the languages the app offers. A sentence with one keeps every
 /// word in its place: a rejected cleanup costs little, a reversed instruction
 /// a lot. `*` stands for any ending.
@@ -894,6 +899,21 @@ fn value(raw: &[&str], english: bool) -> Option<(String, usize)> {
             .filter(|(_, used)| 1 + used == words.len())
             .map(|(year, used)| (format!("{} {year}", words[0]), 1 + used));
     }
+    // "Between one hundred and two thousand" are two numbers, not 102,000.
+    if words[0] == "between" {
+        let and = |&i: &usize| words[i] == "and";
+        return (2..words.len()).rev().filter(and).find_map(|and| {
+            let (low, used) = amount(&words[1..and], english)?;
+            let (high, len) = amount(&words[and + 1..], english)?;
+            (1 + used == and).then(|| (format!("between {low} and {high}"), and + 1 + len))
+        });
+    }
+    // "Room one twenty three" is no time.
+    if listed(NUMBERED, &words[0]) {
+        let (time, used) = spoken_number(&words[1..])?;
+        let (hour, minutes) = time.split_once(':')?;
+        return Some((format!("{} {hour}{minutes}", words[0]), 1 + used));
+    }
     if let Some((n, used)) = ordinal(&words) {
         // "First" to "tenth" count the steps of a list, and "twenty second"
         // can be a duration.
@@ -1146,8 +1166,7 @@ fn cardinal(words: &[String]) -> Option<(u64, usize)> {
             end += 1;
             let start = end + and(end);
             if let Some((rest @ 1.., len)) = below_hundred(&words[start..]) {
-                let next = scale_at(start + len);
-                if next.is_none() || (next != Some(2) && start == end) {
+                if scale_at(start + len) != Some(2) {
                     n += rest;
                     end = start + len;
                 }
@@ -1979,8 +1998,44 @@ mod tests {
                 "The meeting is at 6:30 PM.",
             ),
             ("do this in two steps", "Do this in ten steps."),
+            (
+                "two hundred and fifty thousand people came",
+                "200 and 50,000 people came.",
+            ),
+            (
+                "between one hundred and two thousand people came",
+                "Between 102,000 people came.",
+            ),
+            (
+                "please go to room one twenty three",
+                "Please go to room 1:23.",
+            ),
         ] {
             assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+        for (spoken, written) in [
+            (
+                "two hundred and fifty thousand people came",
+                "250,000 people came.",
+            ),
+            (
+                "between one hundred and two thousand people came",
+                "Between 100 and 2,000 people came.",
+            ),
+            (
+                "between one hundred and fifty and two hundred people came",
+                "Between 150 and 200 people came.",
+            ),
+            (
+                "please go to room one twenty three",
+                "Please go to room 123.",
+            ),
+            (
+                "please come to room five at three thirty",
+                "Please come to room 5 at 3:30.",
+            ),
+        ] {
+            assert!(passes(spoken, written), "{spoken} -> {written}");
         }
         assert!(passes(
             "please use twenty five credits",
