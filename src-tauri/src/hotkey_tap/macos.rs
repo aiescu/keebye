@@ -102,9 +102,8 @@ impl HotKey {
     }
 }
 
-/// Pure down/up decision for a `flagsChanged` event whose keycode already
-/// matched the hotkey. Modifier keys have no key-up events; down/up is
-/// derived from whether the key's bit is still present after the event.
+/// Inspect the flags alone. Only explicit side bits may select a Factory
+/// modifier. An ambiguous Option must never count as Right Option.
 ///
 /// The generic CG flags (`CGEventFlagCommand`, `CGEventFlagAlternate`) stay
 /// set while *either* sibling is held, so releasing one side under a held
@@ -120,6 +119,25 @@ fn is_key_down(key: HotKey, flags_raw: u64) -> bool {
         HotKey::LeftOption => flags_raw & NX_DEVICELALTKEYMASK != 0,
         HotKey::RightOption => flags_raw & NX_DEVICERALTKEYMASK != 0,
     }
+}
+
+/// Only used for a flagsChanged event whose *keycode* matched the preset.
+/// Some keyboards send the family flag without either device-specific bit.
+/// The changed key's virtual keycode still identifies the actual side. When
+/// a sibling bit is present, trust the device bits even on a release.
+fn preset_pressed(key: HotKey, flags: u64) -> bool {
+    let (sides, family) = match key {
+        HotKey::LeftCmd | HotKey::RightCmd => (
+            NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK,
+            CGEventFlags::CGEventFlagCommand,
+        ),
+        HotKey::LeftOption | HotKey::RightOption => (
+            NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK,
+            CGEventFlags::CGEventFlagAlternate,
+        ),
+        _ => return is_key_down(key, flags),
+    };
+    is_key_down(key, flags) || (flags & sides == 0 && flags & family.bits() != 0)
 }
 
 /// Modifiers held alongside the hotkey, read from the same event's raw flags
@@ -629,7 +647,7 @@ fn handle_event(
                 return CallbackResult::Keep;
             }
             let flags = event.get_flags().bits();
-            let down = is_key_down(key, flags);
+            let down = preset_pressed(key, flags);
             // Swallow our hotkey whenever it is part of a gesture (machine
             // non-idle before or after the event) so apps never see it.
             if shared.gesture(down, shared.now_ms(), held_modifiers(key, flags)) {
@@ -687,6 +705,77 @@ mod tests {
             }),
         };
         (shared, admission, rx)
+    }
+
+    // Real CGEvent field encoding, fed to the callback in-process. No event is
+    // posted to the user's keyboard stream and no microphone is opened.
+    #[test]
+    fn preset_events_start_and_finish_on_all_five_keys() {
+        use core_graphics::event::CGEvent;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        let command = CGEventFlags::CGEventFlagCommand.bits();
+        let option = CGEventFlags::CGEventFlagAlternate.bits();
+        for (key, family, side) in [
+            (HotKey::Fn, CGEventFlags::CGEventFlagSecondaryFn.bits(), 0),
+            (HotKey::LeftCmd, command, NX_DEVICELCMDKEYMASK),
+            (HotKey::RightCmd, command, NX_DEVICERCMDKEYMASK),
+            (HotKey::LeftOption, option, NX_DEVICELALTKEYMASK),
+            (HotKey::RightOption, option, NX_DEVICERALTKEYMASK),
+        ] {
+            for flags in [family | side, family] {
+                for trigger in [Trigger::Hold, Trigger::Tap] {
+                    let (mut shared, admission, rx) = harness();
+                    shared.trigger = Box::new(move || trigger);
+                    let mut shared = Rc::new(shared);
+                    let cell = Rc::new(RefCell::new(None));
+                    admission.release();
+                    let edge = |shared: &Rc<Shared>, down| {
+                        let event =
+                            CGEvent::new_keyboard_event(source.clone(), key.keycode() as u16, down)
+                                .unwrap();
+                        event.set_type(CGEventType::FlagsChanged);
+                        event.set_flags(CGEventFlags::from_bits_retain(if down {
+                            flags
+                        } else {
+                            0
+                        }));
+                        handle_event(shared, &cell, key, CGEventType::FlagsChanged, &event)
+                    };
+                    assert!(
+                        matches!(edge(&shared, true), CallbackResult::Drop),
+                        "{key:?} {flags:x}"
+                    );
+                    assert_eq!(rx.try_recv().unwrap(), Cmd::StartRecording);
+                    if trigger == Trigger::Hold {
+                        Rc::get_mut(&mut shared).unwrap().anchor -= Duration::from_secs(1);
+                    } else {
+                        edge(&shared, false);
+                        assert!(rx.try_recv().is_err());
+                        edge(&shared, true);
+                    }
+                    edge(&shared, false);
+                    assert_eq!(rx.try_recv().unwrap(), Cmd::StopAndInsert);
+                    assert!(!shared.machine.borrow().is_active());
+                    assert!(rx.try_recv().is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sibling_held_on_release_never_rearms_the_preset() {
+        let command = CGEventFlags::CGEventFlagCommand.bits();
+        let option = CGEventFlags::CGEventFlagAlternate.bits();
+        for (key, flags) in [
+            (HotKey::LeftCmd, command | NX_DEVICERCMDKEYMASK),
+            (HotKey::RightCmd, command | NX_DEVICELCMDKEYMASK),
+            (HotKey::LeftOption, option | NX_DEVICERALTKEYMASK),
+            (HotKey::RightOption, option | NX_DEVICELALTKEYMASK),
+        ] {
+            assert!(!preset_pressed(key, flags));
+        }
+        assert!(!held_modifiers(HotKey::RightCmd, command | option).right_option);
     }
 
     #[test]
