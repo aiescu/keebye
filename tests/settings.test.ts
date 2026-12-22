@@ -1384,6 +1384,13 @@ test("both switches show what the backend saved", async () => {
   expect(el("#voice-commands").checked).toBe(true);
 });
 
+test("project names are spelled right by default for settings that lack the switch", async () => {
+  delete (backend as Partial<Settings>).recognition_hints;
+  saveGate = deferred(); change("#live-preview", false); await settle();
+  saveGate.reject("disk full"); await settle();
+  expect(el("#recognition-hints").checked).toBe(true);
+});
+
 test("editing a dictionary rule keeps its priority and unrelated changes", async () => {
   await showDictionary([["open sky", "Sky"], ["open", "Open"]]);
   el("#dict-body [data-edit]").click();

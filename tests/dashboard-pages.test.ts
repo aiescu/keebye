@@ -551,14 +551,14 @@ test("Integrations shows one category at a time from its own list", async () => 
 
 test.each(["free", "pro"] as const)("Windows neither offers nor sells the terminal features that need a Mac (%s)", async plan => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
-  // Both could be switched on before the page stopped offering them.
-  Object.assign(backend, { terminal_mode: true, voice_commands: true });
+  // All three could be changed before the page stopped offering them.
+  Object.assign(backend, { terminal_mode: true, voice_commands: true, recognition_hints: false });
   replies.auth_get_state = () => auth(plan, plan === "free" ? FREE : PRO);
   replies.supported_targets = () => ({ terminals: ["Windows Terminal", "Command Prompt", "PowerShell"], agents: ["claude", "codex"] });
   await boot(); el("tab-integrations").click(); await settle();
   expect(el("status").textContent).toBe("");
   for (const id of ["panel-integrations", "upgrade-card", "panel-account", "panel-settings"]) {
-    expect(el(id).textContent, id).not.toMatch(/terminal mode|voice commands/i);
+    expect(el(id).textContent, id).not.toMatch(/terminal mode|voice commands|project names/i);
   }
   expect(el("talk-help-commands").hidden).toBe(true);
   const cats = [...document.querySelectorAll<HTMLButtonElement>(".int-cat")];
@@ -566,18 +566,18 @@ test.each(["free", "pro"] as const)("Windows neither offers nor sells the termin
   expect([...document.querySelectorAll("#upgrade-card li")].map(item => item.textContent)).toEqual(["Coding tasks with Claude Code or Codex", "Agent voice tools", "Autonomous tasks"]);
   expect(el("plan-extra").nextElementSibling!.textContent).toMatch(/^Coding tasks with Claude Code or Codex, agent voice tools, Canary /);
   el("tab-home").click();
-  for (const query of ["terminal mode", "voice commands", "PowerShell"]) {
+  for (const query of ["terminal mode", "voice commands", "project names", "PowerShell"]) {
     findSetting(query);
     expect(el("search-results").textContent, query).toBe("No setting by that name.");
     expect(el("panel-integrations").hidden, query).toBe(true);
   }
-  // Ask by voice works on Windows, and saving it keeps the two hidden choices.
+  // Ask by voice works on Windows, and saving it keeps the hidden choices.
   cats[1].click();
   expect(el("int-agents").hidden).toBe(false);
   expect(el("agents-can-ask").closest<HTMLElement>(".int-row")!.dataset.locked).toBe(String(plan === "free"));
   el("agents-can-ask").click(); await settle();
   expect(el("agents-can-ask").checked).toBe(true);
-  expect(backend).toMatchObject({ agents_can_ask: true, terminal_mode: true, voice_commands: true });
+  expect(backend).toMatchObject({ agents_can_ask: true, terminal_mode: true, voice_commands: true, recognition_hints: false });
 });
 
 test("Windows never names a place or a key that only a Mac has", async () => {

@@ -200,8 +200,9 @@ const openPricing = (): void => {
 };
 const integrations = createIntegrations(openPricing);
 
-// Terminal mode and voice commands read what runs in the focused terminal,
-// which only the Mac app can do. Drop them from Settings search too.
+// Terminal mode, voice commands and project names need what runs in the
+// focused terminal, which only the Mac app can read. Drop them from Settings
+// search too.
 if (isWindows()) for (const node of document.querySelectorAll("[data-mac-only]")) node.remove();
 
 /** Re-sync every control from `pending`. */
@@ -1604,11 +1605,12 @@ function renderFactory(): void {
 const SWITCHES = [
   ["agents-can-ask", "agents_can_ask"],
   ["live-preview", "live_preview"],
-  ["recognition-hints", "recognition_hints"],
 ] as const;
 
-/** Switches for fields older settings files may lack, with their defaults. */
+/** Switches for fields older settings files may lack, with their defaults, and
+    those that Windows has no row for. */
 const OPTIONAL_SWITCHES = [
+  ["recognition-hints", "recognition_hints", true],
   ["mic-idle-release", "mic_idle_release", true],
   ["task-review-default", "task_review_by_default", false],
   ["task-voice-alerts", "task_voice_alerts", true],
