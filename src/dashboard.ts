@@ -157,7 +157,7 @@ function renderTalkHint(settings: Settings | null): void {
     text.replaceChildren(!settings ? `Draft for ${apps}.`
       : unavailable ? "Check your dictation shortcut in Settings before drafting by voice."
       : !settings.factory_target ? `Factory is off. Turn it on to draft for ${apps}.`
-      : locked && proCheckDue ? "Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude in Factory."
+      : locked && proCheckDue ? "Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude."
       : locked ? "Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Factory to draft by voice."
       : settings.hotkey !== "Custom" && reservedForAltGr(settings) ? altGrHint
       : "Choose two different keys in Factory to dictate a draft.");

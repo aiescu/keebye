@@ -631,7 +631,7 @@ test('an overdue Pro check is named on Home instead of a coding task that would 
   const row = () => [el('home-talk-title').textContent, el('home-talk-text').textContent];
   home.renderHomeSettings(prefs, false);
   home.renderHomeAccount({ ...signedIn, plan_label: 'Pro · verification needed', premium_verification_required: true });
-  expect(row()).toEqual(['Draft by voice', 'Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude in Factory.']);
+  expect(row()).toEqual(['Draft by voice', 'Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude.']);
   // Drafts for ChatGPT and Claude need no Pro, so nothing else is promised and they still work.
   home.renderHomeSettings({ ...prefs, factory_target: false }, false);
   expect(row()[1]).toBe('Factory is off. Turn it on to draft for ChatGPT or Claude.');
