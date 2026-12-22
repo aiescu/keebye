@@ -1511,6 +1511,16 @@ mod tests {
         }
     }
 
+    fn repeating(times: u32) -> Plan {
+        Plan {
+            keep_going: true,
+            repeat: Some(Repeat {
+                prompt: "Check it again.".into(),
+                times,
+            }),
+        }
+    }
+
     /// What a new machine makes of a screen that has stood still.
     fn phase_of(screen: &str, quiet_ms: u64) -> Phase {
         let mut autonomy = Autonomy::new(Agent::Claude, keep_going());
@@ -1660,5 +1670,542 @@ mod tests {
             let screen = claude(text).replace("     ●", "●");
             assert_eq!(phase_of(&screen, 60_000), Phase::Watching, "{screen}");
         }
+    }
+
+    const THREE: &str = "You've hit your limit · resets 3pm";
+    const NO_TIME: &str = "You've hit your usage limit.";
+    const PROCEED: &str = "Do you want to proceed?\n❯ 1. Yes\n  2. No";
+    const LIMIT_MENU: &str =
+        "What do you want to do?\n❯ 1. Stop and wait for limit to reset\n  2. Upgrade your plan";
+
+    /// An agent's terminal, watched once a second.
+    struct Terminal {
+        autonomy: Autonomy,
+        now: i64,
+        quiet_ms: u64,
+        lines: Vec<String>,
+        working: bool,
+        menu: Option<&'static str>,
+        drafting: bool,
+    }
+
+    impl Terminal {
+        fn new(plan: Plan) -> Self {
+            Self {
+                autonomy: Autonomy::new(Agent::Claude, plan),
+                now: NOW,
+                quiet_ms: 0,
+                lines: vec!["Welcome back!".into(), String::new()],
+                working: false,
+                menu: None,
+                drafting: false,
+            }
+        }
+
+        fn screen(&self) -> String {
+            let mut rows = self.lines.clone();
+            if self.working {
+                rows.push("✻ Thinking… (12s · esc to interrupt)".into());
+            }
+            match self.menu {
+                Some(menu) => rows.push(format!("\n{menu}\n")),
+                None => rows.push("\n────────\n❯ \n────────\n  ? for shortcuts".into()),
+            }
+            let text = rows.join("\n");
+            let rows: Vec<&str> = text.lines().collect();
+            rows[rows.len().saturating_sub(24)..].join("\n")
+        }
+
+        fn look(&mut self) -> Act {
+            let screen = self.screen();
+            self.autonomy.observe(&Seen {
+                now: self.now,
+                utc_offset: EET,
+                screen: &screen,
+                quiet_ms: self.quiet_ms,
+                drafting: self.drafting,
+            })
+        }
+
+        fn wait(&mut self, seconds: i64) -> Act {
+            self.now += seconds;
+            self.quiet_ms = if self.working {
+                90
+            } else {
+                self.quiet_ms + seconds.unsigned_abs() * 1000
+            };
+            self.look()
+        }
+
+        /// Lets time pass in which nothing may be sent. The checks look less
+        /// often in long pauses, or they would take minutes.
+        fn pass(&mut self, seconds: i64) {
+            let end = self.now + seconds;
+            while self.now < end {
+                let step = if self.quiet_ms > 400_000 { 240 } else { 1 };
+                let act = self.wait(step.min(end - self.now));
+                assert_eq!(act, Act::Nothing, "{}", self.screen());
+            }
+        }
+
+        /// Seconds until the next act, and the act.
+        fn next_act(&mut self) -> (i64, Act) {
+            let start = self.now;
+            while self.now < start + DAY {
+                // A long step first, and second by second if it did something.
+                let before = (self.autonomy.clone(), self.now, self.quiet_ms);
+                if self.wait(60) == Act::Nothing {
+                    continue;
+                }
+                (self.autonomy, self.now, self.quiet_ms) = before;
+                for _ in 0..60 {
+                    let act = self.wait(1);
+                    if act != Act::Nothing {
+                        return (self.now - start, act);
+                    }
+                }
+            }
+            panic!("nothing was sent in a day:\n{}", self.screen());
+        }
+
+        fn print(&mut self, line: &str) {
+            self.lines.push(line.into());
+            self.quiet_ms = 0;
+        }
+
+        /// A prompt arrives, and the agent works on it.
+        fn work(&mut self, prompt: &str, seconds: i64) {
+            self.print(&format!("❯ {prompt}\n"));
+            self.working = true;
+            self.pass(seconds);
+            self.working = false;
+        }
+
+        fn answer(&mut self) {
+            self.print("● Done, the login works.\n");
+        }
+
+        /// The person writes a prompt and sends it.
+        fn person(&mut self, prompt: &str, seconds: i64) {
+            self.drafting = true;
+            self.pass(5);
+            self.drafting = false;
+            self.work(prompt, seconds);
+        }
+
+        fn limit(&mut self, text: &str) {
+            self.print(&format!("  ⎿  {text}\n"));
+        }
+    }
+
+    fn say(text: &str) -> Act {
+        Act::Say(text.into())
+    }
+
+    fn at_three() -> i64 {
+        local(2026, 12, 22, 15, 0)
+    }
+
+    fn stopped(reason: Stop) -> Phase {
+        Phase::Stopped { reason }
+    }
+
+    #[test]
+    fn a_whole_night_from_the_first_prompt_to_the_last_repeat() {
+        let mut terminal = Terminal::new(repeating(2));
+        // A fresh terminal has not finished anything.
+        terminal.pass(600);
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(4);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        terminal.pass(1);
+        let until = Some(at_three());
+        assert_eq!(terminal.autonomy.phase(), &Phase::Waiting { until });
+
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        assert_eq!(terminal.now, at_three() + 60);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        terminal.work(CONTINUE, 300);
+        for round in 0..2 {
+            terminal.answer();
+            assert_eq!(terminal.next_act(), (10, say("Check it again.")));
+            assert_eq!(terminal.autonomy.sent(), 2 + round);
+            terminal.work("Check it again.", 100);
+        }
+        terminal.answer();
+        terminal.pass(9);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        terminal.pass(1);
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::RepeatsDone));
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.sent(), 3);
+    }
+
+    #[test]
+    fn nothing_is_sent_while_the_person_writes() {
+        let mut terminal = Terminal::new(repeating(3));
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(60);
+        terminal.drafting = true;
+        terminal.pass(3 * HOUR);
+        assert!(matches!(terminal.autonomy.phase(), Phase::Waiting { .. }));
+        // They sent it, and the agent works on that: the wait is over.
+        terminal.drafting = false;
+        terminal.work("something else", 30);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        // The same at the end of the work.
+        terminal.answer();
+        terminal.drafting = true;
+        terminal.pass(HOUR);
+        terminal.drafting = false;
+        terminal.work("and this", 30);
+        terminal.answer();
+        assert_eq!(terminal.next_act(), (10, say("Check it again.")));
+    }
+
+    #[test]
+    fn a_draft_taken_back_does_not_end_the_wait() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(60);
+        terminal.drafting = true;
+        terminal.pass(2);
+        terminal.drafting = false;
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        assert_eq!(terminal.now, at_three() + 60);
+    }
+
+    #[test]
+    fn a_question_is_left_to_the_person_at_every_point() {
+        let mut terminal = Terminal::new(repeating(1));
+        let ask = |terminal: &mut Terminal, seconds| {
+            terminal.quiet_ms = 0;
+            terminal.menu = Some(PROCEED);
+            terminal.pass(seconds);
+            assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+            terminal.menu = None;
+        };
+        ask(&mut terminal, HOUR);
+        terminal.person("fix the login", 60);
+        ask(&mut terminal, 2 * DAY);
+        terminal.work("go on", 60);
+        terminal.now = NOW;
+        terminal.limit(THREE);
+        terminal.pass(60);
+        ask(&mut terminal, 2 * HOUR);
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        ask(&mut terminal, HOUR);
+        terminal.work(CONTINUE, 60);
+        terminal.answer();
+        terminal.pass(9);
+        ask(&mut terminal, HOUR);
+        assert_eq!(terminal.next_act().1, say("Check it again."));
+    }
+
+    #[test]
+    fn an_agent_that_continues_by_itself_is_left_alone() {
+        let text = "Usage limit reached · continuing automatically at 3pm · esc to cancel";
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(text);
+        terminal.pass(at_three() + 20 - terminal.now);
+        let until = Some(at_three());
+        assert_eq!(terminal.autonomy.phase(), &Phase::Waiting { until });
+        terminal.working = true;
+        terminal.pass(100);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        terminal.working = false;
+        terminal.answer();
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.sent(), 0);
+
+        // Unless it does not.
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(text);
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        assert_eq!(terminal.now, at_three() + 180);
+    }
+
+    /// Continues until the machine stops, with this limit after so much work.
+    fn limits_until_stopped(text: &str, work: i64) -> (Vec<i64>, Terminal) {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        let mut waits = Vec::new();
+        loop {
+            terminal.limit(text);
+            terminal.pass(5);
+            if terminal.autonomy.phase() == &stopped(Stop::TooManyLimits) {
+                terminal.pass(DAY);
+                return (waits, terminal);
+            }
+            let (seconds, act) = terminal.next_act();
+            assert_eq!(act, say(CONTINUE));
+            waits.push(seconds + 5);
+            terminal.work(CONTINUE, work);
+        }
+    }
+
+    #[test]
+    fn limits_in_a_row_stop_the_machine() {
+        let (waits, _) = limits_until_stopped("You've hit your limit · resets in 9m", 2);
+        assert_eq!(waits, [9 * 60 + 65; 2]);
+        let (waits, _) = limits_until_stopped(NO_TIME, 2);
+        assert_eq!(waits[0], 30 * 60 + 5);
+        assert_eq!(waits[1..], [HOUR + 5; 10]);
+        // Work in between makes them a new row, but not without an end.
+        let (waits, terminal) = limits_until_stopped("You've hit your limit · resets in 9m", 60);
+        assert_eq!(waits.len(), 20);
+        assert_eq!(terminal.autonomy.sent(), 20);
+    }
+
+    #[test]
+    fn a_reset_time_that_was_wrong_is_not_tried_again_at_once() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.next_act();
+        terminal.work(CONTINUE, 2);
+        terminal.limit(THREE);
+        terminal.pass(5);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Waiting { until: None });
+        assert_eq!(terminal.next_act(), (HOUR, say(CONTINUE)));
+    }
+
+    #[test]
+    fn a_screen_that_never_changes_is_answered_once() {
+        for text in [THREE, NO_TIME] {
+            let mut terminal = Terminal::new(repeating(5));
+            terminal.person("fix the login", 60);
+            terminal.limit(text);
+            assert_eq!(terminal.next_act().1, say(CONTINUE));
+            terminal.pass(179);
+            assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+            terminal.pass(2 * DAY);
+            assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+            // The person helps, and it goes on.
+            terminal.person("continue", 60);
+            assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+            terminal.answer();
+            assert_eq!(terminal.next_act(), (10, say("Check it again.")));
+        }
+    }
+
+    #[test]
+    fn a_clock_that_jumps_sends_nothing_early() {
+        // The computer slept through the reset.
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(60);
+        terminal.now += 8 * HOUR;
+        terminal.pass(1);
+        assert_eq!(terminal.next_act(), (60, say(CONTINUE)));
+
+        // The clock was eight hours ahead and is put right.
+        let mut terminal = Terminal::new(keep_going());
+        terminal.now += 8 * HOUR;
+        terminal.person("fix the login", 60);
+        terminal.limit("You've hit your limit · resets in 2h");
+        terminal.pass(60);
+        terminal.now -= 8 * HOUR;
+        let (seconds, act) = terminal.next_act();
+        assert_eq!(act, say(CONTINUE));
+        assert!((seconds - 2 * HOUR).abs() < 180, "{seconds}");
+
+        // The same without a time on the screen.
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(NO_TIME);
+        terminal.pass(60);
+        terminal.now -= 8 * HOUR;
+        terminal.pass(1);
+        let (seconds, _) = terminal.next_act();
+        assert!((seconds - 29 * 60).abs() < 60, "{seconds}");
+    }
+
+    #[test]
+    fn the_menu_of_the_limit_is_closed_before_going_on() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.menu = Some(LIMIT_MENU);
+        assert_eq!(terminal.next_act().1, Act::Press("\x1b"));
+        assert_eq!(terminal.now, at_three() + 60);
+        terminal.menu = None;
+        terminal.quiet_ms = 0;
+        assert_eq!(terminal.next_act(), (5, say(CONTINUE)));
+
+        // A menu that stays is not answered.
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.menu = Some(LIMIT_MENU);
+        assert_eq!(terminal.next_act().1, Act::Press("\x1b"));
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+
+        // Without the plan for it the menu is a question like any other.
+        let mut terminal = Terminal::new(Plan {
+            keep_going: false,
+            ..repeating(2)
+        });
+        terminal.person("fix the login", 60);
+        terminal.menu = Some(LIMIT_MENU);
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+    }
+
+    #[test]
+    fn a_limit_ends_the_repeats_unless_it_may_wait() {
+        for (text, phase) in [
+            (THREE, Phase::NeedsYou),
+            (MODEL[0], Phase::NeedsYou),
+            (PAY[0], stopped(Stop::AccountProblem)),
+            (HARMLESS[1], Phase::Watching),
+        ] {
+            let mut terminal = Terminal::new(Plan {
+                keep_going: false,
+                ..repeating(2)
+            });
+            terminal.person("fix the login", 60);
+            terminal.limit(text);
+            terminal.pass(DAY);
+            assert_eq!(terminal.autonomy.phase(), &phase, "{text}");
+        }
+    }
+
+    #[test]
+    fn without_a_plan_only_questions_are_noticed() {
+        let mut terminal = Terminal::new(Plan::default());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Off);
+        for menu in [PROCEED, LIMIT_MENU] {
+            terminal.menu = Some(menu);
+            terminal.quiet_ms = 0;
+            terminal.pass(1);
+            assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+            terminal.menu = None;
+            terminal.pass(1);
+            assert_eq!(terminal.autonomy.phase(), &Phase::Off);
+        }
+        terminal.autonomy.closed();
+        assert_eq!(terminal.autonomy.phase(), &Phase::Off);
+
+        terminal.autonomy = Autonomy::new(Agent::Shell, repeating(5));
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Off);
+    }
+
+    #[test]
+    fn a_new_plan_starts_the_count_again() {
+        let mut terminal = Terminal::new(Plan::default());
+        terminal.person("fix the login", 60);
+        terminal.answer();
+        terminal.pass(60);
+        // Switched on after the agent has finished.
+        terminal.autonomy.set_plan(repeating(1));
+        assert_eq!(terminal.next_act().1, say("Check it again."));
+        terminal.work("Check it again.", 60);
+        // The same prompt with one more round keeps its count, a switch too.
+        terminal.autonomy.set_plan(Plan {
+            keep_going: false,
+            ..repeating(1)
+        });
+        terminal.answer();
+        terminal.pass(60);
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::RepeatsDone));
+        terminal.autonomy.set_plan(repeating(1));
+        assert_eq!(terminal.autonomy.sent(), 0);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        terminal.person("go on", 60);
+        terminal.answer();
+        assert_eq!(terminal.next_act().1, say("Check it again."));
+
+        for (prompt, times) in [(" \n", 3), ("Again", 0)] {
+            let repeat = Some(Repeat {
+                prompt: prompt.into(),
+                times,
+            });
+            let plan = Plan {
+                keep_going: false,
+                repeat,
+            };
+            assert_eq!(Autonomy::new(Agent::Codex, plan).phase(), &Phase::Off);
+        }
+    }
+
+    #[test]
+    fn at_most_fifty_repeats_are_sent() {
+        let mut terminal = Terminal::new(repeating(u32::MAX));
+        terminal.person("fix the login", 5);
+        while terminal.autonomy.phase() == &Phase::Watching {
+            terminal.answer();
+            for _ in 0..10 {
+                if terminal.wait(1) != Act::Nothing {
+                    terminal.work("Check it again.", 5);
+                    break;
+                }
+            }
+        }
+        assert_eq!(terminal.autonomy.sent(), 50);
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::RepeatsDone));
+    }
+
+    #[test]
+    fn a_closed_program_ends_the_plan() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.autonomy.closed();
+        terminal.limit(THREE);
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::AgentClosed));
+    }
+
+    #[test]
+    fn without_a_prompt_to_write_into_nothing_is_sent() {
+        for something in [
+            "The program shows something else.",
+            "Settings\n\n  Theme  dark",
+        ] {
+            let mut terminal = Terminal::new(repeating(2));
+            terminal.person("fix the login", 60);
+            terminal.menu = Some(something);
+            terminal.pass(DAY);
+            terminal.now = NOW;
+            terminal.limit(THREE);
+            terminal.pass(2 * HOUR);
+            assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+        }
+    }
+
+    #[test]
+    fn the_prompt_of_each_agent_is_found() {
+        let has = |agent, screen: &str| {
+            let rows = rows_of(screen);
+            has_prompt(agent, &rows[last_part(&rows)..])
+        };
+        for text in ["Done.", "Done.\n\n✻ Baked for 3m 2s"] {
+            assert!(has(Agent::Claude, &claude(text)));
+            assert!(has(Agent::Claude, &boxed(text)));
+            assert!(has(Agent::Codex, &codex(text)));
+            let suggestion = claude(text).replace("❯ \n", "❯ run the tests\n");
+            assert!(has(Agent::Claude, &suggestion));
+        }
+        for sent in ["", "\nReading files.", "\n\n  Settings\n  Theme\n  Model"] {
+            let screen = format!("❯ fix the login{sent}\n");
+            assert!(!has(Agent::Claude, &screen), "{screen}");
+        }
+        assert!(!has(
+            Agent::Codex,
+            "› fix it\n\n  Settings\n  Theme\n  Model"
+        ));
+        assert!(!has(Agent::Codex, "● Done."));
     }
 }
