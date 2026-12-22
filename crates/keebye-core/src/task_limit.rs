@@ -364,6 +364,12 @@ mod tests {
             read(&[codex_error("You've hit your usage limit.")], ""),
             Some(limit(LimitKind::Account, None))
         );
+        // Later on the same day Codex leaves out the day.
+        let late = codex_error("You've hit your usage limit. Try again at 9:00 PM.");
+        assert_eq!(
+            read(&[late], ""),
+            Some(limit(LimitKind::Account, Some(NOW + 23 * HOUR)))
+        );
         // The service's own answer, passed on.
         for (field, value) in [("resets_at", NOW + HOUR), ("resets_in_seconds", HOUR)] {
             let mut answer = json!({"error": {"type": "usage_limit_reached",

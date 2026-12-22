@@ -821,12 +821,12 @@ fn moment(words: &[&str], local: i64) -> Option<i64> {
     }
 }
 
-/// The next such time of day. One that is more than 18 hours away has just
-/// gone by: no message names a time that far ahead without its day.
+/// The next such time of day. One that is almost a day away has just gone by.
+/// Agents leave out the day for up to 24 hours, so 11 PM can be 22 hours ahead.
 fn next_time(local: i64, time: i64) -> i64 {
     let today = local.div_euclid(DAY) * DAY + time;
     let next = if today <= local { today + DAY } else { today };
-    if next - local > 18 * HOUR {
+    if next - local > 23 * HOUR {
         next - DAY
     } else {
         next
@@ -1127,10 +1127,13 @@ fn find_limit(rows: &[Row], start: usize, seen: &Seen) -> Option<Limit> {
         .filter(|row| !row.pointer || is_option(&row.text));
     let after = joined(after, " ");
     let above = joined(&rows[..=start + last], " ");
+    // The message was printed before the screen came to rest. A time in it
+    // counts from then, however late this look is.
+    let quiet = i64::try_from(seen.quiet_ms / 1000).unwrap_or(i64::MAX);
     let skip = above.chars().count().saturating_sub(PLACE_CHARS);
     Some(Limit {
         kind,
-        until: reset_in(&after, seen.now, seen.utc_offset),
+        until: reset_in(&after, seen.now.saturating_sub(quiet), seen.utc_offset),
         message,
         place: above.chars().skip(skip).collect(),
         automatic: ["continuing automatically", "set to continue automatically"]
@@ -1370,7 +1373,7 @@ mod tests {
             ("resets at 15:45", Some(local(2026, 12, 22, 15, 45))),
             ("resets 12am", Some(local(2026, 12, 23, 0, 0))),
             ("resets 12:30am", Some(local(2026, 12, 23, 0, 30))),
-            ("resets 12:05pm", Some(local(2026, 12, 22, 12, 5))),
+            ("resets 1:05pm", Some(local(2026, 12, 22, 13, 5))),
             ("resets Friday at 9am", Some(local(2026, 12, 25, 9, 0))),
             ("resets Sat", Some(local(2026, 12, 26, 0, 0))),
             ("resets 24 Dec 9am", Some(local(2026, 12, 24, 9, 0))),
@@ -1400,9 +1403,9 @@ mod tests {
         let three = local(2026, 12, 22, 15, 0);
         assert_eq!(reads("resets 3pm", three - 1), Some(three));
         assert_eq!(reads("resets 3pm", three + 60), Some(three));
-        assert_eq!(reads("resets 3pm", three + 5 * HOUR), Some(three));
-        // Half a day later it can only be the next one.
-        assert_eq!(reads("resets 3pm", three + 12 * HOUR), Some(three + DAY));
+        assert_eq!(reads("resets 3pm", three + 50 * 60), Some(three));
+        // Later it can only be the next one, even if that is 22 hours ahead.
+        assert_eq!(reads("resets 3pm", three + 2 * HOUR), Some(three + DAY));
         // Just before midnight, just after it, and across it.
         let midnight = local(2026, 12, 23, 0, 0);
         assert_eq!(reads("resets 12am", midnight - 60), Some(midnight));
@@ -1568,7 +1571,7 @@ mod tests {
     fn phase_of(screen: &str, quiet_ms: u64) -> Phase {
         let mut autonomy = Autonomy::new(Agent::Claude, keep_going());
         let act = autonomy.observe(&Seen {
-            now: NOW,
+            now: NOW + i64::try_from(quiet_ms / 1000).unwrap(),
             utc_offset: EET,
             screen,
             quiet_ms,
@@ -1909,6 +1912,29 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_late_on_the_same_day_is_waited_for() {
+        // Codex leaves out the day when the reset is on the same one.
+        let mut terminal = Terminal::new(keep_going());
+        terminal.now = local(2026, 12, 22, 0, 30);
+        terminal.person("fix the login", 60);
+        terminal.limit("You've hit your usage limit. Try again at 11:00 PM.");
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        assert_eq!(terminal.now, local(2026, 12, 22, 23, 1));
+    }
+
+    #[test]
+    fn a_limit_first_seen_long_after_its_reset_is_over() {
+        let mut terminal = Terminal::new(Plan::default());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(6 * HOUR);
+        terminal.autonomy.set_plan(keep_going());
+        let (seconds, act) = terminal.next_act();
+        assert_eq!(act, say(CONTINUE));
+        assert!(seconds <= 120, "{seconds}");
+    }
+
+    #[test]
     fn a_draft_taken_back_does_not_end_the_wait() {
         let mut terminal = Terminal::new(keep_going());
         terminal.person("fix the login", 60);
@@ -1995,7 +2021,7 @@ mod tests {
     #[test]
     fn limits_in_a_row_stop_the_machine() {
         let (waits, _) = limits_until_stopped("You've hit your limit · resets in 9m", 2);
-        assert_eq!(waits, [9 * 60 + 65; 2]);
+        assert_eq!(waits, [9 * 60 + 60; 2]);
         let (waits, _) = limits_until_stopped(NO_TIME, 2);
         assert_eq!(waits[0], 30 * 60 + 5);
         assert_eq!(waits[1..], [HOUR + 5; 10]);
