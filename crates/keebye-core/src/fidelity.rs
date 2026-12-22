@@ -1202,10 +1202,50 @@ fn unit(word: &str) -> Option<&'static str> {
         "req" | "request" | "requests" | "cerere" | "cereri" => "request",
         "frame" | "frames" | "cadre" => "frame",
         "word" | "words" | "cuvinte" => "word",
-        "m" | "meter" | "meters" | "metri" => "m",
-        "km" | "kilometer" | "kilometers" | "kilometri" => "km",
-        _ => return None,
+        "mm" => "mm",
+        "cm" => "cm",
+        "m" | "meter" | "meters" | "metre" | "metres" | "mètre" | "mètres" | "metru" | "metri"
+        | "metro" | "metros" => "m",
+        "km" => "km",
+        "inch" | "inches" => "inch",
+        "ft" | "foot" | "feet" => "ft",
+        "mile" | "miles" => "mile",
+        "mg" => "mg",
+        "g" | "gram" | "grams" | "gramm" | "gramme" | "grammes" | "grammi" | "grame" | "gramos"
+        | "gramas" => "g",
+        "kg" | "kilo" | "kilos" => "kg",
+        "oz" | "ounce" | "ounces" => "oz",
+        "ton" | "tons" | "tonne" | "tonnes" | "tone" => "ton",
+        "ml" => "ml",
+        "l" | "L" | "liter" | "liters" | "litre" | "litres" | "litru" | "litri" | "litro"
+        | "litros" => "liter",
+        "tsp" | "teaspoon" | "teaspoons" | "linguriță" | "lingurițe" => "tsp",
+        "tbsp" | "tablespoon" | "tablespoons" | "lingură" | "linguri" => "tbsp",
+        "cup" | "cups" => "cup",
+        "pint" | "pints" => "pint",
+        "gallon" | "gallons" => "gallon",
+        // Pounds are missing because they can be money. Five of them still
+        // cannot become five of a unit that is listed.
+        _ => return metric(word),
     })
+}
+
+/// Most languages spell these alike: "Milligramm", "kilomètres", "centimetri".
+fn metric(word: &str) -> Option<&'static str> {
+    [
+        ("mm", "millim milim"),
+        (
+            "cm",
+            "centimet centimèt centimét centímet centymet zentimet",
+        ),
+        ("km", "kilom kilóm chilom quilóm quilôm"),
+        ("mg", "millig milig"),
+        ("kg", "kilog chilog quilog"),
+        ("ml", "millil milil"),
+    ]
+    .into_iter()
+    .find(|(_, stems)| stems.split(' ').any(|stem| word.starts_with(stem)))
+    .map(|(unit, _)| unit)
 }
 
 fn rate(word: &str) -> Option<(&'static str, Option<&'static str>)> {
@@ -1213,6 +1253,7 @@ fn rate(word: &str) -> Option<(&'static str, Option<&'static str>)> {
         "rps" | "RPS" => ("request", "s"),
         "fps" | "FPS" => ("frame", "s"),
         "wpm" | "WPM" => ("word", "min"),
+        "mph" => ("mile", "h"),
         _ if word.ends_with("bps") || word.ends_with("Bps") => (&word[..word.len() - 2], "s"),
         _ => match word.split_once('/') {
             Some(parts) => parts,
@@ -1798,6 +1839,47 @@ mod tests {
             ("check the --dry-run flag", "Check the dry-run flag."),
         ] {
             assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+    }
+
+    #[test]
+    fn another_unit_fails() {
+        for (spoken, edited) in [
+            ("take 50 mg twice a day", "Take 50 g twice a day."),
+            (
+                "take fifty milligrams twice a day",
+                "Take 50 grams twice a day.",
+            ),
+            ("add two tablespoons of salt", "Add 2 teaspoons of salt."),
+            ("it weighs five kilograms", "It weighs 5 pounds."),
+            ("the board is six inches wide", "The board is 6 feet wide."),
+            ("fill it with twenty liters", "Fill it with 20 gallons."),
+            (
+                "ia 50 de miligrame de două ori pe zi",
+                "Ia 50 de grame de două ori pe zi.",
+            ),
+            ("pune 3 linguri de zahăr", "Pune 3 lingurițe de zahăr."),
+            (
+                "nimm 50 milligramm zweimal am tag",
+                "Nimm 50 Gramm zweimal am Tag.",
+            ),
+        ] {
+            assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+        for (spoken, edited) in [
+            (
+                "take fifty milligrams twice a day",
+                "Take 50 mg twice a day.",
+            ),
+            ("run three kilometres every day", "Run 3 km every day."),
+            ("the limit is sixty miles per hour", "The limit is 60 mph."),
+            ("it weighs fifty pounds", "It weighs 50 lb."),
+            (
+                "nimm 50 milligramm zweimal am tag",
+                "Nimm 50 mg zweimal am Tag.",
+            ),
+        ] {
+            assert!(passes(spoken, edited), "{spoken} -> {edited}");
         }
     }
 
