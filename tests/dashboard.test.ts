@@ -576,8 +576,11 @@ test('busy dictation keeps a stable Home layout and suppresses unconfirmed speec
   button.focus();
   busy = true;
   events['dictation-availability'](); await settle();
-  expect(el('home-status').textContent).toBe('Dictation is busy');
+  expect(el('home-status').textContent).toBe('Dictation in progress');
   expect(el('home-status').dataset.ready).toBe('false');
+  // Nothing needs fixing while Keebye listens or transcribes.
+  expect(el('home-status-action').textContent).toBe('Change hotkey');
+  expect(el('home-status-action').dataset.focus).toBe('hotkey-group');
   expect(button.hidden).toBe(false);
   expect(button.textContent).toContain('Speech settings');
   expect(button.textContent).not.toContain('Translation');

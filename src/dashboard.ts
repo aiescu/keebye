@@ -223,7 +223,7 @@ async function refreshReadiness(): Promise<void> {
     const reasons: Record<string, string> = {
       signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating",
       insertion: "Text insertion needs permission",
-      secure_input: "Dictation paused for secure input", shortcut: "Dictation shortcut unavailable", busy: "Dictation is busy",
+      secure_input: "Dictation paused for secure input", shortcut: "Dictation shortcut unavailable", busy: "Dictation in progress",
     };
     status.textContent = ready ? "Ready to dictate" : !availability.available ? reasons[availability.reason] ?? "Dictation unavailable"
       : model.model === "cloud" && model.status === "error" ? "Cloud unavailable. Choose an on-device engine."
@@ -243,8 +243,9 @@ async function refreshReadiness(): Promise<void> {
     };
     const reason = availability.available ? (ready ? "ready" : "speech") : availability.reason;
     byId("home-paste-hint").hidden = reason !== "insertion";
+    // While Keebye listens there is nothing to repair, so the button stays as it was.
     [action.textContent, action.dataset.navigate, action.dataset.focus] =
-      routes[reason] ?? ["Open settings", "settings", ""];
+      routes[reason === "busy" ? "ready" : reason] ?? ["Open settings", "settings", ""];
     byId("home-retry").hidden = true;
     renderSpeechRoute();
   } catch {
