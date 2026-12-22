@@ -35,7 +35,7 @@ On Windows, Keebye recognises the foreground executable for paste handling. It c
 
 ## Optional voice commands
 
-Under **Integrations → Agent tools**, choose **Voice commands in coding agents** to enable this feature on a Mac. It starts off. A complete ordinary dictation containing only one of these words can become a key press. A saved snippet with the same trigger takes precedence. Translated text, Factory drafts and answers to agent questions cannot press these keys.
+Under **Integrations → Agent tools**, choose **Voice commands** to enable this feature. On Windows it works only in a terminal you open in Keebye. It starts off. A complete ordinary dictation containing only one of these words can become a key press. A saved snippet with the same trigger takes precedence. Translated text, Factory drafts and answers to agent questions cannot press these keys.
 
 | Said | Key | Where |
 |---|---|---|
