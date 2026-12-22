@@ -1004,6 +1004,11 @@ const PATH_COMMANDS: &[&str] = &[
     "mv", "nano", "open", "rm", "rmdir", "sh", "source", "tail", "tee", "touch", "vi", "vim",
 ];
 
+/// Whether `word` is what chmod sets: "755", "u+x".
+fn mode(word: &str) -> bool {
+    number(word).is_some() || word.contains(['+', '='])
+}
+
 /// Whether a path said after the words of `command` is an argument of its
 /// own, as in "cat slash etc" and "ls dash la dot git". Otherwise it goes on
 /// with the last word. `first` is a command that starts the line.
@@ -1016,11 +1021,16 @@ fn starts_argument(command: &[String], first: bool) -> bool {
         [.., last] if option(last) => true,
         [name, sub] if name == "git" => GIT_SUBCOMMANDS.contains(&sub.as_str()),
         // A mode or an owner comes before the path, and so does a line count.
-        [name, options @ .., _] if matches!(name.as_str(), "chmod" | "chown") => {
-            options.iter().all(option)
+        // In "chmod -x scripts/run.sh" the option is the mode.
+        [name, options @ .., last] if name == "chmod" => {
+            mode(last)
+                && options
+                    .iter()
+                    .all(|o| option(o) && !o.ends_with(['w', 'x']))
         }
+        [name, options @ .., _] if name == "chown" => options.iter().all(option),
         [name, .., lines, count] if matches!(name.as_str(), "head" | "tail") => {
-            option(lines) && number(count).is_some()
+            option(lines) && lines.ends_with(['n', 'c']) && number(count).is_some()
         }
         _ => false,
     }
@@ -2246,6 +2256,15 @@ mod tests {
                 "sudo chmod 755 slash usr slash local slash bin",
                 "sudo chmod 755 /usr/local/bin",
             ),
+            // Only a mode or a line count ends before the path.
+            (
+                "chmod dash x scripts slash run dot sh",
+                "chmod -x scripts/run.sh",
+            ),
+            ("chmod dash w star dot log", "chmod -w *.log"),
+            ("chmod dash x 2024 slash run dot sh", "chmod -x 2024/run.sh"),
+            ("chmod dash r dot dot slash docs", "chmod -r ../docs"),
+            ("tail dash f 2024 dot log", "tail -f 2024.log"),
             ("ls dash la dot git", "ls -la .git"),
             ("rm dash rf dot next", "rm -rf .next"),
             ("git add dot env dot example", "git add .env.example"),
