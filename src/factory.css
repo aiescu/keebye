@@ -125,7 +125,7 @@
   .draft-shortcut .hero-shortcut-note { order:0; }
 }
 @container factory (max-width:435px) {
-  .factory-head { flex-direction:column; align-items:flex-start; gap:12px; }
+  .factory-head { flex-direction:column; align-items:flex-start; gap:12px; background:linear-gradient(#0b1c4755,#0b1c4755),var(--sky); }
   .agent-choice select { width:100%; }
   .destination-card { flex-direction:column; padding:10px 4px; gap:5px; }
   .destination-card strong { font-size:13px; }

@@ -5,7 +5,7 @@
   box-shadow: 0 24px 70px -18px #02061775, 0 0 0 1px var(--hairline);
 }
 #dictation-check::backdrop { background: #030d244d; backdrop-filter: blur(5px); }
-.check-head { display: flex; align-items: center; gap: 16px; padding: 21px 24px; background: var(--sky); color: white; }
+.check-head { display: flex; align-items: center; gap: 16px; padding: 21px 24px; background: linear-gradient(#0b1c4755, #0b1c4755), var(--sky); color: white; }
 .check-key {
   flex: none; max-width: 40%; overflow-wrap: anywhere; min-width: 50px; padding: 10px 12px;
   text-align: center; color: #122347; background: linear-gradient(white, #e1ecff);

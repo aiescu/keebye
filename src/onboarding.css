@@ -433,7 +433,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   #spell-clear { margin-left: auto; }
 }
 @media (max-height: 620px), (max-width: 600px) {
-  .ob-header { height: 66px; border-radius: 0 0 16px 16px; }
+  .ob-header { height: 66px; border-radius: 0 0 16px 16px; background: linear-gradient(#0b1c4755, #0b1c4755), var(--sky); }
   .ob-wordmark { padding-top: 0; height: 100%; }
   .ob-wordmark .brand { font-size: 18px; }
   #ob-progress { font-size: 12px; }
