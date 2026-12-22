@@ -55,6 +55,12 @@ fn while_front<T>(
     (front() == Some(pid)).then_some(value)
 }
 
+/// The terminal in front, unless a panel such as Spotlight floats above it and
+/// has the keyboard. "Send" is not meant for a prompt behind the panel then.
+fn with_keyboard() -> Option<i32> {
+    front_pid().filter(|&pid| focus::recipient().pid() == Some(pid))
+}
+
 pub(crate) struct Pending {
     pid: i32,
     commands: Option<(HotKey, Option<CFType>)>,
@@ -130,7 +136,7 @@ impl CommandGuard {
     ) -> Option<i32> {
         let pid = self.check(
             command,
-            front_pid,
+            with_keyboard,
             |pid| {
                 let procs = all_procs();
                 unique_job(&procs, &terminal_ttys(&procs, pid))
@@ -143,7 +149,7 @@ impl CommandGuard {
         let pinned = self.job?;
         (foreground_job(&proc_info(pinned.pid)?)? == pinned
             && !focus::secure_input_active()
-            && front_pid() == Some(pid))
+            && with_keyboard() == Some(pid))
         .then_some(pid)
     }
 
