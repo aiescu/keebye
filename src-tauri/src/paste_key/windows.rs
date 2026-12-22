@@ -10,9 +10,21 @@ use keebye_core::inject_plan::{keystrokes, Keystroke};
 
 use super::PasteError;
 
+/// Marks the keys that Keebye sends, so that its own keyboard hook can tell them
+/// from the ones that a remapping tool sends for the user.
+pub(crate) const OWN_KEYS: usize = 0x4B45_4542;
+
+fn marked_input() -> Result<Enigo, PasteError> {
+    let settings = Settings {
+        windows_dw_extra_info: Some(OWN_KEYS),
+        ..Settings::default()
+    };
+    Enigo::new(&settings).map_err(|_| PasteError::EventCreateFailed)
+}
+
 /// Synthesize a Ctrl-V keystroke into the focused window.
 pub fn press_cmd_v() -> Result<(), PasteError> {
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|_| PasteError::EventCreateFailed)?;
+    let mut enigo = marked_input()?;
     paste_shortcut(|key, direction| {
         enigo
             .key(key, direction)
@@ -33,7 +45,7 @@ fn paste_shortcut(
 
 /// Press and release one bare key (Return or Escape) for a spoken command.
 pub fn press_key(key: keebye_core::voice_command::Key) -> Result<(), PasteError> {
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|_| PasteError::EventCreateFailed)?;
+    let mut enigo = marked_input()?;
     let key = match key {
         keebye_core::voice_command::Key::Return => Key::Return,
         keebye_core::voice_command::Key::Escape => Key::Escape,
@@ -47,7 +59,7 @@ pub fn press_key(key: keebye_core::voice_command::Key) -> Result<(), PasteError>
 /// Press a key that no keyboard has, so that an Alt held right now counts as
 /// part of a shortcut. AutoHotkey uses the same key for this.
 pub(crate) fn press_mask_key() {
-    if let Ok(mut enigo) = Enigo::new(&Settings::default()) {
+    if let Ok(mut enigo) = marked_input() {
         let _ = enigo.key(Key::Other(0xE8), Direction::Click);
     }
 }
@@ -60,7 +72,7 @@ pub fn type_text(text: &str) -> Result<(), PasteError> {
 }
 
 pub(crate) fn type_while(text: &str, ready: &impl Fn() -> bool) -> Result<bool, PasteError> {
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|_| PasteError::EventCreateFailed)?;
+    let mut enigo = marked_input()?;
     for step in keystrokes(text) {
         // Enter or Tab can open another window.
         if !ready() {

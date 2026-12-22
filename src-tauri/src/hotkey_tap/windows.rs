@@ -10,10 +10,10 @@
 //! limit only during a gesture. An idle hook just waits for messages.
 //!
 //! As on macOS, the machine is told before every hotkey event whether the key
-//! is held or tapped (`trigger`), and it hears about every other physical,
-//! non-modifier key going down so a shortcut on the hotkey is not taken for a
-//! tap. What it notices besides commands (`hotkey::Note`) goes to the caller
-//! through `on_note`, on the hook thread.
+//! is held or tapped (`trigger`), and it hears about every other non-modifier
+//! key going down so a shortcut on the hotkey is not taken for a tap. What it
+//! notices besides commands (`hotkey::Note`) goes to the caller through
+//! `on_note`, on the hook thread.
 //!
 //! Unlike macOS there is no mouse hook here: a click with the hotkey held is
 //! not reported. The machine's own limit on how long a tap may be held
@@ -58,6 +58,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{HotKey, TapError};
+use crate::paste_key::OWN_KEYS;
 
 /// Keep the same maximum-utterance check cadence while recording.
 const TICK_INTERVAL_MS: u32 = 100;
@@ -196,8 +197,9 @@ impl HookState {
     }
 
     fn route_key(&mut self, msg: u32, kbd: &KBDLLHOOKSTRUCT, held: impl Fn(u32) -> bool) -> bool {
-        // Never let an app-generated paste start, stop or cancel a recording.
-        if kbd.flags.contains(LLKHF_INJECTED) {
+        // Never let a paste or another key that Keebye sends start, stop or
+        // cancel a recording.
+        if !is_key_press(kbd) {
             return false;
         }
         let vk = kbd.vkCode;
@@ -320,10 +322,9 @@ impl HookState {
             return true;
         }
 
-        // Any other physical key pressed while the hotkey is down makes that
-        // press a shortcut, not a tap (see `HotkeyMachine::other_key`).
-        // Modifiers do not count, matching macOS where they are not key-downs,
-        // and injected events have already been passed through.
+        // Any other key pressed while the hotkey is down makes that press a
+        // shortcut, not a tap (see `HotkeyMachine::other_key`). Modifiers do
+        // not count, matching macOS where they are not key-downs.
         if is_down && !is_modifier_vk(vk) {
             let cmd = self.machine.other_key();
             self.tell();
@@ -361,10 +362,26 @@ impl HookState {
     }
 }
 
-/// Shift, Ctrl, Alt and Win, in their generic and left/right forms.
+/// PowerToys puts this mark on a key-up that it sends right after the key it
+/// presses in place of Caps Lock, so that input methods do not see both. It
+/// hides the event from the hooks that run after its own. This one can run first.
+const POWERTOYS_HIDDEN: usize = 0x111;
+
+/// Whether an event stands for a key press of the user. A sent key counts, as
+/// that is how PowerToys and AutoHotkey remap one.
+fn is_key_press(kbd: &KBDLLHOOKSTRUCT) -> bool {
+    let hidden = matches!(kbd.dwExtraInfo, OWN_KEYS | POWERTOYS_HIDDEN);
+    // Programs send Alt (VK_MENU, VK_LMENU, VK_RMENU) and VK_LWIN for reasons
+    // of their own. Keebye's window library taps Alt to bring a window to the
+    // front. VK_PACKET is a typed character and not a key.
+    let ambiguous = matches!(kbd.vkCode, 0x12 | 0x5B | 0xA4 | 0xA5 | 0xE7);
+    !(kbd.flags.contains(LLKHF_INJECTED) && (hidden || ambiguous))
+}
+
+/// Shift, Ctrl, Alt, Win and Caps Lock, in their generic and left/right forms.
 fn is_modifier_vk(vk: u32) -> bool {
-    // VK_SHIFT..VK_MENU, VK_LWIN/VK_RWIN, VK_LSHIFT..VK_RMENU.
-    matches!(vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
+    // VK_SHIFT..VK_MENU, VK_CAPITAL, VK_LWIN/VK_RWIN, VK_LSHIFT..VK_RMENU.
+    matches!(vk, 0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
 
 /// Whether a virtual key is physically down right now.
@@ -664,6 +681,7 @@ mod tests {
     use keebye_core::admission::Admission;
     use keebye_core::gesture::{select, Gesture, Modifier};
     use std::sync::Arc;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CAPITAL, VK_PACKET};
 
     pub(super) fn harness(key: HotKey) -> (HookState, mpsc::Receiver<(Cmd, HeldModifiers)>) {
         let (tx, rx) = mpsc::channel();
@@ -1080,19 +1098,13 @@ mod tests {
     }
 
     #[test]
-    fn altgr_input_and_injected_events_cannot_start_or_stop_a_recording() {
+    fn altgr_input_cannot_start_or_stop_a_recording() {
         let (mut alt, rx) = harness(HotKey::RightOption);
         assert!(!press(&mut alt, WM_SYSKEYDOWN, &[VK_LCONTROL.0]));
         assert!(!press(&mut alt, WM_SYSKEYUP, &[]));
         assert!(rx.try_recv().is_err());
 
         let (mut hook, rx) = harness(HotKey::RightCmd);
-        let injected = KBDLLHOOKSTRUCT {
-            vkCode: hook.target_vk,
-            flags: LLKHF_INJECTED,
-            ..Default::default()
-        };
-        assert!(!hook.process_key(WM_KEYDOWN, &injected, |_| false));
         assert!(press(&mut hook, WM_KEYDOWN, &[]));
         assert!(press(&mut hook, WM_KEYUP, &[]));
         assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
@@ -1106,5 +1118,107 @@ mod tests {
         assert!(!press(&mut hook, WM_SYSKEYUP, &[]));
         assert!(hook.machine.is_active());
         assert!(rx.try_recv().is_err());
+    }
+
+    fn sent(vk: u32, scan: u16, by: usize) -> KBDLLHOOKSTRUCT {
+        KBDLLHOOKSTRUCT {
+            vkCode: vk,
+            scanCode: scan.into(),
+            flags: LLKHF_INJECTED,
+            dwExtraInfo: by,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_remapped_key_works_like_a_real_one_and_keebyes_own_keys_do_nothing() {
+        for key in [HotKey::Fn, HotKey::RightCmd] {
+            let (mut hook, admission) = wired(key, Trigger::Hold);
+            let (own, remapped) = (
+                sent(hook.target_vk, 0, OWN_KEYS),
+                sent(hook.target_vk, 0, 7),
+            );
+            assert!(!hook.process_key(WM_KEYDOWN, &own, |_| false));
+            assert!(!hook.process_key(WM_KEYUP, &own, |_| false));
+            assert_eq!(admission.state(), "idle");
+            // PowerToys or AutoHotkey makes the key out of another one.
+            assert!(hook.process_key(WM_KEYDOWN, &remapped, |_| false));
+            assert!(hook.process_key(WM_KEYDOWN, &remapped, |_| false), "repeat");
+            assert_eq!(admission.state(), "recording");
+            for vk in [hook.target_vk, u32::from(VK_ESCAPE.0), u32::from(b'V')] {
+                let own = sent(vk, 0, OWN_KEYS);
+                assert!(!hook.process_key(WM_KEYDOWN, &own, |_| false));
+                assert!(!hook.process_key(WM_KEYUP, &own, |_| false));
+            }
+            assert!(hook.machine.is_active());
+            let escape = sent(VK_ESCAPE.0.into(), 0, 7);
+            assert!(hook.process_key(WM_KEYDOWN, &escape, |_| false));
+            assert!(!hook.machine.is_active());
+            assert!(hook.process_key(WM_KEYUP, &remapped, |_| false));
+        }
+    }
+
+    #[test]
+    fn keys_that_programs_send_for_themselves_are_not_key_presses() {
+        use keebye_core::custom_hotkey::{Chord, KeyCode};
+        // Alt before a window comes to the front, or Windows+D from a mouse.
+        for key in [HotKey::LeftOption, HotKey::RightOption, HotKey::LeftCmd] {
+            let (mut hook, admission) = wired(key, Trigger::Tap);
+            let tap = sent(hook.target_vk, 0, 0);
+            assert!(!hook.process_key(WM_SYSKEYDOWN, &tap, |_| false));
+            assert!(!hook.process_key(WM_KEYUP, &tap, |_| false));
+            assert_eq!(admission.state(), "idle");
+        }
+        // A typed character comes with its own code where a key has its place
+        // on the keyboard. For the percent sign that is the place of K.
+        let chord = Chord {
+            code: KeyCode::parse("KeyK").unwrap(),
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        };
+        let (mut hook, admission) = wired(HotKey::Custom(chord), Trigger::Tap);
+        hook.custom = Some(ChordMachine::new(chord, false));
+        hook.target_scan = chord.code.windows_scan_code().into();
+        assert_eq!(hook.target_scan, u32::from('%'));
+        let ctrl = |vk| vk == u32::from(VK_LCONTROL.0);
+        let percent = sent(VK_PACKET.0.into(), '%' as u16, 0);
+        assert!(!hook.process_key(WM_KEYDOWN, &percent, ctrl));
+        assert_eq!(admission.state(), "idle");
+        let remapped = sent(u32::from(b'K'), chord.code.windows_scan_code(), 0);
+        assert!(hook.process_key(WM_KEYDOWN, &remapped, ctrl));
+        assert_eq!(admission.state(), "recording");
+    }
+
+    #[test]
+    fn a_remapped_caps_lock_does_not_cancel_the_recording_it_started() {
+        // This hook can see the real key before the tool that remaps it does.
+        let (mut hook, admission) = wired(HotKey::Fn, Trigger::Tap);
+        let caps_lock = KBDLLHOOKSTRUCT {
+            vkCode: VK_CAPITAL.0.into(),
+            ..Default::default()
+        };
+        let right_ctrl = sent(hook.target_vk, 0, 7);
+        for _ in 0..2 {
+            assert!(!hook.process_key(WM_KEYDOWN, &caps_lock, |_| false));
+            assert!(hook.process_key(WM_KEYDOWN, &right_ctrl, |_| false));
+        }
+        assert!(hook.process_key(WM_KEYUP, &right_ctrl, |_| false));
+        assert_eq!(admission.state(), "recording");
+    }
+
+    #[test]
+    fn a_key_that_powertoys_makes_from_caps_lock_is_held_as_long_as_caps_lock() {
+        let (mut hook, admission) = wired(HotKey::Fn, Trigger::Hold);
+        let right_ctrl = sent(hook.target_vk, 0, 0x11);
+        let hidden = sent(hook.target_vk, 0, POWERTOYS_HIDDEN);
+        for _ in 0..3 {
+            assert!(hook.process_key(WM_KEYDOWN, &right_ctrl, |_| false));
+            assert!(!hook.process_key(WM_KEYUP, &hidden, |_| false));
+            assert_eq!((admission.state(), hook.held), ("recording", Held::Owned));
+        }
+        assert!(hook.process_key(WM_KEYUP, &right_ctrl, |_| false));
+        assert_eq!(hook.held, Held::Up);
     }
 }
