@@ -675,7 +675,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 .activity-log:focus-visible { outline-offset: -2px; }
 .activity-empty { margin: 0; color: var(--faint); font-style: italic; }
 .act { margin: 0 0 9px; min-width: 0; }
-.act.is-new { animation: act-in .4s var(--ease-out) both; }
+.act.is-new { animation: act-in var(--t-2) var(--ease-out) both; }
 @keyframes act-in { from { opacity: 0; transform: translate3d(-8px, 0, 0); } }
 .act:last-child { margin-bottom: 0; }
 .act p { margin: 0; }
