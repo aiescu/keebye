@@ -30,6 +30,9 @@ const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 // Clipboard managers, remote desktop and others open the clipboard after every
 // change to look at it. Wait this long for them.
 const BUSY_LIMIT: Duration = Duration::from_secs(1);
+// Keebye's data in the format of `exclusion`. Drafts have other data there, and
+// so do password managers, because neither may be backed up for a draft.
+const MARK: &str = "Keebye";
 
 /// A format on the clipboard and a copy of its memory.
 type Saved = (u32, Vec<u8>);
@@ -60,9 +63,15 @@ impl PasteboardSnapshot {
     /// Everything to put back, allocated before the clipboard is emptied.
     fn blocks(&self) -> Result<Vec<(u32, Block)>> {
         let prior = self.prior.iter().flatten();
-        prior
+        let mut blocks = prior
             .map(|(format, bytes)| Ok((*format, Block::new(bytes)?)))
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        // The clipboard history has this copy already.
+        let exclusion = exclusion();
+        if !blocks.is_empty() && blocks.iter().all(|(format, _)| *format != exclusion) {
+            blocks.push((exclusion, Block::text(MARK)?));
+        }
+        Ok(blocks)
     }
 }
 
@@ -114,6 +123,13 @@ fn encode(text: &str) -> Vec<u8> {
 fn decode(units: &[u16]) -> Option<String> {
     let end = units.iter().position(|&unit| unit == 0)?;
     String::from_utf16(&units[..end]).ok()
+}
+
+/// Windows leaves a copy with this format out of its clipboard history and the
+/// cloud, whatever the data is.
+fn exclusion() -> u32 {
+    // SAFETY: registering a name does not touch the clipboard.
+    unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) }
 }
 
 fn sequence() -> u32 {
@@ -186,10 +202,14 @@ impl Clipboard {
     }
 
     fn text(&self) -> Option<String> {
-        // SAFETY: CF_UNICODETEXT is a movable UTF-16 block owned by Windows.
+        self.read(UNICODE)
+    }
+
+    fn read(&self, format: u32) -> Option<String> {
+        // SAFETY: both formats read here are movable blocks owned by Windows.
         // Bound untrusted input and copy while locked, never past the first NUL.
         unsafe {
-            let data = HGLOBAL(GetClipboardData(UNICODE).ok()?.0);
+            let data = HGLOBAL(GetClipboardData(format).ok()?.0);
             let bytes = GlobalSize(data);
             if !(2..=MAX_TEXT_BYTES).contains(&bytes) || !bytes.is_multiple_of(2) {
                 return None;
@@ -209,11 +229,15 @@ impl Clipboard {
         if before == 0 {
             return None;
         }
-        let has_text = plain_text_only(|previous| unsafe {
-            SetLastError(ERROR_SUCCESS);
-            let format = EnumClipboardFormats(previous);
-            (format != 0 || GetLastError() == ERROR_SUCCESS).then_some(format)
-        })?;
+        let exclusion = exclusion();
+        let own = self.read(exclusion).as_deref() == Some(MARK);
+        let formats = self.formats()?;
+        let mut others = formats
+            .iter()
+            .map(|(format, _)| *format)
+            .filter(|format| !(own && *format == exclusion))
+            .chain([0]);
+        let has_text = plain_text_only(|_| others.next())?;
         let prior = if has_text {
             vec![(UNICODE, encode(&self.text()?))]
         } else {
@@ -406,6 +430,7 @@ fn write_piece_with(
 ) -> Result<Option<WriteSession>> {
     let text = &windows_line_breaks(text);
     let data = Block::text(text)?;
+    let mark = Block::text(MARK)?;
     let clipboard = Clipboard::open(true)?;
     // The backup is newer than `initial`.
     let initial = backup.map_or(initial, |snap| snap.sequence);
@@ -421,8 +446,10 @@ fn write_piece_with(
     let prior = backup.map(|snap| snap.blocks()).transpose()?;
     // SAFETY: this thread holds the clipboard open with a valid owner window.
     unsafe { EmptyClipboard()? };
+    // A dictation can be private. Losing it over this mark would be worse.
+    let _ = mark.publish(exclusion());
     if let Err(error) = publish_text(data) {
-        publish(prior.into_iter().flatten())?;
+        clipboard.replace(prior.into_iter().flatten())?;
         return Err(error);
     }
     clipboard.finish(text).map(Some)
@@ -444,8 +471,7 @@ fn write_draft_with(
     let data = Block::text(text)?;
     let backup = snap.blocks()?;
     let marker = Block::text("1")?;
-    let private =
-        unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
+    let private = exclusion();
     ensure!(
         private != 0,
         "Could not exclude the draft from clipboard history"

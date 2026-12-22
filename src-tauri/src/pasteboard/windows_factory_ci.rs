@@ -46,9 +46,7 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
     ensure!(restore_if_owned(&empty, &session));
     require_empty(&Clipboard::open(false)?)?;
 
-    // SAFETY: format registration does not transfer or change clipboard contents.
-    let exclusion =
-        unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
+    let exclusion = exclusion();
     ensure!(exclusion != 0);
     write_tagged(PRIOR)?;
     let snap = prepared()?;
@@ -66,11 +64,13 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
     ensure!(restore_if_owned(&snap, &session));
     ensure!(!restore_if_owned(&snap, &session));
     ensure!(read_plain_text().as_deref() == Some(PRIOR));
-    ensure!(unsafe { IsClipboardFormatAvailable(exclusion) }.is_err());
+    // The clipboard history has the original already.
+    ensure!(unsafe { IsClipboardFormatAvailable(exclusion) }.is_ok());
 
     // Force a failure at the final publish boundary. Windows has already
     // cleared the text and accepted the marker. The real rollback must put
-    // back the original UTF-16 block, remove the marker and release the lock.
+    // back the original UTF-16 block and release the lock. Text that Keebye
+    // put back, unlike a draft, can be backed up again.
     let snap = prepared()?;
     let error = write_draft_with(DRAFT, &snap, |_| {
         ensure!(unsafe { IsClipboardFormatAvailable(exclusion) }.is_ok());
@@ -80,7 +80,7 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
     .context("Expected publication failure")?;
     ensure!(error.to_string() == "injected payload failure");
     ensure!(prepared()?.prior == Some(vec![(UNICODE, encode(PRIOR))]));
-    ensure!(unsafe { IsClipboardFormatAvailable(exclusion) }.is_err());
+    ensure!(unsafe { IsClipboardFormatAvailable(exclusion) }.is_ok());
 
     // Preflight must leave the original intact. A different copy must
     // survive even if the caller still holds our last write session.
@@ -139,6 +139,7 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
     ensure!(snap.complete());
     let session = write_piece("one\ntwo", before, None, Some(&snap))?.context("Copy changed")?;
     ensure!(unsafe { IsClipboardFormatAvailable(extra) }.is_err());
+    ensure!(unsafe { IsClipboardFormatAvailable(exclusion) }.is_ok());
     let edit = fixture::HiddenEdit::new(ES_MULTILINE)?;
     // SAFETY: both messages go only to our hidden edit on this thread.
     let lines = unsafe {

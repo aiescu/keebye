@@ -67,6 +67,8 @@ Desktop drafts require a writable editor and a restorable clipboard. The Windows
 
 Ordinary dictation saves what you had copied, including pictures, files and formatted text, and puts it back after the paste. A live link to an Office document is not saved. Some copies cannot be saved at all, such as mail attachments, anything above 64 MB, or a copy that its app takes too long to deliver. Keebye then types a single line instead of pasting it and leaves the clipboard alone. It still pastes text with line breaks or tabs, and tells you that your copied item was replaced. Select typed input if the clipboard must never be touched.
 
+Dictated text and the item that Keebye puts back are marked so that Windows leaves them out of its clipboard history (Windows key+V) and clipboard sync.
+
 ## Verification
 
 The [native Windows workflow](../.github/workflows/windows-client.yml) exercises the following on a disposable GitHub-hosted Windows machine.
