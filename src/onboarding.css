@@ -359,7 +359,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .dl-head strong { font-weight: 600; font-size: 14.5px; }
 .dl-name { flex: 1; color: var(--muted); font-size: var(--fs-base); overflow-wrap: anywhere; }
 .dl-pct:empty { display: none; }
-.dl-pct { font-family: var(--font-display); font-size: 24px; font-variant-numeric: lining-nums tabular-nums; line-height: 1; color: var(--ink); min-width: 3ch; text-align: right; }
+.dl-pct { font-family: var(--font-display); font-size: 24px; font-weight: 650; font-variant-numeric: lining-nums tabular-nums; line-height: 1; color: var(--ink); min-width: 3ch; text-align: right; }
 .dl-check { display: none; width: 26px; height: 26px; border-radius: 50%; place-items: center; background: var(--accent); }
 .dl-check .glyph { width: 15px; height: 15px; color: var(--accent-ink); }
 .dl-row[data-state="ready"] .dl-check { display: grid; }
