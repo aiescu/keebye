@@ -275,10 +275,10 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .term-dialog[open], .plan-panel, .pane-ask, .term-notice:not([hidden]) { animation: term-in var(--t-2, 160ms) var(--ease-out); }
+  .term-dialog[open], .plan-panel, .pane-ask, .term-notice:not([hidden]) { animation: term-in var(--t-2) var(--ease-out); }
   .term-dialog[open]::backdrop { animation: term-fade var(--t-2, 160ms) var(--ease-out); }
-  .pane-menu { animation: term-in var(--t-1, 100ms) var(--ease-out); }
-  .pane[data-status="needs"]:not([data-current])::after { transition: opacity var(--t-3, 220ms) var(--ease-out); }
+  .pane-menu { animation: term-in var(--t-1) var(--ease-out); }
+  .pane[data-status="needs"]:not([data-current])::after { transition: opacity var(--t-3) var(--ease-out); }
 }
 @keyframes term-in { from { opacity: 0; translate: 0 5px; } }
 @keyframes term-fade { from { opacity: 0; } }
