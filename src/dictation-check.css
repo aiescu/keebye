@@ -26,10 +26,6 @@
 #check-help { margin: 14px 0; }
 .check-body footer { padding-top: 12px; border-top: 1px solid var(--hairline); }
 #check-done { margin-left: auto; }
-@media (prefers-reduced-motion: no-preference) {
-  #dictation-check[open] { animation: check-enter .22s var(--ease-out); }
-  @keyframes check-enter { from { opacity: 0; transform: translateY(8px) scale(.98); } }
-}
 @media (max-height: 530px) {
   .check-head { padding: 10px 16px; }
   .check-body { padding: 8px 16px; }

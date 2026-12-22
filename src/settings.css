@@ -533,8 +533,6 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
    order, then the link. */
 .modal-backdrop { position: fixed; inset: 0; background: #02091e7a; }
 .modal-card { position: relative; width: min(420px, 100%); padding: 24px 24px 20px; border-radius: var(--radius-lg); border: 1px solid var(--line); background: var(--card); box-shadow: var(--shadow-pop); }
-@media (prefers-reduced-motion: no-preference) { .modal-card { animation: modal-in .2s var(--ease-out); } }
-@keyframes modal-in { from { opacity: 0; transform: scale(.97); } }
 .modal-close { position: absolute; top: 10px; right: 10px; }
 .modal-card h2 { margin: 0 0 4px; font-size: 26px; line-height: 1.1; }
 .refer-terms { margin: 0 0 16px; color: var(--muted); font-size: 12.5px; line-height: 1.55; max-width: 40ch; }

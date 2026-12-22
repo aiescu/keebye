@@ -161,6 +161,13 @@ button.danger { color: var(--error); }
 /* What opens in place comes up a little. */
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 @media (prefers-reduced-motion: no-preference) { details[open] > :not(summary) { animation: rise var(--t-2) var(--ease-out) backwards; } }
+/* One entrance for every dialog. An older WebKit gives a backdrop no variables, so its time is written out. */
+@media (prefers-reduced-motion: no-preference) {
+  :is(.correction, #dictation-check, #translated-reply)[open], .modal-card { animation: dialog-in var(--t-2) var(--ease-out) backwards; }
+  :is(.correction, #dictation-check, #translated-reply)::backdrop, .correction-backdrop, .modal-backdrop { animation: shade 160ms linear backwards; }
+}
+@keyframes dialog-in { from { opacity: 0; transform: translateY(6px) scale(.985); } }
+@keyframes shade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 @media (forced-colors: active) {
   .brand::before { background: CanvasText; -webkit-mask: url("/icons/mark.png") center/contain no-repeat; mask: url("/icons/mark.png") center/contain no-repeat; }
