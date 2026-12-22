@@ -130,8 +130,9 @@ time, .tabular { font-variant-numeric: tabular-nums; }
 .hint, .lede { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 8px 0 12px; max-width: 72ch; }
 button, input, select, textarea { font: inherit; }
 button, select, textarea, input:not([type="radio"]):not([type="checkbox"]) { border: 1px solid var(--field-line); border-radius: var(--radius-sm); background: var(--field); color: var(--ink); padding: 8px 14px; min-height: 40px; max-width: 100%; }
-button { cursor: pointer; font-weight: 550; background: var(--raised); border-color: var(--line); min-height: 36px; transition: border-color .15s, background-color .15s, color .15s, box-shadow .2s, transform .2s var(--ease-out); }
-button:hover:not(:disabled) { border-color: var(--faint); background: var(--raised); }
+button { cursor: pointer; font-weight: 550; background: var(--raised); border-color: var(--line); min-height: 36px; transition: border-color var(--t-1), background-color var(--t-1), color var(--t-1), box-shadow var(--t-1), transform var(--t-1) var(--ease-out); }
+/* The pointer gets its answer in the same frame, only leaving is soft. */
+button:hover:not(:disabled) { border-color: var(--faint); background: var(--raised); transition-duration: 0s, 0s, 0s, var(--t-1), var(--t-1); }
 textarea { padding: 14px; font-size: 15px; line-height: 1.55; min-height: calc(4 * 1.55em + 30px); }
 input:not([type="radio"]):not([type="checkbox"]):focus, select:focus, textarea:focus { border-color: color-mix(in srgb, var(--accent) 70%, transparent); outline: none; box-shadow: 0 0 0 4px var(--accent-soft); }
 input:not([type="radio"]):not([type="checkbox"]):focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
@@ -145,7 +146,8 @@ select:not([multiple]):not([size]) {
 ::placeholder { color: var(--faint); }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; border-radius: 999px; padding-inline: 18px; font-weight: 650; box-shadow: inset 0 1px 0 #ffffff40; }
 button.primary:hover:not(:disabled) { background: var(--accent-strong); border-color: transparent; }
-button.primary:active:not(:disabled) { transform: scale(.98); }
+/* A press darkens and does not shrink: a click on the edge of a wide button would miss it. */
+button:active:not(:disabled, [role="tab"], .window-dot) { filter: brightness(.92); }
 button:disabled, select:disabled, option:disabled { opacity: .5; cursor: default; }
 button.primary:disabled { box-shadow: none; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 16px; height: 16px; flex-shrink: 0; margin: 0; }
