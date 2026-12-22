@@ -177,14 +177,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     app.listen("dictation-availability", move |event| {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(event.payload()) {
             let reason = value["reason"].as_str().unwrap_or("busy");
-            let label = match reason {
-                "ready" => "Ready",
-                "signed_out" => "Sign in required",
-                "disabled" => "Disabled",
-                "permissions" => "Permissions required",
-                "shortcut" => "Shortcut unavailable",
-                _ => "Busy",
-            };
+            let label = availability_label(reason);
             let _ = availability_item.set_text(format!("Dictation: {label}"));
             if let Some(tray) = status_app.tray_by_id("keebye-tray") {
                 let _ = tray.set_tooltip(Some(format!("Keebye — {label}")));
@@ -232,4 +225,53 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .build(app)?;
 
     Ok(())
+}
+
+/// What the menu and the tooltip say for a serialized `AvailabilityReason`.
+fn availability_label(reason: &str) -> &'static str {
+    match reason {
+        "ready" => "Ready",
+        "signed_out" => "Sign in required",
+        "disabled" => "Disabled",
+        "permissions" => "Permissions required",
+        "secure_input" => "Paused for secure input",
+        "insertion" => "Check typing access in Account",
+        "shortcut" => "Shortcut unavailable",
+        _ => "Busy",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_state::AvailabilityReason::{self, *};
+
+    #[test]
+    fn the_menu_names_every_reason_dictation_is_unavailable() {
+        // No catch-all: a new reason has to be given its label here.
+        let expected = |reason: &AvailabilityReason| match reason {
+            Ready => "Ready",
+            SignedOut => "Sign in required",
+            Disabled => "Disabled",
+            Permissions => "Permissions required",
+            SecureInput => "Paused for secure input",
+            Insertion => "Check typing access in Account",
+            Shortcut => "Shortcut unavailable",
+            Busy => "Busy",
+        };
+        for reason in [
+            Ready,
+            SignedOut,
+            Disabled,
+            Permissions,
+            SecureInput,
+            Insertion,
+            Shortcut,
+            Busy,
+        ] {
+            let sent = serde_json::to_value(&reason).unwrap();
+            let label = availability_label(sent.as_str().unwrap());
+            assert_eq!(label, expected(&reason), "{reason:?}");
+        }
+    }
 }
