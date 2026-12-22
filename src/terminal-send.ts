@@ -1,0 +1,90 @@
+// "Send to several": one prompt for every agent that is ticked.
+
+import { deliberateReturn, preventHeldActivation } from "./activation";
+import { calls } from "./terminal-calls";
+import { el, make, showDialog, wireDialog, write } from "./terminal-dom";
+import { agentIcon, type Pane } from "./terminal-pane";
+import { AGENTS, placeName, refusal } from "./terminal-state";
+import { isWindows } from "./platform";
+import { uiError } from "./ui-error";
+
+export interface SendSheet { show(): void; refresh(): void }
+
+export function wireSendSheet(panes: () => Pane[], done: (message: string) => void): SendSheet {
+  const dialog = el<HTMLDialogElement>("send-dialog"), text = el<HTMLTextAreaElement>("send-text");
+  const list = el("send-to"), submit = el<HTMLButtonElement>("send-submit"), result = el("send-result");
+  /** Ids the person took the tick from. Everything else is meant. */
+  const left = new Set<string>();
+  let busy = false;
+
+  const agents = () => panes().filter(pane => pane.agent !== "shell" && pane.terminal);
+  const meant = () => agents().filter(pane => !refusal(pane.terminal!) && !left.has(pane.terminal!.id)).map(pane => pane.terminal!.id);
+
+  /** Rows stay in place while the agents work, so a tick never moves under the pointer. */
+  function refresh(): void {
+    if (!dialog.open) return;
+    const rows = new Map([...list.children].map(row => [(row as HTMLElement).dataset.id!, row as HTMLElement]));
+    for (const pane of agents()) {
+      const terminal = pane.terminal!, no = refusal(terminal);
+      const row = rows.get(terminal.id) ?? add(pane);
+      rows.delete(terminal.id);
+      const tick = row.querySelector("input")!;
+      tick.disabled = busy || !!no;
+      tick.checked = !no && !left.has(terminal.id);
+      write(row.querySelector("small")!, no);
+      write(row.querySelector("strong")!, placeName(terminal));
+    }
+    for (const row of rows.values()) row.remove();
+    const n = meant().length;
+    write(submit, busy ? "Sending…" : n > 1 ? `Send to ${n}` : "Send");
+    submit.disabled = busy || !n || !text.value.trim();
+  }
+
+  function add(pane: Pane): HTMLElement {
+    const { id } = pane.terminal!;
+    const row = make("label", "send-row"), tick = make("input"), names = make("span");
+    row.dataset.id = id;
+    tick.type = "checkbox";
+    tick.onchange = () => { if (tick.checked) left.delete(id); else left.add(id); refresh(); };
+    names.append(make("strong"), " ", make("span", "", AGENTS[pane.agent]));
+    row.append(tick, agentIcon(pane.agent), names, make("small"));
+    list.append(row);
+    return row;
+  }
+
+  /** Who did not get it, and why. The app also spares someone in the middle of typing. */
+  function skippedWords(ids: string[]): string {
+    return ids.map(id => {
+      const terminal = panes().find(pane => pane.terminal?.id === id)?.terminal;
+      if (!terminal) return "One terminal was closed.";
+      const why = !terminal.running ? "it has ended" : terminal.phase.state === "needsYou" ? "it needs an answer first" : "it has half-typed text";
+      return `${AGENTS[terminal.agent]} in ${placeName(terminal)} was skipped: ${why}.`;
+    }).join(" ");
+  }
+
+  async function send(): Promise<void> {
+    if (submit.disabled) return;
+    busy = true;
+    write(result, "");
+    refresh();
+    try {
+      const { sent, skipped } = await calls.send(meant(), text.value.trim());
+      const words = sent.length === 1 ? "Sent to 1 agent." : `Sent to ${sent.length} agents.`;
+      if (sent.length) text.value = "";
+      if (skipped.length) write(result, (sent.length ? words + " " : "") + skippedWords(skipped));
+      else { dialog.close(); done(words); }
+    } catch (error) { write(result, uiError(error)); }
+    busy = false;
+    refresh();
+  }
+
+  wireDialog(dialog);
+  el("send-form").addEventListener("submit", event => { event.preventDefault(); void send(); });
+  submit.addEventListener("keydown", preventHeldActivation);
+  text.addEventListener("input", () => { write(result, ""); refresh(); });
+  text.addEventListener("keydown", event => {
+    if (deliberateReturn(event) && (isWindows() ? event.ctrlKey : event.metaKey)) { event.preventDefault(); void send(); }
+  });
+
+  return { refresh, show() { left.clear(); write(result, ""); showDialog(dialog); refresh(); text.focus(); } };
+}
