@@ -230,9 +230,9 @@ impl Evidence {
                 self.reported = false;
                 let command = item["command"].as_str().and_then(check_command);
                 if value["type"] == "item.started" || done {
-                    self.track_command(item, command, !done);
+                    self.track_command(item, command.map(|check| check.command), !done);
                 }
-                let Some(command) = command else {
+                let Some(Check { command, suite }) = command else {
                     self.expire_retries();
                     return;
                 };
@@ -244,7 +244,8 @@ impl Evidence {
                 if item["status"] == "completed"
                     && item["exit_code"].as_i64() == Some(0)
                     && !summary.failed
-                    && (!summary.empty || summary.passed)
+                    && item["error"].is_null()
+                    && (summary.passed || (!suite && !summary.empty))
                 {
                     self.failures.remove(command);
                     self.passed = true;
@@ -289,6 +290,21 @@ fn retryable_result(item: &Value, output: &str, summary: &TestSummary) -> bool {
             "eacces",
             "eperm",
             "enoent",
+            "enospc",
+            "no space left",
+            "disk full",
+            "disk quota",
+            "out of memory",
+            "read-only file system",
+            "connection refused",
+            "could not resolve",
+            "failed to download",
+            "failed to fetch",
+            "cannot find module",
+            "cannot find package",
+            "module_not_found",
+            "can't find crate",
+            "requires authentication",
             "not found",
             "could not find",
             "not recognized",
@@ -316,7 +332,6 @@ fn retryable_result(item: &Value, output: &str, summary: &TestSummary) -> bool {
         }
         diagnostic |= line.starts_with("assertionerror")
             || line.starts_with("error[e")
-            || line.starts_with("error: could not compile")
             || line.contains("error ts");
     }
     diagnostic
@@ -375,9 +390,9 @@ fn test_summary(output: &str) -> TestSummary {
             }
         }
         result.passed |= (line.starts_with("test ") && line.ends_with(" ... ok"))
-            || line
-                .split_once('\t')
-                .is_some_and(|(status, _)| status.trim_end() == "ok");
+            || line.split_once('\t').is_some_and(|(status, _)| {
+                status.trim_end() == "ok" && !line.ends_with("(cached)")
+            });
         result.failed |= (line.starts_with("failed (") && unittest.is_some_and(|n| n > 0))
             || line.starts_with("test result: failed");
         // Node can report a passing file wrapper for each empty TAP plan
@@ -449,7 +464,13 @@ fn normalized_output(item: &Value) -> String {
 /// A conservative recognizer, never a command builder. Accept common test
 /// drivers and simple CLI shell wrappers. Compound or ambiguous commands
 /// remain unverified even when they exited successfully.
-fn check_command(raw: &str) -> Option<&str> {
+#[derive(Copy, Clone)]
+struct Check<'a> {
+    command: &'a str,
+    suite: bool,
+}
+
+fn check_command(raw: &str) -> Option<Check<'_>> {
     if raw.len() > 1024 || raw.contains(['\n', '\r', '|', '&', ';', '$', '`', '>', '<', '(', ')']) {
         return None;
     }
@@ -470,12 +491,16 @@ fn check_command(raw: &str) -> Option<&str> {
         _ => raw,
     };
     let args: Vec<_> = command.split_whitespace().collect();
+    let tool = *args.first()?;
     if args.iter().any(|arg| {
+        let value = arg.trim_matches(['\'', '"']);
+        let flag = value.split('=').next().unwrap_or(value);
         matches!(
-            arg.trim_matches(['\'', '"']),
+            flag,
             "--help"
                 | "-h"
                 | "--version"
+                | "-V"
                 | "--no-run"
                 | "--collect-only"
                 | "--collectonly"
@@ -484,7 +509,18 @@ fn check_command(raw: &str) -> Option<&str> {
                 | "--list-tests"
                 | "--listTests"
                 | "--dry-run"
-        )
+                | "--dryrun"
+                | "--if-present"
+                | "--just-print"
+                | "--recon"
+                | "--what-if"
+                | "-DskipTests"
+                | "-Dmaven.test.skip"
+                | "--exclude-task"
+        ) || (matches!(tool, "make" | "go") && flag == "-n")
+            || (tool == "go" && matches!(flag, "-list" | "-c"))
+            || (matches!(tool, "gradle" | "./gradlew" | "mvn")
+                && matches!(flag, "-x" | "-v" | "-m"))
     }) {
         return None;
     }
@@ -518,7 +554,20 @@ fn check_command(raw: &str) -> Option<&str> {
             | ["npx", "jest" | "vitest", ..]
             | ["node", "--test", ..]
     );
-    recognized.then_some(command)
+    // A type checker or lint script may legitimately produce no output.
+    // Test runners need a positive result, even if they exit successfully.
+    let suite = !matches!(
+        args.as_slice(),
+        ["cargo", "check" | "clippy", ..]
+            | ["npm" | "pnpm" | "yarn" | "bun", "lint" | "typecheck", ..]
+            | [
+                "npm" | "pnpm" | "yarn" | "bun",
+                "run",
+                "lint" | "typecheck",
+                ..
+            ]
+    );
+    recognized.then_some(Check { command, suite })
 }
 
 #[cfg(test)]
@@ -588,6 +637,81 @@ mod tests {
         assert!(!evidence.retryable_failure());
         evidence.observe(Agent::Codex, &mut end("item_0", "pytest"));
         assert!(evidence.retryable_failure());
+    }
+
+    #[test]
+    fn version_dry_and_skipped_checks_are_never_passes_or_fixes() {
+        for command in [
+            "pytest -V",
+            "make test -n",
+            "make test --just-print",
+            "mvn test -DskipTests",
+            "mvn test '-Dmaven.test.skip=true'",
+            "gradle test --dry-run",
+            "./gradlew test -x test",
+            "npm test --if-present",
+            "go test -list .",
+            "go test -c",
+            "cargo test -- --list",
+        ] {
+            assert!(check_command(command).is_none(), "{command}");
+        }
+        for (command, output) in [
+            ("pytest", ""),
+            (
+                "gradle test",
+                "> Task :test NO-SOURCE\nBUILD SUCCESSFUL in 1s",
+            ),
+            (
+                "./gradlew test",
+                "> Task :test UP-TO-DATE\nBUILD SUCCESSFUL",
+            ),
+            (
+                "mvn test",
+                "[INFO] Tests are skipped.\n[INFO] BUILD SUCCESS",
+            ),
+            ("npm test", "test output"),
+            ("go test ./...", "ok   \tpackage\t(cached)"),
+        ] {
+            let mut evidence = Evidence::default();
+            evidence.observe(Agent::Codex, &mut check(command, "1 failed", 1));
+            evidence.begin_review();
+            evidence.observe(Agent::Codex, &mut check(command, output, 0));
+            evidence.observe(Agent::Codex, &mut report());
+            assert!(!evidence.passed(), "{command}");
+            assert!(!evidence.retryable_failure(), "{command}");
+        }
+    }
+
+    #[test]
+    fn environmental_failures_never_authorize_another_edit() {
+        for (command, output) in [
+            (
+                "cargo test",
+                "error: could not compile app (lib) due to 1 previous error",
+            ),
+            (
+                "cargo test",
+                "error: No space left on device (os error 28)\nerror: could not compile app",
+            ),
+            (
+                "node --test",
+                "Cannot find module 'ts-node/register'\nMODULE_NOT_FOUND\n# fail 1",
+            ),
+            (
+                "npm test",
+                "Error: cannot find package '@app/tool'\n1 failed",
+            ),
+            ("pytest", "1 failed\nConnection refused"),
+            ("cargo test", "error[E0463]: Can't find crate for test"),
+            ("pytest", "disk full\n1 failed"),
+            ("npm test", "1 failed\nError: ENOSPC"),
+        ] {
+            let mut evidence = Evidence::default();
+            evidence.begin_review();
+            evidence.observe(Agent::Codex, &mut check(command, output, 1));
+            assert!(!evidence.retryable_failure(), "{command} {output}");
+        }
     }
 
     fn thread() -> Value {
@@ -740,7 +864,10 @@ mod tests {
     #[test]
     fn reports_need_current_checks_and_matching_reruns() {
         let mut evidence = Evidence::default();
-        let check = |command: &str, code: i32| json!({"type":"item.completed","item":{"type":"command_execution","command":command,"status":"completed","exit_code":code}});
+        let check = |command: &str, code: i32| {
+            json!({"type":"item.completed","item":{"type":"command_execution","command":command,"status":"completed","exit_code":code,
+            "aggregated_output": if code == 0 { "1 passed" } else { "1 failed" }}})
+        };
         let report = || json!({"type":"item.completed","item":{"type":"agent_message","text":format!("I checked the change.\n{MARKER}")}});
         evidence.observe(Agent::Codex, &mut check("cargo test", 1));
         evidence.begin_review();

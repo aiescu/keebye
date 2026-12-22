@@ -100,9 +100,13 @@ fn main() {
                 "review" | "late-edit" | "no-report" | "failed-check"
             )
         {
-            let code = if scenario == "failed-check" { 1 } else { 0 };
+            let (code, log) = if scenario == "failed-check" {
+                (1, "1 failed")
+            } else {
+                (0, "1 passed")
+            };
             println!(
-                r#"{{"type":"item.completed","item":{{"type":"command_execution","command":"cargo test","status":"completed","exit_code":{code},"aggregated_output":"test output"}}}}"#
+                r#"{{"type":"item.completed","item":{{"type":"command_execution","command":"cargo test","status":"completed","exit_code":{code},"aggregated_output":"{log}"}}}}"#
             );
             if scenario == "late-edit" {
                 println!(
