@@ -494,12 +494,12 @@ const dictSearch = document.getElementById("dict-search") as HTMLInputElement;
 const dictAdd = document.getElementById("dict-add") as HTMLButtonElement;
 const dictCancel = document.getElementById("dict-cancel") as HTMLButtonElement;
 
-function resetDictionaryDraft(): void {
+function resetDictionaryDraft(returnFocus = true): void {
   editing = null;
   dictFrom.value = dictTo.value = "";
   dictAdd.textContent = "Add";
   dictCancel.hidden = true;
-  dictFrom.focus();
+  if (returnFocus) dictFrom.focus();
 }
 
 function renderDictionary(): void {
@@ -603,6 +603,7 @@ function wireDictionary(): void {
     if (submitting) return;
     const rawFrom = dictFrom.value;
     const rawTo = dictTo.value;
+    const filter = dictSearch.value;
     const from = rawFrom.trim();
     const to = rawTo.trim();
     if (!from || !to) {
@@ -630,9 +631,15 @@ function wireDictionary(): void {
     }).then((saved) => {
       submitting = dictAdd.disabled = dictCancel.disabled = false;
       if (!saved) return;
-      dictSearch.value = "";
-      renderDictionary();
-      if (dictFrom.value === rawFrom && dictTo.value === rawTo) resetDictionaryDraft();
+      // Disabling the submit button can move focus to the body. If the user
+      // started a search or moved on during the write, leave them there.
+      const active = document.activeElement;
+      const inEditor = active === document.body || !!active?.closest(".dict-add");
+      if (inEditor && filter && filter === dictSearch.value) {
+        dictSearch.value = "";
+        renderDictionary();
+      }
+      if (dictFrom.value === rawFrom && dictTo.value === rawTo) resetDictionaryDraft(inEditor);
       else if (edit) editing = { index: edit.index, from, to, copies: copiesOf(pending.dictionary, from, to) };
     });
   };

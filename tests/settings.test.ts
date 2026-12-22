@@ -952,6 +952,37 @@ test("filtered lookalikes retain distinct rule identities when edited and remove
   expect(backend.dictionary).toEqual([entries[1], ["nou", "A"]]);
 });
 
+test("a slow dictionary save leaves a newer search and its keyboard focus alone", async () => {
+  await showDictionary([["open", "Open"], ["nova", "Nova"]]);
+  el("#tab-dictionary").click(); await settle();
+  filterDictionary("open");
+  draft("app", "App");
+  saveGate = deferred(); el("#dict-add").click(); await settle();
+  el("#dict-search").focus();
+  filterDictionary("nova");
+  saveGate.resolve(); await settle();
+  expect(el("#dict-search").value).toBe("nova");
+  expect(document.activeElement).toBe(el("#dict-search"));
+  expect(el("#dict-body").children.length).toBe(1);
+  expect(el("#dict-body").textContent).toContain("Nova");
+  expect(el("#dict-from").value).toBe("");
+  expect(backend.dictionary.at(-1)).toEqual(["app", "App"]);
+  expect(writes).toHaveLength(1);
+});
+
+test("saving from the editor still reveals the saved row and focuses the next replacement", async () => {
+  await showDictionary([["open", "Open"]]);
+  el("#tab-dictionary").click(); await settle();
+  filterDictionary("open");
+  draft("app", "App");
+  el("#dict-to").focus();
+  el("#dict-to").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  await settle();
+  expect(el("#dict-search").value).toBe("");
+  expect(el("#dict-body").textContent).toContain("App");
+  expect(document.activeElement).toBe(el("#dict-from"));
+});
+
 test("filtering dictionary rows preserves their identities and the add draft", async () => {
   await showDictionary([["one", "Word"], ["two", "Other"]]);
   draft("input", "Output");
