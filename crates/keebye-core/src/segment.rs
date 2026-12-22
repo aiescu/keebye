@@ -335,7 +335,7 @@ pub fn has_voice(audio: &[i16]) -> bool {
 
 /// Whether a short `clip` may hold a word: 160 ms or more at five times its
 /// own quiet level, or a voice that a noisy room nearly covers. Room noise
-/// does not get there, not even with a click from the key.
+/// seldom gets there, even with a click from the key.
 pub fn may_hold_a_word(clip: &[i16]) -> bool {
     let mut levels: Vec<_> = clip.chunks_exact(FRAME).map(rms).collect();
     if levels.is_empty() {
