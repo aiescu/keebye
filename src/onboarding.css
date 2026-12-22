@@ -397,7 +397,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-back:hover:not(:disabled) { background: var(--hover); }
 .ob-back svg { width: 18px; height: 18px; }
 .ob-back[hidden] { display: block !important; visibility: hidden; }
-.ob-next { justify-self: end; min-height: 42px; min-width: 118px; font-size: 14px; }
+.ob-next { grid-column: -2 / -1; justify-self: end; min-height: 42px; min-width: 118px; font-size: 14px; }
 .ob-dots { list-style: none; justify-self: center; display: flex; align-items: center; gap: 6px; margin: 0; padding: 0; }
 .ob-dots li { width: 8px; height: 7px; border-radius: 999px; background: var(--line); transition: background-color .26s, width .38s var(--ease-out); }
 .ob-dots li[data-state="done"] { background: color-mix(in srgb, var(--accent) 53%, transparent); }
@@ -462,6 +462,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-step h1 { font-size: 24px; margin-bottom: 4px; }
   .ob-lede { font-size: 13px; line-height: 1.35; margin-bottom: 9px; }
   .ob-fine { font-size: 12px; line-height: 1.4; }
+  #perm-help { margin-top: 8px; }
   .ob-langs { padding: 5px; }
   .ob-picked { min-height: 30px; margin-bottom: 1px; }
   .ob-picked button { min-height: 24px; font-size: 12px; }

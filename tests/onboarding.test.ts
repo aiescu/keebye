@@ -319,6 +319,55 @@ describe("permissions polling", () => {
     expect(next().disabled).toBe(true);
   });
 
+  it("keeps a completed account on a single repair page and returns directly to Home", async () => {
+    backend.onboarding_done = true;
+    backend.onboarding_step = 7;
+    perms.microphone = true;
+    await boot();
+    expect(visibleStep()).toBe("permissions");
+    expect($("#ob-progress").textContent).toBe("Restore access");
+    expect($("#ob-dots").hidden).toBe(true);
+    expect(next().textContent).toBe("Open dashboard");
+    expect($("#perm-mic-ok").hidden).toBe(false);
+    expect($("#perm-ax-btn").hidden).toBe(false);
+    $("#perm-ax-btn").click(); await settle();
+    expect($("#perm-ax-ok").hidden).toBe(false);
+    await clickNext();
+    expect(calls.filter(c => c === "open_dashboard")).toHaveLength(1);
+    expect(ipc.close).toHaveBeenCalledOnce();
+    expect(writes).toEqual([]);
+  });
+
+  it("lets a returning user manage settings without granting or pretending to enable dictation", async () => {
+    backend.onboarding_done = true;
+    backend.onboarding_step = 7;
+    perms.microphone = perms.accessibility = true;
+    overrides.insertion_access = () => "blocked";
+    overrides.open_dashboard = () => { throw Error("not available"); };
+    await boot();
+    expect($("#perm-ax-ok").hidden).toBe(true);
+    expect(next().disabled).toBe(false);
+    await clickNext();
+    vi.advanceTimersByTime(1500); await settle();
+    expect($("#ob-note").textContent).toContain("dashboard");
+    expect(ipc.close).not.toHaveBeenCalled();
+    delete overrides.open_dashboard;
+    await clickNext();
+    expect(ipc.close).toHaveBeenCalledOnce();
+    expect(calls).not.toContain("request_accessibility");
+    expect(writes).toEqual([]);
+  });
+
+  it("preserves an explicit setup replay from Settings on a completed account", async () => {
+    backend.onboarding_done = true;
+    backend.onboarding_step = 0;
+    await boot();
+    expect($("#ob-dots").hidden).toBe(false);
+    expect(next().disabled).toBe(true);
+    await grantAndContinue();
+    expect(visibleStep()).toBe("languages");
+  });
+
   it("does not mistake listener access for permission to insert text", async () => {
     perms.microphone = perms.accessibility = true;
     overrides.insertion_access = () => "blocked";

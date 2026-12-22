@@ -3,7 +3,8 @@
 //   permissions → languages → use cases → shortcut
 //   → setup (machine + recommended models) → downloads → first dictation → done
 //
-// Required: both permissions (Continue stays disabled; Escape never skips).
+// First run requires both permissions. Returning users can get back to
+// Settings during a repair without enabling capture or changing any grants.
 // Everything else is best-effort: a command the native side does not have yet
 // (`system_profile`, `model_download_status`) or a failed optional save falls
 // back to defaults and never blocks the flow. The current step is saved to
@@ -150,7 +151,8 @@ function show(index: number): void {
   if (to !== step) specs[STEPS[step]]?.leave?.();
   step = to;
   const id = STEPS[step];
-  $("ob-progress").textContent = `${STEP_NAMES[id]} · ${step + 1} of ${STEPS.length}`;
+  $("ob-progress").textContent = repairOnly ? "Restore access" : `${STEP_NAMES[id]} · ${step + 1} of ${STEPS.length}`;
+  $("ob-dots").hidden = repairOnly;
   $("ob-stage").scrollTop = 0;
   showRibbon(step > STEPS.indexOf("use") ? practiceExample(current) : undefined);
   document.querySelectorAll<HTMLElement>(".ob-step").forEach(section => { section.hidden = section.dataset.step !== id; });
@@ -244,6 +246,8 @@ let permissionApp = "Keebye";
 let permissionCheckFailed = false;
 let permissionGeneration = 0;
 let permissionReturn: number | undefined;
+let repairOnly = false;
+let repairError = "";
 
 // Back and recovery can both return after a grant was revoked. Hide stale
 // badges and prevent Continue until the first fresh check has answered.
@@ -272,7 +276,7 @@ function renderPermissions(): void {
     $("perm-ax-btn").setAttribute("aria-label", blocked ? "Request typing access" : "Enable Accessibility");
     $("perm-app-name").textContent = permissionApp;
     $("perm-ax-info").textContent = blocked
-      ? `${permissionApp} can detect your shortcut but can’t type yet. Review which apps it can control.`
+      ? `Allow ${permissionApp} to type in your apps.`
       : limited ? `${permissionApp} can type only in the apps you allow.`
       : axOk ? `${permissionApp} can type where your cursor is.` : `Choose ${permissionApp} in System Settings to type where your cursor is.`;
   }
@@ -287,7 +291,7 @@ function renderPermissions(): void {
   $("perm-windows").hidden = !isWindows() || micOk || permissionCheckFailed;
   if (STEPS[step] !== "permissions") return;
   const hint = permissionCheckFailed ? "Couldn’t check permissions. Keebye will try again automatically."
-    : axHint || micHint;
+    : repairError || axHint || micHint;
   if ($("ob-note").textContent !== hint) note(hint);
   renderNav();
   if (advanceFocus) {
@@ -323,11 +327,26 @@ async function pollPermissions(): Promise<void> {
 
 function wirePermissions(): void {
   specs.permissions = {
-    ready: () => micOk && axOk,
-    label: () => returnLabel(permissionReturn),
+    ready: () => repairOnly ? !finishing : micOk && axOk,
+    label: () => repairOnly ? "Open dashboard" : returnLabel(permissionReturn),
     enter: () => { renderPermissions(); startPermissionPolling(); },
     leave: () => { ++permissionGeneration; stopPermissionPolling(); },
-    next: () => {
+    next: async () => {
+      if (repairOnly) {
+        finishing = true;
+        repairError = "";
+        renderPermissions();
+        try {
+          await invoke("open_dashboard");
+          await getCurrentWindow().close();
+        } catch (e) {
+          repairError = `Could not return to the dashboard. ${uiError(e)} Try again.`;
+        } finally {
+          finishing = false;
+          renderPermissions();
+        }
+        return;
+      }
       const target = permissionReturn ?? 1;
       permissionReturn = undefined;
       go(target);
@@ -356,7 +375,7 @@ function wirePermissions(): void {
     renderPermissions();
     try {
       // Granting Accessibility can restart Keebye. Save the resume step first.
-      await saveStep(permissionReturn ?? 0);
+      if (!repairOnly) await saveStep(permissionReturn ?? 0);
       if (requestTyping) await invoke("request_accessibility", { typing: true });
       else await invoke("request_accessibility");
       axHint = `In Privacy & Security → Accessibility or System & App Protection Override, review ${permissionApp}. Use + if it’s missing.`;
@@ -1979,6 +1998,10 @@ async function boot(): Promise<void> {
   // An interrupted check is not a grant. Preserve the exact step even if
   // Accessibility restarts the app before the user can resume.
   if (start > 0 && !(micOk && axOk)) {
+    // Re-run setup explicitly stores step zero. Only shortcut the repair
+    // that follows a previously completed wizard, never a partial setup.
+    repairOnly = current?.onboarding_done === true && STEPS[start] === "done";
+    if (repairOnly) $("perm-intro").textContent = "Your settings are saved. Dictation needs both permissions.";
     permissionReturn = start;
     start = 0;
   }
