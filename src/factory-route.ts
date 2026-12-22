@@ -8,7 +8,8 @@ export const destinations: Record<Destination, string> = {
 export const isDestination = (value?: string): value is Destination =>
   Boolean(value && Object.prototype.hasOwnProperty.call(destinations, value));
 
-export const quickPair: Pick<Settings, "hotkey" | "factory_modifier"> = isWindows()
+type Pair = Pick<Settings, "hotkey" | "factory_modifier">;
+export const quickPair: Pair = isWindows()
   ? { hotkey: "Fn", factory_modifier: "RightShift" }
   : { hotkey: "RightCmd", factory_modifier: "RightOption" };
 
@@ -31,10 +32,24 @@ export function draftGesture(settings: Shortcut): string {
   return `Hold ${shortcutOrder(settings)} and speak.` + tapStopHint(settings);
 }
 
-export function conflictingKeys({ hotkey, factory_modifier: modifier }: Pick<Settings, "hotkey" | "factory_modifier">): boolean {
+// The Windows hook reserves a held Right Alt and Ctrl followed by Right Alt
+// for AltGr. A plain Right Alt press can still trigger dictation.
+export function reservedForAltGr({ hotkey, factory_modifier }: Pair): boolean {
+  return isWindows() && (factory_modifier === "RightOption"
+    || (hotkey === "RightOption" && factory_modifier === "Control"));
+}
+
+export const altGrHint = "Keebye reserves this shortcut for AltGr. Choose Right Shift + Right Ctrl for Factory.";
+
+export function conflictingKeys(pair: Pair): boolean {
+  const { hotkey, factory_modifier: modifier } = pair;
+  if (isWindows()) {
+    // Option means Left Alt on Windows, so it can precede a Right Alt trigger.
+    return reservedForAltGr(pair) || (hotkey === "LeftOption" && modifier === "Option")
+      || (hotkey === "Fn" && modifier === "Control");
+  }
   return (hotkey === "RightOption" && modifier === "RightOption")
-    || (hotkey.endsWith("Option") && modifier === "Option")
-    || (isWindows() && hotkey === "Fn" && modifier === "Control");
+    || (hotkey.endsWith("Option") && modifier === "Option");
 }
 
 export function desktopNote(destination: Destination): string {

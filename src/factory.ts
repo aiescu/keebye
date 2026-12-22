@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { copyText, confirmCopied } from "./copy";
 import { factoryKeys, factoryShortcut, formatHotkey, isWindows, shortcutFailure } from "./custom-hotkey";
-import { conflictingKeys, desktopNote, destinations, draftGesture, isDestination, quickPair, shortcutOrder, type Destination } from "./factory-route";
+import { altGrHint, conflictingKeys, desktopNote, destinations, draftGesture, isDestination, quickPair, reservedForAltGr, shortcutOrder, type Destination } from "./factory-route";
 import type { Settings } from "./settings-types";
 
 type Apply = (mutate: (s: Settings) => void) => Promise<boolean>;
@@ -299,8 +299,10 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     copy.onclick = async () => confirmCopied(copy, await copyText(prompt().value));
     const modifier = el<HTMLSelectElement>("factory-modifier");
     modifier.onchange = () => {
-      const value = modifier.value as Settings["factory_modifier"];
-      if (!modifier.disabled) void change(s => { s.factory_modifier = value; }, true);
+      const selected = modifier.selectedOptions[0];
+      if (!selected || selected.disabled || modifier.disabled) return;
+      const value = selected.value as Settings["factory_modifier"];
+      void change(s => { s.factory_modifier = value; }, true);
     };
     for (const option of Array.from(modifier.options)) {
       option.textContent = factoryKeys({ hotkey: "RightCmd", factory_modifier: option.value as Settings["factory_modifier"] })[0];
@@ -350,6 +352,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     const note = !known ? "Update Keebye before using this shortcut."
       : refused ? "Choose a working dictation shortcut in Settings before drafting by voice."
       : next.hotkey === "Custom" ? "A custom shortcut always dictates. Pick a single key for Factory."
+      : reservedForAltGr(next) ? altGrHint
       : !usable ? "Choose different keys for dictation and the Factory modifier."
       : !on ? `Turn on Factory and hold ${shortcutOrder(next)}. Your regular dictation key stays the same.`
       : (isWindows() && next.hotkey === "RightOption") ? "Right Alt can conflict with AltGr. Right Ctrl works on more keyboards."
@@ -363,8 +366,12 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     quick.title = `Set ${formatHotkey(quickPair)} for dictation. For Factory, hold ${shortcutOrder({ ...quickPair, dictation_mode: next.dictation_mode })}.`;
     quick.setAttribute("aria-label", quick.title);
     if (!quick.hidden && next.hotkey !== quickPair.hotkey) quick.textContent = "Set " + formatHotkey(quickPair) + " for speech and " + factoryShortcut(quickPair) + " for drafts";
-    el<HTMLSelectElement>("factory-modifier").value = next.factory_modifier;
-    el<HTMLSelectElement>("factory-modifier").disabled = !on;
+    const modifier = el<HTMLSelectElement>("factory-modifier");
+    for (const option of Array.from(modifier.options)) {
+      option.disabled = reservedForAltGr({ hotkey: next.hotkey, factory_modifier: option.value as Settings["factory_modifier"] });
+    }
+    modifier.value = next.factory_modifier;
+    modifier.disabled = !on;
     el("factory-shortcut").textContent = (usable && known ? factoryShortcut(next) + " · " + name + ". " : "") + note + warning;
     refreshControls();
   }

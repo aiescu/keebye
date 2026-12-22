@@ -754,6 +754,8 @@ test.each(["claude", "chatgpt", "tasks"] as const)("the %s shortcut follows Tap 
   backend.dictation_mode = "tap";
   replies.auth_get_state = () => auth("pro", PRO);
   await boot();
+  expect(el("factory-modifier").querySelector<HTMLOptionElement>('[value="RightOption"]')?.disabled).toBe(false);
+  expect(el("dictation-mode-hint").textContent).toMatch(/quick tap.*recording.*Hold.*Tap again.*Escape.*cancel/i);
   const stop = "Tap Right Command again";
   const tap = /Right Option.*then tap Right Command/;
   expect(el("home-factory-keys").getAttribute("aria-label")).toMatch(tap);
@@ -785,6 +787,56 @@ test.each(["claude", "chatgpt", "tasks"] as const)("the %s shortcut follows Tap 
   }
   expect(calls("tasks_start")).toHaveLength(0);
   expect(calls("factory_paste")).toHaveLength(0);
+});
+
+test.each([["Fn", "RightOption"], ["RightOption", "Control"]])("reserves AltGr on Windows without replacing the saved %s and %s", async (hotkey, factory_modifier) => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  Object.assign(backend, { hotkey, factory_modifier });
+  await boot();
+  const select = document.querySelector<HTMLSelectElement>("#factory-modifier")!;
+  expect(select.disabled).toBe(false);
+  expect(select.value).toBe(factory_modifier);
+  expect(select.selectedOptions[0].disabled).toBe(true);
+  expect(el("start-shortcut").hidden).toBe(true);
+  expect(el("talk-help-hold-text").querySelector("kbd")).toBeNull();
+  for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut"]) {
+    expect(el(id).textContent).toMatch(/AltGr/);
+  }
+  expect(el("draft-quick").textContent).toMatch(/Right Shift.*Right Ctrl/);
+  expect(calls("set_settings")).toHaveLength(0);
+  el("draft-quick").click(); await settle();
+  expect(backend.factory_modifier).toBe("RightShift");
+  expect(backend.hotkey).toBe("Fn");
+  expect(el("home-talk-text").textContent).toMatch(/Right Shift.*Right Ctrl/);
+  expect(select.selectedOptions[0].disabled).toBe(false);
+  expect(el("factory-shortcut").textContent).not.toContain("AltGr");
+});
+
+test("Windows keeps Right Alt as a trigger and offers Left Alt as a modifier", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  backend.hotkey = "RightOption";
+  backend.factory_modifier = "RightShift";
+  await boot();
+  expect(el("home-hotkey").textContent).toBe("Right Alt");
+  expect(el("start-shortcut").textContent).toMatch(/Right Shift.*Right Alt/);
+  const select = document.querySelector<HTMLSelectElement>("#factory-modifier")!;
+  const option = (value: string) => select.querySelector<HTMLOptionElement>(`[value="${value}"]`)!;
+  expect(option("RightOption").disabled).toBe(true);
+  expect(option("Control").disabled).toBe(true);
+  expect(option("Option").textContent).toBe("Left Alt");
+  expect(option("Option").disabled).toBe(false);
+  select.value = "Control";
+  select.dispatchEvent(new Event("change")); await settle();
+  expect(calls("set_settings")).toHaveLength(0);
+  select.value = "Option";
+  select.dispatchEvent(new Event("change")); await settle();
+  expect(backend.factory_modifier).toBe("Option");
+  expect(el("home-talk-text").textContent).toMatch(/Left Alt.*Right Alt/);
+  backend.hotkey = "RightCmd";
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(option("Control").disabled).toBe(false);
+  expect(option("RightOption").disabled).toBe(true);
+  expect(calls("set_settings")).toHaveLength(1);
 });
 
 test("the pending Windows shortcut describes its actual tap key before activation", async () => {

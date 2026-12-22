@@ -1,7 +1,7 @@
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession } from "./correction";
 import { appName } from "./app-name";
-import { conflictingKeys, destinations, isDestination, shortcutOrder, tapStopHint } from "./factory-route";
+import { altGrHint, conflictingKeys, destinations, isDestination, reservedForAltGr, shortcutOrder, tapStopHint } from "./factory-route";
 import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
 import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
@@ -129,6 +129,7 @@ function renderTalkHint(settings: Settings | null): void {
     text.replaceChildren(unavailable ? "Check your dictation shortcut in Settings before drafting by voice."
       : settings && !settings.factory_target
       ? "Choose ChatGPT, Claude or a coding task and turn on the Factory shortcut."
+      : settings && settings.hotkey !== "Custom" && reservedForAltGr(settings) ? altGrHint
       : "Choose two different keys in Factory to dictate a draft.");
   }
 }
