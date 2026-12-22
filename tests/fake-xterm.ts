@@ -11,7 +11,7 @@ export class FakeTerm {
   constructor(public options: Record<string, unknown>) { made.push(this); }
   attachCustomKeyEventHandler(fn: (event: unknown) => boolean) { this.keys = fn; }
   onData(fn: (data: string) => void) { this.type = fn; }
-  loadAddon() {}
+  loadAddon(addon: { term?: FakeTerm }) { addon.term = this; }
   open(host: HTMLElement) { host.append(this.area); }
   write(data: string, done?: () => void) { this.written += data; done?.(); }
   reset() { this.written = ""; }

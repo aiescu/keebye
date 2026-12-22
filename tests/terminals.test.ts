@@ -5,7 +5,7 @@ import { FakeTerminals } from "./fake-terminals";
 import { made } from "./fake-xterm";
 import { quitText } from "../src/terminal-quit";
 
-const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: new Map<string, (e: { payload: unknown }) => void>(), emitted: [] as string[], window: {} as Record<string, any>, openUrl: undefined as any }));
+const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: new Map<string, (e: { payload: unknown }) => void>(), emitted: [] as string[], window: {} as Record<string, any>, openUrl: undefined as any, grid: { cols: 80, rows: 24 } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (command: string, args: unknown) => new Promise((done, fail) => { try { done(bridge.invoke(command, args)); } catch (e) { fail(e); } }) }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (name: string, fn: (e: { payload: unknown }) => void) => { bridge.listeners.set(name, fn); return () => {}; },
@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => bridge.window }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: (url: string) => bridge.openUrl(url) }));
 vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("./fake-xterm")).FakeTerm }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { term?: { cols: number; rows: number }; fit() { Object.assign(this.term!, bridge.grid); } } }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 
 let app: FakeTerminals;
@@ -60,6 +60,7 @@ beforeEach(() => {
   store = new Map();
   bridge.listeners.clear();
   bridge.emitted.length = 0;
+  bridge.grid = { cols: 80, rows: 24 };
   bridge.window = { close: vi.fn(async () => {}), minimize: vi.fn(async () => {}), toggleMaximize: vi.fn(async () => {}), isMaximized: vi.fn(async () => false), onResized: vi.fn(async () => () => {}) };
   bridge.openUrl = vi.fn(async () => {});
   app = new FakeTerminals((name, payload) => bridge.listeners.get(name)?.({ payload }));
@@ -170,6 +171,19 @@ test("opening the window again shows running terminals as they were, and says on
   app.output("t1", "new");
   expect(made[0].written).toMatch(/new$/);
   expect(store.get("keebye.terminals.told")).toBe("yes");
+});
+
+test("old output is drawn at the size of its pane, and the program hears of no other size", async () => {
+  bridge.grid = { cols: 120, rows: 30 };
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+  app.add({}, "a frame of 120 columns");
+  let drawnAt = 0;
+  const invoke = bridge.invoke;
+  bridge.invoke = (command: string, args: unknown) => { if (command === "terminals_attach") drawnAt = made[0].cols; return invoke(command, args); };
+  await start();
+  expect(drawnAt).toBe(120);
+  expect(calls("terminals_resize").every(size => size.cols === 120 && size.rows === 30)).toBe(true);
 });
 
 test("keys go to the terminal they were typed in", async () => {

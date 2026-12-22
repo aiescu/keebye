@@ -436,17 +436,21 @@ async function refreshList(): Promise<void> {
 function take(list: Terminal[]): void {
   const ids = new Set(list.map(terminal => terminal.id));
   for (const pane of panes.filter(p => p.terminal && !ids.has(p.terminal.id))) removePane(pane);
-  let added = false;
+  const added: Pane[] = [];
   for (const terminal of list) {
     const known = panes.find(pane => pane.terminal?.id === terminal.id);
     if (known) { known.update(terminal); continue; }
     const pane = addPane(terminal.agent, placeName(terminal));
     pane.update(terminal);
-    void pane.attach(false).then(() => { calls.resize(terminal.id, pane.view.size).catch(() => {}); });
     current ??= pane;
-    added = true;
+    added.push(pane);
   }
-  if (added) layout();
+  if (added.length) layout();
+  for (const pane of added) {
+    // Old output is drawn at the width it was made for, or an agent's frames fall apart.
+    pane.view.fit();
+    void pane.attach(false).then(() => { calls.resize(pane.terminal!.id, pane.view.size).catch(() => {}); });
+  }
   tick();
 }
 
