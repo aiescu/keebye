@@ -102,9 +102,12 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
   historyPaused = !failed && settings.history_enabled === false;
   renderSpeechRoute();
   renderToday();
-  byId("home-history-note").textContent = failed ? "Could not check whether history is enabled."
+  const note = byId("home-history-note");
+  note.textContent = failed ? "Could not check whether history is enabled."
     : settings.history_enabled ? "History saves text on this device and discards the audio."
     : "History is paused. Dictations saved earlier stay here.";
+  // A pause explains why the list stopped growing, so it goes above it.
+  note.parentElement!.querySelector(historyPaused ? ".today-head" : ".today-card")!.after(note);
   renderTalkHint(failed ? null : settings);
 }
 

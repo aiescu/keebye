@@ -341,6 +341,21 @@ test("the day's numbers read as words beside Today and stay away when there is n
   expect(line.hidden).toBe(true);
 });
 
+test("a paused history says so above the list, and the privacy note stays below it", async () => {
+  replies.history_list = () => [{ id: 1, text: "Said before the pause", created_at: Date.now() }];
+  await boot();
+  const note = el("home-history-note");
+  const above = () => !!(note.compareDocumentPosition(el("home-recent")) & Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(above()).toBe(false);
+  backend.history_enabled = false;
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(note.textContent).toContain("History is paused");
+  expect(above()).toBe(true);
+  backend.history_enabled = true;
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(above()).toBe(false);
+});
+
 test("Home counts today from the recent list when the insights command is missing", async () => {
   const now = Date.now();
   replies.history_list = () => [
