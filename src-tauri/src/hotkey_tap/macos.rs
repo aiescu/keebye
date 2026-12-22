@@ -2,7 +2,7 @@
 //!
 //! Carbon hotkey APIs cannot observe Fn or distinguish right-side modifiers;
 //! only a `CGEventTap` watching `flagsChanged` can. This module spawns a
-//! dedicated thread running its own `CFRunLoop` with an *active* HID-level
+//! dedicated thread running its own `CFRunLoop` with an *active* session-level
 //! tap (rides Accessibility permission, can swallow events). Key events are
 //! fed into `keebye_core::hotkey::HotkeyMachine`, and resulting commands are
 //! forwarded to the caller via `on_cmd` (invoked on the tap thread).
@@ -416,9 +416,10 @@ fn tap_thread(
     // thread's run loop" — which is exactly what we do below. The tap (and the
     // callback) are dropped before this thread exits, and the callback only
     // ever runs on this thread while the run loop spins.
+    // The HID insertion point is reserved for root. Listen in the signed-in user’s session.
     let tap = unsafe {
         CGEventTap::new_unchecked(
-            CGEventTapLocation::HID,
+            CGEventTapLocation::Session,
             CGEventTapPlacement::HeadInsertEventTap,
             // Active tap (not ListenOnly): rides Accessibility, can swallow.
             CGEventTapOptions::Default,
@@ -469,7 +470,7 @@ fn tap_thread(
         // this thread's run loop only, dropped before the thread exits.
         let mouse = unsafe {
             CGEventTap::new_unchecked(
-                CGEventTapLocation::HID,
+                CGEventTapLocation::Session,
                 CGEventTapPlacement::TailAppendEventTap,
                 CGEventTapOptions::ListenOnly,
                 vec![
