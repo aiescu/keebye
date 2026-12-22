@@ -798,7 +798,7 @@ export function createTasks(apply: Apply) {
   const feedShown = (job: Job): boolean => !activityMissing && !feeds.get(job.id)?.failed;
 
   function wantsActivity(job: Job): boolean {
-    if (!turnedOn() || !feedShown(job) || !isOpen(job) || el("panel-factory")?.hidden) return false;
+    if (document.hidden || !turnedOn() || !feedShown(job) || !isOpen(job) || el("panel-factory")?.hidden) return false;
     const feed = feeds.get(job.id);
     return active(job) || !feed?.final;
   }
@@ -1318,6 +1318,12 @@ export function createTasks(apply: Apply) {
       .catch(() => console.error("Keebye could not listen for task drafts"));
     void listen("tasks-changed", () => void refreshJobs())
       .catch(e => console.error("Keebye could not listen for task updates", e));
+    // Keep job notifications live while minimized, but pause the 800 ms
+    // activity loop. Recheck open tasks before resuming their saved cursors.
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stopPolling();
+      else if (jobs?.some(wantsActivity)) void refreshJobs();
+    });
     void refreshTargets();
     window.addEventListener("focus", () => { if (settings) { void refreshStatus(); void refreshJobs(); } });
   }

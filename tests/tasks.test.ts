@@ -73,7 +73,11 @@ beforeEach(() => {
   vi.resetModules(); vi.resetAllMocks(); localStorage.clear();
   vi.spyOn(console, "error").mockImplementation(() => {});
   const registrations = vi.spyOn(window, "addEventListener");
-  removeWindowListeners = () => { for (const [name, handler, options] of registrations.mock.calls) window.removeEventListener(name, handler, options); };
+  const documentEvents = vi.spyOn(document, "addEventListener");
+  removeWindowListeners = () => {
+    for (const [name, handler, options] of registrations.mock.calls) window.removeEventListener(name, handler, options);
+    for (const [name, handler, options] of documentEvents.mock.calls) document.removeEventListener(name, handler, options);
+  };
   document.documentElement.innerHTML = html;
   events = {}; saves = 0;
   settings = {
@@ -897,6 +901,76 @@ test("the card names the agent the setting asks for until a draft names one", as
 type Line = { seq: number; at: string; kind: string; title: string; detail: string | null };
 const line = (seq: number, kind: string, title: string, detail: string | null = null): Line => ({ seq, at: "2026-11-23T10:00:00Z", kind, title, detail });
 const feedOf = (id: string) => row(id).querySelector<HTMLElement>(".activity-log");
+
+function visibility() {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  return (value: boolean) => {
+    hidden.mockReturnValue(value);
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+}
+
+test("a hidden window pauses an open feed and resumes at its cursor after rechecking the task", async () => {
+  vi.useFakeTimers();
+  const hide = visibility();
+  replies.tasks_activity = ({ since }) => ({ lines: [line(since, "say", "Step " + since)], next: since + 1, running: true });
+  await openTasks([job("run", "running")]);
+  hide(true);
+  events["tasks-changed"]({ payload: null }); await settle();
+  const before = calls("tasks_list").length;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(calls("tasks_activity")).toHaveLength(1);
+  hide(false);
+  await vi.advanceTimersByTimeAsync(800);
+  expect(calls("tasks_list").length).toBeGreaterThan(before);
+  expect(calls("tasks_activity")).toEqual([{ jobId: "run", since: 0 }, { jobId: "run", since: 1 }]);
+  expect(feedOf("run")!.textContent).toContain("Step 1");
+  vi.useRealTimers();
+});
+
+test("a newer completion wins over a late restore and settled feeds stay asleep", async () => {
+  vi.useFakeTimers();
+  const hide = visibility();
+  replies.tasks_activity = ({ since }) => ({ lines: [], next: since, running: true });
+  await openTasks([job("run", "running")]);
+  const pending = deferred<Job[]>();
+  replies.tasks_list = () => pending.promise;
+  hide(true); hide(false);
+  replies.tasks_list = () => [job("run", "done")];
+  events["tasks-changed"]({ payload: null }); await settle();
+  pending.resolve([job("run", "running")]);
+  await settle();
+  const checks = calls("tasks_list").length;
+  hide(true); hide(false);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(calls("tasks_activity")).toHaveLength(1);
+  expect(calls("tasks_list")).toHaveLength(checks);
+  expect(feedOf("run")).toBeNull();
+  vi.useRealTimers();
+});
+
+test("a hidden feed cannot restart on a stale account, delayed activity, or a different tab", async () => {
+  vi.useFakeTimers();
+  const hide = visibility();
+  const pending = deferred<unknown>();
+  replies.tasks_activity = () => pending.promise;
+  await openTasks([job("run", "running")]);
+  hide(true);
+  tasks.setAccount(null, false);
+  el("tab-home").click();
+  tasks.setAccount("next", true);
+  await settle();
+  pending.resolve({ lines: [line(0, "say", "Old account")], next: 1, running: true });
+  hide(false);
+  await vi.advanceTimersByTimeAsync(2400);
+  expect(calls("tasks_activity")).toHaveLength(1);
+  expect(document.body.textContent).not.toContain("Old account");
+  replies.tasks_activity = () => ({ lines: [line(0, "say", "Current account")], next: 1, running: true });
+  el("tab-factory").click(); await settle();
+  expect(calls("tasks_activity").at(-1)).toEqual({ jobId: "run", since: 0 });
+  expect(feedOf("run")!.textContent).toContain("Current account");
+  vi.useRealTimers();
+});
 
 test("a running task opens a live feed that polls with since and renders each kind of line", async () => {
   vi.useFakeTimers();
