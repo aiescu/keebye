@@ -259,6 +259,15 @@ test("with history off, Home says today is not counted instead of showing zeros"
   await vi.waitFor(() => expect(el("home-words").textContent).toBe("0"));
 });
 
+test("signed out, search does not offer the account row that is hidden", async () => {
+  replies.auth_get_state = () => ({ authenticated: false, user: null, entitlement: null });
+  await boot();
+  expect(el("account-signed-in").hidden).toBe(true);
+  el("dashboard-search").value = "signed in";
+  el("dashboard-search").dispatchEvent(new Event("input", { bubbles: true }));
+  expect(el("search-results").textContent).toBe("No setting by that name.");
+});
+
 test("every search result moves the keyboard to the setting it names", async () => {
   // On Free, some rows start with a locked switch.
   replies.auth_get_state = () => auth("free", FREE);

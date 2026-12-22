@@ -28,7 +28,7 @@ function entries(): Entry[] {
   for (const row of document.querySelectorAll<HTMLElement>(".set-row, .int-row, .group")) {
     const panel = row.closest<HTMLElement>("[role='tabpanel']");
     const page = panel ? PAGES[panel.id] : undefined;
-    if (!page || !panel) continue;
+    if (!page || !panel || row.hidden) continue;
     const titleNode = row.matches(".group") ? row.querySelector(".group-title") : row.querySelector("label, .set-label, .int-title");
     const title = titleNode?.textContent?.trim();
     if (!title) continue;
