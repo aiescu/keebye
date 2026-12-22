@@ -65,15 +65,25 @@ jobs:
           cargo build --locked -p keebye --bins
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p keebye --example live_bench --example stt_eval
-      - name: Verify preview isolation and bounded task processes in a clean Windows profile
+      - name: Verify preview isolation and ownership of task helpers before the first prompt
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $env:KEEBYE_DEV_PROFILE = "client-ci"
-          $log = cargo test --locked -p keebye --lib --features preview-profile -- --test-threads=1 preview_profile local_agents::runner::io_tests:: retry_failed_checks
+          $log = cargo test --locked -p keebye --lib --features preview-profile -- --test-threads=1 preview_profile diagnostic_ local_agents::runner::io_tests:: local_agents::process::job::tests:: retry_failed_checks repair_requires_one_fresh_explanation
           $log | Write-Output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($case in @('preview_profile_uses_a_separate_data_directory_and_keychain', 'review_deadline_bounds_a_helper_holding_only_stderr', 'cancel_after_cli_exit_interrupts_a_helper_holding_only_stderr', 'retry_failed_checks_requires_opt_in_and_stops_after_two_repairs')) {
+          foreach ($case in @(
+            'preview_profile_uses_a_separate_data_directory_and_keychain',
+            'diagnostic_audio_uses_only_the_active_profile_or_an_explicit_destination',
+            'review_deadline_bounds_a_helper_holding_only_stderr',
+            'cancel_after_cli_exit_interrupts_a_helper_holding_only_stderr',
+            'job_owns_helper_started_before_stdin_even_after_wrapper_exit',
+            'denied_job_assignment_reaps_wrapper_without_running_it',
+            'unexpected_suspend_count_reaps_wrapper_without_running_it',
+            'repair_requires_one_fresh_explanation_and_a_matching_failure',
+            'retry_failed_checks_requires_opt_in_and_stops_after_two_repairs'
+          )) {
             if (-not ($log -match ("::" + $case + " \.\.\. ok"))) {
               throw "Expected a passing native test for $case"
             }
