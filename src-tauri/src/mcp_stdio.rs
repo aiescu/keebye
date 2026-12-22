@@ -838,6 +838,28 @@ impl Backend for AppBackend {
     }
 }
 
+/// Registration must start the same installation the user is configuring.
+/// Resolve on demand. No shell is started and no location is persisted.
+#[tauri::command]
+pub(crate) fn agent_tool_path(webview: tauri::Webview) -> Result<String, String> {
+    crate::windows::only_from(
+        webview.label(),
+        crate::windows::SETTINGS,
+        "Open Integrations in Keebye to find this installation.",
+    )?;
+    let path = std::env::current_exe().map_err(|_| "Could not locate Keebye. Reopen the app.")?;
+    tool_path(&path)
+}
+
+fn tool_path(path: &std::path::Path) -> Result<String, String> {
+    if path.is_absolute() && path.file_name().is_some() {
+        if let Some(text) = path.to_str().filter(|s| !s.contains(char::is_control)) {
+            return Ok(text.to_owned());
+        }
+    }
+    Err("This installation path cannot be used in a command.".into())
+}
+
 /// Run the stdio server when the process was started as `keebye mcp`.
 /// Returns the exit code, or `None` when this is an ordinary app launch.
 pub fn run_if_requested(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<i32> {
@@ -858,6 +880,21 @@ pub fn run_if_requested(mut args: impl Iterator<Item = std::ffi::OsString>) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registration_uses_the_absolute_path_of_this_installation() {
+        let path = std::env::current_exe().unwrap();
+        assert_eq!(tool_path(&path).unwrap(), path.to_str().unwrap());
+        let custom = path.with_file_name("În lucru – Lee's Keebye.exe");
+        assert_eq!(tool_path(&custom).unwrap(), custom.to_str().unwrap());
+        assert!(tool_path(&path.with_file_name("bad\npath")).is_err());
+        assert!(tool_path(std::path::Path::new("keebye")).is_err());
+        #[cfg(unix)]
+        {
+            use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+            assert!(tool_path(&path.with_file_name(OsStr::from_bytes(b"bad\xff"))).is_err());
+        }
+    }
 
     #[test]
     fn a_served_handshake_version_is_echoed_and_anything_else_gets_the_newest() {

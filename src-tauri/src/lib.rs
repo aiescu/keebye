@@ -203,6 +203,7 @@ pub fn run() {
             insights::system_profile,
             insights::referral_info,
             model_progress::model_download_status,
+            mcp_stdio::agent_tool_path,
             ask::ask_pending,
             ask::ask_visibility,
             ask::review::ask_review,
