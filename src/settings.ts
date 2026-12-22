@@ -473,6 +473,14 @@ function wireHotkey(): void {
 
 // --- Dictionary -----------------------------------------------------------
 
+// Match the native phrase comparison for search only. Even visually identical
+// legacy rows keep their original spelling and exact edit/remove identity.
+function dictionarySearchKey(text: string): string {
+  return text.split(/\p{White_Space}+/u).filter(Boolean)
+    .map(word => word.normalize("NFC").toLowerCase().replace(/[’‘ʼ]/gu, "'").replace(/ş/gu, "ș").replace(/ţ/gu, "ț"))
+    .join(" ");
+}
+
 // Older dictionaries can contain identical entries. If one disappears, a
 // different matching row can move into the original index during an edit.
 function copiesOf(dictionary: Settings["dictionary"], from: string, to: string): number {
@@ -499,7 +507,7 @@ function renderDictionary(): void {
   const head = document.getElementById("dict-head") as HTMLElement;
   const empty = document.getElementById("dict-empty") as HTMLElement;
   body.replaceChildren();
-  const q = dictSearch.value.trim().toLowerCase();
+  const q = dictionarySearchKey(dictSearch.value);
   dictSearch.hidden = !pending.dictionary.length && !dictSearch.value;
   const dictionary = pending.dictionary;
   const rows = dictionary.map(([from, to]) => ({
@@ -507,7 +515,7 @@ function renderDictionary(): void {
   }));
   rows.forEach((row, index) => {
     const { from, to } = row;
-    if (q && !from.toLowerCase().includes(q) && !to.toLowerCase().includes(q)) return;
+    if (q && !dictionarySearchKey(from).includes(q) && !dictionarySearchKey(to).includes(q)) return;
     const tr = document.createElement("tr");
     const fromTd = document.createElement("td");
     fromTd.textContent = from;

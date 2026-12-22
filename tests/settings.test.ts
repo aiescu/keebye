@@ -914,6 +914,44 @@ test("cancel or conflicting dictionary edits never overwrite a new rule", async 
   expect(backend.dictionary).toEqual([["open", "OPEN"]]);
 });
 
+function filterDictionary(query: string) {
+  el("#dict-search").value = query;
+  el("#dict-search").dispatchEvent(new Event("input"));
+  return [...document.querySelectorAll("#dict-body tr")].map(row => [row.children[0].textContent, row.children[1].textContent]);
+}
+
+test("Dictionary finds equivalent heard and written spellings without folding accents or technical punctuation", async () => {
+  const entries: [string, string][] = [
+    ["ŞTEFAN  ŢIGAN", "Ștefan"], ["novă", "E\u0301lodie"], ["d’Artagnan", "Dumas"],
+    ["see plus plus", "C++"], ["see sharp", "C#"], ["node", "Node.js"],
+  ];
+  await showDictionary(entries);
+  expect(filterDictionary(" șTEFAN\u00a0țigan  ")).toEqual([entries[0]]);
+  expect(filterDictionary("élo")).toEqual([entries[1]]);
+  for (const quote of ["'", "‘", "ʼ"]) expect(filterDictionary("D" + quote + "art")).toEqual([entries[2]]);
+  expect(filterDictionary("c++")).toEqual([entries[3]]);
+  expect(filterDictionary("C#")).toEqual([entries[4]]);
+  expect(filterDictionary("node.js")).toEqual([entries[5]]);
+  for (const q of ["stefan", "nova", "elodie", "nodejs", "d-art", "Ｃ++"]) expect(filterDictionary(q)).toEqual([]);
+  expect(filterDictionary("")).toEqual(entries);
+  expect(writes).toHaveLength(0);
+});
+
+test("filtered lookalikes retain distinct rule identities when edited and removed", async () => {
+  const entries: [string, string][] = [["Şef", "A"], ["Șef", "A"], ["S\u0326ef", "A"]];
+  await showDictionary(entries);
+  expect(filterDictionary("s\u0326ef")).toEqual(entries);
+  const action = (index: number, kind: string) => el(`#dict-body tr:nth-child(${index}) [data-${kind}]`).click();
+  action(3, "edit");
+  expect(el("#dict-from").value).toBe("S\u0326ef");
+  el("#dict-from").value = "nou";
+  el("#dict-add").click(); await settle();
+  expect(backend.dictionary).toEqual([entries[0], entries[1], ["nou", "A"]]);
+  expect(filterDictionary("ŞEF")).toEqual(entries.slice(0, 2));
+  action(1, "remove"); await settle();
+  expect(backend.dictionary).toEqual([entries[1], ["nou", "A"]]);
+});
+
 test("filtering dictionary rows preserves their identities and the add draft", async () => {
   await showDictionary([["one", "Word"], ["two", "Other"]]);
   draft("input", "Output");
