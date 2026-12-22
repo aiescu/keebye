@@ -1030,6 +1030,12 @@ pub fn handle_deep_link(app: &AppHandle, raw: &str) {
         notify_login_error(app, "Sign-in expired. Please try again.");
         return;
     };
+    // The old session's microphone and question must not stay warm while
+    // a different account is being verified.
+    if let Some(state) = app.try_state::<crate::app_state::AppState>() {
+        state.suspend_capture();
+        state.ask_desk().refresh_access();
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         match verify_token(&callback.token).await {
@@ -1202,6 +1208,9 @@ fn expire_generation(app: &AppHandle, expected: Option<u64>) {
 
 fn publish_auth_state(app: &AppHandle, dto: AuthStateDto) {
     if let Some(state) = app.try_state::<crate::app_state::AppState>() {
+        if !dto.authenticated {
+            state.suspend_capture();
+        }
         state.ask_desk().refresh_access();
     }
     // Includes definitive 401/403 responses in the background refresh path,

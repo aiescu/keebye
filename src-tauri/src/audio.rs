@@ -471,6 +471,17 @@ fn audio_thread(
             break;
         }
 
+        // Pausing, signing out or losing access also releases an always-warm
+        // microphone. A new authorized keypress runs the usual device check.
+        if gate.is_suspended() {
+            current = None;
+            released = true;
+            rebuild.store(false, Ordering::SeqCst);
+            if let Some(done) = asked {
+                let _ = done.send(false);
+            }
+            continue;
+        }
         let recording = asked.is_some() || gate.is_open();
         if recording {
             last_active = Instant::now();
@@ -710,7 +721,7 @@ impl Pipe {
     /// The first device callback received after a fresh start is new input.
     /// Device/OS buffering precedes this boundary. Drop all earlier app-side
     /// audio, including partial frames and the FFT filter's saved overlap.
-    fn sync_input_epoch(&mut self) {
+    fn sync_input_epoch(&mut self) -> bool {
         let epoch = self.gate.input_epoch();
         if self.input_epoch != epoch {
             self.input_epoch = epoch;
@@ -719,10 +730,13 @@ impl Pipe {
             self.preroll.clear();
             self.was_recording = false;
         }
+        !self.gate.is_suspended()
     }
 
     fn feed_f32(&mut self, data: &[f32]) {
-        self.sync_input_epoch();
+        if !self.sync_input_epoch() {
+            return;
+        }
         for frame in data.chunks(self.channels) {
             let sum: f32 = frame.iter().copied().sum();
             self.in_buf.push(sum / self.channels as f32);
@@ -731,7 +745,9 @@ impl Pipe {
     }
 
     fn feed_i16(&mut self, data: &[i16]) {
-        self.sync_input_epoch();
+        if !self.sync_input_epoch() {
+            return;
+        }
         for frame in data.chunks(self.channels) {
             let sum: f32 = frame.iter().map(|&s| s as f32 / 32_768.0).sum();
             self.in_buf.push(sum / self.channels as f32);
@@ -740,7 +756,9 @@ impl Pipe {
     }
 
     fn feed_u16(&mut self, data: &[u16]) {
-        self.sync_input_epoch();
+        if !self.sync_input_epoch() {
+            return;
+        }
         for frame in data.chunks(self.channels) {
             let sum: f32 = frame
                 .iter()
@@ -964,6 +982,34 @@ mod tests {
         let second = ring.lock().unwrap().drain_all();
         assert!(second.iter().any(|&x| x < -5_000));
         assert!(second.iter().all(|&x| x < 5_000));
+    }
+
+    #[test]
+    fn a_suspended_warm_microphone_cannot_supply_the_next_local_press() {
+        for active in [false, true] {
+            let ring = Arc::new(Mutex::new(RingBuffer::new(32_000)));
+            let gate = Arc::new(MicGate::new());
+            let (tx, _rx) = level_channel();
+            let mut pipe = Pipe::new(16_000, 1, ring.clone(), tx, gate.clone()).unwrap();
+            gate.open();
+            pipe.feed_i16(&vec![12_000; CHUNK_IN * 3 + 9]);
+            if !active {
+                gate.finish(clock_ms());
+            }
+            gate.suspend();
+            gate.finish(clock_ms());
+            ring.lock().unwrap().drain_all();
+            // The hardware can still issue callbacks before the stream drops.
+            pipe.feed_i16(&[20_000; 6080]);
+            pipe.feed_f32(&[0.75; 1537]);
+            pipe.feed_u16(&[60_000; 1067]);
+            assert!(pipe.in_buf.is_empty() && pipe.preroll.is_empty());
+            gate.begin();
+            assert!(gate.open());
+            pipe.feed_i16(&vec![0; CHUNK_IN * 3]);
+            let next = ring.lock().unwrap().drain_all();
+            assert!(!next.is_empty() && next.iter().all(|&s| s == 0));
+        }
     }
 
     #[test]

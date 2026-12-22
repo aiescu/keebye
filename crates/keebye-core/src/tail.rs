@@ -131,6 +131,8 @@ const ARMED: u8 = 0;
 const OPEN: u8 = 1;
 const CLOSED: u8 = 2;
 const MISSED: u8 = 3;
+// No capture (even idle pre-roll) until an authorized keypress.
+const SUSPENDED: u8 = 4;
 
 /// The gate between the always-running capture and a recording.
 #[derive(Debug)]
@@ -194,7 +196,7 @@ impl MicGate {
     }
 
     fn arm(&self, fresh: bool) {
-        if fresh || self.phase.load(Ordering::SeqCst) == MISSED {
+        if fresh || matches!(self.phase.load(Ordering::SeqCst), MISSED | SUSPENDED) {
             self.input_epoch.fetch_add(1, Ordering::SeqCst);
         }
         self.chorded.store(false, Ordering::SeqCst);
@@ -265,6 +267,18 @@ impl MicGate {
         if previous == Ok(OPEN) {
             self.input_epoch.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    /// Drop the device on the capture thread and forget pre-roll on both
+    /// sides of a disabled period, even if no recording was in flight.
+    pub fn suspend(&self) {
+        if self.phase.swap(SUSPENDED, Ordering::SeqCst) != SUSPENDED {
+            self.input_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        self.phase.load(Ordering::SeqCst) == SUSPENDED
     }
 
     /// Whether a recording is in flight (released or not).
@@ -741,6 +755,30 @@ mod tests {
             assert_eq!(pcm.len(), expected);
             assert_eq!(pcm.contains(&-18_000), talking);
             assert!(!gate.is_open());
+        }
+    }
+
+    #[test]
+    fn suspension_outlasts_a_delayed_cancel_and_rejects_late_open() {
+        for active in [true, false] {
+            let gate = MicGate::new();
+            if active {
+                gate.open();
+            }
+            let old = gate.input_epoch();
+            gate.suspend();
+            let disabled = gate.input_epoch();
+            assert_ne!(old, disabled);
+            gate.finish(100);
+            gate.close();
+            gate.release(200);
+            assert!(gate.is_suspended());
+            assert!(!gate.open());
+            assert!(!gate.accepts(300, 0));
+            gate.begin();
+            assert_ne!(gate.input_epoch(), disabled);
+            assert!(!gate.is_suspended());
+            assert!(gate.open());
         }
     }
 

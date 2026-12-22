@@ -372,7 +372,7 @@ impl AppRecorder {
             speech_engine(&settings, caps).map_err(anyhow::Error::msg)?;
             self.history_enabled_at_start = settings.history_enabled;
             anyhow::ensure!(
-                state.dictation_enabled() && state.auth_ok.load(Ordering::Acquire),
+                self.utterance.active(&self.app) && state.auth_ok.load(Ordering::Acquire),
                 "Dictation is disabled or signed out"
             );
         }
@@ -433,7 +433,11 @@ impl Recorder for AppRecorder {
         if result.is_err() {
             // A rejected start has no matching stop. Prevent its pre-roll
             // from being reused if the user retries immediately.
-            self.gate.close();
+            if self.utterance.active(&self.app) {
+                self.gate.close();
+            } else {
+                self.gate.suspend();
+            }
         }
         result
     }
@@ -1348,7 +1352,7 @@ impl AppState {
     /// Stop outstanding work before native model libraries leave the process.
     pub fn shutdown(&self) {
         self.dictation_enabled.store(false, Ordering::Release);
-        self.cancel_recording();
+        self.suspend_capture();
         self.ask.sync(false);
         self.models.close();
         self.cleanup.close();
@@ -1368,14 +1372,25 @@ impl AppState {
             &self.admission,
         );
     }
+    /// A pause or account transition also affects an idle microphone. Keep
+    /// the device suspended until the next permitted press, even if the
+    /// user's preference normally keeps it warm.
+    pub(crate) fn suspend_capture(&self) {
+        self.mic_gate.suspend();
+        self.cancel_recording();
+    }
+
     pub(crate) fn cancel_recording(&self) {
-        if self.admission.admit(Cmd::Cancel)
-            && self
+        if self.admission.admit(Cmd::Cancel) {
+            // The session may still be decoding a preview on another thread.
+            self.mic_gate.close();
+            if self
                 .cmd_tx
                 .send(WorkerMsg(Cmd::Cancel, Gesture::Dictate))
                 .is_err()
-        {
-            self.admission.release();
+            {
+                self.admission.release();
+            }
         }
     }
     fn current_settings(&self) -> Settings {
@@ -1464,7 +1479,7 @@ impl AppState {
     pub fn set_dictation_enabled(&self, enabled: bool) {
         self.dictation_enabled.store(enabled, Ordering::Release);
         if !enabled {
-            self.cancel_recording();
+            self.suspend_capture();
         }
         self.prepare_model();
         self.prepare_cleanup(false);
@@ -2778,12 +2793,8 @@ fn spawn_tap_controller(
                 // through retirement, failed replacement, and panic cleanup.
                 let rekey_guard = admission.block_starts_for_rekey();
                 emit_availability(&app);
-                if admission.admit(Cmd::Cancel)
-                    && cmd_tx
-                        .send(WorkerMsg(Cmd::Cancel, Gesture::Dictate))
-                        .is_err()
-                {
-                    admission.release();
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.cancel_recording();
                 }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     // Spawn the replacement BEFORE retiring the incumbent. Each
@@ -4124,7 +4135,7 @@ pub(crate) fn watch_availability(app: AppHandle) {
                 if !app.state::<AppState>().auth_ok.load(Ordering::Acquire)
                     || current.reason == AvailabilityReason::Permissions
                 {
-                    app.state::<AppState>().cancel_recording();
+                    app.state::<AppState>().suspend_capture();
                 }
                 let _ = app.emit("dictation-availability", &current);
                 previous = Some(current);
