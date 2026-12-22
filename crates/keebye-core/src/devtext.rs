@@ -318,6 +318,112 @@ fn file_words(text: &str) -> Vec<FileWord<'_>> {
         .collect()
 }
 
+fn file_span(text: &str, run: &[FileWord]) -> Option<std::ops::Range<usize>> {
+    let span = run[0].start..run[run.len() - 1].end;
+    if run.iter().enumerate().any(|(n, word)| {
+        word.blocked || (n > 0 && word.leading) || (n + 1 < run.len() && word.trailing)
+    }) || text[span.clone()].contains(['\r', '\n'])
+    {
+        return None;
+    }
+    Some(span)
+}
+
+fn spoken_key(run: &[FileWord]) -> String {
+    run.iter()
+        .enumerate()
+        .filter(|(n, w)| {
+            !w.core.eq_ignore_ascii_case("dot")
+                && !(*n > 0 && *n < run.len() - 1 && spoken_separator(w.core))
+        })
+        .map(|(_, w)| key(w.core))
+        .collect()
+}
+
+struct SpokenPath<'a> {
+    end: usize,
+    mention: Option<(usize, &'a str)>,
+}
+
+/// A spoken directory is a constraint. Never replace just the basename
+/// with a guess from another folder, even when it is the only file listed.
+/// Return the end of the name on a miss, so no shorter suffix can match.
+fn agent_path<'a>(
+    text: &str,
+    words: &[FileWord],
+    slash: usize,
+    files: &HashMap<String, Vec<&'a str>>,
+) -> Option<SpokenPath<'a>> {
+    // Consume a whole reference in one pass, even if it is too long to
+    // resolve. Otherwise a matching suffix could still name the wrong file.
+    let mut base = slash + 1;
+    let mut dot = base;
+    while let Some(w) = words.get(dot) {
+        if w.core.eq_ignore_ascii_case("dot") || has_inner_dot(w.core) {
+            break;
+        }
+        dot += 1;
+        if w.trailing {
+            return Some(SpokenPath {
+                end: dot,
+                mention: None,
+            });
+        }
+        if w.core.eq_ignore_ascii_case("slash") {
+            base = dot;
+        }
+    }
+    let Some(token) = words.get(dot) else {
+        return Some(SpokenPath {
+            end: dot,
+            mention: None,
+        });
+    };
+    let (end, ext) = if token.core.eq_ignore_ascii_case("dot") {
+        (dot + 2, words.get(dot + 1)?.core)
+    } else {
+        (dot + 1, token.core.rsplit_once('.')?.1)
+    };
+    let mention = (|| {
+        let start = slash.checked_sub(1)?;
+        // One token per directory. A split or unrecognised directory never
+        // selects its last word as a different project folder.
+        if end - base > MAX_NAME_WORDS
+            || base - start > 2 * MAX_NAME_WORDS
+            || words
+                .get(end)
+                .is_some_and(|w| w.core.eq_ignore_ascii_case("dot"))
+            || start > 0 && spoken_separator(words[start - 1].core)
+        {
+            return None;
+        }
+        let span = file_span(text, &words[start..end])?;
+        let mut folders = String::new();
+        for pair in words[start..base].chunks(2) {
+            if !pair.get(1)?.core.eq_ignore_ascii_case("slash") {
+                return None;
+            }
+            if !folders.is_empty() {
+                folders.push('/');
+            }
+            folders.push_str(pair[0].core);
+        }
+        let names = files.get(&spoken_key(&words[base..end]))?;
+        let mut matches = names.iter().filter(|path| {
+            let Some((parent, name)) = path.rsplit_once('/') else {
+                return false;
+            };
+            folders.eq_ignore_ascii_case(parent)
+                && name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, e)| e.eq_ignore_ascii_case(ext))
+        });
+        let only = *matches.next()?;
+        (matches.next().is_none() && is_plain(only)).then_some((span.start, only))
+    })();
+    Some(SpokenPath { end, mention })
+}
+
 /// Replace spoken file names with the real ones.
 ///
 /// A run of up to six words is a candidate when it names an extension
@@ -350,35 +456,40 @@ pub fn resolve_files(text: &str, files: &[String], prefix: &str) -> String {
     }
 
     let words = file_words(text);
+    let slash = |w: &FileWord| w.core.eq_ignore_ascii_case("slash");
+    let spoken_paths = prefix == "@" && words.iter().any(slash);
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     let mut i = 0;
     'words: while i < words.len() {
+        if spoken_paths && slash(&words[i]) {
+            if let Some(SpokenPath { end, mention }) = agent_path(text, &words, i, &by_key) {
+                if let Some((start, path)) = mention.filter(|(start, _)| *start >= copied) {
+                    out.push_str(&text[copied..start]);
+                    out.push('@');
+                    out.push_str(path);
+                    copied = words[end - 1].end;
+                }
+                i = end;
+                continue;
+            }
+        }
         for len in (1..=MAX_NAME_WORDS.min(words.len() - i)).rev() {
             let run = &words[i..i + len];
             // Internal punctuation and line breaks delimit separate clauses.
-            let span = run[0].start..run[len - 1].end;
-            if run.iter().enumerate().any(|(n, word)| {
-                word.blocked || (n > 0 && word.leading) || (n + 1 < len && word.trailing)
-            }) || text[span.clone()].contains(['\r', '\n'])
-            {
+            if spoken_paths && (run.iter().any(slash) || words.get(i + len).is_some_and(slash)) {
                 continue;
             }
+            let Some(span) = file_span(text, run) else {
+                continue;
+            };
             if !run.iter().enumerate().any(|(n, word)| {
                 (n > 0 && word.core.eq_ignore_ascii_case("dot")) || has_inner_dot(word.core)
             }) {
                 continue;
             }
             // Drop spoken separators only inside a name.
-            let spoken: String = run
-                .iter()
-                .enumerate()
-                .filter(|(n, w)| {
-                    !w.core.eq_ignore_ascii_case("dot")
-                        && !(*n > 0 && *n < len - 1 && spoken_separator(w.core))
-                })
-                .map(|(_, w)| key(w.core))
-                .collect();
+            let spoken = spoken_key(run);
             // The name as spoken, then the same with a misheard name
             // ("Ridmi" for README) and a misheard extension ("dot ars" for
             // `.rs`) put right.
@@ -761,9 +872,13 @@ pub fn spoken_shell(text: &str) -> String {
                     None => words[i].clone(),
                 }
             } else if starts_command && !glue_next {
-                heard_command(&w, next.as_deref())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| w.clone())
+                if words[i].contains('/') {
+                    words[i].clone()
+                } else {
+                    heard_command(&w, next.as_deref())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| w.clone())
+                }
             } else {
                 words[i].clone()
             };
@@ -923,6 +1038,85 @@ mod tests {
                 "@"
             ),
             "Look at @crates/keebye-core/src/session.rs, then update @package.json."
+        );
+    }
+
+    #[test]
+    fn a_spoken_directory_selects_the_exact_checkout_path_in_an_agent() {
+        let files = vec![
+            "api/index.ts".into(),
+            "web/index.ts".into(),
+            "web/v2/PriceList.tsx".into(),
+            "src/cache_entry.rs".into(),
+        ];
+        for (spoken, expected) in [
+            (
+                "Compare web slash index dot ts, not api slash index.ts.",
+                "Compare @web/index.ts, not @api/index.ts.",
+            ),
+            (
+                "Review Web slash v2 slash price list dot tsx!",
+                "Review @web/v2/PriceList.tsx!",
+            ),
+            (
+                "Read src slash cache underscore entry dot rs, then stop.",
+                "Read @src/cache_entry.rs, then stop.",
+            ),
+        ] {
+            assert_eq!(resolve_files(spoken, &files, "@"), expected);
+        }
+        assert_eq!(
+            resolve_files("Review index dot ts", &files, "@"),
+            "Review index.ts"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_ambiguous_directory_never_mentions_some_other_file() {
+        let files = vec![
+            "settings.json".into(),
+            "web/v2/PriceList.tsx".into(),
+            "web/list.tsx".into(),
+            "src/cache_entry.rs".into(),
+            "src/CacheEntry.rs".into(),
+            "src/bad name.py".into(),
+            "bin/test.ts".into(),
+        ];
+        for spoken in [
+            "Keep archive slash settings dot json.",
+            "Do not touch web slash v3 slash price list dot tsx.",
+            "Open v2 slash price list dot tsx.",
+            "Read src slash cache entry dot rs.",
+            "Check src slash bad name dot py.",
+            "Do not change web slash extra list dot tsx.",
+            "Skip archive slash temporary web slash list dot tsx.",
+            "Keep archive dash web slash list dot tsx.",
+            "Keep unknown slash a much longer temporary archive copy of list dot tsx.",
+            "Leave bin slash test dot ts dot old alone.",
+            "Keep `bin slash test.ts` exactly.",
+            "Keep “bin slash test dot ts” exactly.",
+            "Keep @bin/test.ts exactly.",
+            "Use --bin slash test dot ts.",
+            "Read bin slash\n  test dot ts.",
+        ] {
+            assert_eq!(resolve_files(spoken, &files, "@"), spoken, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn executable_paths_keep_their_case_when_they_start_a_command() {
+        for line in [
+            "./RunV2 --NOTIFY=no",
+            "../tools/CheckABI --version",
+            "~/Apps/TestClient --no-cache",
+            "/opt/Team/runTask --release",
+            "git status && ./DeployAPI --dry-run",
+        ] {
+            assert_eq!(spoken_shell(line), line);
+        }
+        assert_eq!(
+            spoken_shell("Cargo test dash dash workspace."),
+            "cargo test --workspace"
         );
     }
 
