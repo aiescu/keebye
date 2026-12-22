@@ -230,6 +230,50 @@ it("reconciles an external language change and ignores an older, slower refresh"
   expect(calls("set_settings")).toHaveLength(0);
 });
 
+it("rechecks Windows microphone access on Account entry and return without asking for Accessibility", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  let microphone = true;
+  replies.permissions_status = () => ({ microphone, accessibility: false });
+  let reject!: () => void;
+  replies.request_microphone = () => new Promise((_resolve, fail) => { reject = () => fail("late error"); });
+  await boot();
+  expect(document.getElementById("permission-ax")).toBeNull();
+  expect(el("permission-mic-state").textContent).toMatch(/on use/i);
+  expect(el("permission-mic").hidden).toBe(true);
+  microphone = false;
+  el("tab-account").click(); await settle();
+  const action = el("permission-mic");
+  expect(el("permission-mic-state").textContent).toBe("Blocked");
+  expect(el("permissions-status").textContent).toMatch(/desktop apps/i);
+  expect(action.textContent).toBe("Open settings");
+  expect(action.hidden).toBe(false);
+  action.focus(); action.click(); action.click(); await settle();
+  expect(calls("request_microphone")).toHaveLength(1);
+  microphone = true;
+  window.dispatchEvent(new Event("focus")); await settle();
+  reject(); await settle();
+  expect(el("permissions-status").textContent).not.toMatch(/late error|desktop apps/i);
+  expect(action.hidden).toBe(true);
+  expect(document.activeElement).toBe(el("permissions-retry"));
+  expect(el("permission-mic-state").textContent).toMatch(/on use/i);
+  expect(calls("request_accessibility")).toHaveLength(0);
+});
+
+it("recovers if Windows cannot open microphone settings", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  replies.permissions_status = () => ({ microphone: false, accessibility: true });
+  replies.request_microphone = () => { throw "Unavailable"; };
+  await boot();
+  el("tab-account").click(); await settle();
+  el("permission-mic").click(); await settle();
+  expect(el("permissions-status").textContent).toMatch(/Windows Settings.*microphone/i);
+  expect(el("permission-mic").hasAttribute("aria-busy")).toBe(false);
+  replies.request_microphone = () => undefined;
+  el("permission-mic").click(); await settle();
+  expect(el("permissions-status").textContent).toMatch(/desktop apps/i);
+  expect(calls("request_microphone")).toHaveLength(2);
+});
+
 it("shows the physical Windows keys without changing the saved hotkey ids", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   await boot();

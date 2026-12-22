@@ -445,10 +445,25 @@ function wireVoice(): void {
     });
   });
 }
+let refreshPermissions: (() => void) | undefined;
 function wirePermissions(): void {
   const status = document.getElementById("permissions-status")!;
+  const retry = document.getElementById("permissions-retry")!;
+  const panel = document.getElementById("panel-account")!;
+  const windows = isWindows();
+  if (windows) {
+    // Omit this row from Settings search too. Windows has no Accessibility grant.
+    document.getElementById("permission-ax")!.closest(".permission-row")?.remove();
+    const mic = document.getElementById("permission-mic")!;
+    mic.textContent = "Open settings";
+    mic.setAttribute("aria-label", "Open settings for microphone access");
+    mic.setAttribute("aria-describedby", "permissions-status");
+  }
   let generation = 0;
-  const rows = [["mic", "microphone"], ["ax", "accessibility"]] as const;
+  const rows = ([
+    ["mic", "microphone", "request_microphone"],
+    ["ax", "accessibility", "request_accessibility"],
+  ] as const).filter(([id]) => !windows || id === "mic");
   const check = async () => {
     const request = ++generation;
     status.textContent = "Checking permissions…";
@@ -457,11 +472,15 @@ function wirePermissions(): void {
       if (request !== generation) return;
       for (const [id, key] of rows) {
         const state = document.getElementById(`permission-${id}-state`)!;
-        state.textContent = p[key] ? "Granted" : "Needed";
-        state.dataset.state = p[key] ? "granted" : "needed";
-        document.getElementById(`permission-${id}`)!.hidden = p[key];
+        // Windows reports explicit denials. Otherwise the OS may still ask on use.
+        state.textContent = windows ? (p[key] ? "Checked on use" : "Blocked") : (p[key] ? "Granted" : "Needed");
+        state.dataset.state = p[key] ? (windows ? "on-use" : "granted") : "needed";
+        const action = document.getElementById(`permission-${id}`)!;
+        if (p[key] && action === document.activeElement) retry.focus();
+        action.hidden = p[key];
       }
-      status.textContent = "";
+      status.textContent = windows && !p.microphone
+        ? "In Windows Settings, turn on microphone access and allow desktop apps to use it." : "";
     } catch (e) {
       if (request !== generation) return;
       for (const [id] of rows) {
@@ -473,9 +492,23 @@ function wirePermissions(): void {
       status.textContent = `Could not check permissions: ${uiError(e)}. Check again to retry.`;
     }
   };
-  document.getElementById("permissions-retry")!.addEventListener("click", () => void check());
-  for (const [id, command] of [["permission-mic", "request_microphone"], ["permission-ax", "request_accessibility"]]) {
-    document.getElementById(id)!.addEventListener("click", () => { void invoke(command).then(check).catch(e => { status.textContent = `Could not request permission: ${uiError(e)}`; }); });
+  refreshPermissions = () => { if (panel.isConnected && !panel.hidden) void check(); };
+  window.addEventListener("focus", refreshPermissions);
+  retry.addEventListener("click", () => void check());
+  for (const [id, , command] of rows) {
+    const action = document.getElementById(`permission-${id}`)!;
+    action.addEventListener("click", async () => {
+      if (action.hidden || action.hasAttribute("aria-busy")) return;
+      const request = ++generation;
+      action.setAttribute("aria-busy", "true");
+      try {
+        await invoke(command);
+        if (request === generation) await check();
+      } catch (e) {
+        if (request === generation) status.textContent = windows
+          ? "Search Windows Settings for microphone privacy." : `Could not request permission: ${uiError(e)}`;
+      } finally { action.removeAttribute("aria-busy"); }
+    });
   }
   void check();
 }
@@ -1407,6 +1440,7 @@ async function boot(): Promise<void> {
       tasks.viewOpened(id);
       if (id === "tab-factory") factory.viewOpened();
       if (id === "tab-dictionary") refreshDictionary();
+      if (id === "tab-account") refreshPermissions?.();
     })],
     ["updates", wireUpdates],
     ["voice", wireVoice],
