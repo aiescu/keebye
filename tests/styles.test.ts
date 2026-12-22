@@ -123,3 +123,13 @@ test("Clear all stays under the pointer while it waits for the second click", ()
 test("the notes of an update keep their lines", () => {
   expect(rule(read("settings.css"), "#update-notes {")).toContain("white-space: pre-line");
 });
+test("every dialog of the dashboard has the same corners, shadow and backdrop", () => {
+  const css = read("settings.css"), correction = read("correction.css");
+  const scrim = /background: #\w+;/.exec(rule(correction, ".correction::backdrop"))![0];
+  for (const name of ["#dictation-check::backdrop {", ".modal-backdrop { position"]) expect(rule(css, name)).toContain(scrim);
+  expect(rule(css, "#dictation-check::backdrop {")).toContain("backdrop-filter: none");
+  for (const look of ["border-radius: var(--radius-lg)", "box-shadow: var(--shadow-pop)"]) {
+    expect(correction).toContain(look);
+    for (const name of ["#dictation-check {", ".modal-card {"]) expect(rule(css, name)).toContain(look);
+  }
+});

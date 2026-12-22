@@ -15,6 +15,9 @@ body[data-maximized="true"] .dashboard-shell { border-radius: 0; border: 0; }
 /* A dialog's backdrop covers the whole see-through window, so it needs the same corners. */
 body:not([data-maximized="true"]) :is(#dictation-check, .correction, #translated-reply)::backdrop,
 body:not([data-maximized="true"]) :is(.correction-backdrop, .modal-backdrop) { border-radius: 16px; }
+/* Test dictation stands over the page like the other dialogs. */
+#dictation-check { border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); }
+#dictation-check::backdrop { background: #02091e7a; backdrop-filter: none; }
 .page { --toolbar: 56px; --gutter: 24px; flex: 1; min-height: 0; display: grid; grid-template-columns: 210px minmax(0, 1fr); grid-template-rows: var(--toolbar) minmax(0, 1fr); }
 body[data-animate-sidebar] .page { transition: grid-template-columns .24s var(--ease-out); }
 
@@ -520,7 +523,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 /* After OpenWhispr's referral dialog: a dark scrim, one card, the steps in
    order, then the link. */
 .modal-backdrop { position: fixed; inset: 0; background: #02091e7a; }
-.modal-card { position: relative; width: min(420px, 100%); padding: 24px 24px 20px; border-radius: var(--radius-lg); border: 1px solid var(--line); background: var(--card); box-shadow: 0 24px 48px -12px #000c; }
+.modal-card { position: relative; width: min(420px, 100%); padding: 24px 24px 20px; border-radius: var(--radius-lg); border: 1px solid var(--line); background: var(--card); box-shadow: var(--shadow-pop); }
 @media (prefers-reduced-motion: no-preference) { .modal-card { animation: modal-in .2s var(--ease-out); } }
 @keyframes modal-in { from { opacity: 0; transform: scale(.97); } }
 .modal-close { position: absolute; top: 10px; right: 10px; }
