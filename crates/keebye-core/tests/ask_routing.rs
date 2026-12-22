@@ -42,6 +42,10 @@ struct Seen {
     /// begins in the middle of a voice, or else with half a second of quiet.
     waited_ms: u64,
     quiet_start: bool,
+    /// Opening the microphone fails.
+    no_microphone: bool,
+    /// The questions held by the time the microphone was asked to open.
+    held_at_open: Vec<QuestionId>,
     translated: bool,
     terminal: Option<devtext::Context>,
 }
@@ -51,7 +55,10 @@ type Shared = Rc<RefCell<Seen>>;
 struct Mic(Shared, bool);
 impl Recorder for Mic {
     fn start(&mut self) -> anyhow::Result<()> {
-        self.1 = !self.0.borrow().history_off;
+        let mut seen = self.0.borrow_mut();
+        self.1 = !seen.history_off;
+        seen.held_at_open = seen.holds.iter().map(|&(_, id)| id).collect();
+        anyhow::ensure!(!seen.no_microphone, "No microphone");
         Ok(())
     }
     fn stop_and_take(&mut self) -> CapturedAudio {
@@ -447,6 +454,24 @@ fn the_question_is_held_for_as_long_as_its_answer_is_being_recorded() {
     s.handle(Cmd::StopAndInsert);
     assert_eq!(seen.borrow().holds, vec![("hold", id), ("release", id)]);
     assert_eq!(seen.borrow().answers.len(), 1);
+}
+
+#[test]
+fn the_question_is_held_before_the_microphone_opens() {
+    // Opening it can take seconds, and the question's time could run out.
+    let id = QuestionId(14);
+    for no_microphone in [false, true] {
+        let (mut s, seen) = session("the second one");
+        seen.borrow_mut().pending = Some(id);
+        seen.borrow_mut().no_microphone = no_microphone;
+
+        dictate(&mut s);
+
+        let seen = seen.borrow();
+        assert_eq!(seen.held_at_open, [id], "no microphone: {no_microphone}");
+        assert_eq!(seen.holds, [("hold", id), ("release", id)]);
+        assert_eq!(seen.answers.len(), usize::from(!no_microphone));
+    }
 }
 
 #[test]

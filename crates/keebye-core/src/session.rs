@@ -713,12 +713,14 @@ where
         let now_ms = self.answerer.now_ms();
         self.destination = ask::route(gesture, self.answerer.pending(), now_ms);
         self.live = LiveParts::default();
+        // Before the microphone opens: that can take seconds, and the
+        // question's time must not run out under a reply already begun.
+        if let Destination::Answer(question) = self.destination {
+            self.answerer.hold(question);
+        }
         match self.recorder.start() {
             Ok(()) => {
                 self.live.stopped = !self.recorder.supports_live_parts();
-                if let Destination::Answer(question) = self.destination {
-                    self.answerer.hold(question);
-                }
                 self.policy.begin();
                 self.set_state(PillState::Recording);
             }
