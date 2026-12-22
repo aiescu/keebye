@@ -1287,7 +1287,7 @@ pub fn spoken_shell(text: &str) -> String {
             let (_, core, trail) = trim_punct(w);
             match core.is_empty() {
                 true => (w.to_string(), false),
-                false => (core.to_string(), trail.contains(['.', '?', '!'])),
+                false => (core.to_string(), trail.contains(['.', '?', '!', ';'])),
             }
         })
         .unzip();
@@ -2630,6 +2630,10 @@ mod tests {
             (
                 "Cd src. Rm dash rf dist. Rm dash rf logs.",
                 "cd src rm -rf dist && rm -rf logs",
+            ),
+            (
+                "Rm dash rf build; npm run build.",
+                "rm -rf build && npm run build",
             ),
             // Before the first name it is only a pause.
             ("Rm. Build dash 2.", "rm build-2"),
