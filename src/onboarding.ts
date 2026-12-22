@@ -893,6 +893,7 @@ async function loadSetup(event?: typeof setupEvents[number], account?: SetupAuth
   if (generation !== setupGeneration) return;
   checkingSetup = false;
   const owner = accountOf(auth);
+  downloadAuth = auth;
   if (setup && setup.account !== owner) {
     // Uncommitted picks from one account do not authorize another account.
     pickedCleanup = false;
@@ -1318,6 +1319,7 @@ function renderDownload(item: Download): void {
     ? formatEta(item.meter?.secondsLeft(item.bytes ?? 0, total) ?? null)
     : item.state === "ready" ? "Ready" : item.state === "error" ? item.message ?? "Download failed." : "";
   const action = el.querySelector<HTMLButtonElement>(".dl-retry")!;
+  if (item.state === "ready" && document.activeElement === action && STEPS[step] === "download") nextBtn.focus();
   action.hidden = !missing && item.state !== "error";
   if (missing) {
     action.removeAttribute("aria-label");
@@ -1404,6 +1406,7 @@ async function observeTransfer(payload: ProgressPayload): Promise<void> {
 function applyProgress(payload: ProgressPayload): void {
   const item = targetOf(payload);
   if (!item) return;
+  if (!payload.model) restoring?.set(item.model, { state: "downloading", pct: payload.pct, bytes: payload.bytes, total: payload.total });
   ++progressRevision;
   if (typeof payload.total === "number" && payload.total > 0) item.total = payload.total;
   if (typeof payload.bytes === "number") { item.bytes = payload.bytes; item.meter?.sample(payload.bytes, Date.now()); }
@@ -1423,6 +1426,7 @@ function finishActive(state: "ready" | "error", payload: { model?: string; messa
   const item = targetOf(payload) ?? downloads.find(entry => entry.model === payload.model
     && (entry.state === "missing" || entry.state === "waiting" || (state === "ready" && entry.state === "error")));
   if (!item || item.issue) return;
+  if (!payload.model) restoring?.set(item.model, { state, message: payload.message });
   ++progressRevision;
   item.state = state; item.message = payload.message;
   if (state === "ready" && setup) {
@@ -1495,7 +1499,14 @@ async function planFromStatus(external = false, account?: SetupAuth): Promise<vo
   // Saving the current onboarding step also emits settings-changed. Keep
   // progress, rate history and keyboard focus when the choices are unchanged.
   if (refresh && same && list.length === downloads.length
-      && (engine !== "cloud" || list[0].state === downloads[0].state)) return;
+      && (engine !== "cloud" || list[0].state === downloads[0].state)) {
+    // Completion can be missed while the window is asleep. Reconcile in place,
+    // cleanup first so finishing speech cannot start an installed second model.
+    for (const item of list.reverse()) {
+      if (item.state === "ready" && !updates.has(item.model)) finishActive("ready", { model: item.model });
+    }
+    return;
+  }
   for (const item of list) {
     if (item.issue) continue;
     Object.assign(item, updates.get(item.model));

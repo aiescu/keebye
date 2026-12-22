@@ -1685,6 +1685,53 @@ describe("setup and downloads", () => {
     expect(calls).not.toContain("start_llm_download");
   });
 
+  it("reconciles an installed speech model on focus without replacing the other download or its focus", async () => {
+    backend.polish_mode = "local_llm";
+    overrides.effective_model_status = () => ({ status: "downloading", model: december, pct: 15 });
+    await resume();
+    const cleanup = $('[data-model="cleanup"] .dl-retry');
+    const speech = $('[data-model="dictation"]');
+    cleanup.focus();
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect(speech.dataset.state).toBe("ready");
+    expect(speech.querySelector(".dl-pct")!.textContent).toBe("100%");
+    expect(speech.querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow")).toBe("100");
+    expect(document.activeElement).toBe(cleanup);
+    expect(calls.filter(c => c === "auth_get_state")).toHaveLength(1);
+    expect(calls).not.toContain("start_llm_download");
+    overrides.llm_model_status = () => ({ status: "ready" });
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect(document.activeElement).toBe(next());
+    expect($("#t-download").textContent).toContain("ready");
+  });
+
+  it("checks a freshly chosen plan on focus without starting an already installed queued model", async () => {
+    await resume(december, 4);
+    $("#setup-cleanup").click();
+    await clickNext();
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    overrides.llm_model_status = () => ({ status: "ready" });
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect($("#t-download").textContent).toContain("ready");
+    expect(calls.filter(c => c === "auth_get_state")).toHaveLength(1);
+    expect(calls).not.toContain("start_llm_download");
+  });
+
+  it.each(["error", "progress", "legacy"])("keeps a newer %s event over a delayed foreground status", async kind => {
+    overrides.effective_model_status = () => ({ status: "downloading", model: december, pct: 15 });
+    await resume();
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    let finish!: () => void;
+    overrides.llm_model_status = () => new Promise(resolve => { finish = () => resolve({ status: "error" }); });
+    window.dispatchEvent(new Event("focus")); await settle();
+    if (kind === "error") events["model-download-error"]({ payload: { model: december, message: "Disk full" } });
+    else events["model-progress"]({ payload: { model: kind === "legacy" ? undefined : december, pct: 74 } });
+    finish(); await settle();
+    expect($('[data-model="dictation"]').dataset.state).toBe(kind === "error" ? "error" : "downloading");
+    if (kind !== "error") expect($(".dl-pct").textContent).toBe("74%");
+  });
+
   it("resumes the December model without accepting progress or completion from another build", async () => {
     overrides.effective_model_status = () => ({ status: "downloading", model: december, pct: 26 });
     overrides.model_download_status = () => ({ model: "parakeet_int8", pct: 87, bytes: 554 * MB, total: 640 * MB });
