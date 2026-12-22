@@ -1981,6 +1981,14 @@ pub async fn request_microphone() -> Result<(), String> {
     }
 }
 
+/// An enabled AX switch can still mean only a subset of applications.
+/// Check the scope when asked, off the high-frequency availability watcher.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn insertion_access() -> &'static str {
+    crate::paste_key::insertion_access()
+}
+
 /// Open the Accessibility pane in System Settings. macOS
 /// shows the pane; the grant is then observed by polling [`permissions_status`].
 /// No-op on Windows (no Accessibility equivalent).
@@ -1989,8 +1997,10 @@ pub async fn request_accessibility() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         // Register with macOS even on first use. Later trust requests can be silent.
-        tauri_plugin_macos_permissions::request_accessibility_permission().await;
         if !ax_trusted() {
+            tauri_plugin_macos_permissions::request_accessibility_permission().await;
+        }
+        if crate::paste_key::insertion_access() != "granted" {
             tauri_plugin_opener::open_url(
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
                 None::<&str>,

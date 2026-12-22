@@ -1,4 +1,4 @@
-//! Synthetic Cmd-V paste via `CGEventPost`.
+//! Synthetic Cmd-V paste via `CGEventPostToPid`.
 //!
 //! After [`crate::pasteboard::write_tagged`] stages the transcript, we
 //! synthesize a Command-V keystroke so the frontmost app pastes it. The
@@ -10,10 +10,10 @@
 use std::thread::sleep;
 use std::time::Duration;
 
-use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
+use core_graphics::event::{CGEvent, CGEventFlags};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
-use super::PasteError;
+use super::{access, PasteError};
 
 /// Physical keycode for the V-position key (`kVK_ANSI_V`). Layout-independent.
 const KVK_ANSI_V: core_graphics::event::CGKeyCode = 9;
@@ -21,9 +21,9 @@ const KVK_ANSI_V: core_graphics::event::CGKeyCode = 9;
 /// run loop observes a real keystroke rather than a zero-width flick.
 const KEY_EVENT_GAP: Duration = Duration::from_millis(20);
 
-/// Characters per synthesized keyboard event when typing. `CGEventKeyboardSet-
+/// UTF-16 units per synthesized keyboard event when typing. `CGEventKeyboardSet-
 /// UnicodeString` is unreliable past ~20 UTF-16 units, so chunk conservatively.
-const TYPE_CHUNK_CHARS: usize = 16;
+const TYPE_CHUNK_UNITS: usize = 16;
 /// Pause between typed chunks so the target app's run loop keeps up.
 const TYPE_EVENT_GAP: Duration = Duration::from_millis(4);
 
@@ -51,10 +51,7 @@ pub(crate) fn press_key_checked(
     key: keebye_core::voice_command::Key,
     recipient: impl FnOnce() -> Option<i32>,
 ) -> Result<bool, PasteError> {
-    // SAFETY: FFI to a pure predicate with no arguments; always sound.
-    if !unsafe { accessibility_sys::AXIsProcessTrusted() } {
-        return Err(PasteError::NotTrusted);
-    }
+    let target = access::recipient().ok_or(PasteError::NotTrusted)?;
     let code = match key {
         keebye_core::voice_command::Key::Return => KVK_RETURN,
         keebye_core::voice_command::Key::Escape => KVK_ESCAPE,
@@ -70,10 +67,14 @@ pub(crate) fn press_key_checked(
         Ok(event)
     };
     let pair = [make_event(true)?, make_event(false)?];
-    Ok(post_pair(pair, recipient, |pid, event| {
-        event.post_to_pid(pid);
-        sleep(KEY_EVENT_GAP);
-    }))
+    Ok(post_pair(
+        pair,
+        || recipient().filter(|pid| *pid == target),
+        |pid, event| {
+            event.post_to_pid(pid);
+            sleep(KEY_EVENT_GAP);
+        },
+    ))
 }
 
 fn post_pair<T>(
@@ -90,32 +91,45 @@ fn post_pair<T>(
     true
 }
 
-/// Synthesize a Command-V keystroke to the HID event stream.
-///
-/// Gated on Accessibility trust. Posts a Command-flagged key-down, waits
-/// [`KEY_EVENT_GAP`], posts a Command-flagged key-up, then waits again.
-pub fn press_cmd_v() -> Result<(), PasteError> {
-    // SAFETY: FFI to a pure predicate with no arguments; always sound.
-    if !unsafe { accessibility_sys::AXIsProcessTrusted() } {
-        return Err(PasteError::NotTrusted);
+/// Construct both halves before the final clipboard ownership check. Pair
+/// them with the same foreground process even if focus changes mid-key.
+pub(crate) fn prepare_paste() -> impl FnOnce() -> Result<(), PasteError> {
+    let pair = command_v_pair();
+    move || {
+        let (target, events) = pair?;
+        if !post_pair(
+            events,
+            || current_recipient(target),
+            |pid, event| {
+                event.post_to_pid(pid);
+                sleep(KEY_EVENT_GAP);
+            },
+        ) {
+            return Err(PasteError::EventCreateFailed);
+        }
+        Ok(())
     }
+}
 
-    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+fn current_recipient(target: i32) -> Option<i32> {
+    access::foreground_pid().filter(|pid| *pid == target && !crate::focus::secure_input_active())
+}
+
+fn command_v_pair() -> Result<(i32, [CGEvent; 2]), PasteError> {
+    let target = access::recipient().ok_or(PasteError::NotTrusted)?;
+    let source = CGEventSource::new(CGEventSourceStateID::Private)
         .map_err(|()| PasteError::EventCreateFailed)?;
+    let event = |down| {
+        let key = CGEvent::new_keyboard_event(source.clone(), KVK_ANSI_V, down)
+            .map_err(|()| PasteError::EventCreateFailed)?;
+        key.set_flags(CGEventFlags::CGEventFlagCommand);
+        Ok(key)
+    };
+    Ok((target, [event(true)?, event(false)?]))
+}
 
-    let key_down = CGEvent::new_keyboard_event(source.clone(), KVK_ANSI_V, true)
-        .map_err(|()| PasteError::EventCreateFailed)?;
-    key_down.set_flags(CGEventFlags::CGEventFlagCommand);
-    key_down.post(CGEventTapLocation::HID);
-    sleep(KEY_EVENT_GAP);
-
-    let key_up = CGEvent::new_keyboard_event(source, KVK_ANSI_V, false)
-        .map_err(|()| PasteError::EventCreateFailed)?;
-    key_up.set_flags(CGEventFlags::CGEventFlagCommand);
-    key_up.post(CGEventTapLocation::HID);
-    sleep(KEY_EVENT_GAP);
-
-    Ok(())
+pub fn press_cmd_v() -> Result<(), PasteError> {
+    prepare_paste()()
 }
 
 /// Type `text` as synthesized Unicode keystrokes (no clipboard involved).
@@ -130,36 +144,67 @@ pub fn type_text(text: &str) -> Result<(), PasteError> {
     type_while(text, &|| true).map(|_| ())
 }
 
-pub(crate) fn type_while(text: &str, ready: &impl Fn() -> bool) -> Result<bool, PasteError> {
-    // SAFETY: FFI to a pure predicate with no arguments; always sound.
-    if !unsafe { accessibility_sys::AXIsProcessTrusted() } {
-        return Err(PasteError::NotTrusted);
+/// Limit by UTF-16 units. One non-BMP character takes two units and must
+/// not be split across events.
+fn next_chunk(text: &str) -> (&str, &str) {
+    let mut units = 0;
+    for (offset, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > TYPE_CHUNK_UNITS {
+            return text.split_at(offset);
+        }
     }
+    (text, "")
+}
 
-    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+pub(crate) fn type_while(mut text: &str, ready: &impl Fn() -> bool) -> Result<bool, PasteError> {
+    let target = access::recipient().ok_or(PasteError::NotTrusted)?;
+    let source = CGEventSource::new(CGEventSourceStateID::Private)
         .map_err(|()| PasteError::EventCreateFailed)?;
-
-    let chars: Vec<char> = text.chars().collect();
-    for chunk in chars.chunks(TYPE_CHUNK_CHARS) {
-        let piece: String = chunk.iter().collect();
-        // A single key-down event carrying the Unicode string types it once;
-        // keycode 0 is a placeholder (the string, not the keycode, is the input).
-        let event = CGEvent::new_keyboard_event(source.clone(), 0, true)
-            .map_err(|()| PasteError::EventCreateFailed)?;
-        event.set_string(&piece);
-        if !ready() {
+    while !text.is_empty() {
+        let (piece, rest) = next_chunk(text);
+        // Clear all flags. In particular a still-held Command/Option must
+        // never turn Unicode input into a shortcut in the destination.
+        let make = |down| {
+            let event = CGEvent::new_keyboard_event(source.clone(), 0, down)
+                .map_err(|()| PasteError::EventCreateFailed)?;
+            event.set_flags(CGEventFlags::CGEventFlagNull);
+            event.set_string(piece);
+            Ok(event)
+        };
+        let pair = [make(true)?, make(false)?];
+        if !ready()
+            || !post_pair(
+                pair,
+                || current_recipient(target),
+                |pid, event| event.post_to_pid(pid),
+            )
+        {
             return Ok(false);
         }
-        event.post(CGEventTapLocation::HID);
         sleep(TYPE_EVENT_GAP);
+        text = rest;
     }
-
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_preserves_unicode_without_overfilling_an_event() {
+        let input = "123456789012345🙂🎤🎤🎤🎤🎤🎤🎤🎤șț🚀 é";
+        let mut rest = input;
+        let mut output = String::new();
+        while !rest.is_empty() {
+            let piece;
+            (piece, rest) = next_chunk(rest);
+            assert!((1..=16).contains(&piece.encode_utf16().count()));
+            output.push_str(piece);
+        }
+        assert_eq!(output, input);
+    }
 
     #[test]
     fn both_edges_stay_with_the_authorized_process() {

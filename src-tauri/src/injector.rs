@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan};
 
-use crate::paste_key::{press_cmd_v, type_while};
+use crate::paste_key::{prepare_paste, type_while};
 use crate::pasteboard::{
     draft_snapshot, generation, owns_write, restore_if_owned, snapshot, write_draft, write_piece,
     PasteboardSnapshot, WriteSession,
@@ -198,11 +198,12 @@ pub(crate) fn paste_draft(text: &str, ready: impl FnMut() -> bool) -> bool {
     let Some(snap) = draft_snapshot() else {
         return false;
     };
+    let paste = prepare_paste();
     let (pasted, session) = guarded_paste(
         ready,
         || write_draft(text, &snap).ok(),
         owns_write,
-        || press_cmd_v().is_ok(),
+        || paste().is_ok(),
     );
     if let Some(session) = session {
         if pasted {
@@ -271,11 +272,12 @@ fn paste_pieces<'a>(
         if last_session.is_some() {
             sleep(CHUNK_GAP);
         }
+        let paste = prepare_paste();
         let (outcome, session) = write_then_paste(
             ready,
             || write_piece(piece, initial, last_session.as_ref(), snap.as_ref()),
             owns_write,
-            || press_cmd_v().map_err(|_| anyhow::anyhow!("Paste synthesis failed")),
+            || paste().map_err(|_| anyhow::anyhow!("Paste synthesis failed")),
         );
         if outcome == InjectionOutcome::Refused {
             if let Some((snap, session)) = snap.zip(session.or(last_session)) {

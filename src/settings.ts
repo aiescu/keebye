@@ -499,18 +499,34 @@ function wirePermissions(): void {
     const request = ++generation;
     status.textContent = "Checking permissions…";
     try {
-      const p = await invoke<{ microphone: boolean; accessibility: boolean }>("permissions_status");
+      const [p, scope] = await Promise.all([
+        invoke<{ microphone: boolean; accessibility: boolean }>("permissions_status"),
+        windows ? undefined : invoke<string>("insertion_access").catch(() => undefined),
+      ]);
       if (request !== generation) return;
       for (const [id, key] of rows) {
         const state = document.getElementById(`permission-${id}-state`)!;
+        const action = document.getElementById(`permission-${id}`)!;
+        if (id === "ax") {
+          action.textContent = p.accessibility ? "Review access" : "Allow Accessibility";
+          if (p.accessibility && (scope === "selected" || scope === "blocked")) {
+            state.textContent = scope === "selected" ? "Selected apps" : "Insertion blocked";
+            state.dataset.state = "needed";
+            action.hidden = false;
+            continue;
+          }
+        }
         // Windows reports explicit denials. Otherwise the OS may still ask on use.
         state.textContent = windows ? (p[key] ? "Checked on use" : "Blocked") : (p[key] ? "Granted" : "Needed");
         state.dataset.state = p[key] ? (windows ? "on-use" : "granted") : "needed";
-        const action = document.getElementById(`permission-${id}`)!;
         if (p[key] && action === document.activeElement) retry.focus();
         action.hidden = p[key];
       }
-      status.textContent = windows && !p.microphone
+      status.textContent = p.accessibility && scope === "selected"
+        ? "Keebye can type only in the apps you allow. Review the destination app in Privacy & Security → Accessibility."
+        : p.accessibility && scope === "blocked"
+        ? "macOS is blocking keystrokes. Review Keebye in Accessibility, then return here and check again."
+        : windows && !p.microphone
         ? "In Windows Settings, turn on microphone access and allow desktop apps to use it." : "";
     } catch (e) {
       if (request !== generation) return;

@@ -198,6 +198,8 @@ pub fn run() {
             app_state::request_microphone,
             app_state::request_accessibility,
             #[cfg(target_os = "macos")]
+            app_state::insertion_access,
+            #[cfg(target_os = "macos")]
             app_state::shortcut_access,
             #[cfg(target_os = "macos")]
             app_state::open_input_monitoring,

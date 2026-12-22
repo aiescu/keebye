@@ -4,7 +4,7 @@
 //! clipboard, [`press_cmd_v`] synthesizes the platform paste shortcut so the
 //! frontmost app pastes it. Two arms share the [`PasteError`] type:
 //!
-//! - **macOS** ([`macos`]): `CGEventPost` of a Command-flagged `kVK_ANSI_V`,
+//! - **macOS** ([`macos`]): `CGEventPostToPid` of a Command-flagged `kVK_ANSI_V`,
 //!   gated on Accessibility trust.
 //! - **Windows** ([`windows`]): `enigo` (SendInput) Ctrl-V. No trust gate.
 //!
@@ -22,11 +22,15 @@ pub enum PasteError {
 }
 
 #[cfg(target_os = "macos")]
+mod access;
+#[cfg(target_os = "macos")]
+pub(crate) use access::scope as insertion_access;
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{press_cmd_v, press_key, type_text};
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{press_key_checked, type_while};
+pub(crate) use macos::{prepare_paste, press_key_checked, type_while};
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -34,3 +38,8 @@ mod windows;
 pub(crate) use windows::type_while;
 #[cfg(target_os = "windows")]
 pub use windows::{press_cmd_v, press_key, type_text};
+
+#[cfg(target_os = "windows")]
+pub(crate) fn prepare_paste() -> impl FnOnce() -> Result<(), PasteError> {
+    press_cmd_v
+}

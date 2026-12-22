@@ -1193,6 +1193,23 @@ test('permission rows show granted states, needed actions and query recovery', a
 });
 
 
+test('partial Mac access is actionable even when basic Accessibility is granted', async () => {
+  const previous = ipc.invoke.getMockImplementation()!;
+  let scope = 'selected';
+  ipc.invoke.mockImplementation((cmd, args) => cmd === 'insertion_access' ? Promise.resolve(scope) : previous(cmd,args));
+  el('#permissions-retry').click(); await settle();
+  expect(el('#permission-ax-state').textContent).toBe('Selected apps');
+  expect(el('#permission-ax').hidden).toBe(false);
+  expect(el('#permissions-status').textContent).toContain('destination app');
+  scope = 'blocked';
+  el('#permissions-retry').click(); await settle();
+  expect(el('#permission-ax-state').textContent).toBe('Insertion blocked');
+  scope = 'granted';
+  el('#permissions-retry').click(); await settle();
+  expect(el('#permission-ax-state').textContent).toBe('Granted');
+  expect(el('#permission-ax').hidden).toBe(true);
+});
+
 test('custom hotkey controls are wired before the first settings render', () => {
   expect(el('#custom-hotkey-record')).not.toBeNull();
   expect(el('#custom-hotkey-value').textContent).toBe('No custom shortcut');
