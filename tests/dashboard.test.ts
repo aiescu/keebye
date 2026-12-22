@@ -72,6 +72,46 @@ test('a failed shortcut points directly to key selection even when the OS grante
   expect(el('panel-settings').hidden).toBe(false);
   expect(el('hotkey-group').contains(document.activeElement)).toBe(true);
 });
+test('a pause can be resumed once from Home without changing the saved hotkey', async () => {
+  const started = deferred<void>();
+  let paused = true;
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'dictation_availability') return { available: !paused, reason: paused ? 'disabled' : 'ready' };
+    if (cmd === 'effective_model_status') return { status: 'ready' };
+    if (cmd === 'resume_dictation') { await started.promise; paused = false; return; }
+    return [];
+  });
+  await boot();
+  const action = el('home-status-action');
+  expect(action.textContent).toBe('Resume dictation');
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === 'resume_dictation')).toHaveLength(0);
+  action.click(); action.click();
+  expect(action.disabled).toBe(true);
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === 'resume_dictation')).toHaveLength(1);
+  started.resolve(); await settle();
+  expect(el('panel-home').hidden).toBe(false);
+  expect(el('home-status').textContent).toBe('Ready to dictate');
+  expect(action.textContent).toBe('Change hotkey');
+  expect(action.disabled).toBe(false);
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === 'set_settings')).toHaveLength(0);
+});
+
+test('a failed resume leaves a retry and points to the menu', async () => {
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'dictation_availability') return { available: false, reason: 'disabled' };
+    if (cmd === 'effective_model_status') return { status: 'ready' };
+    if (cmd === 'resume_dictation') throw new Error('test');
+    return [];
+  });
+  await boot();
+  const action = el('home-status-action');
+  action.click(); await settle();
+  expect(report).toHaveBeenCalledWith(expect.stringContaining('Enable Dictation'));
+  expect(el('home-status').textContent).toBe('Dictation is paused');
+  expect(action.disabled).toBe(false);
+  expect(action.textContent).toBe('Resume dictation');
+});
+
 test('later readiness invalidation rejects an older success and failures have retry', async()=>{
   const old=deferred<{available:boolean;reason:string}>();let queries=0;
   ipc.invoke.mockImplementation(async cmd=>cmd==='dictation_availability'?(++queries===1?old.promise:{available:false,reason:'signed_out'}):cmd==='effective_model_status'?{status:'ready'}:[]);

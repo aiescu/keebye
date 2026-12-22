@@ -90,6 +90,14 @@ impl LanguageMenu {
     }
 }
 
+struct EnableDictation(CheckMenuItem<Wry>);
+
+pub(crate) fn sync_enabled(app: &AppHandle, enabled: bool) {
+    if let Some(item) = app.try_state::<EnableDictation>() {
+        let _ = item.0.set_checked(enabled);
+    }
+}
+
 /// The pill is deliberately non-activating. Keep the same action available
 /// from the native menu without exposing the question in another window.
 struct DismissQuestion(MenuItem<Wry>);
@@ -147,8 +155,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .item(&quit_item)
         .build()?;
 
-    // Keep a clone so the menu-event handler can update the checkmark.
-    let enable_for_events = enable_item.clone();
+    app.manage(EnableDictation(enable_item));
 
     let status_app = app.clone();
     app.listen("dictation-availability", move |event| {
@@ -180,7 +187,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 let state = app.state::<AppState>();
                 let next = !state.dictation_enabled();
                 state.set_dictation_enabled(next);
-                let _ = enable_for_events.set_checked(next);
             }
             "translate" => language.select(app, Change::ToggleTranslation),
             id if id.starts_with("lang:") => {

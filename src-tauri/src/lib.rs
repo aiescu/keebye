@@ -174,6 +174,7 @@ pub fn run() {
             windows::open_onboarding,
             windows::open_dashboard,
             app_state::dictation_availability,
+            app_state::resume_dictation,
             app_state::pipeline_snapshot,
             app_state::start_llm_download,
             app_state::llm_model_status,

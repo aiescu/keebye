@@ -1522,8 +1522,36 @@ impl AppState {
         }
         self.prepare_model();
         self.prepare_cleanup(false);
+        crate::tray::sync_enabled(&self.app, enabled);
         emit_availability(&self.app);
     }
+}
+
+/// Home can resume the same paused session as the tray. This only enables
+/// the shortcut. It never simulates a press or requests microphone access.
+#[tauri::command]
+pub fn resume_dictation(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    crate::windows::only_from(
+        webview.label(),
+        crate::windows::SETTINGS,
+        "Resume dictation from Home.",
+    )?;
+    if !state.auth_ok.load(Ordering::Acquire)
+        || state
+            .app
+            .state::<crate::auth::AuthState>()
+            .session_epoch()
+            .is_none()
+    {
+        return Err("Sign in before resuming dictation.".into());
+    }
+    if !state.dictation_enabled() {
+        state.set_dictation_enabled(true);
+    }
+    Ok(())
 }
 
 /// Check a proposed spelling locally, without changing settings or history.

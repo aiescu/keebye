@@ -203,6 +203,7 @@ async function refreshReadiness(): Promise<void> {
     const routes: Record<string, [string, string, string]> = {
       ready: ["Change hotkey", "settings", "hotkey-group"],
       signed_out: ["Open account", "account", ""],
+      disabled: ["Resume dictation", "resume", ""],
       permissions: ["Review permissions", "account", "permissions-retry"],
       shortcut: ["Choose a shortcut", "settings", "hotkey-group"],
       speech: ["Open speech settings", "settings", "stt-engine"],
@@ -447,7 +448,22 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     });
   });
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-navigate]")) {
-    button.addEventListener("click", () => { navigate(button.dataset.navigate ?? "", button.dataset.focus || undefined); });
+    button.addEventListener("click", async () => {
+      if (button.id === "home-status-action" && button.dataset.navigate === "resume") {
+        if (button.disabled) return;
+        button.disabled = true;
+        try {
+          await invoke("resume_dictation");
+        } catch {
+          reportError("Couldn’t resume. Try Enable Dictation in the Keebye menu.");
+        } finally {
+          button.disabled = false;
+          void refreshReadiness();
+        }
+        return;
+      }
+      navigate(button.dataset.navigate ?? "", button.dataset.focus || undefined);
+    });
   }
   wireSpotlight(document);
   const toggle = byId("sidebar-toggle");
