@@ -2311,6 +2311,29 @@ describe("dictation availability during practice", () => {
 
   const phase = (state: string, destination?: string) => events["pill-state"]({ payload: { state, destination } });
 
+  it("reveals the focused practice field and its changing feedback without following unrelated recordings", async () => {
+    const field = $<HTMLTextAreaElement>("#try-field"), status = $("#try-cheer");
+    field.scrollIntoView = vi.fn();
+    status.scrollIntoView = vi.fn();
+    await practice();
+    const nearest = { block: "nearest", inline: "nearest" };
+    expect(field.scrollIntoView).toHaveBeenCalledWith(nearest);
+    phase("recording", "claude");
+    expect(status.scrollIntoView).not.toHaveBeenCalled();
+    phase("recording");
+    expect(status.scrollIntoView).toHaveBeenCalledWith(nearest);
+    phase("injecting");
+    field.value = "Bună ziua!"; field.dispatchEvent(new Event("input"));
+    vi.mocked(status.scrollIntoView).mockClear();
+    phase("idle");
+    expect(status.scrollIntoView).toHaveBeenCalledWith(nearest);
+    expect(document.activeElement).toBe(field);
+    $("#try-another").focus();
+    vi.mocked(status.scrollIntoView).mockClear();
+    phase("recording");
+    expect(status.scrollIntoView).not.toHaveBeenCalled();
+  });
+
   it("keeps a slow practice result on its original language and step until insertion finishes", async () => {
     await practice();
     const field = $<HTMLTextAreaElement>("#try-field");

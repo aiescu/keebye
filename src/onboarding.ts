@@ -201,7 +201,7 @@ function wireNav(): void {
   stage.addEventListener("focusin", event => {
     const target = event.target as HTMLElement;
     if (target.matches(":active:not(:focus-visible)")) return;
-    const option = target.closest<HTMLElement>(".ob-picked button, .ob-lang, .ob-use, .ob-spelling label, .ob-spell-actions button");
+    const option = target.closest<HTMLElement>(".ob-picked button, .ob-lang, .ob-use, .ob-spelling label, .ob-spell-actions button, #try-field");
     // Native focus scrolling can stop inside the top fade. Respect the
     // stage's scroll padding, without moving the step's opening heading.
     if (option || (stage.scrollTop > 0 && target.tabIndex >= 0)) {
@@ -836,9 +836,19 @@ let practice: PracticeExample[] = [];
 let exampleIndex = 0;
 const practicePanel = document.querySelector('[data-step="try"]')!;
 
+function practiceStatus(text: string): void {
+  const status = $("try-cheer");
+  status.textContent = text;
+  // Feedback can wrap below the field at high zoom. Keep keyboard focus
+  // in the editor and leave the page alone if the user has moved on.
+  if (text && document.activeElement === $("try-field")) {
+    status.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }
+}
+
 function showPracticeResult(celebrate: boolean): void {
   practicePanel.classList.toggle("is-celebrating", celebrate);
-  $("try-cheer").textContent = celebrate ? "Your words are here. Try another sentence or continue." : "";
+  practiceStatus(celebrate ? "Your words are here. Try another sentence." : "");
 }
 
 function showExample(): void {
@@ -898,7 +908,7 @@ function wireTry(): void {
     another.disabled = backBtn.disabled = true;
     practicePanel.classList.remove("is-celebrating");
     status.dataset.waiting = "true";
-    if (!leaving) status.textContent = labels[phase] + " Esc to use controls.";
+    if (!leaving) practiceStatus(labels[phase] + " Esc to use controls.");
     renderNav();
   }).catch(() => { /* Keep practice editable on an older event bridge. */ });
   window.addEventListener("blur", () => release());
@@ -912,7 +922,7 @@ function wireTry(): void {
       if (leaving && !event.repeat) { release(); return; }
       event.preventDefault();
       leaving = true;
-      status.textContent = "Press Tab again to leave before the text arrives.";
+      practiceStatus("Press Tab again to leave before the text arrives.");
     }
   });
   field.addEventListener("input", event => {
