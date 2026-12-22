@@ -148,8 +148,9 @@ fn marks_list(line: &str) -> bool {
 }
 
 /// A heading, or bold words at the start of a line, with a question that the
-/// report answers right after it, like "What changed?". One that turns to the
-/// user or offers a choice is not among them: "Which one do you prefer?".
+/// report answers right after it, like "What changed?" or "Why did it fail?":
+/// it asks about what has happened. Any other question waits for the user, as
+/// does "What did you mean?".
 fn own_question(line: &str) -> Option<&str> {
     let line = line.trim_start();
     let title = match line.strip_prefix("**") {
@@ -160,12 +161,8 @@ fn own_question(line: &str) -> Option<&str> {
     let mut words = lower.split(|c: char| !c.is_alphanumeric());
     let first = words.find(|word| word.starts_with(char::is_alphabetic));
     (matches!(first?, "what" | "why" | "how" | "when" | "where")
-        && !words.any(|word| {
-            matches!(
-                word,
-                "you" | "your" | "should" | "shall" | "about" | "proceed"
-            )
-        }))
+        && words.clone().all(|word| word != "you")
+        && words.any(|word| matches!(word, "changed" | "did" | "was" | "were")))
     .then_some(title)
 }
 
@@ -936,6 +933,11 @@ mod tests {
             "**Which database?**\nBoth are configured, and 5432 is taken.",
             "**What should happen to the old table?** Nothing reads it.",
             "## What changed?\n\nNothing yet.\n\n## **What now?**",
+            "I stopped before changing anything.\n\n**What is the right API URL?** The config names two: staging.example.com and api.example.com.",
+            "### Where does the new file belong?\n\nBoth folders hold parsers.",
+            "**How many retries are allowed?**\nThe docs say three, the code says five.",
+            "**What did you mean by the old folder?** There are two of them.",
+            "## Which tests were you thinking of?\n\nBoth suites cover it.",
         ] {
             assert!(asks_for_input(text), "{text}");
         }
