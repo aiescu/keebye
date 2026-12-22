@@ -2,9 +2,11 @@
 #panel-factory { container: factory / inline-size; }
 /* The way to the terminals, which have a window of their own. */
 #open-terminals { flex:none; margin-top:4px; }
+body[data-collapsed="true"] #open-terminals { align-self:center; }
 .terminals-hint { margin-bottom:14px; }
 .terminals-apps { flex:none; display:flex; gap:7px; }
 .terminals-apps .app-icon { width:23px; height:23px; }
+@container factory (max-width: 420px) { .terminals-apps { display:none; } }
 .factory-head {
   display:flex; gap:14px; align-items:center; justify-content:space-between;
   padding:18px 22px; border-radius:var(--radius-lg); color:#fff; background:var(--sky);
