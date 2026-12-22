@@ -345,8 +345,16 @@ describe("permissions polling", () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
     await boot();
     perms = { microphone: true, accessibility: false };
-    $<HTMLButtonElement>("#ob-back").click(); await settle();
+    const before = polls();
+    $("#ob-back").click();
+    expect(next().disabled).toBe(true);
+    expect($("#perm-ax-ok").hidden).toBe(true);
+    await clickNext();
+    expect(visibleStep()).toBe("permissions");
+    expect($("#perm-mic-ok").hidden).toBe(false);
+    expect($("#perm-ax-ok").hidden).toBe(true);
     const after = polls();
+    expect(after).toBeGreaterThan(before);
     vi.advanceTimersByTime(1600); await settle();
     expect(polls()).toBeGreaterThan(after);
     expect(next().disabled).toBe(true);

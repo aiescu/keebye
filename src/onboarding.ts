@@ -165,7 +165,8 @@ function go(index: number): void {
   // A shortcut repair is a detour, not a restart of model selection. Back
   // and Continue both return to the original page without rewriting its step.
   if (STEPS[step] === "shortcut" && shortcutReturn !== undefined) { show(shortcutReturn); return; }
-  show(index);
+  if (STEPS[index] === "permissions") reviewPermissions();
+  else show(index);
   void saveStep(step);
 }
 
@@ -183,9 +184,7 @@ function wireNav(): void {
       if (button.dataset.action !== "permissions") { go(STEPS.indexOf("setup")); return; }
       // Keep the saved step intact if granting access restarts the app.
       permissionReturn = step;
-      micOk = axOk = false;
-      show(0);
-      void pollPermissions();
+      reviewPermissions();
     });
   }
   window.addEventListener("focus", () => {
@@ -240,6 +239,14 @@ let micHint = "";
 let permissionCheckFailed = false;
 let permissionGeneration = 0;
 let permissionReturn: number | undefined;
+
+// Back and recovery can both return after a grant was revoked. Hide stale
+// badges and prevent Continue until the first fresh check has answered.
+function reviewPermissions(): void {
+  micOk = axOk = false;
+  show(0);
+  void pollPermissions();
+}
 
 function returnLabel(target?: number): string {
   if (target === undefined || STEPS[target] === "languages") return "Continue";
