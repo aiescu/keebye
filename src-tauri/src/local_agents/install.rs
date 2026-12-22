@@ -3,6 +3,11 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::{
+    process::Stdio,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct Binary {
@@ -119,7 +124,56 @@ pub(super) fn git() -> Option<Binary> {
     if let Some(program_files) = std::env::var_os("ProgramFiles") {
         paths.push(PathBuf::from(program_files).join("Git/cmd"));
     }
+    #[cfg(target_os = "macos")]
+    {
+        static TOOLS: AtomicBool = AtomicBool::new(false);
+        choose_git(&paths, &TOOLS, developer_tools)
+    }
+    #[cfg(not(target_os = "macos"))]
     locate("git", &paths)
+}
+
+/// The first Git in `paths`. Every Mac has one in /usr/bin, which stands in
+/// for the Git of Apple's developer tools. Without them it opens a window that
+/// offers to install them, so it counts only when `look` finds the tools.
+/// `known` keeps a yes. After a no they may be installed later, so look again.
+#[cfg(target_os = "macos")]
+fn choose_git(
+    paths: &[PathBuf],
+    known: &AtomicBool,
+    look: impl FnOnce() -> bool,
+) -> Option<Binary> {
+    let stand_in = |git: &Path| {
+        git.canonicalize()
+            .is_ok_and(|git| git == Path::new("/usr/bin/git"))
+    };
+    let git = locate("git", paths)?;
+    if !stand_in(&git.program) || known.load(Ordering::Relaxed) {
+        return Some(git);
+    }
+    if look() {
+        known.store(true, Ordering::Relaxed);
+        return Some(git);
+    }
+    let others: Vec<_> = paths
+        .iter()
+        .filter(|dir| !stand_in(&dir.join("git")))
+        .cloned()
+        .collect();
+    locate("git", &others)
+}
+
+/// Whether Apple's developer tools are installed. This only prints where they
+/// are. It never offers to install them.
+#[cfg(target_os = "macos")]
+fn developer_tools() -> bool {
+    Command::new("/usr/bin/xcode-select")
+        .arg("-p")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Finder starts apps with a minimal PATH. Include known CLI locations and
@@ -199,6 +253,54 @@ mod tests {
         assert_eq!(find("claude"), Some((node.clone(), Some(claude))));
         assert_eq!(find("codex"), Some((node, Some(codex))));
         assert_eq!(find("git"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every Mac has /usr/bin/git. Nothing here starts it: without the tools
+    /// it would open a window.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apples_stand_in_for_git_is_chosen_only_with_the_developer_tools() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("keebye-git-{}", uuid::Uuid::new_v4()));
+        let folder = |name: &str| {
+            let folder = dir.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        };
+        let apple = PathBuf::from("/usr/bin");
+        let (own, link, empty) = (folder("own"), folder("link"), folder("empty"));
+        std::fs::write(own.join("git"), "fixture only").unwrap();
+        std::fs::set_permissions(own.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(apple.join("git"), link.join("git")).unwrap();
+        let choose = |folders: &[&PathBuf], look: &dyn Fn() -> bool| {
+            let paths: Vec<_> = folders.iter().map(|dir| (*dir).clone()).collect();
+            choose_git(&paths, &AtomicBool::new(false), look).map(|git| git.program)
+        };
+
+        // From Finder, Apple's folder comes first.
+        let folders = [&apple, &empty, &link, &own];
+        assert_eq!(choose(&folders, &|| true), Some(apple.join("git")));
+        assert_eq!(choose(&folders, &|| false), Some(own.join("git")));
+        assert_eq!(choose(&[&apple, &empty, &link], &|| false), None);
+        // Another Git in front of it needs no look at the tools.
+        let first = choose(&[&own, &apple], &|| panic!("looked for the tools"));
+        assert_eq!(first, Some(own.join("git")));
+
+        // Found once, the tools are not looked for again. Until then they are:
+        // they may be installed while Keebye runs.
+        let (known, looks) = (AtomicBool::new(false), std::cell::Cell::new(0));
+        let chosen = [false, false, true, false, false].map(|found| {
+            let look = || {
+                looks.set(looks.get() + 1);
+                found
+            };
+            choose_git(std::slice::from_ref(&apple), &known, look).is_some()
+        });
+        assert_eq!(chosen, [false, false, true, true, true]);
+        assert_eq!(looks.get(), 3);
+        // Building Keebye takes the tools, so the real look finds them here.
+        assert!(developer_tools());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
