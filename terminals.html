@@ -45,21 +45,21 @@
           <header><h2 id="new-title">New terminal</h2><button type="button" class="icon-button" data-dismiss aria-label="Close" data-hover="Close without opening anything"><span class="glyph g-close" aria-hidden="true"></span></button></header>
           <div class="term-dialog-body">
             <p id="new-blocked" class="new-blocked" hidden></p>
-            <fieldset id="new-agents" class="new-agents">
+            <fieldset id="new-agents" class="new-agents new-choice">
               <legend>Agent</legend>
-              <label><input type="radio" name="agent" value="claude" /><span class="new-agent"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /><span><strong>Claude Code</strong><small></small></span></span></label>
-              <label><input type="radio" name="agent" value="codex" /><span class="new-agent"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /><span><strong>Codex</strong><small></small></span></span></label>
-              <label><input type="radio" name="agent" value="shell" /><span class="new-agent"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /><span><strong>Shell</strong><small></small></span></span></label>
+              <label><input type="radio" name="agent" value="claude" /><span class="new-card"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /><span><strong>Claude Code</strong><small></small></span></span></label>
+              <label><input type="radio" name="agent" value="codex" /><span class="new-card"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /><span><strong>Codex</strong><small></small></span></span></label>
+              <label><input type="radio" name="agent" value="shell" /><span class="new-card"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /><span><strong>Shell</strong><small></small></span></span></label>
             </fieldset>
             <div class="new-field">
               <label for="new-project">Project</label>
               <div class="new-project"><select id="new-project" data-hover="The folder the terminal starts in" aria-describedby="new-path"></select><button type="button" id="new-browse" data-hover="Choose another project folder">Browse…</button></div>
               <p id="new-path" class="hint new-path"></p>
             </div>
-            <fieldset class="new-access agent-only">
+            <fieldset class="new-access new-choice agent-only">
               <legend>Access</legend>
-              <label><input type="radio" name="access" value="ask" /><span><strong>Asks first</strong><small>It asks before it changes a file or runs a command.</small></span></label>
-              <label><input type="radio" name="access" value="auto" /><span><strong>Works on its own</strong><small>It changes files and runs commands without asking, within its own safety rules.</small></span></label>
+              <label><input type="radio" name="access" value="ask" /><span class="new-card"><strong>Asks first</strong><small>It asks before it changes a file or runs a command.</small></span></label>
+              <label><input type="radio" name="access" value="auto" /><span class="new-card"><strong>Works on its own</strong><small>It changes files and runs commands without asking, within its own safety rules.</small></span></label>
             </fieldset>
             <div class="new-field agent-only">
               <label for="new-prompt">First prompt <span class="optional">optional</span></label>

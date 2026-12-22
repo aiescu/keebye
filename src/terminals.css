@@ -65,6 +65,7 @@ button.term-tab:focus-visible { outline-offset: -2px; }
 .term-tab .app-icon { width: 16px; height: 16px; }
 .term-tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .term-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, transparent); }
+.term-dot[data-status="waiting"] { background: none; box-shadow: inset 0 0 0 2px var(--dot); }
 
 /* --- Panes -------------------------------------------------------------------- */
 .term-grid { flex: 1; min-height: 0; display: grid; gap: 6px; padding: 0 6px 6px; }
@@ -111,6 +112,8 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 .term-host { width: 100%; height: 100%; overflow: hidden; }
 .term-host .xterm { height: 100%; }
 .term-host .xterm-viewport { background: transparent !important; }
+/* Slim and round, like the scroll bars around it. */
+.term-host .scrollbar > .slider { border: 3px solid transparent; border-radius: 7px; background-clip: padding-box; }
 
 /* Below this the title has no room. The chip and the buttons are worth more. */
 @container (max-width: 380px) {
@@ -172,33 +175,29 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .term-dialog-body, .new-field { grid-template-columns: minmax(0, 1fr); }
 .new-field { display: grid; }
 
-.new-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 8px; }
-.new-agents legend { float: left; grid-column: 1 / -1; }
-.new-agents label { position: relative; display: block; }
-.new-agents input { position: absolute; opacity: 0; pointer-events: none; }
-.new-agent { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; }
-.new-agent > span { min-width: 0; }
-.new-agent .app-icon { width: 24px; height: 24px; }
-.new-agent strong { display: block; font-size: 13.5px; font-weight: 600; line-height: 1.25; }
-.new-agent small { display: block; color: var(--muted); font-size: 12px; line-height: 1.3; }
-.new-agent small:empty { display: none; }
-.new-agents label:hover .new-agent { background: var(--hover); }
-.new-agents :checked + .new-agent { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
-.new-agents :focus-visible + .new-agent { outline: 2px solid var(--focus); outline-offset: 2px; }
-.new-agents :disabled + .new-agent { cursor: default; background: none; }
-.new-agents :disabled + .new-agent :is(.app-icon, strong) { opacity: .5; }
+/* Cards to pick one from: the agent, and what it may do. */
+.new-choice { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 8px; }
+.new-access { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.new-choice legend { float: left; grid-column: 1 / -1; }
+.new-choice label { position: relative; display: grid; }
+.new-choice input { position: absolute; opacity: 0; pointer-events: none; }
+.new-card { padding: 9px 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; }
+.new-choice strong { display: block; font-size: 13.5px; font-weight: 600; line-height: 1.35; }
+.new-choice small { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.new-choice small:empty { display: none; }
+.new-choice label:hover .new-card { background: var(--hover); }
+.new-choice :checked + .new-card { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
+.new-choice :focus-visible + .new-card { outline: 2px solid var(--focus); outline-offset: 2px; }
+.new-choice :disabled + .new-card { cursor: default; background: none; }
+.new-choice :disabled + .new-card :is(.app-icon, strong) { opacity: .5; }
+.new-agents .new-card { display: flex; align-items: center; gap: 10px; min-height: 48px; padding-block: 6px; }
+.new-agents .new-card > span { min-width: 0; }
+.new-agents .app-icon { width: 24px; height: 24px; }
 
 .new-project { display: flex; gap: 8px; }
 .new-project select { flex: 1; min-width: 0; }
 .new-project button { flex: none; min-height: 40px; }
 .new-path { margin: 5px 0 0; font-size: 12px; overflow-wrap: anywhere; }
-
-.new-access { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
-.new-access legend { float: left; grid-column: 1 / -1; }
-.new-access label { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; }
-.new-access input { margin-top: 2px; }
-.new-access strong { display: block; font-size: 13.5px; font-weight: 550; line-height: 1.4; }
-.new-access small { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
 
 .new-count { display: flex; align-items: center; justify-content: space-between; }
 .new-count > label { margin: 0; }
@@ -271,8 +270,7 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .term-dialog header { padding: 12px 10px 8px 16px; }
   .term-dialog-body { padding: 4px 16px 14px; }
   .term-dialog footer { padding: 10px 16px 12px; }
-  .new-agent { flex-direction: column; justify-content: center; gap: 4px; padding: 8px 4px; text-align: center; }
-  .new-access { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .new-agents .new-card { flex-direction: column; justify-content: center; gap: 4px; padding: 8px 4px; text-align: center; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -292,9 +290,10 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .term-dot, .term-chip::before, .layout-picture i { background: CanvasText; }
   .term-dot:is([data-status="ready"], [data-status="ended"], [data-status="starting"]) { background: Canvas; }
   .term-chip[data-status="needs"], button.term-needs { border: 1px solid; }
+  .term-chip[data-status="waiting"]::before, .term-dot[data-status="waiting"] { border: 2px solid; background: Canvas; }
   .layout-choice[aria-checked="true"] { outline: 2px solid Highlight; }
   .layout-choice[aria-checked="true"] i { background: Highlight; }
-  .new-agent, .term-popover, .pane-ask, .term-notice, .empty-start, .empty-notes li { border: 1px solid; }
-  .new-agents :checked + .new-agent { outline: 3px solid Highlight; outline-offset: -3px; }
+  .new-card, .plan-now, .term-popover, .pane-ask, .term-notice, .empty-start, .empty-notes li { border: 1px solid; }
+  .new-choice :checked + .new-card { outline: 3px solid Highlight; outline-offset: -3px; }
   .pane-buttons [data-on] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
