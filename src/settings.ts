@@ -585,6 +585,17 @@ const dictExample = document.getElementById("dict-example") as HTMLTextAreaEleme
 let previewTimer: ReturnType<typeof setTimeout>;
 let previewRevision = 0;
 
+// On short windows, reveal the result only when the focused input also
+// fits. At higher zoom keep the cursor visible and let Tab reach the result.
+function revealDictionaryFeedback(output: HTMLElement): void {
+  const active = document.activeElement;
+  if (active !== dictFrom && active !== dictTo && active !== dictExample) return;
+  const panel = document.getElementById("panel-dictionary")!;
+  const height = output.getBoundingClientRect().bottom - active.getBoundingClientRect().top;
+  const target = height + 16 <= panel.clientHeight ? output : active;
+  target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+}
+
 // Test only the draft pair against the user's example. The native matcher
 // supplies untouched fragments between changes, including protected literals.
 function previewDictionaryDraft(composing = false): void {
@@ -603,8 +614,13 @@ function previewDictionaryDraft(composing = false): void {
     status.textContent = "Enter both spellings above to preview this sentence.";
     return;
   }
-  const current = () => revision === previewRevision && dictTry.open && text === dictExample.value
-    && heard === dictFrom.value.trim() && written === dictTo.value.trim();
+  const current = () => {
+    if (revision !== previewRevision || !dictTry.open || !dictTry.isConnected) return false;
+    if (text === dictExample.value && heard === dictFrom.value.trim() && written === dictTo.value.trim()) return true;
+    // Autofill can update a value without sending an input event.
+    previewDictionaryDraft();
+    return false;
+  };
   previewTimer = setTimeout(async () => {
     if (!current()) return;
     status.textContent = "Checking…";
@@ -628,10 +644,12 @@ function previewDictionaryDraft(composing = false): void {
       const first = result.querySelector("mark")!;
       result.scrollTop = first.offsetTop - result.clientHeight / 3;
       status.textContent = parts.length === 2 ? "1 change" : `${parts.length - 1} changes`;
+      revealDictionaryFeedback(result);
     } catch (e) {
       if (!current()) return;
       status.dataset.tone = "error";
       status.textContent = typeof e === "string" ? e : "Preview unavailable. Edit the sentence to try again.";
+      revealDictionaryFeedback(status);
     }
   }, 120);
 }

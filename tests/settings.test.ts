@@ -232,6 +232,28 @@ test("Dictionary discards stale, malformed and late sentence results without sav
   expect(writes).toEqual([]);
 });
 
+test("Dictionary rechecks a silently updated spelling and leaves keyboard focus alone when a correction arrives", async () => {
+  const { preview, example, toggle, change, wait, output, status } = await sentenceEditor();
+  const delayed = deferred<string[]>();
+  preview.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce(["Try ", "."]);
+  draft("github", "Github");
+  toggle(true); change("Try github."); await wait();
+  el("#dict-to").value = "GitHub";
+  delayed.resolve(["Try ", "."]); await settle();
+  expect(output.hidden).toBe(true);
+  await wait();
+  expect(output.textContent).toBe("Try GitHub.");
+  expect(status.textContent).toMatch(/1 change/);
+  output.focus();
+  backend.dictionary = [["key bye", "Keebye"]];
+  events["settings-changed"](); await settle();
+  expect(el("#dict-body").textContent).toContain("Keebye");
+  expect(document.activeElement).toBe(output);
+  expect(example.value).toBe("Try github.");
+  expect(preview).toHaveBeenCalledTimes(2);
+  expect(writes).toEqual([]);
+});
+
 test("Dictionary requires both spellings and a nonblank sample, and an unmatched sentence never writes History", async () => {
   const { preview, toggle, change, wait, output, status } = await sentenceEditor();
   toggle(true);
