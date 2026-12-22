@@ -22,7 +22,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
   banner.id = "translated-reply-banner";
   banner.hidden = true;
   banner.innerHTML = `
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>
+    <span class="glyph g-graphic-eq" aria-hidden="true"></span>
     <strong>Your agent is waiting</strong>
     <button type="button" id="translated-reply-open" aria-haspopup="dialog">Review reply <span aria-hidden="true">→</span></button>`;
   page.querySelector(".context-bar")!.after(banner);

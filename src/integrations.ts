@@ -11,13 +11,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { confirmCopied, copyShortcut, copyText } from "./copy";
 import { isWindows } from "./custom-hotkey";
+import { targetIcon, terminalIcon } from "./app-icons";
 import { agentName, supportedTargets } from "./targets";
 
 export type Capabilities = Record<string, boolean | undefined>;
 export interface InstalledAgents { claude: boolean; codex: boolean }
-
-const ICON_TERMINAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15H17"/></svg>';
-const ICON_AGENT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m8 9-3 3 3 3m8-6 3 3-3 3"/></svg>';
 
 const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] => {
   const node = document.createElement(tag);
@@ -85,7 +83,7 @@ export function createIntegrations(openPricing: () => void) {
     row.dataset.follows = "terminal-mode";
     const icon = make("span", "int-icon");
     icon.setAttribute("aria-hidden", "true");
-    icon.innerHTML = kind === "terminal" ? ICON_TERMINAL : ICON_AGENT;
+    icon.append(targetIcon(name, kind));
     const copy = make("div", "int-copy");
     copy.append(make("span", "int-title", name));
     row.dataset.kind = kind;
@@ -148,6 +146,7 @@ export function createIntegrations(openPricing: () => void) {
   }
 
   function wire(): void {
+    document.querySelector("#int-terminal .int-icon")?.replaceChildren(terminalIcon());
     for (const button of document.querySelectorAll<HTMLButtonElement>(".int-cat")) {
       button.addEventListener("click", () => showCategory(button.dataset.cat!));
     }

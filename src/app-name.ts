@@ -2,7 +2,8 @@ const KNOWN_APPS: Record<string, string> = {
   "com.tinyspeck.slackmacgap": "Slack", "com.microsoft.vscode": "VS Code", "com.googlecode.iterm2": "iTerm2",
   "com.apple.terminal": "Terminal", "com.google.chrome": "Chrome", "com.apple.mobilesms": "Messages",
   "com.todesktop.230313mixjtzuk3": "Cursor", "dev.warp.warp-stable": "Warp", "com.mitchellh.ghostty": "Ghostty",
-  "com.anthropic.claudefordesktop": "Claude", "com.openai.chat": "ChatGPT", "notion.id": "Notion",
+  "com.anthropic.claudefordesktop": "Claude", "com.openai.chat": "ChatGPT", "com.openai.codex": "ChatGPT",
+  "notion.id": "Notion", "com.apple.safari": "Safari",
 };
 
 /** A short, readable app name for a macOS bundle id or Windows executable. */

@@ -11,7 +11,7 @@
 .correction-backdrop + .correction[open] { display: block; }
 .correction form { padding: 22px; }
 .correction h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 18px; font-size: 21px; letter-spacing: -.025em; }
-.correction h2::before { content: ''; width: 30px; height: 30px; background: url("../src-tauri/icons/signal.svg") center / contain no-repeat; }
+.correction h2::before { content: ''; width: 30px; height: 30px; background: url("../src-tauri/icons/128x128.png") center / contain no-repeat; }
 .correction label { display: block; color: var(--muted); font-size: 13px; font-weight: 550; }
 .correction textarea, .correction input, .correction-preview {
   display: block; margin: 6px 0 0; width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: var(--radius-sm);

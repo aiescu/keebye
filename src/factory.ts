@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { copyText, confirmCopied } from "./copy";
 import { factoryKeys, factoryShortcut, formatHotkey, isWindows, shortcutFailure } from "./custom-hotkey";
 import { altGrHint, conflictingKeys, desktopNote, destinations, draftGesture, isDestination, quickPair, reservedForAltGr, shortcutOrder, type Destination } from "./factory-route";
+import { destinationIcon, glyph } from "./app-icons";
 import type { Settings } from "./settings-types";
 
 type Apply = (mutate: (s: Settings) => void) => Promise<boolean>;
@@ -341,6 +342,8 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       : desktop ? "Paste into " + name + ". You press Send."
       : "Review your task before the agent starts.";
     el("int-destination").textContent = name;
+    el("int-destination-icon").replaceChildren(known ? destinationIcon(dest, next.task_agent) : glyph("terminal"));
+    el("coding-icon").replaceChildren(destinationIcon("tasks", next.task_agent));
     el("desktop-paste").textContent = "Paste in " + name;
     el("desktop-note").textContent = desktop ? desktopNote(dest) : "";
     el("draft-output").textContent = on && usable ? name : "Preview";

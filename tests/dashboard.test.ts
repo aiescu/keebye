@@ -285,11 +285,11 @@ test('Dictionary contains both editors and all tabs target one visible page', as
   }
   expect(el('custom-hotkey-controls').previousElementSibling?.id).toBe('hotkey-group');
 });
-test('traffic lights have decorative drawn glyphs and retain accessible names', async () => {
+test('traffic lights have decorative controls and retain accessible names', async () => {
   await boot();
   for (const id of ['close','minimize','maximize']) {
     const button = el(`window-${id}`);
-    expect(button.querySelector('svg[aria-hidden="true"] path')).not.toBeNull();
+    expect(button.querySelector('.glyph[aria-hidden="true"]')).not.toBeNull();
     expect(button.textContent).toBe('');
     expect(button.type).toBe('button');
     expect(button.getAttribute('aria-label')).toContain('dashboard');
@@ -561,4 +561,23 @@ test('the draft guide distinguishes setup from a working shortcut and explains t
   expect(el('home-talk-title').textContent).toBe('Draft in Claude');
   expect(el('home-factory-keys').getAttribute('aria-label')).toMatch(/Right Option.*then.*Right Command/);
   expect(el('home-talk-text').textContent).toMatch(/then/i);
+});
+
+test('the draft card shows available apps and follows the selected destination', async () => {
+  const home = await boot();
+  const logos = () => [...document.querySelectorAll<HTMLImageElement>('.talk-apps img')]
+    .map(icon => icon.getAttribute('src')?.split('/').pop());
+  const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: true };
+  home.renderHomeSettings({ ...prefs, factory_target: false }, false);
+  expect(logos()).toEqual(['chatgpt.png', 'claude.png', 'terminal.png']);
+  home.renderHomeSettings(prefs, false);
+  expect(logos()).toEqual(['claude.png']);
+  home.renderHomeSettings({ ...prefs, factory_destination: 'chatgpt' }, false);
+  expect(logos()).toEqual(['chatgpt.png']);
+  home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', task_agent: 'codex' }, false);
+  expect(logos()).toEqual(['codex.png']);
+  home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', task_agent: 'claude' }, false);
+  expect(logos()).toEqual(['claude-code.png']);
+  home.renderHomeSettings({ ...prefs, factory_target: false }, false);
+  expect(logos()).toEqual(['chatgpt.png', 'claude.png', 'terminal.png']);
 });

@@ -305,6 +305,8 @@ test("appName turns a bundle id into a short app name", async () => {
   expect(appName("com.apple.Safari")).toBe("Safari");
   expect(appName("com.microsoft.VSCode")).toBe("VS Code");
   expect(appName("com.googlecode.iterm2")).toBe("iTerm2");
+  expect(appName("com.openai.codex")).toBe("ChatGPT");
+  expect(appName("com.openai.chat")).toBe("ChatGPT");
   expect(appName("com.example.notes-app")).toBe("Notes app");
   expect(appName("")).toBe("");
 });
@@ -380,6 +382,7 @@ test("Integrations shows one category at a time from its own list", async () => 
   expect(el("int-terminal").hidden).toBe(false); expect(el("int-factory").hidden).toBe(true);
   expect(cats[1].getAttribute("aria-current")).toBe("true");
   expect([...document.querySelectorAll("#int-targets .int-row .int-title")].map(node => node.textContent)).toEqual(["Terminal", "iTerm2", "Claude Code", "Codex"]);
+  expect([...document.querySelectorAll("#int-targets .int-row img")].map(node => node.getAttribute("src")?.split("/").pop())).toEqual(["terminal.png", "iterm.png", "claude-code.png", "codex.png"]);
 });
 
 test("Free users see Pro badges and Unlock with Pro instead of the switches", async () => {

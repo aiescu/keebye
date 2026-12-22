@@ -8,7 +8,7 @@ body { min-height: 100vh; background: var(--haze), var(--bg); background-attachm
   .bar::before { background: transparent; -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); }
 }
 .bar h1 { margin: 0; display: flex; align-items: center; gap: 12px; font-size: 28px; }
-.bar h1::before { content: ''; width: 32px; height: 32px; background: url("../src-tauri/icons/signal.svg") center / contain no-repeat; }
+.bar h1::before { content: ''; width: 32px; height: 32px; background: url("../src-tauri/icons/128x128.png") center / contain no-repeat; }
 .bar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 #search { width: 240px; min-width: 0; min-height: 34px; border-radius: 999px; background: var(--card); font-size: 13px; }
 #clear { min-height: 34px; border-radius: 999px; font-size: 13px; background: transparent; }

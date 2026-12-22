@@ -33,6 +33,7 @@ test('older reads cannot replace newer search results or their empty state', asy
   search.dispatchEvent(new Event('input'));
   await vi.waitFor(() => expect(list.textContent).toContain('Recent note'));
   expect(list.querySelector('.app')?.textContent).toBe('Code');
+  expect(list.querySelector('.app img')?.getAttribute("src")).toBe("/icons/apps/vscode.png");
   expect(list.querySelectorAll('.correct')).toHaveLength(1);
   finishList([]);
   await Promise.resolve();

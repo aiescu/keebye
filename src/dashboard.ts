@@ -1,5 +1,6 @@
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession } from "./correction";
+import { appIcon, appLabel, destinationIcon, glyph, terminalIcon } from "./app-icons";
 import { appName } from "./app-name";
 import { altGrHint, conflictingKeys, destinations, isDestination, reservedForAltGr, shortcutOrder, tapStopHint } from "./factory-route";
 import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
@@ -115,6 +116,12 @@ function renderTalkHint(settings: Settings | null): void {
   const target = isDestination(dest) ? destinations[dest] : "Factory";
   const unavailable = settings && shortcutFailure(settings);
   const usable = !unavailable && !!settings && settings.factory_target && settings.hotkey !== "Custom" && !conflictingKeys(settings);
+  const logos = byId("home-talk-icons");
+  if (usable && isDestination(dest)) {
+    logos.replaceChildren(destinationIcon(dest, settings.task_agent));
+  } else {
+    logos.replaceChildren(appIcon("chatgpt"), appIcon("claude"), terminalIcon());
+  }
   byId("home-talk-title").textContent = !usable ? "Draft by voice" : dest === "tasks" ? "Start a coding task" : "Draft in " + target;
   if (usable) {
     const [modifier, hotkey] = factoryKeys(settings);
@@ -309,8 +316,6 @@ function renderToday(today: TodayStats | null): void {
   updateTotal("home-saved", today?.savedMinutes ?? null, formatSaved);
 }
 
-const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.7a2.2 2.2 0 0 0-2.2-2.2H6.7a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8"/></svg>';
-
 /** The hover copy button of one Today row. A refused clipboard only relabels it. */
 function copyButton(text: string): HTMLButtonElement {
   const button = document.createElement("button");
@@ -318,7 +323,7 @@ function copyButton(text: string): HTMLButtonElement {
   button.className = "recent-copy";
   button.setAttribute("aria-label", "Copy dictation");
   button.title = "Copy";
-  button.innerHTML = COPY_ICON;
+  button.append(glyph("content-copy"));
   let timer: ReturnType<typeof setTimeout> | undefined;
   button.addEventListener("click", () => {
     void copyText(text).then(ok => {
@@ -377,7 +382,7 @@ async function refreshHistory(): Promise<void> {
       time.textContent = clock.format(date);
       head.append(time);
       const app = typeof item.target_bundle === "string" ? appName(item.target_bundle) : "";
-      if (app) { const chip = document.createElement("span"); chip.className = "recent-app"; chip.textContent = app; head.append(chip); }
+      if (app) { const chip = appLabel(app); chip.className = "recent-app"; head.append(chip); }
       if (item.translated || !item.text.startsWith("[command] ")) head.append(correctionButton(item.text, item.translated));
       head.append(copyButton(item.text));
       const text = document.createElement("p"); text.className = "recent-text"; text.textContent = item.text;

@@ -25,6 +25,7 @@ import type { Autonomy, EasyTask, Settings } from "./settings-types";
 import { factoryKeys, isWindows, shortcutFailure } from "./custom-hotkey";
 import { conflictingKeys, shortcutOrder, tapStopHint } from "./factory-route";
 import { uiError } from "./ui-error";
+import { targetIcon } from "./app-icons";
 import { AGENT_NAMES as SHARED_AGENT_NAMES, FACTORY_AGENTS, supportedTargets } from "./targets";
 
 export interface Project { id: string; name: string; detail?: string }
@@ -481,7 +482,11 @@ export function createTasks(apply: Apply) {
     const offered = new Set(targets.agents.map(id => id.toLowerCase()));
     const agentsList = FACTORY_AGENTS.filter(id => offered.has(id)).map(id => AGENT_NAMES[id]);
     const fill = (list: string[], id: string) => {
-      el(id).replaceChildren(...list.map(name => make("li", "chip target-chip", name)));
+      el(id).replaceChildren(...list.map(name => {
+        const chip = make("li", "chip target-chip", name);
+        chip.prepend(targetIcon(name, id === "works-with-agents" ? "agent" : "terminal"));
+        return chip;
+      }));
       el(`${id}-group`).hidden = list.length === 0;
     };
     fill(agentsList, "works-with-agents");

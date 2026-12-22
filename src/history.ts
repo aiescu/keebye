@@ -7,6 +7,7 @@ import { preventHeldActivation } from "./activation";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
 import { appName } from "./app-name";
+import { appLabel } from "./app-icons";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -81,9 +82,8 @@ function render(items: Dictation[], canEdit: boolean): void {
     badge.textContent = engineLabel(d.engine, d.language, d.translated);
     meta.append(time, badge);
     if (d.target_bundle) {
-      const app = document.createElement("span");
+      const app = appLabel(appName(d.target_bundle));
       app.className = "app";
-      app.textContent = appName(d.target_bundle);
       app.title = d.target_bundle;
       meta.append(app);
     }

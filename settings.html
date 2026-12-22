@@ -13,16 +13,16 @@
       <main class="page">
         <aside class="sidebar" id="dashboard-sidebar">
           <header class="window-bar" data-tauri-drag-region>
-            <div class="window-controls" role="group" aria-label="Window"><button type="button" id="window-close" class="window-dot close" aria-label="Close dashboard"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.75 3.75l4.5 4.5m0-4.5l-4.5 4.5"/></svg></button><button type="button" id="window-minimize" class="window-dot minimize" aria-label="Minimize dashboard"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 6h6"/></svg></button><button type="button" id="window-maximize" class="window-dot maximize" aria-label="Maximize dashboard"><svg viewBox="0 0 12 12" aria-hidden="true"><path class="fill" d="M3.5 3.5h3.6L3.5 7.1Zm5 5H4.9l3.6-3.6Z"/></svg></button></div>
-            <button type="button" id="sidebar-toggle" class="icon-button" aria-label="Collapse sidebar" title="Collapse sidebar" aria-expanded="true" aria-controls="dashboard-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+            <div class="window-controls" role="group" aria-label="Window"><button type="button" id="window-close" class="window-dot close" aria-label="Close dashboard"><span class="glyph g-close" aria-hidden="true"></span></button><button type="button" id="window-minimize" class="window-dot minimize" aria-label="Minimize dashboard"><span class="glyph g-remove" aria-hidden="true"></span></button><button type="button" id="window-maximize" class="window-dot maximize" aria-label="Maximize dashboard"><span class="glyph g-open-in-full" aria-hidden="true"></span></button></div>
+            <button type="button" id="sidebar-toggle" class="icon-button" aria-label="Collapse sidebar" title="Collapse sidebar" aria-expanded="true" aria-controls="dashboard-sidebar"><span class="glyph g-sidebar" aria-hidden="true"></span></button>
           </header>
           <nav class="tabs" role="tablist" aria-label="Dashboard" aria-orientation="vertical" aria-owns="tab-account">
-            <button type="button" id="tab-home" role="tab" aria-label="Home" title="Home" aria-controls="panel-home" aria-selected="true" tabindex="0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1Z"/></svg><span class="nav-label">Home</span></button>
-            <button type="button" id="tab-insights" role="tab" aria-label="Insights" title="Insights" aria-controls="panel-insights" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11m7 9V5m7 15v-6"/></svg><span class="nav-label">Insights</span></button>
-            <button type="button" id="tab-factory" role="tab" aria-label="Factory" title="Factory" aria-controls="panel-factory" aria-selected="false" tabindex="-1" aria-describedby="tasks-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6Z"/></svg><span class="nav-label">Factory</span><span id="tasks-badge" class="nav-badge" hidden></span></button>
-            <button type="button" id="tab-dictionary" role="tab" aria-label="Dictionary" title="Dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5Zm0 15A1.5 1.5 0 0 0 6.5 21H19M9 7.5h6"/></svg><span class="nav-label">Dictionary</span></button>
-            <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" title="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="M16.75 13.5v6.5M13.5 16.75H20"/></svg><span class="nav-label">Integrations</span></button>
-            <button type="button" id="tab-settings" role="tab" aria-label="Settings" title="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="nav-label">Settings</span></button>
+            <button type="button" id="tab-home" role="tab" aria-label="Home" title="Home" aria-controls="panel-home" aria-selected="true" tabindex="0"><span class="glyph g-home" aria-hidden="true"></span><span class="nav-label">Home</span></button>
+            <button type="button" id="tab-insights" role="tab" aria-label="Insights" title="Insights" aria-controls="panel-insights" aria-selected="false" tabindex="-1"><span class="glyph g-bar-chart" aria-hidden="true"></span><span class="nav-label">Insights</span></button>
+            <button type="button" id="tab-factory" role="tab" aria-label="Factory" title="Factory" aria-controls="panel-factory" aria-selected="false" tabindex="-1" aria-describedby="tasks-badge"><span class="glyph g-layers" aria-hidden="true"></span><span class="nav-label">Factory</span><span id="tasks-badge" class="nav-badge" hidden></span></button>
+            <button type="button" id="tab-dictionary" role="tab" aria-label="Dictionary" title="Dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1"><span class="glyph g-menu-book" aria-hidden="true"></span><span class="nav-label">Dictionary</span></button>
+            <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" title="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1"><span class="glyph g-extension" aria-hidden="true"></span><span class="nav-label">Integrations</span></button>
+            <button type="button" id="tab-settings" role="tab" aria-label="Settings" title="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1"><span class="glyph g-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></button>
           </nav>
           <div class="sidebar-foot">
             <section id="upgrade-card" class="upgrade-card" aria-labelledby="upgrade-title" hidden>
@@ -30,14 +30,14 @@
               <ul class="upgrade-list"><li>Coding tasks with Claude Code or Codex</li><li>Terminal mode</li><li>Agent voice tools</li><li>Autonomous tasks</li></ul>
               <button type="button" id="upgrade-plans" class="primary">See plans</button>
             </section>
-            <button type="button" id="refer-open" class="refer-open" aria-labelledby="refer-label" aria-haspopup="dialog" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="9" width="16" height="11" rx="1.5"/><path d="M3 9h18v-.5M12 9v11M12 9c-1.5-3-5-3.5-5-1.2C7 9 9.5 9 12 9Zm0 0c1.5-3 5-3.5 5-1.2C17 9 14.5 9 12 9Z"/></svg><span class="nav-label" id="refer-label">Invite friends<span class="nav-preview"> · Preview</span></span></button>
+            <button type="button" id="refer-open" class="refer-open" aria-labelledby="refer-label" aria-haspopup="dialog" hidden><span class="glyph g-redeem" aria-hidden="true"></span><span class="nav-label" id="refer-label">Invite friends<span class="nav-preview"> · Preview</span></span></button>
             <button type="button" id="tab-account" class="sidebar-account" role="tab" aria-controls="panel-account" aria-selected="false" tabindex="-1" aria-label="Account" aria-describedby="sidebar-plan" title="View your account and plan"><span class="account-avatar" id="sidebar-avatar" aria-hidden="true">K</span><span class="account-copy"><strong id="sidebar-name">Your account</strong><span id="sidebar-plan">Account</span></span><span id="sidebar-pro" class="pro-badge" hidden>Pro</span></button>
           </div>
         </aside>
         <header class="context-bar" data-tauri-drag-region>
           <span id="context-title" data-tauri-drag-region>Home</span>
           <div class="search" role="search">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>
+            <span class="glyph g-search" aria-hidden="true"></span>
             <input id="dashboard-search" type="search" placeholder="Search settings" aria-label="Search settings, Factory and integrations" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" />
             <ul id="search-results" class="search-results" role="listbox" aria-label="Matching settings" hidden></ul>
           </div>
@@ -62,19 +62,19 @@
               </div>
             </section>
             <button type="button" id="home-speech" hidden>
-              <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M2 9v2M6 5v10M10 2v16M14 7v6M18 8v4"/></svg>
+              <span class="glyph g-graphic-eq" aria-hidden="true"></span>
               <span class="speech-summary" aria-live="polite" aria-atomic="true">
                 <strong id="home-language"></strong>
                 <span id="home-engine"></span>
               </span>
-              <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m8 5 5 5-5 5"/></svg>
+              <span class="glyph g-keyboard-arrow-right" aria-hidden="true"></span>
             </button>
           </header>
           <dl class="today-stats" aria-label="Today so far">
-            <div class="today-stat spot"><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 10h10M4 15h13M4 20h8"/></svg>Words today</dt><dd id="home-words" class="today-value">—</dd></div>
-            <div class="today-stat spot"><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 8v8M20 6v12"/></svg>Dictations</dt><dd id="home-dictations" class="today-value">—</dd></div>
-            <div class="today-stat spot"><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17a9 9 0 1 1 18 0M12 14l5-6M6 17h12"/></svg>Speaking pace</dt><dd><span id="home-wpm" class="today-value">—</span> <span class="today-unit">wpm</span></dd></div>
-            <div class="today-stat spot" title="Compared with typing at 40 words per minute"><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9Z"/></svg>Time saved</dt><dd id="home-saved" class="today-value">—</dd></div>
+            <div class="today-stat spot"><dt><span class="glyph g-notes" aria-hidden="true"></span>Words today</dt><dd id="home-words" class="today-value">—</dd></div>
+            <div class="today-stat spot"><dt><span class="glyph g-graphic-eq" aria-hidden="true"></span>Dictations</dt><dd id="home-dictations" class="today-value">—</dd></div>
+            <div class="today-stat spot"><dt><span class="glyph g-speed" aria-hidden="true"></span>Speaking pace</dt><dd><span id="home-wpm" class="today-value">—</span> <span class="today-unit">wpm</span></dd></div>
+            <div class="today-stat spot" title="Compared with typing at 40 words per minute"><dt><span class="glyph g-schedule" aria-hidden="true"></span>Time saved</dt><dd id="home-saved" class="today-value">—</dd></div>
           </dl>
           <div class="home-grid">
             <section class="today" aria-labelledby="home-today-title">
@@ -87,7 +87,7 @@
               <p id="home-history-note" class="today-note">History saves text on this device and discards the audio.</p>
             </section>
             <aside class="talk-hint spot" aria-labelledby="home-talk-title">
-              <span class="talk-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 10-13h-8z"/></svg></span>
+              <span id="home-talk-icons" class="talk-apps" aria-hidden="true"></span>
               <h2 id="home-talk-title">Dictate to a desktop app</h2>
               <p id="home-talk-text">Hold <span id="home-factory-keys" class="key-combo compact" role="img"></span> to draft a message or coding task.</p>
               <button type="button" class="pill-button" data-navigate="factory">Open Factory</button>
@@ -122,7 +122,7 @@
         <div id="panel-factory" role="tabpanel" aria-labelledby="tab-factory" tabindex="0" hidden>
           <header class="factory-head">
             <div class="factory-intro">
-              <div class="factory-eyebrow"><svg viewBox="0 0 25 20" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" aria-hidden="true"><path d="M2 8v4M7 5v10M12 2v16M17 7v6M22 4v12"/></svg> Factory</div>
+              <div class="factory-eyebrow"><span class="glyph g-graphic-eq" aria-hidden="true"></span> Factory</div>
               <h1 class="display">Where should your words go?</h1>
               <p class="lede" id="factory-lede">Choose a destination for your second shortcut.</p>
             </div>
@@ -131,13 +131,13 @@
           <fieldset id="draft-modes" class="draft-modes">
             <legend class="visually-hidden">Draft destination</legend>
             <label><input type="radio" name="destination" value="chatgpt" /><span class="destination-card">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 3.5h14.8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9l-6 4v-4h.2a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z"/><path d="M7 9.9h.1m4.8 0h.1m4.8 0h.1" stroke-width="2.7"/></svg>
+              <img class="app-icon" src="/icons/apps/chatgpt.png" alt="" draggable="false" />
               <span><strong>ChatGPT</strong><small>Desktop draft</small></span></span></label>
             <label><input type="radio" name="destination" value="claude" /><span class="destination-card">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2m0-14.2L4.9 19.1M8.2 2.8l7.6 18.4M2.8 15.8l18.4-7.6M2.8 8.2l18.4 7.6M8.2 21.2l7.6-18.4"/></svg>
+              <img class="app-icon" src="/icons/apps/claude.png" alt="" draggable="false" />
               <span><strong>Claude</strong><small>Desktop draft</small></span></span></label>
             <label><input type="radio" name="destination" value="tasks" /><span class="destination-card">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+              <span id="coding-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /></span>
               <span><strong>Coding task</strong><small>Local agent</small></span></span></label>
           </fieldset>
           <div class="draft-shortcut">
@@ -317,16 +317,16 @@
               <section id="int-factory" class="int-section" aria-labelledby="int-factory-title">
                 <h2 id="int-factory-title" class="group-title">Factory</h2>
                 <ul class="group-list int-list">
-                  <li class="int-row"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6Z"/></svg></span><div class="int-copy"><label class="int-title" id="factory-target-title" for="factory-target">Factory drafts</label><p class="hint" id="factory-target-hint">Hold the extra key first to create a draft in your chosen app.</p></div><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="factory-target" aria-describedby="factory-target-hint" /></li>
-                  <li class="int-row"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span><div class="int-copy"><span class="int-title">Destination</span><p class="hint" id="int-destination">Choose a desktop app or a coding task.</p></div><button type="button" class="pill-button" data-navigate="factory">Choose</button></li>
-                  <li class="int-row" data-pro="aiFactory" data-agent="claude"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.9 2.9m7 7 2.9 2.9m0-12.8-2.9 2.9m-7 7-2.9 2.9"/></svg></span><div class="int-copy"><span class="int-title">Claude Code</span><p class="hint">Run the installed Claude Code command-line app.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span></li>
-                  <li class="int-row" data-pro="aiFactory" data-agent="codex"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m8 9-3 3 3 3m8-6 3 3-3 3m-3-9-2 12"/></svg></span><div class="int-copy"><span class="int-title">Codex</span><p class="hint">Run the installed Codex command-line app.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span></li>
+                  <li class="int-row"><span class="int-icon" aria-hidden="true"><span class="glyph g-layers" aria-hidden="true"></span></span><div class="int-copy"><label class="int-title" id="factory-target-title" for="factory-target">Factory drafts</label><p class="hint" id="factory-target-hint">Hold the extra key first to create a draft in your chosen app.</p></div><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="factory-target" aria-describedby="factory-target-hint" /></li>
+                  <li class="int-row"><span id="int-destination-icon" class="int-icon" aria-hidden="true"><span class="glyph g-terminal" aria-hidden="true"></span></span><div class="int-copy"><span class="int-title">Destination</span><p class="hint" id="int-destination">Choose a desktop app or a coding task.</p></div><button type="button" class="pill-button" data-navigate="factory">Choose</button></li>
+                  <li class="int-row" data-pro="aiFactory" data-agent="claude"><span class="int-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /></span><div class="int-copy"><span class="int-title">Claude Code</span><p class="hint">Run the installed Claude Code command-line app.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span></li>
+                  <li class="int-row" data-pro="aiFactory" data-agent="codex"><span class="int-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /></span><div class="int-copy"><span class="int-title">Codex</span><p class="hint">Run the installed Codex command-line app.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span></li>
                 </ul>
               </section>
               <section id="int-terminal" class="int-section" aria-labelledby="int-terminal-title" hidden>
                 <h2 id="int-terminal-title" class="group-title">Terminal mode</h2>
                 <ul class="group-list int-list">
-                  <li class="int-row" data-pro="terminalMode"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15H17"/></svg></span><div class="int-copy"><label class="int-title" id="terminal-mode-title" for="terminal-mode">Terminal mode</label><p class="hint" id="terminal-mode-hint">In a terminal, turns what you say into commands and real file paths, and never presses Return.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="terminal-mode" aria-describedby="terminal-mode-hint" /><button type="button" class="int-unlock" aria-describedby="terminal-mode-title" hidden>Unlock with Pro</button></li>
+                  <li class="int-row" data-pro="terminalMode"><span class="int-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /></span><div class="int-copy"><label class="int-title" id="terminal-mode-title" for="terminal-mode">Terminal mode</label><p class="hint" id="terminal-mode-hint">In a terminal, turns what you say into commands and real file paths, and never presses Return.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="terminal-mode" aria-describedby="terminal-mode-hint" /><button type="button" class="int-unlock" aria-describedby="terminal-mode-title" hidden>Unlock with Pro</button></li>
                 </ul>
                 <h3 class="sub-title" id="int-targets-title">Where it works</h3>
                 <p class="hint sub-hint" id="int-targets-hint">At a shell prompt you get commands and real file paths. Inside Claude Code or Codex you get polished prompts, with files as @mentions. Say “Use dash dash all dash features” to get “Use --all-features.” Review the prompt before you press Return.</p>
@@ -335,8 +335,8 @@
               <section id="int-agents" class="int-section" aria-labelledby="int-agents-title" hidden>
                 <h2 id="int-agents-title" class="group-title">Agent tools</h2>
                 <ul class="group-list int-list">
-                  <li class="int-row" data-pro="agentTools"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></span><div class="int-copy"><label class="int-title" id="voice-commands-title" for="voice-commands">Voice commands</label><p class="hint" id="voice-commands-hint">Say only “send” and Keebye presses Return: at a shell prompt that runs the command you typed. In Claude Code or Codex, “approve”, “deny” and “stop” press the matching key. Off by default: Keebye never presses Return unless you turn this on.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="voice-commands" aria-describedby="voice-commands-hint" /><button type="button" class="int-unlock" aria-describedby="voice-commands-title" hidden>Unlock with Pro</button></li>
-                  <li class="int-row" data-pro="agentTools"><span class="int-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h16v10H9l-5 4Z"/><path d="M10 9a2 2 0 1 1 2.5 1.9c-.4.2-.5.5-.5.9M12 13.2v.1"/></svg></span><div class="int-copy"><label class="int-title" id="agents-can-ask-title" for="agents-can-ask">Ask by voice</label><p class="hint" id="agents-can-ask-hint">Answer an agent by voice and review English translations before sending.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="agents-can-ask" aria-describedby="agents-can-ask-hint" /><button type="button" class="int-unlock" aria-describedby="agents-can-ask-title" hidden>Unlock with Pro</button></li>
+                  <li class="int-row" data-pro="agentTools"><span class="int-icon" aria-hidden="true"><span class="glyph g-record-voice-over" aria-hidden="true"></span></span><div class="int-copy"><label class="int-title" id="voice-commands-title" for="voice-commands">Voice commands</label><p class="hint" id="voice-commands-hint">Say only “send” and Keebye presses Return: at a shell prompt that runs the command you typed. In Claude Code or Codex, “approve”, “deny” and “stop” press the matching key. Off by default: Keebye never presses Return unless you turn this on.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="voice-commands" aria-describedby="voice-commands-hint" /><button type="button" class="int-unlock" aria-describedby="voice-commands-title" hidden>Unlock with Pro</button></li>
+                  <li class="int-row" data-pro="agentTools"><span class="int-icon" aria-hidden="true"><span class="glyph g-question-answer" aria-hidden="true"></span></span><div class="int-copy"><label class="int-title" id="agents-can-ask-title" for="agents-can-ask">Ask by voice</label><p class="hint" id="agents-can-ask-hint">Answer an agent by voice and review English translations before sending.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="agents-can-ask" aria-describedby="agents-can-ask-hint" /><button type="button" class="int-unlock" aria-describedby="agents-can-ask-title" hidden>Unlock with Pro</button></li>
                 </ul>
               </section>
               <section id="int-developer" class="int-section" aria-labelledby="int-developer-title" hidden>
@@ -346,8 +346,8 @@
                   <p class="hint" id="mcp-guide" role="status">Finding this copy of Keebye…</p>
                   <button type="button" class="quiet" id="mcp-retry" hidden>Try again</button>
                   <span class="visually-hidden" id="mcp-copy-status" role="status" aria-atomic="true"></span>
-                  <div class="command"><span class="command-label">Claude Code</span><code id="mcp-command-claude" style="white-space: pre-wrap"></code><button type="button" class="quiet copy-button" data-copy="mcp-command-claude" aria-label="Copy Claude Code setup command" disabled>Copy</button></div>
-                  <div class="command"><span class="command-label">Codex</span><code id="mcp-command-codex" style="white-space: pre-wrap"></code><button type="button" class="quiet copy-button" data-copy="mcp-command-codex" aria-label="Copy Codex setup command" disabled>Copy</button></div>
+                  <div class="command"><span class="command-label"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" />Claude Code</span><code id="mcp-command-claude" style="white-space: pre-wrap"></code><button type="button" class="quiet copy-button" data-copy="mcp-command-claude" aria-label="Copy Claude Code setup command" disabled>Copy</button></div>
+                  <div class="command"><span class="command-label"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" />Codex</span><code id="mcp-command-codex" style="white-space: pre-wrap"></code><button type="button" class="quiet copy-button" data-copy="mcp-command-codex" aria-label="Copy Codex setup command" disabled>Copy</button></div>
                   <p class="hint">Codex stops a tool call after 60 seconds by default. Set <code>tool_timeout_sec = 620</code> for <code>[mcp_servers.keebye]</code> in <code>~/.codex/config.toml</code> so you have time to answer.</p>
                 </div>
               </section>
@@ -395,7 +395,7 @@
                     <option value="cloud">Cloud · Pro · sends your audio to Keebye</option>
                   </select>
                   <button id="engine-verify" type="button" class="quiet" aria-describedby="engine-hint" hidden>
-                    <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M8 18H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h6l4 4v2M10.5 2v4.5H15"/><circle cx="12.5" cy="13" r="3.5"/><path d="m15 15.5 3 3"/></svg>
+                    <span class="glyph g-find-in-page" aria-hidden="true"></span>
                     Check files
                   </button>
                   <button id="engine-download" type="button" class="pill-button" aria-describedby="engine-hint" hidden></button>
@@ -405,12 +405,12 @@
               <div id="canary-options" hidden>
                 <div class="canary-route" role="status" aria-atomic="true">
                   <div class="canary-end">
-                    <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+                    <span class="glyph g-mic" aria-hidden="true"></span>
                     <div><span>You speak</span><strong id="canary-spoken"></strong></div>
                   </div>
-                  <svg class="canary-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h17m-6-6 6 6-6 6"/></svg>
+                  <span class="glyph g-arrow-forward canary-arrow" aria-hidden="true"></span>
                   <div class="canary-end">
-                    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 10h10M4 15h8M4 20h6m7-8v8m-2-8h4m-4 8h4"/></svg>
+                    <span class="glyph g-notes" aria-hidden="true"></span>
                     <div><span>Keebye writes</span><strong id="canary-written"></strong></div>
                   </div>
                   <span id="canary-mode"></span>
@@ -536,7 +536,7 @@
       <div id="refer-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="refer-title" hidden>
         <div class="modal-backdrop" data-close></div>
         <div class="modal-card">
-          <button type="button" id="refer-close" class="icon-button modal-close" aria-label="Close" data-close><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+          <button type="button" id="refer-close" class="icon-button modal-close" aria-label="Close" data-close><span class="glyph g-close" aria-hidden="true"></span></button>
           <span id="refer-preview" class="preview-badge" hidden>Preview</span>
           <h2 id="refer-title" class="display">Invite friends</h2>
           <p id="refer-terms" class="refer-terms" hidden>They get a free month of Pro, you get a free month when they dictate 2,000 words.</p>

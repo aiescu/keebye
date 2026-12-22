@@ -1153,6 +1153,8 @@ test("Works with lists supported agents and terminals as chips", async () => {
   expect([...el("works-with-agents").querySelectorAll("li")].map(chip => chip.textContent)).toEqual(["Claude Code", "Codex"]);
   expect([...el("works-with-terminals").querySelectorAll("li")].map(chip => chip.textContent)).toEqual(["Terminal", "iTerm2", "<b>x</b>"]);
   expect(el("works-with").querySelector("b")).toBeNull();
+  expect([...el("works-with").querySelectorAll('img')].map(img => img.getAttribute("src")?.split("/").pop())).toEqual(["claude-code.png", "codex.png", "terminal.png", "iterm.png"]);
+  expect(el("works-with-terminals").lastElementChild?.querySelector(".glyph")).not.toBeNull();
 });
 
 test("Works with lists only the agents Factory runs, not every terminal-mode agent", async () => {
