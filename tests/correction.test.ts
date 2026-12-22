@@ -167,6 +167,44 @@ test("shows each changed match safely and saves only on an explicit button press
   expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["preview_correction"]);
 });
 
+test("selecting a phrase across a line break keeps its word boundary", async () => {
+  el("#cancel-correction").click();
+  const original = "Ask Nova\nLoom about it.";
+  document.body.replaceChildren(correctionButton(original));
+  el(".correct").click();
+  const quote = el("#original-words");
+  quote.setSelectionRange(4, 13);
+  quote.dispatchEvent(new Event("select"));
+  expect(el("#heard").value).toBe("Nova Loom");
+  input("#written", "NovaLoom");
+  await vi.runAllTimersAsync();
+  expect(invoke).toHaveBeenCalledWith("preview_correction", { text: original, heard: "Nova Loom", written: "NovaLoom" });
+});
+
+test("a denied copy leaves the corrected text selected for copying by keyboard", async () => {
+  input("#heard", "Even"); input("#written", "Evin");
+  await vi.runAllTimersAsync();
+  const preview = el("#corrected");
+  expect(preview.tabIndex).toBe(0);
+  write.mockRejectedValueOnce(new Error("Denied"));
+  el("#copy-corrected").focus();
+  el("#copy-corrected").click();
+  await vi.runAllTimersAsync();
+  expect(document.activeElement).toBe(preview);
+  expect(window.getSelection()?.toString()).toBe(corrected);
+  expect(el("#correction-message").textContent).toContain("⌘C");
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+test.each(["home-history", "search"])("closing after a live refresh moves focus to %s if the opener disappeared", id => {
+  const fallback = document.createElement(id === "search" ? "input" : "button");
+  fallback.id = id;
+  document.body.prepend(fallback);
+  el(".correct").remove();
+  el("#cancel-correction").click();
+  expect(document.activeElement).toBe(fallback);
+});
+
 test("the legacy dialog contains focus and shields History until it closes", () => {
   el("#cancel-correction").click();
   const opener = el(".correct");

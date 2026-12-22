@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { copyText } from "./copy";
+import { copyShortcut, copyText } from "./copy";
 import type { Settings } from "./settings-types";
 
 export function correctionButton(text: string): HTMLButtonElement {
@@ -26,7 +26,7 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
         <label>Heard<input id="heard" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
         <label>Write instead<input id="written" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
       </div>
-      <p class="correction-preview" id="corrected" aria-label="Preview" dir="auto"></p>
+      <p class="correction-preview" id="corrected" role="region" aria-label="Preview" tabindex="0" dir="auto"></p>
       <p id="correction-message" role="status"></p>
       <div class="correction-actions">
         <button type="button" id="cancel-correction">Cancel</button>
@@ -93,7 +93,8 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
   quote.addEventListener("select", () => {
     const selected = quote.value.slice(quote.selectionStart, quote.selectionEnd).trim();
     if (!selected || heard.disabled) return;
-    heard.value = selected;
+    // A single-line input strips newlines, joining words across lines.
+    heard.value = selected.replace(/[\r\n]+/g, " ");
     refresh();
   });
   for (const field of [heard, written]) {
@@ -110,7 +111,14 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
     if (copy.disabled || !reviewedPair()) return;
     const current = generation;
     const ok = await copyText(preview.textContent!);
-    if (current === generation) status(ok ? "Corrected text copied." : "Select the preview and copy it manually.", !ok);
+    if (current !== generation) return;
+    if (ok) { status("Corrected text copied."); return; }
+    preview.focus();
+    const selection = window.getSelection();
+    selection?.selectAllChildren(preview);
+    status(selection && !selection.isCollapsed
+      ? `Press ${copyShortcut()} to copy the selected text.`
+      : "Select the preview and copy it manually.", true);
   });
   // Enter in a text field must not create a global rule or write the clipboard.
   dialog.querySelector("form")!.addEventListener("submit", event => event.preventDefault());
@@ -152,7 +160,9 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
     }
     clearTimeout(timer);
     dialog.remove();
-    opener.focus();
+    // A new dictation can replace the entire list while this dialog is open.
+    const target = opener.isConnected ? opener : document.querySelector<HTMLElement>("#home-history, #search");
+    target?.focus();
   }
   dialog.addEventListener("close", dispose, { once: true });
   dialog.addEventListener("cancel", e => { if (cancel.disabled) e.preventDefault(); });
