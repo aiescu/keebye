@@ -31,8 +31,6 @@ pub struct Plan {
     /// Wait for the limit to reset, then continue.
     pub keep_going: bool,
     pub repeat: Option<Repeat>,
-    /// Hand over to the next account first, when there is one.
-    pub switch_account: bool,
 }
 
 /// Why autonomous mode ended by itself.
@@ -79,8 +77,6 @@ pub struct Seen<'a> {
     pub quiet_ms: u64,
     /// The person typed something here and has not pressed Return yet.
     pub drafting: bool,
-    /// Another account of the person is ready to take over.
-    pub other_account: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,8 +86,6 @@ pub enum Act {
     Say(String),
     /// Write these characters as they are: a key press.
     Press(&'static str),
-    /// Go on with the same conversation under the next account.
-    SwitchAccount,
 }
 
 /// Autonomous mode for one terminal.
@@ -117,7 +111,7 @@ impl Autonomy {
 
     /// Takes a new plan and starts counting from zero.
     pub fn set_plan(&mut self, plan: Plan) {
-        let wanted = plan.keep_going || plan.repeat.is_some() || plan.switch_account;
+        let wanted = plan.keep_going || plan.repeat.is_some();
         let on = wanted && self.agent != Agent::Shell;
         self.plan = plan;
         self.phase = if on { Phase::Watching } else { Phase::Off };
