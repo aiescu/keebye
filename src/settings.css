@@ -642,6 +642,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 @keyframes blink { 50% { opacity: .35; } }
 .activity-latest { min-height: 22px; padding: 1px 9px; border-radius: 999px; font-size: 11px; background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); }
 .activity-log { max-height: 320px; overflow: auto; overscroll-behavior: contain; padding: 12px 14px; font: 400 12.5px/1.65 var(--font-mono); color: var(--muted); }
+.activity-log:focus-visible { outline-offset: -2px; }
 .activity-empty { margin: 0; color: var(--faint); font-style: italic; }
 .act { margin: 0 0 9px; min-width: 0; }
 .act.is-new { animation: act-in .4s var(--ease-out) both; }
@@ -745,7 +746,8 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
   .context-bar { gap: 8px; }
   .search { min-width: 0; }
   .int-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .int-cats { flex-direction: row; overflow-x: auto; position: static; }
+  .int-cats { flex-flow: row wrap; position: static; }
+  .int-cat { padding-inline: 8px; }
   .set-row { flex-wrap: wrap; }
   .set-row select { width: 100%; }
   #hotkey-group.segmented { border-radius: 18px; }
