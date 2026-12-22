@@ -70,14 +70,26 @@ pub fn compute_stats(
 /// system cannot convert.
 pub fn local_day(ms: i64) -> i64 {
     let secs = ms.div_euclid(1000);
-    match local_date(secs) {
-        Some((y, m, d)) => insights::days_from_civil(y, m, d),
-        None => secs.div_euclid(86_400),
-    }
+    local_seconds(secs).unwrap_or(secs).div_euclid(86_400)
 }
 
+/// How many seconds local time is ahead of UTC at a Unix time in seconds.
+/// Zero when the system cannot convert.
+pub fn utc_offset(secs: i64) -> i32 {
+    local_seconds(secs)
+        .and_then(|local| i32::try_from(local - secs).ok())
+        .unwrap_or(0)
+}
+
+/// The local date and time as seconds, counted as if it were UTC.
+fn local_seconds(secs: i64) -> Option<i64> {
+    let ((y, m, d), clock) = local_time(secs)?;
+    Some(insights::days_from_civil(y, m, d) * 86_400 + clock)
+}
+
+/// The local date and the seconds since midnight on its clock.
 #[cfg(unix)]
-fn local_date(secs: i64) -> Option<(i32, u32, u32)> {
+fn local_time(secs: i64) -> Option<((i32, u32, u32), i64)> {
     use std::os::raw::{c_char, c_int, c_long};
     // `struct tm` as macOS and glibc lay it out.
     #[repr(C)]
@@ -106,11 +118,13 @@ fn local_date(secs: i64) -> Option<(i32, u32, u32)> {
     }
     // SAFETY: zero-initialized and filled in by a successful call.
     let tm = unsafe { tm.assume_init() };
-    Some((tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32))
+    let clock = i64::from(tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec);
+    let date = (tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32);
+    Some((date, clock))
 }
 
 #[cfg(windows)]
-fn local_date(secs: i64) -> Option<(i32, u32, u32)> {
+fn local_time(secs: i64) -> Option<((i32, u32, u32), i64)> {
     use std::os::raw::c_int;
     // `struct tm` as the UCRT lays it out.
     #[repr(C)]
@@ -137,11 +151,13 @@ fn local_date(secs: i64) -> Option<(i32, u32, u32)> {
     }
     // SAFETY: zero-initialized and filled in by a successful call.
     let tm = unsafe { tm.assume_init() };
-    Some((tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32))
+    let clock = i64::from(tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec);
+    let date = (tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32);
+    Some((date, clock))
 }
 
 #[cfg(not(any(unix, windows)))]
-fn local_date(_secs: i64) -> Option<(i32, u32, u32)> {
+fn local_time(_secs: i64) -> Option<((i32, u32, u32), i64)> {
     None
 }
 
@@ -448,6 +464,21 @@ mod tests {
             assert_eq!(
                 keebye_core::insights::format_day(local_day(secs * 1000)),
                 expected.trim(),
+                "{secs}"
+            );
+            let out = std::process::Command::new("date")
+                .args(["-r", &secs.to_string(), "+%z"])
+                .output()
+                .unwrap();
+            // "+0230" is two and a half hours.
+            let zone: i32 = String::from_utf8(out.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert_eq!(
+                utc_offset(secs),
+                zone / 100 * 3600 + zone % 100 * 60,
                 "{secs}"
             );
         }
