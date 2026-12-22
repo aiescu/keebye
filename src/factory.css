@@ -63,6 +63,9 @@
   .agent-choice select { min-width:0; }
 }
 .task-card { scroll-margin-block:8px; }
+/* This block follows the review card visually. Anchoring it while a
+   draft grows scrolls the focused card's title under the window bar. */
+.easy-block { overflow-anchor:none; }
 .task-card .task-facts { grid-template-columns:minmax(0,1.7fr) repeat(2,minmax(0,1fr)); gap:8px; margin-top:10px; }
 .task-facts .fact { display:flex; flex-direction:column; padding:8px 10px; }
 .fact-project dt { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px; }
