@@ -1,3 +1,4 @@
+import { preventHeldActivation } from "./activation";
 import { createFactory } from "./factory";
 import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
@@ -1318,7 +1319,11 @@ function wireSttEngine(): void {
     });
   });
 
-  verifyFiles.addEventListener("click", async () => {
+  // A fast disk check can replace the focused button under a held key or
+  // a double-click. A repair can fetch a large model and needs its own click.
+  for (const button of [verifyFiles, download]) button.addEventListener("keydown", preventHeldActivation);
+  verifyFiles.addEventListener("click", async event => {
+    if (event.detail > 1) return;
     const model = speechDownloadTarget();
     const files = checkableSpeechModel(model);
     if (!files || verifyFiles.hidden || verifyFiles.getAttribute("aria-disabled") === "true"
@@ -1340,7 +1345,8 @@ function wireSttEngine(): void {
     void renderEngineModelState();
   });
 
-  download.addEventListener("click", async () => {
+  download.addEventListener("click", async event => {
+    if (event.detail > 1) return;
     const engine = pending.stt_engine;
     const model = speechDownloadTarget();
     const repair = download.dataset.repair === "true";

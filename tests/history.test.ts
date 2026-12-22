@@ -150,3 +150,19 @@ test('History still allows copying without enabling draft edits if session obser
   expect(document.querySelector('#list .correct')).toBeNull();
   expect(document.querySelector('#status')?.textContent).toContain('Reopen History');
 });
+
+test('holding a key or leaving Clear all cannot count as a second confirmation', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  invoke.mockReset().mockResolvedValue([]);
+  await import('../src/history');
+  const clear = document.querySelector<HTMLButtonElement>('#clear')!;
+  clear.focus(); clear.click();
+  const repeat = new KeyboardEvent('keydown', { bubbles: true, repeat: true, key: 'Enter', cancelable: true });
+  expect(clear.dispatchEvent(repeat)).toBe(false);
+  document.getElementById('search')!.focus();
+  clear.click();
+  expect(invoke).not.toHaveBeenCalledWith('history_clear');
+  clear.click();
+  expect(invoke).toHaveBeenCalledWith('history_clear');
+});

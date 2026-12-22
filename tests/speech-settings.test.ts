@@ -211,6 +211,32 @@ it.each([
   expect(calls("set_settings")).toHaveLength(0);
 });
 
+it("requires a fresh activation to change a file check into a download", async () => {
+  backend.stt_engine = december;
+  replies.verify_speech_model = () => "damaged";
+  await boot(); el("tab-settings").click(); await settle();
+  const check = el("engine-verify"), repair = el("engine-download");
+  function key(button: HTMLElement, key: string, repeat: boolean) {
+    return button.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, repeat }));
+  }
+  expect(key(check, "Enter", true)).toBe(false);
+  expect(key(check, " ", true)).toBe(false);
+  check.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+  await settle();
+  expect(calls("verify_speech_model")).toHaveLength(0);
+  expect(key(check, "Enter", false)).toBe(true);
+  check.focus(); check.click(); await settle();
+  expect(document.activeElement).toBe(repair);
+  expect(key(repair, "Enter", true)).toBe(false);
+  expect(key(repair, " ", true)).toBe(false);
+  repair.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+  await settle();
+  expect(calls("start_model_download")).toHaveLength(0);
+  expect(key(repair, "Enter", false)).toBe(true);
+  repair.click(); await settle();
+  expect(calls("start_model_download")).toHaveLength(1);
+});
+
 it.each(["before reply", "after reply", "already damaged", "focus elsewhere"])(
   "offers explicit repair for damaged speech files with native status %s", async order => {
     backend.stt_engine = december;

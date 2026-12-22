@@ -3,6 +3,7 @@
 // "Clear all". Refreshes live when the session records a new dictation
 // (`history-updated`). History rows contain text and metadata only.
 
+import { preventHeldActivation } from "./activation";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
 import { appName } from "./app-name";
@@ -141,19 +142,23 @@ async function refresh(): Promise<void> {
 // Two-click confirm for the destructive clear (no dialog dependency).
 let clearArmed = false;
 let clearTimer: number | undefined;
+function disarmClear(): void {
+  if (clearTimer !== undefined) clearTimeout(clearTimer);
+  clearTimer = undefined;
+  clearArmed = false;
+  clearEl.textContent = "Clear all";
+}
+clearEl.addEventListener("keydown", preventHeldActivation);
+clearEl.addEventListener("blur", disarmClear);
+window.addEventListener("blur", disarmClear);
 clearEl.addEventListener("click", async () => {
   if (!clearArmed) {
     clearArmed = true;
     clearEl.textContent = "Click again to confirm";
-    if (clearTimer !== undefined) clearTimeout(clearTimer);
-    clearTimer = window.setTimeout(() => {
-      clearArmed = false;
-      clearEl.textContent = "Clear all";
-    }, 3000);
+    clearTimer = window.setTimeout(disarmClear, 3000);
     return;
   }
-  clearArmed = false;
-  clearEl.textContent = "Clear all";
+  disarmClear();
   try {
     await invoke("history_clear");
     await refresh();

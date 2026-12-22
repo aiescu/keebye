@@ -18,6 +18,7 @@
 //   * What the user typed is theirs. Re-rendering after a settings save or a
 //     list refresh never rewrites a field with text in it.
 
+import { preventHeldActivation } from "./activation";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
@@ -1279,9 +1280,7 @@ export function createTasks(apply: Apply) {
     el("task-input").addEventListener("keydown", event => {
       if (deliberateReturn(event) && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"); }
     });
-    el("task-start").addEventListener("keydown", event => {
-      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
-    });
+    el("task-start").addEventListener("keydown", preventHeldActivation);
     el("task-start").addEventListener("click", event => void start(event));
     el("task-discard").addEventListener("click", () => {
       discard();
