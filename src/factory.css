@@ -48,7 +48,7 @@
 .draft-desktop, .draft-recovery { background:var(--card); padding:18px; border:1px solid var(--hairline); border-radius:var(--radius-lg); }
 .draft-recovery { border-color:var(--amber); margin-bottom:18px; }
 .draft-desktop .row, .draft-recovery .row { display:flex; align-items:center; gap:10px; margin-top:12px; flex-wrap:wrap; }
-.draft-desktop textarea, .draft-recovery textarea { width:100%; display:block; min-height:84px; padding:13px; margin:10px 0 8px; font:inherit; font-size:15px; color:var(--ink); border:1px solid var(--line); background:var(--bg); border-radius:12px; resize:vertical; }
+.draft-desktop textarea, .draft-recovery textarea { width:100%; display:block; min-height:84px; padding:13px; margin:10px 0 8px; font:inherit; font-size:15px; color:var(--ink); border:1px solid var(--line); resize:vertical; }
 .draft-desktop textarea:focus, .draft-recovery textarea:focus { border-color:var(--accent); }
 .draft-desktop .hint, .draft-recovery .hint { margin:0; line-height:1.5; }
 .draft-desktop [role=status], .draft-recovery [role=status] { flex:1 1 130px; }
@@ -70,7 +70,7 @@
 .task-card .task-facts { grid-template-columns:minmax(0,1.7fr) repeat(2,minmax(0,1fr)); gap:8px; margin-top:10px; }
 .task-facts .fact { display:flex; flex-direction:column; padding:8px 10px; }
 .fact-project dt { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px; }
-#task-browse { color:var(--accent); min-height:22px; padding:0 4px; font-size:12px; font-weight:650; }
+#task-browse { color:var(--accent); min-height:22px; margin-block:-2px; padding:0 4px; font-size:12px; font-weight:650; }
 #task-browse:disabled { color:var(--muted); }
 .task-facts dd { flex:1; display:flex; flex-direction:column; justify-content:center; }
 .task-facts select { min-width:0; text-overflow:ellipsis; }

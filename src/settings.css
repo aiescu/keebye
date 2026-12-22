@@ -551,13 +551,12 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 .start-workspace > .task-card { order: 2; }
 .start-column > .start-block:last-child { order: 3; }
 .start-block, .task-card, .guide-card { min-width: 0; padding: 16px 18px; border-radius: var(--radius-lg); border: 1px solid var(--hairline); background: var(--card); }
-.composer:focus-within { border-color: color-mix(in srgb, var(--accent) 35%, var(--hairline)); }
 .task-card[data-state="empty"] { background: transparent; border-style: dashed; }
 .block-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; margin-bottom: 10px; }
 .block-title { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; font-size: 15px; font-weight: 650; color: var(--ink); }
 .block-heading .block-title { margin: 0; }
 .step-number { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--raised); border: 1px solid var(--hairline); color: var(--muted); font: 600 11.5px/1 var(--font-text); }
-.composer textarea, .task-card textarea { width: 100%; resize: vertical; background: var(--window); font-size: 15px; line-height: 1.55; padding: 11px 13px; min-height: calc(2 * 1.55em + 24px); }
+.composer textarea, .task-card textarea { width: 100%; resize: vertical; font-size: 15px; line-height: 1.55; padding: 11px 13px; min-height: calc(2 * 1.55em + 24px); }
 .composer-foot { justify-content: space-between; gap: 14px; margin-top: 10px; flex-wrap: wrap; }
 .composer-foot .hint { margin: 0; }
 .composer-foot .primary { min-height: 40px; padding-inline: 22px; }

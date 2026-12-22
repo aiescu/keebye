@@ -8,6 +8,13 @@ test("a focused field has one frame", () => {
   const offset = Number(/outline-offset:\s*(-?[\d.]+)px/.exec(rule(read("theme.css"), "textarea:focus-visible"))![1]);
   expect(offset).toBeLessThanOrEqual(0);
 });
+test("a task's field and its card do not both get a frame", () => {
+  expect(read("settings.css")).not.toContain(".composer:focus-within");
+});
+test("the text fields of all three Factory cards look the same", () => {
+  expect(rule(read("settings.css"), ".composer textarea, .task-card textarea {")).not.toContain("background");
+  expect(rule(read("factory.css"), ".draft-desktop textarea, .draft-recovery textarea {")).not.toMatch(/background|border-radius/);
+});
 test("setup has the same switches as the app", () => {
   const app = read("settings.css"), setup = read("onboarding.css");
   const same = (theirs: string, ours: string, names: string[]) => {
