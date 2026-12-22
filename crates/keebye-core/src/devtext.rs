@@ -1232,14 +1232,16 @@ pub fn spoken_shell(text: &str) -> String {
         } else if w == "dot" {
             // "out dot txt" is one name; "find dot git" is a command and a
             // dotfile; "find dot dash name" and "add dot and and" are the
-            // current directory. "tls 1 dot 2" and "sed dash i dot bak" go on
-            // with an option.
+            // current directory. "tls 1 dot 2" and "sed dash i dot bak", the
+            // ending of the copy it keeps, go on with an option.
             let has_next = !word_ends(&lower[i + 1..]);
             let last = out.last().map_or("", String::as_str);
             let decimal = last.ends_with(|c: char| c.is_ascii_digit())
                 && next.as_deref().is_some_and(|n| number(n).is_some());
             let in_name = decimal
-                || last == "-i"
+                || last.starts_with('-')
+                    && last.ends_with('i')
+                    && matches!(out[command].as_str(), "sed" | "gsed" | "perl")
                 || last.starts_with('-') && names_setting(&lower[i + 1..])
                 || !starts_argument(&out[command..], command == 0);
             (
@@ -2264,6 +2266,8 @@ mod tests {
             ("echo dash 1 dot 5", "echo -1.5"),
             ("curl dash dash tlsv1 dot 2 url", "curl --tlsv1.2 url"),
             ("sed dash i dot bak notes", "sed -i.bak notes"),
+            ("perl dash pi dot bak edit dot pl", "perl -pi.bak edit.pl"),
+            ("rm dash i dot env", "rm -i .env"),
             ("Ls dash l src. Slash app", "ls -l src/app"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
