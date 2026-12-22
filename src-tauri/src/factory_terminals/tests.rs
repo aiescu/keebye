@@ -91,7 +91,13 @@ impl Desk {
     fn until(&self, what: &str, id: &str, done: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + PATIENCE;
         while !done(self) {
-            assert!(Instant::now() < deadline, "no {what}: {:?}", self.text(id));
+            let late = Instant::now() >= deadline;
+            assert!(
+                !late,
+                "no {what}: {:?} {:?}",
+                self.text(id),
+                self.terminals.find(id).map(|live| live.view())
+            );
             let told = self.notes.told.lock().unwrap();
             let _ = self
                 .notes
@@ -556,14 +562,14 @@ impl Desk {
     /// One look at a chosen time, after the program was quiet for `quiet`
     /// seconds.
     fn look_at(&self, unix: i64, quiet: u64) {
+        for live in self.terminals.all() {
+            live.look_next();
+        }
         let now = Moment {
             instant: Instant::now() + Duration::from_secs(quiet),
             unix,
             utc_offset: 0,
         };
-        for live in self.terminals.all() {
-            live.look_next();
-        }
         self.terminals.look(&now, &|| true);
     }
 
@@ -630,6 +636,9 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
     }
     assert_eq!(desk.text(&id).matches("took:").count(), 1);
     desk.live(&id).input("\x15".into()).unwrap();
+    desk.until("empty line", &id, |desk| {
+        desk.text(&id).ends_with("\x08 \x08")
+    });
     let sent = desk.wait_for(&id, afternoon + 600, "took:Continue");
     desk.until_seen(&id, sent, "all done");
     let view = desk.view(&id);
@@ -696,6 +705,23 @@ fn autonomous_mode_sends_the_prompt_as_often_as_asked() {
 }
 
 #[test]
+fn an_answer_is_no_draft_even_before_the_question_was_noticed() {
+    let desk = Desk::new();
+    let code = "stty raw -echo; printf 'Do you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n\\r\\nEsc to cancel'; \
+                dd bs=1 count=1 2>/dev/null; printf '\\033[2J\\033[H'; exec cat -v";
+    let id = desk.open(Agent::Claude, code, None).unwrap();
+    desk.until_text(&id, "Esc to cancel");
+    // Nobody has looked yet.
+    assert_eq!(desk.view(&id).phase, Phase::Off);
+    assert!(!desk.live(&id).say("no answer"));
+    desk.live(&id).input("y".into()).unwrap();
+    desk.until_text(&id, "\x1b[2J");
+    assert!(desk.live(&id).say("next"));
+    desk.live(&id).input("half".into()).unwrap();
+    assert!(!desk.live(&id).say("on top"));
+}
+
+#[test]
 fn a_question_is_the_persons_to_answer() {
     let desk = Desk::new();
     let code =
@@ -710,7 +736,7 @@ fn a_question_is_the_persons_to_answer() {
     assert_eq!(delivery.skipped, std::slice::from_ref(&id));
     desk.look(Duration::from_secs(10));
     assert!(!desk.text(&id).contains("Fix"));
-    desk.live(&id).input("1".into()).unwrap();
+    desk.live(&id).input("y".into()).unwrap();
     desk.until_text(&id, "\x1b[2J");
     desk.look(Duration::from_secs(8));
     assert_eq!(desk.view(&id).phase, Phase::Off);

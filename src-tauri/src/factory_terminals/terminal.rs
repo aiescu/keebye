@@ -221,6 +221,9 @@ impl State {
     /// look, and a Return must not answer what has just appeared.
     /// Without a plan the menu at a limit counts as well.
     fn asks(&self, agent: Agent, now: &Moment) -> bool {
+        if agent == Agent::Shell {
+            return false;
+        }
         let mut look = Autonomy::new(agent, Plan::default());
         look.observe(&Seen {
             now: now.unix,
@@ -353,8 +356,11 @@ impl Live {
     pub fn input(&self, keys: String) -> Result<(), &'static str> {
         let mut state = self.state();
         let program = state.program()?.clone();
-        // Keys that answer a question are no draft.
-        if *state.autonomy.phase() != Phase::NeedsYou {
+        // A key that answers a question needs no Return. As a draft it would
+        // hold Keebye back for good.
+        let answers = *state.autonomy.phase() == Phase::NeedsYou
+            || !state.typing.drafting() && state.asks(self.about.agent, &Moment::now());
+        if !answers {
             state.typing.keys(&keys);
         }
         program.write(keys.into_bytes())
