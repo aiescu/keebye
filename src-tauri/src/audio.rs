@@ -341,7 +341,7 @@ pub struct CaptureHandle {
     /// Asks the audio thread for the quick device check now; it answers on
     /// the sender it is handed once the check (and any rebuild) is done,
     /// with whether a stream is running.
-    check: Sender<Sender<bool>>,
+    check: Option<Sender<Sender<bool>>>,
 }
 
 impl CaptureHandle {
@@ -352,8 +352,11 @@ impl CaptureHandle {
     /// running for the next press. Where there is no quick id
     /// (off macOS) only the missing stream is looked for.
     pub fn ensure_current(&self, patience: Duration) -> StreamCheck {
+        let Some(check) = &self.check else {
+            return StreamCheck::NoStream;
+        };
         let (done_tx, done_rx) = mpsc::channel();
-        if self.check.send(done_tx).is_err() {
+        if check.send(done_tx).is_err() {
             return StreamCheck::NoStream;
         }
         let answer = match done_rx.recv_timeout(patience) {
@@ -371,9 +374,10 @@ impl CaptureHandle {
 
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // Disconnect the sole sender before joining. A suspended owner has
+        // no timer and must be able to exit without a subsequent key press.
+        self.check.take();
         if let Some(join) = self.join.take() {
-            // The thread only sleeps in short (<=100 ms) increments, so this
-            // returns promptly. Ignore a poisoned/panicked thread on shutdown.
             let _ = join.join();
         }
     }
@@ -484,10 +488,24 @@ fn spawn_capture(
         CaptureHandle {
             stop,
             join: Some(join),
-            check: check_tx,
+            check: Some(check_tx),
         },
         ready_rx,
     ))
+}
+
+/// A hotkey can re-arm the gate before the recorder checks permissions.
+/// After a pause, wait for that recorder request even if the gate is armed.
+/// Normal idle release still watches the always-warm preference.
+fn next_device_check(
+    rx: &mpsc::Receiver<Sender<bool>>,
+    suspended: bool,
+) -> Result<Sender<bool>, mpsc::RecvTimeoutError> {
+    if suspended {
+        rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+    } else {
+        rx.recv_timeout(WATCH_SLICE)
+    }
 }
 
 /// Owns the cpal stream for the session's lifetime, rebuilding it on hot-swap.
@@ -517,14 +535,15 @@ fn audio_thread(
     let mut last_full_check = Instant::now();
     // The stream was dropped on purpose after an idle spell (see the module
     // docs); no device checks run until it is wanted again.
-    let mut released = current.is_none();
+    let mut suspended = current.is_none();
+    let mut released = suspended;
     // When the gate was last seen open, or a recording last asked.
     let mut last_active = Instant::now();
 
     while !stop.load(Ordering::SeqCst) {
         // Wake every slice for the cheap checks and the stop flag, or at once
         // when a recording is about to start and wants them now.
-        let asked = match check_rx.recv_timeout(WATCH_SLICE) {
+        let asked = match next_device_check(&check_rx, suspended) {
             Ok(done) => Some(done),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             // The handle is gone; `stop` is set or about to be.
@@ -536,7 +555,8 @@ fn audio_thread(
 
         // Pausing, signing out or losing access also releases an always-warm
         // microphone. A new authorized keypress runs the usual device check.
-        if gate.is_suspended() {
+        suspended = gate.is_suspended();
+        if suspended {
             current = None;
             released = true;
             rebuild.store(false, Ordering::SeqCst);
@@ -571,7 +591,8 @@ fn audio_thread(
                 rebuild.store(false, Ordering::SeqCst);
                 match build_stream(&host, &ring, &level_tx, &gate, &rebuild, &stop) {
                     Ok(built) => {
-                        released = built.is_none();
+                        suspended = built.is_none();
+                        released = suspended;
                         current = built;
                     }
                     // Not released any more: the hot-swap checks retry.
@@ -614,7 +635,8 @@ fn audio_thread(
             current = None;
             match build_stream(&host, &ring, &level_tx, &gate, &rebuild, &stop) {
                 Ok(built) => {
-                    released = built.is_none();
+                    suspended = built.is_none();
+                    released = suspended;
                     current = built;
                 }
                 Err(e) => {
@@ -1365,7 +1387,7 @@ mod tests {
     fn pending_press(check: Sender<Sender<bool>>, ready: FirstBuild) -> PressCapture {
         PressCapture {
             handle: CaptureHandle {
-                check,
+                check: Some(check),
                 stop: Arc::new(AtomicBool::new(false)),
                 join: None,
             },
@@ -1442,10 +1464,51 @@ mod tests {
     }
 
     #[test]
+    fn suspended_owner_wakes_on_a_request_and_disconnects_before_join() {
+        let (check, requests) = mpsc::channel();
+        let (entered, waiting) = mpsc::channel();
+        let (outcome, result) = mpsc::channel();
+        let join = thread::spawn(move || {
+            let gate = MicGate::new();
+            gate.suspend();
+            let suspended = gate.is_suspended();
+            // Re-arming alone cannot grant access before the recorder checks.
+            gate.begin();
+            entered.send(()).unwrap();
+            let Ok(answer) = next_device_check(&requests, suspended) else {
+                let _ = outcome.send(false);
+                return;
+            };
+            gate.suspend();
+            answer.send(false).unwrap();
+            let disconnected = matches!(
+                next_device_check(&requests, gate.is_suspended()),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+            let _ = outcome.send(disconnected);
+        });
+        let handle = CaptureHandle {
+            check: Some(check),
+            stop: Arc::new(AtomicBool::new(false)),
+            join: Some(join),
+        };
+        let limit = Duration::from_secs(2);
+        waiting.recv_timeout(limit).unwrap();
+        assert_eq!(
+            result.recv_timeout(WATCH_SLICE * 2),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        assert_eq!(handle.ensure_current(limit), StreamCheck::NoStream);
+        let stopping = thread::spawn(move || handle.stop());
+        assert!(result.recv_timeout(limit).unwrap());
+        stopping.join().unwrap();
+    }
+
+    #[test]
     fn a_late_rebuild_cannot_confirm_the_next_keypress() {
         let (check, answers) = mpsc::channel();
         let handle = CaptureHandle {
-            check,
+            check: Some(check),
             stop: Arc::new(AtomicBool::new(false)),
             join: None,
         };
