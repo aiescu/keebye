@@ -1236,7 +1236,12 @@ fn window_after_sync(before: &AuthStateDto, now: &AuthStateDto) -> Option<AuthDe
     }
 }
 
-#[cfg(target_os = "macos")]
+/// Whether a second start only delivers a sign-in link, as on Windows. The
+/// deep-link plugin has passed the link on by then.
+pub(crate) fn delivers_link(args: &[String]) -> bool {
+    matches!(args, [_, link] if link.starts_with("keebye:"))
+}
+
 fn reopen_target(dto: &AuthStateDto, setup_done: bool, setup_open: bool) -> &'static str {
     match auth_destination(dto) {
         AuthDestination::Login => crate::windows::LOGIN,
@@ -1246,8 +1251,8 @@ fn reopen_target(dto: &AuthStateDto, setup_done: bool, setup_open: bool) -> &'st
 }
 
 /// Finder and the Dock can reopen the existing process without starting a
-/// second instance. Resume setup in place, including a permissions repair.
-#[cfg(target_os = "macos")]
+/// second instance. Windows starts one, which hands over to this process.
+/// Resume setup in place, including a permissions repair.
 pub(crate) fn reopen(app: &AppHandle) {
     use crate::windows;
     let (Some(auth), Some(state)) = (
@@ -3083,7 +3088,17 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    fn a_second_start_with_a_link_opens_no_window() {
+        let start = |args: &[&str]| args.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let link = "keebye://auth/callback?code=x";
+        assert!(delivers_link(&start(&["keebye.exe", link])));
+        assert!(!delivers_link(&start(&["keebye.exe"])));
+        assert!(!delivers_link(&start(&["keebye.exe", "--hidden"])));
+        // The deep-link plugin takes a link only as the single argument.
+        assert!(!delivers_link(&start(&["keebye.exe", link, "--hidden"])));
+    }
+
+    #[test]
     fn finder_reopen_respects_login_setup_and_permissions_repair() {
         use crate::windows::{LOGIN, ONBOARDING, SETTINGS};
         let state = bare_state();

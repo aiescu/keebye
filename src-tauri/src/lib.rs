@@ -46,12 +46,12 @@ pub fn run() {
         // so a second launch can't be redirected to an existing window — instead
         // the plugin makes the second process exit immediately, and this callback
         // (running in the already-live first instance) surfaces the app by opening
-        // the Settings window via the same `open-settings` event the tray emits.
-        // Signature is the plugin's v2 API: `|app, _argv, _cwd|`.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            use tauri::Emitter;
-            if let Err(e) = app.emit("open-settings", ()) {
-                eprintln!("keebye: single-instance open-settings emit failed: {e}");
+        // the window that fits the account. A second launch that only brings the
+        // sign-in link opens nothing: `on_open_url` below continues the sign-in.
+        // Signature is the plugin's v2 API: `|app, argv, _cwd|`.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if !auth::delivers_link(&argv) {
+                auth::reopen(app);
             }
         }))
         .plugin(tauri_plugin_opener::init())
