@@ -131,6 +131,48 @@ it.each(["parakeet_int8", "canary"])("chooses a source for the exact December bu
   expect(calls("start_model_download")).toHaveLength(0);
 });
 
+it.each([false, true])("signed-out Canary never promises Free fallback, translation %s", async translating => {
+  Object.assign(backend, { stt_engine: december, translate_to_english: translating });
+  replies.auth_get_state = () => ({ authenticated: false, user: null, entitlement: null });
+  replies.dictation_availability = () => ({ available: false, reason: "signed_out" });
+  await boot();
+  el("tab-settings").click(); await settle();
+  expect(el("engine-hint").textContent).toMatch(/sign in/i);
+  expect(el("premium-hint").textContent).toMatch(/sign in/i);
+  expect(el("engine-download").hidden).toBe(true);
+  expect(el("speech-upgrade").hidden).toBe(true);
+  expect(el("canary-mode").textContent).toBe("Paused");
+  events["auth-state-changed"]({ payload: account(false) }); await settle();
+  expect(el("engine-hint").textContent).toMatch(translating ? /translation is paused/i : /Parakeet Standard/);
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
+it.each(["downgrade", "another login", "same account", "unrelated focus"])(
+  "an unfinished Canary source selection respects focus and ownership on %s", async action => {
+    Object.assign(backend, { stt_engine: "parakeet_int8", stt_language: "ja" });
+    replies.auth_get_state = () => ({ ...account(true), session_revision: 20 });
+    await boot();
+    el("tab-settings").click(); await settle();
+    await change("stt-engine", december);
+    expect(document.activeElement).toBe(el("stt-language"));
+    if (action === "unrelated focus") el("tab-settings").focus();
+    const switched = action === "another login" || action === "unrelated focus";
+    events["auth-state-changed"]({ payload: {
+      ...account(action !== "downgrade"), session_revision: switched ? 21 : 20,
+    } }); await settle();
+    if (action === "same account") {
+      expect(document.activeElement).toBe(el("stt-language"));
+      expect(el("canary-options").hidden).toBe(false);
+      return;
+    }
+    expect(el("canary-options").hidden).toBe(true);
+    expect(el("stt-engine").value).toBe("parakeet_int8");
+    expect(document.activeElement).toBe(el(action === "unrelated focus" ? "tab-settings" : "stt-engine"));
+    await change("stt-language", "fr");
+    expect(calls("set_settings")).toHaveLength(0);
+  },
+);
+
 it("discards pending December choices on a tray change or loss of Pro", async () => {
   Object.assign(backend, { stt_engine: "parakeet_int8", stt_language: "auto" });
   await boot();

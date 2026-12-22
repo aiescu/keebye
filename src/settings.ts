@@ -244,7 +244,9 @@ function renderAccount(auth: AuthState): void {
   const email = auth.user?.email;
   const changed = revision !== undefined && accountRevision >= 0 && revision !== accountRevision;
   if (!auth.authenticated || accountEmail === null || changed || (accountEmail && email && accountEmail !== email)) {
-    // The Settings window can outlive a login. Leave saved device rules alone.
+    // The Settings window can outlive a login. Keep saved preferences, never
+    // an unfinished choice of model waiting for its source language.
+    choosingCanarySource = undefined;
     ++dictionarySession;
     resetDictionaryDraft(false);
     dictSearch.value = "";
@@ -297,8 +299,9 @@ function renderPremium(): void {
   cloudOption.disabled = !capabilities.cloudStt;
   (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !canUsePolish();
   renderCanaryControls();
-  document.getElementById("speech-upgrade")!.hidden = premiumVerificationRequired || (capabilities.canary && capabilities.localLlm);
-  document.getElementById("premium-hint")!.textContent = premiumVerificationRequired
+  document.getElementById("speech-upgrade")!.hidden = accountEmail === null || premiumVerificationRequired || (capabilities.canary && capabilities.localLlm);
+  document.getElementById("premium-hint")!.textContent = accountEmail === null
+    ? "Sign in to dictate. Your speech preferences are saved on this device." : premiumVerificationRequired
     ? "Check Pro access online in Account. Free dictation remains available." :
     (!capabilities.canary && isCanary(pending.stt_engine)) || (!capabilities.localLlm && pending.polish_mode === "local_llm")
     ? "Your Pro preferences are kept. You can use a free engine and standard cleanup. Download Parakeet if needed."
@@ -932,7 +935,11 @@ function renderCanaryControls(): void {
   if (choosingCanarySource && (!allowed || !sameSpeechSelection(choosingCanarySource.from, pending))) {
     choosingCanarySource = undefined;
   }
-  panel.hidden = !isCanary(pending.stt_engine) && !choosingCanarySource;
+  const hide = !isCanary(pending.stt_engine) && !choosingCanarySource;
+  if ((hide || !allowed) && panel.contains(document.activeElement)) {
+    document.getElementById("stt-engine")!.focus();
+  }
+  panel.hidden = hide;
   showSpeechAdvice();
   renderBuildHint(choosingCanarySource?.engine ?? pending.stt_engine);
   document.getElementById("languages-hint")!.textContent = languageProfileHint();
@@ -1034,7 +1041,9 @@ async function renderEngineModelState(): Promise<void> {
   }
   if (select.value !== engine) return;
   if (isCanary(engine) && !canUseCanary()) {
-    hint.textContent = pending.translate_to_english
+    hint.textContent = accountEmail === null
+      ? "Sign in with Pro to use Canary. Your language preferences are saved."
+      : pending.translate_to_english
       ? "Translation is paused. Check Pro access in Account or choose Parakeet to dictate without translation."
       : "Canary is paused. Dictation uses Parakeet Standard while Pro access is unavailable.";
     btn.hidden = true;
