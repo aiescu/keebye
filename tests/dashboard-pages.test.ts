@@ -283,6 +283,22 @@ test("every search result moves the keyboard to the setting it names", async () 
   expect(checked).toBeGreaterThan(30);
 }, 60_000);
 
+test.each(["Plan", "Factory shortcut"])("Return held on the search result %s presses nothing there", async title => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  await boot();
+  findSetting(title);
+  const landed = document.activeElement!;
+  expect(landed.id).not.toBe("sign-out");
+  const enter = (repeat: boolean) => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true });
+    landed.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(enter(true)).toBe(true);
+  landed.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+  expect(enter(false)).toBe(false);
+});
+
 test("each of today's dictations reads time, app, words, then what you can do with it", async () => {
   const now = Date.now();
   replies.history_list = () => [

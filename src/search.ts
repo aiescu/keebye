@@ -2,6 +2,7 @@
 // It searches what the page already shows (labels and their one-line
 // descriptions), so there is no index to keep in step with the markup.
 
+import { preventHeldActivation } from "./activation";
 import { openPage } from "./dashboard";
 import { isWindows } from "./custom-hotkey";
 
@@ -108,7 +109,13 @@ export function wireSearch(): void {
       event.preventDefault();
       active = (active + (event.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length;
       render();
-    } else if (event.key === "Enter") { event.preventDefault(); go(matches[active]); }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      go(matches[active]);
+      // The keyboard is on a button now, which Return would press while it is still down.
+      document.addEventListener("keydown", preventHeldActivation, true);
+      document.addEventListener("keyup", () => document.removeEventListener("keydown", preventHeldActivation, true), { capture: true, once: true });
+    }
   });
   input.addEventListener("blur", close);
 }
