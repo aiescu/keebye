@@ -13,8 +13,8 @@
 //! the stream for its whole lifetime. [`start_capture`] never moves a stream across
 //! threads: it hands the shared `ring`/`level_tx` to that thread, which builds the
 //! stream locally and reports the first build's success/failure back over a oneshot
-//! channel so the `anyhow::Result` return stays honest. [`CaptureHandle`] holds only
-//! a stop flag and the join handle (both `Send`), never the stream.
+//! channel. The recording worker includes this first build in the same deadline
+//! as the device check. [`CaptureHandle`] never owns the stream.
 //!
 //! ## The gate
 //!
@@ -396,11 +396,82 @@ pub fn start_capture(
     level_tx: mpsc::SyncSender<f32>,
     gate: Arc<MicGate>,
 ) -> Result<CaptureHandle> {
+    // The standalone recording probe expects the first build result here.
+    let (handle, ready) = spawn_capture(ring, level_tx, gate)?;
+    ready
+        .recv()
+        .map_err(|_| anyhow!(START_DISCONNECTED))?
+        .map_err(|e| anyhow!(e))?;
+    Ok(handle)
+}
+
+const START_DISCONNECTED: &str = "audio thread exited before reporting first build";
+type FirstBuild = mpsc::Receiver<Result<(), String>>;
+
+/// One audio worker per recorder, including while its first device is opening.
+/// A missed deadline rejects only that gesture. The next one must still perform
+/// its own device check, even if the first build succeeded in the meantime.
+pub(crate) struct PressCapture {
+    handle: CaptureHandle,
+    starting: Option<FirstBuild>,
+}
+
+impl PressCapture {
+    pub(crate) fn begin(
+        ring: Arc<Mutex<RingBuffer>>,
+        level_tx: mpsc::SyncSender<f32>,
+        gate: Arc<MicGate>,
+    ) -> Result<Self> {
+        let (handle, ready) = spawn_capture(ring, level_tx, gate)?;
+        Ok(Self {
+            handle,
+            starting: Some(ready),
+        })
+    }
+
+    pub(crate) fn ensure_current(&mut self, deadline: Instant) -> Result<StreamCheck> {
+        if let Some(ready) = &self.starting {
+            match ready.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Ok(())) => self.starting = None,
+                Ok(Err(message)) => return Err(anyhow!(message)),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(anyhow!(START_DISCONNECTED))
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(StreamCheck::Late),
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(StreamCheck::Late);
+        }
+        let check = self.handle.ensure_current(remaining);
+        // A ready reply can win recv_timeout after a delayed thread resumes.
+        if check == StreamCheck::Live && Instant::now() >= deadline {
+            return Ok(StreamCheck::Late);
+        }
+        Ok(check)
+    }
+}
+
+impl Drop for PressCapture {
+    fn drop(&mut self) {
+        // The driver can be opening a device during shutdown. Signal the
+        // owner to tear it down as soon as the OS returns without joining a
+        // blocked driver on the session worker. Dropping check wakes its wait.
+        self.handle.stop.store(true, Ordering::SeqCst);
+        drop(self.handle.join.take());
+    }
+}
+
+fn spawn_capture(
+    ring: Arc<Mutex<RingBuffer>>,
+    level_tx: mpsc::SyncSender<f32>,
+    gate: Arc<MicGate>,
+) -> Result<(CaptureHandle, FirstBuild)> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
 
-    // Oneshot: the audio thread reports the *first* build's outcome so the initial
-    // failure surfaces as this function's Err rather than being swallowed.
+    // Keep the first device error available even if it arrives after a timeout.
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
     let (check_tx, check_rx) = mpsc::channel::<Sender<bool>>();
 
@@ -409,22 +480,14 @@ pub fn start_capture(
         .spawn(move || audio_thread(ring, level_tx, gate, stop_thread, ready_tx, check_rx))
         .context("spawn audio thread")?;
 
-    match ready_rx.recv() {
-        Ok(Ok(())) => Ok(CaptureHandle {
+    Ok((
+        CaptureHandle {
             stop,
             join: Some(join),
             check: check_tx,
-        }),
-        Ok(Err(e)) => {
-            // First build failed: the thread has already exited.
-            let _ = join.join();
-            Err(anyhow!(e))
-        }
-        Err(_) => {
-            let _ = join.join();
-            Err(anyhow!("audio thread exited before reporting first build"))
-        }
-    }
+        },
+        ready_rx,
+    ))
 }
 
 /// Owns the cpal stream for the session's lifetime, rebuilding it on hot-swap.
@@ -441,10 +504,10 @@ fn audio_thread(
 
     // Initial build. Report the outcome exactly once.
     let mut current: Option<(Stream, Signature)> =
-        match build_stream(&host, &ring, &level_tx, &gate, &rebuild) {
+        match build_stream(&host, &ring, &level_tx, &gate, &rebuild, &stop) {
             Ok(built) => {
                 let _ = ready_tx.send(Ok(()));
-                Some(built)
+                built
             }
             Err(e) => {
                 let _ = ready_tx.send(Err(format!("{e:#}")));
@@ -454,7 +517,7 @@ fn audio_thread(
     let mut last_full_check = Instant::now();
     // The stream was dropped on purpose after an idle spell (see the module
     // docs); no device checks run until it is wanted again.
-    let mut released = false;
+    let mut released = current.is_none();
     // When the gate was last seen open, or a recording last asked.
     let mut last_active = Instant::now();
 
@@ -506,8 +569,11 @@ fn audio_thread(
                 last_active = Instant::now();
                 last_full_check = Instant::now();
                 rebuild.store(false, Ordering::SeqCst);
-                match build_stream(&host, &ring, &level_tx, &gate, &rebuild) {
-                    Ok(built) => current = Some(built),
+                match build_stream(&host, &ring, &level_tx, &gate, &rebuild, &stop) {
+                    Ok(built) => {
+                        released = built.is_none();
+                        current = built;
+                    }
                     // Not released any more: the hot-swap checks retry.
                     Err(e) => eprintln!("keebye audio: reopening the microphone failed: {e:#}"),
                 }
@@ -546,8 +612,11 @@ fn audio_thread(
             }
             // Drop the old stream first (frees the device) before rebuilding.
             current = None;
-            match build_stream(&host, &ring, &level_tx, &gate, &rebuild) {
-                Ok(built) => current = Some(built),
+            match build_stream(&host, &ring, &level_tx, &gate, &rebuild, &stop) {
+                Ok(built) => {
+                    released = built.is_none();
+                    current = built;
+                }
                 Err(e) => {
                     // Transient during a swap; the next full check retries
                     // (with no stream, that is a second away).
@@ -566,13 +635,18 @@ fn audio_thread(
 
 /// Builds and starts an input stream on the default device, returning it with
 /// the [`Signature`] of what it was built on (for hot-swap comparison).
+/// A pause or shutdown during slow device I/O releases it without an error.
 fn build_stream(
     host: &cpal::Host,
     ring: &Arc<Mutex<RingBuffer>>,
     level_tx: &mpsc::SyncSender<f32>,
     gate: &Arc<MicGate>,
     rebuild: &Arc<AtomicBool>,
-) -> Result<(Stream, Signature)> {
+    stop: &AtomicBool,
+) -> Result<Option<(Stream, Signature)>> {
+    if !may_run_stream(gate, stop) {
+        return Ok(None);
+    }
     let device = host
         .default_input_device()
         .ok_or_else(|| anyhow!("no default input device"))?;
@@ -625,8 +699,15 @@ fn build_stream(
     }
     .context("build input stream")?;
 
+    if !may_run_stream(gate, stop) {
+        return Ok(None);
+    }
     stream.play().context("start input stream")?;
-    Ok((stream, signature))
+    Ok(may_run_stream(gate, stop).then_some((stream, signature)))
+}
+
+fn may_run_stream(gate: &MicGate, stop: &AtomicBool) -> bool {
+    !stop.load(Ordering::SeqCst) && !gate.is_suspended()
 }
 
 /// The meter is visual feedback only. Keep at most one level queued if the
@@ -1265,6 +1346,99 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("try again"));
+    }
+
+    #[test]
+    fn a_late_open_can_stay_warm_only_while_enabled() {
+        let stop = AtomicBool::new(false);
+        let gate = MicGate::new();
+        gate.close();
+        assert!(may_run_stream(&gate, &stop));
+        gate.suspend();
+        assert!(!may_run_stream(&gate, &stop));
+        gate.begin();
+        assert!(may_run_stream(&gate, &stop));
+        stop.store(true, Ordering::SeqCst);
+        assert!(!may_run_stream(&gate, &stop));
+    }
+
+    fn pending_press(check: Sender<Sender<bool>>, ready: FirstBuild) -> PressCapture {
+        PressCapture {
+            handle: CaptureHandle {
+                check,
+                stop: Arc::new(AtomicBool::new(false)),
+                join: None,
+            },
+            starting: Some(ready),
+        }
+    }
+
+    #[test]
+    fn a_late_first_open_is_reused_but_never_confirms_a_press() {
+        let (ready, opened) = mpsc::channel();
+        let (check, answers) = mpsc::channel();
+        let mut capture = pending_press(check, opened);
+        for _ in 0..2 {
+            let result = capture.ensure_current(Instant::now()).unwrap();
+            assert_eq!(result, StreamCheck::Late);
+            assert!(result.require_live().is_err());
+            assert!(matches!(answers.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        }
+        ready.send(Ok(())).unwrap();
+        // Even a queued success cannot give the device check a fresh budget.
+        assert_eq!(
+            capture.ensure_current(Instant::now()).unwrap(),
+            StreamCheck::Late
+        );
+        assert!(matches!(answers.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        thread::scope(|s| {
+            let press = s.spawn(|| capture.ensure_current(Instant::now() + Duration::from_secs(2)));
+            answers
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .send(true)
+                .unwrap();
+            assert_eq!(press.join().unwrap().unwrap(), StreamCheck::Live);
+        });
+    }
+
+    #[test]
+    fn first_device_errors_and_disconnections_survive_a_late_start() {
+        for message in [Some("unavailable input"), None] {
+            let (ready, opened) = mpsc::channel();
+            let (check, answers) = mpsc::channel();
+            let mut capture = pending_press(check, opened);
+            assert_eq!(
+                capture.ensure_current(Instant::now()).unwrap(),
+                StreamCheck::Late
+            );
+            if let Some(message) = message {
+                ready.send(Err(message.to_string())).unwrap();
+            }
+            drop(ready);
+            let failure = capture
+                .ensure_current(Instant::now() + Duration::from_secs(2))
+                .unwrap_err();
+            assert_eq!(failure.to_string(), message.unwrap_or(START_DISCONNECTED));
+            assert!(matches!(answers.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
+    fn dropping_a_pending_press_signals_the_owner_before_the_driver_returns() {
+        let (_ready, opened) = mpsc::channel();
+        let (check, _answers) = mpsc::channel();
+        let mut capture = pending_press(check, opened);
+        let stopped = Arc::clone(&capture.handle.stop);
+        let (unblock, blocked) = mpsc::channel();
+        let (exited, done) = mpsc::channel();
+        capture.handle.join = Some(thread::spawn(move || {
+            let released = blocked.recv_timeout(Duration::from_secs(2)).is_ok();
+            let _ = exited.send(released && stopped.load(Ordering::SeqCst));
+        }));
+        drop(capture);
+        unblock.send(()).unwrap();
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap());
     }
 
     #[test]

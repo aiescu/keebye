@@ -341,9 +341,8 @@ struct AppRecorder {
     /// Gates ring accumulation; shared with the capture pipe and the hotkey
     /// tap, which marks the release on it.
     gate: Arc<MicGate>,
-    /// Long-lived warm-mic capture, started lazily and never torn down between
-    /// dictations. `None` until the first successful record-start.
-    warm: Option<audio::CaptureHandle>,
+    /// One worker from the first press, including while its device is opening.
+    warm: Option<audio::PressCapture>,
     history_enabled_at_start: bool,
     loss_events_at_start: u64,
     /// When the gate was opened for the recording in flight.
@@ -391,9 +390,11 @@ impl AppRecorder {
         }
         #[cfg(target_os = "macos")]
         self.utterance.start_terminal(&self.app);
-        // Start the warm mic once; keep it running for later dictations.
+        // The first driver open and the device check share one budget. A late
+        // open stays available for retries but cannot authorize a partial take.
+        let deadline = Instant::now() + DEVICE_CHECK_PATIENCE;
         if self.warm.is_none() {
-            match audio::start_capture(
+            match audio::PressCapture::begin(
                 Arc::clone(&self.ring),
                 self.level_tx.clone(),
                 Arc::clone(&self.gate),
@@ -412,13 +413,15 @@ impl AppRecorder {
         // check has just tried once more, and if that failed too the
         // recording must not start: the pill would say "Recording" over a
         // microphone that delivers nothing.
-        if let Some(warm) = &self.warm {
-            let check = warm.ensure_current(DEVICE_CHECK_PATIENCE);
-            if check == audio::StreamCheck::NoStream {
+        if let Some(warm) = &mut self.warm {
+            let check = warm.ensure_current(deadline);
+            if matches!(check, Err(_) | Ok(audio::StreamCheck::NoStream)) {
                 // A disconnected capture thread cannot answer future checks.
                 self.warm = None;
             }
-            check.require_live()?;
+            check
+                .map_err(|e| anyhow::anyhow!("Microphone capture failed: {e:#}"))?
+                .require_live()?;
         }
         self.loss_events_at_start = self
             .ring
