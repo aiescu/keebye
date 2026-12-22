@@ -27,10 +27,8 @@ use transcribe_rs::{
     TranscribeOptions,
 };
 
-// Static dimensions of the exact graph verified below.
+// Control vocabulary and token limits are common to both Canary v2 exports.
 const DECODER: &str = "decoder-model.int8.onnx";
-const HIDDEN: usize = 1024;
-const LAYERS: usize = 10;
 const MAX_TOKENS: usize = 1024;
 const VOCAB_SIZE: usize = 16_384;
 
@@ -120,11 +118,26 @@ impl Graph {
     }
 }
 
+/// The original graph stores ten hidden-state slices. The newer ONNX
+/// export stores sixteen key/value slices instead. Use the actual graph
+/// contract even when the pinned projection plan does not apply.
+fn cache_shape(dims: &[i64]) -> Result<(usize, usize, usize, usize)> {
+    let [layers, -1 | 1, -1 | 0, hidden] = dims else {
+        anyhow::bail!("Expected a four-dimensional Canary cache with a variable sequence length");
+    };
+    ensure!(
+        matches!((*layers, *hidden), (10 | 16, 1024)),
+        "Unsupported Canary decoder cache"
+    );
+    Ok((*layers as usize, 1, 0, *hidden as usize))
+}
+
 pub(super) struct Decoder {
     mel: Session,
     encoder: Session,
     cross: Option<Session>,
     step: Session,
+    empty_cache: (usize, usize, usize, usize),
     vocabulary: Vec<String>,
 }
 
@@ -160,11 +173,19 @@ impl Decoder {
                 ))?,
             ),
         };
+        let dimensions = step
+            .inputs()
+            .iter()
+            .find(|i| i.name() == "decoder_mems")
+            .and_then(|i| i.dtype().tensor_shape())
+            .context("Missing Canary decoder cache")?;
+        let empty_cache = cache_shape(dimensions)?;
         Ok(Self {
             mel,
             encoder,
             cross,
             step,
+            empty_cache,
             vocabulary,
         })
     }
@@ -245,7 +266,7 @@ impl Decoder {
         // step. Only the token and causal decoder state change in the loop.
         let mut ids = Tensor::from_array(([1, prompt.len()], prompt))?;
         let mut state =
-            Tensor::from_array(ndarray::Array4::<f32>::zeros((LAYERS, 1, 0, HIDDEN)))?.into_dyn();
+            Tensor::from_array(ndarray::Array4::<f32>::zeros(self.empty_cache))?.into_dyn();
         let mut text = String::new();
         for _ in 0..budget {
             let mut next = if let Some(fixed) = &fixed {
@@ -291,6 +312,26 @@ impl Decoder {
 mod tests {
     use super::*;
     use std::io;
+
+    #[test]
+    fn cache_dimensions_follow_the_model_and_start_empty() {
+        for layers in [10_i64, 16] {
+            assert_eq!(
+                cache_shape(&[layers, -1, -1, 1024]).unwrap(),
+                (layers as usize, 1, 0, 1024)
+            );
+        }
+        for shape in [
+            &[-1, -1, -1, 1024][..],
+            &[10, -1, 30, 1024],
+            &[16, 2, -1, 1024],
+            &[10, -1, -1, 0],
+            &[16, -1, -1],
+            &[i64::MAX, -1, -1, 1024],
+        ] {
+            assert!(cache_shape(shape).is_err(), "{shape:?}");
+        }
+    }
 
     #[test]
     fn recipe_targets_only_the_shipped_decoder() {
