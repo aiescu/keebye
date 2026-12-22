@@ -85,6 +85,9 @@ export function inTurn<T>(send: (value: T) => Promise<unknown>, join: (waiting: 
 const stillAsks = (data: string): boolean => data.includes("\x1b[6n")
   && !data.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g, "").trim();
 
+/** What xterm says by itself when output asks the terminal something. */
+const ANSWER = /^\x1b(?:\[(?:[IO]$|[?>]?[\d;]*(?:[cnRt]|\$y))|[P\]])/;
+
 const COLORS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
 
 /** The colours of terminals.css as plain values, since xterm cannot read variables. */
@@ -158,7 +161,7 @@ export class TerminalView {
     this.term.loadAddon(this.fitter);
     this.term.loadAddon(new WebLinksAddon(open));
     this.term.attachCustomKeyEventHandler(event => this.passKey(event));
-    this.term.onData(data => { if (!this.replaying) options.onInput(data); });
+    this.term.onData(data => { if (!this.replaying || !ANSWER.test(data)) options.onInput(data); });
     this.term.open(this.host);
     // Tab belongs to the program, so the way out has to be said.
     this.host.querySelector("textarea")?.setAttribute("aria-label", "Terminal. F6 leads out of it.");

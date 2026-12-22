@@ -109,6 +109,16 @@ test("answers to old questions never reach the program, answers to new ones do",
   expect(second.options.onInput).toHaveBeenCalledWith("\x1b[1;1R");
 });
 
+test("a key pressed while kept output is drawn reaches the program", () => {
+  const { view: v, term, options } = view();
+  v.replay("y\r\n".repeat(80_000), false);
+  for (const answer of ["\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[0n", "\x1b[?2026;2$y", "\x1b[I", "\x1b]11;rgb:0000/0000/0000\x1b\\", "\x1bP1$r0m\x1b\\"]) term.data(answer);
+  expect(options.onInput).not.toHaveBeenCalled();
+  const keys = ["\x03", "y", "\x1b", "\x1b[A", "\x1bOA", "\x1b[1;5C", "\x1b[3~", "\x1b\x7f", "\x1b[200~pasted\x1b[201~", "\x1b[<0;3;4M"];
+  for (const key of keys) term.data(key);
+  expect(options.onInput.mock.calls.flat()).toEqual(keys);
+});
+
 test("a program that never got its first answer gets it when the window opens again", () => {
   const { view: v, term, options } = view();
   v.replay("\x1b[?2004h\x1b]0;codex\x07\x1b[6n\x1b[c", false);
