@@ -9,12 +9,12 @@ const ALPHA = 0.3;
 /** Shorter intervals are folded into the next one: their rate is noise. */
 const MIN_INTERVAL_MS = 250;
 
-export function formatBytes(bytes: number): string {
-  return bytes >= GB ? `${(bytes / GB).toFixed(1)} GB` : `${Math.round(bytes / MB)} MB`;
+export function formatBytes(bytes: number, gbDigits = 1): string {
+  return bytes >= GB ? `${(bytes / GB).toFixed(gbDigits)} GB` : `${Math.round(bytes / MB)} MB`;
 }
 
-export function formatBytesPair(bytes: number, total: number): string {
-  return total > 0 ? `${formatBytes(bytes)} of ${formatBytes(total)}` : formatBytes(bytes);
+export function formatBytesPair(bytes: number, total: number, gbDigits = 1): string {
+  return total > 0 ? `${formatBytes(bytes, gbDigits)} of ${formatBytes(total, gbDigits)}` : formatBytes(bytes, gbDigits);
 }
 
 export function formatSpeed(bytesPerSecond: number | null): string {

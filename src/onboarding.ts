@@ -21,7 +21,8 @@ import {
   keycapsFor, matchesLanguage, practiceExample, practiceExamples, selectedLanguages, speechLanguage,
   type Keycap, type PracticeExample, type PresetHotkey,
 } from "./onboarding-data";
-import { canTranslate, selectSpeechEngine } from "./speech-language";
+import { isCanary } from "./canary";
+import { canTranslate, sameSpeechSelection, selectSpeechEngine } from "./speech-language";
 import { wireSpelling } from "./onboarding-spelling";
 import { prefersMotion, splitWords } from "./motion";
 import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
@@ -957,16 +958,20 @@ const ENGINES: Record<string, { label: string; size_mb: number }> = {
   parakeet_int8_202612: { label: "Parakeet · December 2026", size_mb: 660 },
   parakeet_fp32: { label: "Parakeet full precision", size_mb: 2550 },
   canary: { label: "Canary, multilingual with translation", size_mb: 1029 },
+  canary_202612: { label: "Canary · December 2026", size_mb: 1050 },
   native: { label: "Apple Speech, built into macOS", size_mb: 0 },
   cloud: { label: "Each dictation is sent to Keebye's servers and a speech provider. You need an internet connection.", size_mb: 0 },
 };
 const LLM_SIZE_MB = 1282;
+// Keep the December build's 1.05 GB estimate consistent with Settings.
+const gbDigits = (model: string) => model === "canary_202612" ? 2 : 1;
 // Keep transfer rows and retry buttons consistent on first setup and resume.
 const downloadNames: Record<string, string> = {
   parakeet_int8: "Parakeet Standard",
   parakeet_int8_202612: ENGINES.parakeet_int8_202612.label,
   parakeet_fp32: "Parakeet Max",
   canary: "Canary",
+  canary_202612: ENGINES.canary_202612.label,
   native: "Apple Speech",
   cloud: "Cloud",
 };
@@ -1004,7 +1009,7 @@ function accountOf(auth: SetupAuth): string | undefined {
   if (!auth.authenticated) return;
   return auth.session_revision === undefined ? auth.user?.email ?? "" : String(auth.session_revision);
 }
-interface SetupState { account?: string; profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; llmReady: boolean; issue?: string }
+interface SetupState { account?: string; profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; dictProgress?: number; llmReady: boolean; issue?: string }
 let setup: SetupState | null = null;
 let setupGeneration = 0;
 let checkingSetup = false;
@@ -1022,7 +1027,7 @@ const savedEngine = (): string | null => knownEngine(current?.stt_engine);
  * effective model (which can differ from a saved Pro preference), else the
  * recommendation. Showing a Free fallback does not replace a Pro preference.
  */
-function shownEngine(): { engine: string; label: string; size_mb: number; reason: string; ready: boolean; issue?: string } {
+function shownEngine(): { engine: string; label: string; size_mb: number; reason: string; ready: boolean; pct?: number; issue?: string } {
   const { recommended } = setup!.profile;
   const engine = pickedEngine ?? setup!.dictModel ?? recommended.engine;
   const issue = engine === setup!.dictModel ? setup!.issue : undefined;
@@ -1035,8 +1040,9 @@ function shownEngine(): { engine: string; label: string; size_mb: number; reason
     : { engine, label: "Cloud dictation is unavailable.", size_mb: 0, ready: false,
         reason: "Choose an on-device engine here or in Settings → Speech." };
   const ready = engine === setup!.dictModel && setup!.dictReady;
-  if (engine === recommended.engine) return { ...recommended, ready };
-  return { engine, ...ENGINES[engine], reason: "", ready };
+  const pct = !ready && engine === setup!.dictModel ? setup!.dictProgress : undefined;
+  if (engine === recommended.engine) return { ...recommended, ready, pct };
+  return { engine, ...ENGINES[engine], reason: "", ready, pct };
 }
 
 function fallbackProfile(): SystemProfile {
@@ -1104,6 +1110,7 @@ async function loadSetup(event?: typeof setupEvents[number], account?: SetupAuth
     dictModel: knownEngine(dict.model) ?? savedEngine(),
     issue,
     dictReady: dict.status === "ready",
+    dictProgress: dict.status === "downloading" ? dict.pct ?? 0 : undefined,
     llmReady: llm.status === "ready",
   };
   if (!setup.localLlm) pickedCleanup = false;
@@ -1120,11 +1127,15 @@ function renderSetup(): void {
   $("mac-memory").textContent = profile.memory_gb ? `${profile.memory_gb} GB memory` : "";
   $("mac-cores").textContent = profile.cores ? `${profile.cores} cores` : "";
   const shown = shownEngine();
+  const translating = !shown.issue && current?.stt_engine === shown.engine && current.translate_to_english && canTranslate(current);
+  const source = translating ? speechLanguage(current?.stt_language) : undefined;
   $("setup-dictation-label").textContent = shown.label;
-  $("setup-dictation-reason").textContent = shown.reason;
+  $("setup-dictation-reason").textContent = source
+    ? `Speak in ${source.name}. Keebye writes in English.` : shown.reason;
   const cloud = shown.engine === "cloud";
   $("setup-dictation-size").textContent = needsChoice(shown.engine, shown.issue) ? (shown.ready ? "No download" : "Unavailable")
-    : shown.ready ? "Ready" : shown.size_mb ? formatBytes(shown.size_mb * MB) : "No download";
+    : shown.ready ? "Ready" : shown.pct !== undefined ? "Downloading"
+    : shown.size_mb ? formatBytes(shown.size_mb * MB, gbDigits(shown.engine)) : "No download";
   // The choice of where dictation runs is shown only when there is a choice.
   $("setup-where").hidden = !setup.cloudStt;
   for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="setup-where"]')) {
@@ -1133,7 +1144,8 @@ function renderSetup(): void {
   }
   const use = $<HTMLButtonElement>("setup-use-recommended");
   use.disabled = savingSetup;
-  use.hidden = (cloud && shown.ready) || shown.engine === profile.recommended.engine || !profile.recommended.label;
+  // Only offer the dictation-only fallback when translation needs recovery.
+  use.hidden = translating || (cloud && shown.ready) || shown.engine === profile.recommended.engine || !profile.recommended.label;
   use.textContent = `Use ${profile.recommended.label}`;
   const reason = $("setup-recommended-reason");
   const explanation = shown.issue && current?.translate_to_english
@@ -1154,8 +1166,9 @@ function renderSetup(): void {
 
 function needsDownload(): { dictation: boolean; cleanup: boolean } {
   if (!setup) return { dictation: false, cleanup: false };
+  const shown = shownEngine();
   return {
-    dictation: !shownEngine().ready && shownEngine().size_mb > 0,
+    dictation: !shown.ready && shown.pct === undefined && shown.size_mb > 0,
     cleanup: $<HTMLInputElement>("setup-cleanup").checked && !setup.llmReady,
   };
 }
@@ -1174,7 +1187,7 @@ function wireSetup(): void {
     });
   }
   $("setup-use-recommended").addEventListener("click", () => {
-    if (!setup || savingSetup) return;
+    if (!setup || savingSetup || $("setup-use-recommended").hidden) return;
     pickedEngine = setup.profile.recommended.engine;
     renderSetup();
     nextBtn.focus();
@@ -1207,13 +1220,14 @@ function wireSetup(): void {
       // Compare against a fresh read even when the choice matches the last
       // snapshot. An unobserved switch to Cloud must never pass as local.
       const explicitEngine = pickedEngine !== null || !savedEngine();
-      const lastEngine = current?.stt_engine;
+      const lastSelection = current;
       const lastPolish = current?.polish_mode;
       const canPolish = setup.localLlm;
       savingSetup = true;
       renderSetup();
       const saved = await saveChange(s => {
-        if ((!explicitEngine && s.stt_engine !== lastEngine)
+        const checkSpeech = !explicitEngine || isCanary(s.stt_engine) || isCanary(lastSelection?.stt_engine);
+        if ((checkSpeech && lastSelection && !sameSpeechSelection(s, lastSelection))
           || (canPolish && !pickedCleanup && s.polish_mode !== lastPolish)) {
           throw new Error("Speech settings changed in another window. Review the current choices.");
         }
@@ -1228,6 +1242,7 @@ function wireSetup(): void {
         setup.dictModel = shown.engine;
         setup.issue = shown.issue;
         setup.dictReady = shown.ready;
+        setup.dictProgress = shown.pct;
         pickedEngine = null;
         pickedCleanup = false;
         cleanup.checked = usePolish;
@@ -1245,7 +1260,8 @@ function wireSetup(): void {
       pickedEngine = null;
       planJustChosen = true;
       planDownloads([
-        { id: "dictation", model: shown.engine, title: "Dictation", name: downloadNames[shown.engine] ?? shown.label, size: shown.size_mb * MB, state: need.dictation ? "waiting" : "ready" },
+        { id: "dictation", model: shown.engine, title: "Dictation", name: downloadNames[shown.engine] ?? shown.label,
+          size: shown.size_mb * MB, pct: shown.pct, state: shown.pct !== undefined ? "downloading" : need.dictation ? "waiting" : "ready" },
         ...(usePolish
           ? [{ id: "cleanup" as const, model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: (need.cleanup ? "waiting" : "ready") as DownloadState }]
           : []),
@@ -1416,7 +1432,7 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
     $("try-model").textContent = ready ? "" : retry
       ? "Go back to retry the speech download, or finish later in Settings → Speech." : help;
     const how = tap ? `Tap ${key}, speak, then tap it again.` : `Hold ${key}, speak, then let go.`;
-    const context = engine === "canary" && settings?.translate_to_english && canTranslate(settings)
+    const context = isCanary(engine) && settings?.stt_engine === engine && settings.translate_to_english && canTranslate(settings)
       ? " Canary writes in English." : engine === "native" ? " Use your Mac’s speech language."
       : engine === "cloud" ? " Cloud dictation sends audio for processing." : "";
     $("try-how").textContent = ready ? how + context : "";
@@ -1501,9 +1517,11 @@ function renderDownload(item: Download): void {
   bar.setAttribute("aria-valuenow", String(pct));
   bar.querySelector<HTMLElement>("span")!.style.width = `${pct}%`;
   const now = item.state === "ready" ? total : item.bytes ?? 0;
-  el.querySelector(".dl-bytes")!.textContent = missing ? formatBytes(total)
-    : item.state === "waiting" ? `Waiting, ${formatBytes(total)}`
-    : item.state === "downloading" && item.pct && item.bytes === undefined ? `${formatBytes(total)} total` : formatBytesPair(now, total);
+  const precision = gbDigits(item.model);
+  const size = formatBytes(total, precision);
+  el.querySelector(".dl-bytes")!.textContent = missing ? size
+    : item.state === "waiting" ? `Waiting, ${size}`
+    : item.state === "downloading" && item.pct && item.bytes === undefined ? `${size} total` : formatBytesPair(now, total, precision);
   const downloading = item.state === "downloading";
   el.querySelector(".dl-speed")!.textContent = downloading ? formatSpeed(item.meter?.speed() ?? null) : "";
   const eta = el.querySelector(".dl-eta")!;
@@ -1719,10 +1737,15 @@ async function planFromStatus(external = false, account?: SetupAuth): Promise<vo
   // progress, rate history and keyboard focus when the choices are unchanged.
   if (refresh && same && list.length === downloads.length
       && (engine !== "cloud" || list[0].state === downloads[0].state)) {
-    // Completion can be missed while the window is asleep. Reconcile in place,
-    // cleanup first so finishing speech cannot start an installed second model.
+    // Another window may have started or completed a transfer while setup
+    // was asleep. Reconcile cleanup first so finishing speech cannot start
+    // a duplicate. Live events received during the read take precedence.
     for (const item of list.reverse()) {
-      if (item.state === "ready" && !updates.has(item.model)) finishActive("ready", { model: item.model });
+      if (updates.has(item.model)) continue;
+      if (item.state === "ready") finishActive("ready", { model: item.model });
+      if (item.state === "downloading" && !targetOf(item)) {
+        void observeTransfer({ model: item.model, pct: item.pct });
+      }
     }
     return;
   }

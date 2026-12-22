@@ -1369,11 +1369,11 @@ describe("first dictation", () => {
     expect(next().textContent).toBe("Skip for now");
   });
 
-  it("pins translated examples to the configured source only on an effective Canary engine", async () => {
+  it.each(["canary", "canary_202612"])("pins translated examples to the configured source on effective %s", async engine => {
     perms = { microphone: true, accessibility: true };
-    Object.assign(backend, { onboarding_step: 6, languages: ["fr", "en"], stt_engine: "canary",
+    Object.assign(backend, { onboarding_step: 6, languages: ["fr", "en"], stt_engine: engine,
       stt_language: " RO-md ", translate_to_english: true });
-    overrides.effective_model_status = () => ({ status: "ready", model: "canary" });
+    overrides.effective_model_status = () => ({ status: "ready", model: engine });
     await boot();
     expect($("#try-how").textContent).toContain("writes in English");
     const example = $("#try-example"), first = example.textContent;
@@ -1501,6 +1501,90 @@ describe("setup and downloads", () => {
     backend.stt_engine = engine; backend.onboarding_step = step;
     await boot();
   }
+
+  const canaryDecember = "canary_202612";
+  function translateWithDecember() {
+    Object.assign(backend, { stt_language: "ro", translate_to_english: true });
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { canary: true } });
+  }
+
+  it("keeps December Canary translation and starts its separate download only after consent", async () => {
+    translateWithDecember();
+    overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: canaryDecember });
+    await resume(canaryDecember, 4);
+    expect($("#setup-dictation-label").textContent).toMatch(/Canary.*Dec.*2026/);
+    expect($("#setup-dictation-size").textContent).toBe("1.05 GB");
+    expect($("#setup-dictation-reason").textContent).toMatch(/Romanian.*English/);
+    expect($("#setup-use-recommended").hidden).toBe(true);
+    expect($("#setup-recommended-reason").hidden).toBe(true);
+    expect(next().textContent).toBe("Download models");
+    expect(calls).not.toContain("start_effective_model_download");
+    await clickNext();
+    expect($(".dl-name").textContent).toMatch(/Canary.*Dec.*2026/);
+    expect($(".dl-bar").getAttribute("aria-describedby")).toBe($(".dl-name").id);
+    expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: canaryDecember });
+    expect(writes.every(s => s.stt_engine === canaryDecember && s.stt_language === "ro" && s.translate_to_english)).toBe(true);
+  });
+
+  it.each([4, 5])("observes a December Canary download from step %s without starting another or accepting older events", async step => {
+    translateWithDecember();
+    overrides.effective_model_status = () => ({ status: "downloading", model: canaryDecember, pct: 34 });
+    await resume(canaryDecember, step);
+    if (step === 4) {
+      expect(next().textContent).toBe("Continue");
+      await clickNext();
+    }
+    const row = $('[data-model="dictation"]');
+    expect(row.querySelector(".dl-name")!.textContent).toMatch(/Canary.*Dec.*2026/);
+    expect(row.querySelector(".dl-bytes")!.textContent).toContain("1.05 GB");
+    expect(row.querySelector(".dl-pct")!.textContent).toBe("34%");
+    events["model-progress"]({ payload: { model: canaryDecember, pct: 47 } });
+    events["model-progress"]({ payload: { model: "canary", pct: 83 } });
+    events["model-download-done"]({ payload: { model: "canary" } });
+    expect(row.dataset.state).toBe("downloading");
+    expect(row.querySelector(".dl-pct")!.textContent).toBe("47%");
+    events["model-download-done"]({ payload: { model: canaryDecember } });
+    expect(row.dataset.state).toBe("ready");
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("rechecks the December Canary source before honoring an older setup selection", async () => {
+    translateWithDecember();
+    overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: canaryDecember });
+    await resume(canaryDecember, 4);
+    backend.stt_language = "fr";
+    await clickNext();
+    expect(visibleStep()).toBe("setup");
+    expect($("#ob-note").textContent).toContain("changed");
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(writes).toHaveLength(0);
+    expect(backend.stt_language).toBe("fr");
+  });
+
+  it("adopts a December Canary download started in Settings while setup was in the background", async () => {
+    translateWithDecember();
+    overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: canaryDecember });
+    await resume(canaryDecember);
+    expect($(".dl-retry").hidden).toBe(false);
+    overrides.effective_model_status = () => ({ status: "downloading", model: canaryDecember, pct: 29 });
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect($(".dl-pct").textContent).toBe("29%");
+    expect($(".dl-retry").hidden).toBe(true);
+    $(".dl-retry").click(); await settle();
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("resumes a missing December Canary download without fetching until a deliberate click", async () => {
+    translateWithDecember();
+    overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: canaryDecember });
+    await resume(canaryDecember);
+    const download = $(".dl-retry");
+    expect(download.textContent).toMatch(/Download Canary.*Dec.*2026/);
+    expect(calls).not.toContain("start_effective_model_download");
+    download.click(); download.click(); await settle();
+    expect(calls.filter(name => name === "start_effective_model_download")).toHaveLength(1);
+    expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: canaryDecember });
+  });
 
   it("keeps the saved December build on setup without changing the machine recommendation", async () => {
     overrides.effective_model_status = () => ({ status: "error", model: december });
@@ -2143,8 +2227,7 @@ describe("setup and downloads", () => {
     expect($('[data-model="cleanup"]').dataset.state).toBe("ready");
   });
 
-  it("tracks the effective Free model without replacing saved Canary on setup or resume", async () => {
-    const saved = "canary";
+  it.each(["canary", "canary_202612"])("tracks the effective Free model without replacing saved %s on setup or resume", async saved => {
     overrides.effective_model_status = () => ({ status: "error", model: "parakeet_int8" });
     await resume(saved, 4);
     expect($("#setup-dictation-size").textContent).toBe("671 MB");
@@ -2622,6 +2705,22 @@ describe("speech configuration recovery", () => {
     overrides.effective_model_status = () => ({ status: "error", model: "canary", ...status });
     await boot();
   }
+
+  it("pauses a resumed December Canary transfer after access expires, ignoring stale completion", async () => {
+    perms = { microphone: true, accessibility: true };
+    const model = "canary_202612";
+    Object.assign(backend, { onboarding_step: 5, stt_engine: model, stt_language: "ro", translate_to_english: true });
+    overrides.effective_model_status = () => ({ status: "downloading", model, pct: 26 });
+    await boot();
+    overrides.effective_model_status = () => ({ status: "error", model, reason: "configuration", message: reason });
+    events["auth-state-changed"]({ payload: { authenticated: true, capabilities: { canary: false } } }); await settle();
+    events["model-download-done"]({ payload: { model } }); await settle();
+    expect($(".dl-bar").hidden).toBe(true);
+    expect($("#dl-help").textContent).toBe(reason);
+    expect($(".dl-retry").textContent).toMatch(/Choose/);
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(writes).toHaveLength(0);
+  });
 
   it("explains a blocked translation without downloading or clearing the saved choice", async () => {
     await resume(4);
