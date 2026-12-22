@@ -53,10 +53,12 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    swapped for another passes ("Tuesday" for "Thursday"), nor a word that is
    said again elsewhere: "open the door close the window open the window" →
    "Open the door, close the window." passes. A sentence of up to three words
-   can still go. Fillers and what the speaker took back ("thursday no wait
-   friday") may come on top, up to `6 + words / 10` words in all, as long as
-   the correction itself stays. Joined forms (`parse_config`, `src/config.rs`)
-   and figures for spoken numbers are not counted as new.
+   can still go, and so can a small word that matters ("almost", "except",
+   "maybe", "if"). Added emoji and bold marks are not noticed. Fillers and what
+   the speaker took back ("thursday no wait friday") may come on top, up to
+   `6 + words / 10` words in all, as long as the correction itself stays. Joined
+   forms (`parse_config`, `src/config.rs`) and figures for spoken numbers are
+   not counted as new.
    The words that both texts say equally often must come in the same order, so
    "anna owes bob money" cannot become "Bob owes Anna money", nor "is it ready"
    become "It is ready". A cleanup that moves "please" or a day to another
