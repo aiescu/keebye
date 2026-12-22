@@ -1639,3 +1639,18 @@ test("the card says what its access allows and what Start will do", async () => 
   el("task-read-only").click(); await settle();
   expect(el("task-autonomy").dataset.hover).toBe("The agent may read files, but not change them");
 });
+
+test.each([true, false])("tasks glide when one is added, with motion allowed: %s", async allowed => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("no-preference") === allowed, addEventListener: () => {} }));
+  const moves: string[] = [], list = () => [...document.querySelectorAll<HTMLElement>("#tasks-list > .task-row")];
+  const measure = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return { top: list().indexOf(this as HTMLElement) * 100 } as DOMRect; });
+  Element.prototype.animate = function (this: HTMLElement, frames: Keyframe[]) { moves.push(`${this.dataset.job} ${frames[0].transform ?? "opacity"}`); } as unknown as Element["animate"];
+  try {
+    await openTasks([job("a", "done"), job("b", "done")]);
+    moves.length = 0;
+    replies.tasks_list = () => [job("new", "queued"), job("a", "done"), job("b", "done")];
+    el("tasks-refresh").click(); await settle();
+    expect(list().map(node => node.dataset.job)).toEqual(["new", "a", "b"]);
+    expect(moves).toEqual(allowed ? ["new opacity", "a translateY(-100px)", "b translateY(-100px)"] : []);
+  } finally { measure.mockRestore(); delete (Element.prototype as { animate?: unknown }).animate; vi.unstubAllGlobals(); }
+});

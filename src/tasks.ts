@@ -25,6 +25,7 @@ import type { Autonomy, EasyTask, Settings } from "./settings-types";
 import { factoryKeys, isWindows, shortcutFailure } from "./custom-hotkey";
 import { conflictingKeys, shortcutOrder, tapStopHint } from "./factory-route";
 import { uiError } from "./ui-error";
+import { glide } from "./motion";
 import { appLabel, targetIcon } from "./app-icons";
 import { AGENT_NAMES, agentName, FACTORY_AGENTS, supportedTargets } from "./targets";
 
@@ -1384,10 +1385,12 @@ export function createTasks(apply: Apply) {
     message.hidden = true; list.hidden = false;
     const long = () => list.querySelectorAll<HTMLElement>(".task-row-long");
     const places = new Map([...long()].map(node => [node.dataset.job, node.scrollTop]));
+    const settle = glide(() => list.children, row => row.dataset.job ?? row);
     list.replaceChildren(...jobs.map(jobRow));
     for (const node of long()) node.scrollTop = places.get(node.dataset.job) ?? 0;
     // A moved feed forgets where it was scrolled to.
     for (const feed of feeds.values()) if (list.contains(feed.node)) feed.log.scrollTop = feed.stuck ? feed.log.scrollHeight : feed.top;
+    settle();
     kickActivity();
     if (held) {
       // Where the page is scrolled to is the reader's choice too.
