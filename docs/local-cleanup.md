@@ -50,15 +50,15 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    up the three when a long sentence is broken up, for up to `3 + words / 10`
    dropped words in all. Stutters and spoken punctuation do not count as
    dropped. Neither does a word with another one in its place, so one word
-   swapped for another passes ("Tuesday" for "Thursday"), nor a word that is
-   said again elsewhere: "open the door close the window open the window" →
-   "Open the door, close the window." passes. A sentence of up to three words
-   can still go, and so can a small word that matters ("almost", "except",
-   "maybe", "if"). Added emoji and bold marks are not noticed. Fillers and what
-   the speaker took back ("thursday no wait friday") may come on top, up to
-   `6 + words / 10` words in all, as long as the correction itself stays. Joined
-   forms (`parse_config`, `src/config.rs`) and figures for spoken numbers are
-   not counted as new.
+   swapped for another passes ("Tuesday" for "Thursday", or "who wrote hamlet"
+   → "Shakespeare wrote Hamlet."), nor a word that is said again elsewhere:
+   "open the door close the window open the window" → "Open the door, close the
+   window." passes. A sentence of up to three words can still go, and so can a
+   small word that matters ("almost", "except", "maybe", "if"). Added emoji and
+   bold marks are not noticed. Fillers and what the speaker took back
+   ("thursday no wait friday") may come on top, up to `6 + words / 10` words in
+   all, as long as the correction itself stays. Joined forms (`parse_config`,
+   `src/config.rs`) and figures for spoken numbers are not counted as new.
    The words that both texts say equally often must come in the same order, so
    "anna owes bob money" cannot become "Bob owes Anna money", nor "is it ready"
    become "It is ready". A cleanup that moves "please" or a day to another
@@ -70,19 +70,20 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    spellings include "five milliseconds" and "5 ms", "january fifteenth" and
    "January 15", "fifteen thousand dollars" and "$15,000", "one hundred twenty"
    and "120", "room one twenty" and "room 120", "5:30 p.m." and "5:30 PM".
-   Spelled-out numbers are recognized in English. Unit names are recognized in
-   English and Romanian, metric ones also in languages that spell them alike
-   ("Milligramm", "kilomètres"). Known gaps are Celsius and Fahrenheit, and
-   names in other languages ("Stunden" becoming "Minuten"). Negations are
-   recognized in the languages the app offers, also at the beginning of a word
-   ("unable", "umuligt"). Known gaps are the Lithuanian "be", the Hungarian
-   "se", the Italian "né", the French "personne" without "ne", Finnish past
-   forms ("en mennyt"), endings ("useless", "arbeitslos", "lehetetlen",
-   "mahdoton") and Greek words that begin with "α". A sentence with a negation
-   keeps every word and value in its place. Only contractions ("don’t" for "do
-   not"), hyphens, stutters and asides between commas (", like,") may change.
-   Moving the negation from deleting one file to another triggers the
-   rule-based fallback.
+   Spelled-out numbers and month names are recognized in English only, so
+   "fünfzig" becoming "fünfzehn" passes, and dollars and euros are the only
+   known currencies. Unit names are recognized in English and Romanian, metric
+   ones also in languages that spell them alike ("Milligramm", "kilomètres").
+   Known gaps are Celsius and Fahrenheit, and names in other languages
+   ("Stunden" becoming "Minuten"). Negations are recognized in the languages
+   the app offers, also at the beginning of a word ("unable", "umuligt"). Known
+   gaps are the Lithuanian "be", the Hungarian "se", the Italian "né", the
+   French "personne" without "ne", Finnish past forms ("en mennyt"), endings
+   ("useless", "arbeitslos", "lehetetlen", "mahdoton") and Greek words that
+   begin with "α". A sentence with a negation keeps every word and value in its
+   place. Only contractions ("don’t" for "do not"), hyphens, stutters and
+   asides between commas (", like,") may change. Moving the negation from
+   deleting one file to another triggers the rule-based fallback.
    These are conservative text checks. Read the result before submitting a
    command or a message, especially when the recognizer misheard the input.
 5. An accepted output gets the rule-based filler/stutter strip (and, on a
