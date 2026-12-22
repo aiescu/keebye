@@ -45,6 +45,7 @@
 //! at each recording's start and delivers that recording's transcript to it.
 
 use std::path::{Path, PathBuf};
+mod cleanup;
 mod models;
 pub(crate) mod speech_menu;
 mod utterance;
@@ -70,8 +71,8 @@ use keebye_core::hotkey::{Cmd, Note, Trigger};
 use keebye_core::inject_plan::{plan_injection, InjectPlan};
 use keebye_core::ring::RingBuffer;
 use keebye_core::session::{
-    Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Polisher,
-    Recorder, RuleBasedPolisher, Session, Stt, Ui,
+    Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Recorder,
+    Session, Stt, Ui,
 };
 
 use crate::db::{self, Db};
@@ -82,7 +83,7 @@ use crate::model_fetch::{ModelManifest, Precision, SttEngineKind};
 use crate::model_progress::{model_name, LLM_MODEL};
 use crate::settings::{self, Settings};
 use crate::stt::{self, SttEngine};
-use crate::{ask, audio, focus, injector, model_fetch, pasteboard, polish};
+use crate::{ask, audio, focus, injector, model_fetch, pasteboard};
 use keebye_core::metrics::DictationMetrics;
 use keebye_core::segment::Word;
 use keebye_core::tail::{MicGate, Plan};
@@ -1228,128 +1229,6 @@ impl Policy for AppPolicy {
     }
 }
 
-/// [`Polisher`] port: applies the final text-polish stage per the live
-/// `polish_mode` setting.
-///
-/// - `"rule_based"` (default): delegates to [`RuleBasedPolisher`] — byte-for-byte
-///   the historical `cleanup::cleanup` behavior.
-/// - `"local_llm"`: uses the resident on-device Qwen3 model, loaded **on a
-///   background thread** as soon as it is both selected and present on disk
-///   (so a model that finishes downloading mid-session is picked up with no
-///   restart). Loading and warming take seconds; until the model is ready — or
-///   after a load failure — dictations use the rule-based pass, so polish never
-///   blocks the paste. The load state is [`polish::state`].
-struct AppPolisher {
-    app: AppHandle,
-    settings: Arc<Mutex<Settings>>,
-    llm_dir: PathBuf,
-    llm: Option<polish::LocalLlmPolisher>,
-    /// The in-flight background load, if any.
-    loading: Option<std::sync::mpsc::Receiver<Option<polish::LocalLlmPolisher>>>,
-    /// A load failed; not retried until restart (the state reads `failed`).
-    load_failed: bool,
-    rule_based: RuleBasedPolisher,
-}
-
-impl AppPolisher {
-    fn new(app: AppHandle, settings: Arc<Mutex<Settings>>, llm_dir: PathBuf) -> Self {
-        let mut polisher = AppPolisher {
-            app,
-            settings,
-            llm_dir,
-            llm: None,
-            loading: None,
-            load_failed: false,
-            rule_based: RuleBasedPolisher,
-        };
-        // Start loading when the user has already opted in and the model is
-        // present, so the first dictation of the session is warm.
-        if lock_settings(&polisher.settings).polish_mode == POLISH_MODE_LOCAL_LLM {
-            polisher.start_load();
-        }
-        polisher
-    }
-
-    /// Start a background load if the model is wanted, on disk, and neither
-    /// loaded, loading, nor failed. Never blocks.
-    fn start_load(&mut self) {
-        if !capabilities(&self.app).local_llm
-            || self.llm.is_some()
-            || self.loading.is_some()
-            || self.load_failed
-            || !model_fetch::llm_model_present(&self.llm_dir)
-        {
-            return;
-        }
-        let path = self.llm_dir.join(model_fetch::LLM_MODEL_FILE);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("keebye-polish-load".into())
-            .spawn(move || {
-                let loaded = std::panic::catch_unwind(|| polish::LocalLlmPolisher::load(&path));
-                let llm = match loaded {
-                    Ok(Ok(llm)) => {
-                        eprintln!("keebye: local LLM polish ready");
-                        Some(llm)
-                    }
-                    Ok(Err(e)) => {
-                        eprintln!("keebye: local LLM polish load failed (using rule-based): {e:#}");
-                        None
-                    }
-                    Err(_) => {
-                        polish::set_state(polish::PolishState::Failed);
-                        eprintln!("keebye: local LLM polish load panicked (using rule-based)");
-                        None
-                    }
-                };
-                let _ = tx.send(llm);
-            });
-        match spawned {
-            Ok(_) => self.loading = Some(rx),
-            Err(e) => {
-                self.load_failed = true;
-                eprintln!("keebye: could not start the polish loader: {e}");
-            }
-        }
-    }
-
-    /// Pick up a finished background load.
-    fn poll_load(&mut self) {
-        let Some(rx) = &self.loading else { return };
-        match rx.try_recv() {
-            Ok(Some(llm)) => {
-                self.llm = Some(llm);
-                self.loading = None;
-            }
-            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.load_failed = true;
-                self.loading = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-        }
-    }
-}
-
-impl Polisher for AppPolisher {
-    fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String {
-        if !capabilities(&self.app).local_llm {
-            self.llm = None;
-            return self.rule_based.polish(text, enhancement_enabled);
-        }
-        if lock_settings(&self.settings).polish_mode != POLISH_MODE_LOCAL_LLM {
-            return self.rule_based.polish(text, enhancement_enabled);
-        }
-        // Opted into local LLM: load in the background once the download
-        // lands; until it is ready, the rule-based pass is used.
-        self.poll_load();
-        self.start_load();
-        match self.llm {
-            Some(ref mut llm) => llm.polish(text, enhancement_enabled),
-            None => self.rule_based.polish(text, enhancement_enabled),
-        }
-    }
-}
-
 /// Terminal mode and voice commands as they apply: each needs its setting and
 /// Keebye Pro (`terminalMode`, `agentTools`). Off, a terminal gets plain
 /// dictation and a spoken "send" is typed as a word.
@@ -1406,6 +1285,7 @@ pub struct HotkeyArmedPayload {
 pub struct AppState {
     app: AppHandle,
     models: models::LocalModels,
+    cleanup: cleanup::Cleanup,
     pub(crate) admission: Arc<Admission>,
     auth_ok: Arc<AtomicBool>,
     microphone_ok: AtomicBool,
@@ -1458,6 +1338,7 @@ impl AppState {
         self.cancel_recording();
         self.ask.sync(false);
         self.models.close();
+        self.cleanup.close();
     }
 
     /// The desk holding the question an agent may have waiting.
@@ -1573,6 +1454,7 @@ impl AppState {
             self.cancel_recording();
         }
         self.prepare_model();
+        self.prepare_cleanup(false);
         emit_availability(&self.app);
     }
 }
@@ -1689,6 +1571,9 @@ pub fn set_settings(
     }
     audio::set_idle_release(new.mic_idle_release);
     crate::local_agents::set_voice_alerts(new.task_voice_alerts);
+    if old.polish_mode != new.polish_mode {
+        state.prepare_cleanup(true);
+    }
     if old.stt_engine != new.stt_engine || old.translate_to_english != new.translate_to_english {
         state.prepare_model();
     }
@@ -1998,7 +1883,7 @@ pub fn llm_model_status() -> ModelStatusPayload {
 }
 
 /// Where the resident cleanup model is: `"off" | "loading" | "ready" |
-/// "failed"` (`crate::polish::state`). Settings polls it while it loads.
+/// "failed"` (`crate::polish::state`). Settings rechecks on `llm-polish-changed`.
 #[tauri::command]
 pub fn llm_polish_status() -> &'static str {
     crate::polish::state().as_str()
@@ -2363,6 +2248,7 @@ fn spawn_llm_download_if_needed(app: AppHandle) {
                 Ok(()) => {
                     drop(guard);
                     crate::model_progress::TRACKER.finish(LLM_MODEL);
+                    app.state::<AppState>().prepare_cleanup(true);
                     let _ = app.emit("model-download-done", ModelStatusPayload::ready(LLM_MODEL));
                     let _ = app.emit("model-status", model_status());
                     return;
@@ -2395,7 +2281,7 @@ fn spawn_llm_download_if_needed(app: AppHandle) {
 /// Start the LLM polish model download (Pro), or report it ready when it is
 /// already on disk.
 #[tauri::command]
-pub fn start_llm_download(app: AppHandle) -> Result<(), String> {
+pub fn start_llm_download(app: AppHandle, load_only: Option<bool>) -> Result<(), String> {
     if !capabilities(&app).local_llm {
         return Err("Local LLM polish requires Pro.".into());
     }
@@ -2403,8 +2289,14 @@ pub fn start_llm_download(app: AppHandle) -> Result<(), String> {
     // save that came with it has not landed yet (onboarding sends both at
     // once, and waiting on the setting left the download at 0 %).
     if model_fetch::llm_model_present(&resolve_llm_model_dir()) {
+        app.state::<AppState>().prepare_cleanup(true);
         let _ = app.emit("model-download-done", ModelStatusPayload::ready(LLM_MODEL));
         return Ok(());
+    }
+    if load_only.unwrap_or(false) {
+        return Err(
+            "The cleanup model is no longer installed. Choose Download to install it.".into(),
+        );
     }
     spawn_llm_download_if_needed(app);
     Ok(())
@@ -2494,6 +2386,7 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
     AppState {
         app: app.clone(),
         models: models::LocalModels::default(),
+        cleanup: cleanup::Cleanup::default(),
         admission,
         auth_ok,
         microphone_ok: AtomicBool::new(false),
@@ -2662,7 +2555,7 @@ fn spawn_session_worker(
                 settings: Arc::clone(&settings),
                 utterance,
             };
-            let polisher = AppPolisher::new(app.clone(), settings, resolve_llm_model_dir());
+            let polisher = cleanup::AppPolisher(app.clone());
             let mut session = Session::new(recorder, stt, injector, ui, policy, polisher)
                 .with_dispatcher(dispatcher)
                 .with_answerer(answerer);

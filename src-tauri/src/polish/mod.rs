@@ -20,7 +20,7 @@ pub enum PolishState {
     Loading,
     /// Loaded and warm; dictations are cleaned by the model.
     Ready,
-    /// The load failed; dictations use rule-based cleanup until restart.
+    /// The load failed; dictations use rule-based cleanup until retry.
     Failed,
 }
 
