@@ -186,3 +186,23 @@ test('History rejects a pointer double-click and forgets a confirmation across s
   click(1);
   expect(invoke).toHaveBeenCalledWith('history_clear');
 });
+
+test('a double-click on Delete removes only the dictation that was clicked', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  let rows = [1, 2, 3].map(id => ({ id, created_at: 1700000000000, text: `Note ${id}`, engine: 'parakeet' }));
+  invoke.mockReset().mockImplementation(async (command: string, args: { id: number }) => {
+    if (command === 'history_delete') rows = rows.filter(row => row.id !== args.id);
+    return rows;
+  });
+  await import('../src/history');
+  const buttons = () => document.querySelectorAll<HTMLButtonElement>('#list .danger');
+  const click = (detail: number) => buttons()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
+  await vi.waitFor(() => expect(buttons()).toHaveLength(3));
+  click(1);
+  await vi.waitFor(() => expect(buttons()).toHaveLength(2));
+  // The next dictation is now under the pointer.
+  click(2);
+  await new Promise(resolve => setTimeout(resolve));
+  expect(rows.map(row => row.id)).toEqual([2, 3]);
+});

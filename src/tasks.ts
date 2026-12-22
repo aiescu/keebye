@@ -745,7 +745,9 @@ export function createTasks(apply: Apply) {
       const remove = make("button", "quiet danger", "Delete");
       remove.type = "button";
       remove.setAttribute("aria-label", `Delete easy task ${task.label}`);
-      remove.addEventListener("click", () => {
+      remove.addEventListener("click", event => {
+        // A double-click must not also delete the task that moves up.
+        if (event.detail > 1) return;
         const target = { index, original: { ...task } };
         void saveEasy(list => { list.splice(locate(list, target), 1); }).then(saved => {
           if (!saved) return;

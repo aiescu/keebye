@@ -708,6 +708,17 @@ test("easy tasks can be added, changed and deleted, and are saved through settin
   expect(saves).toBe(3);
 });
 
+test("a double-click on Delete removes only the easy task that was clicked", async () => {
+  await boot({ easy_start_tasks: [...structuredClone(easy), { label: "Tidy", task: "Tidy up", project: null, autonomy: "read" }] });
+  el("easy-edit").click();
+  const click = async (detail: number) => {
+    document.querySelector("#easy-manage .danger")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+    await settle();
+  };
+  await click(1); await click(2);
+  expect(settings.easy_start_tasks.map(task => task.label)).toEqual(["Explain failing tests", "Tidy"]);
+});
+
 test("with no easy tasks Start says so and offers to add one", async () => {
   await boot({ easy_start_tasks: [] });
   expect(el("easy-empty").hidden).toBe(false); expect(document.querySelectorAll("#easy-list button")).toHaveLength(0);

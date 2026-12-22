@@ -102,7 +102,9 @@ function render(items: Dictation[], canEdit: boolean): void {
     del.type = "button";
     del.className = "danger";
     del.textContent = "Delete";
-    del.addEventListener("click", async () => {
+    del.addEventListener("click", async event => {
+      // The list moves up after a delete, so a double-click would take the next one too.
+      if (event.detail > 1) return;
       try {
         await invoke("history_delete", { id: d.id });
         await refresh();

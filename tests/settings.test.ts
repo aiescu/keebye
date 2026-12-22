@@ -1379,6 +1379,24 @@ test("continuing a draft snapshots the count of its newly saved replacement", as
   expect(backend.dictionary).toEqual([["same", "Further change"], ["same", "First"], ["other", "Other"]]);
 });
 
+test.each([
+  ["replacement", "#dict-body [data-remove]", () => backend.dictionary.length],
+  ["voice snippet", '#snippet-list button[aria-label^="Delete"]', () => backend.voice_snippets.length],
+  ["app override", "#perapp-list button", () => Object.keys(backend.per_app_enhancement).length],
+])("a double-click removes only the %s that was clicked", async (_name, selector, count) => {
+  backend.voice_snippets = [["one", "1"], ["two", "2"], ["three", "3"]];
+  backend.per_app_enhancement = { "app.one": true, "app.two": true, "app.three": false };
+  await showDictionary([["a", "A"], ["b", "B"], ["c", "C"]]);
+  const click = async (detail: number) => {
+    document.querySelector(selector)!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+    await settle();
+  };
+  await click(1);
+  expect(count()).toBe(2);
+  await click(2);
+  expect(count()).toBe(2);
+});
+
 test("cancel or conflicting dictionary edits never overwrite a new rule", async () => {
   await showDictionary([["open", "Open"]]);
   el("#dict-body [data-edit]").click();

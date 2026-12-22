@@ -770,8 +770,9 @@ function renderDictionary(): void {
     rm.type = "button";
     rm.textContent = "Remove";
     rm.setAttribute("aria-label", `Remove "${from}" → "${to}"`);
-    rm.addEventListener("click", () => {
-      if (rm.disabled) return;
+    rm.addEventListener("click", event => {
+      // A double-click must not also remove the row that moves up.
+      if (event.detail > 1 || rm.disabled) return;
       rm.disabled = true;
       void apply((s) => {
         const same = rows.filter(
@@ -920,9 +921,10 @@ function renderPerApp(): void {
     rm.type = "button";
     rm.textContent = "Remove";
     rm.setAttribute("aria-label", `Remove override for ${bundle}`);
-    rm.addEventListener("click", () =>
-      apply((s) => delete s.per_app_enhancement[bundle]),
-    );
+    rm.addEventListener("click", event => {
+      if (event.detail > 1) return;
+      void apply((s) => delete s.per_app_enhancement[bundle]);
+    });
     li.append(label, rm);
     list.append(li);
   }

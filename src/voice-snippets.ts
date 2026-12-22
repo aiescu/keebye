@@ -79,8 +79,9 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
       });
       const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Delete";
       remove.setAttribute("aria-label", `Delete snippet ${phrase}`);
-      remove.addEventListener("click", () => {
-        if (busy) return;
+      remove.addEventListener("click", event => {
+        // A double-click must not also delete the snippet that moves up.
+        if (busy || event.detail > 1) return;
         void save(settings => {
           const entries = settings.voice_snippets ?? [];
           entries.splice(locate(entries, [phrase, text]), 1);
