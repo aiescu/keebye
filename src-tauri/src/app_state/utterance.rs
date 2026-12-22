@@ -1,9 +1,11 @@
 //! State shared only by the recorder, recognizer and delivery ports on
 //! the session thread. No audio, transcript, credentials or profile copies.
+use super::pane::{Pinned, Terminals};
 use super::{cloud_language, model_name, AppHandle, AppState, Settings, SttEngineKind};
-use crate::terminal;
+use crate::factory_terminals::Pane;
+use crate::{focus, terminal};
 use keebye_core::devtext::Target;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::Manager;
@@ -91,6 +93,8 @@ impl CapturePermit {
 pub(super) struct Utterance {
     permit: Cell<Option<CapturePermit>>,
     recognition: Cell<Option<Recognition>>,
+    /// The Keebye terminal this recording belongs to.
+    pane: RefCell<Option<Pinned>>,
     #[cfg(target_os = "macos")]
     pending: Cell<Option<terminal::Pending>>,
     #[cfg(target_os = "macos")]
@@ -105,6 +109,7 @@ impl Utterance {
     }
 
     fn clear_terminal(&self) {
+        self.pane.take();
         #[cfg(target_os = "macos")]
         {
             self.pending.set(None);
@@ -112,9 +117,31 @@ impl Utterance {
         }
     }
 
+    /// Pin the Keebye terminal that has the keyboard, if one has.
+    pub fn pin_pane(&self, terminals: &impl Terminals) {
+        self.pane.replace(terminals.focused().map(Pinned::new));
+    }
+
+    pub fn take_pane(&self) -> Option<Pane> {
+        self.pane.take().map(|pinned| pinned.pane)
+    }
+
+    /// Whether the pinned pane is at a password prompt.
+    pub fn at_password(&self, terminals: &impl Terminals) -> bool {
+        let pinned = self.pane.borrow();
+        pinned.as_ref().is_some_and(|p| terminals.secret(&p.pane))
+    }
+
+    /// The app that gets the words, or `None` for a Keebye terminal.
+    pub fn app_in_front(&self) -> Option<String> {
+        if self.pane.borrow().is_some() {
+            return None;
+        }
+        focus::recipient().bundle_id
+    }
+
     /// Pin the terminal before microphone setup can delay the recording.
     /// Don't hold a settings lock across any platform call.
-    #[cfg(target_os = "macos")]
     pub fn start_terminal(&self, app: &AppHandle) {
         let Some(state) = app.try_state::<AppState>() else {
             return;
@@ -128,18 +155,27 @@ impl Utterance {
             }
             (list, commands.then(|| s.hotkey_enum()))
         };
-        self.pending.set(terminal::Pending::start(list, key));
+        #[cfg(target_os = "windows")]
+        let _ = key;
+        #[cfg(target_os = "macos")]
+        if self.pane.borrow().is_none() {
+            self.pending.set(terminal::Pending::start(list, key));
+        }
+        if let Some(pinned) = self.pane.borrow_mut().as_mut() {
+            pinned.read(list);
+        }
     }
 
     pub fn terminal(&self, grace: Duration) -> (Option<terminal::Reading>, Option<Target>) {
+        if let Some(pinned) = self.pane.borrow_mut().as_mut() {
+            return (pinned.finish(grace), None);
+        }
         #[cfg(target_os = "macos")]
         if let Some((reading, guard)) = self.pending.take().and_then(|p| p.finish(grace)) {
             let target = guard.as_ref().map(|_| reading.context.target);
             self.command.set(guard);
             return (Some(reading), target);
         }
-        #[cfg(target_os = "windows")]
-        let _ = grace;
         (None, None)
     }
 
@@ -185,8 +221,54 @@ impl Utterance {
 
 #[cfg(test)]
 mod tests {
+    use super::super::pane::tests::{pane, Fake};
     use super::*;
     use crate::model_fetch::Precision;
+
+    #[test]
+    fn a_pinned_pane_belongs_to_one_recording() {
+        let to = Fake::at(pane("a", "zsh"));
+        let u = Utterance::default();
+        u.begin(Some(permit(12)));
+        u.pin_pane(&to);
+        // Clicking elsewhere while speaking does not move the pin.
+        to.focused.replace(Some(pane("b", "zsh")));
+        assert_eq!(u.take_pane(), Some(pane("a", "zsh")));
+        assert_eq!(u.take_pane(), None);
+
+        u.pin_pane(&to);
+        u.begin(Some(permit(12)));
+        assert_eq!(u.take_pane(), None, "the next recording");
+        u.pin_pane(&to);
+        assert!(u.take(false, |_| true).is_err());
+        assert_eq!(u.take_pane(), None, "a recording that ended");
+        u.pin_pane(&to);
+        to.focused.take();
+        u.pin_pane(&to);
+        assert_eq!(u.take_pane(), None, "no pane has the keyboard now");
+    }
+
+    #[test]
+    fn a_password_prompt_in_the_pinned_pane_is_noticed_while_speaking() {
+        let to = Fake::at(pane("a", "zsh"));
+        let u = Utterance::default();
+        to.secret.replace(vec!["a"]);
+        assert!(!u.at_password(&to), "no pane is pinned");
+        u.pin_pane(&to);
+        assert!(u.at_password(&to));
+        to.secret.replace(vec!["b"]);
+        assert!(!u.at_password(&to), "a prompt in another pane");
+    }
+
+    #[test]
+    fn a_pinned_pane_answers_for_the_terminal_and_stays_pinned() {
+        let u = Utterance::default();
+        assert!(u.terminal(Duration::ZERO).0.is_none());
+        u.pin_pane(&Fake::at(pane("a", "claude")));
+        u.pane.borrow_mut().as_mut().unwrap().read(false);
+        assert!(u.terminal(Duration::ZERO).0.is_some());
+        assert_eq!(u.take_pane(), Some(pane("a", "claude")));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

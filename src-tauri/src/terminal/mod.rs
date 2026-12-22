@@ -150,7 +150,8 @@ pub fn read(list_files: bool) -> Option<Reading> {
     Some(reading(foreground()?, list_files))
 }
 
-fn reading(fg: Foreground, list_files: bool) -> Reading {
+/// What `fg` means for a dictation. Also asked for Keebye's own terminals.
+pub(crate) fn reading(fg: Foreground, list_files: bool) -> Reading {
     let target = devtext::target_for(&fg.process);
     let files = match target {
         Target::Shell | Target::Agent if list_files => self::list_files(&fg.cwd),

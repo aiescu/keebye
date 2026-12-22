@@ -50,6 +50,7 @@ mod cleanup;
 pub(crate) mod insertion_check;
 mod maintenance;
 mod models;
+mod pane;
 pub(crate) mod speech_menu;
 mod utterance;
 #[cfg(target_os = "windows")]
@@ -402,7 +403,8 @@ impl AppRecorder {
             self.gate.suspend();
             anyhow::bail!("Allow microphone access for desktop apps in Windows Settings.");
         }
-        if focus::secure_input_active() {
+        self.utterance.pin_pane(&self.app);
+        if focus::secure_input_active() || self.utterance.at_password(&self.app) {
             self.gate.suspend();
             anyhow::bail!("Secure input is on. Leave the password field and try again.");
         }
@@ -420,7 +422,6 @@ impl AppRecorder {
         if !self.gate.is_armed() {
             return Ok(());
         }
-        #[cfg(target_os = "macos")]
         self.utterance.start_terminal(&self.app);
         // The first driver open and the device check share one budget. A
         // microphone that opens later is kept for the next press. One that
@@ -982,17 +983,8 @@ impl AppInjector {
         }
     }
 
-    /// Paste `pasted` into the focused app and record `text` in history.
-    fn insert(
-        &mut self,
-        pasted: &str,
-        text: &str,
-        metrics: Option<DictationMetrics>,
-        history_enabled_at_start: bool,
-    ) {
-        let Some((recording, source)) = self.source() else {
-            return;
-        };
+    /// Paste `pasted` into the focused app. Returns also which app that is.
+    fn paste(&self, pasted: &str, recording: CapturePermit) -> (InjectionOutcome, Option<String>) {
         let (restore_clipboard, insert_mode) = {
             let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
             (s.restore_clipboard, InsertMode::parse(&s.insert_mode))
@@ -1047,6 +1039,25 @@ impl AppInjector {
                 }
             },
         );
+        (outcome, to.bundle_id)
+    }
+
+    /// Give `pasted` to the Keebye terminal of this recording or else to the
+    /// focused app, and record `text` in history.
+    fn insert(
+        &mut self,
+        pasted: &str,
+        text: &str,
+        metrics: Option<DictationMetrics>,
+        history_enabled_at_start: bool,
+    ) {
+        let pane = self.utterance.take_pane();
+        let Some((recording, source)) = self.source() else {
+            return;
+        };
+        let (outcome, target_bundle) = self
+            .type_in_pane(pane, pasted, recording)
+            .unwrap_or_else(|| self.paste(pasted, recording));
 
         // A cancelled or paused recording is never saved.
         let history = self.history.as_ref();
@@ -1061,7 +1072,7 @@ impl AppInjector {
                 engine: source.engine.into(),
                 language: source.language,
                 translated: source.translated,
-                target_bundle: to.bundle_id,
+                target_bundle,
             };
             let result = record_session_history(
                 db,
@@ -1358,6 +1369,7 @@ impl Policy for AppPolicy {
             .live_preview;
         wanted
             && !focus::secure_input_active()
+            && !self.utterance.at_password(&self.app)
             && self.utterance.active(&self.app)
             && self.app.state::<AppState>().mic_gate.is_open()
     }
@@ -1367,7 +1379,7 @@ impl Policy for AppPolicy {
         // the dictation is inserted as plain text rather than held up.
         let (reading, command_target) = self.utterance.terminal(TERMINAL_READ_GRACE);
         // This asks another app, so not while the settings are locked.
-        let bundle = focus::recipient().bundle_id;
+        let bundle = self.utterance.app_in_front();
         let settings = lock_settings(&self.settings);
         let (terminal_mode, voice_commands) = pro_switches(
             settings.terminal_mode,
