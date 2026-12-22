@@ -1,4 +1,5 @@
-//! What to save of the Windows clipboard before a paste replaces it.
+//! What to save of the Windows clipboard before a paste replaces it, and how
+//! Keebye's own text has to look on it.
 //!
 //! Windows lists a copied item in several formats, and most of them are plain
 //! memory that can be copied and put back. The native side
@@ -77,6 +78,12 @@ pub fn formats_to_save(formats: &[(u32, String)]) -> Option<Vec<u32>> {
 /// an app can take its time to deliver what it promised.
 pub fn worth_saving(bytes: usize, elapsed: Duration) -> bool {
     bytes <= MAX_BYTES && elapsed <= MAX_TIME
+}
+
+/// `text` with the line breaks of Windows. Classic text fields show nothing
+/// for a line feed alone, so two lines would run together.
+pub fn windows_line_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
 #[cfg(test)]
@@ -167,6 +174,15 @@ mod tests {
             assert_eq!(save(&[(private, "")]), None, "{private:#x}");
             assert_eq!(save(&[(private, ""), (13, "")]), Some(vec![13]));
         }
+    }
+
+    #[test]
+    fn line_breaks_become_windows_ones_and_are_never_doubled() {
+        assert_eq!(windows_line_breaks("a\nb\r\nc"), "a\r\nb\r\nc");
+        assert_eq!(windows_line_breaks("\n\na\n"), "\r\n\r\na\r\n");
+        let own = windows_line_breaks("Bună,\nAna");
+        assert_eq!(windows_line_breaks(&own), own);
+        assert_eq!(windows_line_breaks("one line"), "one line");
     }
 
     #[test]

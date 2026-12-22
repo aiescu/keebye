@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, ensure, Result};
-use keebye_core::windows_clipboard::{formats_to_save, worth_saving};
+use keebye_core::windows_clipboard::{formats_to_save, windows_line_breaks, worth_saving};
 use windows::core::w;
 use windows::Win32::Foundation::{
     GetLastError, GlobalFree, SetLastError, ERROR_SUCCESS, HANDLE, HGLOBAL, HWND,
@@ -373,6 +373,7 @@ pub fn draft_snapshot() -> Option<PasteboardSnapshot> {
 }
 
 pub fn write_tagged(text: &str) -> Result<WriteSession> {
+    let text = &windows_line_breaks(text);
     let data = Block::text(text)?;
     let clipboard = Clipboard::open(true)?;
     clipboard.replace([(UNICODE, data)])?;
@@ -403,6 +404,7 @@ fn write_piece_with(
     backup: Option<&PasteboardSnapshot>,
     publish_text: impl FnOnce(Block) -> Result<()>,
 ) -> Result<Option<WriteSession>> {
+    let text = &windows_line_breaks(text);
     let data = Block::text(text)?;
     let clipboard = Clipboard::open(true)?;
     // The backup is newer than `initial`.
@@ -437,6 +439,7 @@ fn write_draft_with(
     snap: &PasteboardSnapshot,
     publish_text: impl FnOnce(Block) -> Result<()>,
 ) -> Result<WriteSession> {
+    let text = &windows_line_breaks(text);
     // Preallocate everything before emptying the clipboard, including rollback.
     let data = Block::text(text)?;
     let backup = snap.blocks()?;

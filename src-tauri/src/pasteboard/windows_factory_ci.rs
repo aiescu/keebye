@@ -4,10 +4,11 @@ use super::*;
 use crate::windows_factory_ci_fixture as fixture;
 use anyhow::Context;
 use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
-use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_PASTE};
+use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, ES_MULTILINE, WM_PASTE};
 
 const PRIOR: &str = "Keebye test • Iași\r\n🎙";
 const DRAFT: &str = "Revizuiește modificările din fișier.";
+const EM_GETLINECOUNT: u32 = 0x00BA;
 
 fn require_empty(clipboard: &Clipboard) -> Result<()> {
     // Refuse to consume or overwrite any pre-existing content, even on CI.
@@ -132,13 +133,19 @@ fn guarded_clipboard_and_local_edit() -> Result<()> {
         ])?;
     }
 
-    // An ordinary dictation gives back both formats.
+    // An ordinary dictation of two lines gives back both formats.
     let before = generation();
     let snap = snapshot();
     ensure!(snap.complete());
-    let session = write_piece("dictated", before, None, Some(&snap))?.context("Copy changed")?;
-    ensure!(read_plain_text().as_deref() == Some("dictated"));
+    let session = write_piece("one\ntwo", before, None, Some(&snap))?.context("Copy changed")?;
     ensure!(unsafe { IsClipboardFormatAvailable(extra) }.is_err());
+    let edit = fixture::HiddenEdit::new(ES_MULTILINE)?;
+    // SAFETY: both messages go only to our hidden edit on this thread.
+    let lines = unsafe {
+        SendMessageW(edit.hwnd, WM_PASTE, None, None);
+        SendMessageW(edit.hwnd, EM_GETLINECOUNT, None, None)
+    };
+    ensure!(lines.0 == 2, "Expected two lines");
     ensure!(restore_if_owned(&snap, &session));
 
     let original = sequence();
