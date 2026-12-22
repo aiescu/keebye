@@ -207,6 +207,13 @@ it('Windows offers a new shortcut when hook installation fails', async () => {
   expect(button('custom-hotkey-status').textContent).not.toContain('Accessibility');
 });
 
+it('Windows does not offer its own key, which every custom shortcut refuses', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+  await setup();
+  const hint = document.querySelector('.custom-shortcut .hint')!.textContent;
+  expect(hint).toBe('Combine Control or left Alt with a letter, number, function key or Space.');
+});
+
 it('Windows capture rejects right Alt, accepts left Alt, and resets tracking between recordings', async () => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
   const {module, settings} = await setup();
