@@ -8,6 +8,8 @@ const KNOWN_APPS: Record<string, string> = {
   "notion.id": "Notion", "com.apple.safari": "Safari",
   "com.apple.mail": "Mail", "com.apple.notes": "Notes", "com.apple.textedit": "TextEdit",
   "com.github.wez.wezterm": "WezTerm", "net.kovidgoyal.kitty": "kitty",
+  "com.figma.desktop": "Figma", "company.thebrowser.browser": "Arc", "com.brave.browser": "Brave",
+  "com.microsoft.edgemac": "Edge", "com.microsoft.teams2": "Teams", "us.zoom.xos": "Zoom",
 };
 const WINDOWS_SHELLS: Record<string, string> = {
   cmd: "Command Prompt", powershell: "Windows PowerShell", pwsh: "PowerShell",

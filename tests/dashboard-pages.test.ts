@@ -411,6 +411,9 @@ test("appName turns a bundle id into a short app name", async () => {
   expect(appName("com.googlecode.iterm2")).toBe("iTerm2");
   expect(appName("com.openai.codex")).toBe("ChatGPT");
   expect(appName("com.openai.chat")).toBe("ChatGPT");
+  // These ids end in a word that names nothing, such as "Desktop" or "Browser".
+  expect(["com.figma.Desktop", "company.thebrowser.Browser", "com.brave.Browser", "com.microsoft.edgemac", "com.microsoft.teams2", "us.zoom.xos"].map(appName))
+    .toEqual(["Figma", "Arc", "Brave", "Edge", "Teams", "Zoom"]);
   expect(appName("com.example.notes-app")).toBe("Notes app");
   expect(appName("")).toBe("");
 });
