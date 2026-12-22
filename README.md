@@ -62,7 +62,7 @@ A walkthrough of setup, the dashboard, local AI cleanup and starting an agent by
 | ![Factory with ChatGPT selected and a draft ready to paste](docs/readme/factory.png) | ![Reviewing a spoken task, project, access and optional second pass](docs/readme/agent.png) |
 | Focus the chat’s message box. Review the pasted draft and press Send yourself. A failed handoff keeps the draft available for retry. | Choose a local project, check permissions and press **Start task**. An optional second pass reviews the work in the same session. |
 
-With the Factory preset, hold **Right Option** then **Right Command** on Mac, or **Right Shift** then **Right Ctrl** on Windows. The [shortcut guide](docs/voice-tasks.md) covers hands-free use, CLI permissions and recovery. The screenshots use sample data.
+With the Factory preset, hold **Right Option** then **Right Command** on Mac, or **Right Shift** then **Right Ctrl** on Windows. The [shortcut guide](docs/voice-tasks.md) covers hands-free use, CLI permissions and recovery. [Terminals](docs/terminals.md) covers several agents side by side and autonomous mode. The screenshots use sample data.
 
 | Terminal mode on Mac | Supported editors and agents |
 | --- | --- |

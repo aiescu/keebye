@@ -96,4 +96,5 @@ An agent's completion message is not proof of a passing test. Check the activity
 - Local speech recognition keeps the audio on the computer. Sending a chat or starting a coding agent may share text, files and project context with the provider. Use only a trusted checkout and CLI. Review what they can access.
 - Keebye starts the CLI in the reviewed project and passes the prompt through standard input. It stops on reported file writes outside the approved scope. CLI permissions and operating system protections still matter.
 - Turning Factory off stops active tasks and clears pending work. The CLI may keep its own logs or sessions.
+- To work with an agent yourself, or with several side by side, open them in [Keebye's terminals](terminals.md).
 - To dictate into a terminal you already have open, focus it and use the ordinary dictation key. In a Keebye terminal, stay in the same pane until the words appear. See [terminal support](compatibility.md). [Ask by voice](ask-by-voice.md) is a separate, optional tool that lets an agent ask you a question.

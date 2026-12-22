@@ -89,7 +89,7 @@ When a coding agent is the target, say an explicit flag such as
 in a regular text editor is prose. Review the draft, in particular file
 paths and switches, before pressing Enter.
 
-In Terminal mode on a Mac, read every command that deletes, moves or
+In Terminal mode, read every command that deletes, moves or
 overwrites files before you press Enter. Keebye types the command and has no
 way to undo it. A few phrases need care:
 
