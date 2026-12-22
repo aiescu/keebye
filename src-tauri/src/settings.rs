@@ -109,6 +109,14 @@ pub enum FactoryDestination {
     Claude,
 }
 
+/// The other half of the two-language switch. Never stores audio, text,
+/// the active application, or a request to change models.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PreviousLanguage {
+    pub source: String,
+    pub translate: bool,
+}
+
 /// User-configurable dictation settings, persisted verbatim as JSON.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -158,6 +166,8 @@ pub struct Settings {
     /// ignored by the other engines. Defaults to `false`.
     #[serde(default)]
     pub translate_to_english: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_canary_language: Option<PreviousLanguage>,
     /// Save each dictation's text to the local, on-device history DB (so a lost
     /// dictation can be recovered / re-copied). Text only — audio is never
     /// stored — and rows auto-expire after 30 days. Defaults to `true`; turn off
@@ -361,6 +371,7 @@ impl Default for Settings {
             polish_mode: "rule_based".to_string(),
             stt_language: "en".to_string(),
             translate_to_english: false,
+            previous_canary_language: None,
             history_enabled: true,
             history_encrypted: true,
             insert_mode: "paste".to_string(),
@@ -436,6 +447,9 @@ impl Settings {
     /// Apply a source/engine change and its output language in a single save.
     /// A malformed legacy source never prevents an unrelated preference edit.
     pub(crate) fn prepare_speech_change(&mut self, old: &Self) -> Result<(), String> {
+        // The native save path owns this shortcut. Older windows may omit it.
+        self.previous_canary_language
+            .clone_from(&old.previous_canary_language);
         if self.stt_engine == old.stt_engine
             && self.stt_language == old.stt_language
             && self.translate_to_english == old.translate_to_english
@@ -453,10 +467,20 @@ impl Settings {
                 "Select Canary and a non-English source language before translating.".into(),
             );
         }
-        if SttEngineKind::parse(&self.stt_engine).is_canary()
-            && crate::stt::canary::source_language(&self.stt_language).is_none()
-        {
-            return Err("Choose a supported spoken language for Canary.".into());
+        if SttEngineKind::parse(&self.stt_engine).is_canary() {
+            if crate::stt::canary::source_language(&self.stt_language).is_none() {
+                return Err("Choose a supported spoken language for Canary.".into());
+            }
+            if SttEngineKind::parse(&old.stt_engine).is_canary() {
+                if let Some(source) = crate::stt::canary::source_language(&old.stt_language)
+                    .filter(|&source| source != self.stt_language)
+                {
+                    self.previous_canary_language = Some(PreviousLanguage {
+                        source: source.into(),
+                        translate: old.translate_to_english && source != "en",
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -558,6 +582,14 @@ fn parse_or_default(bytes: &[u8]) -> Settings {
     migrate_legacy_engine(&mut value);
     // A malformed added field must not reset a user's unrelated preferences.
     if let Some(object) = value.as_object_mut() {
+        if object.get("previous_canary_language").is_some_and(|value| {
+            serde_json::from_value::<PreviousLanguage>(value.clone()).map_or(true, |v| {
+                crate::stt::canary::source_language(&v.source)
+                    .is_none_or(|code| code != v.source || (code == "en" && v.translate))
+            })
+        }) {
+            object.remove("previous_canary_language");
+        }
         if object.get("factory_destination").is_some_and(|value| {
             serde_json::from_value::<FactoryDestination>(value.clone()).is_err()
         }) {
@@ -1016,6 +1048,59 @@ mod tests {
         let s = parse_or_default(format!("{{{base}}}").as_bytes());
         assert_eq!(s.stt_engine, "parakeet_int8");
         assert!(s.onboarding_done);
+    }
+
+    #[test]
+    fn previous_language_survives_restart_but_never_turns_translation_on_implicitly() {
+        let start = Settings {
+            stt_engine: "canary".into(),
+            stt_language: "ro-RO".into(),
+            translate_to_english: true,
+            ..Settings::default()
+        };
+        let mut english = start.clone();
+        english.stt_language = "en-GB".into();
+        english.prepare_speech_change(&start).unwrap();
+        let data = serde_json::to_vec(&english).unwrap();
+        let restored = parse_or_default(&data);
+        assert_eq!(restored, english);
+        let last = restored.previous_canary_language.as_ref().unwrap();
+        assert_eq!(last.source, "ro");
+        assert!(last.translate);
+        assert!(!restored.translate_to_english);
+        let mut next = restored.clone();
+        next.stt_language = "ro".into();
+        next.prepare_speech_change(&restored).unwrap();
+        assert!(!next.translate_to_english);
+        assert_eq!(next.previous_canary_language.as_ref().unwrap().source, "en");
+        let mut toggle = next.clone();
+        toggle.translate_to_english = true;
+        toggle.previous_canary_language = None;
+        toggle.prepare_speech_change(&next).unwrap();
+        assert_eq!(
+            toggle.previous_canary_language,
+            next.previous_canary_language
+        );
+    }
+
+    #[test]
+    fn invalid_previous_language_does_not_reset_other_preferences() {
+        for invalid in [
+            serde_json::json!(42),
+            serde_json::json!({"source":"en","translate":true}),
+            serde_json::json!({"source":"invalid","translate":false}),
+        ] {
+            let profile = Settings {
+                history_enabled: false,
+                ..Settings::default()
+            };
+            let mut raw = serde_json::to_value(&profile).unwrap();
+            raw["previous_canary_language"] = invalid;
+            assert_eq!(
+                parse_or_default(&serde_json::to_vec(&raw).unwrap()),
+                profile
+            );
+        }
     }
 
     #[test]

@@ -34,6 +34,7 @@ const TRAY_ICON: &[u8] = include_bytes!("../icons/tray-template.png");
 struct LanguageMenu {
     submenu: Submenu<Wry>,
     translate: CheckMenuItem<Wry>,
+    previous: MenuItem<Wry>,
     languages: Vec<CheckMenuItem<Wry>>,
 }
 
@@ -41,7 +42,11 @@ impl LanguageMenu {
     fn build(app: &AppHandle) -> tauri::Result<Self> {
         let translate =
             CheckMenuItemBuilder::with_id("translate", "Translate into English").build(app)?;
+        let previous = MenuItemBuilder::with_id("previous_language", "Previous language")
+            .enabled(false)
+            .build(app)?;
         let mut menu = SubmenuBuilder::new(app, "Canary Spoken Language")
+            .item(&previous)
             .item(&translate)
             .separator();
         let languages = CANARY_V2_LANGUAGES
@@ -56,6 +61,7 @@ impl LanguageMenu {
         let view = Self {
             submenu: menu.build()?,
             translate,
+            previous,
             languages,
         };
         view.refresh(app.state::<AppState>().speech_menu());
@@ -64,6 +70,11 @@ impl LanguageMenu {
 
     fn refresh(&self, speech: SpeechMenu) {
         let _ = self.submenu.set_enabled(speech.enabled);
+        let last = speech.previous_label();
+        let _ = self
+            .previous
+            .set_text(last.as_deref().unwrap_or("Previous language"));
+        let _ = self.previous.set_enabled(last.is_some());
         let _ = self.translate.set_enabled(speech.can_translate());
         let _ = self.translate.set_checked(speech.translating);
         let mut title = "Canary Spoken Language".to_owned();
@@ -79,6 +90,11 @@ impl LanguageMenu {
             let _ = item.set_checked(selected);
         }
         let _ = self.submenu.set_text(title);
+    }
+
+    fn previous_language(&self, app: &AppHandle) {
+        let label = self.previous.text().unwrap_or_default();
+        self.select(app, Change::Previous(&label));
     }
 
     fn select(&self, app: &AppHandle, change: Change<'_>) {
@@ -188,6 +204,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 let next = !state.dictation_enabled();
                 state.set_dictation_enabled(next);
             }
+            "previous_language" => language.previous_language(app),
             "translate" => language.select(app, Change::ToggleTranslation),
             id if id.starts_with("lang:") => {
                 language.select(app, Change::Language(&id["lang:".len()..]))

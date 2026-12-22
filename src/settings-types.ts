@@ -53,6 +53,8 @@ export interface Settings {
   stt_language: string;
   /** Translate speech to English before insertion — Canary only. */
   translate_to_english: boolean;
+  /** Native menu history. Changed only by an explicit spoken language switch. */
+  previous_canary_language?: { source: string; translate: boolean };
   /** Save each dictation's text to the local history DB (text only, 30-day
    * retention). Off = store nothing. */
   history_enabled: boolean;
