@@ -8,7 +8,9 @@
 // still on keeps its switch beside the offer, so it can be turned off. A capability the
 // backend does not report at all (an older build) leaves the row unlocked.
 
+import { invoke } from "@tauri-apps/api/core";
 import { confirmCopied, copyText } from "./copy";
+import { isWindows } from "./custom-hotkey";
 import { agentName, supportedTargets } from "./targets";
 
 export type Capabilities = Record<string, boolean | undefined>;
@@ -23,6 +25,18 @@ const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className = "", tex
   if (text) node.textContent = text;
   return node;
 };
+
+// Keep the app path a single literal argument. PowerShell treats smart
+// apostrophes as delimiters too. Quote -- so script wrappers receive it.
+function serverArgs(path: string, windows: boolean): string | null {
+  if (typeof path !== "string" || /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(path)) return null;
+  if (windows) {
+    if (!/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+\\)/i.test(path) || /[\\/]$|"/.test(path)) return null;
+    return "'--' '" + path.replace(/['\u2018-\u201b]/g, "$&$&") + "' mcp";
+  }
+  if (!path.startsWith("/") || path.endsWith("/")) return null;
+  return "-- '" + path.replace(/'/g, "'\\''") + "' mcp";
+}
 
 export function createIntegrations(openPricing: () => void) {
   let capabilities: Capabilities = {};
@@ -97,12 +111,40 @@ export function createIntegrations(openPricing: () => void) {
     render();
   }
 
+  let commandState: "idle" | "loading" | "ready" = "idle";
+  async function loadCommands(): Promise<void> {
+    if (commandState !== "idle") return;
+    commandState = "loading";
+    const guide = document.getElementById("mcp-guide")!;
+    const retry = document.getElementById("mcp-retry")!;
+    const windows = isWindows();
+    guide.textContent = "Finding this copy of Keebye…";
+    const path = await invoke<string>("agent_tool_path").catch(() => "");
+    if (!guide.isConnected) return;
+    const args = serverArgs(path, windows);
+    if (!args) {
+      commandState = "idle";
+      guide.textContent = "Keebye couldn’t read a usable app path. Reopen the app from its install folder or try again.";
+      retry.hidden = false;
+      return;
+    }
+    commandState = "ready";
+    guide.textContent = "Run your agent’s command once in " + (windows ? "PowerShell" : "Terminal (zsh)") + ", then turn on Ask by voice in Agent tools.";
+    document.getElementById("mcp-command-claude")!.textContent = "claude mcp add --transport stdio --scope user keebye " + args;
+    document.getElementById("mcp-command-codex")!.textContent = "codex mcp add keebye " + args;
+    const buttons = document.querySelectorAll<HTMLButtonElement>("#int-developer [data-copy]");
+    for (const button of buttons) button.disabled = false;
+    if (document.activeElement === retry) buttons[0].focus();
+    retry.hidden = true;
+  }
+
   function showCategory(cat: string): void {
     for (const button of document.querySelectorAll<HTMLButtonElement>(".int-cat")) {
       const current = button.dataset.cat === cat;
       button.setAttribute("aria-current", String(current));
       document.getElementById(button.getAttribute("aria-controls")!)!.hidden = !current;
     }
+    if (cat === "developer") void loadCommands();
   }
 
   function wire(): void {
@@ -112,8 +154,10 @@ export function createIntegrations(openPricing: () => void) {
     for (const button of document.querySelectorAll<HTMLButtonElement>(".int-unlock, #factory-unlock")) {
       button.addEventListener("click", openPricing);
     }
-    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+    document.getElementById("mcp-retry")?.addEventListener("click", () => void loadCommands());
+    for (const button of document.querySelectorAll<HTMLButtonElement>("#int-developer [data-copy]")) {
       button.addEventListener("click", async () => {
+        if (commandState !== "ready") return;
         const text = document.getElementById(button.dataset.copy!)?.textContent ?? "";
         confirmCopied(button, await copyText(text));
       });

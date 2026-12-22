@@ -428,10 +428,11 @@ test("an older backend without the Pro flags leaves every feature unlocked", asy
 });
 
 test("Developer gives the exact keebye mcp setup commands to copy", async () => {
+  replies.agent_tool_path = () => "/Users/guest/Keebye Dev.app/Contents/MacOS/keebye";
   await boot(); el("tab-integrations").click();
-  document.querySelector<HTMLButtonElement>('.int-cat[data-cat="developer"]')!.click();
-  expect(el("mcp-command-claude").textContent).toBe('claude mcp add --transport stdio --scope user keebye -- "/Applications/Keebye.app/Contents/MacOS/keebye" mcp');
-  expect(el("mcp-command-codex").textContent).toBe('codex mcp add keebye -- "/Applications/Keebye.app/Contents/MacOS/keebye" mcp');
+  document.querySelector<HTMLButtonElement>('.int-cat[data-cat="developer"]')!.click(); await settle();
+  expect(el("mcp-command-claude").textContent).toBe("claude mcp add --transport stdio --scope user keebye -- '/Users/guest/Keebye Dev.app/Contents/MacOS/keebye' mcp");
+  expect(el("mcp-command-codex").textContent).toBe("codex mcp add keebye -- '/Users/guest/Keebye Dev.app/Contents/MacOS/keebye' mcp");
   document.querySelector<HTMLButtonElement>('[data-copy="mcp-command-claude"]')!.click(); await settle();
   expect(clipboard).toHaveBeenCalledWith(el("mcp-command-claude").textContent);
 });

@@ -320,9 +320,11 @@
               <section id="int-developer" class="int-section" aria-labelledby="int-developer-title" hidden>
                 <h2 id="int-developer-title" class="group-title">Developer</h2>
                 <div class="group-list dev-block">
-                  <p class="hint">Agents ask you questions through <code>keebye mcp</code>, a local MCP server with one tool, <code>ask_user_by_voice</code>. Register it once with your agent, then turn on Ask by voice.</p>
-                  <div class="command"><span class="command-label">Claude Code</span><code id="mcp-command-claude">claude mcp add --transport stdio --scope user keebye -- "/Applications/Keebye.app/Contents/MacOS/keebye" mcp</code><button type="button" class="quiet copy-button" data-copy="mcp-command-claude">Copy</button></div>
-                  <div class="command"><span class="command-label">Codex</span><code id="mcp-command-codex">codex mcp add keebye -- "/Applications/Keebye.app/Contents/MacOS/keebye" mcp</code><button type="button" class="quiet copy-button" data-copy="mcp-command-codex">Copy</button></div>
+                  <p class="hint">Keebye’s local MCP server lets your agent ask a question with <code>ask_user_by_voice</code>.</p>
+                  <p class="hint" id="mcp-guide" role="status">Finding this copy of Keebye…</p>
+                  <button type="button" class="quiet" id="mcp-retry" hidden>Try again</button>
+                  <div class="command"><span class="command-label">Claude Code</span><code id="mcp-command-claude" style="white-space: pre-wrap"></code><button type="button" class="quiet copy-button" data-copy="mcp-command-claude" aria-label="Copy Claude Code setup command" disabled>Copy</button></div>
+                  <div class="command"><span class="command-label">Codex</span><code id="mcp-command-codex" style="white-space: pre-wrap"></code><button type="button" class="quiet copy-button" data-copy="mcp-command-codex" aria-label="Copy Codex setup command" disabled>Copy</button></div>
                   <p class="hint">Codex stops a tool call after 60 seconds by default. Set <code>tool_timeout_sec = 620</code> for <code>[mcp_servers.keebye]</code> in <code>~/.codex/config.toml</code> so you have time to answer.</p>
                 </div>
               </section>
