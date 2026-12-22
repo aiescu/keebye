@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, afterEach, expect, test, vi } from 'vitest';
 import type { Settings } from '../src/settings-types';
+import { lostClicks } from './first-click';
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), emit: vi.fn(), close: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: ipc.listen, emit: ipc.emit }));
@@ -527,6 +528,24 @@ test('only the latest read can describe the next dictation, even when model and 
   expect(el('home-speech').textContent).toContain('Portuguese dictation');
   expect(ipc.invoke.mock.calls.filter(([name]) => name === 'get_settings')).toHaveLength(2);
   expect(ipc.invoke).not.toHaveBeenCalledWith('set_settings', expect.anything());
+});
+
+test('news from the app waits while the row that leads to the speech settings is pressed', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  home.renderHomeSettings(spoken, false);
+  const row = el('home-speech'), fresh = { ...spoken, stt_language: 'pt', translate_to_english: false };
+  speechReplies(() => ({ model: 'canary', status: 'ready' }), () => fresh);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    for (const name of ['model-status', 'dictation-availability', 'settings-changed']) {
+      expect(await lostClicks(async () => { events[name](); await settle(); }, row)).toEqual([]);
+      expect(row.hidden).toBe(false);
+    }
+    await vi.advanceTimersByTimeAsync(50); await settle();
+    expect(row.textContent).toContain('Portuguese dictation');
+  } finally { vi.useRealTimers(); }
 });
 
 test('an unverified plan cannot display active translation, even from a cached ready model', async () => {

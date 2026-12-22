@@ -1,6 +1,7 @@
 import { wireHover } from "./hover";
 import { wireThemeChange } from "./motion";
 import { deliberateReturn, preventHeldActivation, write } from "./activation";
+import { released } from "./press";
 import { createFactory } from "./factory";
 import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
@@ -437,10 +438,10 @@ async function renderPolishModelState(failure?: string): Promise<void> {
   const generation = ++polishGeneration;
   if (!localPolishSelected()) return showPolishStatus("Standard cleanup · Free");
   if (polishStarting) return; // A command rechecks both states when it settles.
-  disablePolishAction();
-  // A download can finish and loading begin in the same event burst.
-  await Promise.resolve();
+  // A download can finish and loading begin in the same event burst. Someone may be pressing the button.
+  await released();
   if (generation !== polishGeneration) return;
+  disablePolishAction();
   try {
     const model = await invoke<{ status: string; pct?: number }>("llm_model_status");
     if (generation !== polishGeneration) return;
@@ -741,7 +742,7 @@ function previewDictionaryDraft(composing = false): void {
 function resetDictionaryDraft(returnFocus = true, sample = dictExample.value): void {
   editing = null;
   dictFrom.value = dictTo.value = "";
-  dictAdd.textContent = "Add";
+  write(dictAdd, "Add");
   dictCancel.hidden = true;
   if (dictExample.value === sample) {
     dictTry.open = false;

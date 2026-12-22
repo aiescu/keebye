@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Settings } from "../src/settings-types";
+import { lostClicks } from "./first-click";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
@@ -713,31 +714,44 @@ test("Start offers to turn voice tasks on instead of showing a button that does 
 
 // Clicking a window that is not in front focuses it between press and release.
 // WebKit drops the click when the pressed label is written again in that moment.
-test("coming back to the window leaves every label alone, so the first click counts", async () => {
+const account = (more: object) => ({ authenticated: true, user: null, entitlement: { status: "pro" }, capabilities: { canary: true, localLlm: true, aiFactory: true, terminalMode: true, agentTools: true }, ...more });
+const model = (status: string, more = {}) => ({ model_status: { status, model: "parakeet_int8", ...more }, effective_model_status: { status, model: "parakeet_int8", ...more } });
+test.each<[string, Record<string, unknown>, Partial<Settings>]>([
+  ["everything as usual", { ...model("ready"), dictation_availability: { available: true, reason: "ready" } }, {}],
+  ["nobody signed in", { auth_get_state: { authenticated: false, user: null, entitlement: { status: "none" }, capabilities: {} } }, {}],
+  ["a free account", { auth_get_state: account({ entitlement: { status: "free" }, plan_label: "Free", capabilities: {} }) }, {}],
+  ["Pro to be checked again", { auth_get_state: account({ premium_verification_required: true }) }, {}],
+  ["a missing model", model("missing"), {}],
+  ["a model that downloads", { ...model("downloading", { pct: 34 }), model_download_status: [{ model: "parakeet_int8", pct: 34 }] }, {}],
+  ["a model that failed", model("error"), {}],
+  ["AI polish to download", { llm_model_status: { status: "missing" } }, { polish_mode: "local_llm" }],
+  ["missing permissions", { permissions_status: { microphone: false, accessibility: false }, insertion_access: "blocked", dictation_availability: { available: false, reason: "permissions" } }, {}],
+  ["an update", { update_status: { status: "available", version: "1.5.0", body: "Faster.", error: null } }, {}],
+  ["Factory and a coding task", { tasks_status: { available: true, name: "Factory" }, tasks_agents: { claude: true, codex: true, chosen: "auto", using: "claude" }, tasks_projects: [] }, { factory_target: true }],
+  ["Factory and unsent drafts", { factory_drafts: [{ id: "u1", destination: "chatgpt", text: "A summary.", reason: "ChatGPT was not open.", expires_in_ms: 540000 }] }, { factory_target: true, factory_destination: "chatgpt" }],
+  ["words and snippets", {}, { dictionary: [{ term: "Keebye", variants: ["key buy"] }], voice_snippets: [{ trigger: "my address", text: "Main Street 1" }] } as Partial<Settings>],
+])("coming back to the window leaves every label alone, so the first click counts, with %s", async (_, answers, saved) => {
   // Pages of earlier tests still listen on the shared window, so start one whose listeners are known.
   const focus: EventListener[] = [];
   const add = window.addEventListener.bind(window);
   const listening = vi.spyOn(window, "addEventListener").mockImplementation((type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) => {
     if (type === "focus" && typeof listener === "function") focus.push(listener); else add(type, listener!, options);
   });
+  const original = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation(async (command, args) => command in answers ? structuredClone(answers[command]) : original(command, args));
+  Object.assign(backend, saved);
   vi.resetModules();
   document.documentElement.innerHTML = html;
   await import("../src/settings");
   await settle();
   listening.mockRestore();
   expect(focus.length).toBeGreaterThan(3);
-  const written = new Set<string>();
-  const watch = new MutationObserver(records => {
-    for (const record of records) {
-      const control = (record.target as Element).closest?.("button, label, summary, a, [role=tab]");
-      if (control) written.add(control.id || control.outerHTML.slice(0, 80));
-    }
-  });
-  watch.observe(document.body, { childList: true, subtree: true });
-  for (const listener of focus) listener(new Event("focus"));
-  await settle();
-  watch.disconnect();
-  expect([...written]).toEqual([]);
+  for (const tab of ["home", "insights", "factory", "dictionary", "integrations", "settings", "account"]) {
+    el("#tab-" + tab).click(); await settle();
+    const held = document.querySelector("#panel-" + tab + " button:not([hidden])")!;
+    expect(await lostClicks(async () => { for (const listener of focus) listener(new Event("focus")); await settle(); }, held), tab).toEqual([]);
+    await vi.advanceTimersByTimeAsync(50); await settle();
+  }
 });
 
 test("Factory is off by default and says no agent was found", async () => {

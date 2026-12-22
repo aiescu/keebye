@@ -1,4 +1,5 @@
 import { preventHeldActivation, write } from "./activation";
+import { afterPress, released } from "./press";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession } from "./correction";
 import { appIcon, appLabel, destinationIcon, glyph, terminalIcon } from "./app-icons";
@@ -80,8 +81,8 @@ function renderSpeechRoute(): void {
   // Keep the focused control mounted and avoid repeating announcements when
   // an unrelated save or a routine window focus refresh returns the same data.
   if (byId("home-language").textContent === label && byId("home-engine").textContent === detail) return;
-  byId("home-language").textContent = label;
-  byId("home-engine").textContent = detail;
+  write(byId("home-language"), label);
+  write(byId("home-engine"), detail);
   if (!showSpeech && document.activeElement === button) byId("home-status-action").focus({ preventScroll: true });
   button.hidden = !showSpeech;
   button.dataset.focus = route?.focus ?? "stt-engine";
@@ -264,6 +265,7 @@ async function refreshReadiness(): Promise<void> {
       invoke<{ available: boolean; reason: string }>("dictation_availability"),
       invoke<ModelStatus>("effective_model_status"),
     ]);
+    await released();
     if (generation !== readinessGeneration) return;
     const ready = availability.available && model.status === "ready";
     const reasons: Record<string, string> = {
@@ -430,6 +432,7 @@ async function refreshHistory(): Promise<void> {
       invoke<Array<{ id: number; text: string; created_at: number; translated?: boolean; target_bundle?: string | null }>>("history_list", { limit: 50, offset: 0 }),
       Promise.resolve().then(() => invoke<unknown>("insights_stats")).then(readStats, () => null),
     ]);
+    await released();
     if (generation !== historyGeneration) return;
     const now = new Date();
     const todays = (Array.isArray(items) ? items : []).filter(item => sameDay(new Date(item.created_at), now));
@@ -677,7 +680,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   const insightsOpen = () => !byId("panel-insights").hidden;
   // Attach before querying: the boot snapshot must not miss a transition.
   void Promise.all(["dictation-availability", "model-status", "model-download-done", "model-download-error", "auth-state-changed", "settings-changed"].map(name =>
-    listen(name, () => {
+    listen(name, () => afterPress(() => {
       // Discard both halves on a settings event so a new model reply cannot
       // expose the previous language while the new settings are in flight.
       effectiveSpeech = undefined;
@@ -687,7 +690,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
       }
       renderSpeechRoute();
       void refreshReadiness();
-    }).catch(() => { byId("home-retry").hidden = false; })
+    })).catch(() => { byId("home-retry").hidden = false; })
   )).then(() => void refreshReadiness());
   void listen("history-updated", () => { void refreshHistory(); if (insightsOpen()) void refreshInsights(); }).catch(() => {}).then(() => { void refreshHistory(); });
   // Regaining focus reconciles events missed while the window was inactive.
