@@ -527,9 +527,9 @@ function wirePermissions(): void {
         action.hidden = p[key];
       }
       status.textContent = p.accessibility && scope === "selected"
-        ? "Keebye can type only in the apps you allow. Review the destination app in Privacy & Security → Accessibility."
+        ? "Keebye can type only in the apps you allow. Check the destination app under System & App Protection Override or Accessibility."
         : p.accessibility && scope === "blocked"
-        ? "macOS is blocking keystrokes. Review Keebye in Accessibility, then return here and check again."
+        ? "Open Privacy & Security → System & App Protection Override or Accessibility. Check the apps Keebye can control, then return here."
         : windows && !p.microphone
         ? "In Windows Settings, turn on microphone access and allow desktop apps to use it." : "";
     } catch (e) {

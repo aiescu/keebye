@@ -10,9 +10,14 @@ extern "C" {
     fn CGPreflightPostEventAccess() -> bool;
 }
 
+pub(crate) fn posting_allowed() -> bool {
+    // SAFETY: a read-only system predicate. Never prompt during a status check.
+    unsafe { CGPreflightPostEventAccess() }
+}
+
 fn can_post() -> bool {
-    // SAFETY: both are read-only system predicates with no arguments.
-    unsafe { accessibility_sys::AXIsProcessTrusted() && CGPreflightPostEventAccess() }
+    // SAFETY: read-only. General AX trust alone can be just an Ask First entry.
+    unsafe { accessibility_sys::AXIsProcessTrusted() && posting_allowed() }
 }
 
 /// These exported CFString constants were added after our deployment target.

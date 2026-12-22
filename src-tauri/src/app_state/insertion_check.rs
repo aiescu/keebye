@@ -25,6 +25,9 @@ fn run(window: tauri::WebviewWindow, typing: bool) -> Result<(), String> {
         .admission
         .reserve_settings()
         .ok_or("Wait until dictation finishes.")?;
+    if crate::paste_key::insertion_access() == "blocked" {
+        return Err("macOS blocked insertion. Review Accessibility in Account.".into());
+    }
     let ready = || {
         state.auth_ok.load(Ordering::Acquire)
             && auth.session_epoch() == Some(epoch)
@@ -35,9 +38,6 @@ fn run(window: tauri::WebviewWindow, typing: bool) -> Result<(), String> {
     };
     if !ready() {
         return Err("Keep this window in front and close any password prompts.".into());
-    }
-    if crate::paste_key::insertion_access() == "blocked" {
-        return Err("Review Accessibility in Account to allow Keebye to type.".into());
     }
     if typing {
         if crate::paste_key::type_while(SAMPLE, &ready) != Ok(true) {

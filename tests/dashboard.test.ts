@@ -62,6 +62,18 @@ test('model and permission gates never show ready from one successful prerequisi
   expect(document.activeElement).toBe(el('permissions-retry'));
 });
 
+test('a live keyboard listener with blocked insertion points to access, not another key', async () => {
+  ipc.invoke.mockImplementation(async cmd => cmd === 'dictation_availability' ? { available: false, reason: 'insertion' }
+    : cmd === 'effective_model_status' ? { status: 'ready' } : []);
+  await boot();
+  expect(el('home-status').dataset.ready).toBe('false');
+  expect(el('home-status').textContent).toMatch(/typing|insertion/i);
+  expect(el('home-status-action').textContent).toBe('Review permissions');
+  el('home-status-action').click();
+  expect(el('panel-account').hidden).toBe(false);
+  expect(document.activeElement).toBe(el('permissions-retry'));
+});
+
 test('a failed shortcut points directly to key selection even when the OS granted access', async () => {
   ipc.invoke.mockImplementation(async cmd => cmd === 'dictation_availability' ? { available: false, reason: 'shortcut' }
     : cmd === 'effective_model_status' ? { status: 'ready' } : []);

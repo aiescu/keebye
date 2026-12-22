@@ -127,6 +127,7 @@ let pipelineQueryFailed = false;
 const failedListeners = new Set<string>();
 const reasons: Record<string, string> = {
   signed_out: "Sign in to dictate", disabled: "Dictation is turned off", permissions: "Allow access in Settings",
+  insertion: "Check typing access in Account",
   secure_input: "Paused for secure input", shortcut: "Choose a shortcut in Settings", busy: "Dictation is busy",
 };
 let downloadPct: number | undefined;

@@ -109,6 +109,18 @@ test("the test field explains secure input and recovers when the system clears i
   expect(el("check-result").textContent).toMatch(/secure input/i);
 });
 
+test("the keyboard can be active while macOS blocks insertion", async () => {
+  ipc.invoke.mockResolvedValueOnce({ requested: "Fn", armed: "Fn" })
+    .mockResolvedValueOnce({ available: false, reason: "insertion" })
+    .mockResolvedValueOnce("blocked");
+  el("home-test").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(el("check-result").textContent).toMatch(/insertion.*(permissions|accessibility)/i);
+  expect(el("check-result").textContent).not.toContain("Choose");
+  events["dictation-availability"]({ payload: { available: true, reason: "ready" } });
+  expect(el("check-result").textContent).toBe("Waiting for your shortcut");
+});
+
 test("a silent listener or a blocked target gets actionable feedback", async () => {
   ipc.invoke.mockResolvedValueOnce({ requested: "Fn", armed: null });
   el("home-test").click();

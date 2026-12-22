@@ -4286,6 +4286,17 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn a_live_listener_can_lack_permission_to_post_keys() {
+        let ready = availability_for(true, true, true, true, true, false);
+        assert_eq!(ready.clone().check_insertion(|| true), ready);
+        let blocked = ready.check_insertion(|| false);
+        assert_eq!(blocked.reason, AvailabilityReason::Insertion);
+        assert!(!blocked.available);
+        let busy = availability_for(true, true, true, true, false, false);
+        assert_eq!(busy.clone().check_insertion(|| panic!("unneeded")), busy);
+    }
+
+    #[test]
     fn availability_reports_each_gate_and_only_ready_is_available() {
         use AvailabilityReason::*;
         for (auth, enabled, permissions, shortcut, idle, secure, reason) in [
@@ -4566,6 +4577,7 @@ pub enum AvailabilityReason {
     Disabled,
     Permissions,
     SecureInput,
+    Insertion,
     Shortcut,
     Busy,
 }
@@ -4574,6 +4586,20 @@ pub struct DictationAvailability {
     pub available: bool,
     pub reason: AvailabilityReason,
 }
+
+#[cfg(any(target_os = "macos", test))]
+impl DictationAvailability {
+    // A session tap may work even when macOS refuses to post a paste.
+    // Keep recording and the manual clipboard fallback available in that case.
+    fn check_insertion(mut self, allowed: impl FnOnce() -> bool) -> Self {
+        if self.available && !allowed() {
+            self.available = false;
+            self.reason = AvailabilityReason::Insertion;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct PipelineSnapshot {
     pub state: &'static str,
@@ -4639,14 +4665,17 @@ impl PipelineSnapshot {
 
 impl AppState {
     fn availability(&self) -> DictationAvailability {
-        availability_for(
+        let status = availability_for(
             self.auth_ok.load(Ordering::Acquire),
             self.dictation_enabled(),
             self.microphone_ok.load(Ordering::Acquire),
             self.permissions_ok(),
             self.admission.state() == "idle",
             focus::secure_input_active(),
-        )
+        );
+        #[cfg(target_os = "macos")]
+        let status = status.check_insertion(crate::paste_key::posting_allowed);
+        status
     }
 }
 

@@ -14,6 +14,7 @@ const unavailable: Record<string, string> = {
   signed_out: "Sign in before trying your shortcut.",
   disabled: "Resume dictation from Home first.",
   permissions: "Check microphone and Accessibility permissions.",
+  insertion: "macOS blocked insertion. Review Accessibility in Account.",
   busy: "Wait for the current dictation to finish.",
   secure_input: secureHint,
 };
@@ -40,7 +41,7 @@ export function wireDictationCheck(settings: () => Settings): void {
   let testing: "paste" | "type" | null = null;
   let recording = false;
   let inserted = false;
-  let secure = false;
+  let blocked: "secure_input" | "insertion" | undefined;
 
   function show(message: string, state = "idle") {
     result.textContent = message;
@@ -51,7 +52,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     const busy = testing !== null || recording;
     for (const button of buttons) button.disabled = busy;
     clear.disabled = busy || !field.value;
-    paste.disabled = type.disabled = busy || secure || (!!field.value && field.value !== sample);
+    paste.disabled = type.disabled = busy || !!blocked || (!!field.value && field.value !== sample);
   }
   function reset() {
     ++revision;
@@ -60,7 +61,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     testing = null;
     field.value = "";
     controls();
-    if (secure) show(secureHint, "warning");
+    if (blocked) show(unavailable[blocked], "warning");
     else show("Waiting for your shortcut");
   }
   function finish(message: string, state = "warning") {
@@ -72,7 +73,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     controls();
   }
   function open() {
-    secure = false;
+    blocked = undefined;
     reset();
     const s = settings();
     const id = revision;
@@ -93,12 +94,13 @@ export function wireDictationCheck(settings: () => Settings): void {
     ]).then(([key, status, scope]) => {
       if (!panel.open || id !== revision) return;
       if (!status.available) {
-        secure = status.reason === "secure_input";
+        if (status.reason === "secure_input" || status.reason === "insertion") blocked = status.reason;
         finish(unavailable[status.reason] ?? "Choose a working shortcut in Settings.");
       } else if (!hotkeyActive(s, key)) {
         show("The selected shortcut isn’t active. Choose another key.", "warning");
       } else if (scope === "blocked") {
-        show("macOS blocked insertion. Review Accessibility in Account.", "warning");
+        blocked = "insertion";
+        finish(unavailable.insertion);
       } else if (scope === "selected") {
         el("check-help").textContent = "Keebye can type in selected apps. Check Accessibility for the app you want to use.";
       }
@@ -119,7 +121,7 @@ export function wireDictationCheck(settings: () => Settings): void {
   });
 
   async function check(typing: boolean) {
-    if (!panel.open || windows || testing || recording || secure || (field.value && field.value !== sample)) return;
+    if (!panel.open || windows || testing || recording || blocked || (field.value && field.value !== sample)) return;
     const id = ++revision;
     testing = typing ? "type" : "paste";
     field.value = "";
@@ -145,7 +147,7 @@ export function wireDictationCheck(settings: () => Settings): void {
       field.select();
     } else if (recording && field.value.trim()) {
       inserted = true;
-    } else if (!testing && !recording && !secure) {
+    } else if (!testing && !recording && !blocked) {
       ++revision;
       show(field.value ? "Clear the field to try a sample." : "Waiting for your shortcut");
     }
@@ -156,8 +158,9 @@ export function wireDictationCheck(settings: () => Settings): void {
   // or redirects a user's dictation from another application.
   void listen<{ available: boolean; reason: string }>("dictation-availability", ({ payload }) => {
     if (!panel.open) return;
-    if (!secure && payload.reason !== "secure_input") return;
-    secure = payload.reason === "secure_input";
+    if (payload.reason === "secure_input" || payload.reason === "insertion") blocked = payload.reason;
+    else if (!blocked || payload.reason === "busy") return;
+    else blocked = undefined;
     if (!payload.available) finish(unavailable[payload.reason] ?? "Check your shortcut in Settings.");
     else finish(field.value ? "Clear the field to try a sample." : "Waiting for your shortcut", "idle");
   }).catch(() => {});

@@ -67,6 +67,7 @@ beforeEach(() => {
       case "get_settings": return structuredClone(backend);
       case "set_settings": { const value = structuredClone(args!.new!) as typeof backend; writes.push(value); backend = value; return; }
       case "permissions_status": return { ...perms };
+      case "insertion_access": return perms.accessibility ? "granted" : "blocked";
       case "hotkey_status": return { requested: hotkeyId(backend), armed: hotkeyId(backend) };
       case "dictation_availability": return perms.microphone && perms.accessibility
         ? { available: true, reason: "ready" } : { available: false, reason: "permissions" };
@@ -291,6 +292,30 @@ describe("resume", () => {
 
 describe("permissions polling", () => {
   const polls = () => calls.filter(name => name === "permissions_status").length;
+
+  it("does not mistake listener access for permission to insert text", async () => {
+    perms.microphone = perms.accessibility = true;
+    overrides.insertion_access = () => "blocked";
+    await boot();
+    expect($("#perm-mic-ok").hidden).toBe(false);
+    expect($("#perm-ax-ok").hidden).toBe(true);
+    expect($("#perm-ax-btn").textContent).toBe("Review access");
+    expect($("#perm-ax-info").textContent).toContain("type");
+    expect(next().disabled).toBe(true);
+    overrides.insertion_access = () => "granted";
+    vi.advanceTimersByTime(1500); await settle();
+    expect($("#perm-ax-btn").hidden).toBe(true);
+    expect($("#perm-ax-ok").textContent).toBe("Enabled ✓");
+    expect(next().disabled).toBe(false);
+  });
+
+  it("labels a selected-app grant without requiring control of all apps", async () => {
+    perms.microphone = perms.accessibility = true;
+    overrides.insertion_access = () => "selected";
+    await boot();
+    expect($("#perm-ax-ok").textContent).toBe("Selected apps");
+    expect(next().disabled).toBe(false);
+  });
 
   it.each(["denied", "blocked"])("explains how to restore a %s microphone and clears the hint on grant", async outcome => {
     perms.accessibility = true;

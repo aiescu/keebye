@@ -236,6 +236,7 @@ function wireNav(): void {
 
 let micOk = false;
 let axOk = false;
+let insertion: string | undefined;
 let micHint = "";
 let axHint = "";
 let permissionCheckFailed = false;
@@ -260,6 +261,16 @@ function renderPermissions(): void {
   // Don't advertise an unavailable service or refresh the account just for
   // this step. If cloud was selected previously, explain the transfer here.
   $("perm-cloud").hidden = current?.stt_engine !== "cloud";
+  if (!isWindows()) {
+    const blocked = insertion === "blocked";
+    const limited = insertion === "selected";
+    $("perm-ax-ok").textContent = limited ? "Selected apps" : "Enabled ✓";
+    $("perm-ax-btn").textContent = blocked ? "Review access" : "Enable";
+    $("perm-ax-btn").setAttribute("aria-label", blocked ? "Review Accessibility access" : "Enable Accessibility");
+    $("perm-ax-info").textContent = blocked
+      ? "Your shortcut can listen, but macOS won’t let Keebye type. Review the apps it can control."
+      : limited ? "Keebye can type only in the apps you allow." : "Keebye uses this to type where your cursor is.";
+  }
   let advanceFocus = document.activeElement === nextBtn && !(micOk && axOk);
   for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
     const button = $<HTMLButtonElement>(`perm-${name}-btn`);
@@ -284,15 +295,21 @@ function renderPermissions(): void {
 async function pollPermissions(): Promise<void> {
   const generation = ++permissionGeneration;
   try {
-    const status = await invoke<PermissionsStatus>("permissions_status");
+    const [status, scope] = await Promise.all([
+      invoke<PermissionsStatus>("permissions_status"),
+      isWindows() ? undefined : quiet<string | undefined>("insertion_access", undefined),
+    ]);
     if (generation !== permissionGeneration) return;
-    micOk = status.microphone; axOk = isWindows() || status.accessibility;
+    insertion = status.accessibility ? scope : undefined;
+    micOk = status.microphone;
+    axOk = isWindows() || (status.accessibility && insertion !== "blocked");
     permissionCheckFailed = false;
     if (micOk) micHint = "";
     if (axOk) axHint = "";
   } catch (e) {
     if (generation !== permissionGeneration) return;
     console.warn("keebye onboarding: permissions check failed", e);
+    insertion = undefined;
     micOk = axOk = false;
     permissionCheckFailed = true;
   }
@@ -337,9 +354,9 @@ function wirePermissions(): void {
       // Granting Accessibility can restart Keebye. Save the resume step first.
       await saveStep(permissionReturn ?? 0);
       await invoke("request_accessibility");
-      axHint = "In System Settings → Privacy & Security → Accessibility, turn on Keebye. Use + if it’s missing.";
+      axHint = "In Privacy & Security → Accessibility or System & App Protection Override, review Keebye. Use + if it’s missing.";
     } catch {
-      axHint = "Open System Settings → Privacy & Security → Accessibility and turn on Keebye.";
+      axHint = "Open Privacy & Security → Accessibility or System & App Protection Override and review Keebye.";
     } finally {
       ax.removeAttribute("aria-busy");
     }
@@ -1407,6 +1424,7 @@ interface Availability { available: boolean; reason: string }
 function accessHint(reason: string): string {
   switch (reason) {
     case "secure_input": return "Secure input is on. Leave the password field or close the security prompt to resume.";
+    case "insertion": return "macOS is blocking text insertion. Review the apps Keebye can control.";
     case "permissions": return isWindows() ? "Allow desktop apps to use your microphone in Windows Settings."
       : "Check microphone and typing permissions before dictating.";
     case "shortcut": return isWindows() ? "Choose another key in the Shortcut step, then try dictating again." : "Keebye couldn’t start the keyboard listener. Review shortcut access and try again.";
@@ -1450,7 +1468,7 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
   // Recording and injection both report busy. Never disable their paste target.
   if (page === "try" && !field.disabled && access?.reason === "busy") return;
   const blocked = keyIssue ? "shortcut" : access && !access.available ? access.reason || "unknown" : undefined;
-  const permission = blocked === "permissions";
+  const permission = blocked === "permissions" || blocked === "insertion";
   const shortcut = blocked === "shortcut";
   const recover = $(page + "-recover");
   recover.hidden = blocked ? !(permission || shortcut) : !issue && !unavailable && !(model.model === "cloud" && model.status === "error");
