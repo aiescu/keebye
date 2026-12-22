@@ -25,8 +25,8 @@
 //!   agent could ask again the moment a question timed out and take every
 //!   dictation the user makes.
 //! - [`clean_question`] and [`clamp_timeout`]: what an agent may ask for. The
-//!   question is untrusted text; it is flattened to one line and cut to
-//!   [`MAX_QUESTION_CHARS`] before anything shows it.
+//!   question is untrusted text; it is flattened to one line, and refused
+//!   over [`MAX_QUESTION_CHARS`], before anything shows it.
 //! - [`host_allowed`]: the loopback listener answers only requests addressed
 //!   to `127.0.0.1:<its port>`, which keeps a web page that re-points a DNS
 //!   name at this machine out.
@@ -38,7 +38,8 @@ use crate::gesture::Gesture;
 /// The tool agents call.
 pub const TOOL_NAME: &str = "ask_user_by_voice";
 
-/// Longest question shown, in characters; the rest is cut.
+/// Longest question shown, in characters. A longer one is refused: cut, it
+/// would be answered for a part nobody saw.
 pub const MAX_QUESTION_CHARS: usize = 500;
 
 /// Shortest, longest and default wait for an answer, in seconds.
@@ -390,8 +391,8 @@ impl Limiter {
     }
 }
 
-/// The question as it will be shown: one line, at most
-/// [`MAX_QUESTION_CHARS`] characters. `None` when nothing readable is left.
+/// The question as it will be shown, on one line. `None` when nothing
+/// readable is left or it is longer than [`MAX_QUESTION_CHARS`].
 pub fn clean_question(raw: &str) -> Option<String> {
     let flat: String = raw
         .chars()
@@ -406,9 +407,9 @@ pub fn clean_question(raw: &str) -> Option<String> {
         line.push(' ');
         line.push_str(word);
     }
-    let cut: String = line.chars().take(MAX_QUESTION_CHARS).collect();
-    let cut = cut.trim_end().to_string();
-    (!cut.is_empty()).then_some(cut)
+    (1..=MAX_QUESTION_CHARS)
+        .contains(&line.chars().count())
+        .then_some(line)
 }
 
 /// The wait for an answer, in seconds: the default when not given, otherwise
@@ -818,12 +819,13 @@ mod tests {
     }
 
     #[test]
-    fn long_questions_are_cut_at_500_characters() {
-        let long = "é".repeat(MAX_QUESTION_CHARS + 40);
-        let cut = clean_question(&long).unwrap();
-        assert_eq!(cut.chars().count(), MAX_QUESTION_CHARS);
-        let exact = "a".repeat(MAX_QUESTION_CHARS);
+    fn a_question_over_500_characters_is_refused_not_cut() {
+        assert_eq!(clean_question(&"é".repeat(MAX_QUESTION_CHARS + 1)), None);
+        let exact = "é".repeat(MAX_QUESTION_CHARS);
         assert_eq!(clean_question(&exact).unwrap(), exact);
+        // Only what would be shown is counted.
+        let spaced = format!("{}\r\n\r\n", "a ".repeat(MAX_QUESTION_CHARS / 2));
+        assert!(clean_question(&spaced).is_some());
     }
 
     #[test]

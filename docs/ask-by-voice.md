@@ -30,7 +30,7 @@ agent ── stdio (MCP) ──> keebye mcp ── 127.0.0.1 + token ──> Kee
 
 | Argument | Type | |
 | --- | --- | --- |
-| `question` | string, 1 to 500 characters | Shown as plain text on one line. |
+| `question` | string, 1 to 500 characters | Shown whole, as plain text. Line breaks become spaces. |
 | `timeout_seconds` | integer, 10 to 600, default 120 | How long to wait for the answer. |
 
 The result is the dictated text. Otherwise it is a tool error (`isError: true`)
@@ -52,7 +52,9 @@ A question that is refused for one of the last three reasons is never shown.
 
 ## What you see and do
 
-- The question appears in a card above the pill, with a × to dismiss it.
+- The question appears in a card above the pill, with a × to dismiss it. The
+  card grows to show all of it. If very large system text needs more room, the
+  card scrolls.
 - The **next plain dictation** answers that agent. Ordinary transcription uses
   your dictionary, snippets and cleanup. Translation uses the English result
   directly and asks you to review it.
@@ -159,8 +161,8 @@ is `-32700`, an unknown method `-32601`, an unknown tool `-32602`, a batch
   for 1.5 seconds, and the re-ask limits above bound how many dictations an
   agent can be given: together they are what stands between a prompt-injected
   agent and your ordinary dictation.
-- The question is untrusted text. It is flattened to one line, cut to 500
-  characters and set with `textContent`; it is never interpreted as markup.
+- The question is untrusted text. It is flattened to one line, refused over
+  500 characters and set with `textContent`; it is never interpreted as markup.
 - Refused while secure input is active, and an answer is not delivered while a
   password field has focus: the same rule dictation follows.
 - The answer goes only to the request that asked. A late answer to a question

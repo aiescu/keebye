@@ -78,6 +78,40 @@ test('a question longer than 500 characters is cut', async () => {
   expect(shown().textContent).toHaveLength(500);
 });
 
+test('a question is counted in characters, so one full of emoji is shown to its end', async () => {
+  await boot();
+  const question = '🗑'.repeat(496) + ' OK?';
+  await changeQuestion(question);
+  expect(shown().textContent).toBe(question);
+});
+
+test('the card has no line limit, wraps long words and scrolls what still does not fit', () => {
+  const css = readFileSync('src/pill.css', 'utf8');
+  const rule = (selector: string) => css.split(`\n${selector} {`)[1].split('}')[0];
+  expect(rule('.ask-text')).not.toMatch(/line-clamp|overflow: hidden|text-overflow/);
+  expect(rule('.ask-text')).toContain('overflow-wrap: anywhere;');
+  // Above the pill the card may use all of its half of the window, and no more.
+  expect(rule('.ask')).toContain('bottom: calc(50% + 24px);');
+  expect(rule('.ask')).toContain('max-height: calc(50% - 24px);');
+  expect(rule('.ask-text')).toContain('overflow-y: auto;');
+  // A styled bar is always drawn. The Mac's own hides until you scroll.
+  expect(rule('.ask-text::-webkit-scrollbar')).toContain('width:');
+  expect(rule('.ask-text::-webkit-scrollbar-thumb')).toContain('background:');
+});
+
+test('the app is told where the painted card is, so only the card takes clicks', async () => {
+  await boot();
+  vi.stubGlobal('innerWidth', 560);
+  vi.stubGlobal('innerHeight', 640);
+  card().getBoundingClientRect = () => new DOMRect(60, 200, 440, 100);
+  await changeQuestion('Which branch?', 4);
+  await vi.advanceTimersByTimeAsync(60);
+  expect(ipc.invoke).toHaveBeenCalledWith('ask_visibility', {
+    id: 4, visible: true, card: [60 / 560, 200 / 640, 500 / 560, 300 / 640],
+  });
+  vi.unstubAllGlobals();
+});
+
 test('the dismiss button asks the app to dismiss; the card follows the app, not the click', async () => {
   await boot();
   await changeQuestion('Shall I continue?');
@@ -186,14 +220,14 @@ test('only a painted card inside the resized window can start the grace period',
   card().getBoundingClientRect = () => new DOMRect(10, top, 400, 60);
   await changeQuestion('First card', 7);
   await vi.advanceTimersByTimeAsync(60);
-  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', { id: 7, visible: true });
+  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', expect.objectContaining({ id: 7, visible: true }));
   top = 5;
   window.dispatchEvent(new Event('resize'));
   await changeQuestion('Replacement', 8);
-  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', { id: 8, visible: true });
+  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', expect.objectContaining({ id: 8, visible: true }));
   await vi.advanceTimersByTimeAsync(60);
-  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', { id: 7, visible: true });
-  expect(ipc.invoke).toHaveBeenCalledWith('ask_visibility', { id: 8, visible: true });
+  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', expect.objectContaining({ id: 7, visible: true }));
+  expect(ipc.invoke).toHaveBeenCalledWith('ask_visibility', expect.objectContaining({ id: 8, visible: true }));
   expect(card().querySelector('.ask-hint')?.textContent).toContain('Wait');
   await vi.advanceTimersByTimeAsync(1500);
   expect(card().querySelector('.ask-hint')?.textContent).toContain('answers this agent');
@@ -249,7 +283,7 @@ test('a late launch with a staged translation never arms the question', async ()
   await boot({ id: 9, question: 'Where?', review: true });
   await vi.advanceTimersByTimeAsync(2100);
   expect(card().querySelector('.ask-hint')?.textContent).toContain('Review');
-  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', { id: 9, visible: true });
+  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', expect.objectContaining({ id: 9, visible: true }));
   await changeQuestion(null);
   expect(document.getElementById('pill-status')!.textContent).not.toContain('Review');
 });

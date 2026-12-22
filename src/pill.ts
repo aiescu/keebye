@@ -524,7 +524,11 @@ function reportCard(): void {
   // a complete paint before starting the native minimum display time.
   requestAnimationFrame(() => requestAnimationFrame(async () => {
     if (!current() || !cardInView()) return;
-    const grace = await invoke<number | null>("ask_visibility", { id, visible: true }).catch(() => null);
+    // Only the card takes clicks. Say where it is as parts of the window,
+    // which hold at any display scale and system text size.
+    const { left, top, right, bottom } = ask!.getBoundingClientRect();
+    const card = [left / innerWidth, top / innerHeight, right / innerWidth, bottom / innerHeight];
+    const grace = await invoke<number | null>("ask_visibility", { id, visible: true, card }).catch(() => null);
     if (!current()) return;
     if (typeof grace !== "number") {
       hint.textContent = "Voice answer unavailable. Dismiss this question.";
@@ -543,7 +547,7 @@ async function queryQuestion(): Promise<void> {
     const card = await invoke<QuestionCard | null>("ask_pending");
     if (generation !== askGeneration) return;
     const text = card && Number.isSafeInteger(card.id) && card.id > 0 && typeof card.question === "string"
-      ? card.question.slice(0, 500) : "";
+      ? [...card.question].slice(0, 500).join("") : "";
     const id = text ? card!.id : undefined;
     const review = id !== undefined && card?.review === true;
     if (questionId === id && reviewingReply === review) return;

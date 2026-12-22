@@ -268,18 +268,28 @@ async fn a_body_over_16_kb_is_413() {
     assert_eq!(reply["error"], "The request is larger than 16 KB.");
     assert!(rig.host.shown.lock().unwrap().is_empty());
 
-    // Just under the limit is read (and the question cut to 500 characters).
+    // Just under the limit is read.
     let call = {
         let server = Arc::clone(&rig.server);
         tokio::spawn(async move {
-            let body = serde_json::to_vec(&json!({"question": "y".repeat(15 * 1024)})).unwrap();
+            let question = format!("Ready?{}", " ".repeat(15 * 1024));
+            let body = serde_json::to_vec(&json!({"question": question})).unwrap();
             post_raw(&server, &[("authorization", bearer())], body).await
         })
     };
     let id = waiting(&rig.desk).await;
-    assert_eq!(rig.host.showing().unwrap(), "y".repeat(500));
+    assert_eq!(rig.host.showing().unwrap(), "Ready?");
     assert!(rig.desk.answer(id, "ok"));
     assert_eq!(call.await.unwrap().0, 200);
+}
+
+#[tokio::test]
+async fn a_question_too_long_to_show_whole_is_refused() {
+    let rig = rig();
+    let (status, reply) = ask_with(&rig.server, &"y".repeat(501), None).await;
+    assert_eq!(status, 400);
+    assert!(reply["error"].as_str().unwrap().contains("1 to 500"));
+    assert!(rig.host.shown.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
