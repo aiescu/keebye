@@ -57,6 +57,22 @@ impl Tokens {
     }
 }
 
+/// A multi-token loop can alternate fragments all the way to the token
+/// budget without ever repeating a single ID. An English translation made
+/// of one uninterrupted, periodic ASCII string has no safe prefix to send.
+/// Preserve ordinary repetitions, non-Latin text, digits and punctuation.
+/// This extra guard is never used for verbatim dictation.
+pub(super) fn check_translation_tail(text: &str) -> Result<()> {
+    let Some(tail) = text.as_bytes().last_chunk::<256>() else {
+        return Ok(());
+    };
+    let loops = (1..=16).any(|period| tail[period..] == tail[..tail.len() - period]);
+    if loops && tail.iter().all(u8::is_ascii_graphic) && tail.iter().any(u8::is_ascii_alphabetic) {
+        return Err(Interrupted::Repetition.into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +91,22 @@ mod tests {
         }
         assert_eq!(tokens.next(&[f32::NEG_INFINITY, 0.0, 1.0], 2)?, None);
         Ok(())
+    }
+
+    #[test]
+    fn translation_stops_on_a_long_unbroken_cycle_even_when_the_token_changes() {
+        for unit in ["-a", "-to-lake", "abcdefghijklmnop"] {
+            let phrase = format!("The office {}", unit.repeat(256 / unit.len()));
+            assert!(check_translation_tail(&phrase[..phrase.len() - 1]).is_ok());
+            let error = check_translation_tail(&phrase).unwrap_err();
+            assert!(matches!(
+                error.downcast_ref(),
+                Some(Interrupted::Repetition)
+            ));
+        }
+        for unit in ["go ", "12345", "-_.", "bună", "abcdefghijklmnopq"] {
+            assert!(check_translation_tail(&unit.repeat(130)).is_ok());
+        }
     }
 
     #[test]

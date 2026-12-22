@@ -298,6 +298,9 @@ impl Decoder {
             let word = &self.vocabulary[token as usize];
             if !word.starts_with("<|") {
                 text.push_str(word);
+                if options.translate {
+                    super::tokens::check_translation_tail(&text)?;
+                }
             }
             ids = Tensor::from_array(([1, 1], vec![token]))?;
             state = next
