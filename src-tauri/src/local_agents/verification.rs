@@ -3,7 +3,7 @@
 //! the agent's explicit report, can produce a "reported pass" badge.
 use super::Agent;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) const MARKER: &str = "KEEBYE_CHECKS_PASSED";
 
@@ -19,9 +19,23 @@ pub(super) fn asks_for_input(text: &str) -> bool {
     {
         return true;
     }
-    let lower = text.to_lowercase().replace('’', "'");
+    // A provider can emphasize or wrap a request across Markdown lines.
+    let lower = text
+        .to_lowercase()
+        .replace('’', "'")
+        .replace(['*', '_', '`', '~'], "");
+    let lower = lower.split_whitespace().collect::<Vec<_>>().join(" ");
     [
         "please confirm",
+        "please authorize",
+        "please grant",
+        "please provide",
+        "please allow",
+        "please select",
+        "please let me know",
+        "please respond",
+        "need you to approve",
+        "need you to confirm",
         "please choose",
         "please approve",
         "please clarify",
@@ -94,6 +108,7 @@ pub(super) struct Evidence {
     failures: HashMap<String, bool>,
     reviewing: bool,
     pending_commands: HashMap<String, Option<String>>,
+    completed_commands: HashSet<String>,
     paired_commands: bool,
     prelude: Prelude,
     passed: bool,
@@ -125,6 +140,18 @@ impl Evidence {
                 return;
             }
         };
+        // Some CLI versions send only completions. Never let a replayed event
+        // overwrite a failure, even without a paired item.started event.
+        if !id.is_empty()
+            && (self.completed_commands.contains(id)
+                || (!started && self.completed_commands.len() >= 512))
+        {
+            self.incomplete = true;
+            return;
+        }
+        if !started && !id.is_empty() {
+            self.completed_commands.insert(id.to_owned());
+        }
         if started {
             self.paired_commands |= !id.is_empty();
             if self.pending_commands.len() >= 32
@@ -153,6 +180,7 @@ impl Evidence {
         self.reviewing = true;
         self.incomplete |= !self.pending_commands.is_empty();
         self.pending_commands.clear();
+        self.completed_commands.clear();
         self.paired_commands = false;
         self.blocked |= matches!(self.prelude, Prelude::AwaitingTurn);
         self.prelude = Prelude::Start;
@@ -291,6 +319,29 @@ fn retryable_result(item: &Value, output: &str, summary: &TestSummary) -> bool {
             "eperm",
             "enoent",
             "enospc",
+            "econnrefused",
+            "econnreset",
+            "econnaborted",
+            "enotfound",
+            "eai_again",
+            "enetunreach",
+            "ehostunreach",
+            "etimedout",
+            "emfile",
+            "enfile",
+            "enomem",
+            "erofs",
+            "network is unreachable",
+            "name resolution",
+            "name or service not known",
+            "could not connect",
+            "no connection could be made",
+            "connection reset",
+            "no route to host",
+            "too many open files",
+            "cannot allocate memory",
+            "memory allocation failed",
+            "resource temporarily unavailable",
             "no space left",
             "disk full",
             "disk quota",
@@ -492,9 +543,35 @@ fn check_command(raw: &str) -> Option<Check<'_>> {
     };
     let args: Vec<_> = command.split_whitespace().collect();
     let tool = *args.first()?;
+    let script_check = matches!(
+        args.as_slice(),
+        ["npm" | "pnpm" | "yarn" | "bun", "lint" | "typecheck", ..]
+            | [
+                "npm" | "pnpm" | "yarn" | "bun",
+                "run",
+                "lint" | "typecheck",
+                ..
+            ]
+    );
     if args.iter().any(|arg| {
         let value = arg.trim_matches(['\'', '"']);
         let flag = value.split('=').next().unwrap_or(value);
+        // These scripts can legitimately pass in silence. Refuse invocations
+        // which print configuration, list files or ask for a tool version.
+        if script_check
+            && matches!(
+                flag.to_ascii_lowercase().as_str(),
+                "-v" | "--print-config"
+                    | "--inspect-config"
+                    | "--showconfig"
+                    | "--listfilesonly"
+                    | "--init"
+                    | "--all"
+                    | "--env-info"
+            )
+        {
+            return true;
+        }
         matches!(
             flag,
             "--help"
@@ -556,17 +633,7 @@ fn check_command(raw: &str) -> Option<Check<'_>> {
     );
     // A type checker or lint script may legitimately produce no output.
     // Test runners need a positive result, even if they exit successfully.
-    let suite = !matches!(
-        args.as_slice(),
-        ["cargo", "check" | "clippy", ..]
-            | ["npm" | "pnpm" | "yarn" | "bun", "lint" | "typecheck", ..]
-            | [
-                "npm" | "pnpm" | "yarn" | "bun",
-                "run",
-                "lint" | "typecheck",
-                ..
-            ]
-    );
+    let suite = !(script_check || matches!(args.as_slice(), ["cargo", "check" | "clippy", ..]));
     recognized.then_some(Check { command, suite })
 }
 
@@ -580,6 +647,14 @@ mod tests {
         for text in [
             "I need your confirmation before I can continue.",
             "I need permission to update the fixture.",
+            "Please **confirm** before I edit the project.",
+            "I need **your approval** to change this file.",
+            "Please\nconfirm before I continue.",
+            "I need\u{a0}__your__\tpermission to edit.",
+            "Please **con**firm before editing.",
+            "I’m waiting for\nyour approval.",
+            "I need *your permission* for this step.",
+            "Please confirm.\n\nThank you.",
             "Which setting should I use? Let me know.",
             "Please choose one of the two files.",
             "I cannot continue because credentials are missing.",
@@ -598,6 +673,31 @@ mod tests {
         ] {
             assert!(!asks_for_input(text), "{text}");
         }
+    }
+
+    #[test]
+    fn command_ids_may_repeat_in_a_new_turn_but_not_in_a_replayed_completion() {
+        let with_id = |id: &str, output: &str, code: i32| {
+            let mut item = check("pytest", output, code);
+            item["item"]["id"] = json!(id);
+            item
+        };
+        for new_turn in [false, true] {
+            let mut evidence = Evidence::default();
+            evidence.begin_review();
+            evidence.observe(Agent::Codex, &mut with_id("cmd", "1 failed", 1));
+            if new_turn {
+                evidence.begin_review();
+            }
+            evidence.observe(Agent::Codex, &mut with_id("cmd", "1 passed", 0));
+            evidence.observe(Agent::Codex, &mut report());
+            assert_eq!(evidence.passed(), new_turn);
+        }
+        let mut evidence = Evidence::default();
+        evidence.begin_review();
+        evidence.observe(Agent::Codex, &mut with_id("cmd", "1 passed", 0));
+        evidence.observe(Agent::Codex, &mut with_id("cmd", "1 failed", 1));
+        assert!(!evidence.retryable_failure());
     }
 
     #[test]
@@ -644,6 +744,15 @@ mod tests {
         for command in [
             "pytest -V",
             "make test -n",
+            "npm run lint -- -v",
+            "yarn lint -- --print-config 'src/main.ts'",
+            "pnpm run lint -- '--print-config=src/main.ts'",
+            "bun run lint -- --inspect-config",
+            "npm run typecheck -- --showConfig",
+            "npm run typecheck -- --listFilesOnly",
+            "pnpm typecheck -- --listfilesonly=true",
+            "yarn typecheck -v",
+            "pnpm run typecheck -- --init",
             "make test --just-print",
             "mvn test -DskipTests",
             "mvn test '-Dmaven.test.skip=true'",
@@ -706,6 +815,30 @@ mod tests {
             ("cargo test", "error[E0463]: Can't find crate for test"),
             ("pytest", "disk full\n1 failed"),
             ("npm test", "1 failed\nError: ENOSPC"),
+            (
+                "node --test",
+                "Error: connect ECONNREFUSED 127.0.0.1:5432\n# tests 1\n# fail 1\n# cancelled 0",
+            ),
+            (
+                "pytest",
+                "OSError: [Errno 24] Too many open files\n1 failed",
+            ),
+            ("pytest", "Cannot allocate memory\n1 failed"),
+            ("pytest", "Temporary failure in name resolution\n1 failed"),
+            (
+                "npm run typecheck",
+                "error TS2688: EMFILE: too many open files",
+            ),
+            (
+                "node --test",
+                "Error: getaddrinfo ENOTFOUND registry.npmjs.org\n# fail 1",
+            ),
+            (
+                "pytest",
+                "1 failed\nOSError: [WinError 10061] No connection could be made",
+            ),
+            ("cargo test", "error[E0554]: Network is unreachable"),
+            ("npm test", "1 failed\ngetaddrinfo EAI_AGAIN"),
         ] {
             let mut evidence = Evidence::default();
             evidence.begin_review();
