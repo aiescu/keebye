@@ -333,7 +333,7 @@ struct AppRecorder {
     app: AppHandle,
     utterance: Rc<Utterance>,
     ring: Arc<Mutex<RingBuffer>>,
-    level_tx: Sender<f32>,
+    level_tx: mpsc::SyncSender<f32>,
     /// Gates ring accumulation; shared with the capture pipe and the hotkey
     /// tap, which marks the release on it.
     gate: Arc<MicGate>,
@@ -2423,7 +2423,7 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
     let admission = Arc::new(Admission::default());
     let phase = Arc::new(Mutex::new(PipelineSnapshot::plain("loading")));
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerMsg>();
-    let (level_tx, level_rx) = mpsc::channel::<f32>();
+    let (level_tx, level_rx) = audio::level_channel();
 
     // Local dictation-history DB. A failure to open is non-fatal: history is
     // simply unavailable and dictation keeps working. Encryption (default on) is
@@ -2612,7 +2612,7 @@ fn spawn_session_worker(
     settings: Arc<Mutex<Settings>>,
     ring: Arc<Mutex<RingBuffer>>,
     mic_gate: Arc<MicGate>,
-    level_tx: Sender<f32>,
+    level_tx: mpsc::SyncSender<f32>,
     cmd_rx: Receiver<WorkerMsg>,
     history: Option<Arc<Db>>,
     admission: Arc<Admission>,

@@ -378,7 +378,7 @@ impl Drop for CaptureHandle {
 /// docs for the threading model.
 pub fn start_capture(
     ring: Arc<Mutex<RingBuffer>>,
-    level_tx: Sender<f32>,
+    level_tx: mpsc::SyncSender<f32>,
     gate: Arc<MicGate>,
 ) -> Result<CaptureHandle> {
     let stop = Arc::new(AtomicBool::new(false));
@@ -415,7 +415,7 @@ pub fn start_capture(
 /// Owns the cpal stream for the session's lifetime, rebuilding it on hot-swap.
 fn audio_thread(
     ring: Arc<Mutex<RingBuffer>>,
-    level_tx: Sender<f32>,
+    level_tx: mpsc::SyncSender<f32>,
     gate: Arc<MicGate>,
     stop: Arc<AtomicBool>,
     ready_tx: Sender<Result<(), String>>,
@@ -543,7 +543,7 @@ fn audio_thread(
 fn build_stream(
     host: &cpal::Host,
     ring: &Arc<Mutex<RingBuffer>>,
-    level_tx: &Sender<f32>,
+    level_tx: &mpsc::SyncSender<f32>,
     gate: &Arc<MicGate>,
     rebuild: &Arc<AtomicBool>,
 ) -> Result<(Stream, Signature)> {
@@ -603,6 +603,12 @@ fn build_stream(
     Ok((stream, signature))
 }
 
+/// The meter is visual feedback only. Keep at most one level queued if the
+/// UI stalls. The audio callback may skip a level but must never wait for it.
+pub fn level_channel() -> (mpsc::SyncSender<f32>, mpsc::Receiver<f32>) {
+    mpsc::sync_channel(1)
+}
+
 /// Per-stream capture pipeline: interleaved device samples → mono f32 →
 /// fixed-chunk `rubato` resample → 16 kHz `i16` into the ring + throttled RMS.
 struct Pipe {
@@ -616,7 +622,7 @@ struct Pipe {
     in_buf: Vec<f32>,
     channels: usize,
     ring: Arc<Mutex<RingBuffer>>,
-    level_tx: Sender<f32>,
+    level_tx: mpsc::SyncSender<f32>,
     last_level: Instant,
     loss_events: Arc<AtomicU64>,
     /// Samples accumulate into `ring` (and levels emit) only while this
@@ -636,7 +642,7 @@ impl Pipe {
         sample_rate: usize,
         channels: usize,
         ring: Arc<Mutex<RingBuffer>>,
-        level_tx: Sender<f32>,
+        level_tx: mpsc::SyncSender<f32>,
         gate: Arc<MicGate>,
     ) -> Result<Self> {
         let resampler = FftFixedIn::<f32>::new(sample_rate, TARGET_RATE, CHUNK_IN, 1, 1)
@@ -788,7 +794,7 @@ impl Pipe {
             // What the gate hears decides whether a release gets a tail.
             self.gate.heard(clock_ms(), level);
             if self.last_level.elapsed() >= LEVEL_INTERVAL {
-                let _ = self.level_tx.send(level);
+                let _ = self.level_tx.try_send(level);
                 self.last_level = Instant::now();
             }
         }
@@ -813,7 +819,7 @@ mod tests {
         for rate in [8_000, 16_000, 44_100, 48_000, 96_000] {
             let ring = Arc::new(Mutex::new(RingBuffer::new(80_000)));
             let gate = Arc::new(MicGate::new());
-            let (tx, _rx) = mpsc::channel();
+            let (tx, _rx) = level_channel();
             let mut pipe = Pipe::new(rate, 2, ring.clone(), tx, gate.clone()).unwrap();
             let capacity = pipe.preroll.capacity();
             let mut reference = FftFixedIn::<f32>::new(rate, TARGET_RATE, CHUNK_IN, 1, 1).unwrap();
@@ -852,11 +858,36 @@ mod tests {
     }
 
     #[test]
+    fn paused_meter_drops_stale_levels_without_losing_audio_and_can_resume() {
+        let ring = Arc::new(Mutex::new(RingBuffer::new(32_000)));
+        let gate = Arc::new(MicGate::new());
+        let (tx, rx) = level_channel();
+        let mut pipe = Pipe::new(16_000, 1, ring.clone(), tx, gate.clone()).unwrap();
+        assert!(gate.open());
+
+        // The meter thread can stall while a window is suspended.
+        for _ in 0..100 {
+            pipe.last_level = Instant::now() - LEVEL_INTERVAL;
+            pipe.emit(&[0.25; 160]);
+        }
+        assert_eq!(rx.try_iter().count(), 1);
+        assert_eq!(ring.lock().unwrap().drain_all().len(), 16_000);
+
+        pipe.last_level = Instant::now() - LEVEL_INTERVAL;
+        pipe.emit(&[0.5; 160]);
+        assert!((rx.try_recv().unwrap() - 0.5).abs() < 0.01);
+        drop(rx);
+        pipe.last_level = Instant::now() - LEVEL_INTERVAL;
+        pipe.emit(&[0.125; 160]);
+        assert_eq!(ring.lock().unwrap().drain_all().len(), 320);
+    }
+
+    #[test]
     fn late_open_discards_buffered_and_partial_audio_before_the_next_press() {
         for fresh in [false, true] {
             let ring = Arc::new(Mutex::new(RingBuffer::new(32000)));
             let gate = Arc::new(MicGate::new());
-            let (tx, _rx) = mpsc::channel();
+            let (tx, _rx) = level_channel();
             let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
             pipe.feed_f32(&vec![0.1; PREROLL_SAMPLES]);
             if fresh {
@@ -891,7 +922,7 @@ mod tests {
             let record = |warm: bool| {
                 let ring = Arc::new(Mutex::new(RingBuffer::new(32000)));
                 let gate = Arc::new(MicGate::new());
-                let (tx, _rx) = mpsc::channel();
+                let (tx, _rx) = level_channel();
                 let mut pipe = Pipe::new(rate, 1, ring.clone(), tx, gate.clone()).unwrap();
                 if warm {
                     // A half-second of local audio plus an unfinished packet.
@@ -919,7 +950,7 @@ mod tests {
     fn fresh_gesture_rejects_an_old_callback_even_across_a_rapid_reopen() {
         let ring = Arc::new(Mutex::new(RingBuffer::new(32000)));
         let gate = Arc::new(MicGate::new());
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = level_channel();
         let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
         gate.open();
         pipe.feed_f32(&vec![0.9; CHUNK_IN * 3]);
@@ -940,7 +971,7 @@ mod tests {
     fn pipe_preroll_counts_actual_pcm_and_contention_invalidates_measurement() {
         let ring = Arc::new(Mutex::new(RingBuffer::new(32000)));
         let gate = Arc::new(MicGate::new());
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = level_channel();
         let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
         pipe.emit(&vec![0.1; 4000]); // only 250 ms exists, not the maximum 500 ms
         gate.open();
@@ -1111,7 +1142,7 @@ mod tests {
         use keebye_core::tail::{Plan, TAIL_MS};
         let ring = Arc::new(Mutex::new(RingBuffer::new(160_000)));
         let gate = Arc::new(MicGate::new());
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = level_channel();
         let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
         gate.open();
         pipe.emit(&vec![0.1; 16000]); // a second of speech, key still down
@@ -1135,7 +1166,7 @@ mod tests {
         use keebye_core::tail::{Plan, QUIET_BEFORE_MS};
         let ring = Arc::new(Mutex::new(RingBuffer::new(160_000)));
         let gate = Arc::new(MicGate::new());
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = level_channel();
         let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
         gate.open();
         pipe.emit(&vec![0.1; 16000]); // speech
