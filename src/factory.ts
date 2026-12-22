@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { copyText, confirmCopied } from "./copy";
 import { factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
-import { conflictingKeys, desktopNote, destinations, isDestination, quickPair, shortcutOrder, type Destination } from "./factory-route";
+import { conflictingKeys, desktopNote, destinations, draftGesture, isDestination, quickPair, shortcutOrder, type Destination } from "./factory-route";
 import type { Settings } from "./settings-types";
 
 type Apply = (mutate: (s: Settings) => void) => Promise<boolean>;
@@ -341,7 +341,8 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     el("desktop-paste").textContent = "Paste in " + name;
     el("desktop-note").textContent = desktop ? desktopNote(dest) : "";
     el("draft-output").textContent = on && usable ? name : "Preview";
-    el("start-shortcut-label").textContent = usable ? "Hold in order" : "Choose two keys";
+    const tap = next.dictation_mode === "tap";
+    el("start-shortcut-label").textContent = !usable ? "Choose two keys" : tap ? "Hold, then tap" : "Hold in order";
     const keys = el("start-shortcut");
     keys.hidden = !usable;
     keys.parentElement!.dataset.active = String(on && usable);
@@ -350,13 +351,14 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       : !usable ? "Choose different keys for dictation and the Factory modifier."
       : !on ? `Turn on Factory and hold ${shortcutOrder(next)}. Your regular dictation key stays the same.`
       : (isWindows() && next.hotkey === "RightOption") ? "Right Alt can conflict with AltGr. Right Ctrl works on more keyboards."
-      : `Hold ${shortcutOrder(next)} and speak. Release to ` + (desktop ? "paste your draft." : "review the task.");
+      : tap ? draftGesture(next) + (desktop ? " Review the draft before sending." : " Review the task before starting.")
+      : draftGesture(next) + (desktop ? " Release to paste your draft." : " Release to review the task.");
     const warning = next.stt_engine === "cloud" ? " Cloud dictation sends audio online." : "";
     el("start-shortcut-note").textContent = note + warning;
     const quick = el<HTMLButtonElement>("draft-quick");
     quick.hidden = next.hotkey === quickPair.hotkey && next.factory_modifier === quickPair.factory_modifier;
     quick.textContent = "Use " + factoryShortcut(quickPair);
-    quick.title = `Set ${formatHotkey(quickPair)} for dictation. For Factory, hold ${shortcutOrder(quickPair)}.`;
+    quick.title = `Set ${formatHotkey(quickPair)} for dictation. For Factory, hold ${shortcutOrder({ ...quickPair, dictation_mode: next.dictation_mode })}.`;
     quick.setAttribute("aria-label", quick.title);
     if (!quick.hidden && next.hotkey !== quickPair.hotkey) quick.textContent = "Set " + formatHotkey(quickPair) + " for speech and " + factoryShortcut(quickPair) + " for drafts";
     el<HTMLSelectElement>("factory-modifier").value = next.factory_modifier;

@@ -21,11 +21,14 @@ export function shortcutOrder(settings: Shortcut): string {
   return factoryKeys(settings).filter(Boolean).map(spokenKey).join(settings.dictation_mode === "tap" ? ", then tap " : ", then ");
 }
 
-export function draftGesture(settings: Shortcut): string {
-  const start = `Hold ${shortcutOrder(settings)} and speak.`;
+export function tapStopHint(settings: Shortcut): string {
   // The destination is latched at key-down. Only the dictation key needs
   // to be tapped a second time to stop a tap-mode recording.
-  return settings.dictation_mode === "tap" ? start + ` Tap ${spokenKey(factoryKeys(settings)[1])} again to finish.` : start;
+  return settings.dictation_mode === "tap" ? ` Tap ${spokenKey(factoryKeys(settings)[1])} again to finish.` : "";
+}
+
+export function draftGesture(settings: Shortcut): string {
+  return `Hold ${shortcutOrder(settings)} and speak.` + tapStopHint(settings);
 }
 
 export function conflictingKeys({ hotkey, factory_modifier: modifier }: Pick<Settings, "hotkey" | "factory_modifier">): boolean {

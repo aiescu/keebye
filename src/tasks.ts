@@ -22,7 +22,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
 import { factoryKeys, isWindows } from "./custom-hotkey";
-import { conflictingKeys, shortcutOrder } from "./factory-route";
+import { conflictingKeys, shortcutOrder, tapStopHint } from "./factory-route";
 import { uiError } from "./ui-error";
 import { AGENT_NAMES as SHARED_AGENT_NAMES, FACTORY_AGENTS, supportedTargets } from "./targets";
 
@@ -444,11 +444,12 @@ export function createTasks(apply: Apply) {
     if (!keys || !text || !settings) return;
     if (usable) {
       const [modifier, hotkey] = factoryKeys(settings);
-      keys.replaceChildren(make("kbd", "", modifier), make("span", "plus", "+"), make("kbd", "", hotkey));
+      const join = settings.dictation_mode === "tap" ? "then tap" : "+";
+      keys.replaceChildren(make("kbd", "", modifier), make("span", "plus", join), make("kbd", "", hotkey));
       keys.setAttribute("aria-label", shortcutOrder(settings));
-      text.replaceChildren("Hold ", keys, " and say a task.");
+      text.replaceChildren("Hold ", keys, " and say a task.", tapStopHint(settings));
     } else {
-      text.replaceChildren(!settings.factory_target ? "Turn on Factory, then hold your keys and describe the task."
+      text.replaceChildren(!settings.factory_target ? "Turn on Factory, then use your shortcut to describe the task."
         : "Type a task above. Speaking one needs a preset hotkey.");
     }
     el("talk-help-commands").hidden = !(settings.voice_commands ?? false);

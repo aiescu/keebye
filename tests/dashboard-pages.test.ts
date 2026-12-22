@@ -710,6 +710,56 @@ test("a signing-out user never sees drafts from a slow recovery response", async
   expect(el("draft-recovery").hidden).toBe(true);
 });
 
+test.each(["claude", "chatgpt", "tasks"] as const)("the %s shortcut follows Tap and Hold across Home, Factory and Settings", async destination => {
+  backend.factory_destination = destination;
+  backend.factory_modifier = "RightOption";
+  backend.dictation_mode = "tap";
+  replies.auth_get_state = () => auth("pro", PRO);
+  await boot();
+  const stop = "Tap Right Command again";
+  const tap = /Right Option.*then tap Right Command/;
+  expect(el("home-factory-keys").getAttribute("aria-label")).toMatch(tap);
+  expect(el("home-talk-text").textContent).toContain("Hold the first key");
+  expect(el("home-talk-text").textContent).toContain(stop);
+  expect(el("start-shortcut-label").textContent).toMatch(/tap/i);
+  expect(el("start-shortcut").getAttribute("aria-label")).toMatch(tap);
+  for (const id of ["start-shortcut-note", "factory-shortcut"]) {
+    expect(el(id).textContent).toMatch(tap);
+    expect(el(id).textContent).toContain(stop);
+    expect(el(id).textContent).not.toContain("Release");
+    expect(el(id).textContent).toMatch(destination === "tasks" ? /review.*task/i : /draft/i);
+  }
+  if (destination === "tasks") {
+    expect(el("talk-help-hold-text").textContent).toContain(stop);
+    expect(el("talk-help-keys").getAttribute("aria-label")).toMatch(tap);
+  }
+  expect(calls("set_settings")).toHaveLength(0);
+  const mode = el("dictation-mode");
+  mode.value = "hold";
+  mode.dispatchEvent(new Event("change"));
+  await settle();
+  expect(backend.dictation_mode).toBe("hold");
+  expect(backend.factory_destination).toBe(destination);
+  expect(el("start-shortcut-label").textContent).toMatch(/hold/i);
+  expect(el("start-shortcut-note").textContent).toMatch(destination === "tasks" ? /Release to review/ : /Release to paste/);
+  for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut", "talk-help-hold-text"]) {
+    expect(el(id).textContent).not.toContain(stop);
+  }
+  expect(calls("tasks_start")).toHaveLength(0);
+  expect(calls("factory_paste")).toHaveLength(0);
+});
+
+test("the pending Windows shortcut describes its actual tap key before activation", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  backend.factory_target = false;
+  backend.dictation_mode = "tap";
+  await boot();
+  expect(el("draft-quick").getAttribute("aria-label")).toMatch(/Right Shift.*then tap Right Ctrl/);
+  expect(el("start-shortcut-note").textContent).toContain("Turn on Factory");
+  expect(el("talk-help-hold-text").textContent).not.toContain("hold your keys");
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
 test("changing destination or choosing the quick pair leaves drafts off until enabled", async () => {
   backend.factory_target = false;
   await boot();

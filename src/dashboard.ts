@@ -1,6 +1,6 @@
 import { correctionButton } from "./correction";
 import { appName } from "./app-name";
-import { conflictingKeys, destinations, isDestination, shortcutOrder } from "./factory-route";
+import { conflictingKeys, destinations, isDestination, shortcutOrder, tapStopHint } from "./factory-route";
 import { factoryKeys, formatHotkey, isWindows } from "./custom-hotkey";
 import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
@@ -111,9 +111,9 @@ function renderTalkHint(settings: Settings | null): void {
     const then = document.createElement("span"); then.className = "plus"; then.textContent = "then";
     keys.replaceChildren(kbd(modifier), then, kbd(hotkey));
     keys.setAttribute("aria-label", shortcutOrder(settings));
-    text.replaceChildren("Hold ", keys, dest === "tasks"
-      ? " and describe the task. Review it before you press Start."
-      : " and speak. Check the draft in " + target + " before sending.");
+    text.replaceChildren(keys, document.createElement("br"),
+      settings.dictation_mode === "tap" ? "Hold the first key and tap the second to speak." : "Hold both keys in order and speak.",
+      tapStopHint(settings), dest === "tasks" ? " Review before starting." : " Review before sending.");
   } else {
     text.replaceChildren(settings && !settings.factory_target
       ? "Choose ChatGPT, Claude or a coding task and turn on the Factory shortcut."
