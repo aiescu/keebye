@@ -987,11 +987,47 @@ fn starts_with_extension(rest: &[String]) -> bool {
 /// copies an editor leaves. Before a slash, and as the place that "mv star
 /// tilde" moves to, it is the home folder.
 fn ends_in_tilde(command: &str, rest: &[String]) -> bool {
-    let place = matches!(command, "cp" | "ln" | "mv") && word_ends(rest);
-    !place
+    !is_place(command, rest)
         && rest
             .first()
             .is_none_or(|w| w != "slash" && !w.starts_with('/'))
+}
+
+/// Whether the word before `rest` is the place that `command` moves or copies
+/// to: the last one, which no hyphen goes on with.
+fn is_place(command: &str, rest: &[String]) -> bool {
+    let hyphen = match rest {
+        [dash, next, ..] if matches!(dash.as_str(), "dash" | "minus" | "-") => {
+            !spoken_dash(next) && !late_option(command, &rest[1..])
+        }
+        [word, ..] => typed_hyphen(command, word),
+        _ => false,
+    };
+    matches!(command, "cp" | "ln" | "mv" | "rsync" | "scp") && word_ends(rest) && !hyphen
+}
+
+/// Whether the dash of `word` is a hyphen that the model typed apart from the
+/// name before it, as in "app -2", and not an option of `command`.
+fn typed_hyphen(command: &str, word: &str) -> bool {
+    word.strip_prefix('-').is_some_and(|word| {
+        word.starts_with(char::is_alphanumeric)
+            && !option_letters(word)
+            && !late_option(command, &[word.to_string()])
+    })
+}
+
+/// Whether a path that the model typed with its slash goes on with the last
+/// word of `command`: "dollar home /old" is `$HOME/old`, and "dist /old" is
+/// `dist/old` where that is a name to act on or to write into. `rest` is what
+/// was said after it.
+fn typed_path_goes_on(command: &[String], named: bool, rest: &[String]) -> bool {
+    let Some((last, before)) = command.split_last() else {
+        return false;
+    };
+    let variable = last.starts_with('$') && !last.contains('/');
+    let another = before.iter().skip(1).any(|t| !t.starts_with('-'));
+    let written = before.last().is_some_and(|t| t.ends_with('>'));
+    (named || variable || written) && (!is_place(&command[0], rest) || variable && another)
 }
 
 /// Whether `rest`, said after a name and a dash, is an option of `command`:
@@ -1016,6 +1052,7 @@ fn late_option(command: &str, rest: &[String]) -> bool {
             "slash" | "star" | "asterisk" | "underscore" => false,
             "dot" => !starts_with_extension(&rest[1..]),
             "tilde" => !ends_in_tilde(command, &rest[2..]),
+            w if w.starts_with(['/', '*']) => false,
             w if dash(w) => dash(word(2)) || late_option(command, &rest[2..]),
             _ => true,
         }
@@ -1267,11 +1304,6 @@ pub fn spoken_shell(text: &str) -> String {
     let mut last_name = false;
     let mut i = 0;
     while i < words.len() {
-        let w = words[i].to_ascii_lowercase();
-        let next = words.get(i + 1).map(|n| n.to_ascii_lowercase());
-        let two = |a: &str, b: &str| w == a && next.as_deref() == Some(b);
-        let greater = |n: usize| matches!(&lower[n..], [a, b, ..] if a == "greater" && b == "than");
-
         // A new command starts at the beginning, after a separator or "sudo",
         // and after a sentence the model ended.
         if out
@@ -1281,6 +1313,20 @@ pub fn spoken_shell(text: &str) -> String {
             command = out.len();
         }
         let acts = command + acting(&out[command..]);
+        let program = out.get(acts).map_or("", String::as_str);
+        let files = FILE_COMMANDS.contains(&program);
+        // Where files are touched, a symbol the model typed is the word that
+        // was said: "rm logs *" is "rm logs star".
+        let w = match words[i].as_str() {
+            "/" if glue_next || files && !is_place(program, &lower[i + 1..]) => "slash".into(),
+            "*" if files => "star".into(),
+            "~" if files => "tilde".into(),
+            "-" if files => "dash".into(),
+            word => word.to_ascii_lowercase(),
+        };
+        let next = words.get(i + 1).map(|n| n.to_ascii_lowercase());
+        let two = |a: &str, b: &str| w == a && next.as_deref() == Some(b);
+        let greater = |n: usize| matches!(&lower[n..], [a, b, ..] if a == "greater" && b == "than");
         // The words so far end in a name the command acts on.
         let named = !starts_argument(&out[acts..], acts == 0)
             && match &out[acts..] {
@@ -1350,6 +1396,8 @@ pub fn spoken_shell(text: &str) -> String {
             let word = after_dash.first().map_or("", String::as_str);
             let joined = joins_option(&out[out.len() - 1], word);
             ("-".into(), 1, dash_glue(joined))
+        } else if named && typed_hyphen(program, &w) {
+            (words[i].clone(), 1, Glue::Previous)
         } else if w == "dash" || w == "minus" {
             // Right after it, "ssh prod rm dash rf" is an option and "git
             // checkout rm dash old" a name.
@@ -1381,7 +1429,7 @@ pub fn spoken_shell(text: &str) -> String {
             }
         } else if w == "semicolon" {
             (";".into(), 1, Glue::None)
-        } else if w == "star" || w == "asterisk" {
+        } else if w == "star" || w == "asterisk" || files && w.starts_with('*') {
             // "rm build star" is `build*`, "dist/ star" is `dist/*`, "star
             // star" is `**` and "star .log" is `*.log`. On its own the star
             // would take every file there is, so only "notes dot txt star dot
@@ -1390,17 +1438,19 @@ pub fn spoken_shell(text: &str) -> String {
                 w.strip_prefix('.')
                     .is_some_and(|w| w.starts_with(char::is_alphanumeric))
             });
-            let again = i > 0 && matches!(lower[i - 1].as_str(), "star" | "asterisk");
+            let typed = w.starts_with('*');
+            let again = i > 0 && matches!(lower[i - 1].as_str(), "star" | "asterisk" | "*");
             let joined = match &out[acts..] {
                 [.., last] if again && last.ends_with('*') => true,
                 [_, .., last] if !last.starts_with('-') && last != "/" => {
-                    let another = extension || starts_with_extension(&lower[i + 1..]);
+                    let another =
+                        extension || w.starts_with("*.") || starts_with_extension(&lower[i + 1..]);
                     last.ends_with(['/', '-']) || named && !(another && has_extension(last))
                 }
                 _ => false,
             };
             (
-                "*".into(),
+                if typed { words[i].clone() } else { "*".into() },
                 1,
                 match (joined, extension) {
                     (true, true) => Glue::Both,
@@ -1414,7 +1464,11 @@ pub fn spoken_shell(text: &str) -> String {
             (
                 "~".into(),
                 1,
-                if copy { Glue::Previous } else { Glue::Next },
+                match copy {
+                    true => Glue::Previous,
+                    false if word_ends(&lower[i + 1..]) => Glue::None,
+                    false => Glue::Next,
+                },
             )
         } else if w == "dollar" {
             // "dollar sign home" too, but "echo dollar sign underscore in".
@@ -1430,6 +1484,13 @@ pub fn spoken_shell(text: &str) -> String {
             && out.last().is_some_and(|t| t.rfind("${") > t.rfind('}'))
         {
             ("}".into(), curly_bracket(&lower[i..]), Glue::Previous)
+        } else if w.starts_with('/') && typed_path_goes_on(&out[acts..], named, &lower[i + 1..]) {
+            let alone = w == "/";
+            (
+                words[i].clone(),
+                1,
+                if alone { Glue::Both } else { Glue::Previous },
+            )
         } else if w == "slash" {
             (
                 "/".into(),
@@ -1531,7 +1592,16 @@ pub fn spoken_shell(text: &str) -> String {
             } else {
                 words[i].clone()
             };
-            (word, 1, Glue::None)
+            // The model typed the slash: "rm dash rf ./ build".
+            let open = word.ends_with('/')
+                && !closes[i]
+                && matches!(
+                    program,
+                    "chmod" | "chown" | "clean" | "restore" | "rm" | "rmdir" | "trash"
+                )
+                && !word_ends(&lower[i + 1..])
+                && lower[i + 1].starts_with(char::is_alphanumeric);
+            (word, 1, if open { Glue::Next } else { Glue::None })
         };
 
         // An operator is no part of a name: "cd src slash and and ls".
@@ -2505,6 +2575,56 @@ mod tests {
             // Any other command may be spoken with pauses.
             ("Npm run. Build.", "npm run build"),
             ("Cp a dot txt. B dot txt.", "cp a.txt b.txt"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn a_symbol_the_model_typed_goes_on_with_the_name() {
+        for (spoken, command) in [
+            ("rm dash rf dollar home /old", "rm -rf $HOME/old"),
+            ("rm -rf ${HOME} /old", "rm -rf ${HOME}/old"),
+            (
+                "find dollar home /old dash delete",
+                "find $HOME/old -delete",
+            ),
+            ("mv dollar home /old /tmp", "mv $HOME/old /tmp"),
+            ("mv src /app dash 2 backup", "mv src/app-2 backup"),
+            ("mv src /app -2 backup", "mv src/app-2 backup"),
+            ("rm app dash r /logs", "rm app-r/logs"),
+            ("echo hello greater than logs /app", "echo hello > logs/app"),
+            (
+                "mv dollar home /old dollar home /new",
+                "mv $HOME/old $HOME/new",
+            ),
+            ("chown dash capital r me ~ /code", "chown -R me ~/code"),
+            ("rm -rf . /build", "rm -rf ./build"),
+            ("rm -rf ./ build", "rm -rf ./build"),
+            ("rm dash rf tilde / code", "rm -rf ~/code"),
+            ("sudo rm -rf / var / www", "sudo rm -rf /var/www"),
+            ("rm dash rf dist /old", "rm -rf dist/old"),
+            ("rm dash rf dist / star", "rm -rf dist/*"),
+            ("rm dash rf logs *", "rm -rf logs*"),
+            ("rm * .log", "rm *.log"),
+            ("rm -rf build ~", "rm -rf build~"),
+            ("rm dash rf app - old", "rm -rf app-old"),
+            ("rm dash rf app -2", "rm -rf app-2"),
+            // A name, a place or an option of its own.
+            ("rm -rf /", "rm -rf /"),
+            ("rm -rf dist ./old ~/old", "rm -rf dist ./old ~/old"),
+            ("rm notes.txt *.log", "rm notes.txt *.log"),
+            ("rm build -rf", "rm build -rf"),
+            ("rm dist/ -rf", "rm dist/ -rf"),
+            ("mv ./a.txt /tmp", "mv ./a.txt /tmp"),
+            ("mv a.txt b.txt /tmp", "mv a.txt b.txt /tmp"),
+            ("mv a.txt /tmp dash f", "mv a.txt /tmp -f"),
+            ("mv a.txt ~", "mv a.txt ~"),
+            ("cp dollar file /tmp", "cp $FILE /tmp"),
+            ("cp -r . /backup", "cp -r . /backup"),
+            ("cp -r src/ backup", "cp -r src/ backup"),
+            ("chmod 755 /srv", "chmod 755 /srv"),
+            ("grep -r foo /etc", "grep -r foo /etc"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
