@@ -14,7 +14,10 @@ use std::{
 use crate::model_hash;
 use anyhow::{ensure, Context, Result};
 use ort::{
-    session::{builder::GraphOptimizationLevel, Session, SessionInputValue},
+    session::{
+        builder::{GraphOptimizationLevel, SessionBuilder},
+        Session, SessionInputValue,
+    },
     value::{Tensor, TensorRef},
 };
 use serde::Deserialize;
@@ -108,14 +111,33 @@ impl Graph {
     }
 
     fn open(bytes: &[u8]) -> ort::Result<Session> {
-        let builder = Session::builder()?
-            .with_optimization_level(GraphOptimizationLevel::Level3)?
-            .with_parallel_execution(false)?;
-        #[cfg(target_arch = "x86_64")]
-        let builder = builder.with_config_entry("session.x64quantprecision", "1")?;
-        let mut builder = builder;
-        builder.commit_from_memory(bytes)
+        quantized(false)?.commit_from_memory(bytes)
     }
+}
+
+/// Settings for every int8 graph here. U8 × S8 products can saturate on x64
+/// without VNNI, and the December model then writes no text at all. ORT
+/// checks the processor and uses U8 × U8 only where that can happen.
+fn quantized(parallel: bool) -> ort::Result<SessionBuilder> {
+    let mut builder = Session::builder()?
+        .with_optimization_level(GraphOptimizationLevel::Level3)?
+        .with_parallel_execution(parallel)?;
+    if cfg!(target_arch = "x86_64") {
+        builder = builder.with_config_entry("session.x64quantprecision", "1")?;
+    }
+    Ok(builder)
+}
+
+/// Open an int8 graph that is used as shipped. On x64 this is what
+/// `create_session` does, plus the precision above. Elsewhere it is
+/// `create_session` itself.
+fn open_quantized(path: &Path) -> ort::Result<Session> {
+    if !cfg!(target_arch = "x86_64") {
+        return create_session(path);
+    }
+    quantized(true)?
+        .with_execution_providers([ort::ep::CPU::default().build()])?
+        .commit_from_file(path)
 }
 
 /// The original graph stores ten hidden-state slices. The newer ONNX
@@ -155,7 +177,7 @@ impl Decoder {
             "Different Canary vocabulary"
         );
         let mel = create_session(&dir.join("nemo128.onnx"))?;
-        let encoder = create_session(&resolve_model_path(
+        let encoder = open_quantized(&resolve_model_path(
             dir,
             "encoder-model",
             &Quantization::Int8,
@@ -166,7 +188,7 @@ impl Decoder {
             Some(Ok((cross, step))) => (Some(cross), step),
             _ => (
                 None,
-                create_session(&resolve_model_path(
+                open_quantized(&resolve_model_path(
                     dir,
                     "decoder-model",
                     &Quantization::Int8,
@@ -389,6 +411,65 @@ mod tests {
         graph.length = 5;
         graph.pieces[0] = Piece::Copy(2, 0);
         assert!(graph.assemble(&mut io::Cursor::new(b"abcdef")).is_err());
+    }
+
+    /// One product of 32 loud samples and 32 large weights: the smallest
+    /// graph on which saturating arithmetic gives a different answer.
+    fn loud_product() -> Vec<u8> {
+        // Protobuf by hand. Every part is shorter than 128 bytes.
+        fn part(field: u8, value: &[u8]) -> Vec<u8> {
+            [&[field << 3 | 2, value.len() as u8], value].concat()
+        }
+        fn tensor(name: &[u8], kind: u8, width: u8) -> Vec<u8> {
+            let shape = [part(1, &[8, 1]), part(1, &[8, width])].concat();
+            let kind = [vec![8, kind], part(2, &shape)].concat();
+            [part(1, name), part(2, &part(1, &kind))].concat()
+        }
+        const U8: u8 = 2;
+        const I8: u8 = 3;
+        const I32: u8 = 6;
+        let node = [
+            part(1, b"a"),
+            part(1, b"b"),
+            part(2, b"y"),
+            part(4, b"MatMulInteger"),
+        ];
+        let weights = [
+            vec![8, 32, 8, 1, 16, I8],
+            part(8, b"b"),
+            part(9, &[127; 32]),
+        ];
+        let graph = [
+            part(1, &node.concat()),
+            part(2, b"g"),
+            part(5, &weights.concat()),
+            part(11, &tensor(b"a", U8, 32)),
+            part(12, &tensor(b"y", I32, 1)),
+        ];
+        // IR version 8 and operator set 13.
+        [vec![8, 8], part(8, &[16, 13]), part(7, &graph.concat())].concat()
+    }
+
+    #[test]
+    fn loud_products_are_exact_whichever_way_a_graph_is_opened() -> Result<()> {
+        let graph = loud_product();
+        let path = std::env::temp_dir().join(format!("keebye-{}.onnx", uuid::Uuid::new_v4()));
+        std::fs::write(&path, &graph)?;
+        let multiply = |session: ort::Result<Session>| -> Result<i32> {
+            let loud = Tensor::from_array(([1, 32], vec![255_u8; 32]))?;
+            let mut session = session?;
+            let product = session.run(ort::inputs![loud])?;
+            Ok(product[0].try_extract_tensor::<i32>()?.1[0])
+        };
+        let products = [
+            multiply(Graph::open(&graph)),
+            multiply(open_quantized(&path)),
+        ];
+        std::fs::remove_file(&path)?;
+        for product in products {
+            assert_eq!(product?, 32 * 255 * 127);
+        }
+        Ok(())
     }
 
     #[test]
