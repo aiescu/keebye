@@ -625,6 +625,23 @@ test('the Factory row comes before the list, which can be long', async () => {
   expect(row.compareDocumentPosition(el('home-recent')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+test('an overdue Pro check is named on Home instead of a coding task that would be refused', async () => {
+  const home = await boot();
+  const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'tasks', factory_target: true };
+  const row = () => [el('home-talk-title').textContent, el('home-talk-text').textContent];
+  home.renderHomeSettings(prefs, false);
+  home.renderHomeAccount({ ...signedIn, plan_label: 'Pro · verification needed', premium_verification_required: true });
+  expect(row()).toEqual(['Draft by voice', 'Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude in Factory.']);
+  // Drafts for ChatGPT and Claude need no Pro, so nothing else is promised and they still work.
+  home.renderHomeSettings({ ...prefs, factory_target: false }, false);
+  expect(row()[1]).toBe('Factory is off. Turn it on to draft for ChatGPT or Claude.');
+  home.renderHomeSettings({ ...prefs, factory_destination: 'claude' }, false);
+  expect(row()[0]).toBe('Draft in Claude');
+  home.renderHomeSettings(prefs, false);
+  home.renderHomeAccount({ ...signedIn, plan_label: 'Pro' });
+  expect(row()[0]).toBe('Start a coding task');
+});
+
 test('the draft card shows available apps and follows the selected destination', async () => {
   const home = await boot();
   const logos = () => [...document.querySelectorAll<HTMLImageElement>('.talk-apps img')]

@@ -127,8 +127,9 @@ function factoryKeycaps(settings: Settings): HTMLElement {
 }
 
 let talkSettings: Settings | null = null;
-/** Signed in without Pro, which coding tasks need. */
+/** Signed in without Pro, which coding tasks need, or with an online check of Pro that is overdue. */
 let codingNeedsPro = false;
+let proCheckDue = false;
 
 /** Home's Factory row: the gesture as keycaps, or what to do instead. */
 function renderTalkHint(settings: Settings | null): void {
@@ -156,6 +157,7 @@ function renderTalkHint(settings: Settings | null): void {
     text.replaceChildren(!settings ? `Draft for ${apps}.`
       : unavailable ? "Check your dictation shortcut in Settings before drafting by voice."
       : !settings.factory_target ? `Factory is off. Turn it on to draft for ${apps}.`
+      : locked && proCheckDue ? "Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude in Factory."
       : locked ? "Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Factory to draft by voice."
       : settings.hotkey !== "Custom" && reservedForAltGr(settings) ? altGrHint
       : "Choose two different keys in Factory to dictate a draft.");
@@ -211,7 +213,8 @@ export function renderHomeAccount(auth: HomeAuth): void {
     cloud: verified && auth.capabilities?.cloudStt === true,
   };
   renderSpeechRoute();
-  codingNeedsPro = auth.authenticated && !isPro(auth);
+  proCheckDue = auth.authenticated && auth.premium_verification_required === true;
+  codingNeedsPro = auth.authenticated && (proCheckDue || !isPro(auth));
   renderTalkHint(talkSettings);
   const name = auth.authenticated ? displayName(auth.user?.name?.trim() ?? "") : "";
   const first = name.split(/\s+/)[0];
