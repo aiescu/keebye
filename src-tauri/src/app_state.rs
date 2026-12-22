@@ -493,9 +493,10 @@ impl Recorder for AppRecorder {
     }
 
     fn peek(&mut self, from: usize) -> Option<Vec<i16>> {
-        // The capture callback only `try_lock`s the ring and counts a miss as
-        // lost audio, so this must be brief: the session asks only for what
-        // arrived since its last look, a fraction of a second of samples.
+        // The capture callback only `try_lock`s the ring and keeps back what
+        // it could not push, half a second at most, so this must be brief: the
+        // session asks only for what arrived since its last look, a fraction
+        // of a second of samples.
         self.ring
             .lock()
             .unwrap_or_else(|p| p.into_inner())

@@ -33,7 +33,8 @@ impl RingBuffer {
         }
     }
 
-    /// Monotonic loss counter shared with capture callbacks (including lock contention).
+    /// Loss counter shared with capture callbacks. Audio that is waiting for
+    /// this buffer's lock counts as a loss until it is in the buffer.
     pub fn loss_events(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.loss_events)
     }

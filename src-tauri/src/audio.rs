@@ -353,6 +353,9 @@ const OPEN_SLICE: Duration = Duration::from_millis(20);
 /// 500 ms. The length lives in the core because the session also needs it,
 /// to tell an accidental tap from a real recording.
 const PREROLL_SAMPLES: usize = keebye_core::session::PREROLL_SAMPLES;
+/// The most recorded audio kept back while the session is reading the ring:
+/// a pre-roll and half a second. A look at the ring takes microseconds.
+const WAITING_SAMPLES: usize = PREROLL_SAMPLES + TARGET_RATE / 2;
 
 /// Live capture session. Dropping or calling [`CaptureHandle::stop`] tears the
 /// audio thread (and its stream) down cleanly.
@@ -880,6 +883,10 @@ struct Pipe {
     /// Rolling pre-roll of the most recent [`PREROLL_SAMPLES`] samples, flushed
     /// into `ring` when the gate opens.
     preroll: VecDeque<i16>,
+    /// Recorded audio that met a busy ring. It goes in ahead of the next
+    /// chunk, and counts as one loss event until it does, so a recording
+    /// taken without it is not mistaken for a complete one.
+    waiting: Vec<i16>,
     /// Whether the gate was open at the last chunk, for edge detection.
     was_recording: bool,
     /// Set as soon as this stream delivers anything.
@@ -914,6 +921,7 @@ impl Pipe {
             input_epoch: gate.input_epoch(),
             gate,
             preroll: VecDeque::with_capacity(PREROLL_SAMPLES),
+            waiting: Vec::with_capacity(WAITING_SAMPLES),
             was_recording: false,
             delivering: Arc::default(),
         })
@@ -923,23 +931,38 @@ impl Pipe {
     /// (see the note in [`Pipe::emit`]). The gate is asked under the ring lock,
     /// with the recording's length, so its note of where the recording stood
     /// at release lines up with what the worker later takes.
-    fn push_ring(&self, samples: &[i16]) {
-        let keep = |ring: &mut RingBuffer| {
-            // A callback already in flight can outlast a close and reopen.
-            // Verify its generation after observing the gate under the lock.
-            if self.input_epoch == self.gate.input_epoch()
-                && self.gate.accepts(clock_ms(), ring.len())
-            {
-                ring.push_slice(samples);
+    fn push_ring(&mut self, samples: &[i16]) {
+        if samples.is_empty() {
+            return;
+        }
+        let mut ring = match self.ring.try_lock() {
+            Ok(ring) => ring,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let fits = self.waiting.len() + samples.len() <= WAITING_SAMPLES;
+                if self.waiting.is_empty() || !fits {
+                    self.loss_events.fetch_add(1, Ordering::SeqCst);
+                }
+                if fits {
+                    self.waiting.extend_from_slice(samples);
+                }
+                return;
             }
         };
-        match self.ring.try_lock() {
-            Ok(mut ring) => keep(&mut ring),
-            Err(std::sync::TryLockError::Poisoned(e)) => keep(&mut e.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                self.loss_events.fetch_add(1, Ordering::SeqCst);
+        // A callback already in flight can outlast a close and reopen.
+        // Verify its generation after observing the gate under the lock.
+        if self.input_epoch == self.gate.input_epoch()
+            && self
+                .gate
+                .accepts(clock_ms(), ring.len() + self.waiting.len())
+        {
+            if !self.waiting.is_empty() {
+                ring.push_slice(&self.waiting);
+                self.loss_events.fetch_sub(1, Ordering::SeqCst);
             }
+            ring.push_slice(samples);
         }
+        self.waiting.clear();
     }
 
     /// The first device callback received after a fresh start is new input.
@@ -952,6 +975,7 @@ impl Pipe {
             self.in_buf.clear();
             self.resampler.reset();
             self.preroll.clear();
+            self.waiting.clear();
             self.was_recording = false;
         }
         !self.gate.is_suspended()
@@ -1031,13 +1055,14 @@ impl Pipe {
         if mono.is_empty() {
             return;
         }
-        self.pcm.clear();
-        self.pcm
-            .extend(mono.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32_767.0) as i16));
-        let samples = self.pcm.as_slice();
+        // Taken out while it is read, and put back to keep its allocation.
+        let mut pcm = std::mem::take(&mut self.pcm);
+        pcm.clear();
+        pcm.extend(mono.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32_767.0) as i16));
+        let samples = pcm.as_slice();
 
         // RT-safety: `push_ring` never blocks this real-time callback on the ring
-        // Mutex — a mid-drain contention drops one ~10-20 ms buffer rather than
+        // Mutex — what meets a busy ring waits for the next chunk rather than
         // stalling and risking a priority-inversion dropout.
         let recording = self.gate.is_open() && self.input_epoch == self.gate.input_epoch();
         if recording {
@@ -1045,9 +1070,10 @@ impl Pipe {
             if !self.was_recording {
                 // Rising edge: prepend the pre-keypress audio so the first word is
                 // not clipped by mic cold-start latency.
-                self.preroll.make_contiguous();
-                self.push_ring(self.preroll.as_slices().0);
-                self.preroll.clear();
+                let mut preroll = std::mem::take(&mut self.preroll);
+                self.push_ring(preroll.make_contiguous());
+                preroll.clear();
+                self.preroll = preroll;
             }
             self.push_ring(samples);
             // What the gate hears decides whether a release gets a tail.
@@ -1058,17 +1084,16 @@ impl Pipe {
             }
         }
         self.was_recording = recording;
-        if recording {
-            // Current speech belongs only to the active recording.
-            return;
+        // Current speech belongs only to the active recording.
+        if !recording {
+            // Evict old audio before appending. The rolling buffer never needs
+            // space for more than the history that can reach the next recording.
+            let recent = &samples[samples.len().saturating_sub(PREROLL_SAMPLES)..];
+            let discard = (self.preroll.len() + recent.len()).saturating_sub(PREROLL_SAMPLES);
+            self.preroll.drain(..discard);
+            self.preroll.extend(recent.iter().copied());
         }
-
-        // Evict old audio before appending. The rolling buffer never needs
-        // space for more than the history that can reach the next recording.
-        let recent = &samples[samples.len().saturating_sub(PREROLL_SAMPLES)..];
-        let discard = (self.preroll.len() + recent.len()).saturating_sub(PREROLL_SAMPLES);
-        self.preroll.drain(..discard);
-        self.preroll.extend(recent.iter().copied());
+        self.pcm = pcm;
     }
 }
 
@@ -1342,6 +1367,82 @@ mod tests {
         gate.close();
         pipe.push_ring(&[1, 2]); // stale callback after stop cannot append to next session
         assert!(ring.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_chunk_that_meets_a_busy_ring_goes_in_ahead_of_the_next_one() {
+        let ring = Arc::new(Mutex::new(RingBuffer::new(32_000)));
+        let gate = Arc::new(MicGate::new());
+        let (tx, _rx) = level_channel();
+        let mut pipe = Pipe::new(16_000, 1, ring.clone(), tx, gate.clone()).unwrap();
+        let level = |n: usize| n as f32 / 10.0;
+        pipe.emit(&[level(1); 160]); // the pre-roll
+        gate.open();
+        for (busy, chunks) in [(true, 2..3), (false, 3..4), (true, 4..7), (false, 7..8)] {
+            let look = busy.then(|| ring.lock().unwrap());
+            for n in chunks {
+                pipe.emit(&[level(n); 160]);
+            }
+            drop(look);
+        }
+        let capture = CapturedAudio::take(&mut ring.lock().unwrap(), 0, true);
+        let expected: Vec<i16> = (1..8)
+            .flat_map(|n| [(level(n) * 32_767.0) as i16; 160])
+            .collect();
+        assert_eq!(capture.samples.len(), expected.len());
+        assert!(capture.samples == expected, "out of order");
+        assert!(capture.complete);
+    }
+
+    #[test]
+    fn audio_that_waits_for_the_ring_too_long_is_lost_and_never_piles_up() {
+        let ring = Arc::new(Mutex::new(RingBuffer::new(64_000)));
+        let gate = Arc::new(MicGate::new());
+        let (tx, _rx) = level_channel();
+        let mut pipe = Pipe::new(16_000, 1, ring.clone(), tx, gate.clone()).unwrap();
+        let room = pipe.waiting.capacity();
+        pipe.emit(&vec![0.1; PREROLL_SAMPLES]);
+        gate.open();
+        let look = ring.lock().unwrap();
+        for _ in 0..200 {
+            pipe.emit(&[0.1; 160]); // two seconds
+        }
+        drop(look);
+        pipe.emit(&[0.1; 160]);
+        assert_eq!(pipe.waiting.capacity(), room);
+        let capture = CapturedAudio::take(&mut ring.lock().unwrap(), 0, true);
+        // The pre-roll, half a second and the chunk that found the ring free.
+        assert_eq!(capture.samples.len(), PREROLL_SAMPLES + 8_000 + 160);
+        assert!(!capture.complete);
+    }
+
+    #[test]
+    fn a_recording_taken_without_its_waiting_audio_is_incomplete_and_the_next_is_clean() {
+        for in_flight in [false, true] {
+            let ring = Arc::new(Mutex::new(RingBuffer::new(32_000)));
+            let gate = Arc::new(MicGate::new());
+            let (tx, _rx) = level_channel();
+            let mut pipe = Pipe::new(16_000, 1, ring.clone(), tx, gate.clone()).unwrap();
+            gate.open();
+            pipe.feed_i16(&vec![12_000; CHUNK_IN * 2]);
+            let mut worker = ring.lock().unwrap();
+            pipe.feed_i16(&vec![12_000; CHUNK_IN * 2]);
+            gate.finish(clock_ms());
+            assert!(!CapturedAudio::take(&mut worker, 0, true).complete);
+
+            // The next one starts before the capture has noticed.
+            let losses = worker.loss_events().load(Ordering::SeqCst);
+            drop(worker);
+            gate.begin();
+            assert!(gate.open());
+            if in_flight {
+                pipe.push_ring(&[12_000]);
+            }
+            pipe.feed_i16(&vec![0; CHUNK_IN * 2]);
+            let next = CapturedAudio::take(&mut ring.lock().unwrap(), losses, true);
+            assert!(next.complete);
+            assert!(!next.samples.is_empty() && next.samples.iter().all(|&s| s == 0));
+        }
     }
 
     fn built_in() -> Signature {
@@ -1788,19 +1889,24 @@ mod tests {
     #[test]
     fn a_release_after_the_speaker_stopped_marks_where_to_cut() {
         use keebye_core::tail::{Plan, QUIET_BEFORE_MS};
-        let ring = Arc::new(Mutex::new(RingBuffer::new(160_000)));
-        let gate = Arc::new(MicGate::new());
-        let (tx, _rx) = level_channel();
-        let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
-        gate.open();
-        pipe.emit(&vec![0.1; 16000]); // speech
-        std::thread::sleep(Duration::from_millis(QUIET_BEFORE_MS + 40));
-        pipe.emit(&vec![0.0001; 3200]); // then quiet
-        gate.release(clock_ms());
-        // Someone speaks right after the key came up, while the worker is busy.
-        pipe.emit(&vec![0.1; 1600]);
-        assert_eq!(ring.lock().unwrap().len(), 20800);
-        // The recording is cut back to where it stood at release.
-        assert_eq!(gate.plan(clock_ms()), Plan::Now(Some(19200)));
+        // The same place, also when the last chunk before it met a busy ring.
+        for busy in [false, true] {
+            let ring = Arc::new(Mutex::new(RingBuffer::new(160_000)));
+            let gate = Arc::new(MicGate::new());
+            let (tx, _rx) = level_channel();
+            let mut pipe = Pipe::new(16000, 1, ring.clone(), tx, gate.clone()).unwrap();
+            gate.open();
+            pipe.emit(&vec![0.1; 16000]); // speech
+            std::thread::sleep(Duration::from_millis(QUIET_BEFORE_MS + 40));
+            let look = busy.then(|| ring.lock().unwrap());
+            pipe.emit(&vec![0.0001; 3200]); // then quiet
+            drop(look);
+            gate.release(clock_ms());
+            // Someone speaks right after the key came up, while the worker is busy.
+            pipe.emit(&vec![0.1; 1600]);
+            assert_eq!(ring.lock().unwrap().len(), 20800);
+            // The recording is cut back to where it stood at release.
+            assert_eq!(gate.plan(clock_ms()), Plan::Now(Some(19200)));
+        }
     }
 }
