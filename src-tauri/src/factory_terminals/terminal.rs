@@ -590,7 +590,7 @@ impl Live {
     }
 
     /// Lets a test look at a time of its own choice.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub fn look_next(&self) {
         self.state().look_at = Some(Instant::now());
     }
