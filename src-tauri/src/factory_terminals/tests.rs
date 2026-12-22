@@ -485,6 +485,18 @@ fn quitting_interrupts_agents_and_shells_that_run_something() {
     at_work(0, 0);
 }
 
+#[test]
+fn a_program_of_another_user_still_has_a_pane() {
+    let desk = Desk::new();
+    // Runs as root, like `sudo`, and asks nobody for a password.
+    let id = desk
+        .open(Agent::Shell, "set -m; /usr/bin/top -s 60", None)
+        .unwrap();
+    desk.until_text(&id, "Processes");
+    let front = desk.live(&id).in_front();
+    assert_eq!(front.map(|(_, cwd)| cwd), Some("/somewhere".into()));
+}
+
 /// npm installs an agent as a script for `node`, which starts the real one.
 #[test]
 fn an_agent_behind_its_runtime_is_the_program_in_front() {

@@ -513,7 +513,12 @@ impl Live {
         };
         #[cfg(target_os = "macos")]
         {
-            let (front, own) = crate::terminal::foreground_in(program.pid())?;
+            // A program of another user, like `sudo` at its password prompt,
+            // cannot be looked into. The pane has the keyboard all the same,
+            // and without it the words would take the way through the clipboard.
+            let Some((front, own)) = crate::terminal::foreground_in(program.pid()) else {
+                return Some((String::new(), PathBuf::from(&self.about.project)));
+            };
             // An agent can run under the name of its runtime or its version.
             let name = agent.filter(|_| own);
             Some((name.map_or(front.process, Into::into), front.cwd))
