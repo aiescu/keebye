@@ -1848,6 +1848,90 @@ describe("setup and downloads", () => {
   });
 });
 
+describe("speech configuration recovery", () => {
+  const reason = "English translation needs Canary access. Turn off translation or check your plan.";
+  async function resume(step: number, status: Record<string, unknown> = { reason: "configuration", message: reason }) {
+    perms = { microphone: true, accessibility: true };
+    Object.assign(backend, { onboarding_step: step, stt_engine: "canary", stt_language: "ro", translate_to_english: true });
+    overrides.effective_model_status = () => ({ status: "error", model: "canary", ...status });
+    await boot();
+  }
+
+  it("explains a blocked translation without downloading or clearing the saved choice", async () => {
+    await resume(4);
+    expect($("#setup-dictation-reason").textContent).toBe(reason);
+    expect($("#setup-dictation-size").textContent).toBe("Unavailable");
+    expect($("#setup-recommended-reason").textContent).toMatch(/turns off.*translation/i);
+    expect(next().textContent).toBe("Set up later");
+    await clickNext();
+    expect(visibleStep()).toBe("done");
+    expect($("#done-how").textContent).toBe(reason);
+    expect($("#done-recover").hidden).toBe(false);
+    $("#done-recover").click(); await settle();
+    expect(visibleStep()).toBe("setup");
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(writes.every(s => s.stt_engine === "canary" && s.translate_to_english)).toBe(true);
+    $("#setup-use-recommended").click(); await settle();
+    expect(document.activeElement).toBe(next());
+    expect(backend.stt_engine).toBe("canary");
+    expect(next().textContent).toBe("Download models");
+    await clickNext();
+    expect(backend.stt_engine).toBe("parakeet_int8");
+    expect(backend.translate_to_english).toBe(false);
+    expect(backend.stt_language).toBe("ro");
+    expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: "parakeet_int8" });
+  });
+
+  it("keeps a resumed download blocked through stale transfer events until access returns", async () => {
+    await resume(5);
+    events["model-progress"]({ payload: { model: "canary", pct: 55 } });
+    events["model-download-done"]({ payload: { model: "canary" } }); await settle();
+    expect($("#dl-help").textContent).toBe(reason);
+    expect($(".dl-bar").hidden).toBe(true);
+    expect($(".dl-retry").textContent).toMatch(/Choose/);
+    overrides.effective_model_status = () => ({ status: "ready", model: "canary" });
+    events["auth-state-changed"]({ payload: { authenticated: true, capabilities: { canary: true } } }); await settle();
+    expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+    expect($("#dl-help").textContent).not.toContain(reason);
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(writes).toHaveLength(0);
+  });
+
+  it("replaces a previously available download with the current configuration issue", async () => {
+    await resume(5, { reason: "missing", message: "Selected speech model is not downloaded." });
+    expect($(".dl-retry").textContent).toMatch(/Download Canary/);
+    overrides.effective_model_status = () => ({ status: "error", model: "canary", reason: "configuration", message: reason });
+    events["auth-state-changed"]({ payload: { authenticated: true, capabilities: { canary: false } } }); await settle();
+    expect($("#dl-help").textContent).toBe(reason);
+    $(".dl-retry").click(); await settle();
+    expect(visibleStep()).toBe("setup");
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("stops a retry loop when access changes as the user requests the download", async () => {
+    await resume(5, { reason: "missing" });
+    overrides.start_effective_model_download = () => { throw reason; };
+    $(".dl-retry").click(); await settle();
+    expect($("#dl-help").textContent).toBe(reason);
+    expect($(".dl-retry").textContent).toMatch(/Choose/);
+    $(".dl-retry").click(); await settle();
+    expect(visibleStep()).toBe("setup");
+    expect(calls.filter(name => name === "start_effective_model_download")).toHaveLength(1);
+  });
+
+  it.each([{ message: reason }, { reason: "configuration", message: "Select a valid <source> language." }])(
+    "shows the current configuration message on Practice and puts recovery in reach ($message)", async status => {
+      await resume(6, status);
+      expect($("#try-model").textContent).toBe(status.message);
+      expect($("#try-model").children).toHaveLength(0);
+      expect($("#try-recover").hidden).toBe(false);
+      $("#try-recover").click(); await settle();
+      expect(visibleStep()).toBe("setup");
+      expect(document.activeElement).toBe($("#t-setup"));
+      expect(calls).not.toContain("start_effective_model_download");
+    });
+});
+
 describe("setup keeps the engine the user has", () => {
   it("a Free user with Canary keeps it and finishes without downloading", async () => {
     backend.stt_engine = "canary";

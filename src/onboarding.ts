@@ -166,6 +166,9 @@ function go(index: number): void {
 
 function wireNav(): void {
   const stage = $("ob-stage");
+  for (const id of ["try-recover", "done-recover"]) {
+    $(id).addEventListener("click", () => go(STEPS.indexOf("setup")));
+  }
   stage.addEventListener("scroll", showScrollHint, { passive: true });
   // WebKit can leave the edge of a focused chip or its label outside nested
   // scrollers. Keep the whole option visible as the keyboard moves through it.
@@ -742,9 +745,21 @@ const CLOUD_UNAVAILABLE = "Cloud dictation is unavailable. Choose an on-device e
 
 const APPLE_UNAVAILABLE = "Apple Speech needs macOS. Choose Parakeet in Settings → Speech.";
 const unsupported = (model?: string) => isWindows() && model === "native";
-const needsChoice = (model?: string) => model === "cloud" || unsupported(model);
+const needsChoice = (model?: string, issue?: string) => model === "cloud" || unsupported(model) || Boolean(issue);
 
-interface ModelStatus { model?: string; status?: string; pct?: number; message?: string }
+interface ModelStatus { model?: string; status?: string; pct?: number; message?: string; reason?: "configuration" | "missing" }
+// Older clients returned these errors without a reason. Keep ordinary missing
+// files and transfer failures retryable, even on an engine with a paid plan.
+const legacyIssues = new Set([
+  "English translation needs Canary access. Turn off translation or check your plan.",
+  "Choose a supported spoken language in Settings.",
+  "Choose a non-English source or turn off translation.",
+]);
+function speechIssue({ status, reason, message, model }: ModelStatus): string | undefined {
+  if (status !== "error" || needsChoice(model)) return;
+  if (reason === "configuration") return message || "Check your speech language and plan in Settings → Speech.";
+  if (!reason && message && legacyIssues.has(message)) return message;
+}
 interface SetupAuth {
   session_revision?: number;
   authenticated?: boolean;
@@ -757,7 +772,7 @@ function accountOf(auth: SetupAuth): string | undefined {
   if (!auth.authenticated) return;
   return auth.session_revision === undefined ? auth.user?.email ?? "" : String(auth.session_revision);
 }
-interface SetupState { account?: string; profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; llmReady: boolean }
+interface SetupState { account?: string; profile: SystemProfile; localLlm: boolean; cloudStt: boolean; dictModel: string | null; dictReady: boolean; llmReady: boolean; issue?: string }
 let setup: SetupState | null = null;
 let setupGeneration = 0;
 let checkingSetup = false;
@@ -775,9 +790,11 @@ const savedEngine = (): string | null => knownEngine(current?.stt_engine);
  * effective model (which can differ from a saved Pro preference), else the
  * recommendation. Showing a Free fallback does not replace a Pro preference.
  */
-function shownEngine(): { engine: string; label: string; size_mb: number; reason: string; ready: boolean } {
+function shownEngine(): { engine: string; label: string; size_mb: number; reason: string; ready: boolean; issue?: string } {
   const { recommended } = setup!.profile;
   const engine = pickedEngine ?? setup!.dictModel ?? recommended.engine;
+  const issue = engine === setup!.dictModel ? setup!.issue : undefined;
+  if (issue) return { engine, label: downloadNames[engine], size_mb: 0, ready: false, issue, reason: issue };
   if (unsupported(engine)) return { engine, label: "Apple Speech needs macOS.", size_mb: 0,
     reason: "Choose Parakeet to dictate on this PC.", ready: false };
   // Cloud has no on-device fallback. Only a deliberate pick can change it.
@@ -830,8 +847,12 @@ async function loadSetup(event?: typeof setupEvents[number], account?: SetupAuth
     pickedEngine = null;
   }
   current = settings;
-  const recommended = unsupported(raw?.recommended?.engine)
+  let recommended = unsupported(raw?.recommended?.engine)
     ? fallback.recommended : { ...fallback.recommended, ...(raw?.recommended ?? {}) };
+  const issue = speechIssue(dict);
+  if (issue && !recommended.engine.startsWith("parakeet_")) {
+    recommended = { engine: "parakeet_int8", label: downloadNames.parakeet_int8, size_mb: ENGINES.parakeet_int8.size_mb, reason: "" };
+  }
   if (isWindows() && recommended.engine === "parakeet_int8" && /\b(?:Mac|macOS|Apple)\b/i.test(recommended.reason)) {
     recommended.reason = "The compact model uses less memory than full precision.";
   }
@@ -848,6 +869,7 @@ async function loadSetup(event?: typeof setupEvents[number], account?: SetupAuth
     cloudStt: Boolean(auth?.authenticated && auth.capabilities?.cloudStt)
       && !(dict.model === "cloud" && dict.status === "error"),
     dictModel: knownEngine(dict.model) ?? savedEngine(),
+    issue,
     dictReady: dict.status === "ready",
     llmReady: llm.status === "ready",
   };
@@ -868,7 +890,7 @@ function renderSetup(): void {
   $("setup-dictation-label").textContent = shown.label;
   $("setup-dictation-reason").textContent = shown.reason;
   const cloud = shown.engine === "cloud";
-  $("setup-dictation-size").textContent = needsChoice(shown.engine) ? (shown.ready ? "No download" : "Unavailable")
+  $("setup-dictation-size").textContent = needsChoice(shown.engine, shown.issue) ? (shown.ready ? "No download" : "Unavailable")
     : shown.ready ? "Ready" : shown.size_mb ? formatBytes(shown.size_mb * MB) : "No download";
   // The choice of where dictation runs is shown only when there is a choice.
   $("setup-where").hidden = !setup.cloudStt;
@@ -881,8 +903,11 @@ function renderSetup(): void {
   use.hidden = (cloud && shown.ready) || shown.engine === profile.recommended.engine || !profile.recommended.label;
   use.textContent = `Use ${profile.recommended.label}`;
   const reason = $("setup-recommended-reason");
-  reason.hidden = use.hidden || !profile.recommended.reason;
-  reason.textContent = reason.hidden ? "" : profile.recommended.reason;
+  const explanation = shown.issue && current?.translate_to_english
+    ? "Choosing Parakeet turns off English translation. It types in the language you speak."
+    : profile.recommended.reason;
+  reason.hidden = use.hidden || !explanation;
+  reason.textContent = reason.hidden ? "" : explanation;
   const cleanup = $<HTMLInputElement>("setup-cleanup");
   cleanup.disabled = savingSetup || !localLlm;
   $("setup-cleanup-size").textContent = llmReady ? "Ready" : formatBytes(LLM_SIZE_MB * MB);
@@ -923,7 +948,8 @@ function wireSetup(): void {
   specs.setup = {
     ready: () => setup !== null && !savingSetup && !checkingSetup,
     label: () => {
-      if (setup && needsChoice(shownEngine().engine) && !shownEngine().ready) return "Set up later";
+      const shown = setup && shownEngine();
+      if (shown && needsChoice(shown.engine, shown.issue) && !shown.ready) return "Set up later";
       const need = needsDownload();
       return need.dictation || need.cleanup ? "Download models" : "Continue";
     },
@@ -935,7 +961,7 @@ function wireSetup(): void {
     next: async () => {
       if (!setup) return;
       const shown = shownEngine();
-      if (needsChoice(shown.engine) && !shown.ready) {
+      if (needsChoice(shown.engine, shown.issue) && !shown.ready) {
         go(STEPS.indexOf("done"));
         return;
       }
@@ -966,6 +992,7 @@ function wireSetup(): void {
       savingSetup = false;
       if (saved) {
         setup.dictModel = shown.engine;
+        setup.issue = shown.issue;
         setup.dictReady = shown.ready;
         pickedEngine = null;
         pickedCleanup = false;
@@ -1009,6 +1036,7 @@ interface Download {
   total?: number;
   pct?: number;
   message?: string;
+  issue?: string;
   meter?: RateMeter;
 }
 interface ProgressPayload { pct?: number; bytes?: number; total?: number; model?: string; done?: boolean }
@@ -1046,7 +1074,7 @@ function planDownloads(list: Download[], account: string | undefined, settings?:
     row(item).querySelector(".dl-name")!.textContent = item.name;
     row(item).querySelector(".dl-retry")!.addEventListener("click", () => {
       if (item.state !== "missing" && item.state !== "error") return;
-      if (needsChoice(item.model)) {
+      if (needsChoice(item.model, item.issue)) {
         go(STEPS.indexOf("setup"));
         return;
       }
@@ -1080,16 +1108,18 @@ async function showSpeechReadiness(entering = false): Promise<void> {
 
 function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, settings?: Settings): void {
   const unavailable = unsupported(model.model ?? settings?.stt_engine);
+  const issue = speechIssue(model);
+  $(page + "-recover").hidden = !issue && !unavailable && !(model.model === "cloud" && model.status === "error");
   const ready = !unavailable && model.status === "ready";
   const checking = model.status === "checking";
   const busy = model.status === "downloading";
   const key = formatHotkey(settings ?? hotkeyOf());
   const tap = settings?.dictation_mode === "tap";
-  const help = unavailable ? APPLE_UNAVAILABLE : checking ? "Checking dictation…"
+  const help = issue || (unavailable ? APPLE_UNAVAILABLE : checking ? "Checking dictation…"
     : model.model === "cloud" && !ready ? model.message || CLOUD_UNAVAILABLE
     : busy ? "Your speech model is downloading. You can dictate when it’s ready."
     : model.status === "error" ? "Open Settings → Speech to retry your download before dictating."
-    : "Keebye couldn’t check dictation. Check your model in Settings → Speech.";
+    : "Keebye couldn’t check dictation. Check your model in Settings → Speech.");
   if (page === "try") {
     const engine = model.model ?? settings?.stt_engine;
     if (ready) {
@@ -1100,7 +1130,7 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
       showExample();
     }
     const field = $<HTMLTextAreaElement>("try-field");
-    const retry = model.status === "error" && !unavailable && model.model !== "cloud" && downloads.some(item =>
+    const retry = model.status === "error" && !issue && !unavailable && model.model !== "cloud" && downloads.some(item =>
       item.id === "dictation" && item.state === "error" && (!model.model || item.model === model.model));
     $("try-model").hidden = ready;
     $("try-model").textContent = ready ? "" : retry
@@ -1129,10 +1159,10 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
 
 function updateDownloadGuide(): void {
   if (STEPS[step] !== "download") return;
-  const blocked = downloads.find(item => needsChoice(item.model) && item.state === "error");
+  const blocked = downloads.find(item => needsChoice(item.model, item.issue) && item.state === "error");
   if (blocked) {
     $("t-download").innerHTML = "Choose a <em>speech engine</em>";
-    $("dl-help").textContent = unsupported(blocked.model) ? APPLE_UNAVAILABLE : CLOUD_UNAVAILABLE;
+    $("dl-help").textContent = blocked.issue || (unsupported(blocked.model) ? APPLE_UNAVAILABLE : CLOUD_UNAVAILABLE);
     renderNav();
     return;
   }
@@ -1156,7 +1186,7 @@ function renderDownload(item: Download): void {
   if (!el) return;
   if (el.dataset.state !== item.state) updateDownloadGuide();
   el.dataset.state = item.state;
-  if (needsChoice(item.model)) {
+  if (needsChoice(item.model, item.issue)) {
     el.querySelector<HTMLElement>(".dl-bar")!.hidden = true;
     el.querySelector<HTMLElement>(".dl-meta")!.hidden = true;
     el.querySelector<HTMLElement>(".dl-pct")!.hidden = true;
@@ -1229,6 +1259,7 @@ async function startNext(): Promise<void> {
   } catch (e) {
     if (item !== active) return;
     item.state = "error"; item.message = uiError(e);
+    if (item.id === "dictation") item.issue = speechIssue({ status: "error", message: item.message });
     renderDownload(item);
     void showSpeechReadiness();
     active = null;
@@ -1248,6 +1279,7 @@ async function observeTransfer(payload: ProgressPayload): Promise<void> {
   if (payload.model) {
     const { model, pct, bytes, total } = payload;
     const item = downloads.find(row => row.model === model);
+    if (item?.issue) return;
     if (item?.state === "error") {
       // Delayed progress from the failed attempt must not hide Retry. Confirm
       // that another window actually restarted this model.
@@ -1289,7 +1321,7 @@ function finishActive(state: "ready" | "error", payload: { model?: string; messa
   // installed row on a late failure, or infer a model from an untagged event.
   const item = targetOf(payload) ?? downloads.find(entry => entry.model === payload.model
     && (entry.state === "missing" || entry.state === "waiting" || (state === "ready" && entry.state === "error")));
-  if (!item) return;
+  if (!item || item.issue) return;
   ++progressRevision;
   item.state = state; item.message = payload.message;
   if (state === "ready" && setup) {
@@ -1344,9 +1376,10 @@ async function planFromStatus(external = false, account?: SetupAuth): Promise<vo
   if (updates !== restoring || STEPS[step] !== "download") return;
   restoring = null;
   const engine = knownEngine(dict.model) ?? knownEngine(settings?.stt_engine) ?? "parakeet_int8";
+  const issue = speechIssue(dict);
   const list: Download[] = [{
     id: "dictation", model: engine, title: "Dictation", name: downloadNames[engine] ?? ENGINES[engine].label,
-    size: ENGINES[engine].size_mb * MB, state: engine === "cloud"
+    size: ENGINES[engine].size_mb * MB, issue, state: issue ? "error" : engine === "cloud"
       ? (auth.authenticated && auth.capabilities?.cloudStt && dict.status === "ready" ? "ready" : "error")
       : unsupported(engine) ? "error" : engine === "native" ? "ready" : observedState(dict),
     pct: dict.status === "downloading" ? dict.pct : undefined,
@@ -1356,12 +1389,13 @@ async function planFromStatus(external = false, account?: SetupAuth): Promise<vo
       size: LLM_SIZE_MB * MB, state: observedState(llm), pct: llm.pct });
   }
   const owner = accountOf(auth);
-  const same = samePlan(owner, settings) && downloads[0]?.model === engine;
+  const same = samePlan(owner, settings) && downloads[0]?.model === engine && downloads[0].issue === issue;
   // Saving the current onboarding step also emits settings-changed. Keep
   // progress, rate history and keyboard focus when the choices are unchanged.
   if (refresh && same && list.length === downloads.length
       && (engine !== "cloud" || list[0].state === downloads[0].state)) return;
   for (const item of list) {
+    if (item.issue) continue;
     Object.assign(item, updates.get(item.model));
     if (same && item.state === "missing") {
       const previous = downloads.find(row => row.model === item.model);
