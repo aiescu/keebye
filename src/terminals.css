@@ -243,9 +243,10 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .plan-words { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--hairline); color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 .plan-status { margin: 8px 0 0; font-size: 12.5px; line-height: 1.45; }
 .plan-status:empty { display: none; }
-.plan-log { max-height: 168px; margin: 0 -18px -16px; padding: 0 18px 14px; overflow-y: auto; list-style: none; }
-.plan-log li { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; padding: 3px 0; font-size: 12.5px; line-height: 1.45; }
-.plan-log time { color: var(--muted); }
+/* The times share one column, as wide as the longest: a night has yesterday's times, with their day. */
+.plan-log { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; max-height: 168px; margin: 0 -18px -16px; padding: 0 18px 14px; overflow-y: auto; list-style: none; }
+.plan-log li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 3px 0; font-size: 12.5px; line-height: 1.45; }
+.plan-log time { color: var(--muted); white-space: nowrap; }
 
 .pane-menu { width: 268px; padding: 5px; }
 button.menu-item { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 32px; padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; font-size: 13px; font-weight: 500; text-align: left; }
