@@ -242,7 +242,8 @@ pub fn strip_agent(text: &str) -> String {
 
 /// The project for the focused terminal's folder, when it is in a git repo.
 pub fn terminal_project(cwd: &Path) -> Option<Project> {
-    git_root(cwd)
+    git_root(install::git(), cwd)
+        .ok()
         .filter(|p| Repository::snapshot(p).is_some())
         .map(|p| project_at(&p))
 }

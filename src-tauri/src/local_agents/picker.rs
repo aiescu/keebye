@@ -1,5 +1,7 @@
 //! A manual choice binds a native checkout to this login and enabled period.
 //! The UI may display its location, but returns only the opaque ID at Start.
+use super::install::{self, Binary};
+use super::project::{DISTRUSTED, NO_GIT};
 use super::{new_id, project_at, store, Project, Repository, Scope, Store, STALE};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -97,6 +99,10 @@ pub(crate) struct Picked(Repository);
 /// Check the exact folder selected in the native dialog. Never search an
 /// enclosing directory when the user selected an ordinary subfolder.
 pub(crate) fn validate(path: &Path) -> Result<Picked, String> {
+    validate_with(path, install::git())
+}
+
+pub(super) fn validate_with(path: &Path, git: Option<Binary>) -> Result<Picked, String> {
     let display = path.to_str().ok_or(INVALID)?;
     if display
         .chars()
@@ -105,7 +111,11 @@ pub(crate) fn validate(path: &Path) -> Result<Picked, String> {
         return Err(INVALID.into());
     }
     let repo = Repository::snapshot(path).ok_or(INVALID)?;
-    repo.check().map_err(|_| INVALID)?;
+    repo.check_with(git)
+        .map_err(|reason| match reason.as_str() {
+            NO_GIT | DISTRUSTED => reason,
+            _ => INVALID.into(),
+        })?;
     Ok(Picked(repo))
 }
 

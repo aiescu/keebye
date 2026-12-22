@@ -199,6 +199,36 @@ fn require_an_actual_top_level_git_checkout() {
 }
 
 #[test]
+fn a_problem_with_git_itself_is_not_blamed_on_the_folder() {
+    let sandbox = Sandbox::new();
+    let path = Path::new(&sandbox.project.id);
+    let repo = Repository::snapshot(path).unwrap();
+    let reason = |git: Option<install::Binary>| {
+        let picked = picker::validate_with(path, git.clone()).err();
+        // A project from the list gives the same reason when the task starts.
+        assert_eq!(repo.check_with(git).err(), picked);
+        picked
+    };
+    assert_eq!(reason(install::git()), None);
+    assert_eq!(reason(None).as_deref(), Some(project::NO_GIT));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The real Git, made to think that the folder has another owner.
+        let git = sandbox.root.join("git");
+        let real = install::git().unwrap().program;
+        let script = format!(
+            "#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '{}' \"$@\"\n",
+            real.display()
+        );
+        fs::write(&git, script).unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        let git = install::Binary::native(git);
+        assert_eq!(reason(Some(git)).as_deref(), Some(project::DISTRUSTED));
+    }
+}
+
+#[test]
 fn linked_worktree_stays_distinct_from_its_main_checkout() {
     let sandbox = Sandbox::new();
     let checkout = Path::new(&sandbox.project.id);

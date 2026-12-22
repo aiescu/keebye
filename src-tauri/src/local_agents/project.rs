@@ -1,6 +1,9 @@
 //! A project ID is a selection from a native snapshot, never a free-form cwd.
 //! Recheck the checkout before the first turn and before every resume.
-use super::{command, install};
+use super::{
+    command,
+    install::{self, Binary},
+};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -24,6 +27,15 @@ fn local_volume(dir: &Path) -> bool {
             && info.assume_init().f_flags & libc::MNT_LOCAL as u32 != 0
     }
 }
+
+const CHANGED: &str =
+    "The selected repository changed or is unavailable. Review the project again.";
+/// What to do when the folder is a project and Git is the problem. The folder
+/// picker shows these instead of asking for another folder.
+pub(super) const NO_GIT: &str =
+    "Git is not installed or Keebye cannot find it. Install it from git-scm.com, then restart Keebye.";
+pub(super) const DISTRUSTED: &str =
+    "Git does not trust the owner of this folder. Copy the project into your own user folder, then choose the copy.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Repository {
@@ -119,20 +131,20 @@ impl Repository {
     }
 
     pub fn check(&self) -> Result<(), String> {
+        self.check_with(install::git())
+    }
+
+    pub fn check_with(&self, git: Option<Binary>) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         if !local_volume(&self.dir) {
             return Err("Choose a local Git checkout.".into());
         }
-        if Self::snapshot(&self.dir).as_ref() != Some(self)
-            || git_root(&self.dir)
-                .and_then(|path| path.canonicalize().ok())
-                .as_ref()
-                != Some(&self.canonical)
-        {
-            return Err(
-                "The selected repository changed or is unavailable. Review the project again."
-                    .into(),
-            );
+        if Self::snapshot(&self.dir).as_ref() != Some(self) {
+            return Err(CHANGED.into());
+        }
+        let root = git_root(git, &self.dir)?;
+        if root.canonicalize().ok().as_ref() != Some(&self.canonical) {
+            return Err(CHANGED.into());
         }
         Ok(())
     }
@@ -183,15 +195,15 @@ impl Repository {
     }
 }
 
-pub(super) fn git_root(dir: &Path) -> Option<PathBuf> {
+pub(super) fn git_root(git: Option<Binary>, dir: &Path) -> Result<PathBuf, &'static str> {
     if !dir.is_absolute() {
-        return None;
+        return Err(CHANGED);
     }
     #[cfg(windows)]
     if !local::git_metadata(dir) {
-        return None;
+        return Err(CHANGED);
     }
-    let mut git = install::git()?.command();
+    let mut git = git.ok_or(NO_GIT)?.command();
     command::isolate_git(&mut git);
     let out = git
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -199,17 +211,23 @@ pub(super) fn git_root(dir: &Path) -> Option<PathBuf> {
             "GIT_CONFIG_GLOBAL",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
         )
+        // For the English wording below.
+        .env("LC_ALL", "C")
         .args(["-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"])
         .current_dir(dir)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
-        .ok()?;
-    let path = String::from_utf8(out.stdout).ok()?;
+        .map_err(|_| CHANGED)?;
+    if String::from_utf8_lossy(&out.stderr).contains("dubious ownership") {
+        return Err(DISTRUSTED);
+    }
+    let path = String::from_utf8(out.stdout).map_err(|_| CHANGED)?;
     let path = PathBuf::from(path.trim_end_matches(['\n', '\r']));
     #[cfg(windows)]
     if !local::directory(&path) {
-        return None;
+        return Err(CHANGED);
     }
-    (out.status.success() && path.is_absolute() && path.is_dir()).then_some(path)
+    (out.status.success() && path.is_absolute() && path.is_dir())
+        .then_some(path)
+        .ok_or(CHANGED)
 }
