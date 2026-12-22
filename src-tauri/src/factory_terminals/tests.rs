@@ -455,6 +455,36 @@ fn the_program_in_front_is_the_one_the_shell_runs() {
     assert_eq!(desk.live(&agent).in_front().unwrap().0, "claude");
 }
 
+#[test]
+fn quitting_interrupts_agents_and_shells_that_run_something() {
+    let desk = Desk::new();
+    let at_work = |working, waiting| {
+        let expected = quit::AtWork { working, waiting };
+        for _ in 0..100 {
+            if desk.terminals.at_work() == expected {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(desk.terminals.at_work(), expected);
+    };
+    at_work(0, 0);
+    let code = "set -m; echo idle; read a; sleep 600; echo again; read b";
+    let shell = desk.open(Agent::Shell, code, None).unwrap();
+    desk.until_text(&shell, "idle");
+    at_work(0, 0);
+    desk.live(&shell).input("\r".into()).unwrap();
+    at_work(1, 0);
+    // Ctrl+C ends the command, and the shell is idle again.
+    desk.live(&shell).input("\x03".into()).unwrap();
+    desk.until_text(&shell, "again");
+    at_work(0, 0);
+    let agent = desk.open(Agent::Claude, "read a", None).unwrap();
+    at_work(1, 0);
+    desk.live(&agent).input("\r".into()).unwrap();
+    at_work(0, 0);
+}
+
 /// npm installs an agent as a script for `node`, which starts the real one.
 #[test]
 fn an_agent_behind_its_runtime_is_the_program_in_front() {
@@ -642,6 +672,11 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
             ..Moment::now()
         })
     };
+    let at_work = quit::AtWork {
+        working: 0,
+        waiting: 1,
+    };
+    assert_eq!(desk.terminals.at_work(), at_work);
     // As for a task: not through the rest of a week.
     assert!(awake(6, 0) && awake(12, 0));
     assert!(!awake(12, 1) && !awake(5 * 24, 0));

@@ -16,6 +16,9 @@ use tauri::{
     AppHandle, Emitter, Listener, Manager, Wry,
 };
 
+#[cfg(target_os = "macos")]
+use tauri::menu::MenuItemKind;
+
 use crate::{
     app_state::{
         speech_menu::{Change, SpeechMenu},
@@ -144,6 +147,24 @@ fn terminals_label(waiting: usize) -> String {
     }
 }
 
+/// Tauri's own "Quit" in the Mac's menu bar ends the app at once. This puts one
+/// in its place that asks like the tray's. Logging out does not go through it.
+#[cfg(target_os = "macos")]
+pub fn ask_in_app_menu(app: &AppHandle) -> tauri::Result<()> {
+    let menus = app.menu().map(|menu| menu.items()).transpose()?;
+    let Some(MenuItemKind::Submenu(menu)) = menus.unwrap_or_default().into_iter().next() else {
+        return Ok(());
+    };
+    let Some(theirs @ MenuItemKind::Predefined(_)) = menu.items()?.pop() else {
+        return Ok(());
+    };
+    let ours = MenuItemBuilder::with_id("quit", format!("Quit {}", app.package_info().name))
+        .accelerator("Cmd+Q")
+        .build(app)?;
+    menu.append(&ours)?;
+    menu.remove(&theirs)
+}
+
 /// Build the menu-bar tray icon and wire its menu actions.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     // Reflect the live dictation-enabled flag (default on).
@@ -247,7 +268,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 // creates/focuses the settings window on the main thread.
                 let _ = app.emit("open-settings", ());
             }
-            "quit" => app.exit(0),
+            // Also for the item in the Mac's menu bar, see `ask_in_app_menu`.
+            "quit" => crate::factory_terminals::quit::quit(app),
             _ => {}
         })
         .build(app)?;

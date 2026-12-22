@@ -10,9 +10,10 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Threading::{
     GetProcessIdOfThread, OpenThread, ResumeThread, WaitForSingleObject, CREATE_NO_WINDOW,
@@ -79,6 +80,22 @@ impl Job {
                 _ => Err(io::Error::other("unexpected agent suspension count")),
             }
         }
+    }
+
+    /// How many programs run in it.
+    pub(crate) fn programs(&self) -> u32 {
+        let mut counts = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the live structure and its size match the information class.
+        let read = unsafe {
+            QueryInformationJobObject(
+                Some(raw(&self.0)),
+                JobObjectBasicAccountingInformation,
+                std::ptr::from_mut(&mut counts).cast(),
+                size_of_val(&counts) as u32,
+                None,
+            )
+        };
+        read.map_or(0, |()| counts.ActiveProcesses)
     }
 
     pub(crate) fn stop(&self) {

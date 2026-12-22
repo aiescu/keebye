@@ -199,6 +199,11 @@ impl Pty {
         self.tree.pid()
     }
 
+    /// See [`Tree::busy`].
+    pub fn busy(&self) -> bool {
+        self.tree.busy()
+    }
+
     /// Reads something from the terminal device, while it is open.
     #[cfg(target_os = "macos")]
     pub fn device<T>(&self, look: impl FnOnce(&dyn MasterPty) -> Option<T>) -> Option<T> {

@@ -10,6 +10,7 @@ import { gridFor, layoutChoices, MOST, neighbour, roomFor, visibleRange, type Di
 import { installed, usual, wireNewSheet, type Offer, type Wish } from "./terminal-new";
 import { agentIcon, Pane, type PaneOwner } from "./terminal-pane";
 import { openPlanPanel, type PlanPanel } from "./terminal-plan";
+import { wireQuitDialog } from "./terminal-quit";
 import { wireSendSheet } from "./terminal-send";
 import { AGENTS, clock, handover, NO_PLAN, placeName, planned, summary, type Agent, type Status, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
@@ -553,6 +554,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => requ
 
 const sheet = wireNewSheet(offered, () => MOST - panes.length, open);
 const sender = wireSendSheet(() => panes, text => notice(text, true));
+const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));
 el("new-open").onclick = () => { sheet.show(); void loadOffer(); };
 el("new-open").addEventListener("keydown", preventHeldActivation);
 el("send-open").onclick = () => sender.show();
@@ -569,7 +571,9 @@ async function start(): Promise<void> {
   await Promise.all([
     listen<Output>("terminal-output", ({ payload }) => panes.find(pane => pane.terminal?.id === payload.id)?.order.take(payload)),
     listen("terminals-changed", () => void refreshList()),
+    listen("terminals-quit", () => void askToQuit()),
   ]).catch(() => notice("Keebye could not connect to the app. Reopen this window to retry."));
+  void askToQuit();
   await Promise.all([refreshList(), loadOffer()]);
   // Someone who closed the window with a key was not told that the terminals go on.
   if (panes.some(pane => pane.terminal?.running) && !recall(TOLD)) {

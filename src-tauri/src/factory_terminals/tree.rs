@@ -60,6 +60,19 @@ impl Tree {
         self.pid
     }
 
+    /// Whether another program has the terminal, as while a shell runs a command.
+    #[cfg(target_os = "macos")]
+    pub fn busy(&self) -> bool {
+        crate::terminal::foreground_in(self.pid).is_none_or(|(_, own)| !own)
+    }
+
+    /// Windows does not tell which program has the terminal, so every one that
+    /// was started from here counts.
+    #[cfg(windows)]
+    pub fn busy(&self) -> bool {
+        self.job.programs() > 1
+    }
+
     fn gone(&self) -> MutexGuard<'_, bool> {
         self.gone.lock().unwrap_or_else(|p| p.into_inner())
     }

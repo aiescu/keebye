@@ -101,6 +101,8 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             tray::create(&handle)?;
+            #[cfg(target_os = "macos")]
+            tray::ask_in_app_menu(&handle)?;
             overlay::create(&handle)?;
 
             // Show the settings window whenever the tray (or anything else) emits
@@ -255,6 +257,8 @@ pub fn run() {
             factory_terminals::terminals_projects,
             factory_terminals::terminals_choose_project,
             factory_terminals::terminals_agents,
+            factory_terminals::quit::terminals_quit_question,
+            factory_terminals::quit::terminals_quit,
             terminal::supported_targets,
             app_state::history_list,
             app_state::history_stats,

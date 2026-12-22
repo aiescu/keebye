@@ -170,6 +170,14 @@ pub fn show_terminals_from_tray(app: &AppHandle) {
     }
 }
 
+/// Bring up the terminals for the question whether to quit. Without their
+/// window nobody could answer it.
+pub fn ask_before_quitting(app: &AppHandle) {
+    show_deferred(app, "terminals", |app| {
+        show_terminals(app).inspect_err(|_| app.exit(0))
+    });
+}
+
 /// Show (creating if needed) and focus Factory's terminals. The programs
 /// belong to the app, so closing this window ends none of them.
 pub fn show_terminals(app: &AppHandle) -> tauri::Result<()> {
@@ -249,6 +257,7 @@ fn show(
     // When the last of these windows closes, drop back to the dock-less policy.
     let app_for_close = app.clone();
     let owner = capture_owner(label);
+    let terminals = label == TERMINALS;
     win.on_window_event(move |event| {
         if matches!(
             event,
@@ -264,6 +273,9 @@ fn show(
             }
         }
         if matches!(event, WindowEvent::Destroyed) {
+            if terminals {
+                crate::factory_terminals::quit::forget();
+            }
             revert_policy_if_idle(&app_for_close);
         }
     });

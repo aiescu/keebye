@@ -23,6 +23,7 @@ mod keys;
 mod launch;
 mod output;
 mod pty;
+pub mod quit;
 mod terminal;
 mod tree;
 
@@ -203,6 +204,16 @@ impl Terminals {
     /// How many wait for the person.
     fn waiting(&self) -> usize {
         self.all().iter().filter(|live| live.needs_person()).count()
+    }
+
+    /// What quitting would interrupt.
+    fn at_work(&self) -> quit::AtWork {
+        let all = self.all();
+        let (waiting, others): (Vec<_>, Vec<_>) = all.iter().partition(|live| live.waits());
+        quit::AtWork {
+            working: others.iter().filter(|live| live.busy()).count(),
+            waiting: waiting.len(),
+        }
     }
 
     fn find(&self, id: &str) -> Result<Arc<Live>, String> {

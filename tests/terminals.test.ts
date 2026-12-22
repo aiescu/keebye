@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FakeTerminals } from "./fake-terminals";
 import { made } from "./fake-xterm";
+import { quitText } from "../src/terminal-quit";
 
 const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: new Map<string, (e: { payload: unknown }) => void>(), emitted: [] as string[], window: {} as Record<string, any>, openUrl: undefined as any }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (command: string, args: unknown) => new Promise((done, fail) => { try { done(bridge.invoke(command, args)); } catch (e) { fail(e); } }) }));
@@ -372,6 +373,61 @@ test("closing the window tells once that the terminals go on", async () => {
   $<HTMLDialogElement>("#leave-dialog").close();
   await click("#window-close");
   expect(bridge.window.close).toHaveBeenCalledTimes(2);
+});
+
+async function chooseQuit(working: number, waiting = 0) {
+  app.quitQuestion = { working, waiting };
+  bridge.listeners.get("terminals-quit")!({ payload: undefined });
+  await settle(50);
+}
+
+test("Quit Keebye asks first while a terminal works, and Cancel keeps everything", async () => {
+  app.add();
+  await start();
+  const dialog = $<HTMLDialogElement>("#quit-dialog");
+  expect(dialog.open).toBe(false);
+  await chooseQuit(2);
+  expect(dialog.open).toBe(true);
+  expect(dialog.textContent).toContain("Quit Keebye?");
+  expect($("#quit-text").textContent).toBe("2 terminals are still working. Quitting ends them.");
+  expect(document.activeElement).toBe($("#quit-cancel"));
+  await click("#quit-cancel");
+  expect(dialog.open).toBe(false);
+  expect(calls("terminals_quit")).toEqual([{ quit: false }]);
+  // Escape closes a dialog without a click.
+  await chooseQuit(1);
+  dialog.close();
+  await settle();
+  expect(calls("terminals_quit")).toEqual([{ quit: false }, { quit: false }]);
+  await chooseQuit(1);
+  await click("#quit-submit");
+  expect(calls("terminals_quit").slice(2)).toEqual([{ quit: true }]);
+});
+
+test("a window that opens for the question shows it, and one that opens later does not", async () => {
+  app.add();
+  app.quitQuestion = { working: 1, waiting: 0 };
+  await start();
+  expect($<HTMLDialogElement>("#quit-dialog").open).toBe(true);
+  expect($("#quit-text").textContent).toBe("1 terminal is still working. Quitting ends it.");
+  await click("#quit-cancel");
+  await start();
+  expect($<HTMLDialogElement>("#quit-dialog").open).toBe(false);
+});
+
+test("the question says which terminals wait for a usage limit", () => {
+  expect(quitText({ working: 1, waiting: 1 })).toBe("1 terminal is still working and 1 waits for its usage limit. Quitting ends them.");
+  expect(quitText({ working: 3, waiting: 2 })).toBe("3 terminals are still working and 2 wait for their usage limit. Quitting ends them.");
+  expect(quitText({ working: 0, waiting: 1 })).toBe("1 terminal waits for its usage limit. Quitting ends it.");
+});
+
+test("a failed quit is told", async () => {
+  app.add();
+  await start();
+  app.refuse.terminals_quit = "no";
+  await chooseQuit(1);
+  await click("#quit-submit");
+  expect($("#term-notice").hidden).toBe(false);
 });
 
 test("nine is the most, and the page says so instead of failing", async () => {

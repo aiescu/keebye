@@ -371,6 +371,18 @@ impl Live {
         self.state().running
     }
 
+    /// Whether it goes on by itself once a usage limit resets.
+    pub fn waits(&self) -> bool {
+        let state = self.state();
+        state.running && matches!(state.phase(), Phase::Waiting { .. })
+    }
+
+    /// An agent that has not ended, or a shell that runs something.
+    pub fn busy(&self) -> bool {
+        let program = self.state().program().ok().cloned();
+        program.is_some_and(|program| self.about.agent != Agent::Shell || program.busy())
+    }
+
     pub fn needs_person(&self) -> bool {
         let state = self.state();
         state.running && state.phase() == Phase::NeedsYou

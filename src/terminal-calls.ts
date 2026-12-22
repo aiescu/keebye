@@ -8,6 +8,8 @@ export interface Project { id: string; name: string; detail: string }
 /** `blocked` is the sentence why nothing can be opened: signed out, or no Pro. */
 export interface Agents { claude: boolean; codex: boolean; blocked: string | null }
 export interface OpenRequest { agent: Agent; project: string; access: Access; prompt?: string; cols: number; rows: number }
+/** What quitting Keebye would end. `waiting` terminals wait for a usage limit. */
+export interface AtWork { working: number; waiting: number }
 export interface Size { cols: number; rows: number }
 
 export const calls = {
@@ -24,4 +26,6 @@ export const calls = {
   projects: () => invoke<Project[]>("terminals_projects"),
   chooseProject: () => invoke<Project | null>("terminals_choose_project"),
   agents: () => invoke<Agents>("terminals_agents"),
+  quitQuestion: () => invoke<AtWork | null>("terminals_quit_question"),
+  quit: (quit: boolean) => invoke<void>("terminals_quit", { quit }),
 };

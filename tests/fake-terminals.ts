@@ -1,7 +1,7 @@
 // The app's side of the Terminals window, as src-tauri/src/factory_terminals.rs
 // answers it, without a single program. For tests and for pictures of the page.
 
-import type { Agents, OpenRequest, Project } from "../src/terminal-calls";
+import type { Agents, AtWork, OpenRequest, Project } from "../src/terminal-calls";
 import { NO_PLAN, type LogEntry, type Phase, type Plan, type Terminal } from "../src/terminal-state";
 
 const KEPT = 256 * 1024;
@@ -17,6 +17,8 @@ export class FakeTerminals {
   terminals: Terminal[] = [];
   /** Terminals in which the person has typed something and not sent it. */
   drafting = new Set<string>();
+  /** What "Quit Keebye" would end, while the app waits for an answer. */
+  quitQuestion: AtWork | null = null;
   /** Commands that fail, with the sentence the app would answer. */
   refuse: Record<string, string> = {};
   called: Array<{ command: string; args: any }> = [];
@@ -62,6 +64,8 @@ export class FakeTerminals {
         return this.changed();
       case "terminals_input": case "terminals_resize": this.get(args.id); return;
       case "terminals_focus": return;
+      case "terminals_quit_question": return answer(this.quitQuestion);
+      case "terminals_quit": this.quitQuestion = null; return;
     }
     throw new Error("Unknown command " + command);
   }
