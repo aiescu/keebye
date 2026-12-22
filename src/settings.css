@@ -604,7 +604,6 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 @keyframes working { from { background-position: -60% 0; } to { background-position: 160% 0; } }
 .task-row[data-state="needs_you"] { border-color: color-mix(in srgb, var(--amber) 45%, transparent); }
 .task-row[data-state="failed"] { border-color: color-mix(in srgb, var(--error) 30%, transparent); }
-.task-row[data-state="cancelled"] { opacity: .75; }
 .skeleton-row { display: grid; }
 .task-row-head { display: flex; align-items: flex-start; gap: 14px; }
 .task-row-copy { flex: 1; min-width: 0; }
