@@ -199,7 +199,7 @@ pub const TERMINAL_APPS: &[TerminalApp] = &[
         windows: false,
     },
     TerminalApp {
-        id: "dev.warp.Warp",
+        id: "dev.warp.Warp-Stable",
         name: "Warp",
         windows: false,
     },
@@ -428,6 +428,8 @@ mod tests {
             assert!(is_terminal(t.id), "{}", t.id);
             assert!(!t.name.is_empty());
         }
+        // The released Warp has this id and not "dev.warp.Warp".
+        assert!(is_terminal("dev.warp.Warp-Stable"));
         let mac = terminal_names(false);
         assert!(mac.contains(&"iTerm2") && mac.contains(&"Ghostty"));
         assert!(!mac.contains(&"Windows Terminal"));
