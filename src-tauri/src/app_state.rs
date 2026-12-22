@@ -2001,6 +2001,25 @@ pub async fn request_accessibility() -> Result<(), String> {
     Ok(())
 }
 
+/// Diagnose an unarmed listener without prompting or treating every key as a conflict.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn shortcut_access() -> &'static str {
+    if !ax_trusted() {
+        "accessibility"
+    } else if !tauri_plugin_macos_permissions::check_input_monitoring_permission().await {
+        "monitoring"
+    } else {
+        "retry"
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn open_input_monitoring() -> Result<(), String> {
+    tauri_plugin_macos_permissions::request_input_monitoring_permission().await
+}
+
 /// Enable/disable launch-at-login via the autostart plugin.
 #[tauri::command]
 pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {

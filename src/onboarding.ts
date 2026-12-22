@@ -683,7 +683,7 @@ function setCaptureStatus(text: string, saved = false): void {
 
 function shortcutIssue(status: HotkeyStatus | null): string {
   if (!status) return "Couldn’t verify this shortcut. Check it in Settings.";
-  if (!status.armed) return "This shortcut isn’t active. Choose another key.";
+  if (!status.armed) return isWindows() ? "This shortcut isn’t active. Choose another key." : "Keebye couldn’t start the keyboard listener. Review access in the Shortcut step.";
   const preset = PRESETS.find(item => item.id === status.armed);
   const active = preset ? formatHotkey({ hotkey: preset.id }) : "Your previous shortcut";
   return `${active} is still active. Try another key.`;
@@ -697,7 +697,19 @@ async function checkShortcut(): Promise<void> {
   if (capture || hotkeySaving || STEPS[step] !== "shortcut") return;
   const check = ++keyCheck;
   const status = await quiet<HotkeyStatus | null>("hotkey_status", null);
-  if (check !== keyCheck) return;
+  const access = !isWindows() && status && !status.armed
+    ? await quiet<string>("shortcut_access", "retry") : null;
+  if (check !== keyCheck || capture || hotkeySaving || STEPS[step] !== "shortcut") return;
+  const repair = $("hk-access");
+  repair.hidden = !access;
+  if (access) {
+    const monitoring = access === "monitoring";
+    repair.dataset.command = monitoring ? "open_input_monitoring" : "request_accessibility";
+    repair.textContent = monitoring ? "Open Input Monitoring" : "Review Accessibility";
+    setCaptureStatus(monitoring ? "Check keyboard access in Input Monitoring." :
+      access === "accessibility" ? "Allow Keebye in Accessibility." : "Keyboard listener unavailable. Keebye is retrying.");
+    return;
+  }
   if (!hotkeyActive(hotkeyOf(), status)) setCaptureStatus(shortcutIssue(status));
   else if (savedKey === status?.requested) setCaptureStatus("Saved. Press to change.", true);
   else setCaptureStatus("Record a shortcut");
@@ -785,6 +797,13 @@ async function useChord(request: ShortcutCapture, chord: CustomHotkey): Promise<
 }
 
 function wireShortcut(): void {
+  const repair = $("hk-access");
+  repair.addEventListener("click", async () => {
+    if (repair.hidden) return;
+    try {
+      await invoke(repair.dataset.command === "open_input_monitoring" ? "open_input_monitoring" : "request_accessibility");
+    } catch { setCaptureStatus("Open System Settings → Privacy & Security to review access."); }
+  });
   wireDrafts();
   $("hk-chips").innerHTML = PRESETS.map(preset => `<button type="button" class="ob-chip" data-hotkey="${preset.id}" aria-pressed="false">${isWindows() ? formatHotkey({ hotkey: preset.id }) : preset.chip}</button>`).join("");
   $("hk-chips").addEventListener("click", event => {
@@ -1389,7 +1408,7 @@ function accessHint(reason: string): string {
   switch (reason) {
     case "permissions": return isWindows() ? "Allow desktop apps to use your microphone in Windows Settings."
       : "Check microphone and typing permissions before dictating.";
-    case "shortcut": return "Choose another key in the Shortcut step, then try dictating again.";
+    case "shortcut": return isWindows() ? "Choose another key in the Shortcut step, then try dictating again." : "Keebye couldn’t start the keyboard listener. Review shortcut access and try again.";
     case "disabled": return "Dictation is paused. Choose Enable Dictation in the Keebye menu.";
     case "signed_out": return "Sign in from Account on the dashboard to start dictating.";
     case "busy": return "Finish the current dictation first.";
@@ -1435,7 +1454,7 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
   const recover = $(page + "-recover");
   recover.hidden = blocked ? !(permission || shortcut) : !issue && !unavailable && !(model.model === "cloud" && model.status === "error");
   recover.dataset.action = permission ? "permissions" : shortcut ? "shortcut" : "setup";
-  recover.textContent = permission ? "Review permissions" : shortcut ? "Choose a shortcut" : "Choose a speech model";
+  recover.textContent = permission ? "Review permissions" : shortcut ? (isWindows() ? "Choose a shortcut" : "Review shortcut") : "Choose a speech model";
   const ready = !blocked && !unavailable && model.status === "ready";
   const checking = model.status === "checking";
   const busy = !blocked && model.status === "downloading";

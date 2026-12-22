@@ -197,6 +197,10 @@ pub fn run() {
             app_state::permissions_status,
             app_state::request_microphone,
             app_state::request_accessibility,
+            #[cfg(target_os = "macos")]
+            app_state::shortcut_access,
+            #[cfg(target_os = "macos")]
+            app_state::open_input_monitoring,
             app_state::current_frontmost_bundle,
             app_state::set_autostart,
             app_state::get_autostart,

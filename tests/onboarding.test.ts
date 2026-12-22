@@ -2730,6 +2730,23 @@ describe("dictation availability during practice", () => {
     expect(calls).not.toContain("system_profile");
   });
 
+  it("offers a permission repair when the Mac listener is missing and clears it after rearming", async () => {
+    overrides.hotkey_status = () => ({ requested: "RightCmd", armed: null });
+    overrides.shortcut_access = () => "monitoring";
+    await practice(7);
+    $("#done-recover").click(); await settle();
+    expect($("#hk-status").textContent).toContain("Input Monitoring");
+    expect($("#hk-access").hidden).toBe(false);
+    expect(calls).not.toContain("open_input_monitoring");
+    $("#hk-access").click(); await settle();
+    expect(calls).toContain("open_input_monitoring");
+    delete overrides.hotkey_status;
+    events["hotkey-armed"]({ payload: { requested: "RightCmd", armed: "RightCmd" } }); await settle();
+    expect($("#hk-access").hidden).toBe(true);
+    await clickNext();
+    expect($("#done-keys").hidden).toBe(false);
+  });
+
   it("withholds the final shortcut recap when the listener is missing and restores it after repair", async () => {
     Object.assign(backend, { use_cases: ["agents"], factory_target: true, factory_destination: "claude" });
     overrides.hotkey_status = () => ({ requested: "RightCmd", armed: null });
