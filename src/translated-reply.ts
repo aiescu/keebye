@@ -113,6 +113,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
     const button = (name: string) => dialog.querySelector<HTMLButtonElement>("#translated-reply-" + name)!;
     const native = typeof dialog.showModal === "function";
     field.value = text;
+    field.setSelectionRange(0, 0);
 
     // Older webviews with no modal dialog support may also lack inert.
     const keepInside = (event: Event) => {

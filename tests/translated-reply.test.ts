@@ -397,3 +397,9 @@ it("guards the background in older webviews and ignores detached dialog controls
   expect(document.activeElement).toBe(search);
   expect(outside).toHaveBeenCalledOnce();
 });
+
+it("opens a long draft at its beginning", async () => {
+  review = { id: "one", text: "First sentence. ".repeat(60) };
+  await boot(); await open();
+  expect(field().selectionStart).toBe(0);
+});

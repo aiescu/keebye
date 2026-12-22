@@ -61,6 +61,7 @@ function openCorrection(text: string, opener: HTMLButtonElement, translated: boo
   const cancel = dialog.querySelector<HTMLButtonElement>("#cancel-correction")!;
   const save = dialog.querySelector<HTMLButtonElement>("#save-correction")!;
   quote.value = text;
+  quote.setSelectionRange(0, 0);
   const hint = "Rules match recognized speech, ignoring case. Edit previous replacements in Dictionary. History stays unchanged.";
   function status(label: string, error = false) {
     message.textContent = label;

@@ -355,3 +355,7 @@ test.each([true, false])("a successful translation copy restores focus only if t
   expect(document.activeElement).toBe(stay ? done : field);
   expect(done.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true, repeat: true }))).toBe(false);
 });
+
+test("the source text opens at its beginning", () => {
+  expect(document.querySelector<HTMLTextAreaElement>("#original-words")!.selectionStart).toBe(0);
+});
