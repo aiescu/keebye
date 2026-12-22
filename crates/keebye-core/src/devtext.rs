@@ -943,6 +943,23 @@ fn starts_argument(command: &[String], first: bool) -> bool {
     }
 }
 
+/// How many words at the start of `rest` close a spoken quotation: "unquote",
+/// "end quote", "close quote" or a second "quote". The clearest one still to
+/// come decides, so "quote add quote marks unquote" is one message.
+fn closing_quote(rest: &[String]) -> usize {
+    let ends = |w: &[String]| matches!(w, [a, b] if matches!(a.as_str(), "end" | "close") && b.as_str() == "quote");
+    if rest[0] == "unquote" {
+        return 1;
+    }
+    if rest.iter().any(|w| w == "unquote") {
+        return 0;
+    }
+    if rest.len() > 1 && ends(&rest[..2]) {
+        return 2;
+    }
+    usize::from(rest[0] == "quote" && !rest.windows(2).any(ends))
+}
+
 /// Turn a spoken command into the command.
 ///
 /// "git push dash dash force dash with dash lease" becomes
@@ -950,7 +967,8 @@ fn starts_argument(command: &[String], first: bool) -> bool {
 /// build" becomes `cd ~/keebye && npm run build`. The first word is lowercased
 /// and sentence punctuation is dropped, since both are the speech model's
 /// habit, not the speaker's intent. Say "capital" before a word to keep it
-/// uppercase.
+/// uppercase, and "quote" before and "end quote" after words to put in quotation
+/// marks.
 pub fn spoken_shell(text: &str) -> String {
     // Each word without the model's punctuation, and whether it closed a
     // sentence (the word after it then starts a new command). A token that is
@@ -1005,11 +1023,17 @@ pub fn spoken_shell(text: &str) -> String {
         }
         .map_or("", String::as_str);
         let (original, literal) = raw[i];
-        let (symbol, used, glue): (String, usize, Glue) = if literal || (in_quote && w != "unquote")
-        {
-            // Between "quote" and "unquote" every word is what it says:
-            // a commit message about a pipe is not a pipeline.
+        let closing = match in_quote && !literal {
+            true => closing_quote(&lower[i..]),
+            false => 0,
+        };
+        let (symbol, used, glue): (String, usize, Glue) = if literal || (in_quote && closing == 0) {
+            // In a spoken quotation every word is what it says: a commit
+            // message about a pipe is not a pipeline.
             (original.to_string(), 1, Glue::None)
+        } else if closing > 0 {
+            in_quote = false;
+            ("\"".into(), closing, Glue::Previous)
         } else if let Some((flag, used)) = heard_long_flag(&lower[i..]) {
             (flag, used, Glue::None)
         } else if dashes > 0 {
@@ -1091,14 +1115,11 @@ pub fn spoken_shell(text: &str) -> String {
                     (false, _) => Glue::None,
                 },
             )
-        } else if w == "quote" || w == "unquote" {
-            let opening = w == "quote" && !in_quote;
-            in_quote = opening;
-            (
-                "\"".into(),
-                1,
-                if opening { Glue::Next } else { Glue::Previous },
-            )
+        } else if w == "quote" {
+            in_quote = true;
+            ("\"".into(), 1, Glue::Next)
+        } else if w == "unquote" {
+            ("\"".into(), 1, Glue::Previous)
         } else if w == "capital" && next.is_some() && !raw[i + 1].1 {
             i += 1;
             (words[i].to_ascii_uppercase(), 1, Glue::None)
@@ -1638,6 +1659,44 @@ mod tests {
             spoken_shell("Git commit dash m quote fix the hot tap unquote."),
             "git commit -m \"fix the hot tap\""
         );
+        for (spoken, command) in [
+            (
+                "Git commit dash m quote fix the bug end quote.",
+                "git commit -m \"fix the bug\"",
+            ),
+            (
+                "git commit dash m quote fix the bug close quote and and git push",
+                "git commit -m \"fix the bug\" && git push",
+            ),
+            (
+                "git commit dash m quote fix the bug quote",
+                "git commit -m \"fix the bug\"",
+            ),
+            (
+                "grep quote foo quote notes dot txt pipe grep quote bar quote",
+                "grep \"foo\" notes.txt | grep \"bar\"",
+            ),
+            (
+                "grep quote foo end quote a dot txt pipe grep quote bar end quote",
+                "grep \"foo\" a.txt | grep \"bar\"",
+            ),
+            ("echo quote quote", "echo \"\""),
+            // The same words belong to the message when it is closed later.
+            (
+                "git commit dash m quote add quote marks unquote",
+                "git commit -m \"add quote marks\"",
+            ),
+            (
+                "git commit dash m quote add quote marks end quote",
+                "git commit -m \"add quote marks\"",
+            ),
+            (
+                "git commit dash m quote style the end quote and close quote unquote",
+                "git commit -m \"style the end quote and close quote\"",
+            ),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
     }
 
     #[test]
