@@ -47,6 +47,31 @@ If you translate a task into English, check the names, numbers and meaning befor
 
 **Easy start** saves a reusable request. Choose a project or leave it open for a suggestion. The resulting task still needs review. Another voice draft waits while you edit the current one.
 
+### When your agent reaches its usage limit
+
+A task that ends at your account's usage limit says so, and when the limit resets if the agent gave a time. Its conversation is kept. **Continue now** goes on in the same project, with the same agent and access.
+
+Select **Keep going at the usage limit** on the task to let Keebye wait for you. It is off at first and remembers your last choice. One minute after the reset, Keebye continues the same conversation. The task shows **Waiting** and the time, and you can choose **Continue now** or **Stop**. If the agent gave no time, Keebye tries again after 30 minutes and then every hour.
+
+Keebye stops waiting and tells you why when:
+
+- you reached a spending limit, which only a purchase or a new billing period lifts
+- one model's limit has no reset time, or the reset is more than 8 days away
+- the limit comes back 3 times in a row with nothing done in between, or 12 times when the agent gave no time
+- it has continued the task 20 times
+
+While such a task works or waits, Keebye keeps the computer from going to sleep by itself. Closing the lid or choosing Sleep still puts it to sleep, and the task goes on after you wake it. Turning Factory off, signing out or quitting Keebye ends the wait.
+
+If the other agent is installed too, **Continue with Codex** or **Continue with Claude Code** drafts the task for it, with a note to look at the current state first. You review and start that draft. Starting it stops the task that waits.
+
+### Send a prompt several times, or run a task again
+
+**Send this prompt** repeats the task up to 10 times in the same conversation, for example to find and fix one more problem each round. The task shows the round. A question, a failure or **Cancel** ends the rounds early, and a review follows only the last round. Every round uses your provider's limits.
+
+**Run again** on a finished, failed or cancelled task puts the same text, project, agent and access on the card as a new draft.
+
+A task that may edit files always needs a second confirmation before it keeps going or repeats. Waiting, repeating and continuing never give an agent more access than you confirmed.
+
 ### What the extra review means
 
 The agent receives your request and instructions to check its work and address failures within its permissions. An optional review resumes the same session with the same project, agent and access. **Settings → Review each coding task** preselects one extra review. You can opt out on any draft.
