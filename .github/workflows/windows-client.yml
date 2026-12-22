@@ -65,6 +65,18 @@ jobs:
           cargo build --locked -p keebye --bins
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p keebye --example live_bench --example stt_eval
+      - name: Verify the native shortcut timer starts on demand and retires after a lost release
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $case = 'private_thread_timer_wakes_for_a_missing_release_and_retires_at_the_cap'
+          $log = cargo test --locked -p keebye --lib $case -- --test-threads=1
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($log -match 'test result: ok\. 1 passed')) {
+            throw "Expected the Win32 timer fixture to run exactly once"
+          }
       - name: Exercise paste and editor safeguards in disposable Windows controls
         if: ${{ !cancelled() }}
         timeout-minutes: 3
