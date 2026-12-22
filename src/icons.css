@@ -20,12 +20,14 @@
   [data-copied="false"] > .glyph { --symbol: url("/icons/ui/close.png"); }
 }
 .g-arrow-back { --symbol: url("/icons/ui/arrow-back.png"); }
+.g-add { --symbol: url("/icons/ui/add.png"); }
 .g-arrow-forward { --symbol: url("/icons/ui/arrow-forward.png"); }
 .g-bar-chart { --symbol: url("/icons/ui/bar-chart.png"); }
 .g-chat { --symbol: url("/icons/ui/chat-outline.png"); }
 .g-check-circle { --symbol: url("/icons/ui/check-circle.png"); }
 .g-check { --symbol: url("/icons/ui/check.png"); }
 .g-close { --symbol: url("/icons/ui/close.png"); }
+.g-close-in-full { --symbol: url("/icons/ui/close-in-full.png"); }
 .g-code { --symbol: url("/icons/ui/code.png"); }
 .g-content-copy { --symbol: url("/icons/ui/content-copy.png"); }
 .g-desktop-mac { --symbol: url("/icons/ui/desktop-mac.png"); }
@@ -40,9 +42,11 @@
 .g-keyboard { --symbol: url("/icons/ui/keyboard-outline.png"); }
 .g-layers { --symbol: url("/icons/ui/layers-outline.png"); }
 [aria-selected="true"] .g-layers { --symbol: url("/icons/ui/layers.png"); }
+.g-loop { --symbol: url("/icons/ui/loop.png"); }
 .g-menu-book { --symbol: url("/icons/ui/menu-book-outline.png"); }
 [aria-selected="true"] .g-menu-book { --symbol: url("/icons/ui/menu-book.png"); }
 .g-mic { --symbol: url("/icons/ui/mic.png"); }
+.g-more { --symbol: url("/icons/ui/more.png"); }
 .g-notes { --symbol: url("/icons/ui/notes.png"); }
 .g-open-in-full { --symbol: url("/icons/ui/open-in-full.png"); }
 .g-question-answer { --symbol: url("/icons/ui/question-answer-outline.png"); }
@@ -52,6 +56,7 @@
 .g-remove { --symbol: url("/icons/ui/remove.png"); }
 .g-schedule { --symbol: url("/icons/ui/schedule.png"); }
 .g-search { --symbol: url("/icons/ui/search.png"); }
+.g-send-several { --symbol: url("/icons/ui/send-several.png"); }
 .g-settings { --symbol: url("/icons/ui/settings-outline.png"); }
 [aria-selected="true"] .g-settings { --symbol: url("/icons/ui/settings.png"); }
 .g-speed { --symbol: url("/icons/ui/speed.png"); }
