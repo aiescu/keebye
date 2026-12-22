@@ -471,7 +471,20 @@ fn instructs(words: &[FileWord], run: std::ops::Range<usize>) -> bool {
             || before.core.ends_with("n’t")
             || is(before, BEFORE_AN_INSTRUCTION)
     });
-    is(&words[run.start], INSTRUCTIONS) && follows && !subject
+    // Only a verb can stand here, whichever it is: "do not reset user.ts".
+    let verb = run.start.checked_sub(1).is_some_and(|before| {
+        let before = &words[before];
+        !before.trailing
+            && (before.core.ends_with("n't")
+                || before.core.ends_with("n’t")
+                || is(
+                    before,
+                    &[
+                        "not", "never", "can", "could", "should", "will", "must", "may",
+                    ],
+                ))
+    });
+    (verb || is(&words[run.start], INSTRUCTIONS) && follows) && !subject
 }
 
 /// Replace spoken file names with the real ones.
@@ -1781,6 +1794,8 @@ mod tests {
             "src/user.ts",
             "src/api/deleteUser.ts",
             "src/api/createUser.ts",
+            "src/api/resetUser.ts",
+            "src/userSettings.ts",
             "utils.py",
             "tests/test_utils.py",
             "src/hotkey.rs",
@@ -1796,6 +1811,10 @@ mod tests {
             "You can now delete user.ts.",
             "Don’t delete user.ts!",
             "Read it, delete user.ts, and stop.",
+            // After these words any word is a verb.
+            "Do not reset user.ts yet.",
+            "Please don't reset user dot ts.",
+            "Never reset user.ts, but you should reset user dot ts.",
         ] {
             assert_eq!(resolve_files(text, &files, "@"), text);
         }
@@ -1816,6 +1835,14 @@ mod tests {
             (
                 "Do not change test utils dot py.",
                 "Do not change @tests/test_utils.py.",
+            ),
+            (
+                "Can you open user settings dot ts?",
+                "Can you open @src/userSettings.ts?",
+            ),
+            (
+                "You should not touch reset user dot ts.",
+                "You should not touch @src/api/resetUser.ts.",
             ),
             (
                 "Is it test utils dot py or user dot ts?",
