@@ -12,12 +12,13 @@
 mod lease;
 
 use lease::Lease;
+use std::cell::Cell;
 use std::thread::sleep;
 use std::time::Duration;
 
-use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan};
+use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan, Stop};
 
-use crate::paste_key::{prepare_paste, type_while};
+use crate::paste_key::{prepare_paste, type_while, PasteError};
 use crate::pasteboard::{
     draft_snapshot, generation, owns_write, restore_if_owned, snapshot, write_draft, write_piece,
     PasteboardSnapshot, WriteSession,
@@ -56,6 +57,9 @@ pub enum InjectionOutcome {
     Inserted,
     Fallback,
     Refused,
+    /// Some of the words may be in. The caller tells the user, because only
+    /// the caller knows whether they could be saved.
+    Stopped(Stop),
     Skipped,
     Failed,
 }
@@ -63,7 +67,7 @@ pub enum InjectionOutcome {
 /// Side effects the orchestrator surfaces to the caller. Kept Tauri-agnostic.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InjectEvent {
-    /// Refused to start or continue. Previously inserted chunks may remain.
+    /// Refused to start.
     Refused { reason: String },
     /// Paste synthesis failed; the transcript is left on the clipboard so the
     /// user can paste manually. No restore is performed.
@@ -85,19 +89,19 @@ pub fn inject(
     mode: InsertMode,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
-    inject_while(text, focus, None, restore_clipboard, mode, &|| true, emit)
+    inject_while(text, focus, None, restore_clipboard, mode, &|| Ok(()), emit)
 }
 
 /// `to` is the process that gets the keys, `None` for the front app.
 /// The caller checks the recording and destination again after any wait.
-/// A refusal never falls back to copying the transcript elsewhere.
+/// Neither a refusal nor a stop falls back to copying the transcript.
 pub(crate) fn inject_while(
     text: &str,
     focus: FocusInfo,
     to: Option<i32>,
     restore_clipboard: bool,
     mode: InsertMode,
-    ready: &impl Fn() -> bool,
+    ready: &impl Fn() -> Result<(), Stop>,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
     match plan_injection(&focus, text) {
@@ -110,7 +114,7 @@ pub(crate) fn inject_while(
         // typed path handles the whole string either way. Secure/skip decisions
         // above still apply.
         InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } if mode == InsertMode::Type => {
-            type_out(text, to, ready, emit)
+            type_out(text, ready, emit, |go_on| type_while(text, to, &go_on))
         }
         InjectPlan::PasteWhole => paste_whole(text, to, restore_clipboard, ready, emit),
         InjectPlan::PasteChunked { max_chunk } => {
@@ -123,37 +127,31 @@ pub(crate) fn inject_while(
 /// on the clipboard (and emit [`InjectEvent::Fallback`]) so it is never lost.
 fn type_out(
     text: &str,
-    to: Option<i32>,
-    ready: &impl Fn() -> bool,
+    ready: &impl Fn() -> Result<(), Stop>,
     emit: &impl Fn(InjectEvent),
+    type_words: impl FnOnce(&dyn Fn() -> bool) -> Result<bool, PasteError>,
 ) -> InjectionOutcome {
-    match type_while(text, to, ready) {
+    let why = Cell::new(Stop::Changed);
+    match type_words(&|| ready().map_err(|stop| why.set(stop)).is_ok()) {
         Ok(true) => return InjectionOutcome::Inserted,
-        Ok(false) => return interrupted(emit),
+        Ok(false) => return InjectionOutcome::Stopped(why.get()),
+        Err(PasteError::SecureInput) => return InjectionOutcome::Stopped(Stop::SecureInput),
         Err(_) => {}
     }
     let Some(_lease) = Lease::acquire() else {
-        return interrupted(emit);
+        return InjectionOutcome::Stopped(Stop::Changed);
     };
     let initial = generation();
-    if !ready() {
-        return interrupted(emit);
+    if let Err(stop) = ready() {
+        return InjectionOutcome::Stopped(stop);
     }
     let outcome = match write_piece(text, initial, None, None) {
         Ok(Some(_)) => InjectionOutcome::Fallback,
-        Ok(None) => return interrupted(emit),
+        Ok(None) => InjectionOutcome::Stopped(Stop::Changed),
         Err(_) => InjectionOutcome::Failed,
     };
     report_outcome(outcome, emit);
     outcome
-}
-
-fn interrupted(emit: &impl Fn(InjectEvent)) -> InjectionOutcome {
-    emit(InjectEvent::Refused {
-        reason: "Insertion stopped because dictation, the target app, or the clipboard changed."
-            .into(),
-    });
-    InjectionOutcome::Refused
 }
 
 fn report_outcome(outcome: InjectionOutcome, emit: &impl Fn(InjectEvent)) {
@@ -167,28 +165,42 @@ fn report_outcome(outcome: InjectionOutcome, emit: &impl Fn(InjectEvent)) {
 /// Check before staging text and again after the write. A user who has
 /// copied a different item wins. That item must never be pasted or replaced.
 fn write_then_paste<T>(
-    ready: &impl Fn() -> bool,
+    ready: &impl Fn() -> Result<(), Stop>,
     write: impl FnOnce() -> anyhow::Result<Option<T>>,
     owned: impl FnOnce(&T) -> bool,
-    paste: impl FnOnce() -> anyhow::Result<()>,
+    paste: impl FnOnce() -> Result<(), PasteError>,
 ) -> (InjectionOutcome, Option<T>) {
-    if !ready() {
-        return (InjectionOutcome::Refused, None);
+    if let Err(stop) = ready() {
+        return (InjectionOutcome::Stopped(stop), None);
     }
     let session = match write() {
         Ok(Some(session)) => session,
-        Ok(None) => return (InjectionOutcome::Refused, None),
+        Ok(None) => return (InjectionOutcome::Stopped(Stop::Changed), None),
         Err(_) => return (InjectionOutcome::Failed, None),
     };
     // The focus and secure-input checks can block. Read ownership last.
-    let outcome = if !ready() || !owned(&session) {
-        InjectionOutcome::Refused
-    } else if paste().is_ok() {
-        InjectionOutcome::Inserted
+    let outcome = if let Err(stop) = ready() {
+        InjectionOutcome::Stopped(stop)
+    } else if !owned(&session) {
+        InjectionOutcome::Stopped(Stop::Changed)
     } else {
-        InjectionOutcome::Fallback
+        match paste() {
+            Ok(()) => InjectionOutcome::Inserted,
+            Err(PasteError::SecureInput) => InjectionOutcome::Stopped(Stop::SecureInput),
+            Err(_) => InjectionOutcome::Fallback,
+        }
     };
     (outcome, Some(session))
+}
+
+/// Take staged words off the clipboard again. With "Give back your clipboard"
+/// off there is no backup and they may stay, but never for a password field.
+fn take_back(snap: Option<&PasteboardSnapshot>, staged: &WriteSession, why: Stop) {
+    let given_back = snap.is_some_and(|snap| restore_if_owned(snap, staged));
+    if !given_back && why == Stop::SecureInput {
+        // Like the restore, this leaves a newer copy alone.
+        let _ = write_piece("", 0, Some(staged), None);
+    }
 }
 
 /// Drafts may switch apps. Recheck the intended receiver after materializing
@@ -237,7 +249,7 @@ fn paste_whole(
     text: &str,
     to: Option<i32>,
     restore_clipboard: bool,
-    ready: &impl Fn() -> bool,
+    ready: &impl Fn() -> Result<(), Stop>,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
     paste_pieces(
@@ -254,7 +266,7 @@ fn paste_chunked(
     max_chunk: usize,
     to: Option<i32>,
     restore_clipboard: bool,
-    ready: &impl Fn() -> bool,
+    ready: &impl Fn() -> Result<(), Stop>,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
     let chunks = chunk_utf8(text, max_chunk);
@@ -267,15 +279,15 @@ fn paste_chunked(
     )
 }
 
-fn paste_pieces<'a, P: FnOnce() -> Result<(), crate::paste_key::PasteError>>(
+fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
     pieces: impl Iterator<Item = &'a str>,
     restore_clipboard: bool,
-    ready: &impl Fn() -> bool,
+    ready: &impl Fn() -> Result<(), Stop>,
     emit: &impl Fn(InjectEvent),
     prepare: impl Fn() -> P,
 ) -> InjectionOutcome {
     let Some(lease) = Lease::acquire() else {
-        return interrupted(emit);
+        return InjectionOutcome::Stopped(Stop::Changed);
     };
     // A snapshot can materialize large, promised clipboard items.
     let initial = generation();
@@ -291,17 +303,15 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), crate::paste_key::PasteError>>(
             ready,
             || write_piece(piece, initial, last_session.as_ref(), snap.as_ref()),
             owns_write,
-            || paste().map_err(|_| anyhow::anyhow!("Paste synthesis failed")),
+            paste,
         );
         if outcome == InjectionOutcome::Fallback {
             let Some(current) = session else {
-                return interrupted(emit);
+                return InjectionOutcome::Stopped(Stop::Changed);
             };
-            if !ready() {
-                if let Some(snap) = snap {
-                    restore_if_owned(&snap, &current);
-                }
-                return interrupted(emit);
+            if let Err(stop) = ready() {
+                take_back(snap.as_ref(), &current, stop);
+                return InjectionOutcome::Stopped(stop);
             }
             // A terminal paste can fail partway through a long prompt.
             // Keep the failed piece plus every unsent byte for manual paste.
@@ -310,7 +320,7 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), crate::paste_key::PasteError>>(
                 let rest: String = std::iter::once(piece).chain(pieces).collect();
                 match write_piece(&rest, initial, Some(&current), snap.as_ref()) {
                     Ok(Some(updated)) => updated,
-                    Ok(None) => return interrupted(emit),
+                    Ok(None) => return InjectionOutcome::Stopped(Stop::Changed),
                     Err(_) => {
                         emit(InjectEvent::Failed);
                         return InjectionOutcome::Failed;
@@ -320,16 +330,16 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), crate::paste_key::PasteError>>(
                 current
             };
             if !owns_write(&manual) {
-                return interrupted(emit);
+                return InjectionOutcome::Stopped(Stop::Changed);
             }
             emit(InjectEvent::Fallback);
             return InjectionOutcome::Fallback;
         }
-        if outcome == InjectionOutcome::Refused {
-            if let Some((snap, session)) = snap.zip(session.or(last_session)) {
-                restore_if_owned(&snap, &session);
+        if let InjectionOutcome::Stopped(stop) = outcome {
+            if let Some(session) = session.or(last_session) {
+                take_back(snap.as_ref(), &session, stop);
             }
-            return interrupted(emit);
+            return outcome;
         }
         if outcome != InjectionOutcome::Inserted {
             report_outcome(outcome, emit);
@@ -376,6 +386,17 @@ fn chunk_utf8(text: &str, max_chunk: usize) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Passes `checks` times, then stops for `why`.
+    #[cfg(target_os = "macos")]
+    fn stops_after(checks: usize, why: Stop) -> impl Fn() -> Result<(), Stop> {
+        let left = Cell::new(checks);
+        move || {
+            let now = left.get().checked_sub(1).ok_or(why)?;
+            left.set(now);
+            Ok(())
+        }
+    }
+
     #[test]
     fn assistant_handoff_checks_the_receiver_and_clipboard_before_one_paste() {
         for mask in 0u8..32 {
@@ -407,7 +428,6 @@ mod tests {
 
     #[test]
     fn paused_recordings_and_replaced_clipboards_cannot_paste_or_fall_back() {
-        use std::cell::Cell;
         for (start, end, owned) in [
             (false, true, true),
             (true, false, true),
@@ -415,7 +435,7 @@ mod tests {
         ] {
             let enabled = Cell::new(start);
             let (outcome, staged) = write_then_paste(
-                &|| enabled.get(),
+                &|| enabled.get().then_some(()).ok_or(Stop::Changed),
                 || {
                     assert!(start);
                     enabled.set(end);
@@ -424,14 +444,13 @@ mod tests {
                 |_| owned,
                 || panic!("a stopped recording must not be pasted"),
             );
-            assert_eq!(outcome, InjectionOutcome::Refused);
+            assert_eq!(outcome, InjectionOutcome::Stopped(Stop::Changed));
             assert_eq!(staged, start.then_some(11));
         }
     }
 
     #[test]
     fn copying_during_the_final_focus_check_prevents_paste() {
-        use std::cell::Cell;
         let version = Cell::new(0);
         let mut pasted = None;
         let (outcome, session) = write_then_paste(
@@ -440,7 +459,7 @@ mod tests {
                     // Simulate Copy in another app while checking the receiver.
                     version.set(2);
                 }
-                true
+                Ok(())
             },
             || {
                 version.set(1);
@@ -453,40 +472,40 @@ mod tests {
             },
         );
         assert_eq!(pasted, None);
-        assert_eq!(outcome, InjectionOutcome::Refused);
+        assert_eq!(outcome, InjectionOutcome::Stopped(Stop::Changed));
         assert_eq!(session, Some(1));
     }
 
     #[test]
     fn declining_a_stale_write_never_pastes_or_falls_back_to_copy() {
         let result = write_then_paste::<()>(
-            &|| true,
+            &|| Ok(()),
             || Ok(None),
             |_| panic!("no write to own"),
             || panic!("must not paste a newer copy"),
         );
-        assert_eq!(result, (InjectionOutcome::Refused, None));
+        assert_eq!(result, (InjectionOutcome::Stopped(Stop::Changed), None));
     }
 
     #[test]
     fn clipboard_failure_never_pastes_and_paste_failure_is_fallback() {
         let (outcome, _) = write_then_paste::<()>(
-            &|| true,
+            &|| Ok(()),
             || Err(anyhow::anyhow!("clipboard busy")),
             |_| true,
             || panic!("must not paste stale clipboard"),
         );
         assert_eq!(outcome, InjectionOutcome::Failed);
         let (outcome, session) = write_then_paste(
-            &|| true,
+            &|| Ok(()),
             || Ok(Some(42)),
             |_| true,
-            || Err(anyhow::anyhow!("paste failed")),
+            || Err(PasteError::EventCreateFailed),
         );
         assert_eq!(outcome, InjectionOutcome::Fallback);
         assert_eq!(session, Some(42));
         assert_eq!(
-            write_then_paste(&|| true, || Ok(Some(())), |_| true, || Ok(())).0,
+            write_then_paste(&|| Ok(()), || Ok(Some(())), |_| true, || Ok(())).0,
             InjectionOutcome::Inserted
         );
     }
@@ -495,20 +514,20 @@ mod tests {
     #[test]
     fn terminal_fallback_keeps_the_unsent_tail_on_the_private_pasteboard() {
         use crate::pasteboard::{read_plain_text, set_plain_text};
-        use std::cell::Cell;
+        let _turn = lease::turn();
         // Test builds use NSPasteboard::pasteboardWithUniqueName. The fake
         // sender never posts keystrokes or changes the foreground application.
         let chunks = ["This ", "is 🎤 ", "a test."];
         for failed_at in 0..chunks.len() {
             set_plain_text("Original copy");
             let count = Cell::new(0);
-            let result = paste_pieces(chunks.into_iter(), true, &|| true, &|_| {}, || {
+            let result = paste_pieces(chunks.into_iter(), true, &|| Ok(()), &|_| {}, || {
                 || {
                     let i = count.get();
                     count.set(i + 1);
                     assert_eq!(read_plain_text().as_deref(), Some(chunks[i]));
                     if i == failed_at {
-                        Err(crate::paste_key::PasteError::NotTrusted)
+                        Err(PasteError::NotTrusted)
                     } else {
                         Ok(())
                     }
@@ -524,14 +543,109 @@ mod tests {
     #[test]
     fn terminal_fallback_never_replaces_a_new_copy() {
         use crate::pasteboard::{read_plain_text, set_plain_text};
-        let result = paste_pieces(["one", "two"].into_iter(), true, &|| true, &|_| {}, || {
+        let _turn = lease::turn();
+        let result = paste_pieces(
+            ["one", "two"].into_iter(),
+            true,
+            &|| Ok(()),
+            &|_| {},
             || {
-                set_plain_text("New copy");
-                Err(crate::paste_key::PasteError::NotTrusted)
-            }
-        });
-        assert_eq!(result, InjectionOutcome::Refused);
+                || {
+                    set_plain_text("New copy");
+                    Err(PasteError::NotTrusted)
+                }
+            },
+        );
+        assert_eq!(result, InjectionOutcome::Stopped(Stop::Changed));
         assert_eq!(read_plain_text().as_deref(), Some("New copy"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn another_app_or_clipboard_halfway_stops_and_gives_the_clipboard_back() {
+        use crate::pasteboard::{read_plain_text, set_plain_text};
+        let _turn = lease::turn();
+        // Every piece is checked before the write and before the paste.
+        for checks in 0..4 {
+            set_plain_text("Original copy");
+            let pasted = Cell::new(0);
+            let result = paste_pieces(
+                ["one ", "two"].into_iter(),
+                true,
+                &stops_after(checks, Stop::Changed),
+                &|event| panic!("the caller reports it, once it has saved the words: {event:?}"),
+                || {
+                    || {
+                        pasted.set(pasted.get() + 1);
+                        Ok(())
+                    }
+                },
+            );
+            assert_eq!(result, InjectionOutcome::Stopped(Stop::Changed));
+            assert_eq!(pasted.get(), checks / 2);
+            assert_eq!(read_plain_text().as_deref(), Some("Original copy"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn secure_input_halfway_leaves_no_words_on_the_clipboard() {
+        use crate::pasteboard::{read_plain_text, set_plain_text};
+        let _turn = lease::turn();
+        let stop = |restore, checks, paste: &dyn Fn() -> Result<(), PasteError>| {
+            set_plain_text("Original copy");
+            let result = paste_pieces(
+                ["one ", "two"].into_iter(),
+                restore,
+                &stops_after(checks, Stop::SecureInput),
+                &|event| panic!("never offered for a manual paste: {event:?}"),
+                || paste,
+            );
+            assert_eq!(result, InjectionOutcome::Stopped(Stop::SecureInput));
+            // Without a backup to give back, an empty clipboard is left.
+            let left = if restore || checks == 0 {
+                "Original copy"
+            } else {
+                ""
+            };
+            assert_eq!(read_plain_text().unwrap_or_default(), left);
+        };
+        for restore in [true, false] {
+            for checks in 0..4 {
+                stop(restore, checks, &|| Ok(()));
+            }
+            // It came up after the paste had failed for another reason.
+            stop(restore, 2, &|| Err(PasteError::NotTrusted));
+            // Only the last look saw it. It is off again a moment later.
+            stop(restore, usize::MAX, &|| Err(PasteError::SecureInput));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn typing_that_is_stopped_never_copies_the_words() {
+        use crate::pasteboard::{read_plain_text, set_plain_text};
+        type GoOn<'a> = &'a dyn Fn() -> bool;
+        let _turn = lease::turn();
+        set_plain_text("Original copy");
+        let quiet = |event| panic!("the caller reports it: {event:?}");
+        for why in [Stop::Changed, Stop::SecureInput] {
+            let halfway = |go_on: GoOn| {
+                assert!(go_on());
+                Ok(go_on())
+            };
+            let outcome = type_out("words", &stops_after(1, why), &quiet, halfway);
+            assert_eq!(outcome, InjectionOutcome::Stopped(why));
+            // Typing failed, and it must not fall back to the clipboard.
+            let failed = |_: GoOn| Err(PasteError::NotTrusted);
+            let outcome = type_out("words", &stops_after(0, why), &quiet, failed);
+            assert_eq!(outcome, InjectionOutcome::Stopped(why));
+        }
+        // Only the last look saw it. It is off again a moment later.
+        let seen = |_: GoOn| Err(PasteError::SecureInput);
+        let outcome = type_out("words", &|| Ok(()), &quiet, seen);
+        assert_eq!(outcome, InjectionOutcome::Stopped(Stop::SecureInput));
+        assert_eq!(read_plain_text().as_deref(), Some("Original copy"));
     }
 
     #[test]

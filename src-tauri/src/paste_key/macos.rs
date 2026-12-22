@@ -106,15 +106,18 @@ impl Target {
         Ok(Self { pid, front })
     }
 
-    fn current(self) -> Option<i32> {
+    fn current(self) -> Result<Option<i32>, PasteError> {
         self.allows(
             access::foreground_pid(),
             crate::focus::secure_input_active(),
         )
     }
 
-    fn allows(self, front: Option<i32>, secure_input: bool) -> Option<i32> {
-        (front == self.front && !secure_input).then_some(self.pid)
+    fn allows(self, front: Option<i32>, secure_input: bool) -> Result<Option<i32>, PasteError> {
+        if secure_input {
+            return Err(PasteError::SecureInput);
+        }
+        Ok((front == self.front).then_some(self.pid))
     }
 }
 
@@ -125,9 +128,10 @@ pub(crate) fn prepare_paste(to: Option<i32>) -> impl FnOnce() -> Result<(), Past
     let pair = command_v_pair(to);
     move || {
         let (target, events) = pair?;
+        let pid = target.current()?;
         if !post_pair(
             events,
-            || target.current(),
+            || pid,
             |pid, event| {
                 event.post_to_pid(pid);
                 sleep(KEY_EVENT_GAP);
@@ -201,13 +205,11 @@ pub(crate) fn type_while(
             Ok(event)
         };
         let pair = [make(true)?, make(false)?];
-        if !ready()
-            || !post_pair(
-                pair,
-                || target.current(),
-                |pid, event| event.post_to_pid(pid),
-            )
-        {
+        if !ready() {
+            return Ok(false);
+        }
+        let pid = target.current()?;
+        if !post_pair(pair, || pid, |pid, event| event.post_to_pid(pid)) {
             return Ok(false);
         }
         sleep(TYPE_EVENT_GAP);
@@ -240,10 +242,13 @@ mod tests {
             pid: 90,
             front: Some(73),
         };
-        assert_eq!(panel.allows(Some(73), false), Some(90));
-        assert_eq!(panel.allows(Some(90), false), None);
-        assert_eq!(panel.allows(None, false), None);
-        assert_eq!(panel.allows(Some(73), true), None);
+        assert_eq!(panel.allows(Some(73), false), Ok(Some(90)));
+        for front in [Some(90), None] {
+            assert_eq!(panel.allows(front, false), Ok(None));
+        }
+        for front in [Some(73), Some(90), None] {
+            assert_eq!(panel.allows(front, true), Err(PasteError::SecureInput));
+        }
     }
 
     #[test]

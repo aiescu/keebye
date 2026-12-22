@@ -36,6 +36,13 @@ impl Drop for Lease {
     }
 }
 
+/// Tests share the one lease, so they take turns.
+#[cfg(test)]
+pub(super) fn turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,6 +50,7 @@ mod tests {
 
     #[test]
     fn only_a_finished_restore_releases_the_next_snapshot() {
+        let _turn = turn();
         let lease = Lease::acquire().unwrap();
         let (finish, pending) = mpsc::channel();
         let restore = std::thread::spawn(move || {

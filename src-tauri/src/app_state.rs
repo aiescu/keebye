@@ -74,7 +74,7 @@ use keebye_core::dictionary;
 use keebye_core::gain;
 use keebye_core::gesture::{self, Gesture, Modifiers};
 use keebye_core::hotkey::{Cmd, Note, Trigger};
-use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan};
+use keebye_core::inject_plan::{may_continue, plan_injection, FocusInfo, InjectPlan, Stop};
 use keebye_core::ring::RingBuffer;
 use keebye_core::session::{
     Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Recorder,
@@ -983,7 +983,10 @@ impl AppInjector {
         let ready = || {
             // Snapshotting the clipboard or typing a long message can take
             // time. Stop if the application has changed in the meantime.
-            recording.active(&self.app) && to.unchanged() && !focus::secure_input_active()
+            may_continue(
+                recording.active(&self.app) && to.unchanged(),
+                focus::secure_input_active(),
+            )
         };
         let app = self.app.clone();
         let outcome = injector::inject_while(
@@ -1012,12 +1015,12 @@ impl AppInjector {
             },
         );
 
-        if !recording.active(&self.app) {
-            return;
-        }
+        // A cancelled or paused recording is never saved.
+        let history = self.history.as_ref();
+        let mut saved = false;
         // Keep recovery history on insertion failure, but never count it as WPM.
         // Hold the settings lock through persistence so history-off cannot race a save.
-        if let Some(db) = &self.history {
+        if let Some(db) = history.filter(|_| recording.active(&self.app)) {
             let settings_at_end = self.settings.lock().unwrap_or_else(|p| p.into_inner());
             let mut record = db::NewDictation {
                 metrics,
@@ -1037,11 +1040,16 @@ impl AppInjector {
             drop(settings_at_end);
             match result {
                 Ok(Some(_)) => {
+                    saved = true;
                     let _ = self.app.emit("history-updated", ());
                 }
                 Ok(None) => {}
                 Err(e) => eprintln!("keebye: failed to record dictation history: {e:#}"),
             }
+        }
+        if let InjectionOutcome::Stopped(stop) = outcome {
+            let reason = stop.message(saved).into();
+            let _ = self.app.emit("inject-refused", ReasonPayload { reason });
         }
     }
 }
@@ -1059,7 +1067,9 @@ fn record_session_history(
         || record.text.trim().is_empty()
         || matches!(
             outcome,
-            InjectionOutcome::Refused | InjectionOutcome::Skipped
+            InjectionOutcome::Refused
+                | InjectionOutcome::Skipped
+                | InjectionOutcome::Stopped(Stop::SecureInput)
         )
     {
         return Ok(None);
@@ -3535,6 +3545,7 @@ mod premerge_state_tests {
             (true, false, InjectionOutcome::Inserted),
             (false, false, InjectionOutcome::Inserted),
             (true, true, InjectionOutcome::Refused),
+            (true, true, InjectionOutcome::Stopped(Stop::SecureInput)),
             (true, true, InjectionOutcome::Skipped),
         ] {
             assert_eq!(
@@ -3543,14 +3554,18 @@ mod premerge_state_tests {
             );
         }
         assert!(db.list(10, 0).unwrap().is_empty());
-        for outcome in [InjectionOutcome::Fallback, InjectionOutcome::Failed] {
+        for outcome in [
+            InjectionOutcome::Fallback,
+            InjectionOutcome::Failed,
+            InjectionOutcome::Stopped(Stop::Changed),
+        ] {
             assert!(
                 record_session_history(&db, &mut record(), true, true, outcome)
                     .unwrap()
                     .is_some()
             );
         }
-        assert_eq!(db.list(10, 0).unwrap().len(), 2);
+        assert_eq!(db.list(10, 0).unwrap().len(), 3);
         assert_eq!(db.stats(true).unwrap().measured_sessions, 0);
         record_session_history(&db, &mut record(), true, true, InjectionOutcome::Inserted).unwrap();
         assert_eq!(db.stats(true).unwrap().wpm, Some(60.0));

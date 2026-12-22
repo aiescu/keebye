@@ -110,6 +110,41 @@ fn keyboard_owner(
     }
 }
 
+/// Why an insertion that had started must stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// Another app, another clipboard, or a cancelled recording.
+    Changed,
+    /// A password field or secure input came up. The words must not be saved,
+    /// shown or copied.
+    SecureInput,
+}
+
+impl Stop {
+    /// What to tell the user. `saved` means the words are in History now.
+    pub fn message(self, saved: bool) -> &'static str {
+        match self {
+            Stop::Changed if saved => "The app or clipboard changed. Your words are in History.",
+            Stop::Changed => {
+                "Insertion stopped because dictation, the target app, or the clipboard changed."
+            }
+            Stop::SecureInput => "Secure input is on. Leave the password field and try again.",
+        }
+    }
+}
+
+/// Checked between the steps of an insertion. Secure input decides, whatever
+/// else has changed: a password prompt can bring its own app to the front.
+pub fn may_continue(same_target: bool, secure_input: bool) -> Result<(), Stop> {
+    if secure_input {
+        Err(Stop::SecureInput)
+    } else if same_target {
+        Ok(())
+    } else {
+        Err(Stop::Changed)
+    }
+}
+
 /// How the orchestrator should insert the transcript.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InjectPlan {
@@ -336,6 +371,27 @@ mod tests {
         assert_eq!(keebye.pid(), Some(KEEBYE));
         assert!(keebye.unchanged(Some(KEEBYE), Duration::MAX, never, |_| true));
         assert!(!keebye.unchanged(Some(FRONT), Duration::MAX, never, |_| true));
+    }
+
+    #[test]
+    fn secure_input_decides_even_when_the_app_changed_as_well() {
+        assert_eq!(may_continue(true, false), Ok(()));
+        assert_eq!(may_continue(false, false), Err(Stop::Changed));
+        assert_eq!(may_continue(true, true), Err(Stop::SecureInput));
+        assert_eq!(may_continue(false, true), Err(Stop::SecureInput));
+    }
+
+    #[test]
+    fn a_stopped_insertion_names_history_only_when_the_words_are_there() {
+        assert!(Stop::Changed.message(true).contains("in History"));
+        for (stop, saved) in [
+            (Stop::Changed, false),
+            (Stop::SecureInput, false),
+            (Stop::SecureInput, true),
+        ] {
+            assert!(!stop.message(saved).contains("History"));
+        }
+        assert!(Stop::SecureInput.message(false).contains("password field"));
     }
 
     fn focus(bundle_id: &str) -> FocusInfo {

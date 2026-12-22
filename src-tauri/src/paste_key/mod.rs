@@ -19,6 +19,9 @@ pub enum PasteError {
     NotTrusted,
     /// Event source / synthetic-input creation failed.
     EventCreateFailed,
+    /// macOS only: a password field or secure input came up just before the
+    /// keys would have gone out.
+    SecureInput,
 }
 
 #[cfg(target_os = "macos")]
