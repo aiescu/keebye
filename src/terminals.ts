@@ -347,10 +347,11 @@ async function restart(pane: Pane): Promise<void> {
 }
 
 async function close(pane: Pane): Promise<void> {
+  pane.closing = true;
   try {
     if (pane.terminal) await calls.close(pane.terminal.id);
     removePane(pane);
-  } catch (error) { notice(uiError(error)); }
+  } catch (error) { pane.closing = false; notice(uiError(error)); }
 }
 
 // --- Panels that hang from a pane ---------------------------------------------

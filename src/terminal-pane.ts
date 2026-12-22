@@ -45,9 +45,11 @@ export class Pane {
   private readonly title = make("span", "pane-title");
   private readonly chip = make("span", "term-chip");
   private readonly closeButton = iconButton("close", "Close terminal", "Ends this terminal. Keebye asks once more while it runs.");
+  /** From here on nothing that fails for this terminal is worth a sentence. */
+  closing = false;
   private asking: HTMLElement | null = null;
   private ended: HTMLElement | null = null;
-  private readonly input = inTurn<string>(data => this.call(id => calls.input(id, data)).catch(error => { if (this.terminal?.running) this.owner.failed(error); }), (a, b) => a + b);
+  private readonly input = inTurn<string>(data => this.call(id => calls.input(id, data)).catch(error => { if (this.terminal?.running) this.failed(error); }), (a, b) => a + b);
   private readonly resize = inTurn<Size>(size => this.call(id => calls.resize(id, size)), (_, last) => last);
 
   constructor(readonly agent: Agent, name: string, look: Look, private readonly owner: PaneOwner) {
@@ -97,6 +99,10 @@ export class Pane {
   }
 
   /** Every call names the terminal by its id. Before it has one there is nobody to call. */
+  private failed(error: unknown): void {
+    if (!this.closing) this.owner.failed(error);
+  }
+
   private call(run: (id: string) => Promise<unknown>): Promise<unknown> {
     return this.terminal ? run(this.terminal.id) : Promise.resolve();
   }
@@ -119,7 +125,7 @@ export class Pane {
       const { seq, data } = await calls.attach(this.terminal.id);
       this.view.replay(data, fresh);
       this.order.attached(seq);
-    } catch (error) { this.owner.failed(error); }
+    } catch (error) { this.failed(error); }
   }
 
   /** Put the pane into the grid, or out of sight when it is on another page. */
@@ -208,6 +214,7 @@ export class Pane {
   }
 
   dispose(): void {
+    this.closing = true;
     this.view.dispose();
     this.root.remove();
   }

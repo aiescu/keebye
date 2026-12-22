@@ -280,6 +280,19 @@ test("a terminal closed while it was still starting does not come back", async (
   expect(calls("terminals_close")).toEqual([{ id: "t1" }]);
 });
 
+test("a terminal that closes says nothing about words it could no longer take", async () => {
+  await start();
+  await click("#empty-open");
+  const invoke = bridge.invoke;
+  // An agent asks to hear when it loses the keyboard, and it loses it as its pane goes.
+  bridge.invoke = (command: string, args: unknown) => { const answer = invoke(command, args); if (command === "terminals_close") made[0].type!("\x1b[O"); return answer; };
+  await click(button(panes()[0], "Close terminal"));
+  await click(button(panes()[0], "End terminal"));
+  expect(panes()).toHaveLength(0);
+  expect(calls("terminals_input")).toHaveLength(1);
+  expect($("#term-notice").hidden).toBe(true);
+});
+
 test("a paste the app does not take is reported instead of lost", async () => {
   app.add();
   await start();
