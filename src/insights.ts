@@ -113,6 +113,14 @@ export function renderInsights(stats: InsightsStats | null): void {
   renderHeatmap(stats.days);
 }
 
+/** Why there is nothing to count: History cannot be opened, is off, or has saved nothing yet. */
+async function emptyNote(): Promise<string> {
+  const history = await invoke<{ problem?: string | null; recording_enabled?: boolean } | null>("history_stats").catch(() => null);
+  if (history?.problem) return history.problem;
+  if (history?.recording_enabled === false) return "History is paused. Turn on “Save dictation history” in Settings to see your stats here.";
+  return "Your stats appear here once History has saved a dictation on this device.";
+}
+
 let generation = 0;
 /** Read `insights_stats`; a newer read always wins over an older one. */
 export async function refreshInsights(): Promise<void> {
@@ -120,5 +128,8 @@ export async function refreshInsights(): Promise<void> {
   let stats: InsightsStats | null = null;
   try { stats = readStats(await invoke<unknown>("insights_stats")); }
   catch { stats = null; }
-  if (request === generation) renderInsights(stats);
+  const note = stats?.dictations_total ? null : await emptyNote();
+  if (request !== generation) return;
+  if (note) byId("insights-empty").textContent = note;
+  renderInsights(stats);
 }
