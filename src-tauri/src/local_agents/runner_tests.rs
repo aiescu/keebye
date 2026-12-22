@@ -238,6 +238,13 @@ fn editing_text_and_switching_agent_cannot_raise_or_redirect_authority() {
     assert!(request.level(&edit).is_err());
     request.autonomy = Some("read");
     assert_eq!(request.level(&edit).unwrap(), "read");
+    // A polite request for a change is confirmed like any other edit.
+    let asked = sandbox.compose("Can you fix this?", "auto", false);
+    let mut request = sandbox.request(&asked);
+    request.cap = "read";
+    assert!(request.level(&asked).is_err());
+    request.confirmed = true;
+    assert_eq!(request.level(&asked).unwrap(), "edit");
     let publish = sandbox.compose("Fix, commit and push it", "auto", false);
     let mut request = sandbox.request(&publish);
     request.cap = "edit_pr";

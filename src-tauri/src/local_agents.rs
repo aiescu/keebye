@@ -90,31 +90,12 @@ pub fn choose_agent(
 }
 
 /// The most a spoken task would do: `edit_pr` when it speaks of committing,
-/// pushing or a pull request, `read` when it only asks about the code, else
-/// `edit`.
+/// pushing or a pull request, `read` when it only asks about the code (see
+/// [`keebye_core::task_access`]), else `edit`.
 pub fn guess_autonomy(text: &str) -> &'static str {
-    let lower = text.to_lowercase();
-    if asks_to_publish(&lower) {
-        return "edit_pr";
-    }
-    let first = lower
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .trim_matches(|c: char| !c.is_alphanumeric());
-    const ASKS: [&str; 10] = [
-        "what",
-        "why",
-        "how",
-        "where",
-        "which",
-        "explain",
-        "review",
-        "summarize",
-        "summarise",
-        "describe",
-    ];
-    if ASKS.contains(&first) || lower.trim_end().ends_with('?') {
+    if asks_to_publish(&text.to_lowercase()) {
+        "edit_pr"
+    } else if keebye_core::task_access::only_asks(text) {
         "read"
     } else {
         "edit"
@@ -1672,6 +1653,14 @@ mod tests {
         assert_eq!(guess_autonomy("fix it and commit the change"), "edit_pr");
         assert_eq!(guess_autonomy("open a pull request for the fix"), "edit_pr");
         assert_eq!(guess_autonomy("improve the print layout"), "edit");
+        assert_eq!(
+            guess_autonomy("Can you fix the failing login test?"),
+            "edit"
+        );
+        assert_eq!(
+            guess_autonomy("Can you fix the login test and commit it?"),
+            "edit_pr"
+        );
     }
 
     #[test]
