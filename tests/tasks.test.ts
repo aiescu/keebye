@@ -1183,6 +1183,14 @@ test("How to talk to Factory shows the gesture keys, and the voice-command words
   expect(el("talk-help-keys").querySelectorAll("kbd")).toHaveLength(2);
 });
 
+test("How to talk to Factory leaves out voice commands on Windows, even when they were saved as on", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  await boot({ voice_commands: true } as Partial<Settings>);
+  expect(el("talk-help-commands").hidden).toBe(true);
+  await apply(next => { next.factory_target = false; });
+  expect(el("talk-help-commands").hidden).toBe(true);
+});
+
 test("Works with lists supported agents and terminals as chips", async () => {
   replies.supported_targets = () => ({ terminals: ["Terminal", "iTerm2", "<b>x</b>"], agents: ["claude", "codex"] });
   await boot();

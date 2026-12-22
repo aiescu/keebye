@@ -200,6 +200,10 @@ const openPricing = (): void => {
 };
 const integrations = createIntegrations(openPricing);
 
+// Terminal mode and voice commands read what runs in the focused terminal,
+// which only the Mac app can do. Drop them from Settings search too.
+if (isWindows()) for (const node of document.querySelectorAll("[data-mac-only]")) node.remove();
+
 /** Re-sync every control from `pending`. */
 function renderAll(): void {
   renderHomeSettings(pending, loadFailed);
@@ -1531,8 +1535,8 @@ function renderBehavior(): void {
     pending.insert_mode;
   (document.getElementById("restore-clipboard") as HTMLInputElement).checked =
     pending.restore_clipboard;
-  (document.getElementById("terminal-mode") as HTMLInputElement).checked =
-    pending.terminal_mode;
+  const terminalMode = document.getElementById("terminal-mode") as HTMLInputElement | null;
+  if (terminalMode) terminalMode.checked = pending.terminal_mode;
 }
 
 function wireBehavior(): void {
@@ -1552,8 +1556,8 @@ function wireBehavior(): void {
 
   const terminalMode = document.getElementById(
     "terminal-mode",
-  ) as HTMLInputElement;
-  terminalMode.addEventListener("change", () => {
+  ) as HTMLInputElement | null;
+  terminalMode?.addEventListener("change", () => {
     const value = terminalMode.checked;
     void apply((s) => (s.terminal_mode = value));
   });
@@ -1604,8 +1608,8 @@ function renderControls(): void {
   (document.getElementById("dictation-mode") as HTMLSelectElement).value =
     pending.dictation_mode;
   for (const [id, field, fallback] of OPTIONAL_SWITCHES) {
-    (document.getElementById(id) as HTMLInputElement).checked =
-      pending[field] ?? fallback;
+    const input = document.getElementById(id) as HTMLInputElement | null;
+    if (input) input.checked = pending[field] ?? fallback;
   }
   renderTaskAgent();
 }
@@ -1680,8 +1684,8 @@ function wireControls(): void {
     void apply((s) => (s.dictation_mode = value));
   });
   for (const [id, field] of OPTIONAL_SWITCHES) {
-    const input = document.getElementById(id) as HTMLInputElement;
-    input.addEventListener("change", () => {
+    const input = document.getElementById(id) as HTMLInputElement | null;
+    input?.addEventListener("change", () => {
       const value = input.checked;
       void apply((s) => (s[field] = value));
     });

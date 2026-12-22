@@ -27,7 +27,7 @@
           <div class="sidebar-foot">
             <section id="upgrade-card" class="upgrade-card" aria-labelledby="upgrade-title" hidden>
               <p id="upgrade-title" class="upgrade-title">Upgrade to <em>Pro</em></p>
-              <ul class="upgrade-list"><li>Coding tasks with Claude Code or Codex</li><li>Terminal mode</li><li>Agent voice tools</li><li>Autonomous tasks</li></ul>
+              <ul class="upgrade-list"><li>Coding tasks with Claude Code or Codex</li><li data-mac-only>Terminal mode</li><li>Agent voice tools</li><li>Autonomous tasks</li></ul>
               <button type="button" id="upgrade-plans" class="primary">See plans</button>
             </section>
             <button type="button" id="refer-open" class="refer-open" aria-labelledby="refer-label" aria-haspopup="dialog" hidden><span class="glyph g-redeem" aria-hidden="true"></span><span class="nav-label" id="refer-label">Invite friends<span class="nav-preview"> · Preview</span></span></button>
@@ -312,7 +312,7 @@
           <div class="int-layout">
             <nav class="int-cats" aria-label="Integration categories">
               <button type="button" class="int-cat" data-cat="factory" aria-controls="int-factory" aria-current="true">Factory</button>
-              <button type="button" class="int-cat" data-cat="terminal" aria-controls="int-terminal" aria-current="false">Terminal mode</button>
+              <button type="button" class="int-cat" data-mac-only data-cat="terminal" aria-controls="int-terminal" aria-current="false">Terminal mode</button>
               <button type="button" class="int-cat" data-cat="agents" aria-controls="int-agents" aria-current="false">Agent tools</button>
               <button type="button" class="int-cat" data-cat="developer" aria-controls="int-developer" aria-current="false">Developer</button>
             </nav>
@@ -326,7 +326,7 @@
                   <li class="int-row" data-pro="aiFactory" data-agent="codex"><span class="int-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /></span><div class="int-copy"><span class="int-title">Codex</span><p class="hint">Run the installed Codex command-line app.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span></li>
                 </ul>
               </section>
-              <section id="int-terminal" class="int-section" aria-labelledby="int-terminal-title" hidden>
+              <section id="int-terminal" class="int-section" data-mac-only aria-labelledby="int-terminal-title" hidden>
                 <h2 id="int-terminal-title" class="group-title">Terminal mode</h2>
                 <ul class="group-list int-list">
                   <li class="int-row" data-pro="terminalMode"><span class="int-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /></span><div class="int-copy"><label class="int-title" id="terminal-mode-title" for="terminal-mode">Terminal mode</label><p class="hint" id="terminal-mode-hint">In a terminal, turns what you say into commands and real file paths, and never presses Return.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="terminal-mode" aria-describedby="terminal-mode-hint" /><button type="button" class="int-unlock" aria-describedby="terminal-mode-title" hidden>Unlock with Pro</button></li>
@@ -338,7 +338,7 @@
               <section id="int-agents" class="int-section" aria-labelledby="int-agents-title" hidden>
                 <h2 id="int-agents-title" class="group-title">Agent tools</h2>
                 <ul class="group-list int-list">
-                  <li class="int-row" data-pro="agentTools"><span class="int-icon" aria-hidden="true"><span class="glyph g-record-voice-over" aria-hidden="true"></span></span><div class="int-copy"><label class="int-title" id="voice-commands-title" for="voice-commands">Voice commands</label><p class="hint" id="voice-commands-hint">Say only “send” and Keebye presses Return: at a shell prompt that runs the command you typed. In Claude Code or Codex, “approve”, “deny” and “stop” press the matching key. Off by default: Keebye never presses Return unless you turn this on.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="voice-commands" aria-describedby="voice-commands-hint" /><button type="button" class="int-unlock" aria-describedby="voice-commands-title" hidden>Unlock with Pro</button></li>
+                  <li class="int-row" data-mac-only data-pro="agentTools"><span class="int-icon" aria-hidden="true"><span class="glyph g-record-voice-over" aria-hidden="true"></span></span><div class="int-copy"><label class="int-title" id="voice-commands-title" for="voice-commands">Voice commands</label><p class="hint" id="voice-commands-hint">Say only “send” and Keebye presses Return: at a shell prompt that runs the command you typed. In Claude Code or Codex, “approve”, “deny” and “stop” press the matching key. Off by default: Keebye never presses Return unless you turn this on.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="voice-commands" aria-describedby="voice-commands-hint" /><button type="button" class="int-unlock" aria-describedby="voice-commands-title" hidden>Unlock with Pro</button></li>
                   <li class="int-row" data-pro="agentTools"><span class="int-icon" aria-hidden="true"><span class="glyph g-question-answer" aria-hidden="true"></span></span><div class="int-copy"><label class="int-title" id="agents-can-ask-title" for="agents-can-ask">Ask by voice</label><p class="hint" id="agents-can-ask-hint">Answer an agent by voice and review English translations before sending.</p></div><span class="pro-badge" hidden>Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="agents-can-ask" aria-describedby="agents-can-ask-hint" /><button type="button" class="int-unlock" aria-describedby="agents-can-ask-title" hidden>Unlock with Pro</button></li>
                 </ul>
               </section>
@@ -490,7 +490,7 @@
               <div id="account-signed-out" class="set-row" hidden><p class="hint">Not signed in. Dictation is paused until you sign in.</p><button id="sign-in" type="button" class="primary">Sign in…</button></div>
               <dl class="plan-features" aria-label="Features and limits">
                 <div><dt id="plan-base">Free</dt><dd>Local dictation. No monthly word or minute quota. Native and all Parakeet models, dictionary, voice snippets and standard cleanup.</dd></div>
-                <div><dt id="plan-extra">Pro adds</dt><dd>Coding tasks with Claude Code or Codex, Terminal mode, agent voice tools, Canary multilingual speech and local AI polish. Pro access needs an online check at least every 7 days.</dd></div>
+                <div><dt id="plan-extra">Pro adds</dt><dd>Coding tasks with Claude Code or Codex, <span data-mac-only>Terminal mode, </span>agent voice tools, Canary multilingual speech and local AI polish. Pro access needs an online check at least every 7 days.</dd></div>
                 <div><dt>All plans</dt><dd>5-minute safety cap per recording · 100 snippets · 30-day history. Snippet phrases: 120 characters; expansions: 10,000.</dd></div>
               </dl>
             </div>

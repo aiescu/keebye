@@ -56,7 +56,7 @@ The optional [Factory preset](voice-tasks.md) uses **Right Ctrl** for ordinary d
 
 - **Desktop drafts** target an open Microsoft Store version of ChatGPT or Claude. Select the conversation and focus its message box. Keebye checks the package, window and focused editor. It leaves an unsent draft in Keebye if it cannot establish a safe target. Sending is up to you.
 - **Coding tasks** use a local Git project and a supported CLI. Choose the project, check its full path and permission level, then start the task. This path is independent of terminal process detection.
-- **Terminals** get ordinary dictation and terminal paste handling. Reading the active shell project and turning words into terminal syntax, agent file references or voice commands requires the Mac terminal integration.
+- **Terminals** get ordinary dictation and terminal paste handling. Reading the active shell project and turning words into terminal syntax, agent file references or voice commands requires the Mac terminal integration. The Terminal mode and Voice commands settings therefore appear only in the Mac app.
 - **Ask by voice** uses the separate [MCP tool](ask-by-voice.md). Run `keebye.exe mcp` with piped input and output. Access to the discovery file relies on your Windows user profile permissions.
 
 ## Text insertion
