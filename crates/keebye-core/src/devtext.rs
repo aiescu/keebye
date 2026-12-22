@@ -790,7 +790,11 @@ fn word_ends(rest: &[String]) -> bool {
         "and" => word(1) == "and",
         "double" => word(1) == "ampersand",
         "greater" | "less" => word(1) == "than",
-        w => spoken_dash(w) || !w.starts_with(|c: char| c.is_alphanumeric() || "_$*".contains(c)),
+        w => {
+            spoken_dash(w)
+                || w.starts_with("..")
+                || !w.starts_with(|c: char| c.is_alphanumeric() || "_$*/.".contains(c))
+        }
     }
 }
 
@@ -1129,8 +1133,9 @@ pub fn spoken_shell(text: &str) -> String {
             // "dash dash dot" and "dash dash dash dash watch": what no option
             // starts with is what a lone `--` comes before.
             let rest = &lower[i + dashes..];
-            let alone =
-                word_ends(rest) || matches!(rest[0].as_str(), "dot" | "slash" | "star" | "quote");
+            let alone = word_ends(rest)
+                || rest[0].starts_with(['/', '.'])
+                || matches!(rest[0].as_str(), "dot" | "slash" | "star" | "quote");
             (
                 "--".into(),
                 dashes,
@@ -1154,7 +1159,9 @@ pub fn spoken_shell(text: &str) -> String {
         } else if two("less", "than") {
             ("<".into(), 2, Glue::None)
         } else if two("dot", "dot") {
-            ("..".into(), 2, Glue::None)
+            // The model may type the rest: "dot dot /src".
+            let path = lower.get(i + 2).is_some_and(|w| w.starts_with('/'));
+            ("..".into(), 2, if path { Glue::Next } else { Glue::None })
         } else if two("dot", "slash") {
             ("./".into(), 2, Glue::Next)
         } else if matches!(w.as_str(), "pipe" | "paipe" | "paip") {
@@ -1162,19 +1169,32 @@ pub fn spoken_shell(text: &str) -> String {
         } else if w == "semicolon" {
             (";".into(), 1, Glue::None)
         } else if w == "star" || w == "asterisk" {
-            // "rm build star" is `build*`. On its own the star would take
-            // every file there is.
-            let names = match &out[command..] {
-                [name, .., last] if matches!(name.as_str(), "rm" | "mv") => {
-                    !last.starts_with('-') && last.ends_with(char::is_alphanumeric)
+            // "rm build star" is `build*`, "dist/ star" is `dist/*` and
+            // "star .log" is `*.log`. On its own the star would take every
+            // file there is.
+            let extension = next.as_deref().is_some_and(|w| {
+                w.strip_prefix('.')
+                    .is_some_and(|w| w.starts_with(char::is_alphanumeric))
+            });
+            let joined = match &out[command..] {
+                [name, .., last] if !last.starts_with('-') && last != "/" => {
+                    last.ends_with(['/', '-'])
+                        || matches!(name.as_str(), "rm" | "mv")
+                            && last.ends_with(char::is_alphanumeric)
+                            && !extension
+                            && next.as_deref() != Some("dot")
                 }
                 _ => false,
             };
-            let joined = names && next.as_deref() != Some("dot");
             (
                 "*".into(),
                 1,
-                if joined { Glue::Previous } else { Glue::None },
+                match (joined, extension) {
+                    (true, true) => Glue::Both,
+                    (true, false) => Glue::Previous,
+                    (false, true) => Glue::Next,
+                    (false, false) => Glue::None,
+                },
             )
         } else if w == "tilde" {
             ("~".into(), 1, Glue::Next)
@@ -1859,8 +1879,14 @@ mod tests {
             ("ls dot greater than out dot txt", "ls . > out.txt"),
             ("cp dash r dot tilde slash backup", "cp -r . ~/backup"),
             ("git add dot dash dash patch", "git add . --patch"),
-            // The same words can still be the rest of a name.
+            // The same words can still be the rest of a name, and a path the
+            // model typed is the rest of this one.
             ("cat style dot less", "cat style.less"),
+            ("dot /run.sh", "./run.sh"),
+            ("rm dash rf dot /build", "rm -rf ./build"),
+            ("git diff main dot .dev", "git diff main..dev"),
+            ("cp dash r dot ../backup", "cp -r . ../backup"),
+            ("rm dash rf dot dot /old", "rm -rf ../old"),
             ("rm star dot log and and ls", "rm *.log && ls"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
@@ -1959,6 +1985,13 @@ mod tests {
             ("rm star dot log star dot tmp", "rm *.log *.tmp"),
             ("rm notes dot txt star dot log", "rm notes.txt *.log"),
             ("ls src star", "ls src *"),
+            // The model typed the rest of the name.
+            ("rm star .log", "rm *.log"),
+            ("rm dash rf dist/ star", "rm -rf dist/*"),
+            ("rm dash rf ~/tmp/ star dot zip", "rm -rf ~/tmp/*.zip"),
+            ("rm app- star .log", "rm app-*.log"),
+            ("cp star ../backup", "cp * ../backup"),
+            ("ls / star", "ls / *"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
