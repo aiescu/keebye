@@ -59,9 +59,9 @@ The optional [Factory preset](voice-tasks.md) uses **Right Ctrl** for ordinary d
 
 ## Text insertion
 
-The default path uses Ctrl+V. Windows checks native password controls, queries UI Automation for password fields and refuses insertion if focus changes during the check. Ordinary dictation can continue using native checks if UI Automation is unavailable. Some custom editors expose incomplete information. Keep private input out of dictation.
+The default path sends the Ctrl+V shortcut using its Windows virtual key, even when your keyboard layout does not include a Latin V. Windows checks native password controls, queries UI Automation for password fields and refuses insertion if focus changes during the check. Ordinary dictation can continue using native checks if UI Automation is unavailable. Some custom editors expose incomplete information. Keep private input out of dictation.
 
-Desktop drafts require a writable editor and a restorable clipboard. The Windows clipboard checks the available formats and sequence before replacement. A newer copy, even of identical words, cancels restoration. Desktop drafts decline rich, ambiguous or oversized clipboard contents. Ordinary paste restores plain text on a best-effort basis. Select typed input if you need to leave a complex clipboard untouched.
+Desktop drafts require a writable editor and a restorable clipboard. The Windows clipboard checks the available formats and sequence before replacement. A new copy, even of identical words, cancels restoration. Keebye also checks for new copies before each write and after checking focus, including between chunks of a long terminal paste. Desktop drafts decline rich, ambiguous or oversized clipboard contents. Ordinary paste restores plain text on a best-effort basis. Select typed input if you need to leave a complex clipboard untouched.
 
 ## Verification
 
@@ -70,6 +70,7 @@ The [native Windows workflow](../.github/workflows/windows-client.yml) exercises
 - Build the web UI, run its tests, and compile and test Rust code for x86-64 MSVC.
 - Run a local helper process that holds the standard error pipe open after the parent exits. Check that the job responds to its deadline and cancellation, and verify that the optional preview stores credentials separately.
 - Open hidden native controls to check editor and password properties, paste text and verify clipboard ownership. The clipboard test is opt-in and reserved for the disposable runner.
+- Drive a simulated Right Shift and Right Ctrl press through the keyboard hook and transcribe a recorded Romanian sentence with Parakeet. Check that the hidden editor receives one draft. Simulate a change of focus or clipboard contents to confirm neither case inserts text. Press Right Ctrl alone or add Shift late and verify that the English fixture stays in ordinary dictation.
 - Download and verify both Parakeet exports and both Canary exports, including a cached second fetch. Compare the CPU's default and precision-preserving int8 arithmetic on the same English recording. Replay speech twice in fresh processes, switch a Romanian phrase to English translation and back, and check the results on the CPU.
 - Run Romanian dictation, English dictation, Romanian-to-English translation and Romanian dictation again on each loaded Canary model. Check the optimized path for the first export and the native 16-slice cache for December. Compare each turn with the corresponding reference decoder.
 - Build unsigned debug and optimized installers. Inspect the NSIS archive and extract the MSI without registering the client. A separate speech test executable runs beside the extracted DLLs, with Cargo output removed from PATH. The extracted app itself must list the voice tool over a redirected standard input and output connection and reach the sign-in window without importing a debug runtime.
