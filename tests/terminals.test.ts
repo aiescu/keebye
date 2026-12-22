@@ -424,6 +424,31 @@ test("at the limit the panel shows the time, continues now, or hands over to the
   expect($<HTMLTextAreaElement>("#new-prompt").value).toMatch(/^Fix the parser\.\n\nAnother agent worked on this/);
 });
 
+test("once the other agent has taken over, the one that waited does not go on with the same work", async () => {
+  app.add({ prompt: "Fix the parser.", projectName: "website", project: "/Users/ada/work/website", plan: { keepGoing: true, repeat: null } });
+  await start();
+  app.phase("t1", { state: "waiting", until: null });
+  await settle();
+  const handOver = async () => {
+    await click(panes()[0].querySelector<HTMLElement>(".term-chip")!);
+    await click(button($(".plan-panel"), "Continue with Codex"));
+  };
+  await handOver();
+  await click(button($("#new-dialog"), "Cancel"));
+  expect(calls("terminals_plan")).toHaveLength(0);
+  await handOver();
+  await click($("#new-submit"));
+  await settle();
+  expect(calls("terminals_open")).toHaveLength(1);
+  expect(calls("terminals_plan").filter(call => call.id === "t1")).toEqual([{ id: "t1", plan: { keepGoing: false, repeat: null } }]);
+  // A terminal opened later has nothing to do with it.
+  await click($("#new-open"));
+  await click($("#new-submit"));
+  await settle();
+  expect(calls("terminals_open")).toHaveLength(2);
+  expect(calls("terminals_plan").filter(call => call.id === "t1")).toHaveLength(1);
+});
+
 test("a hand-over is offered only when the other agent is installed, and never guesses a folder", async () => {
   app.add({ project: "/Users/ada/gone" });
   app.agents.codex = false;

@@ -125,7 +125,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
   now.append(nowText, go);
   if (owner.other) {
     const other = textButton("Continue with " + AGENTS[owner.other], "pill-button");
-    hover(other, "Opens a new terminal for you to check and start");
+    hover(other, "Opens a new terminal for you to check and start. This one then stops going on by itself.");
     other.onclick = () => owner.handOver(pane);
     now.append(other);
   }

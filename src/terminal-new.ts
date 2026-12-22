@@ -49,7 +49,8 @@ export function usual(offer: Offer): { agent: Agent; project: Project | undefine
 /** What a sheet starts with instead of the last choices. `folder` is a full path. */
 export interface Preset { agent: Agent; folder: string; access: Access; prompt: string }
 
-export interface NewSheet { show(preset?: Preset): void; refresh(): void }
+/** `opened` runs once the terminals from this showing of the sheet are open. */
+export interface NewSheet { show(preset?: Preset, opened?: () => void): void; refresh(): void }
 
 /** `open` starts them and answers with a sentence when something went wrong. */
 export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish: Wish, count: number) => Promise<string>): NewSheet {
@@ -115,6 +116,7 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
     } catch (error) { write(el("new-error"), uiError(error)); }
   }
 
+  let whenOpened: (() => void) | undefined;
   async function start(): Promise<void> {
     if (busy || submit.disabled) return;
     const shell = agent() === "shell";
@@ -130,6 +132,7 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
     busy = false;
     refresh();
     if (problem) return write(el("new-error"), problem);
+    whenOpened?.();
     const last = readLast();
     saveLast(shell ? { ...last, agent: "shell", folder: chosen()?.detail ?? last.folder }
       : { agent: wish.agent, folder: chosen()?.detail ?? "", access: wish.access, keepGoing: wish.plan.keepGoing, repeats: plan.repeats });
@@ -156,7 +159,8 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
 
   return {
     refresh: () => { if (dialog.open) { fillProjects(project.value || null); refresh(); } },
-    show(preset) {
+    show(preset, opened) {
+      whenOpened = opened;
       const last = readLast(), first = usual(offer());
       const start = preset?.agent ?? first.agent, may = preset?.access ?? last.access;
       for (const input of agentInputs) input.checked = input.value === start;

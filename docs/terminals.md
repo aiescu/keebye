@@ -38,7 +38,7 @@ Every prompt Keebye sends counts toward your plan or your bill like one you type
 
 ## When the limit is far away
 
-A waiting terminal offers **Continue with Codex** or **Continue with Claude Code**. It opens a new terminal with the other agent, the same project and access, and your last prompt, for you to check and start. Nothing is handed over by itself. Keebye does not switch between accounts of one provider, because both providers' terms rule out getting around their limits.
+A waiting terminal offers **Continue with Codex** or **Continue with Claude Code**. It opens a new terminal with the other agent, the same project and access, and your last prompt, for you to check and start. Once it is open, autonomous mode is off in the terminal that waited, so the two do not do the same work. Nothing is handed over by itself. Keebye does not switch between accounts of one provider, because both providers' terms rule out getting around their limits.
 
 ## Privacy
 

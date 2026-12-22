@@ -368,9 +368,12 @@ function togglePlan(pane: Pane): void {
     closed: () => { plan = null; },
     other: installed(offered(), other) && panes.length < MOST ? other : null,
     handOver: from => {
-      const { project, access, prompt } = from.terminal!;
+      const { id, project, access, prompt } = from.terminal!;
       plan?.panel.close();
-      sheet.show({ agent: other, folder: project, access, prompt: handover(prompt) });
+      // Once the other agent is at it, this one must not go on with the same work at its reset.
+      sheet.show({ agent: other, folder: project, access, prompt: handover(prompt) }, () => {
+        if (panes.includes(from)) void calls.plan(id, NO_PLAN).then(answer => from.update(answer), error => notice(uiError(error)));
+      });
     },
   }) };
 }
