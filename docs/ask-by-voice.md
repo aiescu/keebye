@@ -113,7 +113,9 @@ only argument.
 Give the tool long enough for a reply. For example, to allow a ten-minute
 question and 20 seconds of overhead, add `tool_timeout_sec = 620` to the
 existing `[mcp_servers.keebye]` section of `~/.codex/config.toml`. Leave the
-executable and arguments created by registration in place.
+executable and arguments created by registration in place. An answer you are
+still speaking when the time is up can take up to six minutes longer. Use
+`980` to leave room for that too.
 
 ### Local compatibility checks
 

@@ -46,10 +46,12 @@
 //! longer than 500 characters. Only a request the bridge cannot read at all
 //! (no tool name, an unknown tool) is a JSON-RPC error.
 //!
-//! A call waits for a person, up to ten minutes. It runs on its own thread so
-//! the bridge keeps answering `ping`, and so `notifications/cancelled` (the
-//! user stopped the agent) or the end of stdin (the agent went away) can drop
-//! the connection to the app, which takes the question off the pill.
+//! A call waits for a person: up to ten minutes, and up to
+//! [`ask::HOLD_LIMIT_MS`] more while the answer is still being spoken. It runs
+//! on its own thread so the bridge keeps answering `ping`, and so
+//! `notifications/cancelled` (the user stopped the agent) or the end of stdin
+//! (the agent went away) can drop the connection to the app, which takes the
+//! question off the pill.
 //!
 //! Before a question is sent, the listener named in the discovery file has
 //! to prove it is the app that wrote the file (`POST /hello`, see
@@ -724,8 +726,8 @@ async fn read_capped(mut response: reqwest::Response, max: usize) -> Option<Vec<
     Some(body)
 }
 
-/// How much longer than the question's own timeout the bridge waits for the
-/// app before giving up on the connection.
+/// How much longer than a question can last the bridge waits for the app
+/// before giving up on the connection.
 const GRACE: Duration = Duration::from_secs(15);
 
 /// [`Backend`] that reaches the running app through its discovery file.
@@ -760,11 +762,14 @@ impl AppBackend {
 
     async fn post(endpoint: crate::ask::Endpoint, question: &str, timeout_secs: u64) -> Outcome {
         const UNREADABLE: &str = "Keebye sent an answer that could not be read.";
+        // The app holds a question past its timeout while the answer is being
+        // spoken, and always ends it after that.
+        let lasts = Duration::from_secs(timeout_secs) + Duration::from_millis(ask::HOLD_LIMIT_MS);
         // Loopback only: no proxy, and a redirect is never followed.
         let client = match reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(timeout_secs) + GRACE)
+            .timeout(lasts + GRACE)
             .build()
         {
             Ok(client) => client,
