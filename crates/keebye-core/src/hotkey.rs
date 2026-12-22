@@ -5,8 +5,10 @@
 //!
 //! **Hold** (the default): press starts recording, release inserts. A press
 //! shorter than [`HOLD_THRESHOLD`] instead leaves the recording running, and
-//! the next press-and-release ends it. If a modified press turns into a
-//! keyboard shortcut, cancel the accidental start. A shortcut during a
+//! the next press-and-release ends it. A short press during which another key
+//! went down was a shortcut, such as Command-C, and its release cancels the
+//! recording. A longer hold inserts all the same. If a modified press turns
+//! into a keyboard shortcut, cancel the accidental start. A shortcut during a
 //! modified toggle must never submit a partially spoken request.
 //!
 //! **Tap**: one tap starts recording, the next tap inserts. A tap is the key
@@ -101,6 +103,8 @@ enum Mode {
     // Hold trigger.
     PressedUndecided {
         modified: bool,
+        /// Another key went down during this press.
+        chorded: bool,
     },
     Toggled {
         modified: bool,
@@ -202,7 +206,10 @@ impl HotkeyMachine {
             Mode::Idle => {
                 self.trigger = self.wanted;
                 self.mode = match self.trigger {
-                    Trigger::Hold => Mode::PressedUndecided { modified },
+                    Trigger::Hold => Mode::PressedUndecided {
+                        modified,
+                        chorded: false,
+                    },
                     Trigger::Tap => Mode::TapStarting,
                 };
                 self.pressed_at_ms = now_ms;
@@ -231,10 +238,14 @@ impl HotkeyMachine {
 
     pub fn key_up(&mut self, now_ms: u64) -> Cmd {
         match self.mode {
-            Mode::PressedUndecided { modified } => {
+            Mode::PressedUndecided { modified, chorded } => {
                 if now_ms.saturating_sub(self.pressed_at_ms) >= HOLD_THRESHOLD.as_millis() as u64 {
                     self.mode = Mode::Idle;
                     Cmd::StopAndInsert
+                } else if chorded {
+                    // A quick shortcut, not a quick tap.
+                    self.mode = Mode::Idle;
+                    Cmd::Cancel
                 } else {
                     self.mode = Mode::Toggled { modified };
                     Cmd::None
@@ -265,15 +276,23 @@ impl HotkeyMachine {
 
     /// Another key, button or wheel event turned the press into a shortcut.
     /// For taps and modified holds, cancel an accidental start or leave the
-    /// current recording running. Plain holds keep their normal behavior.
+    /// current recording running. A plain hold goes on, since it may yet be a
+    /// long one, but a quick release now cancels it.
     pub fn other_key(&mut self) -> Cmd {
         if self.is_held() {
             self.note = Some(Note::Chord);
         }
         match self.mode {
-            Mode::TapStarting | Mode::PressedUndecided { modified: true } => {
+            Mode::TapStarting | Mode::PressedUndecided { modified: true, .. } => {
                 self.mode = Mode::Idle;
                 Cmd::Cancel
+            }
+            Mode::PressedUndecided { modified, .. } => {
+                self.mode = Mode::PressedUndecided {
+                    modified,
+                    chorded: true,
+                };
+                Cmd::None
             }
             Mode::ToggleEnding {
                 modified,
@@ -404,6 +423,40 @@ mod tests {
         m.key_down(2_000);
         assert_eq!(m.other_key(), Cmd::None);
         assert_eq!(m.key_up(2_100), Cmd::StopAndInsert);
+    }
+
+    #[test]
+    fn a_quick_shortcut_on_a_plain_hold_never_leaves_the_recording_running() {
+        // Command-C with Command as the hotkey, over before it can be a hold.
+        for keys in 1..=2 {
+            let mut m = HotkeyMachine::new();
+            assert_eq!(m.key_down(0), Cmd::StartRecording);
+            for _ in 0..keys {
+                assert_eq!(m.other_key(), Cmd::None); // it may still become a hold
+                assert_eq!(m.take_note(), Some(Note::Chord));
+            }
+            assert_eq!(m.key_down(100), Cmd::None); // a repeat forgets nothing
+            assert_eq!(m.key_up(399), Cmd::Cancel);
+            assert!(!m.is_active());
+            assert_eq!(m.tick(300_001), Cmd::None);
+            // The next short press has nothing to do with it and still toggles.
+            assert_eq!(m.key_down(310_000), Cmd::StartRecording);
+            assert_eq!(m.key_up(310_150), Cmd::None);
+            assert!(m.is_active());
+            assert_eq!(m.key_down(311_000), Cmd::None);
+            assert_eq!(m.key_up(311_100), Cmd::StopAndInsert);
+        }
+    }
+
+    #[test]
+    fn a_shortcut_during_a_long_hold_still_inserts_on_release() {
+        let mut m = HotkeyMachine::new();
+        assert_eq!(m.key_down(0), Cmd::StartRecording);
+        assert_eq!(m.other_key(), Cmd::None);
+        assert_eq!(
+            m.key_up(HOLD_THRESHOLD.as_millis() as u64),
+            Cmd::StopAndInsert
+        );
     }
 
     #[test]

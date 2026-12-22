@@ -853,6 +853,50 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    // Command-C with Left Command as the hotkey, as the system reports it. The
+    // events are fed to the callback in-process and never posted.
+    #[test]
+    fn a_quick_copy_with_the_hotkey_stops_the_recording_and_still_copies() {
+        use core_graphics::event::CGEvent;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+        const KEY_C: u16 = 8; // kVK_ANSI_C
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        let (shared, admission, rx) = harness();
+        admission.release();
+        let shared = Rc::new(shared);
+        let cell = Rc::new(RefCell::new(None));
+        let send = |etype: CGEventType, code: u16, down: bool, flags: u64| {
+            let event = CGEvent::new_keyboard_event(source.clone(), code, down).unwrap();
+            event.set_type(etype);
+            event.set_flags(CGEventFlags::from_bits_retain(flags));
+            event.set_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID, 0);
+            handle_event(&shared, &cell, HotKey::LeftCmd, etype, &event)
+        };
+        let command = CGEventFlags::CGEventFlagCommand.bits() | NX_DEVICELCMDKEYMASK;
+        let hotkey = HotKey::LeftCmd.keycode() as u16;
+        let press = || send(CGEventType::FlagsChanged, hotkey, true, command);
+        let release = || send(CGEventType::FlagsChanged, hotkey, false, 0);
+
+        assert!(matches!(press(), CallbackResult::Drop));
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        // The app in front still gets the key it needs to copy.
+        let copy = send(CGEventType::KeyDown, KEY_C, true, command);
+        assert!(matches!(copy, CallbackResult::Keep));
+        send(CGEventType::KeyUp, KEY_C, false, command);
+        assert!(rx.try_recv().is_err());
+        assert!(matches!(release(), CallbackResult::Drop));
+        assert_eq!(rx.try_recv(), Ok(Cmd::Cancel));
+        assert!(!shared.machine.borrow().is_active());
+
+        // A plain short press afterwards keeps recording, as it always has.
+        admission.finished(Cmd::Cancel, true);
+        press();
+        release();
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        assert!(rx.try_recv().is_err());
+        assert!(shared.machine.borrow().is_active());
+    }
+
     #[test]
     fn only_a_near_deadline_shortens_the_shutdown_slice() {
         let (tap, admission, rx) = harness();
