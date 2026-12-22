@@ -1,6 +1,6 @@
 # Windows desktop client
 
-Keebye builds for 64-bit Windows on x86-64. The desktop app uses Tauri and WebView2, WASAPI for microphone input, and ONNX Runtime for local speech recognition. Local AI polish uses llama.cpp on the CPU. The Mac and Windows apps share the speech pipeline, dashboard and onboarding.
+Keebye builds for 64-bit Windows on x86-64. The desktop app uses Tauri and WebView2, WASAPI for microphone input, and ONNX Runtime for local speech recognition. Local AI polish uses llama.cpp on the CPU and needs a processor with AVX2, FMA, F16C and BMI2. Other PCs keep standard cleanup. The Mac and Windows apps share the speech pipeline, dashboard and onboarding.
 
 ## Build the app
 

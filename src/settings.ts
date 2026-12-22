@@ -394,6 +394,7 @@ let polishStarting = false;
 let polishDownloading = false;
 const polishDownloadText = (pct?: number) =>
   `Downloading polish model…${pct === undefined ? "" : ` ${pct}%`} You can keep dictating with standard cleanup.`;
+const POLISH_UNSUPPORTED = "This PC’s processor can’t run AI polish. Dictation uses standard cleanup.";
 let renderedPolishMode: string | undefined;
 
 function renderPolishSelection(): void {
@@ -434,6 +435,10 @@ async function renderPolishModelState(failure?: string): Promise<void> {
     if (generation !== polishGeneration) return;
     if (model.status === "downloading") return showPolishStatus(polishDownloadText(model.pct), "download", true);
     if (model.status === "error" || model.status === "missing") {
+      // Every Mac can run the model. Do not offer a PC a download it can't use.
+      const engine = isWindows() ? await invoke<string>("llm_polish_status") : "";
+      if (generation !== polishGeneration) return;
+      if (engine === "unsupported") return showPolishStatus(POLISH_UNSUPPORTED);
       return showPolishStatus(failure ?? "Polish model unavailable. Download it to use local AI polish. Standard cleanup remains available.", "download");
     }
     if (model.status !== "ready") return showPolishStatus("Could not check AI polish.", "check");
@@ -442,6 +447,7 @@ async function renderPolishModelState(failure?: string): Promise<void> {
     if (engine === "ready") showPolishStatus("AI cleanup ready.");
     else if (engine === "loading") showPolishStatus("Loading AI polish… You can keep dictating with standard cleanup.");
     else if (engine === "failed") showPolishStatus(failure ?? "AI polish couldn’t load. Dictation uses standard cleanup.", "load");
+    else if (engine === "unsupported") showPolishStatus(POLISH_UNSUPPORTED);
     else if (engine === "off") showPolishStatus("Model installed. Dictation uses standard cleanup.");
     else showPolishStatus("Could not check AI polish.", "check");
   } catch (e) {

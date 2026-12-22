@@ -13,7 +13,7 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
 | Prompt, budgets, output stripping and validation (model-free, unit tested) | `crates/keebye-core/src/polish_prompt.rs` |
 | Fidelity guard (word overlap, negation, flags, quantities, loops) | `crates/keebye-core/src/fidelity.rs` |
 | llama.cpp runtime, resident context, prefix reuse | `src-tauri/src/polish/llm.rs` |
-| Load state for the UI (`off`, `loading`, `ready`, `failed`) | `src-tauri/src/polish/mod.rs` |
+| Load state for the UI (`off`, `loading`, `ready`, `failed`, `unsupported`) | `src-tauri/src/polish/mod.rs` |
 | Selection by setting, background load | `AppPolisher` in `src-tauri/src/app_state/cleanup.rs` |
 | Probe: raw output, final text, latency on real dictations | `src-tauri/examples/polish_probe.rs` |
 
@@ -71,7 +71,10 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
   losing access releases the model. A load already in progress finishes
   before its result is dropped. Quitting drains inference and releases Metal
   resources before the native libraries shut down.
-- `keebye_lib::polish::state()` reports `off`, `loading`, `ready` or `failed`.
+- On x86-64, llama.cpp is built for processors with AVX2, FMA, F16C and BMI2.
+  Where one is missing the model never loads and standard cleanup is used.
+- `keebye_lib::polish::state()` reports `off`, `loading`, `ready`, `failed` or
+  `unsupported`.
   Settings refreshes after `llm-polish-changed`. **Retry loading** reuses
   installed files. If the model has been removed, installation requires a
   separate download request.

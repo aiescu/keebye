@@ -23,7 +23,7 @@ use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::context::LlamaContext;
@@ -50,6 +50,21 @@ const MAX_THREADS: i32 = 4;
 /// Process-global llama.cpp backend. Initialized once and never freed (it lives
 /// for the process), so re-loading the model never re-inits the backend.
 static BACKEND: OnceLock<LlamaBackend> = OnceLock::new();
+
+/// Whether llama.cpp can run on this processor. Its x86-64 code is compiled
+/// for the four features below, with nothing slower to fall back to. Without
+/// one of them the first call ends the whole app, and does so at every start,
+/// because the installed model loads on its own.
+pub(super) fn processor_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    let supported = is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("f16c")
+        && is_x86_feature_detected!("bmi2");
+    #[cfg(not(target_arch = "x86_64"))]
+    let supported = true;
+    supported
+}
 
 fn shared_backend() -> Result<&'static LlamaBackend> {
     if let Some(backend) = BACKEND.get() {
@@ -94,10 +109,11 @@ impl LocalLlmPolisher {
     /// Load the GGUF once (offloaded to Metal), create the resident context,
     /// evaluate the system prompt into its KV cache, and run one warm-up polish
     /// so the first real dictation is warm. Returns an error if the file is
-    /// missing or not loadable — the caller then stays on rule-based cleanup.
+    /// missing or not loadable, or the processor cannot run llama.cpp — the
+    /// caller then stays on rule-based cleanup.
     pub fn load(model_path: &Path) -> Result<Self> {
         set_state(PolishState::Loading);
-        let result = Self::load_inner(model_path);
+        let result = Self::load_inner(model_path, processor_supported());
         set_state(if result.is_ok() {
             PolishState::Ready
         } else {
@@ -106,7 +122,9 @@ impl LocalLlmPolisher {
         result
     }
 
-    fn load_inner(model_path: &Path) -> Result<Self> {
+    fn load_inner(model_path: &Path, supported: bool) -> Result<Self> {
+        // Ahead of the backend, whose own setup already runs that code.
+        ensure!(supported, "this processor cannot run the cleanup model");
         let backend = shared_backend()?;
         let model_params = LlamaModelParams::default().with_n_gpu_layers(1000);
         let model = LlamaModel::load_from_file(backend, model_path, &model_params)
@@ -344,6 +362,13 @@ mod tests {
 
     const INPUT: &str = "um please review the release checklist and confirm that the download resumes correctly after a network interruption. Then check the account settings and verify that the selected model remains available after restarting the application. Finally send the complete report tomorrow.";
     const PREFIX: &str = "Please review the release checklist and confirm that the download resumes correctly after a network interruption. Then check the account settings and verify that the selected model";
+
+    #[test]
+    fn a_processor_that_cannot_run_the_model_is_refused_before_loading_starts() {
+        let model = Path::new("not-installed.gguf");
+        let error = LocalLlmPolisher::load_inner(model, false).err().unwrap();
+        assert!(error.to_string().contains("processor"), "{error:#}");
+    }
 
     #[test]
     fn budget_exhaustion_rejects_plausible_prefix() {

@@ -929,6 +929,16 @@ it("refreshes the saved onboarding shortcut and keeps typed text with its destin
   expect(calls("set_settings")).toHaveLength(0);
 });
 
+it.each(["missing", "ready"])("a PC that cannot run AI polish says so and offers no download (model %s)", async status => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  backend.polish_mode = "local_llm";
+  replies.llm_model_status = () => ({ status, model: "local_llm" });
+  replies.llm_polish_status = () => "unsupported";
+  await boot(); el("tab-settings").click(); await settle();
+  expect(el("polish-status").textContent).toBe("This PC’s processor can’t run AI polish. Dictation uses standard cleanup.");
+  expect(el("polish-download").hidden).toBe(true);
+});
+
 it("does not offer or silently replace Apple Speech on Windows", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   backend.stt_engine = "native";
