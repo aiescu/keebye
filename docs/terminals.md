@@ -20,7 +20,7 @@ Autonomous mode is a switch for each agent terminal. It is off until you turn it
 
 **Send the prompt again.** When the agent has finished, Keebye sends the same prompt again, up to the number you pick (1 to 50).
 
-Keebye never answers a question or a permission prompt. The terminal shows **Needs you** and waits. It does the same after you stop the agent with Escape. The list of what autonomous mode did, with the times, is in the same place as its switch.
+Keebye never answers a question or a permission prompt, and does not send the prompt again while the agent's last words ask you something. The terminal shows **Needs you** and waits. For long runs, end your prompt with a sentence like "Do not ask me anything, decide yourself and write down what you chose." Keebye also waits after you stop the agent with Escape. The list of what autonomous mode did, with the times, is in the same place as its switch.
 
 It stops by itself when:
 
