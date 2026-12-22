@@ -200,7 +200,7 @@ pub(crate) fn paste_draft(text: &str, ready: impl FnMut() -> bool) -> bool {
     pasted
 }
 
-fn guarded_paste<T>(
+pub(crate) fn guarded_paste<T>(
     mut ready: impl FnMut() -> bool,
     write: impl FnOnce() -> Option<T>,
     owned: impl FnOnce(&T) -> bool,

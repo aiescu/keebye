@@ -184,7 +184,7 @@ fn paste(
     )
 }
 
-fn handoff(
+pub(crate) fn handoff(
     name: &str,
     check: impl Fn() -> Result<(), &'static str>,
     activate: impl FnOnce() -> bool,
