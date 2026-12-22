@@ -356,6 +356,18 @@ test("a paused history says so above the list, and the privacy note stays below 
   expect(above()).toBe(false);
 });
 
+test("the coding card on Factory names the agent that will do the work", async () => {
+  await boot();
+  const agent = () => document.querySelector('input[name="destination"][value="tasks"] + .destination-card small')!.textContent;
+  expect(agent()).toBe("Claude Code or Codex");
+  backend.task_agent = "codex";
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(agent()).toBe("Codex");
+  backend.task_agent = "claude";
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(agent()).toBe("Claude Code");
+});
+
 test("Home counts today from the recent list when the insights command is missing", async () => {
   const now = Date.now();
   replies.history_list = () => [
