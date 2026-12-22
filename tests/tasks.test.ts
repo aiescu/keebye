@@ -1168,12 +1168,13 @@ test("retries require one more explicit choice for this edit and re-arm Start", 
   await boot({ task_autonomy_cap: "read", task_review_by_default: true });
   await composeFromInput();
   expect(el("task-retry-wrap").hidden).toBe(false);
+  expect(el("task-retry-wrap").textContent).toMatch(/if checks fail.*two more fixes.*retest/i);
   expect(el("task-retry").checked).toBe(false);
   el("task-start").click();
   expect(el("task-start").dataset.confirm).toBe("true");
   el("task-retry").click();
   expect(el("task-start").dataset.confirm).toBe("false");
-  expect(el("task-verify-detail").textContent).toMatch(/10 minutes total/);
+  expect(el("task-verify-detail").textContent).toMatch(/review and retries share 10 minutes total/i);
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toHaveLength(0);
   el("task-start").click(); await settle();

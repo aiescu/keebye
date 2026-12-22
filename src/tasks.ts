@@ -382,7 +382,7 @@ export function createTasks(apply: Apply) {
       : retry.checked ? "Review and fix" : "Review and fix once more";
     el("task-verify-detail").textContent = agent.textContent === "Claude Code"
       ? "One extra turn, up to 10 minutes. Claude Code can inspect files but can’t run shell tests."
-      : retry.checked ? "Up to 3 extra turns, 10 minutes total."
+      : retry.checked ? "Review and retries share 10 minutes total."
       : "One extra turn, up to 10 minutes. Same project, agent and permissions.";
 
     select.disabled = phase === "starting" || !!picking;
