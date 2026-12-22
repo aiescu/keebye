@@ -734,12 +734,13 @@ fn word_ends(rest: &[String]) -> bool {
 /// One-letter options said as one word, "dash it" or "dash lah": never the
 /// rest of a name or of a long option.
 const OPTION_LETTERS: &[&str] = &[
-    "it", "ti", "rf", "la", "am", "lah", "alh", "lha", "ltr", "lart", "avz", "avzh", "avzp", "xzf",
-    "xvf", "czf", "cvf", "xzvf", "czvf", "rni", "rin", "fssl", "itd", "dit", "vvv", "tulpn",
+    "it", "ti", "rf", "la", "am", "lah", "alh", "lha", "lat", "ltr", "lrt", "lart", "avz", "avzh",
+    "avzp", "avzn", "avp", "xzf", "xvf", "czf", "cvf", "xzvf", "czvf", "rni", "rin", "fssl", "itd",
+    "dit", "vvv", "tulpn", "fdx",
 ];
 
 fn option_letters(word: &str) -> bool {
-    word.len() == 1 || OPTION_LETTERS.contains(&word)
+    word.len() == 1 && number(word).is_none() || OPTION_LETTERS.contains(&word)
 }
 
 /// Whether `word` is an option `command` writes out after a single dash:
@@ -785,6 +786,77 @@ fn joins_option(option: &str, next: &str) -> bool {
     // "-only-testing" is a long option with one dash.
     let long = option.len() > 2 && option.starts_with("--") || matches!(option, "-only" | "-skip");
     long && !option_letters(next) && number(next).is_none()
+}
+
+/// Commands that act on the names after them. macOS reads their options only
+/// before the first name, and `rm -rf app -old` deletes `app`.
+const FILE_COMMANDS: &[&str] = &[
+    "cd", "chmod", "chown", "cp", "ln", "mkdir", "mv", "rm", "rmdir", "touch", "trash",
+];
+
+/// Two-letter words that end a name. Any other two letters are options.
+const NAME_ENDINGS: &[&str] = &["ui", "js", "ts", "db", "ai", "qa", "ci", "py"];
+
+/// Whether a dash said after the words of `command` is a hyphen in the last
+/// one, as in "app dash old". Otherwise it starts an option, as in "main
+/// dash f". `rest` is what was said after the dash, `next` its first word.
+fn joins_name(command: &[String], first: bool, next: &str, rest: &[String]) -> bool {
+    let Some((last, before)) = command.split_last() else {
+        return false;
+    };
+    let name = before.first().unwrap_or(last).as_str();
+    // "report dash 2024 dot pdf": no option has an extension.
+    let extended = rest.get(1).is_some_and(|w| w == "dot")
+        && !word_ends(&rest[2..])
+        && !matches!(rest[2].as_str(), "dot" | "slash");
+
+    if before.is_empty() {
+        // "sudo apt dash get", "./run dash all dot sh", but "cd dash".
+        let word = next.len() > 2 && number(next).is_none();
+        let plain = last.chars().all(char::is_alphanumeric);
+        return last.contains('/') && extended
+            || !first && plain && word && !option_letters(next) && !word_option(name, next);
+    }
+    if FILE_COMMANDS.contains(&name) {
+        // Without any option yet, "rm build dash rf" is taken as it was said.
+        let option = matches!(next, "r" | "f" | "rf" | "fr" | "v" | "i" | "n" | "p")
+            && !before.iter().any(|t| t.starts_with('-'));
+        return !option && !matches!(last.as_str(), "." | ".." | ">" | "<");
+    }
+
+    let segment = last.rsplit('/').next().unwrap_or(last);
+    if option_letters(next) {
+        // "feature slash x dash y", but "feature slash x dash f".
+        return last.contains('/')
+            && matches!((segment.to_ascii_lowercase().as_bytes(), next.as_bytes()), ([a], [b]) if a + 1 == *b);
+    }
+    if word_option(name, next) || !last.ends_with(|c: char| c.is_alphanumeric() || c == '*') {
+        return false;
+    }
+    // Packages and branches: no number and no whole word is an option there.
+    let named = match name {
+        "npm" | "yarn" | "pnpm" => true,
+        "git" => before.get(1).is_some_and(|sub| {
+            matches!(
+                sub.as_str(),
+                "checkout" | "switch" | "branch" | "merge" | "rebase" | "push" | "pull" | "fetch"
+            )
+        }),
+        _ => false,
+    };
+    // After a file a word is an option: "in dot mp4 dash vcodec". A version
+    // ("3 dot 11 dash slim") is not a file.
+    let file = segment.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty() && extension.starts_with(char::is_alphabetic)
+    });
+    let version = next.strip_prefix('v').is_some_and(|n| number(n).is_some());
+    extended
+        || version
+        || match next.len() {
+            _ if number(next).is_some() => named,
+            2 => NAME_ENDINGS.contains(&next),
+            _ => named || !file,
+        }
 }
 
 /// Commands followed by a path. Later in a line any other word before a slash
@@ -866,7 +938,8 @@ pub fn spoken_shell(text: &str) -> String {
         }
         let starts_command = after_operator || (i > 0 && closes[i - 1]);
 
-        let dashes = match spoken_dash(&w) && next.as_deref().is_some_and(spoken_dash) {
+        let dash = |w: &str| w == "minus" || spoken_dash(w);
+        let dashes = match dash(&w) && next.as_deref().is_some_and(dash) {
             true => 2,
             false => usize::from(w == "dashdash"),
         };
@@ -904,19 +977,8 @@ pub fn spoken_shell(text: &str) -> String {
             let joined = joins_option(&out[out.len() - 1], after_dash);
             ("-".into(), 1, if joined { Glue::Both } else { Glue::Next })
         } else if w == "dash" || w == "minus" {
-            let short = next
-                .as_deref()
-                .is_some_and(|n| n.len() <= 2 || number(n).is_some())
-                || option_letters(after_dash)
-                || word_option(out.get(command).map_or("", String::as_str), after_dash);
-            let after_word = out
-                .last()
-                .is_some_and(|t| t.chars().all(|c| c.is_alphanumeric()));
-            if after_word && !short && out.len() > 1 {
-                ("-".into(), 1, Glue::Both)
-            } else {
-                ("-".into(), 1, Glue::Next)
-            }
+            let joined = joins_name(&out[command..], command == 0, after_dash, &lower[i + 1..]);
+            ("-".into(), 1, if joined { Glue::Both } else { Glue::Next })
         } else if two("and", "and") || two("double", "ampersand") {
             ("&&".into(), 2, Glue::None)
         } else if two("greater", "than") {
@@ -991,6 +1053,12 @@ pub fn spoken_shell(text: &str) -> String {
             let prev = out.last().map(String::as_str).unwrap_or("");
             let word = if glue_next && prev == "-" {
                 number(&w).map(|n| n.to_string()).unwrap_or(w.clone())
+            } else if glue_next && prev.ends_with('-') && prev != "--" {
+                // "app dash two" is `app-2`; "2024 dash 01" keeps its zero.
+                match number(&w) {
+                    Some(n) if w.starts_with(char::is_alphabetic) => n.to_string(),
+                    _ => words[i].clone(),
+                }
             } else if glue_next && prev.ends_with('$') {
                 words[i].to_ascii_uppercase()
             } else if out.last().is_some_and(|t| t == "git") && !glue_next {
@@ -1480,6 +1548,137 @@ mod tests {
             // The same words can still be the rest of a name.
             ("cat style dot less", "cat style.less"),
             ("rm star dot log and and ls", "rm *.log && ls"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn a_hyphen_in_a_name_never_becomes_an_option() {
+        for (spoken, command) in [
+            // Read as an option, each of these acts on another file.
+            (
+                "rm dash rf tilde slash code slash app dash old",
+                "rm -rf ~/code/app-old",
+            ),
+            (
+                "rm dash rf tilde slash code slash app dash v2",
+                "rm -rf ~/code/app-v2",
+            ),
+            ("rm dash rf build dash 2", "rm -rf build-2"),
+            ("rm dash rf build dash two", "rm -rf build-2"),
+            ("rm dash rf web dash ui", "rm -rf web-ui"),
+            ("rm dash rf my dash app dash old", "rm -rf my-app-old"),
+            ("rm dash rf star dash old", "rm -rf *-old"),
+            ("rm app dot log dash old", "rm app.log-old"),
+            ("Rm dash rf. App dash 2.", "rm -rf app-2"),
+            (
+                "sudo rm dash rf slash opt slash keebye dash old",
+                "sudo rm -rf /opt/keebye-old",
+            ),
+            (
+                "cd app and and rm dash rf dist slash old dash site",
+                "cd app && rm -rf dist/old-site",
+            ),
+            ("mv a dash b dot dot slash c", "mv a-b ../c"),
+            (
+                "rm dash rf quote my app unquote dash old",
+                "rm -rf \"my app\"-old",
+            ),
+            // Paths, addresses and branches.
+            (
+                "cd tilde slash code slash geek dash bye",
+                "cd ~/code/geek-bye",
+            ),
+            (
+                "cat docs slash local dash cleanup dot md",
+                "cat docs/local-cleanup.md",
+            ),
+            ("open report dash 2024 dot pdf", "open report-2024.pdf"),
+            (
+                "dot slash scripts slash run dash all dot sh",
+                "./scripts/run-all.sh",
+            ),
+            (
+                "git clone git@github.com:org/my dash repo dot git",
+                "git clone git@github.com:org/my-repo.git",
+            ),
+            (
+                "docker pull node colon 20 dot 1 dash alpine",
+                "docker pull node:20.1-alpine",
+            ),
+            (
+                "git checkout feature slash login dash page",
+                "git checkout feature/login-page",
+            ),
+            (
+                "git push dash dash force dash with dash lease origin feature slash x dash y",
+                "git push --force-with-lease origin feature/x-y",
+            ),
+            (
+                "git checkout dash b fix slash issue dash 42",
+                "git checkout -b fix/issue-42",
+            ),
+            (
+                "git push origin release dash 2 dot 0",
+                "git push origin release-2.0",
+            ),
+            ("npm run test dash ci", "npm run test-ci"),
+            ("sudo apt dash get install jq", "sudo apt-get install jq"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn an_option_after_a_name_stays_an_option() {
+        for (spoken, command) in [
+            ("git push origin main dash f", "git push origin main -f"),
+            (
+                "git push origin feature slash login dash f",
+                "git push origin feature/login -f",
+            ),
+            ("git log main dash 5", "git log main -5"),
+            (
+                "git diff origin slash main minus minus stat",
+                "git diff origin/main --stat",
+            ),
+            ("rm build dash rf", "rm build -rf"),
+            ("chmod 755 dash capital r dist", "chmod 755 -R dist"),
+            ("cp dash r dot dash v", "cp -r . -v"),
+            (
+                "sudo chmod dash capital r 755 slash usr slash local slash bin",
+                "sudo chmod -R 755 /usr/local/bin",
+            ),
+            (
+                "tar dash xzf a dot tar dot gz dash capital c slash tmp",
+                "tar -xzf a.tar.gz -C /tmp",
+            ),
+            ("ls tilde slash code dash lah", "ls ~/code -lah"),
+            ("ls tilde slash code dash lat", "ls ~/code -lat"),
+            ("ls src dash la", "ls src -la"),
+            (
+                "rsync tilde slash a tilde slash b dash avz",
+                "rsync ~/a ~/b -avz",
+            ),
+            (
+                "find src dash tauri dash name star dot rs",
+                "find src-tauri -name *.rs",
+            ),
+            (
+                "find dot dash name star dot log dash delete",
+                "find . -name *.log -delete",
+            ),
+            (
+                "go test dot slash pkg dash run TestX",
+                "go test ./pkg -run TestX",
+            ),
+            (
+                "ffmpeg dash i in dot mp4 dash vcodec copy out dot mp4",
+                "ffmpeg -i in.mp4 -vcodec copy out.mp4",
+            ),
+            ("ps aux pipe grep dash rni node", "ps aux | grep -rni node"),
+            ("cd src and and cd dash", "cd src && cd -"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
