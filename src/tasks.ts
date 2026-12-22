@@ -73,6 +73,9 @@ export interface Job {
   verification?: "pending" | "running" | "reported_pass" | "checks_failed" | "unverified" | "unfinished" | "skipped" | null;
   /** The account's usage limit holds the task up. `retry_at`: when Keebye continues by itself. */
   limit?: { resets_at: string | null; retry_at: string | null } | null;
+  /** Which time the prompt is sent, of `rounds`. Only when it is sent more than once. */
+  round?: number | null;
+  rounds?: number | null;
   question: string | null;
   summary: string | null;
   updated_at: string;
@@ -301,10 +304,12 @@ export function createTasks(apply: Apply) {
     verify: boolean;
     /** Wait at the usage limit and go on after the reset. */
     keepGoing: boolean;
+    /** How often the prompt is sent. Chosen anew for every draft. */
+    times: number;
     /** Permission for extra repair turns is bound to this draft and project only. */
     retryProject: string | null;
   }
-  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, retryProject: null, verify: settings?.task_review_by_default === true, keepGoing: settings?.task_keep_going === true });
+  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, retryProject: null, verify: settings?.task_review_by_default === true, keepGoing: settings?.task_keep_going === true, times: 1 });
   let card = emptyCard();
   let cardGeneration = 0;
   type Tone = "ok" | "error" | "warn" | "";
@@ -374,7 +379,7 @@ export function createTasks(apply: Apply) {
 
   /** Whether `level` asks for a second click on this card. */
   const beyondCap = (level: Autonomy): boolean =>
-    aboveCap(level, settings?.task_autonomy_cap ?? "read") || (level !== "read" && card.keepGoing);
+    aboveCap(level, settings?.task_autonomy_cap ?? "read") || (level !== "read" && (card.keepGoing || card.times > 1));
 
   function renderCard(): void {
     const { phase, draft, preset } = card;
@@ -416,6 +421,10 @@ export function createTasks(apply: Apply) {
     const keepGoing = el<HTMLInputElement>("task-keep-going");
     keepGoing.checked = card.keepGoing;
     keepGoing.disabled = phase !== "ready";
+    const times = el<HTMLSelectElement>("task-times");
+    times.value = String(card.times);
+    times.disabled = phase !== "ready";
+    el("task-repeat").dataset.on = String(card.times > 1);
     const select = el<HTMLSelectElement>("task-project");
     const retry = el<HTMLInputElement>("task-retry");
     const canRetry = card.verify && level !== null && level !== "read"
@@ -663,6 +672,7 @@ export function createTasks(apply: Apply) {
       ...(card.verify && { verify: true }),
       ...(card.retryProject === select.value && { retryFailedChecks: true }),
       ...(card.keepGoing && { keepGoing: true }),
+      ...(card.times > 1 && { times: card.times }),
       ...(revised && { task: text }),
     };
     try {
@@ -1150,6 +1160,7 @@ export function createTasks(apply: Apply) {
     if (job.project) meta.append(make("span", "", job.project));
     meta.append(time);
     copy.append(meta);
+    if (job.round && job.rounds) copy.append(make("p", "review-state", `Round ${job.round} of ${job.rounds}`));
     if (job.verification && Object.prototype.hasOwnProperty.call(VERIFICATION, job.verification)) {
       const review = make("p", "review-state", VERIFICATION[job.verification]);
       review.dataset.state = job.verification;
@@ -1423,6 +1434,10 @@ export function createTasks(apply: Apply) {
       updateReview();
       // The next draft starts with the same choice.
       void apply(next => { next.task_keep_going = on; });
+    });
+    el("task-times").addEventListener("change", () => {
+      card.times = Number(el<HTMLSelectElement>("task-times").value);
+      updateReview();
     });
     el("task-text").addEventListener("input", () => { if (card.armed) { card.armed = false; say(""); renderCard(); } });
 

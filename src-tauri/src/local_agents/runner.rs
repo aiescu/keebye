@@ -9,7 +9,7 @@ use super::{
     Activity, Agent, Event, JobState, Repository, Run, Scope, Verification, MAX_SHOWN,
     VOICE_ALERTS,
 };
-use keebye_core::task_limit::{explain, resume_prompt, Limit, Next, Watch};
+use keebye_core::task_limit::{explain, next_round, resume_prompt, Limit, Next, Watch};
 use serde_json::Value;
 use std::io::{BufReader, Write};
 use std::sync::{atomic::Ordering, mpsc, Arc};
@@ -111,7 +111,8 @@ pub(super) fn launch(context: Context, id: &str, prompt: String) -> Result<(), S
             .find(|r| r.scope == context.scope && r.job.id == id)
             .ok_or(STOPPED)?;
         run.generation += 1;
-        (run.generation, run.keep_going)
+        let unattended = run.keep_going || run.job.rounds.is_some();
+        (run.generation, unattended)
     };
     let ticket = Arc::new(Ticket {
         id: id.into(),
@@ -165,6 +166,9 @@ impl Ticket {
     /// repair. Every follow-up shares a single deadline and the same session.
     fn run(&self, prompt: &str) -> Result<Outcome, Halt> {
         let mut outcome = self.request(prompt)?;
+        while let Some(prompt) = self.next_round(&outcome) {
+            outcome = self.request(&prompt)?;
+        }
         if !outcome.can_continue() || self.check().is_err() {
             return Ok(outcome);
         }
@@ -216,6 +220,29 @@ impl Ticket {
             }
         }
         Ok(outcome)
+    }
+
+    /// The prompt once more in the same conversation, when the person asked for
+    /// another round and the last one leaves nothing to decide.
+    fn next_round(&self, last: &Outcome) -> Option<String> {
+        self.check().ok()?;
+        let prompt = self
+            .with_run(|run| {
+                let (round, rounds) = (run.job.round?, run.job.rounds?);
+                let asks = asks_for_input(&last.text);
+                let round = next_round(round, rounds, asks, last.session.is_some())
+                    .filter(|_| !run.cancelled)?;
+                run.child = None;
+                run.session = last.session.clone();
+                run.job.round = Some(round);
+                run.job.summary = Some(format!("Starting round {round} of {rounds}…"));
+                run.info(format!("Started round {round} of {rounds}"));
+                touch(&mut run.job);
+                Some(run.job.task.clone())
+            })
+            .flatten()?;
+        (self.context.changed)();
+        Some(prompt)
     }
 
     /// One turn with the person's words, continued across usage limits for as

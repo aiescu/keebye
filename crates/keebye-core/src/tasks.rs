@@ -143,6 +143,12 @@ pub struct Job {
     /// limit ([`JobState::Failed`]). The person can continue it either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<UsageLimit>,
+    /// Which time the prompt is sent, of `rounds`. Only when it is sent more
+    /// than once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u32>,
     /// Set only in [`JobState::NeedsYou`].
     #[serde(default)]
     pub question: Option<String>,
@@ -468,6 +474,8 @@ mod tests {
             autonomy: None,
             verification: None,
             limit: None,
+            round: None,
+            rounds: None,
             question: None,
             summary: None,
             updated_at: None,

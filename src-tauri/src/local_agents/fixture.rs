@@ -102,13 +102,15 @@ fn main() {
     io::stdin().read_to_string(&mut input).unwrap();
     let turn = if resume { "resume" } else { "start" };
     fs::write(format!("{turn}-args"), args.join("\n")).unwrap();
-    fs::write(format!("{turn}-stdin"), input).unwrap();
+    fs::write(format!("{turn}-stdin"), &input).unwrap();
     let mut visits = fs::OpenOptions::new()
         .append(true)
         .create(true)
         .open("visits")
         .unwrap();
     writeln!(visits, "{turn}").unwrap();
+    let visits = fs::read_to_string("visits").unwrap().lines().count();
+    fs::write(format!("input-{visits}"), input).unwrap();
     if scenario == "blocked" || resume && scenario == "blocked-review" {
         thread::sleep(Duration::from_secs(30));
         process::exit(2);
@@ -132,7 +134,6 @@ fn main() {
     if scenario == "empty" {
         return;
     }
-    let visits = fs::read_to_string("visits").unwrap().lines().count();
     if let Some(case) = scenario.strip_prefix("limit-") {
         limit(case, visits, claude);
     }
@@ -168,13 +169,12 @@ fn main() {
         println!(r#"{{"type":"result","subtype":"success","result":"{text}","is_error":false}}"#);
     } else {
         if resume && scenario.starts_with("repair-") {
-            let count = fs::read_to_string("visits").unwrap().lines().count();
-            if scenario == "repair-failure" && count >= 3 {
+            if scenario == "repair-failure" && visits >= 3 {
                 process::exit(1);
             }
             let pass = match scenario.as_str() {
-                "repair-once" => count >= 3,
-                "repair-twice" => count >= 4,
+                "repair-once" => visits >= 3,
+                "repair-twice" => visits >= 4,
                 _ => false,
             };
             let (code, log) = if pass {

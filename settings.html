@@ -229,6 +229,10 @@
                       <input type="checkbox" id="task-keep-going" />
                       <span>Keep going at the usage limit<span class="hint">Keebye waits for the reset, continues the same conversation and keeps this computer awake until the task ends.</span></span>
                     </label>
+                    <div class="review-setting repeat-setting" id="task-repeat">
+                      <span><label for="task-times">Send this prompt</label><span class="hint" id="task-times-hint">Every round continues the same conversation, and a question or a failure ends them early.</span></span>
+                      <select id="task-times" aria-describedby="task-times-hint"><option value="1">Once</option><option value="2">2 times</option><option value="3">3 times</option><option value="5">5 times</option><option value="10">10 times</option></select>
+                    </div>
                   </div>
                   <p class="hint" id="task-privacy">Your agent may share the task and project context with its provider. Usage limits apply.</p>
                   <div class="row task-actions"><button type="button" id="task-start" class="primary" aria-describedby="task-privacy">Start task</button><button type="button" id="task-discard">Discard</button></div>

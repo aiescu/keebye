@@ -986,6 +986,29 @@ test("keep going is off, remembered, sent only when chosen and asks twice for ed
   expect(calls("tasks_start")[1]).not.toHaveProperty("confirmed");
 });
 
+test("a prompt can be sent several times, asks twice for edits and starts at once again", async () => {
+  await boot({ task_autonomy_cap: "edit" }); await composeFromInput();
+  const times = el("task-times") as unknown as HTMLSelectElement;
+  expect([...times.options].map(option => option.value)).toEqual(["1", "2", "3", "5", "10"]);
+  expect(el("task-times-hint").textContent!.match(/[.!?](\s|$)/g)).toHaveLength(1);
+  expect(times.value).toBe("1"); expect(el("task-repeat").dataset.on).toBe("false");
+  times.value = "5"; times.dispatchEvent(new Event("change"));
+  expect(el("task-repeat").dataset.on).toBe("true"); expect(el("task-autonomy").dataset.beyond).toBe("true");
+  el("task-start").click(); await settle(); expect(calls("tasks_start")).toHaveLength(0);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([expect.objectContaining({ confirmed: true, times: 5 })]);
+  // Not remembered: the next draft is sent once and needs no second click.
+  await composeFromInput(); expect(times.value).toBe("1");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")[1]).not.toHaveProperty("times");
+});
+
+test("a repeated prompt names its round", async () => {
+  await openTasks([job("again", "running", { round: 2, rounds: 5 }), job("once", "running")]);
+  expect(row("again").querySelector(".review-state")!.textContent).toBe("Round 2 of 5");
+  expect(row("once").textContent).not.toContain("Round");
+});
+
 test("a waiting task says until when, stops polling and offers Continue now and Stop", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: new Date(2026, 11, 22, 22, 0) });
   const reset = new Date(2026, 11, 23, 3, 45).toISOString(), retry = new Date(2026, 11, 22, 22, 30).toISOString();

@@ -66,6 +66,7 @@ impl Sandbox {
             verify: false,
             retry_failed_checks: false,
             keep_going: false,
+            times: 1,
         }
     }
 }
@@ -722,12 +723,101 @@ fn a_limit_that_does_not_lift_ends_the_task_with_its_reason() {
 }
 
 #[test]
-fn edits_that_keep_going_always_need_the_second_click() {
+fn a_prompt_is_sent_again_in_the_same_conversation_until_something_stops_it() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    let begin = |agent: &str, scenario: &str, times: u32, verify: bool| {
+        sandbox.scenario(scenario);
+        let draft = sandbox.compose(&format!("{agent}, fix this"), "auto", false);
+        let mut request = sandbox.request(&draft);
+        request.times = times;
+        request.autonomy = Some("read");
+        request.verify = verify;
+        let (context, _) = sandbox.clock(RESET + 3600, i64::MAX);
+        let (id, _) = start(context, request).unwrap();
+        id
+    };
+    let rounds = |job: &Job| (job.round, job.rounds);
+    for agent in ["Claude Code", "Codex"] {
+        let job = sandbox.settled(&begin(agent, "success", 3, true));
+        assert_eq!(
+            (job.state, rounds(&job)),
+            (JobState::Done, (Some(3), Some(3)))
+        );
+        // Three rounds, and the one review comes after the last of them.
+        assert_eq!(sandbox.read("visits"), "start\nresume\nresume\nresume\n");
+        for round in 1..=3 {
+            assert!(sandbox
+                .read(&format!("input-{round}"))
+                .ends_with("Fix this\n"));
+        }
+        assert!(!sandbox.read("input-4").contains("Fix this"));
+        let args = sandbox.read("resume-args");
+        assert!(args.contains(SESSION) && !args.contains("workspace-write"));
+
+        for (scenario, state) in [
+            ("review-question", JobState::NeedsYou),
+            ("review-failure", JobState::Failed),
+        ] {
+            let id = begin(agent, scenario, 5, false);
+            let job = sandbox.settled(&id);
+            assert_eq!((job.state, rounds(&job)), (state, (Some(2), Some(5))));
+            assert_eq!(sandbox.read("visits").lines().count(), 2, "{scenario}");
+            if state == JobState::NeedsYou {
+                // The answer goes on with the conversation, not with the rounds.
+                respond(sandbox.context(), &id, "The first one").unwrap();
+                let job = sandbox.settled(&id);
+                assert_eq!(rounds(&job), (None, None));
+                assert_eq!(sandbox.read("visits").lines().count(), 3);
+            }
+        }
+
+        // Stopped at a limit in round two, the rest follows after Continue now.
+        let id = begin(agent, "limit-review", 3, false);
+        let job = sandbox.settled(&id);
+        assert_eq!(
+            (job.state, rounds(&job)),
+            (JobState::Failed, (Some(2), Some(3)))
+        );
+        continue_now(sandbox.context(), &id).unwrap();
+        let job = sandbox.settled(&id);
+        assert_eq!(
+            (job.state, rounds(&job)),
+            (JobState::Done, (Some(3), Some(3)))
+        );
+        assert!(sandbox
+            .read("input-3")
+            .contains("exactly where you left off"));
+        assert!(sandbox.read("input-4").ends_with("Fix this\n"));
+        assert_eq!(sandbox.read("visits").lines().count(), 4);
+
+        let job = sandbox.settled(&begin(agent, "success", 1, false));
+        assert_eq!(rounds(&job), (None, None));
+    }
+    // Stop ends the rounds with the running one.
+    let id = begin("Codex", "blocked-review", 10, false);
+    until(|| sandbox.read("visits").lines().count() == 2);
+    cancel(sandbox.scope, &id).unwrap();
+    assert_eq!(sandbox.settled(&id).state, JobState::Cancelled);
+    assert_eq!(sandbox.read("visits").lines().count(), 2);
+
+    let draft = sandbox.compose("Fix this", "auto", false);
+    let mut request = sandbox.request(&draft);
+    request.times = 4;
+    request.confirmed = true;
+    assert!(start(sandbox.context(), request).is_err());
+}
+
+#[test]
+fn edits_that_keep_going_or_repeat_always_need_the_second_click() {
     let sandbox = Sandbox::new();
     let draft = sandbox.compose("Fix this", "auto", false);
     let mut request = sandbox.request(&draft);
     assert_eq!(request.level(&draft).unwrap(), "edit");
     request.keep_going = true;
+    assert!(request.level(&draft).is_err());
+    request.keep_going = false;
+    request.times = 2;
     assert!(request.level(&draft).is_err());
     request.confirmed = true;
     assert_eq!(request.level(&draft).unwrap(), "edit");

@@ -1246,6 +1246,8 @@ pub struct Start<'a> {
     pub retry_failed_checks: bool,
     /// Wait at the account's usage limit and go on after the reset.
     pub keep_going: bool,
+    /// How often the prompt is sent, one of [`task_limit::ROUNDS`].
+    pub times: u32,
 }
 
 impl Start<'_> {
@@ -1259,6 +1261,7 @@ impl Start<'_> {
         // Edits that go on without the person are always confirmed.
         if !self.confirmed
             && (self.keep_going
+                || self.times > 1
                 || !matches!(self.cap, "edit" | "edit_pr")
                 || draft.autonomy == "edit_pr"
                 || guess_autonomy(prompt) == "edit_pr")
@@ -1273,6 +1276,9 @@ impl Start<'_> {
 /// Validate filesystem identity without blocking cancellation, then claim
 /// the draft and register its job under a single lock before spawning.
 fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String), String> {
+    if !task_limit::ROUNDS.contains(&request.times) {
+        return Err("Choose how often to send this prompt again.".into());
+    }
     let matches = |p: &Prepared| p.draft.draft_id == request.draft_id && p.scope == scope;
     let (project, level, prompt) = {
         let store = store();
@@ -1337,6 +1343,8 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
         autonomy: None,
         verification: request.verify.then_some(Verification::Pending),
         limit: None,
+        round: (request.times > 1).then_some(1),
+        rounds: (request.times > 1).then_some(request.times),
         question: None,
         summary: Some(format!("Starting {}…", agent.label())),
         updated_at: None,
@@ -1473,6 +1481,9 @@ pub fn respond(context: Context, job_id: &str, text: &str) -> Result<Job, String
         run.job.state = JobState::Running;
         run.job.verification = None;
         run.review = false;
+        // The question ended the rounds.
+        run.job.round = None;
+        run.job.rounds = None;
         run.tries = Tries::default();
         run.retry_failed_checks = false;
         run.alive = true;
@@ -2053,6 +2064,8 @@ mod tests {
                 autonomy: None,
                 verification: None,
                 limit: None,
+                round: None,
+                rounds: None,
                 question: None,
                 summary: None,
                 updated_at: None,
