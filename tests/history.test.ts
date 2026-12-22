@@ -23,9 +23,10 @@ test('history labels identify Windows apps and macOS bundles', () => {
   expect(appName('com.apple.notificationcenterui')).toBe('Notification Center');
 });
 
-test('History promises to save text only while it is on', () => {
+test('History promises to save text only while it is on, and does not offer to change the 30 days', () => {
   document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
-  expect(document.querySelector('.hint')!.textContent!.trim()).toMatch(/^While history is on, Keebye saves text on this device for 30 days/);
+  expect(document.querySelector('.hint')!.textContent!.trim())
+    .toBe('While history is on in Settings, text stays on this device for 30 days and audio is discarded.');
 });
 
 test('older reads cannot replace newer search results or their empty state', async () => {
