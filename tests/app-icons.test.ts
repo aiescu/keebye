@@ -36,6 +36,17 @@ test("history recognizes Mac bundles and case-insensitive Windows process names"
   }
 });
 
+test("the app's own history identifies the running Keebye edition", () => {
+  for (const [bundle, title] of [
+    ["com.keebye.app.localtest", "Keebye Local"], ["com.keebye.app", "Keebye"],
+    ["com.keebye.app.preview", "Keebye Preview"], ["com.keebye.app.dev", "Keebye Dev"],
+  ]) {
+    const label = appLabel(appName(bundle));
+    expect(label.textContent).toBe(title);
+    expect(label.querySelector("img")?.src).toMatch(/128x128.*\.png$/);
+  }
+});
+
 test("app names remain text and unknown names cannot select an external icon", () => {
   for (const name of ["<img src=x>", "__proto__", "constructor", "https://example.test/secret.png"]) {
     const node = appLabel(name);

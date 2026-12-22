@@ -5,6 +5,7 @@ import type { TaskAgent } from "./settings-types";
 // Keep asset selection local. A newer backend may advertise an unknown
 // terminal or agent, but its label must never become a URL or HTML.
 const targets = {
+  "Keebye": "keebye", "Keebye Local": "keebye", "Keebye Preview": "keebye", "Keebye Dev": "keebye",
   "ChatGPT": "chatgpt", "Claude": "claude", "Messages": "messages",
   "Mail": "mail", "Notes": "notes", "TextEdit": "textedit", "Cursor": "cursor",
   "Chrome": "chrome", "Safari": "safari", "Slack": "slack", "Notion": "notion",
@@ -25,7 +26,8 @@ export function appIcon(name: Icon): HTMLImageElement {
   img.className = "app-icon";
   img.alt = "";
   img.draggable = false;
-  img.src = "/icons/apps/" + name + ".png";
+  img.src = name === "keebye" ? new URL("../src-tauri/icons/128x128.png", import.meta.url).href
+    : "/icons/apps/" + name + ".png";
   return img;
 }
 
