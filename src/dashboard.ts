@@ -505,8 +505,12 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     const target = focusId ? document.getElementById(focusId) : null;
     if (target) {
       target.scrollIntoView?.({ block: "center" });
-      const control = target.matches("input, select, textarea, button") ? target : target.querySelector<HTMLElement>("input, select, textarea, button");
-      (control ?? target).focus({ preventScroll: true });
+      // A row's first control can be a hidden filter or a switch that needs Pro.
+      // Use the first one that takes focus, or the row itself.
+      const controls = [target, ...target.querySelectorAll<HTMLElement>("*")]
+        .filter(node => node.matches("input, select, textarea, button") && !node.closest("[hidden]"));
+      const focused = controls.some(control => { control.focus({ preventScroll: true }); return document.activeElement === control; });
+      if (!focused) { target.tabIndex = -1; target.focus({ preventScroll: true }); }
     } else tabs[index].focus();
     return true;
   };

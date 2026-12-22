@@ -244,6 +244,30 @@ test.each([
   expect(el("home-greeting").textContent).toBe("Welcome back, " + first);
 });
 
+test("every search result moves the keyboard to the setting it names", async () => {
+  // On Free, some rows start with a locked switch.
+  replies.auth_get_state = () => auth("free", FREE);
+  await boot();
+  const search = el("dashboard-search");
+  const titles = new Set<string>();
+  for (const letter of "aeiou") {
+    search.value = letter; search.dispatchEvent(new Event("input", { bubbles: true }));
+    for (const option of document.querySelectorAll("#search-results li span:first-child")) titles.add(option.textContent!);
+  }
+  for (const node of document.querySelectorAll(".set-row label, .set-row .set-label, .int-row .int-title, .group-title")) titles.add(node.textContent!.trim());
+  let checked = 0;
+  for (const title of titles) {
+    findSetting(title);
+    if (!el("search-results").hidden) continue;
+    ++checked;
+    const focus = document.activeElement as HTMLElement;
+    expect(focus === search || focus === document.body, title + " left the focus behind").toBe(false);
+    expect(focus.closest("[hidden]"), title + " focused something hidden").toBeNull();
+    expect(focus.matches(":disabled"), title + " focused a disabled control").toBe(false);
+  }
+  expect(checked).toBeGreaterThan(30);
+}, 60_000);
+
 test("Home's Today list shows each dictation as a card with its time, app and text", async () => {
   const now = Date.now();
   replies.history_list = () => [
