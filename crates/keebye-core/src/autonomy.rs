@@ -2208,4 +2208,188 @@ mod tests {
         ));
         assert!(!has(Agent::Codex, "● Done."));
     }
+
+    /// Always the same row of numbers, so that a failure can be repeated.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (self.0 >> 33) % sides
+        }
+
+        fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+            from[usize::try_from(self.roll(from.len() as u64)).unwrap()]
+        }
+    }
+
+    /// What really happened in a random run, to check the machine against.
+    #[derive(Default)]
+    struct Truth {
+        /// The number of the limit that stands on the screen.
+        limit: Option<u32>,
+        limits: u32,
+        answered: Option<u32>,
+        /// When it was printed, and the earliest moment to go on.
+        due: i64,
+        worked: bool,
+        repeats: u32,
+        continues: u32,
+        sent: u32,
+    }
+
+    fn random_plan(dice: &mut Dice) -> Plan {
+        Plan {
+            keep_going: dice.roll(4) > 0,
+            ..match dice.roll(3) {
+                0 => Plan::default(),
+                times => repeating(u32::try_from(times).unwrap() * 2),
+            }
+        }
+    }
+
+    fn check(terminal: &Terminal, truth: &mut Truth, act: &Act) {
+        let screen = terminal.screen();
+        let plan = terminal.autonomy.plan();
+        if *act == Act::Nothing {
+            return;
+        }
+        assert!(!terminal.drafting && !terminal.working, "{screen}");
+        assert!(terminal.quiet_ms >= REST_MS, "{screen}");
+        if *act == Act::Press("\x1b") {
+            assert!(
+                plan.keep_going && terminal.menu == Some(LIMIT_MENU),
+                "{screen}"
+            );
+            return;
+        }
+        assert_eq!(terminal.menu, None, "{screen}");
+        truth.sent += 1;
+        if *act == say(CONTINUE) {
+            assert!(plan.keep_going && truth.limit.is_some(), "{screen}");
+            assert_ne!(truth.limit, truth.answered, "{screen}");
+            assert!(terminal.now >= truth.due, "{screen}");
+            truth.answered = truth.limit;
+            truth.continues += 1;
+        } else {
+            let repeat = plan.repeat.as_ref().unwrap();
+            assert_eq!(*act, say(&repeat.prompt));
+            assert!(truth.worked && truth.limit.is_none(), "{screen}");
+            truth.repeats += 1;
+            assert!(truth.repeats <= repeat.times, "{screen}");
+        }
+        truth.worked = false;
+        assert!(truth.continues <= 20, "{screen}");
+        assert_eq!(terminal.autonomy.sent(), truth.sent);
+    }
+
+    /// Something happens in the terminal.
+    fn event(terminal: &mut Terminal, truth: &mut Truth, dice: &mut Dice, unlucky: bool) {
+        match dice.roll(if unlucky { 6 } else { 12 }) {
+            // The agent works, or stops working for one reason or another.
+            0..=3 if !terminal.working && terminal.menu.is_none() && !terminal.drafting => {
+                terminal.working = true;
+                truth.worked = true;
+                truth.limit = None;
+                terminal.lines.push(
+                    dice.pick(&["❯ go on\n", "● Reading.", "● Fixing it.\n"])
+                        .into(),
+                );
+            }
+            0..=3 if terminal.working => {
+                terminal.working = false;
+                match dice.roll(if unlucky { 3 } else { 6 }) {
+                    0..=2 => {
+                        let (text, wait) = dice.pick(&[
+                            (NO_TIME, 30 * 60),
+                            ("You've hit your limit · resets in 9m", 10 * 60),
+                            ("5-hour limit reached ∙ resets in 5h", 5 * HOUR + 60),
+                        ]);
+                        terminal.limit(text);
+                        truth.limits += 1;
+                        truth.limit = Some(truth.limits);
+                        truth.due = terminal.now + wait;
+                        terminal.menu = (dice.roll(2) == 0).then_some(LIMIT_MENU);
+                    }
+                    3 => terminal.menu = Some(PROCEED),
+                    _ => {
+                        terminal.print("● It prints \"5-hour limit reached\" now.\n");
+                        truth.continues = 0;
+                    }
+                }
+                terminal.quiet_ms = 0;
+            }
+            0..=3 if terminal.menu.is_some() => {
+                terminal.menu = None;
+                terminal.quiet_ms = 0;
+            }
+            // The person writes, sends it or takes it back.
+            6 | 7 => {
+                terminal.drafting = !terminal.drafting;
+                if !terminal.drafting {
+                    truth.continues = 0;
+                    truth.worked = terminal.working;
+                }
+            }
+            8 => {
+                let jump = dice.pick(&[8 * HOUR, -8 * HOUR, 600, -600]);
+                terminal.now += jump;
+                // A moment on the old clock says nothing any more.
+                truth.due = i64::MIN;
+            }
+            9 => {
+                let plan = random_plan(dice);
+                let old = terminal.autonomy.plan().clone();
+                let ended = matches!(terminal.autonomy.phase(), Phase::Stopped { .. });
+                if ended || old == Plan::default() {
+                    truth.sent = 0;
+                    truth.repeats = 0;
+                    truth.continues = 0;
+                    truth.answered = None;
+                }
+                if old.repeat != plan.repeat {
+                    truth.repeats = 0;
+                }
+                terminal.autonomy.set_plan(plan);
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn whatever_happens_nothing_is_sent_that_should_not_be() {
+        let mut acts = [0; 3];
+        for seed in 0..2000 {
+            let mut dice = Dice(seed);
+            let unlucky = seed % 4 == 0;
+            let mut terminal = Terminal::new(random_plan(&mut dice));
+            let mut truth = Truth::default();
+            for _ in 0..40 {
+                event(&mut terminal, &mut truth, &mut dice, unlucky);
+                let step = dice.pick(&[1, 1, 3, 6, 11, 11, 61, 240, 240, HOUR]);
+                let act = terminal.wait(step);
+                check(&terminal, &mut truth, &act);
+                match act {
+                    Act::Nothing => {}
+                    Act::Press(_) => {
+                        acts[0] += 1;
+                        terminal.menu = terminal.menu.filter(|_| dice.roll(4) == 0);
+                        terminal.quiet_ms = 0;
+                    }
+                    Act::Say(text) => {
+                        acts[if text == CONTINUE { 1 } else { 2 }] += 1;
+                        // It arrives, or it gets lost.
+                        if dice.roll(5) > 0 {
+                            terminal.print(&format!("❯ {text}\n"));
+                            truth.limit = None;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(acts.iter().all(|count| *count > 20), "{acts:?}");
+    }
 }
