@@ -38,7 +38,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use keebye_core::custom_hotkey::{ChordMachine, KeyEvent, Modifiers};
+use keebye_core::custom_hotkey::{ChordMachine, Held, KeyEvent, Modifiers};
 use keebye_core::gesture::Modifiers as HeldModifiers;
 use keebye_core::hotkey::{Cmd, HotkeyMachine, Note, Trigger};
 
@@ -117,7 +117,9 @@ thread_local! {
 struct HookState {
     machine: HotkeyMachine,
     /// Polled between gestures; while it returns `false` the hotkey is passed
-    /// through to the focused app instead of being swallowed.
+    /// through to the focused app instead of being swallowed. It stays `true`
+    /// while Keebye is busy: `on_cmd` refuses that start, and the press is
+    /// swallowed without one.
     armed: Box<dyn Fn(bool) -> bool>,
     on_cmd: Box<dyn Fn(Cmd, HeldModifiers) -> bool>,
     /// Told what the machine noticed besides commands.
@@ -128,10 +130,10 @@ struct HookState {
     target_vk: u32,
     custom: Option<ChordMachine>,
     target_scan: u32,
-    /// Whether the hotkey is currently held, to swallow OS auto-repeat
-    /// `WM_KEYDOWN`s (modifier keys don't repeat, but a remapped normal key
-    /// would — this keeps `key_down` firing exactly once per physical press).
-    held: bool,
+    /// Who has the hotkey's current press, repeats and release included.
+    /// Windows must see all of a press or none of it. Half of one leaves the
+    /// key stuck down, and a lone tap opens the Start menu or a menu bar.
+    held: Held,
     anchor: Instant,
     hook: HHOOK,
     timer: CapTimer,
@@ -207,7 +209,8 @@ impl HookState {
                 // The hook runs before asynchronous state is updated for this
                 // terminal key. Modifier events have already been delivered.
                 custom.set_trigger((self.trigger)());
-                return custom.key_event(
+                let mut refused = false;
+                let owned = custom.key_event(
                     KeyEvent {
                         down: is_down,
                         repeat: false,
@@ -222,10 +225,24 @@ impl HookState {
                     },
                     &self.armed,
                     |cmd| {
-                        (cmd != Cmd::StartRecording || self.timer.arm())
-                            && (self.on_cmd)(cmd, HeldModifiers::default())
+                        if cmd == Cmd::StartRecording && !self.timer.arm() {
+                            return false;
+                        }
+                        let accepted = (self.on_cmd)(cmd, HeldModifiers::default());
+                        refused = cmd == Cmd::StartRecording && !accepted;
+                        accepted
                     },
                 );
+                // The chord machine hands a refused start to the app in front,
+                // which would run its own shortcut for it. Keep it here.
+                if refused {
+                    self.held = Held::Owned;
+                }
+                let swallowed = owned || self.held == Held::Owned;
+                if is_up {
+                    self.held = Held::Up;
+                }
+                return swallowed;
             }
             if is_down && vk == VK_ESCAPE.0 as u32 {
                 return custom.cancel(|cmd| (self.on_cmd)(cmd, HeldModifiers::default()));
@@ -236,14 +253,15 @@ impl HookState {
         if vk == self.target_vk {
             if self.machine.is_active() && !(self.armed)(true) {
                 self.machine.escape();
-                self.held = false;
             }
             self.machine.set_trigger((self.trigger)());
             if is_down {
-                // Swallow OS auto-repeat while already held; recording is running.
-                if self.held {
-                    return self.machine.is_active();
+                // A repeat goes where the press went and never starts anything,
+                // even if Keebye was switched on or became idle since.
+                if self.held != Held::Up {
+                    return self.held == Held::Owned;
                 }
+                self.held = Held::Passed;
                 // Inert hotkey (dictation off, signed out, trial over): pass the
                 // key through rather than swallowing it. The swallow decision
                 // here happens before the caller's gate in `on_cmd`, so without
@@ -256,33 +274,30 @@ impl HookState {
                 let Some(modifiers) = held_modifiers(self.target_vk, held) else {
                     return false;
                 };
-                self.held = true;
-                let was_active = self.machine.is_active();
-                if !was_active && !self.timer.arm() {
+                if !self.machine.is_active() && !self.timer.arm() {
                     // Pass this press, including repeats and its release.
                     return false;
                 }
+                // Keebye's from here on, even if the start is refused.
+                self.held = Held::Owned;
                 let now = self.now_ms();
                 let cmd = self
                     .machine
                     .preset_down(now, modifiers != HeldModifiers::default());
                 self.tell();
                 self.emit(cmd, modifiers);
-                return was_active || self.machine.is_active();
+                return true;
             }
             if is_up {
                 // A pass-through AltGr press (or a key held before the hook
                 // started) owns its release, including during a tap recording.
-                if !self.held {
+                if std::mem::replace(&mut self.held, Held::Up) != Held::Owned {
                     return false;
                 }
-                self.held = false;
-                let was_active = self.machine.is_active();
                 let now = self.now_ms();
                 let cmd = self.machine.key_up(now);
-                let is_active = self.machine.is_active();
                 self.emit(cmd, HeldModifiers::default());
-                return was_active || is_active;
+                return true;
             }
             return false;
         }
@@ -411,7 +426,8 @@ impl Drop for TapHandle {
 /// `armed` is polled on the hook thread at the start of each gesture; while it
 /// returns `false` the hotkey is passed straight through to the focused app
 /// instead of being swallowed. `on_cmd` is called from the hook thread with
-/// every non-`None` command the hotkey machine produces. `trigger` is asked on
+/// every non-`None` command the hotkey machine produces. A start it refuses
+/// ends the gesture, but the press stays swallowed. `trigger` is asked on
 /// the hook thread before each hotkey event whether the key is held or tapped.
 /// `on_note` is called on the hook thread with what the machine noticed
 /// besides commands. Blocks until the hook is installed (or fails).
@@ -551,7 +567,11 @@ unsafe fn install_hook(
             target_vk: key_to_vk(key),
             custom,
             target_scan,
-            held: false,
+            held: if key_is_down(key_to_vk(key)) {
+                Held::Passed
+            } else {
+                Held::Up
+            },
             anchor: Instant::now(),
             hook,
             timer: CapTimer::new(),
@@ -624,7 +644,9 @@ mod win32_speech_route_ci;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keebye_core::admission::Admission;
     use keebye_core::gesture::{select, Gesture, Modifier};
+    use std::sync::Arc;
 
     pub(super) fn harness(key: HotKey) -> (HookState, mpsc::Receiver<(Cmd, HeldModifiers)>) {
         let (tx, rx) = mpsc::channel();
@@ -638,7 +660,7 @@ mod tests {
                 target_vk: key_to_vk(key),
                 custom: None,
                 target_scan: 0,
-                held: false,
+                held: Held::Up,
                 anchor: Instant::now(),
                 hook: HHOOK::default(),
                 timer: CapTimer::new(),
@@ -745,6 +767,43 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_custom_shortcut_never_reaches_the_app_in_front() {
+        use keebye_core::custom_hotkey::{Chord, KeyCode};
+        // Ctrl+Shift+K deletes a line in some editors.
+        let chord = Chord {
+            code: KeyCode::parse("KeyK").unwrap(),
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        };
+        let event = KBDLLHOOKSTRUCT {
+            vkCode: u32::from(b'K'),
+            scanCode: u32::from(chord.code.windows_scan_code()),
+            ..Default::default()
+        };
+        let held = |vk| matches!(vk, 0xA2 | 0xA0);
+        for trigger in [Trigger::Hold, Trigger::Tap] {
+            let (mut hook, admission) = wired(HotKey::Custom(chord), trigger);
+            hook.custom = Some(ChordMachine::new(chord, false));
+            hook.target_scan = event.scanCode;
+            assert!(admission.admit(Cmd::StartRecording));
+            assert!(admission.admit(Cmd::StopAndInsert));
+            assert!(hook.process_key(WM_KEYDOWN, &event, held));
+            admission.release();
+            assert!(hook.process_key(WM_KEYDOWN, &event, held), "repeat");
+            assert_eq!((admission.state(), hook.timer.id), ("idle", 0));
+            assert!(hook.process_key(WM_KEYUP, &event, |_| false));
+            // The plain letter was never Keebye's.
+            assert!(!hook.process_key(WM_KEYDOWN, &event, |_| false));
+            assert!(!hook.process_key(WM_KEYUP, &event, |_| false));
+            assert!(hook.process_key(WM_KEYDOWN, &event, held));
+            assert_eq!(admission.state(), "recording");
+        }
+    }
+
+    #[test]
     fn private_thread_timer_wakes_for_a_missing_release_and_retires_at_the_cap() {
         use std::time::Duration;
         use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE, WM_TIMER};
@@ -781,7 +840,7 @@ mod tests {
                 unsafe { KillTimer(None, id) }.is_err(),
                 "timer is still active"
             );
-            assert!(!press(&mut hook, WM_KEYUP, &[]));
+            assert!(press(&mut hook, WM_KEYUP, &[]));
             assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
             assert_eq!(rx.try_recv().unwrap().0, Cmd::StopAndInsert);
             assert!(rx.try_recv().is_err());
@@ -822,16 +881,104 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
         assert_eq!(rx.try_recv().unwrap().0, Cmd::Cancel);
         assert_eq!(hook.timer.id, 0);
-        assert!(!press(&mut hook, WM_KEYUP, &[]));
+        assert!(press(&mut hook, WM_KEYUP, &[]));
         assert!(rx.try_recv().is_err());
     }
 
+    /// The hook on a real admission slot, idle and wired as in `app_state`.
+    fn wired(key: HotKey, trigger: Trigger) -> (HookState, Arc<Admission>) {
+        let (mut hook, _) = harness(key);
+        let admission = Arc::new(Admission::default());
+        admission.release();
+        let (armed, admit) = (admission.clone(), admission.clone());
+        hook.armed = Box::new(move |active| armed.gesture_claimed(active));
+        hook.on_cmd = Box::new(move |cmd, _| admit.admit(cmd));
+        hook.trigger = Box::new(move || trigger);
+        (hook, admission)
+    }
+
     #[test]
-    fn rejected_press_stays_with_the_frontmost_app() {
+    fn a_press_while_busy_is_swallowed_whole_and_never_starts_later() {
+        for key in [HotKey::RightCmd, HotKey::Fn, HotKey::LeftOption] {
+            for trigger in [Trigger::Hold, Trigger::Tap] {
+                let (mut hook, admission) = wired(key, trigger);
+                assert!(admission.admit(Cmd::StartRecording));
+                assert!(admission.admit(Cmd::StopAndInsert));
+                assert_eq!(admission.state(), "transcribing");
+                assert!(press(&mut hook, WM_KEYDOWN, &[]), "{key:?} {trigger:?}");
+                assert!(press(&mut hook, WM_KEYDOWN, &[]), "repeat while busy");
+                // The first text is in, and the key has not been let go yet.
+                admission.release();
+                assert!(press(&mut hook, WM_KEYDOWN, &[]), "repeat once idle");
+                assert_eq!(admission.state(), "idle");
+                assert!(press(&mut hook, WM_KEYUP, &[]));
+                assert_eq!((admission.state(), hook.timer.id), ("idle", 0));
+                assert!(press(&mut hook, WM_KEYDOWN, &[]));
+                assert_eq!(admission.state(), "recording");
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_while_switched_off_belongs_to_windows_whole() {
+        for trigger in [Trigger::Hold, Trigger::Tap] {
+            let (mut hook, rx) = harness(HotKey::RightCmd);
+            hook.trigger = Box::new(move || trigger);
+            hook.armed = Box::new(|_| false);
+            assert!(!press(&mut hook, WM_KEYDOWN, &[]));
+            // Switched on, or signed in, with the key still down.
+            hook.armed = Box::new(|_| true);
+            assert!(!press(&mut hook, WM_KEYDOWN, &[]), "repeat");
+            assert!(!press(&mut hook, WM_KEYUP, &[]));
+            assert!(rx.try_recv().is_err());
+            assert!(press(&mut hook, WM_KEYDOWN, &[]));
+            assert_eq!(rx.try_recv().unwrap().0, Cmd::StartRecording);
+        }
+    }
+
+    #[test]
+    fn a_recording_that_ends_under_the_held_key_keeps_the_rest_of_the_press() {
+        for cause in [
+            "no microphone",
+            "no microphone, seen by a repeat",
+            "cap",
+            "escape",
+        ] {
+            let (mut hook, admission) = wired(HotKey::RightCmd, Trigger::Hold);
+            assert!(press(&mut hook, WM_KEYDOWN, &[]));
+            assert_eq!(admission.state(), "recording");
+            let id = hook.timer.id;
+            match cause {
+                "cap" => hook.tick(id, hook.machine.cap_deadline_ms().unwrap()),
+                "escape" => {
+                    let escape = KBDLLHOOKSTRUCT {
+                        vkCode: u32::from(VK_ESCAPE.0),
+                        ..Default::default()
+                    };
+                    assert!(hook.process_key(WM_KEYDOWN, &escape, |_| false));
+                }
+                _ => {
+                    assert!(admission.finished(Cmd::StartRecording, true));
+                    if cause == "no microphone" {
+                        hook.tick(id, 100);
+                    }
+                }
+            }
+            admission.release();
+            assert!(press(&mut hook, WM_KEYDOWN, &[]), "{cause}: repeat");
+            assert_eq!(admission.state(), "idle", "{cause}: started again");
+            assert!(press(&mut hook, WM_KEYUP, &[]), "{cause}: release");
+            assert_eq!((admission.state(), hook.timer.id), ("idle", 0));
+        }
+    }
+
+    #[test]
+    fn a_refused_start_is_swallowed_with_its_release() {
         let (mut hook, _) = harness(HotKey::RightCmd);
         hook.on_cmd = Box::new(|_, _| false);
-        assert!(!press(&mut hook, WM_KEYDOWN, &[]));
-        assert!(!press(&mut hook, WM_KEYUP, &[]));
+        assert!(press(&mut hook, WM_KEYDOWN, &[]));
+        assert!(press(&mut hook, WM_KEYDOWN, &[]), "repeat");
+        assert!(press(&mut hook, WM_KEYUP, &[]));
         assert!(!hook.machine.is_active());
         assert_eq!(hook.timer.id, 0);
     }
@@ -875,6 +1022,8 @@ mod tests {
             WM_SYSKEYDOWN,
             &[VK_RMENU.0, VK_LCONTROL.0]
         ));
+        // AltGr goes up first. Windows saw this key go down, so it keeps it.
+        assert!(!press(&mut hook, WM_KEYDOWN, &[]), "repeat");
         assert!(!press(&mut hook, WM_SYSKEYUP, &[]));
         assert!(hook.machine.is_active());
         assert!(rx.try_recv().is_err());

@@ -3333,9 +3333,13 @@ fn try_spawn_tap(
         if let Some(state) = capture_app.try_state::<AppState>() {
             state.expire_hotkey_capture();
         }
-        armed_admission.gesture_allowed(active)
-            && (active
-                || (armed_dictation.load(Ordering::Relaxed) && armed_auth.load(Ordering::Relaxed)))
+        let open = if cfg!(target_os = "windows") {
+            armed_admission.gesture_claimed(active)
+        } else {
+            armed_admission.gesture_allowed(active)
+        };
+        open && (active
+            || (armed_dictation.load(Ordering::Relaxed) && armed_auth.load(Ordering::Relaxed)))
     };
     let on_cmd = move |cmd, held: Modifiers| {
         // Master gate (tray "Enable Dictation") plus the sign-in/entitlement

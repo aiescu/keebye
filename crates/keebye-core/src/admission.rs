@@ -64,6 +64,17 @@ impl Admission {
             self.state() == "idle"
         }
     }
+    /// [`Self::gesture_allowed`] for the Windows hook, which swallows a press
+    /// whose start is refused. A busy Keebye keeps its key there: Windows opens
+    /// the Start menu or a menu bar for a tap it sees on its own. Choosing a
+    /// shortcut in Settings needs the real key, so that press is let through.
+    pub fn gesture_claimed(&self, active: bool) -> bool {
+        if active {
+            self.gesture_allowed(true)
+        } else {
+            self.0.load(Ordering::Acquire) & CAPTURING == 0
+        }
+    }
     pub fn release(&self) {
         let _ = self
             .0
@@ -199,6 +210,35 @@ mod tests {
         assert!(!a.begin_hotkey_capture());
         assert!(a.admit(Cmd::Cancel));
         assert!(!a.begin_hotkey_capture());
+    }
+    #[test]
+    fn a_busy_app_claims_the_windows_key_without_starting_and_shortcut_capture_does_not() {
+        let a = Admission::default();
+        let refused = |state: &str| {
+            assert_eq!(a.state(), state);
+            assert!(a.gesture_claimed(false) && !a.gesture_claimed(true));
+            assert!(!a.gesture_allowed(false) && !a.admit(Cmd::StartRecording));
+        };
+        refused("loading");
+        a.release();
+        assert!(a.gesture_claimed(false) && a.gesture_allowed(false));
+        let settings = a.reserve_settings().unwrap();
+        refused("loading");
+        drop(settings);
+        let update = a.reserve_update().unwrap();
+        refused("updating");
+        drop(update);
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(a.gesture_claimed(true));
+        assert!(a.admit(Cmd::StopAndInsert));
+        refused("transcribing");
+        a.release();
+        assert!(a.begin_hotkey_capture());
+        assert!(!a.gesture_claimed(false));
+        let _rekey = a.block_starts_for_rekey();
+        assert!(!a.gesture_claimed(false));
+        a.end_hotkey_capture();
+        assert!(a.gesture_claimed(false));
     }
     #[test]
     fn loading_and_processing_reject_gestures_but_accepted_stop_survives() {

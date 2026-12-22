@@ -148,10 +148,14 @@ pub struct KeyEvent {
     pub alt_graph: bool,
     pub now_ms: u64,
 }
-#[derive(Clone, Copy, PartialEq)]
-enum Held {
+/// Who has the current physical press. Decided once, when the key goes down:
+/// its repeats and its release go the same way, so no app sees half a press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
     Up,
+    /// The app in front has it.
     Passed,
+    /// Keebye has it.
     Owned,
 }
 /// Called only for the chord's physical terminal key; adapters pass all other keys through.

@@ -50,6 +50,8 @@ If Windows blocks access, choose **Open settings** and check **Microphone access
 | `RightOption` | Right Alt |
 | `LeftOption` | Left Alt |
 
+While dictation is on, the preset key belongs to Keebye. A press that comes while it is still transcribing, loading or updating does nothing. It does not start a recording later, and it does not reach Windows, where a lone tap would open the Start menu or a menu bar. When dictation is off or you are signed out, Windows gets the whole press.
+
 The optional [Factory preset](voice-tasks.md) uses **Right Ctrl** for ordinary dictation. For a draft, hold **Right Shift** first and then press **Right Ctrl**. The hook checks the physical side of each key and ignores injected events and AltGr combinations. Check the keys in your keyboard layout before relying on them.
 
 - **Desktop drafts** target an open Microsoft Store version of ChatGPT or Claude. Select the conversation and focus its message box. Keebye checks the package, window and focused editor. It leaves an unsent draft in Keebye if it cannot establish a safe target. Sending is up to you.
