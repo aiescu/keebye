@@ -17,7 +17,7 @@ use crate::entitlements::{
     PremiumVerification, DEV_PRO_ENV,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -216,6 +216,21 @@ struct ErrorPayload {
 // Managed state
 // ---------------------------------------------------------------------------
 
+// Read by the hotkey callback. Never put credentials or storage I/O
+// behind this lock. The session worker checks the generation again under
+// the account lock before opening the microphone and publishing a result.
+#[derive(Default)]
+struct LoginEpoch {
+    generation: u64,
+    started: Option<Instant>,
+}
+
+impl LoginEpoch {
+    fn pending(&self) -> bool {
+        self.started.is_some_and(|at| at.elapsed() < STATE_TTL)
+    }
+}
+
 /// Tauri-managed auth state. `dictation_gate` (signed-in AND entitled) is
 /// shared (as an `Arc` clone) with the hotkey-tap closure so dictation is
 /// inert while signed out.
@@ -231,7 +246,7 @@ pub struct AuthState {
     /// Serializes memory and persistence; every accepted replacement advances it.
     generation: Mutex<u64>,
     storage_error: Mutex<Option<String>>,
-    login_active: Mutex<Option<Instant>>,
+    login: RwLock<LoginEpoch>,
     background_busy: AtomicBool,
     /// Outstanding login `state` nonces: single-use, TTL-bounded.
     pending_states: Mutex<Vec<(String, Instant)>>,
@@ -253,7 +268,7 @@ impl AuthState {
             entitlement: Mutex::new(None),
             generation: Mutex::new(0),
             storage_error: Mutex::new(None),
-            login_active: Mutex::new(None),
+            login: RwLock::new(LoginEpoch::default()),
             background_busy: AtomicBool::new(false),
             pending_states: Mutex::new(Vec::new()),
             dev_pro: AtomicBool::new(false),
@@ -319,14 +334,23 @@ impl AuthState {
         (self.is_authenticated() && !self.login_in_progress()).then_some(*generation)
     }
 
-    /// Called only on key-down. A login change can hold these locks across
-    /// storage work. Never wait for it on the platform's shortcut thread,
-    /// or let a queued press attach itself to the replacement account.
+    /// A profile read or same-user refresh can hold the account lock.
+    /// Pin the last published identity without delaying or losing the press.
     pub(crate) fn try_capture_epoch(&self) -> Option<u64> {
-        let generation = self.generation.try_lock().ok()?;
-        let login = self.login_active.try_lock().ok()?;
-        (self.is_authenticated() && !login.is_some_and(|at| at.elapsed() < STATE_TTL))
-            .then_some(*generation)
+        let login = self.login.try_read().ok()?;
+        (self.is_authenticated() && !login.pending()).then_some(login.generation)
+    }
+
+    /// All changes of identity are serialized by the caller's generation
+    /// lock. A press that raced this change can only carry the old revision,
+    /// which the session worker rejects. A refresh never changes identity.
+    fn change_login(&self, generation: &mut u64, started: Option<Instant>) {
+        let mut login = self.login.write().unwrap_or_else(|e| e.into_inner());
+        *generation += 1;
+        *login = LoginEpoch {
+            generation: *generation,
+            started,
+        };
     }
 
     /// Starting a coding task requires a usable session, even if ordinary
@@ -480,9 +504,8 @@ impl AuthState {
     fn issue_login(&self) -> (String, u64) {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let mut generation = lock(&self.generation);
-        *generation += 1;
         let now = Instant::now();
-        *lock(&self.login_active) = Some(now);
+        self.change_login(&mut generation, Some(now));
         *lock(&self.pending_states) = vec![(nonce.clone(), now)];
         (nonce, *generation)
     }
@@ -526,9 +549,8 @@ impl AuthState {
         if expected.is_some_and(|expected| expected != *generation) {
             return false;
         }
-        *generation += 1;
+        self.change_login(&mut generation, None);
         lock(&self.pending_states).clear();
-        *lock(&self.login_active) = None;
         true
     }
 
@@ -538,7 +560,10 @@ impl AuthState {
             return None;
         }
         // A nonce accepted near its deadline still owns its verification flight.
-        *lock(&self.login_active) = Some(Instant::now());
+        self.login
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .started = Some(Instant::now());
         Some(*generation)
     }
 
@@ -550,7 +575,10 @@ impl AuthState {
     }
 
     fn login_in_progress(&self) -> bool {
-        lock(&self.login_active).is_some_and(|at| at.elapsed() < STATE_TTL)
+        self.login
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending()
     }
 
     fn background_snapshot(&self) -> Option<(BackgroundFlight<'_>, u64, StoredSession)> {
@@ -619,9 +647,8 @@ impl AuthState {
             return false;
         }
         self.write_session(session, authenticated, save);
-        *generation += 1;
+        self.change_login(&mut generation, None);
         lock(&self.pending_states).clear();
-        *lock(&self.login_active) = None;
         true
     }
 
@@ -655,15 +682,14 @@ impl AuthState {
         if expected.is_some_and(|expected| expected != *generation || self.login_in_progress()) {
             return false;
         }
-        *generation += 1;
+        self.authenticated.store(false, Ordering::Release);
+        self.change_login(&mut generation, None);
         lock(&self.pending_states).clear();
-        self.authenticated.store(false, Ordering::Relaxed);
         *lock(&self.session) = None;
         *lock(&self.user) = None;
         *lock(&self.entitlement) = None;
         *lock(&self.premium) = PremiumLease::default();
         self.sync_gate();
-        *lock(&self.login_active) = None;
         self.record_storage_result(clear());
         true
     }
@@ -1529,7 +1555,7 @@ mod tests {
             entitlement: Mutex::new(e),
             generation: Mutex::new(0),
             storage_error: Mutex::new(None),
-            login_active: Mutex::new(None),
+            login: RwLock::new(LoginEpoch::default()),
             background_busy: AtomicBool::new(false),
             pending_states: Mutex::new(Vec::new()),
             dev_pro: AtomicBool::new(false),
@@ -1718,7 +1744,7 @@ mod tests {
             entitlement: Mutex::new(None),
             generation: Mutex::new(0),
             storage_error: Mutex::new(None),
-            login_active: Mutex::new(None),
+            login: RwLock::new(LoginEpoch::default()),
             background_busy: AtomicBool::new(false),
             pending_states: Mutex::new(Vec::new()),
             dev_pro: AtomicBool::new(false),
@@ -1790,15 +1816,40 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_survives_refresh_but_cannot_move_to_the_next_login() {
+        let state = state_with_entitlement(None);
+        let before = state.try_capture_epoch().unwrap();
+        assert!(state.finish_request(before, Ok(cached_session()), |_| {
+            assert_eq!(state.try_capture_epoch(), Some(before));
+            Ok(())
+        }));
+        assert_eq!(state.try_capture_epoch(), state.session_epoch());
+        let (nonce, attempt) = state.issue_login();
+        assert_eq!(state.begin_login(&nonce), Some(attempt));
+        assert!(state.install(attempt, cached_session(), true, |_| {
+            assert!(state.try_capture_epoch().is_none());
+            Ok(())
+        }));
+        assert_ne!(state.try_capture_epoch(), Some(before));
+        assert_eq!(state.try_capture_epoch(), state.session_epoch());
+        assert!(state.clear(None, || {
+            assert!(state.try_capture_epoch().is_none());
+            Ok(())
+        }));
+        assert!(state.try_capture_epoch().is_none());
+    }
+
+    #[test]
     fn shortcut_pins_the_signed_in_account_without_waiting_on_an_auth_change() {
         let state = state_with_entitlement(None);
         assert_eq!(state.try_capture_epoch(), Some(0));
         {
-            let _changing = lock(&state.generation);
-            assert!(state.try_capture_epoch().is_none());
+            let _reading_profile = lock(&state.generation);
+            let _reading_login = state.login.read().unwrap();
+            assert_eq!(state.try_capture_epoch(), Some(0));
         }
         {
-            let _changing = lock(&state.login_active);
+            let _changing = state.login.write().unwrap();
             assert!(state.try_capture_epoch().is_none());
         }
         let _ = state.issue_state_nonce();
