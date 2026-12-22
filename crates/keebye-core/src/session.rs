@@ -19,10 +19,10 @@
 //! pause [`Session::tick`] looks at the audio so far (decisions in
 //! [`crate::segment`]). Finished sentences are kept for good, and if the
 //! speaker says nothing more before release the look is already the answer.
-//! Release then waits for the last sentence or two, or for nothing. Any doubt
-//! about the audio a look read — lost or overflowed samples, a panic in the
-//! engine — discards it and the whole capture is transcribed in one pass,
-//! exactly as before.
+//! Release then waits for the last sentence or two, or for nothing. A panic or
+//! lost samples discard the preview. Only a same-language draft at the cursor
+//! may recover the remaining audio when the capture is incomplete. Translations,
+//! tasks and replies require an intact recording.
 //!
 //! Each look also gives the words heard so far, which go to [`Ui::preview`]
 //! for the pill to show. Nothing is inserted before release; the preview is
@@ -178,7 +178,9 @@ pub trait Stt {
     fn translated(&self) -> bool {
         false
     }
-    /// An engine may leave `translated` false when it produced no text.
+    /// Also queried before inference on incomplete audio. Engines that
+    /// switch modes or only flag successful translations must report the
+    /// current capture's request here, even when no words were produced.
     fn translation_requested(&self) -> bool {
         self.translated()
     }
@@ -687,6 +689,14 @@ where
         }
     }
 
+    fn reject_incomplete_audio(&mut self) {
+        self.ui.error(match self.destination {
+            Destination::Paste => "Audio cut out. No translation was pasted. Try again.",
+            _ => "Audio cut out. Nothing was sent. Try again.",
+        });
+        self.set_state(PillState::Idle);
+    }
+
     fn on_stop_and_insert(&mut self) {
         if self.state != PillState::Recording {
             return;
@@ -710,12 +720,12 @@ where
         }
 
         // A dropped chunk can turn "do not approve" into "approve".
-        // A partial draft can still be reviewed at the cursor. An answer or
-        // a task would go directly to its recipient.
-        if !capture.complete && self.destination != Destination::Paste {
-            self.ui.error("Audio cut out. Nothing was sent. Try again.");
-            self.set_state(PillState::Idle);
-            return;
+        // Keep recoverable same-language drafts at the cursor. A fluent
+        // translation can hide the gap, and tasks and replies go to an agent.
+        if !capture.complete
+            && (self.destination != Destination::Paste || self.stt.translation_requested())
+        {
+            return self.reject_incomplete_audio();
         }
 
         // A stopping tap can trim its click *after* a look has heard it.
@@ -743,6 +753,10 @@ where
             match self.stt.transcribe(rest) {
                 Ok(text) => {
                     translated = self.stt.translated();
+                    // Some engines identify translated output only at this point.
+                    if !capture.complete && translated {
+                        return self.reject_incomplete_audio();
+                    }
                     texts.push(text);
                 }
                 Err(err) => {
@@ -1008,6 +1022,7 @@ mod tests {
         transcribe_calls: usize,
         during_transcribe: Option<Box<dyn FnMut()>>,
         translated: bool,
+        requested: Option<bool>,
         seen_lens: Vec<usize>,
         words: Option<Vec<segment::Word>>,
         words_fail: bool,
@@ -1019,6 +1034,7 @@ mod tests {
                 transcribe_calls: 0,
                 during_transcribe: None,
                 translated: false,
+                requested: None,
                 seen_lens: Vec::new(),
                 words: None,
                 words_fail: false,
@@ -1030,6 +1046,7 @@ mod tests {
                 transcribe_calls: 0,
                 during_transcribe: None,
                 translated: false,
+                requested: None,
                 seen_lens: Vec::new(),
                 words: None,
                 words_fail: false,
@@ -1039,6 +1056,9 @@ mod tests {
     impl Stt for FakeStt {
         fn translated(&self) -> bool {
             self.translated
+        }
+        fn translation_requested(&self) -> bool {
+            self.requested.unwrap_or(self.translated)
         }
         fn transcribe_words(
             &mut self,
@@ -1360,6 +1380,38 @@ mod tests {
         assert_eq!(s.stt.transcribe_calls, 0);
         assert_eq!(s.injector.injected, ["First one. Second one."]);
         assert!(s.injector.metrics[0].is_some());
+    }
+
+    #[test]
+    fn incomplete_translation_never_reaches_the_cursor_or_history() {
+        for requested in [true, false] {
+            let mut stt = FakeStt::ok("Approve!");
+            stt.requested = Some(requested);
+            stt.translated = !requested; // Some engines report translation only on success.
+            let mut s = session(loud(16_000), stt, true, vec![]);
+            s.policy.command_target = Some(devtext::Target::Agent);
+            s.recorder.incomplete = true;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.stt.transcribe_calls, usize::from(!requested));
+            assert!(s.injector.injected.is_empty());
+            assert!(s.injector.history.is_empty());
+            assert!(s.injector.pressed.is_empty());
+            assert_eq!(
+                s.ui.errors,
+                ["Audio cut out. No translation was pasted. Try again."]
+            );
+            assert_eq!(s.state(), PillState::Idle);
+
+            s.recorder.incomplete = false;
+            s.recorder.samples = loud(16_000);
+            s.stt.translated = true;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.injector.injected, ["Approve!"]);
+            assert_eq!(s.injector.history, [true]);
+            assert!(s.injector.pressed.is_empty());
+        }
     }
 
     #[test]
