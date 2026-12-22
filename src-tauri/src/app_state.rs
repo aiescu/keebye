@@ -692,6 +692,13 @@ impl Stt for AppStt {
     fn translated(&self) -> bool {
         self.translated
     }
+    fn translation_requested(&self) -> bool {
+        // Speech settings are pinned through delivery by reserve_settings.
+        self.settings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .translate_to_english
+    }
     fn transcribe_words(&mut self, samples: &[i16]) -> anyhow::Result<Option<Vec<Word>>> {
         self.run_words(samples)
     }

@@ -81,6 +81,10 @@ pub const NO_SOUND: &str =
 /// Shown when there was sound but the engine wrote nothing.
 pub const NO_WORDS: &str = "No words recognised. Try again, closer to the microphone.";
 
+/// A blank translation is not evidence that the speaker was too far away.
+const NO_TRANSLATION: &str =
+    "No English translation. Check the source language or try a shorter phrase.";
+
 /// Speech was recognised, but all of it was removed during cleanup.
 const NO_TEXT: &str = "No words left after cleanup. Try dictating again.";
 
@@ -172,6 +176,10 @@ pub trait Stt {
     /// Whether the last transcription used translation.
     fn translated(&self) -> bool {
         false
+    }
+    /// An engine may leave `translated` false when it produced no text.
+    fn translation_requested(&self) -> bool {
+        self.translated()
     }
 }
 
@@ -747,7 +755,11 @@ where
         if raw.is_empty() {
             // Sound, but no words in it. Nothing to insert or send.
             if meant {
-                self.ui.error(NO_WORDS);
+                self.ui.error(if self.stt.translation_requested() {
+                    NO_TRANSLATION
+                } else {
+                    NO_WORDS
+                });
             }
             self.set_state(PillState::Idle);
             return;
@@ -2872,6 +2884,20 @@ mod tests {
             assert!(s.injector.injected.is_empty());
             assert_eq!(s.ui.states, vec![PillState::Recording, PillState::Idle]);
         }
+    }
+
+    #[test]
+    fn blank_translation_suggests_checking_the_source_and_never_inserts() {
+        let mut stt = FakeStt::ok("   ");
+        stt.translated = true;
+        let mut s = session(three_seconds(900), stt, true, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(s.ui.errors.len(), 1);
+        assert!(s.ui.errors[0].contains("English translation"));
+        assert!(s.ui.errors[0].contains("source language"));
+        assert_eq!(s.ui.states.last(), Some(&PillState::Idle));
     }
 
     #[test]
