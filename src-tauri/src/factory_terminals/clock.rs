@@ -21,7 +21,7 @@ impl Moment {
         Self {
             instant: Instant::now(),
             unix,
-            utc_offset: utc_offset(unix),
+            utc_offset: crate::insights::utc_offset(unix),
         }
     }
 }
@@ -75,51 +75,6 @@ pub(super) fn run(clock: &Arc<Clock>, terminals: &Weak<Terminals>, permitted: &d
     }
 }
 
-/// The local time zone's distance from UTC at this moment.
-#[cfg(target_os = "macos")]
-fn utc_offset(unix: i64) -> i32 {
-    // SAFETY: both pointers are valid for the call, which fills the plain
-    // structure or returns null.
-    unsafe {
-        let mut local: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&unix, &mut local).is_null() {
-            return 0;
-        }
-        local.tm_gmtoff as i32
-    }
-}
-
-#[cfg(windows)]
-fn utc_offset(unix: i64) -> i32 {
-    use std::os::raw::c_int;
-    // `struct tm` as the UCRT lays it out.
-    #[repr(C)]
-    struct Tm {
-        tm_sec: c_int,
-        tm_min: c_int,
-        tm_hour: c_int,
-        tm_mday: c_int,
-        tm_mon: c_int,
-        tm_year: c_int,
-        tm_wday: c_int,
-        tm_yday: c_int,
-        tm_isdst: c_int,
-    }
-    extern "C" {
-        fn _localtime64_s(result: *mut Tm, time: *const i64) -> c_int;
-        fn _mkgmtime64(time: *mut Tm) -> i64;
-    }
-    // SAFETY: both structures live through both calls, and all zeros is a valid
-    // value of the plain `Tm`.
-    unsafe {
-        let mut local: Tm = std::mem::zeroed();
-        if _localtime64_s(&mut local, &unix) != 0 {
-            return 0;
-        }
-        (_mkgmtime64(&mut local) - unix) as i32
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,13 +98,5 @@ mod tests {
         let start = Instant::now();
         clock.sleep(Some(start + Duration::from_millis(30)));
         assert!(start.elapsed() >= Duration::from_millis(30));
-    }
-
-    #[test]
-    fn the_time_zone_is_a_real_one() {
-        let winter = 1_797_811_200;
-        let offset = utc_offset(winter);
-        assert_eq!(offset % (15 * 60), 0);
-        assert!((-12 * 3600..=14 * 3600).contains(&offset));
     }
 }
