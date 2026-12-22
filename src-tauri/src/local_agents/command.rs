@@ -47,7 +47,7 @@ pub(super) fn session_id(id: &str) -> bool {
 
 /// A Git-launched app can inherit another checkout's worktree, index, config
 /// and object paths. A task always starts with the selected project's Git state.
-pub(super) fn isolate_git(cmd: &mut Command) {
+fn clear_git_env(cmd: &mut Command) {
     for key in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -66,9 +66,24 @@ pub(super) fn isolate_git(cmd: &mut Command) {
     cmd.env("GIT_TERMINAL_PROMPT", "0");
 }
 
+/// For Git itself, before its subcommand. A folder brings its own settings,
+/// and they can name programs: `core.fsmonitor` starts whenever Git reads the
+/// index, and a partial clone fetches a missing object through a command or a
+/// hook of its choice. Finding the root and listing the files need neither.
+/// A repository that uses them is only listed more slowly.
+pub(super) fn isolate_git(git: &mut Command) {
+    clear_git_env(git);
+    // Older versions of Git ignore the first variable. With no transport and
+    // no hooks, their fetch has nothing left to start.
+    git.env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "core.hooksPath=/dev/null"]);
+}
+
 pub(super) fn command_for(run: &Run, binary: &Binary) -> Result<Command, String> {
     let mut cmd = binary.command();
-    isolate_git(&mut cmd);
+    clear_git_env(&mut cmd);
     let edit = editable(&run.autonomy);
     if run.session.as_deref().is_some_and(|id| !session_id(id)) {
         return Err("The agent supplied an invalid session. Start a new task.".into());
@@ -230,6 +245,8 @@ mod tests {
                         .iter()
                         .all(|a| !a.contains("PRIVATE_TEXT") && !a.contains("bypass")));
                     assert_eq!(args.contains(&id), run.session.is_some());
+                    // `-c` belongs to Git. Codex would read it as its own.
+                    assert!(args.iter().all(|a| *a != "-c" && !a.starts_with("core.")));
                     if agent == Agent::Claude {
                         assert!(
                             args.contains(&"--restricted") && args.contains(&"--strict-mcp-config")

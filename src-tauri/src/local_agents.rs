@@ -838,6 +838,13 @@ pub(crate) mod picker;
 mod project;
 use project::{git_root, Repository};
 
+/// Git for a folder nobody has vetted, ready for a subcommand.
+pub(crate) fn git() -> Option<std::process::Command> {
+    let mut git = install::git()?.command();
+    command::isolate_git(&mut git);
+    Some(git)
+}
+
 pub fn available() -> bool {
     let i = installed();
     i.claude.is_some() || i.codex.is_some()
