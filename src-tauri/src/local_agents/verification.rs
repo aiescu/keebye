@@ -26,11 +26,49 @@ pub(super) fn asks_for_input(text: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+// A CLI can report a missing model catalog entry as an error before a
+// successful turn. Only the exact three-event startup sequence qualifies.
+#[derive(Default)]
+enum Prelude {
+    #[default]
+    Start,
+    ThreadStarted,
+    AwaitingTurn,
+    Closed,
+}
+
+fn metadata_notice(event: &Value) -> bool {
+    let item = &event["item"];
+    if item["type"] != "error"
+        || event["type"] != "item.completed"
+        || !event.as_object().is_some_and(|o| o.len() == 2)
+        || !item.as_object().is_some_and(|o| o.len() == 3)
+        || !item["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix("item_"))
+            .is_some_and(|n| (1..=10).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Some(model) = item["message"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("Model metadata for `"))
+        .and_then(|s| s.strip_suffix("` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."))
+    else {
+        return false;
+    };
+    model.len() <= 64
+        && model
+            .split(['-', '_', '.'])
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 #[derive(Default)]
 pub(super) struct Evidence {
     /// A failed check must be rerun successfully, even when it failed on the
     /// first turn. Cap memory for arbitrary CLI output.
     failures: HashSet<String>,
+    prelude: Prelude,
     passed: bool,
     reported: bool,
     pub incomplete: bool,
@@ -39,6 +77,8 @@ pub(super) struct Evidence {
 
 impl Evidence {
     pub fn begin_review(&mut self) {
+        self.blocked |= matches!(self.prelude, Prelude::AwaitingTurn);
+        self.prelude = Prelude::Start;
         self.passed = false;
         self.reported = false;
     }
@@ -64,6 +104,32 @@ impl Evidence {
                         items.iter().any(|item| item["name"] == "AskUserQuestion")
                     });
             return;
+        }
+        let notice = metadata_notice(value);
+        if notice {
+            // Even a misplaced notice must not copy the model ID into activity.
+            value["item"]["message"] =
+                Value::String("The agent is using fallback model settings.".into());
+        }
+        match std::mem::replace(&mut self.prelude, Prelude::Closed) {
+            Prelude::Start
+                if value["type"] == "thread.started"
+                    && value.as_object().is_some_and(|o| o.len() == 2)
+                    && value["thread_id"]
+                        .as_str()
+                        .is_some_and(super::command::session_id) =>
+            {
+                self.prelude = Prelude::ThreadStarted;
+            }
+            Prelude::ThreadStarted if notice => {
+                self.prelude = Prelude::AwaitingTurn;
+                return;
+            }
+            Prelude::AwaitingTurn => {
+                self.blocked |= value["type"] != "turn.started"
+                    || !value.as_object().is_some_and(|o| o.len() == 1);
+            }
+            _ => {}
         }
         let item = &value["item"];
         let done = value["type"] == "item.completed";
@@ -197,6 +263,125 @@ fn check_command(raw: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn thread() -> Value {
+        json!({"type":"thread.started","thread_id":"019fe8f3-e859-7f6d-90fd-b72a079d5050"})
+    }
+
+    fn notice(model: &str) -> Value {
+        let message = format!("Model metadata for `{model}` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.");
+        json!({"type":"item.completed","item":{"type":"error","id":"item_0","message":message}})
+    }
+
+    #[test]
+    fn metadata_prelude_is_allowed_once_per_invocation_and_proves_nothing() {
+        let mut evidence = Evidence::default();
+        for review in [false, true] {
+            if review {
+                evidence.begin_review();
+            }
+            evidence.observe(Agent::Codex, &mut thread());
+            let mut item = notice("example-5.3-local");
+            evidence.observe(Agent::Codex, &mut item);
+            evidence.observe(Agent::Codex, &mut json!({"type":"turn.started"}));
+            assert!(!evidence.blocked);
+            assert!(!item.to_string().contains("example-5.3-local"));
+            assert!(!evidence.passed());
+            evidence.observe(Agent::Codex, &mut json!({"type":"item.completed","item":{
+                "type":"command_execution","command":"/usr/bin/bash -lc 'python3 -m unittest -v test_fixture'",
+                "status":"completed","exit_code":0,"aggregated_output":"Ran 1 test\nOK"
+            }}));
+            assert!(!evidence.passed());
+        }
+        evidence.observe(
+            Agent::Codex,
+            &mut json!({"type":"item.completed",
+                "item":{"type":"agent_message","text":format!("Checked.\n{MARKER}")}
+            }),
+        );
+        assert!(evidence.passed());
+        let mut misplaced = notice("example-5.3-local");
+        evidence.observe(Agent::Codex, &mut misplaced);
+        assert!(!misplaced.to_string().contains("example-5.3-local"));
+        assert!(evidence.blocked);
+        assert!(!evidence.passed());
+    }
+
+    #[test]
+    fn a_new_invocation_never_clears_an_interrupted_prelude() {
+        let mut evidence = Evidence::default();
+        evidence.observe(Agent::Codex, &mut thread());
+        evidence.observe(Agent::Codex, &mut notice("model-1"));
+        evidence.begin_review();
+        evidence.observe(Agent::Codex, &mut thread());
+        evidence.observe(Agent::Codex, &mut notice("model-1"));
+        evidence.observe(Agent::Codex, &mut json!({"type":"turn.started"}));
+        assert!(evidence.blocked);
+    }
+
+    #[test]
+    fn malformed_or_misplaced_errors_still_block_review() {
+        let turn = || json!({"type":"turn.started"});
+        let warning = || notice("model-1");
+        let blocked = |events: Vec<Value>| {
+            let mut evidence = Evidence::default();
+            for mut event in events {
+                evidence.observe(Agent::Codex, &mut event);
+            }
+            assert!(evidence.blocked);
+        };
+        blocked(vec![warning(), turn()]);
+        blocked(vec![thread(), turn(), warning()]);
+        blocked(vec![thread(), warning(), warning(), turn()]);
+        blocked(vec![thread(), thread(), warning(), turn()]);
+        blocked(vec![thread(), warning(), json!({"type":"turn.completed"})]);
+        blocked(vec![
+            thread(),
+            warning(),
+            json!({"type":"turn.started","error":true}),
+        ]);
+        blocked(vec![thread(), json!({"type":"other"}), warning(), turn()]);
+        blocked(vec![turn(), thread(), warning(), turn()]);
+        for invalid in ["bad", "00000000-0000-0000-0000-000000000000"] {
+            blocked(vec![
+                json!({"type":"thread.started","thread_id":invalid}),
+                warning(),
+                turn(),
+            ]);
+        }
+        for model in [
+            "",
+            "a\nb",
+            "a\rb",
+            "a`b",
+            "a b",
+            "../a",
+            "a@b",
+            "a\u{2028}b",
+            &"a".repeat(65),
+        ] {
+            blocked(vec![thread(), notice(model), turn()]);
+        }
+        for (pointer, replacement) in [
+            ("/type", json!("item.started")),
+            ("/item/id", json!("item_0\n")),
+            ("/item/message", json!("Configuration warning")),
+            (
+                "/item/message",
+                json!(format!(
+                    "{}\nfailed",
+                    warning()["item"]["message"].as_str().unwrap()
+                )),
+            ),
+        ] {
+            let mut bad = warning();
+            *bad.pointer_mut(pointer).unwrap() = replacement;
+            blocked(vec![thread(), bad, turn()]);
+        }
+        let mut bad = warning();
+        bad["item"]["extra"] = json!(true);
+        blocked(vec![thread(), bad, turn()]);
+    }
 
     #[test]
     fn only_a_real_check_command_counts() {
