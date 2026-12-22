@@ -1379,6 +1379,20 @@ test("continuing a draft snapshots the count of its newly saved replacement", as
   expect(backend.dictionary).toEqual([["same", "Further change"], ["same", "First"], ["other", "Other"]]);
 });
 
+test("removing earlier replacements leaves an open edit on its own row", async () => {
+  await showDictionary([["a", "A"], ["b", "B"], ["c", "C"], ["d", "D"]]);
+  [...document.querySelectorAll<HTMLButtonElement>("#dict-body [data-edit]")][2].click();
+  el("#dict-to").value = "See";
+  saveGate = deferred();
+  const remove = [...document.querySelectorAll<HTMLButtonElement>("#dict-body [data-remove]")];
+  remove[3].click(); remove[0].click(); remove[1].click();
+  await settle(); saveGate.resolve(); await settle(); saveGate = undefined;
+  el("#dict-add").click(); await settle();
+  expect(backend.dictionary).toEqual([["c", "See"]]);
+  expect(el("#status").textContent).toBe("");
+  expect(el("#dict-from").value).toBe("");
+});
+
 test.each([
   ["replacement", "#dict-body [data-remove]", () => backend.dictionary.length],
   ["voice snippet", '#snippet-list button[aria-label^="Delete"]', () => backend.voice_snippets.length],

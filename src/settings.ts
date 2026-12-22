@@ -774,6 +774,7 @@ function renderDictionary(): void {
       // A double-click must not also remove the row that moves up.
       if (event.detail > 1 || rm.disabled) return;
       rm.disabled = true;
+      let at = -1;
       void apply((s) => {
         const same = rows.filter(
           (r) => !r.removed && r.from === from && r.to === to,
@@ -787,10 +788,13 @@ function renderDictionary(): void {
         const occurrence = rows.slice(0, index).filter(
           (r) => !r.removed && r.from === from && r.to === to,
         ).length;
-        s.dictionary.splice(matches[occurrence], 1);
+        at = matches[occurrence];
+        s.dictionary.splice(at, 1);
       }).then((saved) => {
         row.removed = saved;
         rm.disabled = saved;
+        // Keep an open edit on its own row when one above it goes away.
+        if (saved && editing && at < editing.index) editing.index--;
       });
     });
     rmTd.append(edit, rm);
