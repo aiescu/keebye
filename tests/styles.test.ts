@@ -108,3 +108,6 @@ test("Clear all stays under the pointer while it waits for the second click", ()
   expect(rule(narrow, ".bar {")).toContain("flex-wrap: wrap");
   expect(rule(narrow, ".bar h1 {")).toContain("width: 100%");
 });
+test("the notes of an update keep their lines", () => {
+  expect(rule(read("settings.css"), "#update-notes {")).toContain("white-space: pre-line");
+});

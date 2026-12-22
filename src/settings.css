@@ -328,6 +328,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 #panel-account .set-copy { overflow-wrap: anywhere; }
 .set-copy label, .set-label { display: block; font-size: 13.5px; font-weight: 550; color: var(--ink); }
 .set-copy .hint { max-width: 62ch; }
+#update-notes { white-space: pre-line; }
 .set-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .set-row select { width: 230px; min-height: 32px; padding: 4px 10px; font-size: 13px; background: var(--raised); border-radius: var(--radius-sm); }
 .engine-row, .polish-row, .set-row:has(#factory-modifier) { flex-wrap: wrap; }
