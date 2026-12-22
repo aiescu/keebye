@@ -241,10 +241,17 @@ fn editing_text_and_switching_agent_cannot_raise_or_redirect_authority() {
     let mut request = sandbox.request(&read);
     request.task = Some("Change everything");
     request.confirmed = true;
-    request.autonomy = Some("edit");
-    assert!(request.level(&read).is_err());
-    request.autonomy = None;
     assert_eq!(request.level(&read).unwrap(), "read");
+    // Only clearing the limit on the card allows edits, and they are confirmed
+    // like any others.
+    request.autonomy = Some("edit");
+    assert_eq!(request.level(&read).unwrap(), "edit");
+    request.confirmed = false;
+    assert_eq!(request.level(&read).unwrap(), "edit");
+    request.cap = "read";
+    assert!(request.level(&read).is_err());
+    request.autonomy = Some("edit_pr");
+    assert!(request.level(&read).is_err());
     let edit = sandbox.compose("Fix this", "auto", false);
     let mut request = sandbox.request(&edit);
     request.cap = "read";

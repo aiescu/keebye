@@ -91,14 +91,14 @@ pub fn choose_agent(
     }
 }
 
-/// The most a spoken task would do: `edit_pr` when it speaks of committing,
-/// pushing or a pull request, `read` when it only asks about the code (see
-/// [`keebye_core::task_access`]), else `edit`.
+/// The most a spoken task would do: `read` unless it clearly asks for a change
+/// (see [`keebye_core::task_access`]), `edit_pr` when it then speaks of
+/// committing, pushing or a pull request, else `edit`.
 pub fn guess_autonomy(text: &str) -> &'static str {
-    if asks_to_publish(&text.to_lowercase()) {
-        "edit_pr"
-    } else if keebye_core::task_access::only_asks(text) {
+    if keebye_core::task_access::only_asks(text) {
         "read"
+    } else if asks_to_publish(&text.to_lowercase()) {
+        "edit_pr"
     } else {
         "edit"
     }
@@ -1185,8 +1185,9 @@ fn prepare(
     Ok(draft)
 }
 
-/// A user can always lower a task to read-only. Changing the prompt, the
-/// preferred agent or a later reply never raises the reviewed permissions.
+/// `autonomy` is the access chosen on the card. It can lower a task to reading,
+/// or allow local edits when the words did not clearly ask for any. Changing the
+/// prompt, the preferred agent or a later reply never raises the access.
 pub struct Start<'a> {
     pub draft_id: &'a str,
     pub project_id: &'a str,
@@ -1203,7 +1204,7 @@ impl Start<'_> {
     fn level(&self, draft: &Draft) -> Result<&'static str, String> {
         match (self.autonomy, draft.autonomy.as_str()) {
             (Some("read"), _) | (None, "read") => return Ok("read"),
-            (Some("edit") | None, "edit" | "edit_pr") => {}
+            (Some("edit"), _) | (None, "edit" | "edit_pr") => {}
             _ => return Err("Choose read-only or compose a new edit task.".into()),
         }
         let prompt = self.task.unwrap_or(&draft.task);
@@ -1671,6 +1672,11 @@ mod tests {
     fn autonomy_follows_what_the_task_would_do() {
         assert_eq!(guess_autonomy("Explain how the hotkey tap works"), "read");
         assert_eq!(guess_autonomy("is the pill timer tested?"), "read");
+        assert_eq!(guess_autonomy("What did the last commit change?"), "read");
+        assert_eq!(
+            guess_autonomy("Don't change anything, just tell me how to push this."),
+            "read"
+        );
         assert_eq!(guess_autonomy("add a test for the pill timer"), "edit");
         assert_eq!(guess_autonomy("fix it and commit the change"), "edit_pr");
         assert_eq!(guess_autonomy("open a pull request for the fix"), "edit_pr");

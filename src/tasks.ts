@@ -331,7 +331,9 @@ export function createTasks(apply: Apply) {
 
   function accessLevel(): Autonomy | null {
     if (card.readOnly || card.preset?.autonomy === "read") return "read";
-    return card.draft?.autonomy ?? card.preset?.autonomy ?? null;
+    const level = card.draft?.autonomy ?? card.preset?.autonomy ?? null;
+    // Reading was only Keebye's guess from the words, and the limit is off.
+    return level === "read" ? "edit" : level;
   }
 
   function renderCard(): void {
@@ -365,7 +367,7 @@ export function createTasks(apply: Apply) {
     agent.dataset.missing = String(noSpecialist(draft));
     if (beyond) autonomy.append(make("span", "beyond-note", level === "edit_pr"
       ? "Local edits only" : "Extra confirmation required"));
-    el("task-read-wrap").hidden = !draft || draft.autonomy === "read" || preset?.autonomy === "read";
+    el("task-read-wrap").hidden = !draft || preset?.autonomy === "read";
     const readOnly = el<HTMLInputElement>("task-read-only");
     readOnly.checked = card.readOnly;
     readOnly.disabled = phase !== "ready";
@@ -496,7 +498,9 @@ export function createTasks(apply: Apply) {
 
   /** Put a draft on the card. `source` is what composing it was asked with. */
   function adopt(draft: Draft, source: string, preset: EasyTask | null): void {
-    card = { ...card, phase: "ready", source, draft, preset, armed: false };
+    // A task that only seems to ask starts read-only. A limit already set stays.
+    const readOnly = card.readOnly || (draft.autonomy === "read" && preset?.autonomy !== "edit");
+    card = { ...card, phase: "ready", source, draft, preset, armed: false, readOnly };
     writeTask(draft.task);
     el<HTMLInputElement>("task-answer").value = "";
     renderProjectOptions();
@@ -614,7 +618,7 @@ export function createTasks(apply: Apply) {
     const args = {
       draftId: draft.draft_id, projectId: select.value,
       ...(card.armed && { confirmed: true }),
-      ...(level === "read" && draft.autonomy !== "read" && { autonomy: "read" }),
+      ...(level !== draft.autonomy && { autonomy: level }),
       ...(card.verify && { verify: true }),
       ...(card.retryProject === select.value && { retryFailedChecks: true }),
       ...(revised && { task: text }),

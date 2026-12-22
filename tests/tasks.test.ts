@@ -340,6 +340,41 @@ test("read-only presets cannot become editable when the agent guesses edit", asy
   expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-site", autonomy: "read" }]);
 });
 
+test("a task that only seems to ask starts read-only, and clearing the limit allows edits", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "read" });
+  await boot({ task_autonomy_cap: "read" }); await composeFromInput();
+  expect(el("task-read-wrap").hidden).toBe(false);
+  expect(el("task-read-only").checked).toBe(true);
+  expect(el("task-autonomy").textContent).toBe("Read only");
+  el("task-read-only").click();
+  expect(el("task-autonomy").firstChild!.textContent).toBe("Edit files");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(0);
+  expect(el("task-start").textContent).toBe("Confirm local edits");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye", confirmed: true, autonomy: "edit" }]);
+});
+
+test("an easy task saved with editing is not limited by its wording", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "read" });
+  await boot({ easy_start_tasks: [{ label: "Tests", task: "Repară testele care pică", project: "p-keebye", autonomy: "edit" }] });
+  document.querySelector<HTMLButtonElement>("#easy-list button")!.click(); await settle();
+  expect(el("task-read-only").checked).toBe(false);
+  expect(el("task-autonomy").textContent).toBe("Edit files");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye", autonomy: "edit" }]);
+});
+
+test("composing again with an answer never lifts the limit to reading", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit", question: "Which test?" });
+  await boot(); await composeFromInput();
+  el("task-read-only").click();
+  el("task-answer").value = "The login test"; el("task-answer-send").click(); await settle();
+  expect(calls("tasks_compose")).toHaveLength(2);
+  expect(el("task-read-only").checked).toBe(true);
+  expect(el("task-autonomy").textContent).toBe("Read only");
+});
+
 test("a legacy publishing prompt always reconfirms, even on a legacy profile", async () => {
   replies.tasks_compose = () => draft({ autonomy: "edit_pr" });
   await boot({ task_autonomy_cap: "edit_pr" }); await composeFromInput();
