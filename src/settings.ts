@@ -399,7 +399,7 @@ let polishGeneration = 0;
 let polishStarting = false;
 let polishDownloading = false;
 const polishDownloadText = (pct?: number) =>
-  `Downloading polish model…${pct === undefined ? "" : ` ${pct}%`} You can keep dictating with standard cleanup.`;
+  `Downloading polish model…${pct === undefined ? "" : ` ${pct}%.`} You can keep dictating with standard cleanup.`;
 const POLISH_UNSUPPORTED = "This PC’s processor can’t run AI polish. Dictation uses standard cleanup.";
 let renderedPolishMode: string | undefined;
 

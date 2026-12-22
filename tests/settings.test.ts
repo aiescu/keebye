@@ -840,6 +840,13 @@ function mockPolish(initial: string) {
   return { model, engine, start };
 }
 
+test("the progress of the polish download is a sentence of its own", async () => {
+  const { model } = mockPolish("off");
+  model.mockResolvedValue({ status: "downloading", pct: 12 } as { status: string });
+  change("#polish-mode", "local_llm"); await settle();
+  expect(el("#polish-status").textContent).toBe("Downloading polish model… 12%. You can keep dictating with standard cleanup.");
+});
+
 test("installed polish can retry a failed load once without a new download or restart", async () => {
   const { engine, start } = mockPolish("failed");
   change("#polish-mode", "local_llm"); await settle();
