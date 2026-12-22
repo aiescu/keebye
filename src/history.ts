@@ -100,6 +100,14 @@ function copyButton(text: string): HTMLButtonElement {
   return button;
 }
 
+/** The first words of a dictation, enough to tell it from the others by ear. */
+function firstWords(text: string): string {
+  const all = text.trim().replace(/\s+/g, " ");
+  // Whole words, or as much as fits of one that is longer.
+  const start = /^.{1,60}(?!\S)|^.{1,60}/u.exec(all)?.[0] ?? "";
+  return start === all ? all : `${start}…`;
+}
+
 function createRow(d: Dictation, at: string, canEdit: boolean): HTMLLIElement {
   const li = document.createElement("li");
   li.className = "entry";
@@ -132,6 +140,8 @@ function createRow(d: Dictation, at: string, canEdit: boolean): HTMLLIElement {
   del.type = "button";
   del.className = "danger";
   del.textContent = "Delete";
+  // After a delete the keyboard is on the next one, where this is all a screen reader says.
+  del.setAttribute("aria-label", `Delete dictation: ${firstWords(d.text)}`);
   del.addEventListener("click", async event => {
     // The list moves up after a delete, so a double-click would take the next one too.
     if (event.detail > 1) return;

@@ -763,6 +763,20 @@ test('the keyboard goes on at the next dictation when one is deleted, then the o
   expect(place()).toEqual(['search', undefined]);
 });
 
+test('Delete says which dictation it is for, in at most 60 characters and whole words', async () => {
+  const names = {
+    'Call Ana.': 'Call Ana.',
+    'Ask the printer for the new price\n\nand tell Maria that the second delivery comes on Friday': 'Ask the printer for the new price and tell Maria that the…',
+    [`${'x'.repeat(60)} more`]: `${'x'.repeat(60)}…`,
+    [`${'x'.repeat(29)} ${'y'.repeat(30)}`]: `${'x'.repeat(29)} ${'y'.repeat(30)}`,
+    ['😀'.repeat(61)]: `${'😀'.repeat(60)}…`,
+  };
+  await openHistory(Object.keys(names).map((text, i) => ({ ...note(9 - i), text })));
+  const buttons = Array.from(document.querySelectorAll('#list .danger'));
+  expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(Object.values(names).map(name => `Delete dictation: ${name}`));
+  expect(new Set(buttons.map(button => button.textContent))).toEqual(new Set(['Delete']));
+});
+
 test('a dictation that leaves the list by itself never hands the keyboard to Delete', async () => {
   const rows = [note(3), { ...note(2), text: '[command] return' }, note(1)];
   await openHistory(rows);
