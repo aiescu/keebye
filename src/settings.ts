@@ -1031,6 +1031,16 @@ function speechDownloadTarget(): string {
     ? "parakeet_int8" : pending.stt_engine;
 }
 
+function setSpeechDownloadButton(button: HTMLButtonElement, state: "hidden" | "busy" | "available"): void {
+  // A transfer can start in another window. Keep focus in Speech only if
+  // the action disappearing here is still the user's keyboard target.
+  if (state !== "available" && button === document.activeElement) {
+    document.getElementById("stt-engine")!.focus();
+  }
+  button.hidden = state === "hidden";
+  button.disabled = state !== "available";
+}
+
 async function renderEngineModelState(): Promise<void> {
   const generation = ++modelStateGeneration;
   downloadingEngine = undefined;
@@ -1039,22 +1049,19 @@ async function renderEngineModelState(): Promise<void> {
   const hint = document.getElementById("engine-hint") as HTMLElement;
   const btn = document.getElementById("engine-download") as HTMLButtonElement;
   if (choosingCanarySource) {
-    btn.hidden = true;
+    setSpeechDownloadButton(btn, "hidden");
     hint.textContent = "";
     return;
   }
   if (engine === "native" && isWindows()) {
     hint.textContent = "Apple Speech requires macOS. Choose Parakeet to dictate on this PC.";
-    btn.hidden = true;
+    setSpeechDownloadButton(btn, "hidden");
     return;
   }
   if (select.value !== engine) return;
   const model = speechDownloadTarget();
   const fallback = model !== engine;
-  if (btn.dataset.model !== model) {
-    if (btn === document.activeElement) select.focus();
-    btn.hidden = true;
-  }
+  if (btn.dataset.model !== model) setSpeechDownloadButton(btn, "hidden");
   if (isCanary(engine) && !canUseCanary()) {
     hint.textContent = accountSignedIn === false
       ? "Sign in with Pro to use Canary. Your language preferences are saved."
@@ -1062,18 +1069,18 @@ async function renderEngineModelState(): Promise<void> {
       ? "Translation is paused. Check Pro access in Account or choose Parakeet to dictate without translation."
       : "Canary is paused. Dictation uses Parakeet Standard while Pro access is unavailable.";
     if (!fallback) {
-      btn.hidden = true;
+      setSpeechDownloadButton(btn, "hidden");
       return;
     }
   }
   if (engine === "native") {
     hint.textContent = "Uses Apple Speech — nothing to download.";
-    btn.hidden = true;
+    setSpeechDownloadButton(btn, "hidden");
     return;
   }
   if (engine === "cloud") {
     hint.textContent = capabilities.cloudStt ? CLOUD_HINT : "Cloud transcription needs Pro. Pick an on-device engine to dictate.";
-    btn.hidden = true;
+    setSpeechDownloadButton(btn, "hidden");
     return;
   }
   const status = await invoke<{ status: string; model?: string; pct?: number; reason?: string }>(
@@ -1084,11 +1091,11 @@ async function renderEngineModelState(): Promise<void> {
     // Explicit, current native evidence is required for a different download.
     if (status?.model !== model || (status.status !== "downloading" &&
         !(status.status === "error" && status.reason === "missing"))) {
-      btn.hidden = true;
+      setSpeechDownloadButton(btn, "hidden");
       return;
     }
   } else if (status?.model && status.model !== model) {
-    btn.hidden = true;
+    setSpeechDownloadButton(btn, "hidden");
     hint.textContent = "The speech engine changed in another window. Reload settings to check the selected model.";
     document.getElementById("settings-retry")!.hidden = false;
     return;
@@ -1098,8 +1105,8 @@ async function renderEngineModelState(): Promise<void> {
   if (downloading) downloadingEngine = model;
   if ((ready || downloading) && downloadFailure?.engine === model) downloadFailure = null;
   const failure = downloadFailure?.engine === model ? downloadFailure.message : undefined;
-  btn.hidden = ready;
-  btn.disabled = downloading || startingDownloads.has(model);
+  const busy = downloading || startingDownloads.has(model);
+  setSpeechDownloadButton(btn, ready ? "hidden" : busy ? "busy" : "available");
   btn.dataset.model = model;
   const action = downloading ? "Downloading" : failure || !status ? "Retry" : "Download";
   btn.textContent = fallback
@@ -1147,7 +1154,7 @@ function wireSttEngine(): void {
       }
       if (revision !== speechRevision) return;
       if (fresh.stt_engine !== pending.stt_engine) {
-        download.hidden = download.disabled = true;
+        setSpeechDownloadButton(download, "hidden");
         document.getElementById("engine-hint")!.textContent = "Checking speech model…";
       }
       const languagesChanged = JSON.stringify(fresh.languages) !== JSON.stringify(pending.languages);
@@ -1228,7 +1235,7 @@ function wireSttEngine(): void {
       return;
     }
     ++modelStateGeneration;
-    download.hidden = download.disabled = true;
+    setSpeechDownloadButton(download, "hidden");
     document.getElementById("engine-build-hint")!.textContent = "";
     document.getElementById("engine-hint")!.textContent = "Checking speech model…";
     saveSpeech(s => {
@@ -1244,7 +1251,7 @@ function wireSttEngine(): void {
     if (download.hidden || download.disabled || savingSpeech || select.value !== engine
         || download.dataset.model !== model || (isCanary(model) && !canUseCanary())) return;
     startingDownloads.add(model);
-    download.disabled = true;
+    setSpeechDownloadButton(download, "busy");
     downloadFailure = null;
     try {
       await invoke(model === engine ? "start_model_download" : "start_effective_model_download", { model });

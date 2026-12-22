@@ -228,6 +228,34 @@ it.each(["signed out", "translation", "different engine", "no status", "configur
   },
 );
 
+it.each(["local start", "external start", "external finish", "focus elsewhere"])(
+  "keeps keyboard focus usable when the recovery action disappears on %s", async action => {
+    backend.stt_engine = december;
+    replies.auth_get_state = () => account(false);
+    replies.effective_model_status = () => ({ status: "error", reason: "missing", model: "parakeet_int8" });
+    await boot();
+    el("tab-settings").click(); await settle();
+    const button = el("engine-download");
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    if (action === "focus elsewhere") el("polish-mode").focus();
+    replies.effective_model_status = () => ({
+      status: action === "external start" ? "downloading" : "ready", model: "parakeet_int8",
+    });
+    if (action === "local start") {
+      replies.start_effective_model_download = () => {};
+      button.click();
+      expect(button.disabled).toBe(true);
+      expect(document.activeElement).toBe(el("stt-engine"));
+    } else {
+      events["model-status"]({ payload: { model: "parakeet_int8" } });
+    }
+    await settle();
+    expect(button.hidden || button.disabled).toBe(true);
+    expect(document.activeElement).toBe(el(action === "focus elsewhere" ? "polish-mode" : "stt-engine"));
+  },
+);
+
 it("does not retarget a Free download button to Canary when Pro returns", async () => {
   backend.stt_engine = december;
   replies.auth_get_state = () => account(false);
