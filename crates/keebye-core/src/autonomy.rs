@@ -260,6 +260,10 @@ impl Autonomy {
             return Act::Nothing;
         }
         self.pass_time(seen.now);
+        // The agent wrote something after Keebye's last prompt.
+        let wrote = self
+            .asked
+            .is_some_and(|at| self.time - at >= whole_seconds(seen.quiet_ms));
         let seen = &Seen {
             quiet_ms: seen.quiet_ms.max(self.still_ms(seen.screen)),
             ..*seen
@@ -267,11 +271,8 @@ impl Autonomy {
         let view = View::read(self.agent, seen);
         self.follow_person(seen);
         self.follow_work(seen, &view);
-        if !view
-            .limit
-            .as_ref()
-            .is_some_and(|limit| self.is_answered(limit))
-        {
+        let old = |limit: &Limit| self.is_answered(limit) && !(limit.answers_continue && wrote);
+        if !view.limit.as_ref().is_some_and(old) {
             self.answered = None;
         }
         // Something that says "esc to interrupt" and stands still is not at work.
@@ -957,6 +958,10 @@ struct Row {
     framed: bool,
 }
 
+fn whole_seconds(ms: u64) -> i64 {
+    i64::try_from(ms / 1000).unwrap_or(i64::MAX)
+}
+
 fn rows_of(screen: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut apart = true;
@@ -1021,6 +1026,9 @@ struct Limit {
     automatic: bool,
     /// The menu of the limit is open.
     menu: bool,
+    /// It stands right under Keebye's own continue text. After some rounds
+    /// such a screen looks the same each time.
+    answers_continue: bool,
 }
 
 /// What the screen shows.
@@ -1127,20 +1135,35 @@ fn find_limit(rows: &[Row], start: usize, seen: &Seen) -> Option<Limit> {
         .filter(|row| !row.pointer || is_option(&row.text));
     let after = joined(after, " ");
     let above = joined(&rows[..=start + last], " ");
-    // The message was printed before the screen came to rest. A time in it
-    // counts from then, however late this look is.
-    let quiet = i64::try_from(seen.quiet_ms / 1000).unwrap_or(i64::MAX);
     let skip = above.chars().count().saturating_sub(PLACE_CHARS);
     Some(Limit {
         kind,
-        until: reset_in(&after, seen.now.saturating_sub(quiet), seen.utc_offset),
+        // The message was printed before the screen came to rest. A time in it
+        // counts from then, however late this look is.
+        until: reset_in(
+            &after,
+            seen.now.saturating_sub(whole_seconds(seen.quiet_ms)),
+            seen.utc_offset,
+        ),
         message,
         place: above.chars().skip(skip).collect(),
         automatic: ["continuing automatically", "set to continue automatically"]
             .iter()
             .any(|text| after.contains(text)),
         menu: is_menu,
+        answers_continue: answers_continue(&rows[..start + last], &rows[start + last..]),
     })
+}
+
+/// Whether the last prompt above a limit was sent by [`Autonomy::go_on`], and
+/// the next one does not still lie in the input line below. A narrow screen
+/// may show only the start of it in its row.
+fn answers_continue(above: &[Row], below: &[Row]) -> bool {
+    let ours = |rows: &[Row]| {
+        let prompt = rows.iter().rev().find(|row| row.pointer);
+        prompt.is_some_and(|row| !row.text.is_empty() && plain(CONTINUE).starts_with(&row.text))
+    };
+    ours(above) && !ours(below)
 }
 
 const PLACE_CHARS: usize = 300;
@@ -1733,6 +1756,7 @@ mod tests {
         working: bool,
         menu: Option<&'static str>,
         drafting: bool,
+        rows: usize,
     }
 
     impl Terminal {
@@ -1745,6 +1769,7 @@ mod tests {
                 working: false,
                 menu: None,
                 drafting: false,
+                rows: 24,
             }
         }
 
@@ -1759,7 +1784,7 @@ mod tests {
             }
             let text = rows.join("\n");
             let rows: Vec<&str> = text.lines().collect();
-            rows[rows.len().saturating_sub(24)..].join("\n")
+            rows[rows.len().saturating_sub(self.rows)..].join("\n")
         }
 
         fn look(&mut self) -> Act {
@@ -2029,6 +2054,43 @@ mod tests {
         let (waits, terminal) = limits_until_stopped("You've hit your limit · resets in 9m", 60);
         assert_eq!(waits.len(), 20);
         assert_eq!(terminal.autonomy.sent(), 20);
+    }
+
+    #[test]
+    fn limits_that_come_back_at_once_are_told_apart() {
+        // The service refuses before the next look, and after a few rounds the
+        // whole screen is the same as before.
+        for rows in [24, 12] {
+            let mut terminal = Terminal::new(keep_going());
+            terminal.rows = rows;
+            terminal.person("fix the login", 60);
+            for _ in 0..11 {
+                terminal.limit(NO_TIME);
+                terminal.pass(5);
+                assert_eq!(terminal.autonomy.phase(), &Phase::Waiting { until: None });
+                assert_eq!(terminal.next_act().1, say(CONTINUE));
+                terminal.print(&format!("❯ {CONTINUE}\n"));
+            }
+            terminal.limit(NO_TIME);
+            terminal.pass(5);
+            assert_eq!(terminal.autonomy.phase(), &stopped(Stop::TooManyLimits));
+        }
+
+        // A continue text that stays in the input line is not sent again.
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        for _ in 0..2 {
+            terminal.limit(NO_TIME);
+            assert_eq!(terminal.next_act().1, say(CONTINUE));
+            terminal.print(&format!("❯ {CONTINUE}\n"));
+        }
+        terminal.lines.pop();
+        terminal.menu = Some(
+            "────────\n❯ Continue exactly where you left off. Do not redo finished steps.\n────────",
+        );
+        terminal.quiet_ms = 0;
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
     }
 
     #[test]
