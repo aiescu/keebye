@@ -12,6 +12,9 @@ body { height: 100dvh; overflow: hidden; background: transparent; }
 /* --- Frame ------------------------------------------------------------------ */
 .dashboard-shell { position: relative; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; border: 1px solid var(--hairline); background: var(--bg); isolation: isolate; }
 body[data-maximized="true"] .dashboard-shell { border-radius: 0; border: 0; }
+/* A dialog's backdrop covers the whole see-through window, so it needs the same corners. */
+body:not([data-maximized="true"]) :is(#dictation-check, .correction, #translated-reply)::backdrop,
+body:not([data-maximized="true"]) .correction-backdrop { border-radius: 16px; }
 .page { --toolbar: 56px; --gutter: 24px; flex: 1; min-height: 0; display: grid; grid-template-columns: 210px minmax(0, 1fr); grid-template-rows: var(--toolbar) minmax(0, 1fr); }
 body[data-animate-sidebar] .page { transition: grid-template-columns .24s var(--ease-out); }
 
