@@ -5,7 +5,7 @@
 import { openPage } from "./dashboard";
 import { isWindows } from "./custom-hotkey";
 
-interface Entry { title: string; text: string; page: string; pageLabel: string; target: HTMLElement; category?: string }
+interface Entry { title: string; alias?: string; text: string; page: string; pageLabel: string; target: HTMLElement; category?: string }
 
 const PAGES: Record<string, string> = { "panel-settings": "settings", "panel-integrations": "integrations", "panel-account": "account", "panel-dictionary": "dictionary" };
 const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
@@ -34,9 +34,9 @@ function entries(): Entry[] {
     if (!row.id) row.id = `search-target-${++counter}`;
     const section = row.closest<HTMLElement>(".int-section");
     const tab = document.querySelector<HTMLElement>(`[aria-controls="${panel.id}"]`);
-    const aliases = row.matches(".engine-row") ? "canary" : row.matches(".canary-source") ? "fixed language"
+    const alias = row.matches(".engine-row") ? "canary" : row.matches(".canary-source") ? "fixed language"
       : titleNode?.getAttribute("for") === "translate-english" ? "translation" : "";
-    list.push({ title, text: fold(`${title} ${row.querySelector(".hint")?.textContent ?? ""} ${aliases}`), page, pageLabel: tab?.getAttribute("aria-label") ?? page, target: row, category: section?.id });
+    list.push({ title, alias, text: fold(row.querySelector(".hint")?.textContent ?? ""), page, pageLabel: tab?.getAttribute("aria-label") ?? page, target: row, category: section?.id });
   }
   return list;
 }
@@ -90,8 +90,14 @@ export function wireSearch(): void {
   input.addEventListener("input", () => {
     const query = fold(input.value.trim());
     const all = query ? entries() : [];
-    // Titles that match come before rows that only mention the words.
-    matches = [...all.filter(entry => fold(entry.title).includes(query)), ...all.filter(entry => !fold(entry.title).includes(query) && entry.text.includes(query))].slice(0, 7);
+    // A named setting or its alias comes before a mention in another setting's hint.
+    const named: Entry[] = [];
+    const mentioned: Entry[] = [];
+    for (const entry of all) {
+      if (fold(entry.title).includes(query) || entry.alias?.includes(query)) named.push(entry);
+      else if (entry.text.includes(query)) mentioned.push(entry);
+    }
+    matches = [...named, ...mentioned].slice(0, 7);
     active = 0;
     render();
   });

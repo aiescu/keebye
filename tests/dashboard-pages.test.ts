@@ -79,7 +79,7 @@ function findSetting(query: string): void {
 test.each(["free", "pro"] as const)("search explains Canary on %s without choosing an engine", async plan => {
   replies.auth_get_state = () => auth(plan, plan === "free" ? FREE : PRO);
   await boot();
-  for (const query of ["translate", "translation", "spoken language", "language", "fixed language", "Canary"]) {
+  for (const query of ["translate", "translati", "translation", "spoken language", "language", "fixed language", "Canary"]) {
     findSetting(query);
     expect(el("panel-settings").hidden, query).toBe(false);
     expect(document.activeElement?.id, query).toBe("stt-engine");
@@ -102,6 +102,8 @@ test.each([
   await boot();
   findSetting("translation");
   expect(document.activeElement?.id).toBe(id);
+  findSetting("Ask by voice");
+  expect(document.activeElement?.id).toBe("agents-can-ask");
   findSetting("spoken language");
   expect(document.activeElement?.id).toBe("stt-language");
   expect(calls("set_settings")).toHaveLength(0);
