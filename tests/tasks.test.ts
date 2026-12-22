@@ -364,10 +364,12 @@ test("extra review is reported separately from completion or an unverified pass"
     job("1", "running", { verification: "pending" }), job("2", "running", { verification: "running" }),
     job("3", "done", { verification: "reported_pass" }), job("4", "done", { verification: "unverified" }),
     job("5", "cancelled", { verification: "skipped" }), job("6", "done"), job("7", "done", { verification: "checks_failed" }),
+    job("8", "done", { verification: "unfinished" }),
   ];
   await boot();
   expect([...el("tasks-list").querySelectorAll(".review-state")].map(node => node.textContent)).toEqual([
     "Review queued", "Review in progress", "Agent reported passing checks", "Checks unverified", "Review skipped", "A local check still failed",
+    "Review did not finish",
   ]);
 });
 

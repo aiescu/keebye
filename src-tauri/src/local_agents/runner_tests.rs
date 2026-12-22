@@ -513,6 +513,71 @@ fn one_opted_in_review_reuses_the_session_and_only_reports_observed_checks() {
 }
 
 #[test]
+fn a_review_that_breaks_off_leaves_the_finished_task_done_and_says_so() {
+    static SPOKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for (agent, scenario, retries, summary, reason) in [
+        (
+            "Codex",
+            "review-failure",
+            false,
+            "Finished the request.",
+            "Sign in to your coding agent, then retry.",
+        ),
+        (
+            "Claude Code",
+            "review-failure",
+            false,
+            "Finished the request.",
+            "Sign in to your coding agent, then retry.",
+        ),
+        // The review found a failing check, then the repair broke off.
+        (
+            "Codex",
+            "repair-failure",
+            true,
+            "The shade assertion still fails. I can correct the label locally.",
+            "The agent stopped before finishing. Check its installation and account.",
+        ),
+    ] {
+        sandbox.scenario(scenario);
+        let draft = sandbox.compose(&format!("{agent}, fix this"), "auto", false);
+        let mut request = sandbox.request(&draft);
+        request.verify = true;
+        request.retry_failed_checks = retries;
+        let mut context = sandbox.context();
+        context.alert = |line| SPOKEN.lock().unwrap().push(line);
+        let (id, _) = start(context, request).unwrap();
+        let job = sandbox.settled(&id);
+        let visits = sandbox.read("visits").lines().count();
+        assert_eq!(visits, if retries { 3 } else { 2 }, "{agent} {scenario}");
+        assert_eq!(job.state, JobState::Done, "{agent} {scenario}");
+        assert_eq!(job.verification, Some(Verification::Unfinished));
+        assert_eq!(job.summary.as_deref(), Some(summary));
+        let lines = activity(sandbox.scope, &id, 0).unwrap().lines;
+        let told = lines.iter().rfind(|line| line.kind == "error").unwrap();
+        assert_eq!(told.title, "The extra review did not finish.");
+        assert_eq!(told.detail.as_deref(), Some(reason));
+        assert_eq!(lines.last().unwrap().title, "Finished");
+        until(|| !SPOKEN.lock().unwrap().is_empty());
+        assert_eq!(
+            SPOKEN.lock().unwrap().drain(..).collect::<Vec<_>>(),
+            ["Task in reviewed repo: done. The extra review did not finish."]
+        );
+    }
+    // Breaking a rule of the task is still a failure, even in the review.
+    for agent in ["Codex", "Claude Code"] {
+        let id = sandbox.verify(agent, "review-outside", sandbox.context());
+        let job = sandbox.settled(&id);
+        assert_eq!(job.state, JobState::Failed, "{agent}");
+        assert_eq!(job.verification, Some(Verification::Unverified));
+        assert!(job.summary.unwrap().contains("outside this task"));
+        assert_eq!(sandbox.read("visits"), "start\nresume\n");
+    }
+}
+
+#[test]
 fn failures_questions_invalid_sessions_and_ordinary_answers_never_auto_resume() {
     let sandbox = Sandbox::new();
     sandbox.install_fixture();

@@ -69,7 +69,7 @@ export interface Job {
   project: string;
   task: string;
   state: JobState;
-  verification?: "pending" | "running" | "reported_pass" | "checks_failed" | "unverified" | "skipped" | null;
+  verification?: "pending" | "running" | "reported_pass" | "checks_failed" | "unverified" | "unfinished" | "skipped" | null;
   question: string | null;
   summary: string | null;
   updated_at: string;
@@ -88,6 +88,7 @@ const VERIFICATION = {
   reported_pass: "Agent reported passing checks",
   checks_failed: "A local check still failed",
   unverified: "Checks unverified",
+  unfinished: "Review did not finish",
   skipped: "Review skipped",
 } as const;
 export const autonomyLabel = (level: string): string =>

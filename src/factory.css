@@ -90,7 +90,7 @@
 .review-setting:has(:focus-visible) { outline:2px solid var(--focus); outline-offset:2px; }
 #task-privacy { margin:10px 0; font-size:12px; }
 .review-state { font-size:12px; color:var(--accent); margin:4px 0 0; }
-.review-state[data-state="checks_failed"], .review-state[data-state="unverified"], .review-state[data-state="skipped"] { color:var(--amber); }
+.review-state[data-state="checks_failed"], .review-state[data-state="unverified"], .review-state[data-state="unfinished"], .review-state[data-state="skipped"] { color:var(--amber); }
 @container factory (max-width:485px) {
   .task-card .task-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .fact-project { grid-column:1 / -1; }

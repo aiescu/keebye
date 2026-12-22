@@ -107,6 +107,8 @@ pub enum Verification {
     ReportedPass,
     ChecksFailed,
     Unverified,
+    /// The task finished, but its review or a repair broke off.
+    Unfinished,
     Skipped,
 }
 
@@ -834,6 +836,7 @@ mod tests {
             (Verification::ReportedPass, "reported_pass"),
             (Verification::ChecksFailed, "checks_failed"),
             (Verification::Unverified, "unverified"),
+            (Verification::Unfinished, "unfinished"),
             (Verification::Skipped, "skipped"),
         ] {
             job.verification = Some(status);

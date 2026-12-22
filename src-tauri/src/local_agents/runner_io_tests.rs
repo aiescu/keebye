@@ -1,5 +1,5 @@
 //! Self-spawning fixtures only. No installed agent, credentials or repository.
-use super::{exchange, Process, Turn, REVIEW_EXPIRED, STOPPED};
+use super::{exchange, Halt, Process, Turn, REVIEW_EXPIRED, STOPPED};
 use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -125,7 +125,7 @@ fn review_deadline_bounds_a_helper_holding_only_stderr() {
         },
     );
     assert!(ready, "child never announced its helper");
-    assert_eq!(result.unwrap_err(), REVIEW_EXPIRED);
+    assert_eq!(result.unwrap_err(), Halt::Unfinished(REVIEW_EXPIRED.into()));
     assert!(Instant::now() >= deadline && start.elapsed() < Duration::from_secs(4));
 }
 
@@ -153,7 +153,7 @@ fn cancel_after_cli_exit_interrupts_a_helper_holding_only_stderr() {
         },
     );
     canceller.join().unwrap();
-    assert_eq!(result.unwrap_err(), STOPPED);
+    assert_eq!(result.unwrap_err(), Halt::Unfinished(STOPPED.into()));
     assert!(started.elapsed() < Duration::from_secs(4));
 }
 

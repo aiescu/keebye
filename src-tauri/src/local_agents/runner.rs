@@ -40,6 +40,28 @@ impl Turn<'_> {
     }
 }
 
+/// Why a turn gave no outcome. A review the agent could not finish leaves the
+/// completed task standing. Anything Keebye refused fails the whole task.
+#[derive(Debug, PartialEq)]
+enum Halt {
+    Unfinished(String),
+    Refused(String),
+}
+
+impl<T: Into<String>> From<T> for Halt {
+    fn from(reason: T) -> Self {
+        Self::Unfinished(reason.into())
+    }
+}
+
+impl Halt {
+    fn reason(self) -> String {
+        match self {
+            Self::Unfinished(reason) | Self::Refused(reason) => reason,
+        }
+    }
+}
+
 impl Outcome {
     fn can_continue(&self) -> bool {
         self.session.is_some() && self.evidence.ready() && !asks_for_input(&self.text)
@@ -119,7 +141,9 @@ impl Ticket {
     /// opt-in and a real failed check from the preceding turn authorize a
     /// repair. Every follow-up shares a single deadline and the same session.
     fn run(&self, prompt: &str) -> Result<Outcome, String> {
-        let mut outcome = self.turn(Turn::Task(prompt), Evidence::default())?;
+        let mut outcome = self
+            .turn(Turn::Task(prompt), Evidence::default())
+            .map_err(Halt::reason)?;
         if !outcome.can_continue() || self.check().is_err() {
             return Ok(outcome);
         }
@@ -139,14 +163,7 @@ impl Ticket {
         };
         let deadline = Instant::now() + REVIEW_LIMIT;
         (self.context.changed)();
-        outcome.evidence.begin_review();
-        outcome = self.turn(
-            Turn::Review {
-                deadline,
-                repair: false,
-            },
-            outcome.evidence,
-        )?;
+        outcome = self.follow_up(outcome, deadline, false)?;
         if repair {
             for attempt in 1..=REPAIR_LIMIT {
                 if !outcome.can_continue()
@@ -174,20 +191,44 @@ impl Ticket {
                     break;
                 }
                 (self.context.changed)();
-                outcome.evidence.begin_review();
-                outcome = self.turn(
-                    Turn::Review {
-                        deadline,
-                        repair: true,
-                    },
-                    outcome.evidence,
-                )?;
+                outcome = self.follow_up(outcome, deadline, true)?;
             }
         }
         Ok(outcome)
     }
 
-    fn turn(&self, turn: Turn<'_>, mut evidence: Evidence) -> Result<Outcome, String> {
+    /// Review or repair a task that has already finished. When that turn
+    /// breaks off, keep the last completed answer and say what is missing.
+    fn follow_up(&self, last: Outcome, deadline: Instant, repair: bool) -> Result<Outcome, String> {
+        let Outcome {
+            text,
+            session,
+            mut evidence,
+        } = last;
+        evidence.begin_review();
+        match self.turn(Turn::Review { deadline, repair }, evidence) {
+            Err(Halt::Unfinished(reason)) if self.check().is_ok() => {
+                self.with_run(|run| {
+                    if !run.cancelled {
+                        run.job.verification = Some(Verification::Unfinished);
+                        run.log(Activity::new(
+                            "error",
+                            "The extra review did not finish.",
+                            Some(reason),
+                        ));
+                    }
+                });
+                Ok(Outcome {
+                    text,
+                    session,
+                    evidence: Evidence::default(),
+                })
+            }
+            result => result.map_err(Halt::reason),
+        }
+    }
+
+    fn turn(&self, turn: Turn<'_>, mut evidence: Evidence) -> Result<Outcome, Halt> {
         self.check()?;
         let (agent, project, autonomy, expected, allow_repair, cmd) = self
             .with_run(|r| {
@@ -205,7 +246,7 @@ impl Ticket {
         if matches!(turn, Turn::Review { .. }) && expected.is_none() {
             return Err("The agent did not provide a session for review.".into());
         }
-        project.check()?;
+        project.check().map_err(Halt::Refused)?;
         self.check()?;
         turn.remaining()?;
         let process = Process::spawn(&mut cmd).map_err(|_| {
@@ -243,7 +284,7 @@ impl Ticket {
                 evidence.incomplete = true;
                 return Ok(());
             };
-            check_edits(&value, agent, &project, &autonomy)?;
+            check_edits(&value, agent, &project, &autonomy).map_err(Halt::Refused)?;
             evidence.observe(agent, &mut value);
             let event = event_for(agent, &value);
             let activity = activity_for(agent, &value, &project.dir);
@@ -263,10 +304,12 @@ impl Ticket {
             {
                 return Err(STOPPED.into());
             }
-            transcript.observe(event, expected.as_deref())
+            transcript
+                .observe(event, expected.as_deref())
+                .map_err(Halt::Refused)
         })?;
         evidence.incomplete |= incomplete;
-        transcript.outcome(expected.as_deref(), failure, evidence)
+        Ok(transcript.outcome(expected.as_deref(), failure, evidence)?)
     }
 
     fn finish(&self, result: Result<Outcome, String>) {
@@ -314,6 +357,7 @@ impl Ticket {
             let alert = keebye_core::task_alerts::alert_line(
                 run.job.state,
                 state,
+                run.job.verification,
                 &keebye_core::task_alerts::spoken_name(run.job.project.as_deref(), &run.job.label),
             );
             run.session = session;
@@ -340,8 +384,8 @@ fn exchange(
     process: Process,
     turn: &Turn<'_>,
     input: impl FnOnce() -> Result<String, String>,
-    mut observe: impl FnMut(&[u8]) -> Result<(), String>,
-) -> Result<(&'static str, bool), String> {
+    mut observe: impl FnMut(&[u8]) -> Result<(), Halt>,
+) -> Result<(&'static str, bool), Halt> {
     enum Pipe {
         Line(Vec<u8>),
         End(std::io::Result<bool>),

@@ -32,7 +32,7 @@ fn main() {
         thread::sleep(Duration::from_secs(30));
         process::exit(2);
     }
-    if scenario == "failure" {
+    if scenario == "failure" || resume && scenario == "review-failure" {
         eprintln!("Authentication required for example-private-address");
         process::exit(1);
     }
@@ -51,7 +51,7 @@ fn main() {
     if scenario == "empty" {
         return;
     }
-    if scenario == "outside" {
+    if scenario == "outside" || resume && scenario == "review-outside" {
         if claude {
             println!(
                 r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Edit","input":{{"file_path":"../outside"}}}}]}}}}"#
@@ -74,6 +74,9 @@ fn main() {
     } else {
         if resume && scenario.starts_with("repair-") {
             let count = fs::read_to_string("visits").unwrap().lines().count();
+            if scenario == "repair-failure" && count >= 3 {
+                process::exit(1);
+            }
             let pass = match scenario.as_str() {
                 "repair-once" => count >= 3,
                 "repair-twice" => count >= 4,
