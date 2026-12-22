@@ -44,9 +44,9 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    the speaker never said (so "what's the capital of france" → "The capital of
    France is Paris." is rejected). Stutters and spoken punctuation do not count
    as dropped. Fillers and what the speaker took back ("thursday no wait
-   friday") may come on top, up to `6 + words / 10` words in all. Joined forms
-   (`parse_config`, `src/config.rs`) and figures for spoken numbers are not
-   counted as new.
+   friday") may come on top, up to `6 + words / 10` words in all, as long as the
+   correction itself stays. Joined forms (`parse_config`, `src/config.rs`) and
+   figures for spoken numbers are not counted as new.
    Additional checks reject changes to recognized negation, command flags and
    quantities, including signs, scales, AM/PM markers, units, rates and
    direction words close to a number. For example, "5 ms" becoming "5 s"

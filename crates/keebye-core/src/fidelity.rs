@@ -138,19 +138,9 @@ pub fn passes(input: &str, output: &str) -> bool {
         return in_tokens.len() == out_tokens.len();
     }
 
-    // Word for word the same, apart from punctuation, contractions, asides
-    // and what the speaker said twice in a row.
+    // The "no" of "thursday no wait friday" negates nothing.
     let words = |text: &str| tokenize(&written(&crate::cleanup::strip_fillers(text)));
     let content = words(input);
-    let spelled = spelled_out(words(&without_asides(input)));
-    let said = without_repeats(spelled.clone());
-    let kept = spelled_out(words(&without_asides(output)));
-    let same =
-        in_tokens == out_tokens || content == words(output) || kept == spelled || kept == said;
-
-    // Two actions can start with the same words but refer to different
-    // objects. Preserve word order across the whole negative instruction.
-    // The "no" of "thursday no wait friday" negates nothing.
     let taken_back = taken_back(
         &content,
         &out_tokens,
@@ -161,6 +151,17 @@ pub fn passes(input: &str, output: &str) -> bool {
         .enumerate()
         .any(|(i, w)| is_negation(w) && !(w == "no" && taken_back.contains(&i)))
         || out_tokens.iter().any(|w| is_negation(w));
+
+    // Word for word the same, apart from punctuation, contractions, asides
+    // and what the speaker said twice in a row.
+    let spelled = spelled_out(words(&without_asides(input, negated)));
+    let said = without_repeats(spelled.clone());
+    let kept = spelled_out(words(&without_asides(output, negated)));
+    let same =
+        in_tokens == out_tokens || content == words(output) || kept == spelled || kept == said;
+
+    // Two actions can start with the same words but refer to different
+    // objects. Preserve word order across the whole negative instruction.
     if !same && (negated || reverses_a_word(&content, &out_tokens)) {
         return false;
     }
@@ -269,51 +270,94 @@ fn reverses_a_word(content: &[String], out_tokens: &[String]) -> bool {
 fn taken_back(said: &[String], kept: &[String], lost: &mut [usize]) -> Vec<usize> {
     let mut back: Vec<usize> = Vec::new();
     for i in 1..said.len() {
-        for (asides, corrects, fills) in [
-            (CORRECTIONS, true, false),
-            (CORRECTIONS_OR_FILLERS, true, true),
-            (FILLERS, false, true),
-        ] {
-            let Some(len) = asides.split(", ").find_map(|aside| {
-                let len = aside.split(' ').count();
-                let found = said[i..].iter().take(len).eq(aside.split(' '));
-                found.then_some(len)
-            }) else {
-                continue;
-            };
-            let end = i + len;
-            // Which "you" is gone can be open. Prefer the one in "you know".
-            for w in i..end {
-                let same = |l: &&mut usize| !back.contains(l) && said[**l] == said[w];
-                if !lost.contains(&w) {
-                    if let Some(other) = lost.iter_mut().find(same) {
-                        *other = w;
-                    }
+        let Some((len, corrects, fills)) = aside(said, i) else {
+            continue;
+        };
+        let end = i + len;
+        // Which "you" is gone can be open. Prefer the one in "you know".
+        for w in i..end {
+            let same = |l: &&mut usize| !back.contains(l) && said[**l] == said[w];
+            if !lost.contains(&w) {
+                if let Some(other) = lost.iter_mut().find(same) {
+                    *other = w;
                 }
             }
-            let is_lost = |w: &usize| lost.contains(w) && !back.contains(w);
-            if !(i..end).all(|w| is_lost(&w)) {
-                continue;
-            }
-            // The mistake is what is gone right before the aside. "Tell him to
-            // wait, no calls" has none, and "I am so sorry" corrects nothing.
-            let start = (0..i).rev().take_while(is_lost).last().unwrap_or(i);
-            let nearby = &said[i.saturating_sub(3)..i];
-            let apology = said[i] == "sorry" && nearby.windows(2).any(|w| w == ["i", "am"]);
-            let corrected = corrects
-                && !apology
-                && said[start..i].iter().any(|w| !listed(UNFINISHED, w))
-                && said[..i - 1].iter().any(|w| kept.contains(w))
-                && (end..said.len()).any(|w| !is_lost(&w));
-            // "The shapes like the shapes" is said again after the filler.
-            let filled = fills && said[end..].starts_with(&said[start..i]);
-            if corrected || filled {
-                back.extend(start..end);
-            }
+        }
+        let is_lost = |w: &usize| lost.contains(w) && !back.contains(w);
+        if !(i..end).all(|w| is_lost(&w)) {
+            continue;
+        }
+        // The mistake is what is gone right before the aside. "Tell him to
+        // wait, no calls" has none, and "I am so sorry" corrects nothing.
+        let start = (0..i).rev().take_while(is_lost).last().unwrap_or(i);
+        let nearby = &said[i.saturating_sub(3)..i];
+        let apology = said[i] == "sorry" && nearby.windows(2).any(|w| w == ["i", "am"]);
+        let corrected = corrects
+            && !apology
+            && said[start..i].iter().any(|w| !listed(UNFINISHED, w))
+            && said[..i - 1].iter().any(|w| kept.contains(w))
+            && (end..said.len()).any(|w| !is_lost(&w));
+        // "The shapes like the shapes" is said again after the filler.
+        let filled = fills && said[end..].starts_with(&said[start..i]);
+        if corrected || filled {
+            back.extend(start..end);
         }
     }
     lost.sort_unstable();
     back
+}
+
+/// The aside that starts at `i`: its length, and whether it can correct or fill.
+fn aside(said: &[String], i: usize) -> Option<(usize, bool, bool)> {
+    [
+        (CORRECTIONS, true, false),
+        (CORRECTIONS_OR_FILLERS, true, true),
+        (FILLERS, false, true),
+    ]
+    .into_iter()
+    .find_map(|(asides, corrects, fills)| {
+        asides.split(", ").find_map(|aside| {
+            let len = aside.split(' ').count();
+            let found = said[i..].iter().take(len).eq(aside.split(' '));
+            found.then_some((len, corrects, fills))
+        })
+    })
+}
+
+/// Whether a correction is gone together with its aside, so "by thursday i mean
+/// friday" is still Thursday or no day at all. The correction goes up to the
+/// first new word: "an maria" in "an anna ich meine an maria".
+fn lost_correction(said: &[String], lost: &[usize]) -> bool {
+    lost.iter().filter(|&&i| i > 0).any(|&i| {
+        let Some((len, true, _)) = aside(said, i) else {
+            return false;
+        };
+        let mut start = i + len;
+        if !(i..start).all(|w| lost.contains(&w)) {
+            return false;
+        }
+        // "I mean actually friday", "i mean well friday".
+        while let Some(word) = said.get(start) {
+            start += match aside(said, start) {
+                Some((len, ..)) => len,
+                None if listed(OPENERS, word) => 1,
+                None => break,
+            };
+        }
+        let said_again = |from: usize| {
+            let pairs = said[from..i].iter().zip(&said[start..]);
+            pairs.take_while(|(before, after)| before == after).count()
+        };
+        let end = start + (0..i).map(said_again).max().unwrap_or(0);
+        let Some(correction) = said.get(start..=end) else {
+            return false;
+        };
+        // Of two equal words the first counts as lost. While the mistake is
+        // still there, it is the one in the correction that went.
+        let mistake_stayed = !lost.contains(&(i - 1));
+        lost.iter()
+            .any(|&l| l == end || (mistake_stayed && correction.contains(&said[l])))
+    })
 }
 
 fn listed(words: &str, word: &str) -> bool {
@@ -329,6 +373,9 @@ fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &st
     let spoken = said.len() - openers;
     let mut lost = lost_words(said, kept);
     let back = taken_back(said, kept, &mut lost);
+    if lost_correction(said, &lost) {
+        return true;
+    }
     lost.retain(|&i| i >= openers && !is_symbol_now(&said[i], output));
     if lost.len() > DROP_BASE_WITH_FILLERS + spoken / DROP_PER_INPUT_WORDS {
         return true;
@@ -398,7 +445,7 @@ fn is_symbol_now(word: &str, output: &str) -> bool {
 /// `text` without the hesitations a cleanup drops from a negative sentence:
 /// "euh", "like" and "you know" between commas, "so" and "well" that open a
 /// sentence. Without the commas they can be the verb of the instruction.
-fn without_asides(text: &str) -> String {
+fn without_asides(text: &str, negated: bool) -> String {
     let mut kept: Vec<&str> = Vec::new();
     let mut words = text.split_whitespace().peekable();
     while let Some(word) = words.next() {
@@ -407,7 +454,9 @@ fn without_asides(text: &str) -> String {
         let pair = words.peek().map(|next| format!("{word} {next}"));
         let aside = |phrase: &str| match phrase.to_lowercase().as_str() {
             "like," | "gen," | "genre," | "tipo," | "you know," => set_off,
-            "so," | "well," | "i mean," => opens,
+            "so," | "well," => opens,
+            // Later on it can also correct: "Thursday. I mean, Friday".
+            "i mean," => kept.is_empty() || (opens && negated),
             phrase => matches!(
                 phrase.trim_end_matches([',', '.', '…']),
                 "äh" | "ähm"
@@ -1891,6 +1940,100 @@ mod tests {
             ),
         ] {
             assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+    }
+
+    #[test]
+    fn a_correction_followed_the_wrong_way_fails() {
+        for (spoken, right, wrong) in [
+            (
+                "send it by thursday i mean friday to the whole team",
+                "Send it by Friday to the whole team.",
+                "Send it by Thursday to the whole team.",
+            ),
+            (
+                "please move the demo to the big room sorry the small room because the projector works",
+                "Please move the demo to the small room because the projector works.",
+                "Please move the demo to the big room because the projector works.",
+            ),
+            (
+                "trimite raportul lui ion adică lui dan până mâine dimineață",
+                "Trimite raportul lui Dan până mâine dimineață.",
+                "Trimite raportul lui Ion până mâine dimineață.",
+            ),
+            (
+                "schick den bericht bitte an anna ich meine an maria bis morgen früh um acht",
+                "Schick den Bericht bitte an Maria bis morgen früh um acht.",
+                "Schick den Bericht bitte an Anna bis morgen früh um acht.",
+            ),
+            (
+                "envoie le rapport à anna je veux dire à marie avant demain matin",
+                "Envoie le rapport à Marie avant demain matin.",
+                "Envoie le rapport à Anna avant demain matin.",
+            ),
+            (
+                "envía el informe a ana quiero decir a maría antes de mañana por la mañana",
+                "Envía el informe a María antes de mañana por la mañana.",
+                "Envía el informe a Ana antes de mañana por la mañana.",
+            ),
+            (
+                "manda il rapporto ad anna cioè a maria entro domani mattina per favore",
+                "Manda il rapporto a Maria entro domani mattina, per favore.",
+                "Manda il rapporto ad Anna entro domani mattina, per favore.",
+            ),
+            (
+                "manda o relatório para a ana quer dizer para a maria até amanhã de manhã",
+                "Manda o relatório para a Maria até amanhã de manhã.",
+                "Manda o relatório para a Ana até amanhã de manhã.",
+            ),
+            // The right name is also said elsewhere.
+            (
+                "send it to anna i mean maria and then tell maria where the keys are",
+                "Send it to Maria and then tell Maria where the keys are.",
+                "Send it to Anna and then tell Maria where the keys are.",
+            ),
+            (
+                "maria called and i will call anna i mean maria tomorrow",
+                "Maria called and I will call Maria tomorrow.",
+                "Maria called and I will call Anna tomorrow.",
+            ),
+            // A filler before the correction.
+            (
+                "we should paint the kitchen i mean you know the bathroom before the guests arrive",
+                "We should paint the bathroom before the guests arrive.",
+                "We should paint the kitchen before the guests arrive.",
+            ),
+            (
+                "we could do it on monday i mean well on tuesday if the weather is good",
+                "We could do it on Tuesday if the weather is good.",
+                "We could do it on Monday if the weather is good.",
+            ),
+            // The recognizer started a sentence with the aside.
+            (
+                "Send it by Thursday. I mean, Friday to the whole team.",
+                "Send it by Friday to the whole team.",
+                "Send it by Thursday to the whole team.",
+            ),
+            // More of the sentence is said again.
+            (
+                "tell him the train leaves at the north exit sorry at the south exit of the station",
+                "Tell him the train leaves at the south exit of the station.",
+                "Tell him the train leaves at the north exit of the station.",
+            ),
+            // Neither version stays.
+            (
+                "please book the train to cluj i mean brașov and the hotel for two nights",
+                "Please book the train to Brașov and the hotel for two nights.",
+                "Please book the train and the hotel for two nights.",
+            ),
+            (
+                "ask tom if it actually works and call me back",
+                "Ask Tom if it works and call me back.",
+                "Ask Tom and call me back.",
+            ),
+        ] {
+            assert!(passes(spoken, right), "{spoken} -> {right}");
+            assert!(!passes(spoken, wrong), "{spoken} -> {wrong}");
         }
     }
 
