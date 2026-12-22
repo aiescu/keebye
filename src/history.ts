@@ -63,7 +63,7 @@ async function copyText(text: string): Promise<void> {
   }
 }
 
-function render(items: Dictation[]): void {
+function render(items: Dictation[], canEdit: boolean): void {
   const fragment = document.createDocumentFragment();
   emptyEl.hidden = items.length > 0;
   for (const d of items) {
@@ -110,7 +110,7 @@ function render(items: Dictation[]): void {
       }
     });
     actions.append(copy);
-    if (d.translated || !d.text.startsWith("[command] ")) actions.append(correctionButton(d.text, d.translated));
+    if (canEdit && (d.translated || !d.text.startsWith("[command] "))) actions.append(correctionButton(d.text, d.translated));
     actions.append(del);
 
     li.append(meta, body, actions);
@@ -128,9 +128,10 @@ async function refresh(): Promise<void> {
     const items = q
       ? await invoke<Dictation[]>("history_search", { query: q })
       : await invoke<Dictation[]>("history_list", { limit: 200, offset: 0 });
+    const canEdit = await sessionReady;
     if (request !== generation) return;
     emptyEl.textContent = q ? "No matching dictations. Try a different word or phrase." : emptyHistory;
-    render(items);
+    render(items, canEdit);
   } catch (e) {
     if (request !== generation) return;
     flash(`Could not load history: ${e}`, true);
@@ -162,10 +163,26 @@ clearEl.addEventListener("click", async () => {
   }
 });
 
+// Subscribe before reading the baseline so an account switch cannot slip
+// between them. A late snapshot loses to a newer session revision.
+async function observeSession(): Promise<boolean> {
+  try {
+    await listen<CorrectionSession>("auth-state-changed", event => syncCorrectionSession(event.payload));
+  } catch {
+    flash("Reopen History to enable editing.", true);
+    return false;
+  }
+  try {
+    syncCorrectionSession(await invoke<CorrectionSession>("auth_get_state"));
+  } catch {
+    // The next account event will conservatively dismiss an unbound draft.
+  }
+  return true;
+}
+const sessionReady = observeSession();
 searchEl.addEventListener("input", () => void refresh());
 
 // Live-refresh when a new dictation is recorded while the window is open.
 void listen("history-updated", () => void refresh());
-void listen<CorrectionSession>("auth-state-changed", event => syncCorrectionSession(event.payload));
 
 void refresh();

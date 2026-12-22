@@ -4,8 +4,13 @@ import { expect, test, vi } from 'vitest';
 import { listen } from '@tauri-apps/api/event';
 import { appName } from '../src/app-name';
 
-const invoke = vi.hoisted(() => vi.fn());
-vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+const { invoke, session } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  session: vi.fn().mockResolvedValue({ authenticated: true, session_revision: 4 }),
+}));
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (cmd: string, ...args: unknown[]) => cmd === 'auth_get_state' ? session() : invoke(cmd, ...args),
+}));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
 test('history labels identify Windows apps and macOS bundles', () => {
@@ -81,9 +86,67 @@ test('History and Search offer copy-only editing for translated tasks and approv
   expect(field.value).toBe(reply.text);
   field.value = 'Private edit';
   const onAuth = vi.mocked(listen).mock.calls.find(([name]) => name === 'auth-state-changed')![1];
+  onAuth({ event: 'auth-state-changed', id: 1, payload: { authenticated: true, session_revision: 4 } });
+  expect(editor()?.value).toBe('Private edit');
   onAuth({ event: 'auth-state-changed', id: 1, payload: { authenticated: false, session_revision: 5 } });
   expect(field.value).toBe('');
   expect(editor()).toBeNull();
   expect(document.querySelector('#list .text')?.textContent).toBe(reply.text);
   expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['history_list', 'history_search']);
+});
+
+test('History waits for the account baseline and ignores an older snapshot after a switch', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  let ready!: (value: { authenticated: boolean; session_revision: number }) => void;
+  session.mockClear().mockReturnValueOnce(new Promise(resolve => { ready = resolve; }));
+  vi.mocked(listen).mockClear();
+  invoke.mockReset().mockResolvedValue([{ id: 22, created_at: 1700000000000, language: 'ro', translated: true,
+    text: 'Notes for today', engine: 'canary', target_bundle: null }]);
+  await import('../src/history');
+  await vi.waitFor(() => expect(session).toHaveBeenCalledOnce());
+  const auth = vi.mocked(listen).mock.calls.find(([name]) => name === 'auth-state-changed')![1];
+  expect(document.querySelector('#list .correct')).toBeNull();
+  const signIn = (session_revision: number) => auth({ event: 'auth-state-changed', id: 1, payload: { authenticated: true, session_revision } });
+  signIn(8);
+  ready({ authenticated: true, session_revision: 7 });
+  await vi.waitFor(() => expect(document.querySelector('#list .correct')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('#list .correct')!.click();
+  const draft = document.querySelector<HTMLTextAreaElement>('#translation-copy')!;
+  draft.value = 'An edit in this session';
+  signIn(8);
+  expect(draft.isConnected).toBe(true);
+  expect(draft.value).toBe('An edit in this session');
+  signIn(9);
+  expect(draft.isConnected).toBe(false);
+  expect(draft.value).toBe('');
+});
+
+test('History keeps local copies available without an account snapshot and clears drafts on the next change', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  session.mockRejectedValueOnce(new Error('not available'));
+  vi.mocked(listen).mockClear();
+  invoke.mockReset().mockResolvedValue([{ id: 21, created_at: 1700000000000, language: 'ro', translated: true,
+    text: 'Notes for today', engine: 'canary', target_bundle: null }]);
+  await import('../src/history');
+  await vi.waitFor(() => expect(document.querySelector('#list .correct')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('#list .correct')!.click();
+  const draft = document.querySelector<HTMLTextAreaElement>('#translation-copy')!;
+  const auth = vi.mocked(listen).mock.calls.find(([name]) => name === 'auth-state-changed')![1];
+  auth({ event: 'auth-state-changed', id: 1, payload: { authenticated: true, session_revision: 10 } });
+  expect(draft.isConnected).toBe(false);
+  expect(draft.value).toBe('');
+});
+
+test('History still allows copying without enabling draft edits if session observation fails', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  vi.mocked(listen).mockRejectedValueOnce(new Error('not available'));
+  invoke.mockReset().mockResolvedValue([{ id: 22, created_at: 1700000000000, language: 'ro', translated: true,
+    text: 'Notes for today', engine: 'canary', target_bundle: null }]);
+  await import('../src/history');
+  await vi.waitFor(() => expect(document.querySelector('#list')?.textContent).toContain('Copy'));
+  expect(document.querySelector('#list .correct')).toBeNull();
+  expect(document.querySelector('#status')?.textContent).toContain('Reopen History');
 });
