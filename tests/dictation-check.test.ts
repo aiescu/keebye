@@ -213,3 +213,11 @@ test("a second problem replaces the first and still clears", async () => {
   events["dictation-availability"]({ payload: { available: true, reason: "ready" } });
   expect(el("check-result").textContent).toBe("Waiting for your shortcut");
 });
+
+test("the dialog opens from its button, so closing it returns focus there", () => {
+  const opener = el("home-test");
+  let focused: Element | null = null;
+  panel.showModal = () => { focused = document.activeElement; panel.open = true; };
+  opener.click();
+  expect(focused).toBe(opener);
+});

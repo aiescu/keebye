@@ -125,8 +125,13 @@ export function wireDictationCheck(settings: () => Settings): void {
       if (panel.open && revision === id) show("Couldn’t check your shortcut. Reopen this test.", "warning");
     });
   }
-  for (const button of document.querySelectorAll("[data-test-dictation]")) {
-    button.addEventListener("click", open);
+  for (const button of document.querySelectorAll<HTMLElement>("[data-test-dictation]")) {
+    button.addEventListener("click", () => {
+      // WebKit does not focus a clicked button, and the dialog gives focus
+      // back to whatever had it: without this, the whole page gets the ring.
+      button.focus({ preventScroll: true });
+      open();
+    });
   }
   clear.addEventListener("click", () => { reset(); field.focus(); });
   done.addEventListener("click", () => panel.close());
