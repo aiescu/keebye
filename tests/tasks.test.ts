@@ -502,7 +502,7 @@ test("queued spoken tasks never overwrite an edited review or start on their own
   await boot(); await composeFromInput();
   el("task-text").value = "A carefully revised request";
   el("task-text").dispatchEvent(new Event("input"));
-  const queue = [draft({ draft_id: "b", task: "Second" }), draft({ draft_id: "c", task: "Third" })];
+  const queue = [draft({ draft_id: "b", task: "Second", translated: true }), draft({ draft_id: "c", task: "Third" })];
   replies.tasks_pending_draft = () => queue.shift() ?? null;
   events["task-draft-ready"]({ payload: null });
   events["task-draft-ready"]({ payload: null });
@@ -513,10 +513,12 @@ test("queued spoken tasks never overwrite an edited review or start on their own
   el("task-discard").click();
   el("task-next").click(); await settle();
   expect(el("task-text").value).toBe("Second");
+  expect(el("task-text").labels?.[0].textContent).toBe("English translation · Check names and numbers");
   expect(el("task-queued").hidden).toBe(false);
   el("task-discard").click();
   el("task-next").click(); await settle();
   expect(el("task-text").value).toBe("Third");
+  expect(el("task-text").labels?.[0].textContent).toBe("Task");
   expect(el("task-queued").hidden).toBe(true);
   expect(calls("tasks_start")).toEqual([]);
 });

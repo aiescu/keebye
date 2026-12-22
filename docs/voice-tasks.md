@@ -43,6 +43,8 @@ Keebye keeps up to eight unsent drafts in memory for 15 minutes. Turning Factory
 5. Check the access level. **Read only** asks the agent to inspect the project. **Edit files** permits local changes. You can narrow a proposed edit to a review. Some changes need a second confirmation. Keebye does not offer a permission to publish, push or create a pull request.
 6. If useful, request one more review. Select **Start task**. You can follow activity, respond to a question and stop a running task in **Tasks**. Stopping cannot undo edits the agent already made.
 
+If you translate a task into English, check the names, numbers and meaning before you start. Keebye keeps the whole translation and uses the agent you selected in Settings. It can suggest the focused terminal’s verified checkout. Otherwise, choose the project yourself. If the translated task names a different agent, correct the wording or make a new draft with that agent selected.
+
 **Easy start** saves a reusable request. Choose a project or leave it open for a suggestion. The resulting task still needs review. Another voice draft waits while you edit the current one.
 
 ### What the extra review means

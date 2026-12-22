@@ -36,6 +36,7 @@ const validProject = (p: Project): boolean => !!p && typeof p.id === "string" &&
 /** The compose response, plus Keebye's own project `hint`. */
 export interface Draft {
   draft_id: string;
+  translated?: boolean;
   project: Project | null;
   project_detail?: string;
   /** Who would do it ("Claude Code", "Codex"). Null: Factory could not
@@ -343,6 +344,7 @@ export function createTasks(apply: Apply) {
     el("task-card-body").hidden = phase === "empty";
 
     const label = draft?.label ?? preset?.label ?? "";
+    el("task-text-label").textContent = draft?.translated ? "English translation · Check names and numbers" : "Task";
     el("task-card-label").textContent = label;
     el("task-card-label").hidden = phase === "empty" || !label;
 
