@@ -506,7 +506,7 @@ test('busy dictation keeps a stable Home layout and suppresses unconfirmed speec
   button.focus();
   busy = true;
   events['dictation-availability'](); await settle();
-  expect(el('home-status').textContent).toBe('Dictation is in progress');
+  expect(el('home-status').textContent).toBe('Dictation is busy');
   expect(el('home-status').dataset.ready).toBe('false');
   expect(button.hidden).toBe(false);
   expect(button.textContent).toContain('Speech settings');

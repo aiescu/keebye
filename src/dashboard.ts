@@ -209,7 +209,7 @@ async function refreshReadiness(): Promise<void> {
     ]);
     if (generation !== readinessGeneration) return;
     const ready = availability.available && model.status === "ready";
-    const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating", shortcut: "Dictation shortcut unavailable", busy: "Dictation is in progress" };
+    const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating", shortcut: "Dictation shortcut unavailable", busy: "Dictation is busy" };
     status.textContent = ready ? "Ready to dictate" : !availability.available ? reasons[availability.reason] ?? "Dictation unavailable"
       : model.model === "cloud" && model.status === "error" ? "Cloud unavailable. Choose an on-device engine."
       : model.status === "downloading" ? "Speech model is downloading" : "Set up your speech model";
