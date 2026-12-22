@@ -18,6 +18,12 @@ From the repository root in PowerShell, run one of these commands.
 
 The script selects the 1.97.1 MSVC toolchain for the build. This matters because the pinned version of `ort-sys` looks for the output directory using that version of Cargo's layout. It installs the locked frontend dependencies, builds the binary, discovers any runtime libraries alongside it and passes those resources to the bundler. Use the script to avoid leaving dependencies out of the installers.
 
+The workspace keeps the app’s debug checks enabled and compiles the
+`llama-cpp-sys-2` build script with its release runtime selection. This
+avoids linking the Visual Studio debug CRT into the development installer.
+The package check inspects the actual executable and opens it from a clean
+extraction directory.
+
 The output includes an NSIS executable and an MSI. Look in the Cargo target directory under `debug\bundle` or `release\bundle`. The script prints the paths and respects `CARGO_TARGET_DIR`. These local installers are unsigned and do not produce signed updater artifacts. Windows may show a SmartScreen warning. Use a disposable machine for installation tests.
 
 For frontend development with hot reload, use a separate development profile. Quit any other running copy before testing global shortcuts or sign-in callbacks.

@@ -1,3 +1,9 @@
 [workspace]
 members = ["src-tauri", "crates/keebye-core"]
 resolver = "2"
+
+# 0.1.151 requests the MSVC debug CRT from its build script when that script
+# has debug assertions. Its C++ library uses Release even for a dev client.
+# Keep the application's own checks on and link one runtime on Windows.
+[profile.dev.package.llama-cpp-sys-2]
+debug-assertions = false
