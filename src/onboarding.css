@@ -560,7 +560,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob:has([data-step="shortcut"]:not([hidden])) {
     --content: 728px;
     .ob-header { height: clamp(72px, 16vh, 142px); }
-    #ob-sky { width: min(91%, 105vh); }
+    #ob-sky { width: 100%; margin-top: 0; top: 56%; }
     .ob-stage { padding-block: 10px; }
     .ob-nav { padding-block: 8px 14px; }
   }
