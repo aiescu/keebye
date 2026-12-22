@@ -49,8 +49,11 @@
 //!
 //! Speech recognition needs authorization (separate from the microphone grant).
 //! [`request_speech_authorization`] fires the system prompt when the status is
-//! still undetermined; until the user grants it, [`AppleSpeechEngine::transcribe`]
-//! returns a clear, non-crashing error surfaced to the UI as `session-error`.
+//! still undetermined. That happens on the first press with this engine, before
+//! the microphone opens, so nobody loses a spoken sentence to the prompt. Until
+//! the user grants it, [`check_before_recording`] and
+//! [`AppleSpeechEngine::transcribe`] return a clear, non-crashing error surfaced
+//! to the UI as `session-error`.
 //! The `NSSpeechRecognitionUsageDescription` key in `Info.plist` is what lets the
 //! prompt appear.
 
@@ -78,6 +81,9 @@ const RECOGNITION_TIMEOUT: Duration = Duration::from_secs(15);
 /// Names the exact System Settings path so the user can self-serve.
 const PERMISSION_HINT: &str = "Speech Recognition permission needed — enable Keebye under \
      System Settings › Privacy & Security › Speech Recognition";
+
+/// Shown while macOS has the permission prompt on the screen.
+const PERMISSION_ASKED: &str = "Allow speech recognition when macOS asks, then dictate again.";
 
 /// Shown when Apple Speech could only work by sending the audio to Apple.
 const NOT_ON_DEVICE: &str = "Apple Speech has no on-device model for your system language. \
@@ -143,10 +149,7 @@ impl AppleSpeechEngine {
     /// `session-error` toast — it never crashes the worker.
     pub fn transcribe(&self, samples_16k_mono: &[i16]) -> Result<String> {
         // Gate on authorization first (also fires the prompt when undetermined).
-        let status = request_speech_authorization();
-        if status != SFSpeechRecognizerAuthorizationStatus::Authorized {
-            return Err(anyhow!("{PERMISSION_HINT}"));
-        }
+        ensure_permitted(request_speech_authorization())?;
 
         if samples_16k_mono.is_empty() {
             return Err(anyhow!("Apple Speech: empty audio buffer"));
@@ -279,9 +282,19 @@ fn refusal(available: bool, on_device: bool) -> Option<&'static str> {
 }
 
 /// Refuse a dictation that could not be recognized on this Mac, before the
-/// microphone opens rather than after the user has spoken.
+/// microphone opens rather than after the user has spoken. The first press with
+/// this engine is therefore also when macOS asks for the permission.
 pub fn check_before_recording() -> Result<()> {
-    AppleSpeechEngine::new(None).map(drop)
+    AppleSpeechEngine::new(None)?;
+    ensure_permitted(request_speech_authorization())
+}
+
+fn ensure_permitted(status: SFSpeechRecognizerAuthorizationStatus) -> Result<()> {
+    match status {
+        SFSpeechRecognizerAuthorizationStatus::Authorized => Ok(()),
+        SFSpeechRecognizerAuthorizationStatus::NotDetermined => Err(anyhow!(PERMISSION_ASKED)),
+        _ => Err(anyhow!(PERMISSION_HINT)),
+    }
 }
 
 /// Return the current Speech Recognition authorization status, firing the system
@@ -329,6 +342,25 @@ mod tests {
                 reason.ends_with(choice),
                 "{available} {on_device}: {reason}"
             );
+        }
+    }
+
+    #[test]
+    fn a_press_without_the_permission_is_refused_before_anyone_speaks() {
+        use SFSpeechRecognizerAuthorizationStatus as Status;
+        assert!(ensure_permitted(Status::Authorized).is_ok());
+        for (status, next_step) in [
+            (
+                Status::NotDetermined,
+                "when macOS asks, then dictate again.",
+            ),
+            (Status::Denied, "System Settings"),
+            (Status::Restricted, "System Settings"),
+        ] {
+            let name = authorization_status_name(status);
+            let refusal = ensure_permitted(status).err();
+            let reason = refusal.unwrap_or_else(|| panic!("{name}: the recording starts"));
+            assert!(reason.to_string().contains(next_step), "{name}: {reason}");
         }
     }
 
