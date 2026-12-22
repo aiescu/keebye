@@ -58,8 +58,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-pub(crate) use utterance::CapturePermit;
-use utterance::{Recognition, Utterance};
+use utterance::Utterance;
+pub(crate) use utterance::{CapturePermit, Recognition};
 
 use keebye_core::admission::Admission;
 use serde::Serialize;
@@ -1124,7 +1124,20 @@ impl Answerer for AppAnswerer {
             InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
         }
         let text = text.trim();
-        let (_, source) = self.utterance.finish(&self.app)?;
+        let (permit, source) = self.utterance.finish(&self.app)?;
+        if source.translated {
+            let history = (history_enabled_at_start
+                && lock_settings(&self.settings).history_enabled)
+                .then_some(source);
+            return if self
+                .desk
+                .stage_review(question, text, history, || permit.active(&self.app))
+            {
+                Ok("Review your English reply in Keebye".into())
+            } else {
+                Err("The question ended. No answer was sent.".into())
+            };
+        }
         let delivered = self.desk.answer(question, text);
         let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
         if !delivered {
@@ -1386,6 +1399,18 @@ impl AppState {
         self.ask.desk()
     }
 
+    pub(crate) fn save_reviewed_answer(&self, source: Recognition, text: &str) {
+        if lock_settings(&self.settings).history_enabled {
+            record_history(
+                &self.app,
+                self.history.as_deref(),
+                text,
+                source,
+                Some(ASK_HISTORY_TARGET.to_string()),
+            );
+        }
+    }
+
     pub(crate) fn end_hotkey_capture(&self, owner: keebye_core::hotkey_capture::CaptureOwner) {
         self.capture_lease.blur(owner, &self.admission);
     }
@@ -1403,6 +1428,7 @@ impl AppState {
         // Invalidate it as well as a press waiting for the worker to start.
         self.capture_generation.fetch_add(1, Ordering::AcqRel);
         self.mic_gate.suspend();
+        self.ask_desk().cancel_review();
         self.show_preview("");
         self.cancel_recording();
     }

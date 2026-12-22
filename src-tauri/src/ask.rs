@@ -120,6 +120,8 @@ use tokio::sync::oneshot;
 
 use crate::local_ipc;
 
+pub(crate) mod review;
+
 /// Application-support subdirectory for this product (mirrors `settings.rs`).
 const APP_DIR: &str = "com.keebye.app";
 /// Discovery file name inside `<app support>/com.keebye.app/integrations/`.
@@ -141,6 +143,8 @@ pub trait Host: Send + Sync + 'static {
     fn secure_input(&self) -> bool;
     /// The waiting question changed: `Some` to show it, `None` when it ended.
     fn show(&self, question: Option<&str>);
+    /// Only the settings window can read the reply. Never include it in events.
+    fn review_changed(&self, _open: bool) {}
     /// Something the user should be told about asking itself (it was just
     /// switched off for the session).
     fn notice(&self, _message: &str) {}
@@ -154,6 +158,7 @@ struct Waiting {
     owner: u64,
     question: String,
     reply: oneshot::Sender<Outcome>,
+    review: Option<review::Review>,
 }
 
 /// How often a timeout that found its question held looks again.
@@ -275,6 +280,7 @@ impl Desk {
                 owner,
                 question,
                 reply,
+                review: None,
             })
             .map_err(|_| Outcome::Busy)?;
         state.limiter.shown(now);
@@ -299,17 +305,23 @@ impl Desk {
         Some(QuestionCard {
             id: state.slot.pending()?.0,
             question: state.slot.peek()?.question.clone(),
+            review: state.slot.peek()?.review.is_some(),
         })
     }
 
     fn set_visible(&self, id: QuestionId, visible: bool) -> bool {
-        self.current().slot.set_visible(id, visible, self.now_ms())
+        let mut state = self.current();
+        if visible && state.slot.peek().is_some_and(|q| q.review.is_some()) {
+            return false;
+        }
+        state.slot.set_visible(id, visible, self.now_ms())
     }
 
     /// A recording that answers `id` has started: `id` does not time out
     /// until [`Desk::release`].
     pub fn hold(&self, id: QuestionId) -> bool {
-        self.current().slot.hold(id)
+        let mut state = self.current();
+        !state.slot.peek().is_some_and(|q| q.review.is_some()) && state.slot.hold(id)
     }
 
     /// The recording that was answering `id` is over.
@@ -328,24 +340,16 @@ impl Desk {
     /// End `id` with `outcome`; false when that question already ended.
     fn end(&self, id: QuestionId, outcome: Option<Outcome>) -> bool {
         let mut state = self.current();
-        let Some(waiting) = state.slot.take(id) else {
+        if state.slot.pending() != Some(id)
+            || (outcome.is_some() && state.slot.peek().is_some_and(|q| q.review.is_some()))
+        {
             return false;
-        };
+        }
         let ending = match outcome {
             Some(Outcome::Answered(_)) => Ending::Answered,
             _ => Ending::Withdrawn,
         };
-        state.limiter.ended(ending, self.now_ms());
-        self.host.show(None);
-        if let Some(outcome) = outcome {
-            // A caller that already hung up is fine: nobody is left to tell.
-            if matches!(outcome, Outcome::Answered(_)) && !self.allowed(waiting.owner) {
-                let _ = waiting.reply.send(Outcome::TurnedOff);
-                return false;
-            }
-            let _ = waiting.reply.send(outcome);
-        }
-        true
+        self.finish_locked(&mut state, outcome, ending)
     }
 
     /// Deliver the dictated answer to `id`'s caller.
@@ -394,6 +398,10 @@ impl Desk {
         if expected.is_some() && state.slot.pending() != expected {
             return false;
         }
+        self.finish_locked(&mut state, Some(outcome), ending)
+    }
+
+    fn finish_locked(&self, state: &mut Asked, outcome: Option<Outcome>, ending: Ending) -> bool {
         let Some(waiting) = state.slot.take_any() else {
             return false;
         };
@@ -402,8 +410,14 @@ impl Desk {
         if muted {
             self.host.notice(ask::MUTED_NOTICE);
         }
-        let _ = waiting.reply.send(outcome);
-        true
+        let Some(outcome) = outcome else {
+            return true;
+        };
+        if matches!(outcome, Outcome::Answered(_)) && !self.allowed(waiting.owner) {
+            let _ = waiting.reply.send(Outcome::TurnedOff);
+            return false;
+        }
+        waiting.reply.send(outcome).is_ok()
     }
 }
 
@@ -907,6 +921,7 @@ fn over_card(cursor: (f64, f64), window: ((f64, f64), (f64, f64)), scale: f64) -
 pub struct QuestionCard {
     id: u64,
     question: String,
+    review: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -948,9 +963,25 @@ impl Host for AppHost {
         // main thread may be inside a command that wants the desk.
         let app = self.app.clone();
         let asking = question.is_some();
+        if !asking {
+            let _ = self
+                .app
+                .emit_to(crate::windows::SETTINGS, review::EVENT, ());
+        }
         let _ = self
             .app
             .run_on_main_thread(move || set_pill_asking(&app, asking));
+    }
+
+    fn review_changed(&self, open: bool) {
+        use tauri::Emitter;
+        let _ = self.app.emit_to(crate::windows::PILL, QUESTION_EVENT, ());
+        let _ = self
+            .app
+            .emit_to(crate::windows::SETTINGS, review::EVENT, ());
+        if open {
+            crate::windows::show_settings_deferred(&self.app);
+        }
     }
 
     fn notice(&self, message: &str) {

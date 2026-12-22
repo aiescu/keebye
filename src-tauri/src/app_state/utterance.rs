@@ -11,7 +11,7 @@ use tauri::Manager;
 pub(super) const CHANGED: &str =
     "Dictation stopped or your sign-in changed. Nothing was sent. Please dictate again.";
 
-pub(super) struct Recognition {
+pub(crate) struct Recognition {
     pub engine: &'static str,
     pub language: String,
     pub translated: bool,

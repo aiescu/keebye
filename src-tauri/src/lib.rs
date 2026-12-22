@@ -205,6 +205,8 @@ pub fn run() {
             model_progress::model_download_status,
             ask::ask_pending,
             ask::ask_visibility,
+            ask::review::ask_review,
+            ask::review::ask_resolve_review,
             ask::ask_dismiss,
             assistant::factory_drafts,
             assistant::factory_discard,

@@ -240,6 +240,14 @@ impl<T> Slot<T> {
         self.pending.as_ref().map(|(_, question)| question)
     }
 
+    /// Edit only the same waiting question, even when a late reply arrives.
+    pub fn get_mut(&mut self, id: QuestionId) -> Option<&mut T> {
+        self.pending
+            .as_mut()
+            .filter(|(current, _)| *current == id)
+            .map(|(_, question)| question)
+    }
+
     /// End the question `id`. `None` when it already ended, including when a
     /// later question has taken its place.
     pub fn take(&mut self, id: QuestionId) -> Option<T> {
