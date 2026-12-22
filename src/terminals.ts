@@ -5,7 +5,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { calls, type Agents } from "./terminal-calls";
-import { describe, el, keys, make, popover, showDialog, symbol, wireDialog, write } from "./terminal-dom";
+import { describe, el, hover, keys, make, popover, showDialog, symbol, wireDialog, write } from "./terminal-dom";
 import { gridFor, layoutChoices, MOST, neighbour, roomFor, visibleRange, type Direction, type Place } from "./terminal-layout";
 import { installed, usual, wireNewSheet, type Offer, type Wish } from "./terminal-new";
 import { agentIcon, Pane, type PaneOwner } from "./terminal-pane";
@@ -16,6 +16,7 @@ import { inTurn, type Output } from "./terminal-view";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 import { preventHeldActivation } from "./activation";
+import { wireHover } from "./hover";
 
 const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* Asked again next time. */ } };
@@ -39,6 +40,9 @@ const offered = (): Offer => offer ?? { agents: nobody, projects: [] };
 /** A phone-sized window shows one terminal whatever was chosen. */
 const atOnce = () => Math.min(shown || MOST, roomFor(window.innerWidth, window.innerHeight));
 
+/** Said once. After that a click on a link is only a click. */
+let hinted = false;
+
 // --- What the panes ask of the window ----------------------------------------
 
 const tellFocus = inTurn<string | null>(id => calls.focus(id), (_, last) => last);
@@ -52,6 +56,10 @@ const owner: PaneOwner = {
   close: pane => void close(pane),
   restart: pane => void restart(pane),
   openLink(url) { void openUrl(url).catch(() => notice("Could not open the link.")); },
+  hintLink() {
+    if (!hinted) notice(`To open a link, hold ${isWindows() ? "Ctrl" : "⌘"} and click it.`, true);
+    hinted = true;
+  },
   failed(error) { notice(uiError(error)); },
 };
 
@@ -220,7 +228,7 @@ function drawBar(): void {
   el("send-open").hidden = panes.filter(pane => pane.agent !== "shell").length < 2;
   const full = panes.length >= MOST;
   el<HTMLButtonElement>("new-open").disabled = full;
-  el("new-open").dataset.tip = full ? `${MOST} terminals are open, which is the most at once` : `Open Claude Code, Codex or a shell (${keys("T")})`;
+  hover(el("new-open"), full ? `${MOST} terminals are open, which is the most at once` : `Open Claude Code, Codex or a shell (${keys("T")})`);
   drawEmpty();
 }
 
@@ -382,14 +390,14 @@ function openMenu(pane: Pane, anchor: HTMLElement): void {
     if (terminal.project && !project) return sheet.show({ agent: terminal.agent, folder: terminal.project, access: terminal.access, prompt: "" });
     void openOne({ agent: terminal.agent, project: project?.id ?? "", projectName: terminal.projectName, access: terminal.access, prompt: "", plan: NO_PLAN });
   });
-  again.dataset.tip = "Same agent, project and access";
+  hover(again, "Same agent, project and access");
   (again as HTMLButtonElement).disabled = panes.length >= MOST;
   // Off unless asked for: it makes every line of output slower, and a page cannot tell whether a screen reader runs.
   const reads = recall(READER) === "on";
-  add("Read output to a screen reader", () => {
+  hover(add("Read output to a screen reader", () => {
     remember(READER, reads ? "off" : "on");
     for (const each of panes) each.view.setScreenReader(!reads);
-  }, reads).dataset.tip = "For all terminals. Makes long output a little slower.";
+  }, reads), "For all terminals. Makes long output a little slower.");
   menu.append(items, make("p", "menu-path", terminal.project || "Your home folder"));
   menu.addEventListener("keydown", event => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -554,6 +562,7 @@ el("empty-more").onclick = () => void emptyMore();
 el("term-notice-close").onclick = () => { el("term-notice").hidden = true; };
 write(el("empty-waiting"), "Waiting until " + clock(new Date(2026, 0, 1, 3, 45).getTime(), new Date(2026, 0, 1).getTime()));
 wireWindow();
+wireHover();
 
 async function start(): Promise<void> {
   // Listen before the first list, so nothing falls between them.

@@ -2,7 +2,7 @@
 // one, and the panel that shows what the mode does and did.
 
 import { calls } from "./terminal-calls";
-import { make, popover, textButton, write } from "./terminal-dom";
+import { hover, make, popover, textButton, write } from "./terminal-dom";
 import type { Pane } from "./terminal-pane";
 import { AGENTS, clock, logWords, placeName, planWords, stopWords, type Agent, type Plan, type Terminal } from "./terminal-state";
 
@@ -125,7 +125,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
   now.append(nowText, go);
   if (owner.other) {
     const other = textButton("Continue with " + AGENTS[owner.other], "pill-button");
-    other.dataset.tip = "Opens a new terminal for you to check and start";
+    hover(other, "Opens a new terminal for you to check and start");
     other.onclick = () => owner.handOver(pane);
     now.append(other);
   }

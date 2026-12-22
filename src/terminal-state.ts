@@ -138,6 +138,25 @@ export function planWords(plan: Plan): string {
 export const handover = (prompt: string | null): string =>
   (prompt ? prompt.trim() + "\n\n" : "") + "Another agent worked on this in the same folder until it reached its usage limit. Look at the current state first, then go on from there.";
 
+/** The same in a few words, for the button that opens autonomous mode. */
+export function planHint(plan: Plan): string {
+  if (!planned(plan)) return "Autonomous mode is off. Click to let the agent keep going by itself.";
+  const parts = [plan.keepGoing ? "continues after a usage limit" : "", plan.repeat ? "sends the prompt again" : ""];
+  return "Autonomous mode is on. Keebye " + parts.filter(Boolean).join(" and ") + ".";
+}
+
+/** What a pane's chip means. */
+export const STATUS_HINT: Record<Status | "starting", string> = {
+  starting: "The program is starting.",
+  ready: "The agent waits for a prompt.",
+  working: "The agent is working.",
+  finished: "The agent has finished and waits for your next prompt.",
+  needs: "The agent has a question. Answer it here, in its terminal.",
+  waiting: "At the usage limit. Click to continue now or with the other agent.",
+  stopped: "Autonomous mode has stopped. Click to see why.",
+  ended: "The program has ended.",
+};
+
 /** One line of the record of what autonomous mode did. */
 export function logWords(entry: LogEntry, now: number): string {
   switch (entry.what) {

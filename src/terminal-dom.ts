@@ -17,17 +17,23 @@ export function symbol(name: string): HTMLSpanElement {
   return icon;
 }
 
-/** What a control is called, and the longer text that appears when one points at it. */
-export function describe(node: HTMLElement, label: string, tip = label): void {
-  if (node.getAttribute("aria-label") !== label) node.setAttribute("aria-label", label);
-  if (node.dataset.tip !== tip) node.dataset.tip = tip;
+/** The text that appears when one points at `node` (hover.ts). A long path keeps its end, which tells folders apart. */
+export function hover(node: HTMLElement, text: string): void {
+  const short = text.length <= 90 ? text : /^(\/|\w:\\)/.test(text) ? "…" + text.slice(-89) : text.slice(0, 89) + "…";
+  if (node.dataset.hover !== short) node.dataset.hover = short;
 }
 
-export function iconButton(name: string, label: string, tip = label): HTMLButtonElement {
+/** What a control is called, and what its hover text says. */
+export function describe(node: HTMLElement, label: string, text = label): void {
+  if (node.getAttribute("aria-label") !== label) node.setAttribute("aria-label", label);
+  hover(node, text);
+}
+
+export function iconButton(name: string, label: string, text = label): HTMLButtonElement {
   const button = make("button", "icon-button");
   button.type = "button";
   button.append(symbol(name));
-  describe(button, label, tip);
+  describe(button, label, text);
   return button;
 }
 

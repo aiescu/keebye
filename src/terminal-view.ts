@@ -116,8 +116,8 @@ export interface ViewOptions {
   onResize: (size: { cols: number; rows: number }) => void;
   /** A link was opened on purpose, with Cmd or Ctrl held. */
   onLink: (url: string) => void;
-  /** The pointer is over a link, or has left it. */
-  onLinkHover: (over: boolean) => void;
+  /** A link was clicked without that key. */
+  onLinkPress: () => void;
   /** So much output came at once that some was skipped. Attach again to catch up. */
   onSkipped: () => void;
 }
@@ -137,9 +137,9 @@ export class TerminalView {
     this.host.className = "term-host";
     parent.append(this.host);
     const open = (event: MouseEvent, url: string) => {
-      if ((isWindows() ? event.ctrlKey : event.metaKey) && /^https?:\/\//i.test(url)) options.onLink(url);
+      if (!/^https?:\/\//i.test(url)) return;
+      if (isWindows() ? event.ctrlKey : event.metaKey) options.onLink(url); else options.onLinkPress();
     };
-    const over = { hover: () => options.onLinkHover(true), leave: () => options.onLinkHover(false) };
     this.term = new Terminal({
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || "monospace",
       fontSize: options.fontSize,
@@ -152,11 +152,11 @@ export class TerminalView {
       minimumContrastRatio: 4.5,
       screenReaderMode: options.screenReader,
       theme: terminalTheme(),
-      linkHandler: { activate: open, ...over },
+      linkHandler: { activate: open },
       ...(isWindows() ? { windowsPty: { backend: "conpty" as const } } : {}),
     });
     this.term.loadAddon(this.fitter);
-    this.term.loadAddon(new WebLinksAddon(open, over));
+    this.term.loadAddon(new WebLinksAddon(open));
     this.term.attachCustomKeyEventHandler(event => this.passKey(event));
     this.term.onData(data => { if (!this.replaying) options.onInput(data); });
     this.term.open(this.host);

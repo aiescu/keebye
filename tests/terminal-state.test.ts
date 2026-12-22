@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { gridFor, layoutChoices, neighbour, roomFor, visibleRange } from "../src/terminal-layout";
-import { Activity, NO_PLAN, clock, handover, logWords, plainTitle, planWords, refusal, statusLabel, statusOf, stopWords, summary, type Phase, type Terminal } from "../src/terminal-state";
+import { Activity, NO_PLAN, clock, handover, logWords, plainTitle, planHint, planWords, refusal, statusLabel, STATUS_HINT, statusOf, stopWords, summary, type Phase, type Terminal } from "../src/terminal-state";
 
 const now = new Date(2026, 11, 22, 23, 30).getTime();
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
@@ -133,6 +133,11 @@ test("a finished agent that draws its screen again is still finished", () => {
   expect(activity.at(now + 400)).toBe("finished");
   for (let i = 0; i < 5; i++) activity.output(now + 1000 + i * 500);
   expect(activity.at(now + 3200)).toBe("working");
+});
+
+test("every hover text is short enough to read in passing", () => {
+  const repeat = { prompt: "x", times: 9 };
+  for (const text of [...Object.values(STATUS_HINT), planHint(NO_PLAN), planHint({ keepGoing: true, repeat }), planHint({ keepGoing: false, repeat })]) expect(text.length, text).toBeLessThanOrEqual(90);
 });
 
 test("a hand-over keeps the prompt and says where to look first", () => {

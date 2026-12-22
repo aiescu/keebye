@@ -9,7 +9,7 @@
    the three that programs put behind text: black by night, the whites by day.
    xterm lifts those when they are text (minimumContrastRatio). */
 :root {
-  --term-bg: var(--window); --term-ink: #e6ecf6; --term-cursor: var(--accent); --term-selection: #5d92d266;
+  --term-bg: var(--field); --term-ink: var(--ink); --term-cursor: var(--accent); --term-selection: #5d92d266;
   --term-slider: #9db4d638; --term-slider-hover: #9db4d670;
   --term-black: #1f2939; --term-red: #ff8f87; --term-green: #7fdca0; --term-yellow: #ffd08a;
   --term-blue: #8ab8ff; --term-magenta: #d3a6ff; --term-cyan: #6ae2e0; --term-white: #d5deee;
@@ -19,7 +19,7 @@
 }
 @media (prefers-color-scheme: light) {
   :root {
-    --term-bg: var(--card); --term-ink: #17233b; --term-selection: #3d74cf47;
+    --term-selection: #3d74cf47;
     --term-slider: #31497540; --term-slider-hover: #31497580;
     --term-black: #17233b; --term-red: #b3262f; --term-green: #0a7044; --term-yellow: #8a5200;
     --term-blue: #1f54b5; --term-magenta: #7d3fb8; --term-cyan: #096f7e; --term-white: #e6ebf5;
@@ -68,7 +68,7 @@ button.term-tab:focus-visible { outline-offset: -2px; }
 
 /* --- Panes -------------------------------------------------------------------- */
 .term-grid { flex: 1; min-height: 0; display: grid; gap: 6px; padding: 0 6px 6px; }
-.pane { position: relative; container-type: inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-radius: 10px; background: var(--term-bg); box-shadow: 0 0 0 1px var(--hairline); }
+.pane { position: relative; container-type: inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-radius: 10px; background: var(--term-bg); box-shadow: 0 0 0 1px var(--edge); }
 /* One frame, on top of everything in the pane: blue has the keyboard, amber needs an answer.
    Amber comes in once, softly, and then stands still. Blue is there at once, like every focus. */
 .pane::after { content: ''; position: absolute; inset: 0; z-index: 3; border: 2px solid var(--frame, transparent); border-radius: inherit; opacity: 0; pointer-events: none; }
@@ -130,7 +130,7 @@ button.pane-spare:hover:not(:disabled) { border-color: var(--faint); background:
 
 /* --- Nothing open yet ------------------------------------------------------------ */
 .term-empty { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 6px; padding: 0 6px 6px; }
-.empty-start, .empty-notes li { border-radius: 10px; background: var(--term-bg); box-shadow: 0 0 0 1px var(--hairline); }
+.empty-start, .empty-notes li { border-radius: 10px; background: var(--term-bg); box-shadow: 0 0 0 1px var(--edge); }
 .empty-start { display: flex; flex-direction: column; padding: clamp(20px, 5vw, 64px); overflow: auto; }
 .empty-start h2 { max-width: 13ch; margin: auto 0 12px; font-size: clamp(26px, 3.6vw, 44px); font-weight: 700; line-height: 1.06; letter-spacing: -.035em; text-wrap: balance; }
 .empty-start p { max-width: 46ch; margin: 0 0 24px; color: var(--muted); font-size: 15px; line-height: 1.55; }
@@ -169,6 +169,7 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .term-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .term-dialog-actions .primary { min-height: 36px; }
 .term-dialog-actions .quiet { min-height: 36px; padding-inline: 14px; }
+.term-dialog-body, .new-field { grid-template-columns: minmax(0, 1fr); }
 .new-field { display: grid; }
 
 .new-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 8px; }

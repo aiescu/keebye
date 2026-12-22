@@ -21,7 +21,7 @@ let observe: () => void;
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 const windows = () => vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
 function view(more: Partial<ViewOptions> = {}) {
-  const options = { fontSize: 13, screenReader: false, onInput: vi.fn(), onResize: vi.fn(), onLink: vi.fn(), onLinkHover: vi.fn(), onSkipped: vi.fn(), ...more };
+  const options = { fontSize: 13, screenReader: false, onInput: vi.fn(), onResize: vi.fn(), onLink: vi.fn(), onLinkPress: vi.fn(), onSkipped: vi.fn(), ...more };
   const made = new TerminalView(document.body, options);
   Object.defineProperties(made.host, { clientWidth: { value: 800 }, clientHeight: { value: 400 } });
   return { view: made, term: xterm.made[xterm.made.length - 1], options };
@@ -144,6 +144,7 @@ test("a link opens only with Cmd held, and only on the web", () => {
   xterm.links!({ metaKey: true }, "file:///etc/passwd");
   xterm.links!({ metaKey: true }, "javascript:alert(1)");
   expect(options.onLink).not.toHaveBeenCalled();
+  expect(options.onLinkPress).toHaveBeenCalledTimes(1);
   xterm.links!({ metaKey: true }, "https://keebye.com");
   expect(options.onLink).toHaveBeenCalledWith("https://keebye.com");
 });

@@ -390,6 +390,7 @@ test("every control has a name and a longer text to point at", async () => {
   await start();
   for (const control of all("button").filter(b => !b.closest("[hidden]"))) {
     expect(control.getAttribute("aria-label") || control.textContent!.trim(), control.outerHTML).toBeTruthy();
-    if (!control.textContent!.trim()) expect(control.dataset.tip, control.outerHTML).toBeTruthy();
+    if (!control.textContent!.trim()) expect(control.dataset.hover, control.outerHTML).toBeTruthy();
+    expect((control.dataset.hover ?? "").length).toBeLessThanOrEqual(90);
   }
 });

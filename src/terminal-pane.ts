@@ -3,11 +3,10 @@
 
 import { appIcon, terminalIcon } from "./app-icons";
 import { calls, type Size } from "./terminal-calls";
-import { iconButton, keys, make, describe, textButton, write } from "./terminal-dom";
-import { Activity, AGENTS, placeName, plainTitle, planned, planWords, statusLabel, statusOf, type Agent, type Status, type Terminal } from "./terminal-state";
+import { describe, hover, iconButton, keys, make, textButton, write } from "./terminal-dom";
+import { Activity, AGENTS, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, type Agent, type Status, type Terminal } from "./terminal-state";
 import { inTurn, OutputOrder, TerminalView } from "./terminal-view";
 import type { Place } from "./terminal-layout";
-import { isWindows } from "./platform";
 
 export interface PaneOwner {
   /** Something in the pane has the focus. */
@@ -20,6 +19,8 @@ export interface PaneOwner {
   close(pane: Pane): void;
   restart(pane: Pane): void;
   openLink(url: string): void;
+  /** A link was clicked without the key that opens it. */
+  hintLink(): void;
   failed(error: unknown): void;
 }
 
@@ -62,7 +63,7 @@ export class Pane {
       onInput: data => { this.activity.typed(Date.now()); this.input(data); },
       onResize: size => this.resize(size),
       onLink: url => owner.openLink(url),
-      onLinkHover: over => this.hintLink(over),
+      onLinkPress: () => owner.hintLink(),
       onSkipped: () => void this.attach(false),
     });
     this.order = new OutputOrder(data => { this.activity.output(Date.now()); this.view.write(data); }, () => void this.attach(false));
@@ -141,13 +142,15 @@ export class Pane {
     const label = terminal ? statusLabel(terminal, this.status as Status, now) : "Starting";
     write(this.chip, label);
     this.chip.hidden = !label;
+    hover(this.chip, STATUS_HINT[this.status]);
     if (terminal) {
       write(this.name, placeName(terminal));
       write(this.title, plainTitle(terminal.title) || AGENTS[terminal.agent]);
-      this.name.dataset.tip = terminal.project || "Your home folder";
+      hover(this.name, terminal.project || "Your home folder");
+      hover(this.title, this.title.textContent!);
       const on = planned(terminal.plan);
       this.planButton.toggleAttribute("data-on", on);
-      describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), "Autonomous mode. " + planWords(terminal.plan));
+      describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), planHint(terminal.plan));
     }
     const label2 = [AGENTS[this.agent] + " in " + this.name.textContent, label].filter(Boolean).join(", ");
     if (this.root.getAttribute("aria-label") !== label2) this.root.setAttribute("aria-label", label2);
@@ -190,15 +193,11 @@ export class Pane {
     const bar = this.ended = make("div", "pane-ended");
     const code = this.terminal!.exitCode;
     const again = textButton("Start again", "pill-button"), remove = textButton("Remove");
-    again.dataset.tip = "Start the same program in the same folder";
+    hover(again, "Start the same program in the same folder");
     again.onclick = () => this.owner.restart(this);
     remove.onclick = () => this.owner.close(this);
     bar.append(make("p", "", AGENTS[this.agent] + " has ended" + (code ? ` with code ${code}.` : ".")), again, remove);
     this.root.append(bar);
-  }
-
-  private hintLink(over: boolean): void {
-    this.view.host.title = over ? `Hold ${isWindows() ? "Ctrl" : "⌘"} and click to open the link` : "";
   }
 
   dispose(): void {
