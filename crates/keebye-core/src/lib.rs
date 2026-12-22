@@ -18,6 +18,7 @@ pub mod mic_idle;
 pub mod polish_prompt;
 pub mod ring;
 pub mod script;
+pub mod search;
 pub mod segment;
 pub mod session;
 pub mod snippets;

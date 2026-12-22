@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use keebye_core::metrics::DictationMetrics;
+use keebye_core::search::folded;
 use rusqlite::Connection;
 
 /// Retention window: rows older than this are pruned (30 days).
@@ -218,19 +219,24 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Substring (LIKE) search over the transcript text, newest first.
-    pub fn search(&self, query: &str, limit: i64) -> Result<Vec<Dictation>> {
+    /// Substring search over the transcript text, newest first. Letter case does
+    /// not matter in any language; SQLite's LIKE ignores it for English only.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Dictation>> {
+        let query = folded(query);
         let conn = self.lock();
-        let like = format!("%{}%", escape_like(query));
         let mut stmt = conn.prepare(
             "SELECT id, created_at, text, engine, language, translated, target_bundle, char_count
-             FROM dictations WHERE created_at >= ?3 AND text LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC, id DESC LIMIT ?2",
+             FROM dictations WHERE created_at >= ?1 ORDER BY created_at DESC, id DESC",
         )?;
-        let rows = stmt.query_map(
-            rusqlite::params![like, limit, now_ms() - RETENTION_MS],
-            row_to_dictation,
-        )?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut rows = stmt.query([now_ms() - RETENTION_MS])?;
+        let mut found = Vec::new();
+        while found.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            if folded(row.get_ref(2)?.as_str()?).contains(&query) {
+                found.push(row_to_dictation(row)?);
+            }
+        }
+        Ok(found)
     }
 
     /// The most recent dictation, if any (backs "recover last").
@@ -280,14 +286,6 @@ fn row_to_dictation(row: &rusqlite::Row<'_>) -> rusqlite::Result<Dictation> {
         target_bundle: row.get(6)?,
         char_count: row.get(7)?,
     })
-}
-
-/// Escape LIKE wildcards in a user query so `%`/`_`/`\` are matched literally.
-fn escape_like(query: &str) -> String {
-    query
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 /// Key a SQLCipher connection. The 64-hex key from [`crate::db_key`] is applied
@@ -510,7 +508,41 @@ mod tests {
         assert_eq!(db.search("list", 10).unwrap().len(), 1);
         // A literal '%' must not act as a wildcard matching everything.
         assert_eq!(db.search("100%", 10).unwrap().len(), 1);
+        assert_eq!(db.search("%", 10).unwrap().len(), 1);
+        assert_eq!(db.search("_", 10).unwrap().len(), 0);
+        assert_eq!(db.search("\\", 10).unwrap().len(), 0);
         assert_eq!(db.search("nonexistent", 10).unwrap().len(), 0);
+        // Newest first, and no more than asked for.
+        let newest = db.search("e", 2).unwrap();
+        assert_eq!(newest.len(), 2);
+        assert_eq!(newest[0].text, "100% done");
+    }
+
+    #[test]
+    fn search_ignores_case_in_every_language() {
+        let db = mem_db();
+        for (text, queries) in [
+            ("Привет, встреча завтра.", ["привет", "ПРИВЕТ", "ЗАВТРА"]),
+            ("Über die Rechnung sprechen.", ["über", "ÜBER", "rechnung"]),
+            (
+                "Știu că Ședința începe la nouă.",
+                ["știu", "ședința", "ÎNCEPE"],
+            ),
+            ("Αύριο στο γραφείο.", ["αύριο", "ΑΎΡΙΟ", "ΓΡΑΦΕΊΟ"]),
+            ("Élodie a payé la facture.", ["élodie", "PAYÉ", "Facture"]),
+            (
+                "Send the INVOICE today.",
+                ["invoice", "Invoice", "send THE"],
+            ),
+        ] {
+            db.record(&sample(text)).unwrap();
+            for query in queries {
+                let found = db.search(query, 10).unwrap();
+                assert_eq!(found.len(), 1, "{query}");
+                assert_eq!(found[0].text, text, "{query}");
+            }
+        }
+        assert!(db.search("übermorgen", 10).unwrap().is_empty());
     }
 
     #[test]

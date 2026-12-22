@@ -1925,8 +1925,9 @@ pub fn history_stats(state: tauri::State<'_, AppState>) -> Result<db::HistorySta
 }
 
 /// Substring search over saved dictations, newest first (clamped to 500).
+/// Async to stay off the main thread: a very full month takes a moment to read.
 #[tauri::command]
-pub fn history_search(
+pub async fn history_search(
     state: tauri::State<'_, AppState>,
     query: String,
 ) -> Result<Vec<db::Dictation>, String> {
