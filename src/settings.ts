@@ -1588,6 +1588,13 @@ function wireBehavior(): void {
     void apply((s) => (s.restore_clipboard = value));
   });
 
+  if (isWindows()) {
+    // Keebye can tell what runs in a terminal there only when it opened it.
+    document.getElementById("terminal-mode-hint")!.textContent =
+      "In a terminal you open in Keebye, turns what you say into commands and never presses Enter.";
+    document.getElementById("voice-commands-hint")!.textContent =
+      "In a terminal you open in Keebye, say only “send” to press Enter, which runs the command at a shell prompt, or “approve”, “deny” or “stop” to press the matching key in Claude Code or Codex.";
+  }
   const terminalMode = document.getElementById(
     "terminal-mode",
   ) as HTMLInputElement | null;

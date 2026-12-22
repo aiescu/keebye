@@ -1487,11 +1487,12 @@ test("How to talk to Factory shows the gesture keys, and the voice-command words
   expect(el("talk-help-keys").querySelectorAll("kbd")).toHaveLength(2);
 });
 
-test("How to talk to Factory leaves out voice commands on Windows, even when they were saved as on", async () => {
+test("How to talk to Factory names voice commands on Windows once they are on, with its own key", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   await boot({ voice_commands: true } as Partial<Settings>);
-  expect(el("talk-help-commands").hidden).toBe(true);
-  await apply(next => { next.factory_target = false; });
+  expect(el("talk-help-commands").hidden).toBe(false);
+  expect(el("talk-help-commands").textContent).toContain("A Factory draft never presses Enter.");
+  await apply(next => { next.voice_commands = false; });
   expect(el("talk-help-commands").hidden).toBe(true);
 });
 

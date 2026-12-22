@@ -522,7 +522,7 @@ export function createTasks(apply: Apply) {
         : !settings.factory_target ? "Turn on Factory, then use your shortcut to describe the task."
         : "Type a task above. Speaking one needs a preset shortcut.");
     }
-    el("talk-help-commands").hidden = isWindows() || !(settings.voice_commands ?? false);
+    el("talk-help-commands").hidden = !(settings.voice_commands ?? false);
   }
 
   // --- Works with -----------------------------------------------------------
@@ -1444,6 +1444,7 @@ export function createTasks(apply: Apply) {
   }
 
   function wire(): void {
+    if (isWindows()) el("talk-help-commands").lastElementChild!.textContent = "Voice commands apply only during regular dictation. A Factory draft never presses Enter.";
     el("task-compose").addEventListener("click", () => void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"));
     el("task-input").addEventListener("keydown", event => {
       if (deliberateReturn(event) && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"); }

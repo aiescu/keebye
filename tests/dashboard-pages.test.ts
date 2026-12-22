@@ -550,31 +550,43 @@ test("Integrations shows one category at a time from its own list", async () => 
   expect([...document.querySelectorAll("#int-targets .int-row img")].map(node => node.getAttribute("src")?.split("/").pop())).toEqual(["terminal.png", "iterm.png", "claude-code.png", "codex.png"]);
 });
 
-test.each(["free", "pro"] as const)("Windows neither offers nor sells the terminal features that need a Mac (%s)", async plan => {
+test.each(["free", "pro"] as const)("Windows offers the terminal switches for Keebye's own terminals and nothing that needs a Mac (%s)", async plan => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
-  // All three could be changed before the page stopped offering them.
   Object.assign(backend, { terminal_mode: true, voice_commands: true, recognition_hints: false });
   replies.auth_get_state = () => auth(plan, plan === "free" ? FREE : PRO);
   replies.supported_targets = () => ({ terminals: ["Windows Terminal", "Command Prompt", "PowerShell"], agents: ["claude", "codex"] });
   await boot(); el("tab-integrations").click(); await settle();
   expect(el("status").textContent).toBe("");
   for (const id of ["panel-integrations", "upgrade-card", "panel-account", "panel-settings"]) {
-    expect(el(id).textContent, id).not.toMatch(/terminal mode|voice commands|project names/i);
+    expect(el(id).textContent, id).not.toMatch(/project names|Where it works|\bReturn\b/i);
   }
-  expect(el("talk-help-commands").hidden).toBe(true);
+  expect(el("talk-help-commands").hidden).toBe(false);
   const cats = [...document.querySelectorAll<HTMLButtonElement>(".int-cat")];
-  expect(cats.map(cat => cat.textContent!.trim())).toEqual(["Factory", "Agent tools", "Developer"]);
+  expect(cats.map(cat => cat.textContent!.trim())).toEqual(["Factory", "Terminal mode", "Agent tools", "Developer"]);
   expect([...document.querySelectorAll("#upgrade-card li")].map(item => item.textContent)).toEqual(["Coding tasks with Claude Code or Codex", "Agent voice tools", "Canary speech and local AI polish"]);
   expect(el("plan-extra").nextElementSibling!.textContent).toMatch(/^Coding tasks with Claude Code or Codex, agent voice tools, Canary /);
   expect(el("plan-base").nextElementSibling!.textContent).toContain("quota. Parakeet models, dictionary");
   el("tab-home").click();
-  for (const query of ["terminal mode", "voice commands", "project names", "PowerShell"]) {
+  for (const query of ["project names", "PowerShell"]) {
     findSetting(query);
     expect(el("search-results").textContent, query).toBe("No setting by that name.");
     expect(el("panel-integrations").hidden, query).toBe(true);
   }
-  // Ask by voice works on Windows, and saving it keeps the hidden choices.
   cats[1].click();
+  for (const id of ["terminal-mode", "voice-commands"]) {
+    const row = el(id).closest<HTMLElement>(".int-row")!, hint = el(`${id}-hint`).textContent!;
+    expect(row.dataset.locked, id).toBe(String(plan === "free"));
+    expect(hint).toMatch(/^In a terminal you open in Keebye, /); expect(hint.match(/[.!?](\s|$)/g), id).toHaveLength(1);
+  }
+  expect(document.getElementById("int-targets")).toBeNull();
+  if (plan === "pro") {
+    el("terminal-mode").click(); await settle(); expect(backend.terminal_mode).toBe(false);
+    el("terminal-mode").click(); await settle();
+    el("voice-commands").click(); await settle(); expect(backend.voice_commands).toBe(false);
+    el("voice-commands").click(); await settle();
+  }
+  // Ask by voice works on Windows, and saving it keeps the other choices.
+  cats[2].click();
   expect(el("int-agents").hidden).toBe(false);
   expect(el("agents-can-ask").closest<HTMLElement>(".int-row")!.dataset.locked).toBe(String(plan === "free"));
   el("agents-can-ask").click(); await settle();
@@ -585,8 +597,8 @@ test.each(["free", "pro"] as const)("Windows neither offers nor sells the termin
 test("Windows never names a place or a key that only a Mac has", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   await boot();
-  // Two lines for the Mac stay in the page, always hidden.
-  for (const id of ["home-paste-hint", "talk-help-commands"]) { expect(el(id).hidden, id).toBe(true); el(id).remove(); }
+  // A line for the Mac stays in the page, always hidden.
+  expect(el("home-paste-hint").hidden).toBe(true); el("home-paste-hint").remove();
   expect(document.body.textContent).not.toMatch(/System Settings|[Mm]enu bar|Accessibility|\bReturn\b|Finder|[⌘⌥⌃]|[Kk]eychain|macOS/);
   expect(el("autostart-hint").textContent).toBe("Starts Keebye in the notification area when you log in.");
   expect(el("history-encrypted-hint").textContent).toBe("Encrypts saved history with a key in Windows Credential Manager; a change applies after you restart Keebye.");
