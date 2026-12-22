@@ -27,6 +27,7 @@ pub mod snippets;
 pub mod tail;
 pub mod task_access;
 pub mod task_alerts;
+pub mod task_limit;
 pub mod task_routing;
 pub mod tasks;
 pub mod vad;
