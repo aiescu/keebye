@@ -1,5 +1,6 @@
 //! CPU smoke tests with actual model weights and no microphone.
-//! Set KEEBYE_MODEL_DIR, KEEBYE_DECEMBER_DIR and KEEBYE_CANARY_DIR, then run
+//! Set KEEBYE_MODEL_DIR, KEEBYE_DECEMBER_DIR, KEEBYE_CANARY_DIR
+//! and KEEBYE_CANARY_DECEMBER_DIR, then run
 //! cargo test -p keebye --test stt_fixture -- --ignored --test-threads=1
 //! or select one test by name. See fixtures/README.md for audio credits.
 
@@ -42,7 +43,17 @@ fn transcribe_fixture(variable: &str, precision: Precision) {
 #[test]
 #[ignore = "requires downloaded Canary model in KEEBYE_CANARY_DIR"]
 fn canary_transcribes_and_recovers_after_an_invalid_source() -> anyhow::Result<()> {
-    let dir = std::env::var("KEEBYE_CANARY_DIR")?;
+    check_canary("KEEBYE_CANARY_DIR")
+}
+
+#[test]
+#[ignore = "requires downloaded December Canary in KEEBYE_CANARY_DECEMBER_DIR"]
+fn december_canary_transcribes_and_recovers_after_an_invalid_source() -> anyhow::Result<()> {
+    check_canary("KEEBYE_CANARY_DECEMBER_DIR")
+}
+
+fn check_canary(variable: &str) -> anyhow::Result<()> {
+    let dir = std::env::var(variable)?;
     let settings = Arc::new(Mutex::new(Settings {
         stt_language: "invalid".into(),
         ..Settings::default()

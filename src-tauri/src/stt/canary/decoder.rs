@@ -391,13 +391,23 @@ mod tests {
     #[test]
     #[ignore = "requires the pinned Canary int8 model in KEEBYE_CANARY_DIR"]
     fn cached_decoder_matches_original_after_language_and_direction_changes() -> Result<()> {
+        check_decoder("KEEBYE_CANARY_DIR", true, 10)
+    }
+
+    #[test]
+    #[ignore = "requires the pinned December Canary int8 model in KEEBYE_CANARY_DECEMBER_DIR"]
+    fn december_decoder_matches_original_after_language_and_direction_changes() -> Result<()> {
+        check_decoder("KEEBYE_CANARY_DECEMBER_DIR", false, 16)
+    }
+
+    fn check_decoder(variable: &str, has_recipe: bool, layers: usize) -> Result<()> {
         use super::super::request_options;
         use transcribe_rs::{
             onnx::{canary::CanaryModel, Quantization},
             SpeechModel,
         };
 
-        let dir = std::env::var("KEEBYE_CANARY_DIR")?;
+        let dir = std::env::var(variable)?;
         let root = Path::new(&dir);
         let read = |file: &str| -> Result<Vec<f32>> {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -436,8 +446,9 @@ mod tests {
         // A fallback would be correct but would hide a broken recipe.
         for split in [true, false] {
             let mut decoder = Decoder::open(root, split)?;
+            assert_eq!(decoder.empty_cache, (layers, 1, 0, 1024));
             ensure!(
-                decoder.cross.is_some() == split,
+                decoder.cross.is_some() == (split && has_recipe),
                 "Pinned decoder used the unexpected graph"
             );
             for ((samples, options, _), reference) in cases.iter().zip(&expected) {
