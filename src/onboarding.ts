@@ -375,9 +375,41 @@ function wireLanguages(): void {
     </label></li>`).join("");
   const search = $<HTMLInputElement>("lang-search");
   const picked = $("lang-picked");
+  // Give each group one Tab stop, even with all 25 languages selected.
+  // Keep the native checkboxes and buttons for selection and announcements.
+  for (const group of [picked, list]) {
+    group.addEventListener("focusin", event => {
+      const target = event.target as HTMLElement;
+      if (!target.matches("button, input")) return;
+      const previous = group.querySelector<HTMLElement>('[tabindex="0"]');
+      if (previous) previous.tabIndex = -1;
+      target.tabIndex = 0;
+    });
+    group.addEventListener("keydown", event => {
+      if (profileBusy || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Escape"].includes(event.key)) return;
+      const items = [...group.querySelectorAll<HTMLElement>("button, li:not([hidden]) input")];
+      const index = items.indexOf(event.target as HTMLElement);
+      if (index < 0) return;
+      event.preventDefault();
+      if (event.key === "Escape" || (group === picked && event.key === "ArrowDown")) { search.focus(); return; }
+      let to = index;
+      if (event.key === "Home") to = 0;
+      else if (event.key === "End") to = items.length - 1;
+      else if (event.key === "ArrowLeft") --to;
+      else if (event.key === "ArrowRight") ++to;
+      else if (group === list) {
+        // Measure the grid cells, since a long native name can wrap.
+        const columns = items[1]?.closest("li")?.offsetTop === items[0].closest("li")!.offsetTop ? 2 : 1;
+        to += event.key === "ArrowDown" ? columns : -columns;
+        if (to < 0) { search.focus(); return; }
+      }
+      items[Math.min(items.length - 1, Math.max(to, 0))].focus();
+    });
+  }
   function showSelected(): void {
     const choices = [...languages];
-    picked.innerHTML = choices.map(lang => `<button type="button" data-code="${lang.code}"
+    picked.innerHTML = choices.map((lang, i) => `<button type="button" data-code="${lang.code}" tabindex="${i ? -1 : 0}"
       aria-label="Remove ${lang.name}">${lang.name}<span aria-hidden="true">×</span></button>`).join("");
     $("lang-hint").textContent = !choices.length ? "Select at least one language to continue."
       : choices.some(lang => lang.code !== "en")
@@ -408,11 +440,13 @@ function wireLanguages(): void {
     const locale = speechLanguage(search.value);
     list.querySelectorAll<HTMLLIElement>("li").forEach((li, i) => {
       li.hidden = LANGUAGES[i] !== locale && !matchesLanguage(LANGUAGES[i], search.value);
+      li.querySelector("input")!.tabIndex = !li.hidden && shown === 0 ? 0 : -1;
       if (!li.hidden) shown++;
     });
     list.scrollTop = 0;
     $("lang-empty").hidden = shown > 0;
   }
+  filter();
   search.addEventListener("input", filter);
   search.addEventListener("keydown", event => {
     if (event.isComposing || event.repeat || profileBusy) return;

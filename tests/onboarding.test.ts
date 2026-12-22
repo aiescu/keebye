@@ -408,6 +408,49 @@ describe("languages and use cases", () => {
     expect(visibleStep()).toBe("languages");
   });
 
+  it("gives selections and search results one tab stop each while keeping the whole grid keyboard accessible", async () => {
+    backend.languages = ["en", "ro", "fr"];
+    await profile(1);
+    const key = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    const tabStop = (group: string) => [...document.querySelectorAll<HTMLElement>(group + " :is(button,input)")].filter(el => el.tabIndex === 0);
+    expect(tabStop("#lang-picked")).toEqual([$('#lang-picked button[data-code="en"]')]);
+    expect(tabStop("#lang-list")).toEqual([$('#lang-list input[value="en"]')]);
+    tabStop("#lang-picked")[0].focus();
+    key("ArrowRight");
+    expect(document.activeElement).toBe($('#lang-picked button[data-code="ro"]'));
+    key("ArrowDown");
+    expect(document.activeElement).toBe($("#lang-search"));
+    key("ArrowDown"); key("ArrowRight"); key("ArrowDown");
+    expect(document.activeElement).toBe($('#lang-list input[value="hr"]'));
+    key("End");
+    expect(tabStop("#lang-list")).toEqual([$('#lang-list input[value="uk"]')]);
+    key("Home"); key("ArrowUp");
+    expect(document.activeElement).toBe($("#lang-search"));
+    expect(writes).toHaveLength(0);
+    expect($("#lang-picked").children.length).toBe(3);
+  });
+
+  it("keeps arrow navigation inside filtered languages and returns to the search without losing the query", async () => {
+    await profile(1);
+    const search = $<HTMLInputElement>("#lang-search");
+    search.focus();
+    search.value = "an"; search.dispatchEvent(new Event("input"));
+    const results = [...document.querySelectorAll<HTMLInputElement>("#lang-list li:not([hidden]) input")];
+    expect(results.length).toBeGreaterThan(1);
+    expect($('#lang-list input[value="en"]').tabIndex).toBe(-1);
+    const key = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    key("ArrowDown"); key("ArrowRight");
+    expect(document.activeElement).toBe(results[1]);
+    key("End");
+    expect(document.activeElement).toBe(results.at(-1));
+    key("Escape");
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe("an");
+    key("Escape");
+    expect(search.value).toBe("");
+    expect($('#lang-list input[value="en"]').tabIndex).toBe(0);
+  });
+
   it("brings focused language chips and their full checkbox labels into the visible area", async () => {
     backend.languages = ["en", "ro", "fr", "it", "de"];
     await profile(1);

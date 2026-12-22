@@ -137,6 +137,9 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-search svg { stroke: var(--muted); width: 19px; height: 19px; flex-shrink: 0; }
 .ob-search input { border: 0 !important; background: transparent !important; box-shadow: none !important; flex: 1; min-height: 38px; min-width: 0; padding: 0 !important; outline: none !important; font-size: 14px; }
 .ob-search:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.ob-browse-cue, .ob-select-cue { display: none; font-size: 12px; font-weight: 525; color: var(--muted); white-space: nowrap; }
+.ob-langs:has(.ob-lang-list li:not([hidden])) .ob-search:focus-within .ob-browse-cue,
+.ob-langs:has(.ob-lang input:focus-visible) .ob-select-cue { display: inline; }
 .ob-lang-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 2px; height: clamp(118px, 29vh, 268px); overflow: auto; scrollbar-color: var(--line) transparent; }
 .ob-lang { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 8px 12px; border-radius: var(--radius-sm); cursor: pointer; transition: background-color .15s; }
 .ob-lang:hover { background: var(--hover); }
