@@ -42,11 +42,7 @@ impl Turn<'_> {
 
 impl Outcome {
     fn can_continue(&self) -> bool {
-        self.session.is_some()
-            && !self.evidence.blocked
-            && !self.evidence.incomplete
-            && !self.text.contains(['?', '？', '؟'])
-            && !asks_for_input(&self.text)
+        self.session.is_some() && self.evidence.ready() && !asks_for_input(&self.text)
     }
 }
 
@@ -585,6 +581,27 @@ fn retry_failed_checks_spends_only_the_time_left_in_the_original_review() {
     };
     assert_eq!(expired.remaining().unwrap_err(), REVIEW_EXPIRED);
     assert_eq!(Turn::Task("ordinary").remaining().unwrap(), None);
+}
+
+#[test]
+fn follow_up_requires_settled_evidence_and_no_request_for_input() {
+    let mut outcome = Outcome {
+        text: "Updated /check?name=joe and verified it.".into(),
+        session: Some("session".into()),
+        evidence: Evidence::default(),
+    };
+    assert!(outcome.can_continue());
+    outcome.text = "Which setting should I use? Let me know.".into();
+    assert!(!outcome.can_continue());
+    outcome.text = "Finished.".into();
+    outcome.evidence.observe(
+        Agent::Codex,
+        &mut serde_json::json!({
+            "type":"item.started",
+            "item":{"type":"command_execution","id":"check","command":"cargo test"}
+        }),
+    );
+    assert!(!outcome.can_continue());
 }
 
 #[cfg(test)]
