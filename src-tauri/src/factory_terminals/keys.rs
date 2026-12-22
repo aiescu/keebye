@@ -92,33 +92,41 @@ fn sequence(text: &str) -> usize {
 
 /// A text as it may go into a terminal: no control characters, so it cannot
 /// press keys or end its own paste. Line breaks and tabs stay.
-pub(super) fn clean(text: &str) -> String {
+fn clean(text: &str) -> String {
     text.replace(PASTE_END, "")
         .replace(PASTE, "")
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .chars()
         .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+        .collect()
 }
 
-/// The bytes that put a cleaned text into the program's input line. A program
-/// that does not mark pastes would run every line of it, so there line breaks
-/// become spaces.
+/// A cleaned prompt, without empty lines around it.
+pub(super) fn prompt(text: &str) -> String {
+    clean(text).trim().to_owned()
+}
+
+/// The bytes that put a text into the program's input line. A program that does
+/// not mark pastes would run every line of it, so there a line break becomes a
+/// space. Spaces around the text stay: dictated words need them.
 pub(super) fn paste(text: &str, marked: bool) -> Vec<u8> {
     let text = clean(text);
     if marked {
         // Return is what terminals send for a line break in a paste.
         return format!("{PASTE}{}{PASTE_END}", text.replace('\n', "\r")).into_bytes();
     }
-    let lines: Vec<&str> = text
-        .split(['\n', '\t'])
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    lines.join(" ").into_bytes()
+    let mut line = String::with_capacity(text.len());
+    for (at, part) in text.replace('\t', " ").split('\n').enumerate() {
+        if at == 0 {
+            line.push_str(part);
+            continue;
+        }
+        line.truncate(line.trim_end().len());
+        line.push(' ');
+        line.push_str(part.trim_start());
+    }
+    line.into_bytes()
 }
 
 #[cfg(test)]
@@ -187,18 +195,28 @@ mod tests {
     #[test]
     fn a_text_cannot_leave_its_paste_or_press_keys() {
         let text = "one\x1b[201~\x03 two\x1b[20\x1b[201~1~\r\nthree\u{9b}A\t!\0\n\n";
-        let cleaned = clean(text);
+        let cleaned = prompt(text);
         assert!(!cleaned.contains(|c: char| c.is_control() && c != '\n' && c != '\t'));
         assert_eq!(cleaned, "one two[201~\nthreeA\t!");
         let sent = String::from_utf8(paste(text, true)).unwrap();
         assert_eq!(sent.matches(PASTE_END).count(), 1);
         assert!(sent.starts_with(PASTE) && sent.ends_with(PASTE_END));
-        assert_eq!(clean(" \n\t\x1b"), "");
+        assert_eq!(prompt(" \n\t\x1b"), "");
     }
 
     #[test]
     fn without_marked_pastes_a_text_is_one_line() {
-        assert_eq!(paste("one\n\n  two\r\nthree\t4", false), b"one two three 4");
+        assert_eq!(
+            paste("one\n\n  two \r\nthree\t4", false),
+            b"one two three 4"
+        );
         assert_eq!(paste("one\ntwo", true), b"\x1b[200~one\rtwo\x1b[201~");
+    }
+
+    #[test]
+    fn dictated_words_keep_the_spaces_around_them() {
+        assert_eq!(paste(" and then ", false), b" and then ");
+        assert_eq!(paste("a line\n", false), b"a line ");
+        assert_eq!(paste(" more ", true), b"\x1b[200~ more \x1b[201~");
     }
 }

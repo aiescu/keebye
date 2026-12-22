@@ -260,8 +260,8 @@ impl Live {
                 return Err(STILL_RUNNING.into());
             }
             state.begin(size, ready.paste);
-            if prompt.is_some() {
-                state.prompt = prompt.map(keys::clean);
+            if let Some(prompt) = prompt.map(keys::prompt).filter(|text| !text.is_empty()) {
+                state.prompt = Some(prompt);
             }
             (state.run, state.seq_before)
         };
@@ -354,12 +354,13 @@ impl Live {
         if *state.autonomy.phase() == Phase::NeedsYou || state.typing.drafting() {
             return false;
         }
-        let pasted = keys::paste(text, state.bracketed);
+        let prompt = keys::prompt(text);
+        let pasted = keys::paste(&prompt, state.bracketed);
         let sent = state
             .program()
             .is_ok_and(|program| program.write_and_return(pasted).is_ok());
         if sent {
-            state.prompt = Some(keys::clean(text));
+            state.prompt = Some(prompt);
         }
         sent
     }

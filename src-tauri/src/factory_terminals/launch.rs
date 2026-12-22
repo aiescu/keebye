@@ -91,7 +91,7 @@ impl Launch {
     /// Looks up the program and the folder anew. Nothing starts here.
     pub fn prepare(&self, prompt: Option<&str>) -> Result<Ready, String> {
         self.place.check()?;
-        let prompt = prompt.map(keys::clean).filter(|text| !text.is_empty());
+        let prompt = prompt.map(keys::prompt).filter(|text| !text.is_empty());
         let mut ready = match self.agent {
             Agent::Shell => Ready {
                 command: shell()?,

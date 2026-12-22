@@ -382,9 +382,9 @@ fn checked(agent: Agent, mut plan: Plan) -> Result<Plan, String> {
         return Err(ONLY_AGENTS.into());
     }
     if let Some(repeat) = &mut plan.repeat {
-        repeat.prompt = keys::clean(&repeat.prompt);
+        repeat.prompt = keys::prompt(&repeat.prompt);
         repeat.times = repeat.times.clamp(1, MAX_REPEATS);
-        if repeat.prompt.trim().is_empty() {
+        if repeat.prompt.is_empty() {
             return Err(EMPTY_PROMPT.into());
         }
         if repeat.prompt.len() > MAX_INPUT {
@@ -494,7 +494,7 @@ pub fn terminals_send(
     if text.len() > MAX_INPUT {
         return Err(TOO_LONG.into());
     }
-    if keys::clean(&text).trim().is_empty() {
+    if keys::prompt(&text).is_empty() {
         return Err(EMPTY_PROMPT.into());
     }
     Ok(terminals(&app).send(&ids, &text))

@@ -48,7 +48,7 @@ fn script(code: &str) -> Prepare {
         command.cwd(std::env::temp_dir());
         Ok(launch::Ready {
             command,
-            paste: prompt.map(keys::clean),
+            paste: prompt.map(keys::prompt),
         })
     })
 }
