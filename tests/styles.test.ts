@@ -8,6 +8,11 @@ test("a focused field has one frame", () => {
   const offset = Number(/outline-offset:\s*(-?[\d.]+)px/.exec(rule(read("theme.css"), "textarea:focus-visible"))![1]);
   expect(offset).toBeLessThanOrEqual(0);
 });
+test("every scrim covers the window's own border and has its corners", () => {
+  const css = read("settings.css");
+  expect(rule(css, ".modal-backdrop { position")).toContain("position: fixed");
+  expect(rule(css, 'body:not([data-maximized="true"]) :is(.correction-backdrop')).toContain(".modal-backdrop");
+});
 test("keycaps sit in the middle of their sentence", () => {
   const css = read("settings.css");
   for (const name of [".key-combo.compact {", "#home-factory-keys { vertical"]) expect(rule(css, name)).toContain("vertical-align: middle");
