@@ -2,7 +2,7 @@
 #panel-factory { container: factory / inline-size; }
 .factory-head {
   display:flex; gap:14px; align-items:center; justify-content:space-between;
-  padding:18px 22px; border-radius:20px; color:#fff; background:var(--sky);
+  padding:18px 22px; border-radius:var(--radius-lg); color:#fff; background:var(--sky);
   box-shadow:inset 0 0 0 1px #ffffff20;
 }
 .factory-head h1.display { margin:5px 0 4px; font-size:clamp(23px,4.2cqi,32px); line-height:1.08; letter-spacing:-.04em; max-width:none; color:inherit; }
