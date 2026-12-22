@@ -54,6 +54,8 @@ If Windows blocks access, choose **Open settings** and check **Microphone access
 
 While dictation is on, the preset key belongs to Keebye. A press that comes while it is still transcribing, loading or updating does nothing. It does not start a recording later, and it does not reach Windows, where a lone tap would open the Start menu or a menu bar. When dictation is off or you are signed out, Windows gets the whole press.
 
+Keebye does not notice mouse clicks on Windows. If Alt is your dictation key, a quick Alt+click in Tap mode starts a recording that stays on. Tap again to end it and insert what it heard, or press Escape to discard it. The same happens in Hold mode if the press is shorter than 0.4 seconds.
+
 The optional [Factory preset](voice-tasks.md) uses **Right Ctrl** for ordinary dictation. For a draft, hold **Right Shift** first and then press **Right Ctrl**. The hook checks the physical side of each key. It ignores AltGr combinations and the keys that Keebye sends itself. Check the keys in your keyboard layout before relying on them.
 
 A Right Windows or Right Ctrl key that PowerToys, AutoHotkey or the on-screen keyboard sends works like a real one, so you can remap another key if your keyboard has neither. Alt and Left Windows have to be real keys, because other programs send those for their own shortcuts. The Ctrl of such a shortcut can look like Right Ctrl. Keebye knows it by its missing scan code and ignores it. If your remapping tool leaves out the scan code as well, remap to Right Windows instead.
