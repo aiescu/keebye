@@ -22,7 +22,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
 import { factoryKeys, isWindows } from "./custom-hotkey";
-import { conflictingKeys } from "./factory-route";
+import { conflictingKeys, shortcutOrder } from "./factory-route";
 import { uiError } from "./ui-error";
 import { AGENT_NAMES as SHARED_AGENT_NAMES, FACTORY_AGENTS, supportedTargets } from "./targets";
 
@@ -429,7 +429,7 @@ export function createTasks(apply: Apply) {
     if (usable) {
       const [modifier, hotkey] = factoryKeys(settings);
       keys.replaceChildren(make("kbd", "", modifier), make("span", "plus", "+"), make("kbd", "", hotkey));
-      keys.setAttribute("aria-label", `${modifier} plus ${hotkey}`);
+      keys.setAttribute("aria-label", shortcutOrder(settings));
     } else keys.replaceChildren();
     renderTalkHelp(usable && settings.factory_target);
     el("task-input-hint").textContent = (isWindows() ? "Ctrl + Enter" : "⌘ + Return") + " drafts it. Nothing runs until you press Start.";
@@ -445,7 +445,7 @@ export function createTasks(apply: Apply) {
     if (usable) {
       const [modifier, hotkey] = factoryKeys(settings);
       keys.replaceChildren(make("kbd", "", modifier), make("span", "plus", "+"), make("kbd", "", hotkey));
-      keys.setAttribute("aria-label", `${modifier} plus ${hotkey}`);
+      keys.setAttribute("aria-label", shortcutOrder(settings));
       text.replaceChildren("Hold ", keys, " and say a task.");
     } else {
       text.replaceChildren(!settings.factory_target ? "Turn on Factory, then hold your keys and describe the task."

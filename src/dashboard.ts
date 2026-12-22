@@ -1,6 +1,6 @@
 import { correctionButton } from "./correction";
 import { appName } from "./app-name";
-import { conflictingKeys, destinations, isDestination } from "./factory-route";
+import { conflictingKeys, destinations, isDestination, shortcutOrder } from "./factory-route";
 import { factoryKeys, formatHotkey, isWindows } from "./custom-hotkey";
 import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
@@ -99,13 +99,13 @@ function renderTalkHint(settings: Settings | null): void {
   const dest = settings?.factory_destination;
   const target = isDestination(dest) ? destinations[dest] : "Factory";
   const usable = !!settings && settings.factory_target && settings.hotkey !== "Custom" && !conflictingKeys(settings);
-  byId("home-talk-title").textContent = dest === "tasks" ? "Start a coding task" : "Draft in " + target;
+  byId("home-talk-title").textContent = !usable ? "Draft by voice" : dest === "tasks" ? "Start a coding task" : "Draft in " + target;
   if (usable) {
     const [modifier, hotkey] = factoryKeys(settings);
     const kbd = (label: string) => { const node = document.createElement("kbd"); node.textContent = label; return node; };
-    const plus = document.createElement("span"); plus.className = "plus"; plus.textContent = "+";
-    keys.replaceChildren(kbd(modifier), plus, kbd(hotkey));
-    keys.setAttribute("aria-label", `${modifier} plus ${hotkey}`);
+    const then = document.createElement("span"); then.className = "plus"; then.textContent = "then";
+    keys.replaceChildren(kbd(modifier), then, kbd(hotkey));
+    keys.setAttribute("aria-label", shortcutOrder(settings));
     text.replaceChildren("Hold ", keys, dest === "tasks"
       ? " and describe the task. Review it before you press Start."
       : " and speak. Check the draft in " + target + " before sending.");

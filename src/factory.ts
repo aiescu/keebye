@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { copyText, confirmCopied } from "./copy";
 import { factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
-import { conflictingKeys, desktopNote, destinations, isDestination, quickPair, type Destination } from "./factory-route";
+import { conflictingKeys, desktopNote, destinations, isDestination, quickPair, shortcutOrder, type Destination } from "./factory-route";
 import type { Settings } from "./settings-types";
 
 type Apply = (mutate: (s: Settings) => void) => Promise<boolean>;
@@ -281,7 +281,18 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       const dest = radio.value;
       if (radio.checked && !radio.disabled && isDestination(dest)) void change(s => { s.factory_destination = dest; });
     });
-    el("draft-quick").onclick = () => void change(s => { Object.assign(s, quickPair); }, true);
+    const quick = el("draft-quick");
+    quick.onclick = async () => {
+      const focused = document.activeElement === quick;
+      const epoch = lifetime;
+      await change(s => { Object.assign(s, quickPair); }, true);
+      // Saving hides the preset. Keep keyboard users on the next choice
+      // unless they already moved elsewhere while the write was pending.
+      if (!focused || epoch !== lifetime || el("panel-factory").hidden ||
+          (document.activeElement !== quick && document.activeElement !== document.body)) return;
+      const next = current?.factory_target ? document.querySelector<HTMLElement>("#draft-modes input:checked") : el("draft-enabled");
+      (quick.hidden ? next : quick)?.focus();
+    };
     prompt().oninput = () => { el("desktop-status").textContent = ""; refreshControls(); };
     el("desktop-paste").onclick = () => void paste(prompt().value);
     const copy = el<HTMLButtonElement>("desktop-copy");
@@ -337,15 +348,15 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     const note = !known ? "Update Keebye before using this shortcut."
       : next.hotkey === "Custom" ? "A custom shortcut always dictates. Pick a single key for Factory."
       : !usable ? "Choose different keys for dictation and the Factory modifier."
-      : !on ? "Turn on Factory to use this shortcut. Your regular dictation key stays the same."
+      : !on ? `Turn on Factory, then hold ${shortcutOrder(next)}. Your regular dictation key stays the same.`
       : (isWindows() && next.hotkey === "RightOption") ? "Right Alt can conflict with AltGr. Right Ctrl works on more keyboards."
-      : "Hold both keys and speak. Release to " + (desktop ? "paste your draft." : "review the task.");
+      : `Hold ${shortcutOrder(next)} and speak. Release to ` + (desktop ? "paste your draft." : "review the task.");
     const warning = next.stt_engine === "cloud" ? " Cloud dictation sends audio online." : "";
     el("start-shortcut-note").textContent = note + warning;
     const quick = el<HTMLButtonElement>("draft-quick");
     quick.hidden = next.hotkey === quickPair.hotkey && next.factory_modifier === quickPair.factory_modifier;
     quick.textContent = "Use " + factoryShortcut(quickPair);
-    quick.title = "Set " + formatHotkey(quickPair) + " for dictation and " + factoryShortcut(quickPair) + " for Factory";
+    quick.title = "Set " + formatHotkey(quickPair) + " for dictation and " + shortcutOrder(quickPair) + " for Factory";
     quick.setAttribute("aria-label", quick.title);
     if (!quick.hidden && next.hotkey !== quickPair.hotkey) quick.textContent = "Set " + formatHotkey(quickPair) + " for speech and " + factoryShortcut(quickPair) + " for drafts";
     el<HTMLSelectElement>("factory-modifier").value = next.factory_modifier;

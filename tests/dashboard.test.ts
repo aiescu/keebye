@@ -344,3 +344,16 @@ test('Today follows the saved gesture and drops the cue if the shortcut or dicta
   expect(message.textContent).toBe('Nothing dictated yet today.');
   expect(el('home-instruction').hidden).toBe(true);
 });
+
+test('the draft guide distinguishes setup from a working shortcut and explains the key order', async () => {
+  const home = await boot();
+  const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: false };
+  home.renderHomeSettings(prefs, false);
+  expect(el('home-talk-text').textContent).toContain('ChatGPT');
+  expect(el('home-talk-text').textContent).toContain('Claude');
+  expect(el('home-talk-title').textContent).not.toContain('Draft in Claude');
+  home.renderHomeSettings({ ...prefs, factory_target: true }, false);
+  expect(el('home-talk-title').textContent).toBe('Draft in Claude');
+  expect(el('home-factory-keys').getAttribute('aria-label')).toMatch(/Right Option.*then.*Right Command/);
+  expect(el('home-talk-text').textContent).toMatch(/then/i);
+});

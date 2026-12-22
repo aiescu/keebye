@@ -1,5 +1,5 @@
 import type { Settings } from "./settings-types";
-import { isWindows } from "./custom-hotkey";
+import { factoryKeys, isWindows } from "./custom-hotkey";
 
 export type Destination = NonNullable<Settings["factory_destination"]>;
 export const destinations: Record<Destination, string> = {
@@ -11,6 +11,13 @@ export const isDestination = (value?: string): value is Destination =>
 export const quickPair: Pick<Settings, "hotkey" | "factory_modifier"> = isWindows()
   ? { hotkey: "Fn", factory_modifier: "RightShift" }
   : { hotkey: "RightCmd", factory_modifier: "RightOption" };
+
+// Spell out the order in instructions and accessible names. The first
+// key must already be held when the dictation key goes down.
+export function shortcutOrder(settings: Parameters<typeof factoryKeys>[0]): string {
+  return factoryKeys(settings).filter(Boolean).map(key => key.replace(/^[⌥⇧⌃] /, "")
+    .replace("⌘", "Command").replace("⌥", "Option").replace("⇧", "Shift")).join(", then ");
+}
 
 export function conflictingKeys({ hotkey, factory_modifier: modifier }: Pick<Settings, "hotkey" | "factory_modifier">): boolean {
   return (hotkey === "RightOption" && modifier === "RightOption")

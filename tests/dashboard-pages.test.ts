@@ -728,6 +728,39 @@ test("changing destination or choosing the quick pair leaves drafts off until en
   expect(el("desktop-paste").disabled).toBe(false);
 });
 
+test.each([false, true])("saving the two-key preset keeps keyboard focus and the existing opt-in (%s)", async enabled => {
+  backend.factory_target = enabled;
+  backend.factory_destination = "claude";
+  await boot();
+  el("tab-factory").click();
+  const quick = el("draft-quick");
+  quick.focus();
+  quick.click();
+  await settle();
+  expect(quick.hidden).toBe(true);
+  expect(document.activeElement).toBe(enabled ? document.querySelector("#draft-modes input:checked") : el("draft-enabled"));
+  expect(el("draft-enabled").checked).toBe(enabled);
+  expect(el("start-shortcut-note").textContent).toMatch(/Right Option.*Right Command/);
+  expect(el("start-shortcut").getAttribute("aria-label")).toMatch(/Right Option.*Right Command/);
+  expect(backend.factory_target).toBe(enabled);
+  expect(backend.factory_destination).toBe("claude");
+  expect(calls("set_settings")).toHaveLength(1);
+});
+
+test("a delayed key-pair save does not steal focus after the user leaves Factory", async () => {
+  let finish!: () => void;
+  replies.set_settings = () => new Promise<void>(resolve => { finish = resolve; });
+  await boot();
+  el("tab-factory").click();
+  el("draft-quick").focus();
+  el("draft-quick").click();
+  await settle();
+  el("dashboard-search").focus();
+  finish();
+  await settle();
+  expect(document.activeElement).toBe(el("dashboard-search"));
+});
+
 test("a rejected destination save restores the current recipient and draft", async () => {
   backend.factory_destination = "claude";
   await boot();
