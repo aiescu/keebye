@@ -757,6 +757,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
   .recent-head, #home-factory-keys { flex-wrap: wrap; }
 }
 .group-list.dev-block > * { border-top: 0; }
+.group-list.dev-block > .command { border-top: 1px solid var(--line); }
 .group-list.dev-block > p.hint { padding: 0; }
 .snippet-list li:first-child { border-top: 0; }
 @media (max-height: 510px) {
