@@ -158,7 +158,7 @@ The same Keebye shortcut works across editors, chats and terminals. You can dict
 <details>
 <summary><b>Which languages does it understand?</b></summary>
 
-Parakeet detects the language from speech, including English and Romanian. Canary lets you specify one of 25 source languages and can translate speech into English. On a Mac you can also use Apple's own speech engine in your system language. See [Languages and engines](https://keebye.com/docs/languages-and-engines).
+Parakeet detects the language from speech, including English and Romanian. Canary lets you specify one of 25 source languages and can translate speech into English. On a Mac you can also use Apple's own speech engine, if macOS has an on-device model for your system language. See [Languages and engines](https://keebye.com/docs/languages-and-engines).
 </details>
 
 <details>

@@ -403,6 +403,10 @@ impl AppRecorder {
                 .models
                 .check_before_recording(kind, model_status_for_kind)
                 .map_err(anyhow::Error::msg)?;
+            #[cfg(target_os = "macos")]
+            if kind == SttEngineKind::Native {
+                stt::apple_speech::check_before_recording()?;
+            }
             self.timed_words = supports_timed_words(kind);
         }
         if !self.gate.is_armed() {
