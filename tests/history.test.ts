@@ -17,6 +17,10 @@ test('history labels identify Windows apps and macOS bundles', () => {
   expect(appName('Code.exe')).toBe('Code');
   expect(appName('C:\\Apps\\WindowsTerminal.EXE')).toBe('WindowsTerminal');
   expect(appName('com.apple.terminal')).toBe('Terminal');
+  // Floating panels that take dictation without being the front app.
+  expect(appName('com.apple.Spotlight')).toBe('Spotlight');
+  expect(appName('com.raycast.macos')).toBe('Raycast');
+  expect(appName('com.apple.notificationcenterui')).toBe('Notification Center');
 });
 
 test('older reads cannot replace newer search results or their empty state', async () => {

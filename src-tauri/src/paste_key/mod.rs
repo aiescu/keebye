@@ -25,7 +25,7 @@ pub enum PasteError {
 mod access;
 #[cfg(target_os = "macos")]
 pub(crate) use access::{
-    foreground_pid, posting_allowed, request_posting, scope as insertion_access,
+    can_post, covers, foreground_pid, posting_allowed, request_posting, scope as insertion_access,
 };
 #[cfg(target_os = "macos")]
 mod macos;
@@ -37,11 +37,19 @@ pub use macos::{press_cmd_v, press_key, type_text};
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-pub(crate) use windows::type_while;
-#[cfg(target_os = "windows")]
 pub use windows::{press_cmd_v, press_key, type_text};
 
+// Windows sends keys to whatever has the focus, so there is no process to name.
 #[cfg(target_os = "windows")]
-pub(crate) fn prepare_paste() -> impl FnOnce() -> Result<(), PasteError> {
+pub(crate) fn prepare_paste(_to: Option<i32>) -> impl FnOnce() -> Result<(), PasteError> {
     press_cmd_v
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn type_while(
+    text: &str,
+    _to: Option<i32>,
+    ready: &impl Fn() -> bool,
+) -> Result<bool, PasteError> {
+    windows::type_while(text, ready)
 }

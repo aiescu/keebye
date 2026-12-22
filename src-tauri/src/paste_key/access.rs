@@ -2,7 +2,7 @@
 //! an insertion worker. On 27.3+ general AX trust can mean just one app.
 use core_foundation::{base::TCFType, dictionary::CFDictionary, string::CFString};
 use core_foundation_sys::string::CFStringRef;
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use std::ffi::CStr;
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -26,7 +26,7 @@ pub(crate) fn request_posting() {
     }
 }
 
-fn can_post() -> bool {
+pub(crate) fn can_post() -> bool {
     // SAFETY: read-only. General AX trust alone can be just an Ask First entry.
     unsafe { accessibility_sys::AXIsProcessTrusted() && posting_allowed() }
 }
@@ -53,6 +53,21 @@ fn target_key() -> Option<CFString> {
     ax_constant(c"kAXTrustedCheckOptionTargetBundleIdentifier")
 }
 
+/// Whether the access covers this app. Keebye needs none for itself.
+pub(crate) fn covers(app: &NSRunningApplication) -> bool {
+    if app.processIdentifier() == std::process::id() as i32 {
+        return true;
+    }
+    let Some(key) = target_key() else {
+        return true;
+    };
+    let target = match app.bundleIdentifier() {
+        Some(bundle) => Some(CFString::new(&bundle.to_string())),
+        None => ax_constant(c"kAXTrustedCheckTargetAllApplications"),
+    };
+    target.is_some_and(|target| trusted_for(key, target))
+}
+
 pub(crate) fn scope() -> &'static str {
     if !can_post() {
         return "blocked";
@@ -72,27 +87,17 @@ pub(crate) fn foreground_pid() -> Option<i32> {
     (pid > 0 && !app.isTerminated()).then_some(pid)
 }
 
-/// Pin the intended destination before preparing any keystrokes. A changed
-/// destination must never receive the second half of a press or a long text.
-pub(super) fn recipient() -> Option<i32> {
+/// Pin the intended destination before preparing any keystrokes: the process
+/// `to`, or the front app. A changed destination must never receive the second
+/// half of a press or a long text.
+pub(super) fn recipient(to: Option<i32>) -> Option<i32> {
     if !can_post() {
         return None;
     }
-    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let app = match to {
+        Some(pid) => NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?,
+        None => NSWorkspace::sharedWorkspace().frontmostApplication()?,
+    };
     let pid = app.processIdentifier();
-    if pid <= 0 || app.isTerminated() {
-        return None;
-    }
-    if pid != std::process::id() as i32 {
-        if let Some(key) = target_key() {
-            let target = match app.bundleIdentifier() {
-                Some(bundle) => CFString::new(&bundle.to_string()),
-                None => ax_constant(c"kAXTrustedCheckTargetAllApplications")?,
-            };
-            if !trusted_for(key, target) {
-                return None;
-            }
-        }
-    }
-    Some(pid)
+    (pid > 0 && !app.isTerminated() && covers(&app)).then_some(pid)
 }

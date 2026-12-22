@@ -6,11 +6,13 @@
 //! returned [`InjectPlan`]. Keeping the decision pure makes every rule
 //! unit-testable and free of platform glue.
 
-/// Snapshot of the insertion target: what app is frontmost and whether the
-/// context is secure (password field / secure keyboard entry).
+use std::time::Duration;
+
+/// Snapshot of the insertion target: what app it is and whether the context is
+/// secure (password field / secure keyboard entry).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FocusInfo {
-    /// Bundle id of the frontmost application, when known.
+    /// Bundle id of the app the words go to, when known.
     pub bundle_id: Option<String>,
     /// `IsSecureEventInputEnabled()` — some app has locked the event stream.
     pub secure_input_active: bool,
@@ -19,6 +21,93 @@ pub struct FocusInfo {
     /// App holding secure input (from the window-server session dict), when
     /// resolvable. A hint used only to name the culprit in the refusal reason.
     pub culprit: Option<String>,
+}
+
+/// What Accessibility says about the control that has the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focused {
+    /// The process it belongs to.
+    In(i32),
+    /// There is none, or the question was refused.
+    Unknown,
+    /// The app did not answer in time.
+    Silent,
+}
+
+/// How long an insertion into the front app goes on before the focus is asked
+/// for again. Asking at every step would slow down a busy app.
+const ASK_AGAIN: Duration = Duration::from_millis(100);
+
+/// The process that gets the words, pinned for one insertion.
+///
+/// A floating panel such as Spotlight or Raycast takes the keyboard without
+/// becoming the front app. The words belong in the panel, not behind it.
+#[derive(Debug)]
+pub struct Recipient {
+    front: Option<i32>,
+    pid: Option<i32>,
+    own: i32,
+}
+
+impl Recipient {
+    /// `is_panel` confirms that a process still runs as an app, and that its
+    /// control is not just part of a window of the front app (a web page, the
+    /// Save panel). Whatever is in doubt goes to the front app.
+    pub fn pin(
+        front: Option<i32>,
+        focused: Focused,
+        own: i32,
+        is_panel: impl FnOnce(i32) -> bool,
+    ) -> Self {
+        let pid = keyboard_owner(front, focused, own, is_panel);
+        Self { front, pid, own }
+    }
+
+    pub fn pid(&self) -> Option<i32> {
+        self.pid
+    }
+
+    /// Whether the rest of the words may still go there: the same app is in
+    /// front, and no panel has opened or closed since. `asked` is the time
+    /// since the focus was last asked for.
+    pub fn unchanged(
+        &self,
+        front: Option<i32>,
+        asked: Duration,
+        focused: impl FnOnce() -> Focused,
+        is_panel: impl FnOnce(i32) -> bool,
+    ) -> bool {
+        if front != self.front {
+            return false;
+        }
+        // Keebye would answer itself on the asking thread, which its windows
+        // are not made for. A panel can close at any step, so always ask.
+        if self.pid == Some(self.own) || (self.pid == front && asked < ASK_AGAIN) {
+            return true;
+        }
+        match focused() {
+            // Only busy. Keys are bound to `pid`: none can reach another app.
+            Focused::Silent => true,
+            now => {
+                let known = |pid| Some(pid) == self.pid || is_panel(pid);
+                keyboard_owner(front, now, self.own, known) == self.pid
+            }
+        }
+    }
+}
+
+fn keyboard_owner(
+    front: Option<i32>,
+    focused: Focused,
+    own: i32,
+    is_panel: impl FnOnce(i32) -> bool,
+) -> Option<i32> {
+    match focused {
+        Focused::In(pid) if pid > 0 && pid != own && Some(pid) != front && is_panel(pid) => {
+            Some(pid)
+        }
+        _ => front,
+    }
 }
 
 /// How the orchestrator should insert the transcript.
@@ -167,6 +256,86 @@ mod tests {
         assert!(!mac.contains(&"Windows Terminal"));
         assert!(terminal_names(true).contains(&"Windows Terminal"));
         assert!(!is_terminal("com.apple.TextEdit"));
+    }
+
+    const FRONT: i32 = 73;
+    const PANEL: i32 = 90;
+    const KEEBYE: i32 = 5;
+
+    fn pin(focused: Focused) -> Recipient {
+        Recipient::pin(Some(FRONT), focused, KEEBYE, |pid| pid == PANEL)
+    }
+
+    fn still(to: &Recipient, focused: Focused) -> bool {
+        to.unchanged(Some(FRONT), ASK_AGAIN, || focused, |pid| pid == PANEL)
+    }
+
+    #[test]
+    fn a_floating_panel_gets_the_words_instead_of_the_app_behind_it() {
+        assert_eq!(pin(Focused::In(PANEL)).pid(), Some(PANEL));
+        // The Finder can be gone while Spotlight is open.
+        let alone = Recipient::pin(None, Focused::In(PANEL), KEEBYE, |_| true);
+        assert_eq!(alone.pid(), Some(PANEL));
+    }
+
+    #[test]
+    fn any_doubt_about_the_keyboard_keeps_the_front_app() {
+        for focused in [
+            Focused::Unknown,
+            Focused::Silent,
+            Focused::In(FRONT),
+            Focused::In(KEEBYE),
+            Focused::In(0),
+            Focused::In(-1),
+        ] {
+            let ask = |pid| panic!("{pid} needs no second question");
+            let to = Recipient::pin(Some(FRONT), focused, KEEBYE, ask);
+            assert_eq!(to.pid(), Some(FRONT), "{focused:?}");
+        }
+        // It has ended, or the front app only shows its control.
+        assert_eq!(pin(Focused::In(91)).pid(), Some(FRONT));
+        let nothing = Recipient::pin(None, Focused::Unknown, KEEBYE, |_| true);
+        assert_eq!(nothing.pid(), None);
+    }
+
+    #[test]
+    fn an_insertion_stops_when_a_panel_closes_opens_or_changes() {
+        let panel = pin(Focused::In(PANEL));
+        assert!(still(&panel, Focused::In(PANEL)));
+        assert!(!still(&panel, Focused::In(FRONT)));
+        assert!(!still(&panel, Focused::Unknown));
+        let other = || Focused::In(92);
+        assert!(!panel.unchanged(Some(FRONT), ASK_AGAIN, other, |_| true));
+
+        let app = pin(Focused::In(FRONT));
+        assert!(still(&app, Focused::In(FRONT)));
+        assert!(still(&app, Focused::Unknown));
+        // Another control of the same window, drawn by a helper process.
+        assert!(still(&app, Focused::In(91)));
+        assert!(!still(&app, Focused::In(PANEL)));
+
+        for to in [panel, app] {
+            let never = || panic!("the app in front has changed already");
+            assert!(!to.unchanged(Some(74), ASK_AGAIN, never, |_| true));
+            // No answer in time says nothing about the panel or the app.
+            assert!(still(&to, Focused::Silent));
+        }
+    }
+
+    #[test]
+    fn a_panel_is_asked_at_every_step_and_the_front_app_now_and_then() {
+        let closed = || Focused::In(FRONT);
+        let panel = pin(Focused::In(PANEL));
+        assert!(!panel.unchanged(Some(FRONT), Duration::ZERO, closed, |_| true));
+
+        let never = || panic!("asked too soon");
+        let app = pin(Focused::In(FRONT));
+        assert!(app.unchanged(Some(FRONT), Duration::ZERO, never, |_| true));
+        // Keebye's own window is never asked again, however long it takes.
+        let keebye = Recipient::pin(Some(KEEBYE), Focused::In(KEEBYE), KEEBYE, |_| true);
+        assert_eq!(keebye.pid(), Some(KEEBYE));
+        assert!(keebye.unchanged(Some(KEEBYE), Duration::MAX, never, |_| true));
+        assert!(!keebye.unchanged(Some(FRONT), Duration::MAX, never, |_| true));
     }
 
     fn focus(bundle_id: &str) -> FocusInfo {

@@ -51,7 +51,7 @@ pub(crate) fn press_key_checked(
     key: keebye_core::voice_command::Key,
     recipient: impl FnOnce() -> Option<i32>,
 ) -> Result<bool, PasteError> {
-    let target = access::recipient().ok_or(PasteError::NotTrusted)?;
+    let target = access::recipient(None).ok_or(PasteError::NotTrusted)?;
     let code = match key {
         keebye_core::voice_command::Key::Return => KVK_RETURN,
         keebye_core::voice_command::Key::Escape => KVK_ESCAPE,
@@ -91,15 +91,43 @@ fn post_pair<T>(
     true
 }
 
+/// The process that gets the keys, and the app in front when it was chosen.
+/// A floating panel gets keys while another app stays in front.
+#[derive(Clone, Copy)]
+struct Target {
+    pid: i32,
+    front: Option<i32>,
+}
+
+impl Target {
+    fn pin(to: Option<i32>) -> Result<Self, PasteError> {
+        let front = access::foreground_pid();
+        let pid = access::recipient(to).ok_or(PasteError::NotTrusted)?;
+        Ok(Self { pid, front })
+    }
+
+    fn current(self) -> Option<i32> {
+        self.allows(
+            access::foreground_pid(),
+            crate::focus::secure_input_active(),
+        )
+    }
+
+    fn allows(self, front: Option<i32>, secure_input: bool) -> Option<i32> {
+        (front == self.front && !secure_input).then_some(self.pid)
+    }
+}
+
 /// Construct both halves before the final clipboard ownership check. Pair
-/// them with the same foreground process even if focus changes mid-key.
-pub(crate) fn prepare_paste() -> impl FnOnce() -> Result<(), PasteError> {
-    let pair = command_v_pair();
+/// them with the same process even if focus changes mid-key. `to` is the
+/// process an insertion chose, or `None` for the front app.
+pub(crate) fn prepare_paste(to: Option<i32>) -> impl FnOnce() -> Result<(), PasteError> {
+    let pair = command_v_pair(to);
     move || {
         let (target, events) = pair?;
         if !post_pair(
             events,
-            || current_recipient(target),
+            || target.current(),
             |pid, event| {
                 event.post_to_pid(pid);
                 sleep(KEY_EVENT_GAP);
@@ -111,12 +139,8 @@ pub(crate) fn prepare_paste() -> impl FnOnce() -> Result<(), PasteError> {
     }
 }
 
-fn current_recipient(target: i32) -> Option<i32> {
-    access::foreground_pid().filter(|pid| *pid == target && !crate::focus::secure_input_active())
-}
-
-fn command_v_pair() -> Result<(i32, [CGEvent; 2]), PasteError> {
-    let target = access::recipient().ok_or(PasteError::NotTrusted)?;
+fn command_v_pair(to: Option<i32>) -> Result<(Target, [CGEvent; 2]), PasteError> {
+    let target = Target::pin(to)?;
     let source = CGEventSource::new(CGEventSourceStateID::Private)
         .map_err(|()| PasteError::EventCreateFailed)?;
     let event = |down| {
@@ -129,7 +153,7 @@ fn command_v_pair() -> Result<(i32, [CGEvent; 2]), PasteError> {
 }
 
 pub fn press_cmd_v() -> Result<(), PasteError> {
-    prepare_paste()()
+    prepare_paste(None)()
 }
 
 /// Type `text` as synthesized Unicode keystrokes (no clipboard involved).
@@ -141,7 +165,7 @@ pub fn press_cmd_v() -> Result<(), PasteError> {
 /// Accessibility trust like [`press_cmd_v`]. Chunked to stay within the
 /// per-event Unicode limit.
 pub fn type_text(text: &str) -> Result<(), PasteError> {
-    type_while(text, &|| true).map(|_| ())
+    type_while(text, None, &|| true).map(|_| ())
 }
 
 /// Limit by UTF-16 units. One non-BMP character takes two units and must
@@ -157,8 +181,12 @@ fn next_chunk(text: &str) -> (&str, &str) {
     (text, "")
 }
 
-pub(crate) fn type_while(mut text: &str, ready: &impl Fn() -> bool) -> Result<bool, PasteError> {
-    let target = access::recipient().ok_or(PasteError::NotTrusted)?;
+pub(crate) fn type_while(
+    mut text: &str,
+    to: Option<i32>,
+    ready: &impl Fn() -> bool,
+) -> Result<bool, PasteError> {
+    let target = Target::pin(to)?;
     let source = CGEventSource::new(CGEventSourceStateID::Private)
         .map_err(|()| PasteError::EventCreateFailed)?;
     while !text.is_empty() {
@@ -176,7 +204,7 @@ pub(crate) fn type_while(mut text: &str, ready: &impl Fn() -> bool) -> Result<bo
         if !ready()
             || !post_pair(
                 pair,
-                || current_recipient(target),
+                || target.current(),
                 |pid, event| event.post_to_pid(pid),
             )
         {
@@ -204,6 +232,18 @@ mod tests {
             output.push_str(piece);
         }
         assert_eq!(output, input);
+    }
+
+    #[test]
+    fn a_floating_panel_gets_keys_until_the_front_app_or_secure_input_changes() {
+        let panel = Target {
+            pid: 90,
+            front: Some(73),
+        };
+        assert_eq!(panel.allows(Some(73), false), Some(90));
+        assert_eq!(panel.allows(Some(90), false), None);
+        assert_eq!(panel.allows(None, false), None);
+        assert_eq!(panel.allows(Some(73), true), None);
     }
 
     #[test]

@@ -21,13 +21,14 @@
 //! platform-agnostic `FocusInfo`.
 
 pub(crate) mod assistant;
+pub(crate) mod recipient;
 
 use accessibility_sys::{
-    kAXErrorAttributeUnsupported, kAXErrorNoValue, kAXErrorSuccess, kAXFocusedUIElementAttribute,
-    kAXRoleAttribute, kAXSearchFieldSubrole, kAXSecureTextFieldSubrole, kAXSubroleAttribute,
-    kAXTextAreaRole, AXUIElementCopyAttributeValue, AXUIElementCreateApplication,
-    AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementGetTypeID, AXUIElementRef,
-    AXUIElementSetMessagingTimeout,
+    kAXErrorAttributeUnsupported, kAXErrorFailure, kAXErrorNoValue, kAXErrorSuccess,
+    kAXFocusedUIElementAttribute, kAXRoleAttribute, kAXSearchFieldSubrole,
+    kAXSecureTextFieldSubrole, kAXSubroleAttribute, kAXTextAreaRole, AXError,
+    AXUIElementCopyAttributeValue, AXUIElementCreateApplication, AXUIElementCreateSystemWide,
+    AXUIElementGetPid, AXUIElementGetTypeID, AXUIElementRef, AXUIElementSetMessagingTimeout,
 };
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::CFDictionary;
@@ -205,19 +206,33 @@ unsafe fn copy_ax_element(
     element: AXUIElementRef,
     attribute: &'static str,
 ) -> Option<AXUIElementRef> {
+    read_ax_element(element, attribute).ok()
+}
+
+/// [`copy_ax_element`] for a caller that needs to know why there is none.
+///
+/// # Safety
+/// `element` must be a valid `AXUIElementRef`.
+unsafe fn read_ax_element(
+    element: AXUIElementRef,
+    attribute: &'static str,
+) -> Result<AXUIElementRef, AXError> {
     let attr = CFString::from_static_string(attribute);
     let mut out: CFTypeRef = std::ptr::null_mut();
     let err = AXUIElementCopyAttributeValue(element, attr.as_concrete_TypeRef(), &mut out);
-    if err != kAXErrorSuccess || out.is_null() {
-        return None;
+    if err != kAXErrorSuccess {
+        return Err(err);
+    }
+    if out.is_null() {
+        return Err(kAXErrorFailure);
     }
     let value = CFType::wrap_under_create_rule(out);
     if !is_ax_element(&value) {
-        return None;
+        return Err(kAXErrorFailure);
     }
     // Transfer the checked +1 reference to the caller.
     std::mem::forget(value);
-    Some(out as AXUIElementRef)
+    Ok(out as AXUIElementRef)
 }
 
 /// Map a process id to its localized application name, if it is a running app.

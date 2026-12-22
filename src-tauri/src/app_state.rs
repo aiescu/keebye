@@ -74,7 +74,7 @@ use keebye_core::dictionary;
 use keebye_core::gain;
 use keebye_core::gesture::{self, Gesture, Modifiers};
 use keebye_core::hotkey::{Cmd, Note, Trigger};
-use keebye_core::inject_plan::{plan_injection, InjectPlan};
+use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan};
 use keebye_core::ring::RingBuffer;
 use keebye_core::session::{
     Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Recorder,
@@ -973,21 +973,23 @@ impl AppInjector {
             let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
             (s.restore_clipboard, InsertMode::parse(&s.insert_mode))
         };
-        // The app the transcript is being pasted into (never Keebye — it's an
-        // accessory overlay that doesn't take focus). Captured for history.
-        let target = focus::focus_info();
-        let target_bundle = target.bundle_id.clone();
+        // The app that gets the words: the one in front, or a floating panel
+        // above it. The plan, every check and history all mean this one.
+        let to = focus::recipient();
+        let target = FocusInfo {
+            bundle_id: to.bundle_id.clone(),
+            ..focus::focus_info()
+        };
         let ready = || {
             // Snapshotting the clipboard or typing a long message can take
             // time. Stop if the application has changed in the meantime.
-            recording.active(&self.app)
-                && focus::frontmost_bundle_id() == target_bundle
-                && !focus::secure_input_active()
+            recording.active(&self.app) && to.unchanged() && !focus::secure_input_active()
         };
         let app = self.app.clone();
         let outcome = injector::inject_while(
             pasted,
             target,
+            to.pid(),
             restore_clipboard,
             insert_mode,
             &ready,
@@ -1023,7 +1025,7 @@ impl AppInjector {
                 engine: source.engine.into(),
                 language: source.language,
                 translated: source.translated,
-                target_bundle,
+                target_bundle: to.bundle_id,
             };
             let result = record_session_history(
                 db,
@@ -1318,13 +1320,15 @@ impl Policy for AppPolicy {
         // Normally long done. A read still running this late is abandoned and
         // the dictation is inserted as plain text rather than held up.
         let (reading, command_target) = self.utterance.terminal(TERMINAL_READ_GRACE);
+        // This asks another app, so not while the settings are locked.
+        let bundle = focus::recipient().bundle_id;
         let settings = lock_settings(&self.settings);
         let (terminal_mode, voice_commands) = pro_switches(
             settings.terminal_mode,
             settings.voice_commands,
             capabilities(&self.app),
         );
-        let enhancement_enabled = focus::frontmost_bundle_id()
+        let enhancement_enabled = bundle
             .and_then(|bundle| settings.per_app_enhancement.get(&bundle).copied())
             .unwrap_or(settings.enhancement_default);
         // Both uses of the read have their own switch. The last argument of

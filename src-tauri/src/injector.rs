@@ -85,14 +85,16 @@ pub fn inject(
     mode: InsertMode,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
-    inject_while(text, focus, restore_clipboard, mode, &|| true, emit)
+    inject_while(text, focus, None, restore_clipboard, mode, &|| true, emit)
 }
 
+/// `to` is the process that gets the keys, `None` for the front app.
 /// The caller checks the recording and destination again after any wait.
 /// A refusal never falls back to copying the transcript elsewhere.
 pub(crate) fn inject_while(
     text: &str,
     focus: FocusInfo,
+    to: Option<i32>,
     restore_clipboard: bool,
     mode: InsertMode,
     ready: &impl Fn() -> bool,
@@ -108,11 +110,11 @@ pub(crate) fn inject_while(
         // typed path handles the whole string either way. Secure/skip decisions
         // above still apply.
         InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } if mode == InsertMode::Type => {
-            type_out(text, ready, emit)
+            type_out(text, to, ready, emit)
         }
-        InjectPlan::PasteWhole => paste_whole(text, restore_clipboard, ready, emit),
+        InjectPlan::PasteWhole => paste_whole(text, to, restore_clipboard, ready, emit),
         InjectPlan::PasteChunked { max_chunk } => {
-            paste_chunked(text, max_chunk, restore_clipboard, ready, emit)
+            paste_chunked(text, max_chunk, to, restore_clipboard, ready, emit)
         }
     }
 }
@@ -121,10 +123,11 @@ pub(crate) fn inject_while(
 /// on the clipboard (and emit [`InjectEvent::Fallback`]) so it is never lost.
 fn type_out(
     text: &str,
+    to: Option<i32>,
     ready: &impl Fn() -> bool,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
-    match type_while(text, ready) {
+    match type_while(text, to, ready) {
         Ok(true) => return InjectionOutcome::Inserted,
         Ok(false) => return interrupted(emit),
         Err(_) => {}
@@ -198,7 +201,7 @@ pub(crate) fn paste_draft(text: &str, ready: impl FnMut() -> bool) -> bool {
     let Some(snap) = draft_snapshot() else {
         return false;
     };
-    let paste = prepare_paste();
+    let paste = prepare_paste(None);
     let (pasted, session) = guarded_paste(
         ready,
         || write_draft(text, &snap).ok(),
@@ -232,6 +235,7 @@ pub(crate) fn guarded_paste<T>(
 
 fn paste_whole(
     text: &str,
+    to: Option<i32>,
     restore_clipboard: bool,
     ready: &impl Fn() -> bool,
     emit: &impl Fn(InjectEvent),
@@ -241,13 +245,14 @@ fn paste_whole(
         restore_clipboard,
         ready,
         emit,
-        prepare_paste,
+        || prepare_paste(to),
     )
 }
 
 fn paste_chunked(
     text: &str,
     max_chunk: usize,
+    to: Option<i32>,
     restore_clipboard: bool,
     ready: &impl Fn() -> bool,
     emit: &impl Fn(InjectEvent),
@@ -258,7 +263,7 @@ fn paste_chunked(
         restore_clipboard,
         ready,
         emit,
-        prepare_paste,
+        || prepare_paste(to),
     )
 }
 
