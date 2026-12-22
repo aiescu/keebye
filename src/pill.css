@@ -359,7 +359,7 @@ body {
 }
 @media (forced-colors: active) {
   .pill, .ask { border: 1px solid CanvasText; }
-  .bars span, .dot, .ask-text::-webkit-scrollbar-thumb {
+  .mic, .bars span, .dot, .ask-text::-webkit-scrollbar-thumb {
     forced-color-adjust: none;
     background: CanvasText !important;
   }

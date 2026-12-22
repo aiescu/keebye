@@ -83,6 +83,9 @@ test("a Windows contrast theme keeps the icons, the switches and what is chosen"
   expect(rule(contrast("icons.css"), ".glyph {")).toContain("background-color: CanvasText");
   expect(rule(contrast("settings.css"), "input.switch::after {")).toContain("background: CanvasText");
   expect(rule(contrast("onboarding.css"), ".ob-switch span::after {")).toContain("background: CanvasText");
+  // The K of the mark is white, and so can the page be. The pill at rest is nothing but its microphone.
+  expect(rule(contrast("theme.css"), ".brand::before {")).toContain("background: CanvasText");
+  expect(contrast("pill.css")).toMatch(/\.mic[^{]*\{\s*forced-color-adjust: none;\s*background: CanvasText/);
   const chosen = {
     "settings.css": ['[aria-selected="true"]', '[aria-current="true"]', '[aria-pressed="true"]', "#hotkey-group label:has(:checked)"],
     "factory.css": [".draft-modes input:checked + span"],

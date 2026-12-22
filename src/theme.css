@@ -134,3 +134,6 @@ a { color: var(--accent); text-underline-offset: 3px; }
 [data-tone="error"] { color: var(--error); }
 button.danger { color: var(--error); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+@media (forced-colors: active) {
+  .brand::before { background: CanvasText; -webkit-mask: url("/icons/mark.png") center/contain no-repeat; mask: url("/icons/mark.png") center/contain no-repeat; }
+}
