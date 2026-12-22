@@ -61,7 +61,7 @@ fn main() {
     println!("[outcome] {outcome:?}");
 
     // Give the detached restore thread time to run before we exit.
-    sleep(Duration::from_millis(600));
+    sleep(Duration::from_millis(1200));
     println!("[done] inject returned; clipboard should be restored");
 }
 

@@ -24,11 +24,15 @@ use crate::pasteboard::{
     PasteboardSnapshot, WriteSession,
 };
 
-/// Delay before restoring the user's clipboard, giving the target app time to
-/// read the pasted item before we overwrite it.
-const RESTORE_DELAY: Duration = Duration::from_millis(250);
-/// Gap between chunk pastes so a terminal's line discipline keeps up.
-const CHUNK_GAP: Duration = Duration::from_millis(50);
+/// Delay before restoring the user's clipboard. The paste shortcut only waits
+/// in the target app's queue, and nothing tells us when the app reads the
+/// clipboard. If it is busy for longer than this, it pastes the user's previous
+/// copy instead of the words, and that can be a password.
+const RESTORE_DELAY: Duration = Duration::from_millis(800);
+/// Gap between chunk pastes so a terminal's line discipline keeps up. A busy
+/// terminal that reads a chunk later than this misses it and pastes the next
+/// one twice.
+const CHUNK_GAP: Duration = Duration::from_millis(200);
 
 /// How to insert the transcript into the focused app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,8 +352,17 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
             return InjectionOutcome::Fallback;
         }
         if let InjectionOutcome::Stopped(stop) = outcome {
-            if let Some(session) = session.or(last_session) {
-                take_back(snap.as_ref(), &session, stop);
+            match (session, last_session, snap) {
+                // Nothing newer was staged, and the app may not have read the
+                // last chunk yet.
+                (None, Some(sent), Some(snap)) if stop == Stop::Changed => {
+                    spawn_restore(snap, sent, lease);
+                }
+                (staged, sent, snap) => {
+                    if let Some(session) = staged.or(sent) {
+                        take_back(snap.as_ref(), &session, stop);
+                    }
+                }
             }
             return outcome;
         }
@@ -580,8 +593,9 @@ mod tests {
     fn another_app_or_clipboard_halfway_stops_and_gives_the_clipboard_back() {
         use crate::pasteboard::{read_plain_text, set_plain_text};
         let _turn = lease::turn();
-        // Every piece is checked before the write and before the paste.
-        for checks in 0..4 {
+        // Every piece is checked before the write and before the paste. After
+        // two checks the first one has just been sent, which is covered below.
+        for checks in [0, 1, 3] {
             set_plain_text("Original copy");
             let pasted = Cell::new(0);
             let result = paste_pieces(
@@ -661,6 +675,72 @@ mod tests {
         let outcome = type_out("words", &|| Ok(()), &quiet, seen);
         assert_eq!(outcome, InjectionOutcome::Stopped(Stop::SecureInput));
         assert_eq!(read_plain_text().as_deref(), Some("Original copy"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_busy_app_gets_time_to_read_each_piece_before_the_clipboard_changes() {
+        use std::cell::RefCell;
+        use std::time::Instant;
+        let _turn = lease::turn();
+        let sent = RefCell::new(Vec::new());
+        let result = paste_pieces(
+            ["one ", "two"].into_iter(),
+            true,
+            &|| Ok(()),
+            &|_| {},
+            || {
+                || {
+                    sent.borrow_mut().push(Instant::now());
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(result, InjectionOutcome::Inserted);
+        // The next dictation waits for the restore. It is not turned away.
+        let next = Lease::acquire();
+        let kept = sent.borrow()[1].elapsed();
+        assert!(next.is_some());
+        assert!(
+            kept >= Duration::from_millis(800),
+            "restored after {kept:?}"
+        );
+        let gap = sent.borrow()[1] - sent.borrow()[0];
+        assert!(gap >= Duration::from_millis(200), "replaced after {gap:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_piece_sent_just_before_a_stop_can_still_be_read() {
+        use crate::pasteboard::{read_plain_text, set_plain_text};
+        use std::time::Instant;
+        let _turn = lease::turn();
+        for why in [Stop::Changed, Stop::SecureInput] {
+            set_plain_text("Original copy");
+            let sent = Cell::new(Instant::now());
+            let result = paste_pieces(
+                ["one ", "two"].into_iter(),
+                true,
+                &stops_after(2, why),
+                &|_| {},
+                || {
+                    || {
+                        sent.set(Instant::now());
+                        Ok(())
+                    }
+                },
+            );
+            assert_eq!(result, InjectionOutcome::Stopped(why));
+            let left = read_plain_text().unwrap();
+            if why == Stop::SecureInput {
+                // Next to a password field nothing may wait.
+                assert_eq!(left, "Original copy");
+            } else {
+                assert_eq!(left, "one ");
+                assert!(Lease::acquire().is_some());
+                assert!(sent.get().elapsed() >= Duration::from_millis(800));
+            }
+        }
     }
 
     #[test]

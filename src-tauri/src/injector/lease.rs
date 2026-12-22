@@ -12,8 +12,10 @@ static FINISHED: Condvar = Condvar::new();
 pub(super) struct Lease(());
 
 impl Lease {
+    /// Waits for a restore in progress, so that dictating again right away is
+    /// not refused. The second half is room for a slow one.
     pub(super) fn acquire() -> Option<Self> {
-        Self::within(super::RESTORE_DELAY + Duration::from_millis(100))
+        Self::within(super::RESTORE_DELAY * 2)
     }
 
     fn within(limit: Duration) -> Option<Self> {
@@ -64,5 +66,18 @@ mod tests {
         assert!(Lease::within(Duration::ZERO).is_none());
         drop(next);
         assert!(Lease::within(Duration::ZERO).is_some());
+    }
+
+    #[test]
+    fn a_slow_restore_does_not_turn_the_next_dictation_away() {
+        let _turn = turn();
+        let lease = Lease::acquire().unwrap();
+        let restore = std::thread::spawn(move || {
+            // Putting back a large copy on a busy Mac takes a while.
+            std::thread::sleep(crate::injector::RESTORE_DELAY + Duration::from_millis(300));
+            drop(lease);
+        });
+        assert!(Lease::acquire().is_some());
+        restore.join().unwrap();
     }
 }
