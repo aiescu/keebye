@@ -90,11 +90,13 @@ impl Protected {
         for chunk in text.split_inclusive(char::is_whitespace) {
             let start = offset;
             offset += chunk.len();
+            // "Is it in session.rs?" only ends a question. A query or an
+            // anchor has a letter or a digit after its mark.
             let address = chunk.contains("://")
                 || chunk.contains("www.")
-                || chunk
-                    .split_once(['?', '#'])
-                    .is_some_and(|(host, _)| host.contains(['.', '/', ':']));
+                || chunk.split_once(['?', '#']).is_some_and(|(host, rest)| {
+                    host.contains(['.', '/', ':']) && rest.contains(char::is_alphanumeric)
+                });
             if fence.is_none() && address && !chunk.contains('`') {
                 spans.0.push(start..offset);
                 continue;
@@ -808,6 +810,48 @@ mod tests {
         assert_eq!(parts.len(), 3);
         assert_eq!(parts.join("changed"), expected);
         assert!(preview("Keep `key`.", "key".into(), "changed".into()).is_err());
+    }
+
+    #[test]
+    fn a_name_at_the_end_of_a_question_is_not_an_address() {
+        use crate::devtext::{self, Context, Target};
+        let agent = Context {
+            target: Target::Agent,
+            files: vec!["src/session.rs".into(), "package.json".into()],
+        };
+        for (spoken, expected) in [
+            (
+                "Can you look at session.rs?",
+                "Can you look at @src/session.rs?",
+            ),
+            (
+                "Did you change (session.rs)?",
+                "Did you change (@src/session.rs)?",
+            ),
+            (
+                "Should I edit session.rs or package.json?!",
+                "Should I edit @src/session.rs or @package.json?!",
+            ),
+            (
+                "Why is session.rs?raw=1 there?",
+                "Why is session.rs?raw=1 there?",
+            ),
+            (
+                "See example.com/session.rs#L10 or https://example.com/session.rs?",
+                "See example.com/session.rs#L10 or https://example.com/session.rs?",
+            ),
+        ] {
+            assert_eq!(devtext::apply(spoken, &agent).0, expected);
+        }
+
+        let rule = e("acme.com", "Acme.com");
+        let text = "Is it acme.com? Not acme.com?from=acme.com or acme.com#team.";
+        let expected = text.replacen("acme.com", "Acme.com", 1);
+        assert_eq!(apply(text, std::slice::from_ref(&rule)), expected);
+        assert_eq!(
+            preview(text, rule.0, rule.1).unwrap().join("Acme.com"),
+            expected
+        );
     }
 
     #[test]
