@@ -24,6 +24,12 @@ body { min-height: 100vh; background: var(--haze), var(--bg); background-attachm
 .actions button { min-height: 28px; padding: 3px 12px; border-radius: 999px; font-size: 12.5px; background: transparent; }
 .actions button:not(.danger) { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
 .actions button:not(.danger):hover { border-color: var(--accent); }
+/* After the last row: the way to older ones, or a sentence about them. */
+.end { text-align: center; }
+#note { margin: 0; color: var(--muted); font-size: 13px; }
+#note:not(:empty), #older { margin-top: 16px; }
+#older { min-width: 108px; min-height: 30px; padding: 3px 14px; border-radius: 999px; font-size: 12.5px; }
+#older[aria-disabled="true"] { color: var(--muted); cursor: progress; }
 .empty { margin: 12vh auto 28px; max-width: 38ch; color: var(--muted); text-align: center; text-wrap: balance; }
 .empty.problem { max-width: 56ch; color: var(--ink); overflow-wrap: anywhere; }
 .empty::before { display: block; content: ''; width: 164px; height: 74px; margin: 0 auto 10px; -webkit-mask: url("/sky-wave.svg") center / contain no-repeat; mask: url("/sky-wave.svg") center / contain no-repeat; background: var(--accent); }

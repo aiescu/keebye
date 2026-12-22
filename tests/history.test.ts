@@ -254,3 +254,267 @@ test('one failed read of a working history keeps the dictations on screen', asyn
   expect(document.querySelector<HTMLElement>('#empty')!.hidden).toBe(true);
   expect(document.querySelector<HTMLButtonElement>('#clear')!.disabled).toBe(false);
 });
+
+interface Row { id: number; created_at: number; text: string; engine: string }
+const note = (id: number): Row => ({ id, created_at: 1700000000000 + id * 60_000, text: `Note ${id}`, engine: 'parakeet' });
+const texts = () => Array.from(document.querySelectorAll('#list .text'), row => row.textContent);
+const newest = (rows: Row[], count: number) => rows.slice(0, count).map(row => row.text);
+const send = (name: string, payload?: unknown) => vi.mocked(listen).mock.calls.filter(([event]) => event === name)
+  .forEach(([, handler]) => handler({ event: name, id: 1, payload }));
+const pagesAsked = () => invoke.mock.calls.filter(([command]) => command === 'history_list').map(([, args]) => args);
+
+/** Open History over `rows`, newest first, with commands that page, delete and report like the real ones. */
+async function openHistory(rows: Row[]): Promise<void> {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  vi.mocked(listen).mockClear();
+  invoke.mockReset().mockImplementation(async (command: string, args: { limit: number; offset: number; id: number }) => {
+    if (command === 'history_stats') return { available: true, problem: null };
+    if (command === 'history_list') return rows.slice(args.offset, args.offset + args.limit);
+    if (command !== 'history_delete') return undefined;
+    rows.splice(rows.findIndex(row => row.id === args.id), 1);
+    send('history-updated');
+  });
+  await import('../src/history');
+  await vi.waitFor(() => expect(texts().length).toBe(Math.min(rows.length, 200)));
+}
+const longHistory = (count: number) => Array.from({ length: count }, (_, i) => note(count - i));
+const older = () => document.querySelector<HTMLButtonElement>('#older')!;
+
+test('History shows older dictations 200 at a time for as long as there are any', async () => {
+  const rows = longHistory(450);
+  await openHistory(rows);
+  expect(texts()).toEqual(newest(rows, 200));
+  expect(older().hidden).toBe(false);
+  older().click();
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 400)));
+  expect(pagesAsked()).toEqual([{ limit: 200, offset: 0 }, { limit: 200, offset: 200 }]);
+  expect(older().hidden).toBe(false);
+  older().click();
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 450)));
+  expect(pagesAsked()[2]).toEqual({ limit: 200, offset: 400 });
+  expect(older().hidden).toBe(true);
+});
+
+test('Show older asks once however often it is pressed while it loads', async () => {
+  const rows = longHistory(450);
+  await openHistory(rows);
+  let finish!: (page: Row[]) => void;
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  older().focus();
+  older().click();
+  older().click();
+  expect(pagesAsked().slice(1)).toEqual([{ limit: 200, offset: 200 }]);
+  finish(rows.slice(200, 400));
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 400)));
+  expect(pagesAsked()).toHaveLength(2);
+  // The keyboard goes on from the first dictation that was added.
+  expect(document.activeElement?.closest('li')?.querySelector('.text')?.textContent).toBe(rows[200].text);
+});
+
+test('a new dictation leaves the keyboard on Show older', async () => {
+  const rows = longHistory(450);
+  await openHistory(rows);
+  older().focus();
+  rows.unshift(note(451));
+  send('history-updated');
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 201)));
+  expect(document.activeElement).toBe(older());
+});
+
+test('a new dictation, a delete or an account change keeps the older dictations, each of them once', async () => {
+  const rows = longHistory(450);
+  await openHistory(rows);
+  older().click();
+  await vi.waitFor(() => expect(texts()).toHaveLength(400));
+  const row = Array.from(document.querySelectorAll('#list li'))[300];
+  rows.unshift(note(451));
+  send('history-updated');
+  // The last one is not pushed off the end, where it may be the one being read.
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 401)));
+  row.querySelector<HTMLButtonElement>('.danger')!.click();
+  await vi.waitFor(() => expect(rows).toHaveLength(450));
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 401)));
+  expect(texts()).not.toContain('Note 150');
+  const reads = invoke.mock.calls.length;
+  send('auth-state-changed', { authenticated: true, session_revision: 90 });
+  await new Promise(resolve => setTimeout(resolve));
+  expect(texts()).toEqual(newest(rows, 401));
+  expect(invoke.mock.calls).toHaveLength(reads);
+  older().click();
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 450)));
+});
+
+test('Show older does not come back once every dictation is listed', async () => {
+  const rows = longHistory(250);
+  await openHistory(rows);
+  older().click();
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 250)));
+  expect(older().hidden).toBe(true);
+  rows.unshift(note(251));
+  send('history-updated');
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 251)));
+  expect(older().hidden).toBe(true);
+  rows.splice(100, 1);
+  send('history-updated');
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 250)));
+  expect(older().hidden).toBe(true);
+});
+
+test('the last few older dictations stay within reach when a new one is saved', async () => {
+  const rows = longHistory(202);
+  await openHistory(rows);
+  rows.unshift(note(203));
+  send('history-updated');
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 201)));
+  expect(older().hidden).toBe(false);
+  older().click();
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 203)));
+  expect(older().hidden).toBe(true);
+});
+
+test('Show older while the list is being read again leaves nothing out', async () => {
+  const rows = longHistory(650);
+  await openHistory(rows);
+  older().click();
+  await vi.waitFor(() => expect(texts()).toHaveLength(400));
+  let finish!: (page: Row[]) => void;
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  rows.unshift(note(651));
+  send('history-updated');
+  older().click();
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 601)));
+  // Nobody waits for the first answer any more, so it does not ask for the pages after it.
+  const reads = pagesAsked().length;
+  finish(rows.slice(0, 200));
+  await new Promise(resolve => setTimeout(resolve));
+  expect(texts()).toEqual(newest(rows, 601));
+  expect(pagesAsked()).toHaveLength(reads);
+});
+
+test('a search starts at the top, and leaving it brings back the list as long as it was', async () => {
+  const rows = longHistory(450);
+  await openHistory(rows);
+  const page = document.documentElement;
+  const search = document.querySelector<HTMLInputElement>('#search')!;
+  const type = (query: string) => { search.value = query; search.dispatchEvent(new Event('input')); };
+  let finish!: (matches: Row[]) => void;
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce([rows[30]]);
+  page.scrollTop = 900;
+  type('Note');
+  type('Note 420');
+  await vi.waitFor(() => expect(texts()).toEqual(['Note 420']));
+  expect(page.scrollTop).toBe(0);
+  // The answer to the first letters comes too late.
+  finish(rows);
+  await new Promise(resolve => setTimeout(resolve));
+  expect(texts()).toEqual(['Note 420']);
+  type('');
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 200)));
+});
+
+test('an error that comes too late does not hide what has loaded since', async () => {
+  const rows = longHistory(3);
+  await openHistory(rows);
+  let explain!: (stats: unknown) => void;
+  invoke.mockRejectedValueOnce('disk I/O error').mockReturnValueOnce(new Promise(resolve => { explain = resolve; }));
+  send('history-updated');
+  await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('history_stats'));
+  rows.unshift(note(4));
+  send('history-updated');
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 4)));
+  explain({ available: false, problem: 'Your saved history is locked.' });
+  await new Promise(resolve => setTimeout(resolve));
+  expect(texts()).toEqual(newest(rows, 4));
+  expect(document.querySelector('#status')!.textContent).toBe('');
+});
+
+test('a dictation saved while older ones load is neither shown twice nor left out', async () => {
+  const rows = longHistory(450);
+  await openHistory(rows);
+  let finish!: (page: Row[]) => void;
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  older().click();
+  rows.unshift(note(451));
+  // The page was read after the dictation was saved, so its first row is already on screen.
+  finish(rows.slice(200, 400));
+  await vi.waitFor(() => expect(texts()).toHaveLength(399));
+  expect(new Set(texts()).size).toBe(399);
+  send('history-updated');
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 400)));
+  // The same, with the news arriving before the page.
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  older().click();
+  rows.unshift(note(452));
+  send('history-updated');
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 452)));
+  finish([]);
+  await new Promise(resolve => setTimeout(resolve));
+  expect(texts()).toEqual(newest(rows, 452));
+  expect(older().hidden).toBe(true);
+});
+
+test('older dictations that fail to load leave the list alone and can be asked for again', async () => {
+  const rows = longHistory(450);
+  await openHistory(rows);
+  invoke.mockRejectedValueOnce('disk I/O error');
+  older().click();
+  const said = document.querySelector('#note')!;
+  await vi.waitFor(() => expect(said.textContent).toBe('Could not load older dictations. Try again.'));
+  expect(document.querySelector('#status')!.textContent).toBe('');
+  expect(texts()).toEqual(newest(rows, 200));
+  expect(older().hidden).toBe(false);
+  older().click();
+  await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 400)));
+  expect(pagesAsked().slice(1)).toEqual([{ limit: 200, offset: 200 }, { limit: 200, offset: 200 }]);
+  expect(said.textContent).toBe('');
+});
+
+test('a search that finds more than it can list says so', async () => {
+  const rows = longHistory(500);
+  await openHistory(rows);
+  const search = document.querySelector<HTMLInputElement>('#search')!;
+  const find = async (matches: Row[]) => {
+    invoke.mockResolvedValueOnce(matches);
+    search.value += 'n';
+    search.dispatchEvent(new Event('input'));
+    await vi.waitFor(() => expect(texts()).toEqual(newest(matches, 500)));
+    // A search has one page only.
+    expect(older().hidden).toBe(true);
+    return document.querySelector('#note')!.textContent;
+  };
+  expect(await find(rows)).toBe('Only the newest 500 matches are shown. Use a longer phrase to find older ones.');
+  expect(await find(rows.slice(0, 499))).toBe('');
+});
+
+test('a dictation saved above the rows in view does not move them', async () => {
+  const rows = longHistory(20);
+  await openHistory(rows);
+  const page = document.documentElement;
+  // A 60px header that stays on top, then rows of 40px each.
+  const layout = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const row = this.closest('#list li');
+    const top = row ? 60 + Array.from(document.querySelectorAll('#list li')).indexOf(row) * 40 - page.scrollTop : 0;
+    return new DOMRect(0, top, 800, row ? 40 : 60);
+  });
+  const add = async (id: number) => {
+    rows.unshift(note(id));
+    send('history-updated');
+    await vi.waitFor(() => expect(texts()).toEqual(newest(rows, 200)));
+  };
+  try {
+    // At the top there is nothing to hold on to, and the new one should be seen.
+    await add(21);
+    expect(page.scrollTop).toBe(0);
+    page.scrollTop = 130;
+    const inView = document.querySelectorAll('#list li')[4];
+    const top = inView.getBoundingClientRect().top;
+    await add(22);
+    expect(page.scrollTop).toBe(170);
+    expect(inView.isConnected).toBe(true);
+    expect(inView.getBoundingClientRect().top).toBe(top);
+  } finally {
+    layout.mockRestore();
+    page.scrollTop = 0;
+  }
+});
