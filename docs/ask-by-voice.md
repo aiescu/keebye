@@ -73,9 +73,10 @@ A question that is refused for one of the last three reasons is never shown.
   Further dictation types at the cursor while the review is open.
 - **Record again** discards the draft and keeps the question open. Wait for
   the pill to invite another answer. **Dismiss question** ends the request.
-  Escape closes the editor so you can reopen the draft. The original timeout
-  still applies during review. If the caller leaves, access changes or you
-  pause dictation, Keebye discards the draft.
+  Escape closes the editor so you can reopen the draft. If the question's time
+  runs out during the review, you have up to six more minutes to send the
+  reply, but you can no longer record another. If the caller leaves, access
+  changes or you pause dictation, Keebye discards the draft.
 - A [Factory shortcut](voice-tasks.md) still prepares a desktop draft or a
   coding task and leaves the question unanswered. The built-in task runner
   uses its own review and reply controls. You can use those without MCP.
@@ -114,8 +115,8 @@ Give the tool long enough for a reply. For example, to allow a ten-minute
 question and 20 seconds of overhead, add `tool_timeout_sec = 620` to the
 existing `[mcp_servers.keebye]` section of `~/.codex/config.toml`. Leave the
 executable and arguments created by registration in place. An answer you are
-still speaking when the time is up can take up to six minutes longer. Use
-`980` to leave room for that too.
+still speaking or reviewing when the time is up can take up to six minutes
+longer. Use `980` to leave room for that too.
 
 ### Local compatibility checks
 

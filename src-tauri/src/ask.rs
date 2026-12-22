@@ -361,7 +361,7 @@ impl Desk {
     }
 
     /// `id` is `overdue_ms` past its deadline. It ends unless an answer to
-    /// it is being recorded (`Held`: come back in [`HOLD_POLL`]).
+    /// it is being recorded or reviewed (`Held`: come back in [`HOLD_POLL`]).
     pub fn time_out(&self, id: QuestionId, overdue_ms: u64) -> ask::Expiry<()> {
         let mut state = self.state();
         match state.slot.expire(id, overdue_ms) {

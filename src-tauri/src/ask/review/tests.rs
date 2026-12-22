@@ -1,6 +1,6 @@
 use super::super::Host;
 use super::*;
-use keebye_core::ask::{Expiry, QuestionId};
+use keebye_core::ask::{Expiry, QuestionId, HOLD_LIMIT_MS};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -126,7 +126,7 @@ fn stale_capture_expiry_access_loss_pause_and_disconnect_drop_translated_drafts(
         desk.release(id);
         match case {
             0 => {
-                assert_eq!(desk.time_out(id, 0), Expiry::Expired(()));
+                assert_eq!(desk.time_out(id, HOLD_LIMIT_MS + 1), Expiry::Expired(()));
             }
             1 => {
                 host.epoch.fetch_add(1, Ordering::SeqCst);
@@ -154,6 +154,33 @@ fn stale_capture_expiry_access_loss_pause_and_disconnect_drop_translated_drafts(
         assert!(desk.review().is_none());
         assert!(desk.pending().is_none());
     }
+}
+
+#[test]
+fn a_draft_can_be_sent_after_the_time_ran_out() {
+    let (_, desk, id, mut reply) = start();
+    assert!(desk.stage_review(id, "late", None, || true));
+    // The recording is over. The question now waits for the review.
+    desk.release(id);
+    assert_eq!(desk.time_out(id, 0), Expiry::Held);
+    assert_eq!(desk.time_out(id, HOLD_LIMIT_MS), Expiry::Held);
+    let draft = desk.review().unwrap().id;
+    assert!(desk
+        .resolve_review(&draft, Action::Send, Some("late"), reject_save)
+        .unwrap());
+    assert_eq!(reply.try_recv().unwrap(), Outcome::Answered("late".into()));
+}
+
+#[test]
+fn a_discarded_draft_lets_the_timeout_apply_again() {
+    let (_, desk, id, _reply) = start();
+    assert!(desk.stage_review(id, "wrong", None, || true));
+    desk.release(id);
+    let draft = desk.review().unwrap().id;
+    assert!(desk
+        .resolve_review(&draft, Action::Retry, None, reject_save)
+        .unwrap());
+    assert_eq!(desk.time_out(id, 0), Expiry::Expired(()));
 }
 
 #[test]

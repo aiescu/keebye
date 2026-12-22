@@ -15,8 +15,9 @@
 //! - [`Slot`]: the one question that may be waiting. A second is refused while
 //!   the first is there, and an answer or a timeout carrying the identifier of
 //!   an earlier question can never touch a later one. A question whose answer
-//!   is being recorded is held ([`Slot::hold`]): its timeout waits
-//!   ([`Slot::expire`]), up to [`HOLD_LIMIT_MS`] past its deadline.
+//!   is being recorded ([`Slot::hold`]) or reviewed ([`Slot::review`]) is held:
+//!   its timeout waits ([`Slot::expire`]), up to [`HOLD_LIMIT_MS`] past its
+//!   deadline.
 //! - [`orphaned`]: what becomes of an answer whose question went away while
 //!   it was being spoken (dismissed, or the agent hung up). It is not pasted,
 //!   because it was not meant as dictation; it is kept in history when
@@ -60,8 +61,8 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024;
 pub const MIN_SHOWN_MS: u64 = 1_500;
 
 /// How far past its deadline a question waits for an answer that is being
-/// recorded: the longest recording there can be, and a minute to transcribe
-/// it.
+/// recorded or reviewed: the longest recording there can be, and a minute to
+/// transcribe it.
 pub const HOLD_LIMIT_MS: u64 = crate::hotkey::MAX_UTTERANCE.as_millis() as u64 + 60_000;
 
 /// Identifies one question for as long as the app runs.
@@ -108,7 +109,7 @@ pub fn route(gesture: Gesture, pending: Option<Pending>, now_ms: u64) -> Destina
 pub enum Expiry<T> {
     /// The question already ended.
     Gone,
-    /// An answer to it is being recorded: ask again shortly.
+    /// An answer to it is being recorded or reviewed: ask again shortly.
     Held,
     /// It was waiting and is now ended.
     Expired(T),
@@ -142,6 +143,8 @@ pub struct Slot<T> {
     shown_at: Option<u64>,
     /// An answer to the waiting question is being recorded.
     held: bool,
+    /// The user is checking an answer to it before it is sent.
+    in_review: bool,
 }
 
 impl<T> Default for Slot<T> {
@@ -151,6 +154,7 @@ impl<T> Default for Slot<T> {
             pending: None,
             shown_at: None,
             held: false,
+            in_review: false,
         }
     }
 }
@@ -166,7 +170,7 @@ impl<T> Slot<T> {
         self.next += 1;
         self.pending = Some((id, question));
         self.shown_at = None;
-        self.held = false;
+        (self.held, self.in_review) = (false, false);
         Ok(id)
     }
 
@@ -211,13 +215,21 @@ impl<T> Slot<T> {
         }
     }
 
+    /// The user started or stopped checking an answer to `id`. Its timeout
+    /// waits for that as well, also once the recording is over.
+    pub fn review(&mut self, id: QuestionId, open: bool) {
+        if self.pending() == Some(id) {
+            self.in_review = open;
+        }
+    }
+
     /// `id` is `overdue_ms` past its deadline. It ends, unless an answer is
-    /// being recorded and it is not yet [`HOLD_LIMIT_MS`] over.
+    /// being recorded or reviewed and it is not yet [`HOLD_LIMIT_MS`] over.
     pub fn expire(&mut self, id: QuestionId, overdue_ms: u64) -> Expiry<T> {
         if self.pending() != Some(id) {
             return Expiry::Gone;
         }
-        if self.held && overdue_ms <= HOLD_LIMIT_MS {
+        if (self.held || self.in_review) && overdue_ms <= HOLD_LIMIT_MS {
             return Expiry::Held;
         }
         self.take(id).map_or(Expiry::Gone, Expiry::Expired)
@@ -252,7 +264,7 @@ impl<T> Slot<T> {
 
     /// End whichever question is waiting (the user dismissed it).
     pub fn take_any(&mut self) -> Option<T> {
-        self.held = false;
+        (self.held, self.in_review) = (false, false);
         self.pending.take().map(|(_, question)| question)
     }
 }
@@ -628,6 +640,26 @@ mod tests {
         assert_eq!(HOLD_LIMIT_MS, 360_000);
         assert_eq!(slot.expire(id, HOLD_LIMIT_MS), Expiry::Held);
         assert_eq!(slot.expire(id, HOLD_LIMIT_MS + 1), Expiry::Expired("q"));
+    }
+
+    #[test]
+    fn a_review_holds_the_question_after_the_recording() {
+        let mut slot = Slot::default();
+        let id = slot.admit("q").unwrap();
+        slot.hold(id);
+        slot.review(id, true);
+        slot.release(id);
+        assert_eq!(slot.expire(id, HOLD_LIMIT_MS), Expiry::Held);
+        slot.review(id, false);
+        assert_eq!(slot.expire(id, 0), Expiry::Expired("q"));
+        // Neither a review that ended with its question nor one of an earlier
+        // question holds the next.
+        let id = slot.admit("q").unwrap();
+        slot.review(id, true);
+        assert_eq!(slot.expire(id, HOLD_LIMIT_MS + 1), Expiry::Expired("q"));
+        let next = slot.admit("next").unwrap();
+        slot.review(id, true);
+        assert_eq!(slot.expire(next, 0), Expiry::Expired("next"));
     }
 
     #[test]

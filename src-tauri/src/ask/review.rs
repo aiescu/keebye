@@ -1,6 +1,7 @@
 //! Translation can change a number, a name or even the intent of a reply.
 //! Keep a draft with its original question until the user approves the text.
-//! The existing timeout, account and disconnect paths own the draft's lifetime.
+//! An open review holds its question like a recording does. The existing
+//! timeout, account and disconnect paths own the draft's lifetime.
 
 use super::{Desk, Ending, Outcome, QuestionId};
 use crate::app_state::{AppState, Recognition};
@@ -50,6 +51,7 @@ impl Desk {
             },
             history,
         });
+        state.slot.review(id, true);
         // Further dictation (including edits in the editor) goes to the cursor.
         state.slot.set_visible(id, false, self.now_ms());
         self.host.review_changed(true);
@@ -87,6 +89,7 @@ impl Desk {
         match action {
             Action::Retry => {
                 waiting.review = None;
+                state.slot.review(question, false);
                 self.host.review_changed(false);
                 Ok(true)
             }
