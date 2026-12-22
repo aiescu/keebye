@@ -81,7 +81,7 @@ use crate::model_fetch::{ModelManifest, Precision, SttEngineKind};
 use crate::model_progress::{model_name, LLM_MODEL};
 use crate::settings::{self, Settings};
 use crate::stt::{self, SttEngine};
-use crate::{ask, audio, focus, injector, model_fetch, pasteboard, polish, terminal};
+use crate::{ask, audio, focus, injector, model_fetch, pasteboard, polish};
 use keebye_core::metrics::DictationMetrics;
 use keebye_core::segment::Word;
 use keebye_core::tail::{MicGate, Plan};
@@ -377,6 +377,8 @@ impl Recorder for AppRecorder {
             ax_trusted(),
             "Accessibility permission was revoked — reopen System Settings"
         );
+        #[cfg(target_os = "macos")]
+        self.utterance.start_terminal(&self.app);
         // Start the warm mic once; keep it running for later dictations.
         if self.warm.is_none() {
             match audio::start_capture(
@@ -755,18 +757,11 @@ impl Injector for AppInjector {
         command: keebye_core::voice_command::VoiceCommand,
         history_enabled_at_start: bool,
     ) {
+        #[cfg(target_os = "macos")]
+        let permit = self.utterance.take_command();
         let Some(source) = self.source() else { return };
-        // The terminal was read when recording started; a key pressed after
-        // the user switched apps would land somewhere else.
-        let terminal_in_front = focus::frontmost_bundle_id()
-            .is_some_and(|id| keebye_core::inject_plan::is_terminal(&id));
-        let plan = if terminal_in_front {
-            plan_injection(&focus::focus_info(), command.word)
-        } else {
-            InjectPlan::Refuse {
-                reason: "The terminal is no longer in front, so no key was pressed".into(),
-            }
-        };
+        let initial_focus = focus::focus_info();
+        let plan = plan_injection(&initial_focus, command.word);
         let outcome = match plan {
             InjectPlan::Skip => InjectionOutcome::Skipped,
             InjectPlan::Refuse { reason } => {
@@ -774,8 +769,36 @@ impl Injector for AppInjector {
                 InjectionOutcome::Refused
             }
             InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {
-                match crate::paste_key::press_key(command.key) {
-                    Ok(()) => InjectionOutcome::Inserted,
+                #[cfg(target_os = "macos")]
+                let sent = crate::paste_key::press_key_checked(command.key, || {
+                    let (account, guard) = permit?;
+                    guard.recipient(command, |key| {
+                        let auth = self.app.state::<crate::auth::AuthState>();
+                        let enabled = self
+                            .app
+                            .try_state::<AppState>()
+                            .is_some_and(|s| s.dictation_enabled());
+                        let still_configured = self
+                            .settings
+                            .lock()
+                            .is_ok_and(|s| s.voice_commands && s.hotkey_enum() == key);
+                        !source.translated
+                            && enabled
+                            && still_configured
+                            && auth.capabilities().agent_tools
+                            && auth.task_session_epoch() == Some(account)
+                    })
+                });
+                #[cfg(target_os = "windows")]
+                let sent: Result<bool, crate::paste_key::PasteError> = Ok(false);
+                match sent {
+                    Ok(true) => InjectionOutcome::Inserted,
+                    Ok(false) => {
+                        let _ = self.app.emit("inject-refused", ReasonPayload {
+                            reason: "Keebye couldn’t verify the same terminal session and command access. No key was pressed. Keep one terminal tab open and try again.".into(),
+                        });
+                        InjectionOutcome::Refused
+                    }
                     Err(e) => {
                         eprintln!("keebye: voice command key press failed: {e:?}");
                         let _ = self.app.emit(
@@ -797,7 +820,7 @@ impl Injector for AppInjector {
                 engine: source.engine.into(),
                 language: source.language,
                 translated: false,
-                target_bundle: focus::frontmost_bundle_id(),
+                target_bundle: initial_focus.bundle_id,
             };
             let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
             let saved = record_session_history(
@@ -1143,41 +1166,10 @@ impl Ui for AppUi {
 struct AppPolicy {
     app: AppHandle,
     settings: Arc<Mutex<Settings>>,
-    /// The terminal read started at key-down for the recording in flight.
-    terminal: Option<Receiver<Option<terminal::Reading>>>,
+    utterance: Rc<Utterance>,
 }
 
 impl Policy for AppPolicy {
-    fn begin(&mut self) {
-        // Read the focused terminal on its own thread while the user talks:
-        // the process table and a file listing take longer than a release
-        // should wait. A thread that outlives its recording just drops its
-        // answer into a closed channel.
-        self.terminal = None;
-        let (terminal_mode, hints, commands) = {
-            let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
-            let (terminal_mode, commands) = pro_switches(
-                settings.terminal_mode,
-                settings.voice_commands,
-                capabilities(&self.app),
-            );
-            (terminal_mode, settings.recognition_hints, commands)
-        };
-        if !terminal_mode && !hints && !commands {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        let spawned = thread::Builder::new()
-            .name("keebye-terminal".into())
-            .spawn(move || {
-                // The file listing only serves terminal mode.
-                let _ = tx.send(terminal::read(terminal_mode));
-            });
-        if spawned.is_ok() {
-            self.terminal = Some(rx);
-        }
-    }
-
     fn preview_allowed(&mut self) -> bool {
         // Words on screen are words a bystander can read: never while the
         // system says a password is being typed.
@@ -1192,17 +1184,7 @@ impl Policy for AppPolicy {
     fn context(&mut self) -> PipelineContext {
         // Normally long done. A read still running this late is abandoned and
         // the dictation is inserted as plain text rather than held up.
-        // The context was read at key-down; it only applies if a terminal is
-        // still in front now that the text is about to be inserted.
-        let reading = self
-            .terminal
-            .take()
-            .filter(|_| {
-                focus::frontmost_bundle_id()
-                    .is_some_and(|id| keebye_core::inject_plan::is_terminal(&id))
-            })
-            .and_then(|rx| rx.recv_timeout(TERMINAL_READ_GRACE).ok())
-            .flatten();
+        let (reading, command_target) = self.utterance.terminal(TERMINAL_READ_GRACE);
         let settings = lock_settings(&self.settings);
         let (terminal_mode, voice_commands) = pro_switches(
             settings.terminal_mode,
@@ -1224,10 +1206,7 @@ impl Policy for AppPolicy {
             _ => Vec::new(),
         };
         // Voice commands only need what runs there, not terminal mode.
-        let command_target = reading
-            .as_ref()
-            .filter(|_| voice_commands)
-            .map(|reading| reading.context.target);
+        let command_target = command_target.filter(|_| voice_commands);
         let terminal = reading
             .filter(|_| terminal_mode)
             .map(|reading| reading.context);
@@ -2687,7 +2666,7 @@ fn spawn_session_worker(
             };
             let dispatcher = AppDispatcher {
                 app: app.clone(),
-                utterance,
+                utterance: utterance.clone(),
                 settings: Arc::clone(&settings),
                 history,
             };
@@ -2698,7 +2677,7 @@ fn spawn_session_worker(
             let policy = AppPolicy {
                 app: app.clone(),
                 settings: Arc::clone(&settings),
-                terminal: None,
+                utterance,
             };
             let polisher = AppPolisher::new(app.clone(), settings, resolve_llm_model_dir());
             let mut session = Session::new(recorder, stt, injector, ui, policy, polisher)

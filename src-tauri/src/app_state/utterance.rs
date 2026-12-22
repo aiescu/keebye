@@ -1,7 +1,10 @@
 //! State shared only by the recorder, recognizer and delivery ports on
 //! the session thread. No audio, transcript, credentials or profile copies.
 use super::{cloud_language, model_name, AppHandle, AppState, Settings, SttEngineKind};
+use crate::terminal;
+use keebye_core::devtext::Target;
 use std::cell::Cell;
+use std::time::Duration;
 use tauri::Manager;
 
 pub(super) const CHANGED: &str =
@@ -33,12 +36,61 @@ impl Recognition {
 pub(super) struct Utterance {
     account: Cell<Option<u64>>,
     recognition: Cell<Option<Recognition>>,
+    #[cfg(target_os = "macos")]
+    pending: Cell<Option<terminal::Pending>>,
+    #[cfg(target_os = "macos")]
+    command: Cell<Option<terminal::CommandGuard>>,
 }
 
 impl Utterance {
     pub fn begin(&self, account: Option<u64>) {
+        self.clear_terminal();
         self.account.set(account);
         self.recognition.set(None);
+    }
+
+    fn clear_terminal(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.pending.set(None);
+            self.command.set(None);
+        }
+    }
+
+    /// Pin the terminal before microphone setup can delay the recording.
+    /// Don't hold a settings lock across any platform call.
+    #[cfg(target_os = "macos")]
+    pub fn start_terminal(&self, app: &AppHandle) {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let caps = super::capabilities(app);
+        let (list, key) = {
+            let s = state.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let (list, commands) = super::pro_switches(s.terminal_mode, s.voice_commands, caps);
+            if !list && !commands && !s.recognition_hints {
+                return;
+            }
+            (list, commands.then(|| s.hotkey_enum()))
+        };
+        self.pending.set(terminal::Pending::start(list, key));
+    }
+
+    pub fn terminal(&self, grace: Duration) -> (Option<terminal::Reading>, Option<Target>) {
+        #[cfg(target_os = "macos")]
+        if let Some((reading, guard)) = self.pending.take().and_then(|p| p.finish(grace)) {
+            let target = guard.as_ref().map(|_| reading.context.target);
+            self.command.set(guard);
+            return (Some(reading), target);
+        }
+        #[cfg(target_os = "windows")]
+        let _ = grace;
+        (None, None)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn take_command(&self) -> Option<(u64, terminal::CommandGuard)> {
+        Some((self.account.get()?, self.command.take()?))
     }
 
     pub fn heard(&self, source: Recognition) {
@@ -64,6 +116,7 @@ impl Utterance {
     }
 
     fn take(&self, active: bool) -> Result<(u64, Recognition), &'static str> {
+        self.clear_terminal();
         let account = self.account.take();
         let recognition = self.recognition.take();
         match (active, account, recognition) {
@@ -77,6 +130,22 @@ impl Utterance {
 mod tests {
     use super::*;
     use crate::model_fetch::Precision;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_permits_are_single_use_and_never_cross_recordings() {
+        let u = Utterance::default();
+        u.begin(Some(12));
+        u.command.set(Some(terminal::CommandGuard::unverified()));
+        assert_eq!(u.take_command().map(|(id, _)| id), Some(12));
+        assert!(u.take_command().is_none());
+        u.command.set(Some(terminal::CommandGuard::unverified()));
+        u.begin(Some(12));
+        assert!(u.take_command().is_none());
+        u.command.set(Some(terminal::CommandGuard::unverified()));
+        assert!(u.take(false).is_err());
+        assert!(u.take_command().is_none());
+    }
 
     #[test]
     fn reauthentication_or_disabling_during_decode_stops_every_delivery() {

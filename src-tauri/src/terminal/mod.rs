@@ -13,11 +13,11 @@
 //! directory. That is all same-user process metadata and needs no permission
 //! beyond what Keebye already has.
 //!
-//! Which tab is focused cannot be read that way, so the arm picks the
-//! terminal device that last took keyboard input. Two limits follow and are
-//! deliberate: a tab switched to but not yet typed in is not seen, and a
-//! multiplexer (tmux, screen) hides its panes behind one client process, so
-//! inside one the transcript is left as it is.
+//! The last device to take input is a hint for text formatting only. It
+//! cannot prove which tab is focused. A spoken key needs a single terminal
+//! device and the same foreground job and focused control at delivery.
+//! Multiplexers hide their panes behind a client process, so inside one
+//! the transcript is left as it is.
 //!
 //! The same read says *where* the terminal is working ([`Place`]): the name
 //! of the repository folder and the git branch, which `keebye_core::hints`
@@ -49,7 +49,7 @@ use macos::foreground;
 #[cfg(target_os = "macos")]
 pub use macos::foreground_of;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::front_pid;
+pub(crate) use macos::{front_pid, CommandGuard, Pending};
 
 #[cfg(not(target_os = "macos"))]
 mod windows;
@@ -145,16 +145,19 @@ pub fn context() -> Option<Context> {
 /// `list_files` off the file listing is skipped (terminal mode is off and
 /// only the names are wanted).
 pub fn read(list_files: bool) -> Option<Reading> {
-    let fg = foreground()?;
+    Some(reading(foreground()?, list_files))
+}
+
+fn reading(fg: Foreground, list_files: bool) -> Reading {
     let target = devtext::target_for(&fg.process);
     let files = match target {
         Target::Shell | Target::Agent if list_files => self::list_files(&fg.cwd),
         _ => Vec::new(),
     };
-    Some(Reading {
+    Reading {
         context: Context { target, files },
         place: place(&fg.cwd, dirs::home_dir().as_deref()),
-    })
+    }
 }
 
 /// The project folder names and branch for a terminal working in `cwd`.

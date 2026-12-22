@@ -24,6 +24,8 @@ pub enum PasteError {
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+pub(crate) use macos::press_key_checked;
+#[cfg(target_os = "macos")]
 pub use macos::{press_cmd_v, press_key, type_text};
 
 #[cfg(target_os = "windows")]

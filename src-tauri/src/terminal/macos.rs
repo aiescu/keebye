@@ -12,10 +12,10 @@
 //! 4. That device's foreground process group names the program at the prompt;
 //!    its working directory is the folder.
 //!
-//! Everything is `proc_pidinfo` on same-user processes plus a `stat` of the
-//! tty device nodes, so it needs no entitlement and no Accessibility call.
+//! Ordinary terminal context needs no Accessibility call. Only opt-in
+//! commands pin a focused text area, without reading its contents.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -26,6 +26,9 @@ use objc2_app_kit::NSWorkspace;
 
 use super::Foreground;
 
+mod commands;
+pub(crate) use commands::{CommandGuard, Pending};
+
 /// One row of the process table, as far as this module needs it.
 struct Proc {
     pid: i32,
@@ -35,6 +38,7 @@ struct Proc {
     tty: u32,
     /// Foreground process group of that terminal.
     tty_fg: u32,
+    started: (u64, u64),
     name: String,
 }
 
@@ -58,8 +62,12 @@ pub fn foreground() -> Option<Foreground> {
 /// front.
 pub fn foreground_of(app: i32) -> Option<Foreground> {
     let procs = all_procs();
-    let tty = last_typed_tty(&procs, app)?;
+    let tty = last_typed_tty(terminal_ttys(&procs, app))?;
     let fg = foreground_proc(&procs, tty)?;
+    foreground_info(fg)
+}
+
+fn foreground_info(fg: &Proc) -> Option<Foreground> {
     Some(Foreground {
         process: fg.name.clone(),
         cwd: cwd_of(fg.pid)?,
@@ -83,9 +91,7 @@ fn foreground_proc(procs: &[Proc], tty: u32) -> Option<&Proc> {
         })
 }
 
-/// The terminal device, among those `app`'s descendants sit on, that was read
-/// from most recently.
-fn last_typed_tty(procs: &[Proc], app: i32) -> Option<u32> {
+fn terminal_ttys(procs: &[Proc], app: i32) -> HashSet<u32> {
     let parent: HashMap<i32, i32> = procs.iter().map(|p| (p.pid, p.ppid)).collect();
     // iTerm2 starts its shells from a detached `iTermServer-<version>` daemon,
     // not from the app process, so that daemon counts as the app too.
@@ -109,11 +115,19 @@ fn last_typed_tty(procs: &[Proc], app: i32) -> Option<u32> {
         }
         false
     };
-    let read_at = tty_read_times();
     procs
         .iter()
         .filter(|p| p.tty != u32::MAX && descends(p.pid))
-        .filter_map(|p| Some((read_at.get(&p.tty)?, p.tty)))
+        .map(|p| p.tty)
+        .collect()
+}
+
+/// One device with no stat data must still count toward ambiguity for
+/// commands, even though text hints can use another device's read time.
+fn last_typed_tty(ttys: HashSet<u32>) -> Option<u32> {
+    let read_at = tty_read_times();
+    ttys.into_iter()
+        .filter_map(|tty| Some((read_at.get(&tty)?, tty)))
         .max()
         .map(|(_, tty)| tty)
 }
@@ -182,6 +196,7 @@ fn proc_info(pid: i32) -> Option<Proc> {
         pgid: info.pbi_pgid,
         tty: info.e_tdev,
         tty_fg: info.e_tpgid,
+        started: (info.pbi_start_tvsec, info.pbi_start_tvusec),
         name,
     })
 }
@@ -233,6 +248,7 @@ fn short_info(pid: i32) -> Option<Proc> {
         pgid: info.pbsi_pgid,
         tty: u32::MAX,
         tty_fg: 0,
+        started: (0, 0),
         name: c_chars(&info.pbsi_comm),
     })
 }
@@ -295,6 +311,7 @@ mod tests {
             pgid,
             tty: 7,
             tty_fg: fg,
+            started: (1, 0),
             name: name.to_string(),
         };
         // A shell at its prompt is its own foreground group.
@@ -328,6 +345,7 @@ mod tests {
             pgid: pid as u32,
             tty,
             tty_fg: pid as u32,
+            started: (1, 0),
             name: String::new(),
         };
         // No real tty has these device numbers, so nothing can be chosen: the
@@ -335,6 +353,6 @@ mod tests {
         // and that a missing device is skipped rather than guessed.
         let mut procs = vec![p(10, 1, u32::MAX), p(20, 10, 0xDEAD), p(30, 99, 0xBEEF)];
         procs[0].name = "Terminal".to_string();
-        assert_eq!(last_typed_tty(&procs, 10), None);
+        assert_eq!(last_typed_tty(terminal_ttys(&procs, 10)), None);
     }
 }
