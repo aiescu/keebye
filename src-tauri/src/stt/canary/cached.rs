@@ -18,11 +18,7 @@ use ort::{
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use transcribe_rs::{
-    decode::{load_vocab, GreedyDecoder},
-    onnx::session::create_session,
-    TranscribeOptions,
-};
+use transcribe_rs::{decode::load_vocab, onnx::session::create_session, TranscribeOptions};
 
 // Static dimensions of the exact graph verified below.
 const DECODER: &str = "decoder-model.int8.onnx";
@@ -197,7 +193,7 @@ impl Cached {
             self.id("<|nodiarize|>")?,
         ];
         let stop = self.id("<|endoftext|>")?;
-        let mut greedy = GreedyDecoder::new(stop);
+        let mut tokens = super::tokens::Tokens::default();
         let budget = MAX_TOKENS - prompt.len();
         let features = self.mel.run(ort::inputs![
             "waveforms" => TensorRef::from_array_view(([1,pcm.len()], pcm))?,
@@ -232,7 +228,7 @@ impl Cached {
                 "Invalid decoder logits"
             );
             let last = &scores[scores.len() - VOCAB_SIZE..];
-            let Some(token) = greedy.next_token(last) else {
+            let Some(token) = tokens.next(last, stop)? else {
                 return Ok(text.trim().to_owned());
             };
             let word = &self.vocabulary[token as usize];

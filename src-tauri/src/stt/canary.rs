@@ -84,6 +84,8 @@ fn request_options(code: &str, translate: bool) -> anyhow::Result<TranscribeOpti
 
 #[cfg(not(feature = "accel"))]
 mod cached;
+#[cfg(not(feature = "accel"))]
+mod tokens;
 
 enum Backend {
     Full(Box<CanaryModel>),
