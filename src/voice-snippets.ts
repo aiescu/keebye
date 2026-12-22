@@ -1,3 +1,4 @@
+import { preventHeldSubmit } from "./activation";
 import type { Settings } from "./settings-types";
 
 type Snippet = [string, string];
@@ -101,6 +102,7 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
     controls();
   };
   const wire = () => {
+    preventHeldSubmit(trigger());
     el("snippet-form").addEventListener("submit", event => {
       event.preventDefault(); if (busy) return;
       const draft: Snippet = [trigger().value, expansion().value];

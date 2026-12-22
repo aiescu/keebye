@@ -1629,3 +1629,14 @@ test("per-app cleanup names the app and keeps its id in the tooltip", async () =
   expect(el("#perapp-list li").textContent).not.toContain("com.tinyspeck");
   expect(el("#perapp-list [title]").title).toBe("com.tinyspeck.slackmacgap");
 });
+
+test("Return held after adding a snippet does not submit the empty form", async () => {
+  await showDictionary([]);
+  const enter = (repeat: boolean) => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true });
+    el("#snippet-trigger").dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(enter(false)).toBe(false);
+  expect(enter(true)).toBe(true);
+});

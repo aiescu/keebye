@@ -745,6 +745,17 @@ test("easy tasks can be added, changed and deleted, and are saved through settin
   expect(saves).toBe(3);
 });
 
+test("Return held after adding an easy task does not submit the empty form", async () => {
+  await boot(); el("easy-edit").click();
+  const enter = (repeat: boolean) => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true });
+    el("easy-label").dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(enter(false)).toBe(false);
+  expect(enter(true)).toBe(true);
+});
+
 test("a double-click on Delete removes only the easy task that was clicked", async () => {
   await boot({ easy_start_tasks: [...structuredClone(easy), { label: "Tidy", task: "Tidy up", project: null, autonomy: "read" }] });
   el("easy-edit").click();

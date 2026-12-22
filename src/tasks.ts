@@ -18,7 +18,7 @@
 //   * What the user typed is theirs. Re-rendering after a settings save or a
 //     list refresh never rewrites a field with text in it.
 
-import { deliberateReturn, preventHeldActivation } from "./activation";
+import { deliberateReturn, preventHeldActivation, preventHeldSubmit } from "./activation";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
@@ -1352,6 +1352,7 @@ export function createTasks(apply: Apply) {
       renderEasyControls();
       if (editorOpen) el("easy-label").focus();
     });
+    preventHeldSubmit(el<HTMLInputElement>("easy-label"));
     el("easy-form").addEventListener("submit", event => { event.preventDefault(); submitEasy(); });
     el("easy-cancel").addEventListener("click", () => { editing = null; loadEasyForm(null); easyStatus(""); renderEasyControls(); });
 
