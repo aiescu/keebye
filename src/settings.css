@@ -66,6 +66,8 @@ body[data-window-focused="false"] .window-controls:not(:hover) .window-dot { bac
 .sidebar-account { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; margin-top: 6px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; }
 .sidebar-account:hover:not(:disabled) { background: var(--hover); }
 .sidebar-account[aria-selected="true"] { background: var(--accent-soft); }
+.sidebar-account[aria-selected="true"] :is(.account-avatar, .pro-badge) { background: var(--window); }
+.sidebar-account[aria-selected="true"] .account-copy > span { color: var(--muted); }
 .account-avatar { width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); border: 1px solid var(--hairline); color: var(--accent); font: 660 14px/1 var(--font-display); }
 .account-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .account-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
