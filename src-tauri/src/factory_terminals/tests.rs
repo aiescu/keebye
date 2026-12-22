@@ -369,8 +369,10 @@ fn nobody_looks_at_terminals_where_nothing_happens() {
     let agent = desk.open(Agent::Claude, ECHO, None).unwrap();
     desk.until_text(&agent, "ready>");
     assert!(desk.look(Duration::ZERO).is_some());
-    assert_eq!(desk.look(Duration::from_secs(2)), None);
-    assert_eq!(desk.look(Duration::from_secs(4)), None);
+    // A question that stands there while the agent works takes a while.
+    assert!(desk.look(Duration::from_secs(5)).is_some());
+    assert_eq!(desk.look(Duration::from_secs(7)), None);
+    assert_eq!(desk.look(Duration::from_secs(9)), None);
     // Output brings the next look.
     desk.live(&agent).input("x".into()).unwrap();
     desk.until_text(&agent, "ready>x");
@@ -764,13 +766,13 @@ fn a_question_is_the_persons_to_answer() {
 fn a_first_prompt_waits_behind_a_menu_that_opens_late() {
     let codex = (
         Agent::Codex,
-        "› Ask Codex to do anything\\r\\n\\r\\n  gpt-5.5 high",
-        "✨ Update available! 0.150.0 -> 0.151.0\\r\\n\\r\\n› 1. Update now (runs `npm install -g @openai/codex`)\\r\\n  2. Skip\\r\\n  3. Skip until next version\\r\\n\\r\\n  enter continue · esc skip",
+        "› Ask Codex to do anything\\r\\n\\r\\n  ? for shortcuts",
+        "  Update available · 0.159.3 → 0.172.0\\r\\n\\r\\n› 1. Update now (runs `npm install -g @openai/codex`)\\r\\n  2. Skip\\r\\n  3. Skip until next version\\r\\n\\r\\n  enter continue · esc skip",
     );
     let claude = (
         Agent::Claude,
         "────\\r\\n❯ \\r\\n────",
-        "Trust this folder?\\r\\n\\r\\n› No, exit\\r\\n  Yes, I trust this folder",
+        "Trust this folder?\\r\\n\\r\\n❯ No, exit\\r\\n  Yes, I trust this folder\\r\\n\\r\\nenter to confirm · esc to cancel",
     );
     for (agent, line, menu) in [codex, claude] {
         let desk = Desk::new();

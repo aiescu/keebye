@@ -20,6 +20,8 @@ use super::{Access, Attached, Event, LogEntry, Terminal};
 
 /// Between two looks at a screen.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// After this long without output nothing new can be found on the screen.
+const SETTLED: Duration = Duration::from_secs(6);
 /// A working agent prints all the time. After this long without a word it does
 /// not work any more.
 const WORKING: Duration = Duration::from_secs(120);
@@ -552,7 +554,7 @@ impl Live {
         }
         state.give_prompt(self.about.agent, now);
         let changed = state.shown() != before;
-        let settled = now.instant.duration_since(state.last_output) >= LOOK_EVERY;
+        let settled = now.instant.duration_since(state.last_output) >= SETTLED;
         let stopped = matches!(state.autonomy.phase(), Phase::Stopped { .. });
         let waits = state.unsent.as_ref().is_some_and(FirstPrompt::look_again);
         let idle = settled && !waits && (!watched || stopped);
