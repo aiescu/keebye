@@ -201,7 +201,7 @@ pub fn passes(input: &str, output: &str) -> bool {
     // Dropped-content guard, on the input without its fillers and stutters.
     let mut gained = lost_words(&kept, &said);
     gained.retain(|&i| !in_tokens.contains(&kept[i]));
-    if drops_content(&said, &kept, &gained, output) {
+    if drops_content(&said, &kept, &gained, output) || !same_order(&said, &kept) {
         return false;
     }
 
@@ -432,6 +432,22 @@ fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &st
     }
     let most = DROP_BASE + joiners.min(spoken / DROP_PER_INPUT_WORDS);
     dropped > most.min(spoken / DROP_ONE_IN)
+}
+
+/// Whether the words that both texts say equally often come in the same order.
+/// "Anna owes Bob" is not "Bob owes Anna", and "is it ready" asks what "it is
+/// ready" states. `preserves_literals` compares the figures, and "15 January"
+/// may become "January 15".
+fn same_order(said: &[String], kept: &[String]) -> bool {
+    let mut more: HashMap<&str, isize> = HashMap::new();
+    for word in said {
+        *more.entry(word).or_insert(0) += 1;
+    }
+    for word in kept {
+        *more.entry(word).or_insert(0) -= 1;
+    }
+    let shared = |word: &&String| more[word.as_str()] == 0 && !numeric(word);
+    said.iter().filter(shared).eq(kept.iter().filter(shared))
 }
 
 /// The words around a run of positions.
@@ -1828,6 +1844,40 @@ mod tests {
         assert!(passes(
             "what's the capital of france",
             "What's the capital of France?"
+        ));
+    }
+
+    #[test]
+    fn words_in_another_order_fail() {
+        for (spoken, edited) in [
+            ("is the server running", "Yes, the server is running."),
+            (
+                "can you send me the report by friday",
+                "You can send me the report by Friday.",
+            ),
+            (
+                "können wir das fenster aufmachen",
+                "Wir können das Fenster aufmachen.",
+            ),
+            ("anna owes bob money", "Bob owes Anna money."),
+            (
+                "anna owes bob money and bob owes carl money",
+                "Bob owes Anna money and Bob owes Carl money.",
+            ),
+            (
+                "mută fișierele de pe laptop pe server înainte de prânz",
+                "Mută fișierele de pe server pe laptop înainte de prânz.",
+            ),
+            (
+                "from june to july we are closed",
+                "From July to June we are closed.",
+            ),
+        ] {
+            assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+        assert!(passes(
+            "the review is on 15 January",
+            "The review is on January 15."
         ));
     }
 
