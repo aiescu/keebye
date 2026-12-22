@@ -333,6 +333,20 @@ pub fn has_voice(audio: &[i16]) -> bool {
         && speech_offset(audio, true, quiet_threshold(lower_quartile(&mut levels))).is_some()
 }
 
+/// Whether a short `clip` may hold a word: 160 ms or more at five times its
+/// own quiet level, or a voice that a noisy room nearly covers. Room noise
+/// does not get there, not even with a click from the key.
+pub fn may_hold_a_word(clip: &[i16]) -> bool {
+    let mut levels: Vec<_> = clip.chunks_exact(FRAME).map(rms).collect();
+    if levels.is_empty() {
+        return false;
+    }
+    let fifth = (levels.len() - 1) / 5;
+    let quiet = *levels.select_nth_unstable_by(fifth, f32::total_cmp).1;
+    let above = levels.iter().filter(|level| **level > 5.0 * quiet).count();
+    above >= 8 || has_voice(clip)
+}
+
 /// The longest audio worth transcribing ahead in one go: 30 s. Speech that
 /// runs longer without a closed sentence is left to the pass at release.
 pub const MAX_PART: usize = 16_000 * 30;
@@ -707,6 +721,23 @@ mod tests {
             assert!(!has_voice(&silent));
         }
         assert!(has_voice(&audio(&[fan(60.0), speech(0.4), fan(10.0)])));
+    }
+
+    #[test]
+    fn a_short_word_is_told_from_a_press_without_speech() {
+        let mut clicks = fan(1.0);
+        for at in [8_000, 11_000] {
+            clicks[at..at + 400].iter_mut().for_each(|s| *s *= 40);
+        }
+        for silent in [vec![], vec![0; 16_000], fan(0.1), fan(1.0), clicks] {
+            assert!(!may_hold_a_word(&silent));
+        }
+        // From a quiet room to one that nearly covers the voice.
+        for divisor in [1, 4, 6] {
+            let word: Vec<i16> = speech(0.3).iter().map(|s| s / divisor).collect();
+            let clip = audio(&[fan(0.5), word, fan(0.1)]);
+            assert!(may_hold_a_word(&clip), "{divisor}");
+        }
     }
 
     // -- what to keep -------------------------------------------------------

@@ -123,11 +123,7 @@ impl SttEngine for CanaryOrt {
         // A single settings snapshot covers every part, without holding the
         // settings lock across any model calls.
         let text = transcribe_parts(samples_16k_mono, options.translate, |pcm| {
-            let samples: Vec<_> = speech_input(pcm)
-                .iter()
-                .map(|&s| f32::from(s) / 32768.0)
-                .collect();
-            self.model.transcribe(&samples, &options)
+            self.model.transcribe(&model_input(pcm), &options)
         })?;
         self.translated = options.translate && !text.is_empty();
         Ok(text)
@@ -136,6 +132,22 @@ impl SttEngine for CanaryOrt {
     fn name(&self) -> &'static str {
         "canary-v2-int8"
     }
+}
+
+/// One part of a recording, as the model hears it.
+///
+/// From a second or two of room noise Canary makes up a word ("Yeah.", "Thank
+/// you."), but not from three seconds of audio. A stray press is filled up
+/// with silence to that length. A real short phrase could lose its words that
+/// way, so anything that may be one stays as it is.
+fn model_input(pcm: &[i16]) -> Vec<f32> {
+    const ENOUGH: usize = 3 * 16_000;
+    let speech = speech_input(pcm);
+    let mut input: Vec<_> = speech.iter().map(|&s| f32::from(s) / 32768.0).collect();
+    if input.len() < ENOUGH && !segment::may_hold_a_word(speech) {
+        input.resize(ENOUGH, 0.0);
+    }
+    input
 }
 
 /// Long quiet edges cost encoder time and can elicit stray words.
@@ -436,6 +448,24 @@ mod tests {
         short.extend(speech);
         short.extend([0; 3_200]);
         assert_eq!(speech_input(&short).len(), short.len());
+    }
+
+    #[test]
+    fn a_press_without_speech_gets_silence_and_a_short_phrase_stays_as_it_is() {
+        use super::super::parts::takes::{room, voice, CALL};
+        let press = room(1.0);
+        let input = model_input(&press);
+        assert_eq!(input.len(), 3 * SECOND);
+        assert!(input[press.len()..].iter().all(|sample| *sample == 0.0));
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/harvard_16k.wav");
+        let mut spoken = hound::WavReader::open(path).unwrap();
+        let sentence: Vec<_> = spoken.samples::<i16>().map(Result::unwrap).collect();
+        assert!(sentence.len() < 3 * SECOND);
+        let word = [room(0.5), voice(CALL, 0.2), room(0.1)].concat();
+        // Three seconds of the room alone need no help.
+        for whole in [sentence, word, room(3.0), room(20.0)] {
+            assert_eq!(model_input(&whole).len(), whole.len());
+        }
     }
 
     #[test]
