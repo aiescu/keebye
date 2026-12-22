@@ -419,9 +419,12 @@ fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &st
         if after.is_none() && fixed < run.len() {
             return true;
         }
-        let last = &said[run[run.len() - 1]];
-        let false_start =
-            run.len() <= 3 && after == Some(&said[run[0]]) && listed(UNFINISHED, last);
+        let (first, last) = (&said[run[0]], &said[run[run.len() - 1]]);
+        // "Vitamin a vitamin d" are two things.
+        let false_start = run.len() <= 3
+            && after == Some(first)
+            && listed(UNFINISHED, first)
+            && listed(UNFINISHED, last);
         if !false_start {
             dropped += run.len().saturating_sub(fixed);
             joiners += run.iter().filter(|&&i| listed(JOINERS, &said[i])).count();
@@ -1913,6 +1916,14 @@ mod tests {
                 "Please send the invoice and the contract.",
             ),
             ("i called mom i called dad", "I called dad."),
+            (
+                "take vitamin a vitamin d and zinc",
+                "Take vitamin D and zinc.",
+            ),
+            (
+                "write down what we have what we need and what we can buy",
+                "Write down what we need and what we can buy.",
+            ),
             ("should we cancel the order", "Cancel the order."),
             ("maria pays daniel daniel pays maria", "Maria pays Daniel."),
             (
