@@ -3,7 +3,7 @@ const KNOWN_APPS: Record<string, string> = {
   "com.keebye.app.preview": "Keebye Preview", "com.keebye.app.dev": "Keebye Dev",
   "com.tinyspeck.slackmacgap": "Slack", "com.microsoft.vscode": "VS Code", "com.googlecode.iterm2": "iTerm2",
   "com.apple.terminal": "Terminal", "com.google.chrome": "Chrome", "com.apple.mobilesms": "Messages",
-  "com.todesktop.230313mixjtzuk3": "Cursor", "dev.warp.warp-stable": "Warp", "com.mitchellh.ghostty": "Ghostty",
+  "com.todesktop.230313mzl4w4u92": "Cursor", "dev.warp.warp-stable": "Warp", "com.mitchellh.ghostty": "Ghostty",
   "com.anthropic.claudefordesktop": "Claude", "com.openai.chat": "ChatGPT", "com.openai.codex": "ChatGPT",
   "notion.id": "Notion", "com.apple.safari": "Safari",
   "com.apple.mail": "Mail", "com.apple.notes": "Notes", "com.apple.textedit": "TextEdit",

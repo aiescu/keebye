@@ -23,7 +23,7 @@ test("every supported app and command-line target resolves to local PNG artwork"
 test("history recognizes Mac bundles and case-insensitive Windows process names", () => {
   for (const [bundle, file] of [
     ["com.apple.mail", "mail"], ["com.apple.Notes", "notes"], ["com.apple.TextEdit", "textedit"],
-    ["com.todesktop.230313mixjtzuk3", "cursor"], ["com.github.wez.wezterm", "wezterm"],
+    ["com.todesktop.230313mzl4w4u92", "cursor"], ["com.github.wez.wezterm", "wezterm"],
     ["net.kovidgoyal.kitty", "kitty"], ["org.alacritty", "alacritty"],
     ["com.anthropic.claudefordesktop", "claude"], ["com.openai.codex", "chatgpt"],
     ["CHatGPT.EXE", "chatgpt"], ["claude.exe", "claude"], ["chrome.exe", "chrome"],
