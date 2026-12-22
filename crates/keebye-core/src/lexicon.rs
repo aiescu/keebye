@@ -853,15 +853,35 @@ mod tests {
     }
 
     #[test]
-    fn a_personal_rule_for_a_whole_name_does_not_change_a_possessive() {
-        let raw = "Deploy to Cubanets’s cluster, then check Cubanets.";
+    fn a_name_before_a_long_run_of_single_letters_is_corrected() {
+        // A speech model can get stuck on one letter.
+        let stuck = " s".repeat(100_000);
+        let fixed = fix(&format!("Deploy to my cluster, Cubanets{stuck}"));
+        assert!(fixed.starts_with("Deploy to my cluster, Kubernetes s s"));
+    }
+
+    #[test]
+    fn a_personal_rule_for_a_name_also_changes_its_possessive() {
         let user = [("Kubernetes".into(), "K8s".into())];
-        let previous = fix(raw);
-        let preview = dictionary::preview(&previous, "Kubernetes".into(), "K8s".into())
-            .unwrap()
-            .join("K8s");
-        assert_eq!(preview, "Deploy to Kubernetes’s cluster, then check K8s.");
-        assert_eq!(apply(raw, &user, false), preview);
+        for (raw, expected) in [
+            (
+                "Deploy to Cubanets’s cluster, then check Cubanets.",
+                "Deploy to K8s’s cluster, then check K8s.",
+            ),
+            ("Is this cluster Cubanets's?", "Is this cluster K8s's?"),
+            // The Dictionary treats these as other whole words.
+            (
+                "Deploy to d’Cubanets’s cluster, Cubanets's-own or Cubanets'll.",
+                "Deploy to d’Kubernetes’s cluster, Kubernetes's-own or Kubernetes'll.",
+            ),
+        ] {
+            assert_eq!(apply(raw, &user, false), expected);
+            // Correcting the same name in History promises the same text.
+            let shown = fix(raw);
+            let preview = dictionary::preview(&shown, "Kubernetes".into(), "K8s".into())
+                .map_or(shown, |parts| parts.join("K8s"));
+            assert_eq!(preview, expected);
+        }
     }
 
     #[test]

@@ -32,11 +32,13 @@ impl Initial {
             .next()
             .unwrap_or("")
             .trim_end_matches([',', '.', ':', ';', '!', '?', '…']);
-        if first != expected
-            && (first.eq_ignore_ascii_case(expected)
-                || !expected.is_ascii() && first.to_lowercase() == expected.to_lowercase())
-        {
-            text.replace_range(..first.len(), expected);
+        let same = |word: &&str| {
+            word.eq_ignore_ascii_case(expected)
+                || !expected.is_ascii() && word.to_lowercase() == expected.to_lowercase()
+        };
+        let word = Some(first).filter(same).or(owner(first).filter(same));
+        if let Some(word) = word {
+            text.replace_range(..word.len(), expected);
         }
     }
 }
@@ -49,6 +51,19 @@ pub(crate) fn combining_mark(c: char) -> bool {
 
 pub(crate) fn word_character(c: char) -> bool {
     c.is_alphanumeric() || combining_mark(c)
+}
+
+/// The "Kristy" in "Kristy's". A rule for a name also covers its possessive,
+/// but a rule for "it" must never split a contraction such as "it's".
+fn owner(word: &str) -> Option<&str> {
+    let (name, ending) = word.rsplit_once(['\'', '’', '‘', 'ʼ'])?;
+    let contraction = [
+        "it", "that", "let", "what", "who", "there", "here", "he", "she", "how", "where", "when",
+        "why", "one",
+    ]
+    .iter()
+    .any(|w| name.eq_ignore_ascii_case(w));
+    (ending.eq_ignore_ascii_case("s") && !contraction).then_some(name)
 }
 
 /// Compose only lookup keys. Never strip accents, use compatibility
@@ -140,19 +155,30 @@ pub(crate) enum Boundary {
     Whole,
 }
 
-pub(crate) fn boundary<'a, T>(left: &[T], right: &[T], text: impl Fn(&T) -> &'a str) -> Boundary {
-    let before = left.last().map(&text).unwrap_or_default();
+pub(crate) fn boundary<'a, T>(
+    left: &[T],
+    right: &[T],
+    text: impl Fn(&T) -> &'a str + Copy,
+) -> Boundary {
+    let before = left.last().map(text).unwrap_or_default();
     let after = right.first().map(text).unwrap_or_default();
     let joiners = ['_', '-', '@', '#', '/', '\\', '+'];
     let apostrophe = |s: &str| matches!(s, "'" | "’" | "‘" | "ʼ");
+    // A dictionary rule also covers a possessive that ends the word.
+    let possessive = || {
+        text(&right[1]).eq_ignore_ascii_case("s")
+            && boundary(&[], &right[2..], text) == Boundary::Whole
+    };
     if before.ends_with(joiners)
         || before.ends_with('.')
         || after.starts_with(joiners)
         || (after == "." && right.len() > 1)
     {
         Boundary::Identifier
-    } else if (left.len() > 1 && apostrophe(before)) || (right.len() > 1 && apostrophe(after)) {
-        // A built-in name can retain a possessive, but a whole-word
+    } else if (left.len() > 1 && apostrophe(before))
+        || (right.len() > 1 && apostrophe(after) && !possessive())
+    {
+        // A built-in name can keep any other ending, but a whole-word
         // dictionary rule wouldn't match that spelling in History.
         Boundary::Contraction
     } else {
@@ -231,6 +257,7 @@ struct Rule<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     Exact,
+    Possessive,
     Dotted,
     Spelled,
     Joined,
@@ -364,8 +391,9 @@ fn replace<'a>(
     out
 }
 
-/// Prefer the longest phrase, then the earliest entry. Group by first word
-/// so unrelated entries aren't tested at every position in a long dictation.
+/// Prefer the longest phrase, then the exact words over a possessive, then
+/// the earliest entry. Group by first word so unrelated entries aren't
+/// tested at every position in a long dictation.
 fn for_each_match<'a>(
     text: &str,
     entries: impl IntoIterator<Item = &'a (String, String)>,
@@ -403,6 +431,7 @@ fn for_each_match<'a>(
         }
     });
     let mut variants = Vec::new();
+    let may_own = tokens.iter().any(|w| owner(&w.key).is_some());
     'entries: for (heard, write) in entries {
         let mut candidate = |word: &str| {
             if word.is_ascii() {
@@ -418,6 +447,17 @@ fn for_each_match<'a>(
             }
             index.get_key_value(scratch.as_str()).map(|(&w, _)| w)
         };
+        // A replacement without letters, such as "$", can't own anything.
+        if may_own && write.contains(char::is_alphanumeric) {
+            let heard = format!("{}'s", heard.trim_end());
+            let words: Option<Vec<&str>> = heard.split_whitespace().map(&mut candidate).collect();
+            let owned = words.filter(|words| words.last().copied().and_then(owner).is_some());
+            if let Some(mut rest) = owned {
+                let first = rest.remove(0);
+                let form = Form::Possessive;
+                variants.push((first, Rule { rest, write, form }));
+            }
+        }
         let mut parts = heard.split_whitespace();
         let Some(head) = parts.next() else { continue };
         let dotted = head.ends_with('.');
@@ -477,7 +517,7 @@ fn for_each_match<'a>(
                         return false;
                     }
                     match r.form {
-                        Form::Exact => gap.chars().all(char::is_whitespace),
+                        Form::Exact | Form::Possessive => gap.chars().all(char::is_whitespace),
                         Form::Dotted => gap.strip_prefix('.').is_some_and(inline_spaces),
                         // "do i t" → "DoIT" must never consume "do it".
                         Form::Joined if r.rest.len() == 1 => {
@@ -493,7 +533,14 @@ fn for_each_match<'a>(
         });
         if let Some(rule) = found {
             i += rule.rest.len();
-            visit(word.span.start..tokens[i].span.end, rule.write);
+            let last = &tokens[i].span;
+            let mut end = last.end;
+            // Keep the ending as it was spoken, unless the replacement has
+            // its own, as in "McDonald's".
+            if rule.form == Form::Possessive && owner(rule.write).is_none() {
+                end = last.start + owner(&text[last.clone()]).map_or(last.len(), str::len);
+            }
+            visit(word.span.start..end, rule.write);
         }
         i += 1;
     }
@@ -713,6 +760,151 @@ mod tests {
             apply("node.js.org new-node @user #user", &entries),
             "node.js.org new-node @user #user"
         );
+    }
+
+    #[test]
+    fn a_rule_for_a_name_corrects_its_possessive_and_keeps_the_ending() {
+        for (heard, write, spoken, expected) in [
+            (
+                "kristy",
+                "Christie",
+                "Kristy's laptop is on Kristy’s desk, and the rest is KRISTY'S.",
+                "Christie's laptop is on Christie’s desk, and the rest is Christie'S.",
+            ),
+            (
+                "james",
+                "Jaymes",
+                "James's car, James' bike and James.",
+                "Jaymes's car, Jaymes' bike and Jaymes.",
+            ),
+            (
+                "geek bye",
+                "GeekBye",
+                "Open geek bye's site, not geek's bye.",
+                "Open GeekBye's site, not geek's bye.",
+            ),
+            (
+                "sales board",
+                "Revenue Dashboard",
+                "“The sales board’s numbers” (sales board's)",
+                "“The Revenue Dashboard’s numbers” (Revenue Dashboard's)",
+            ),
+            (
+                "Ștefan",
+                "Stephen",
+                "S\u{326}tefan’s and Ştefan's notes",
+                "Stephen’s and Stephen's notes",
+            ),
+            ("o'neil", "O'Neill", "O’Neil's idea", "O'Neill's idea"),
+            ("node.js", "Node.js", "node.js's docs", "Node.js's docs"),
+        ] {
+            let rule = e(heard, write);
+            assert_eq!(apply(spoken, std::slice::from_ref(&rule)), expected);
+            assert_eq!(
+                preview(spoken, rule.0, rule.1).unwrap().join(write),
+                expected
+            );
+        }
+        // Another ending, a plural or a joined word is still a whole word.
+        for spoken in [
+            "the Kristys and the Kristys' house",
+            "Kristy'll call, Kristy'd like it",
+            "l'kristy, kristy'an",
+            "the kristy-led team, Kristy/Anna, Kristy's-own, Anna/Kristy's",
+            "`Kristy's` https://example.com/kristy's?q=kristy's",
+            "the dollar's value",
+        ] {
+            let rules = [e("kristy", "Christie"), e("dollar", "$")];
+            assert_eq!(apply(spoken, &rules), spoken);
+        }
+    }
+
+    #[test]
+    fn a_longer_or_exact_rule_wins_over_the_name_in_a_possessive() {
+        let mut rules = vec![
+            e("kristy", "one"),
+            e("kristy's", "two"),
+            e("kristy's desk", "three"),
+            e("geek", "four"),
+            e("geek bye", "five"),
+            e("geek bye’s", "six"),
+            e("bye's", "seven"),
+        ];
+        for _ in 0..2 {
+            assert_eq!(
+                apply(
+                    "Kristy, Kristy’s, Kristy's desk. Geek's, geek bye, geek bye's, bye's, geek byes.",
+                    &rules
+                ),
+                "one, two, three. four's, five, six, seven, four byes."
+            );
+            assert!(validate_update(&[], &rules).is_ok());
+            rules.reverse();
+        }
+    }
+
+    #[test]
+    fn a_rule_never_splits_a_contraction() {
+        for word in [
+            "it", "that", "let", "what", "who", "there", "here", "he", "she", "how", "where",
+            "when", "why", "one",
+        ] {
+            let rules = [e(word, "Wrong"), e(&format!("say {word}"), "Wrong")];
+            let title = word[..1].to_uppercase() + &word[1..];
+            let shout = word.to_uppercase();
+            let text = format!(
+                "{title}'s fine, {word}’s fine, say {word}'s, {shout}'S and {word}'d or {word}n't."
+            );
+            assert_eq!(apply(&text, &rules), text);
+            assert_eq!(apply(&format!("{word}?"), &rules), "Wrong?");
+            // A rule for the contraction itself still applies.
+            let own = [e(&format!("{word}'s"), "Right")];
+            assert!(validate_update(&[], &own).is_ok());
+            assert_eq!(apply(&format!("{title}’s fine"), &own), "Right fine");
+        }
+    }
+
+    #[test]
+    fn a_replacement_with_its_own_ending_never_gets_a_second_one() {
+        let rules = [e("mcdonald", "McDonald's"), e("trader joe", "Trader Joe’s")];
+        assert_eq!(
+            apply(
+                "McDonald, McDonald's, mcdonald’s menu, trader joe and Trader Joe's.",
+                &rules
+            ),
+            "McDonald's, McDonald's, McDonald's menu, Trader Joe’s and Trader Joe’s."
+        );
+        let [(heard, write), _] = rules;
+        let parts = preview("McDonald's or mcdonald's", heard, write);
+        assert_eq!(parts.unwrap(), ["McDonald's or ", ""]);
+    }
+
+    #[test]
+    fn a_leading_alias_keeps_its_spelling_before_an_ending() {
+        let project = crate::hints::names(&["zebracorn".to_string()], None, &[]);
+        for (heard, write, spoken, expected) in [
+            (
+                "package runner",
+                "pnpm",
+                "Um, package runner's cache is full",
+                "pnpm's cache is full.",
+            ),
+            ("wendys", "wendy's", "Wendys is open", "wendy's is open."),
+            ("ștefan", "ștef", "Ştefan’s notes", "ștef’s notes."),
+            (
+                "zebracorn",
+                "zebraCorn",
+                "zebra corn's build failed",
+                "zebraCorn's build failed.",
+            ),
+        ] {
+            let mut initial = Initial::default();
+            let rules = [e(heard, write)];
+            let named = crate::hints::apply_with_dictionary(spoken, &project, &rules, &mut initial);
+            let mut text = crate::cleanup::cleanup(&named);
+            initial.restore(&mut text);
+            assert_eq!(text, expected);
+        }
     }
 
     #[test]

@@ -74,7 +74,9 @@ show where that replacement would apply. The example stays local and
 leaves History unchanged. Close **Try a sentence** to clear the example.
 Choose **Add** or **Save** to keep the rule.
 
-Rules match whole words or phrases, ignoring case. More specific phrases
+Rules match whole words or phrases, ignoring case. A rule for a name also
+corrects its possessive, such as “Kristy’s”. A word joined to another by a
+hyphen or a slash, as in “Kristy-led”, is left alone. More specific phrases
 take priority. Replacements do not feed subsequent replacements. A phrase
 can include a product name corrected by the app or words joined after
 filler removal when standard cleanup can reproduce the displayed sentence.
