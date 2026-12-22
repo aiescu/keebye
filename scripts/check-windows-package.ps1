@@ -46,6 +46,44 @@ $debugRuntime = $dependencies -match '(?i)\b(?:ucrtbased|vcruntime\d+(?:_\d+)?d|
 # The test step adds debug/ to PATH for Cargo tests. A user won't have it.
 $env:PATH = ($env:PATH.Split(';') | Where-Object { $_ -notlike "$target\*" }) -join ';'
 
+# GUI-subsystem binaries can lose standard streams on Windows. Use the exact
+# executable an agent would launch from the MSI. Initialization and discovery
+# must work without the GUI, a listener, a subscription or a model download.
+$bridge = [System.Diagnostics.Process]::new()
+$info = $bridge.StartInfo
+$info.FileName = $binary.FullName
+$info.WorkingDirectory = $binary.DirectoryName
+$info.ArgumentList.Add("mcp")
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+$info.RedirectStandardInput = $true
+$info.RedirectStandardOutput = $true
+$info.RedirectStandardError = $true
+$info.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+$info.Environment['KEEBYE_ASK_FILE'] = Join-Path $dest 'unregistered.json'
+try {
+  if (!$bridge.Start()) { throw "Cannot start the packaged voice tool." }
+  $out = $bridge.StandardOutput.ReadToEndAsync()
+  $err = $bridge.StandardError.ReadToEndAsync()
+  $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"client-check","version":"1"}}}')
+  $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+  $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
+  $bridge.StandardInput.Close()
+  if (!$bridge.WaitForExit(15000)) {
+    $bridge.Kill($true)
+    throw 'The packaged voice tool did not exit after EOF.'
+  }
+  if ($bridge.ExitCode -ne 0) { throw "The packaged voice tool failed with status $($bridge.ExitCode)." }
+  $lines = @($out.GetAwaiter().GetResult().Trim() -split '\r?\n' | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+  if ($lines.Count -ne 2 -or $lines[0].id -ne 1 -or $lines[0].result.protocolVersion -ne '2025-06-18' -or
+      $lines[1].id -ne 2 -or $lines[1].result.tools.Count -ne 1 -or $lines[1].result.tools[0].name -ne 'ask_user_by_voice') {
+    throw 'The packaged voice tool did not advertise its expected API.'
+  }
+  Write-Host "Voice tool handshake passed for the extracted $BuildProfile client."
+} finally {
+  $bridge.Dispose()
+}
+
 # Exercise the extracted runtime with the public recordings. The debug test
 # harness is a separate process, copied next to the installed DLLs. Never add
 # test code, speech weights, a login bypass or an extra flag to the client.
