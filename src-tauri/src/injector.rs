@@ -166,7 +166,8 @@ fn write_then_paste<T>(
     let Ok(session) = write() else {
         return (InjectionOutcome::Failed, None);
     };
-    let outcome = if !owned(&session) || !ready() {
+    // The focus and secure-input checks can block. Read ownership last.
+    let outcome = if !ready() || !owned(&session) {
         InjectionOutcome::Refused
     } else if paste().is_ok() {
         InjectionOutcome::Inserted
@@ -362,6 +363,34 @@ mod tests {
             assert_eq!(outcome, InjectionOutcome::Refused);
             assert_eq!(staged, start.then_some(11));
         }
+    }
+
+    #[test]
+    fn copying_during_the_final_focus_check_prevents_paste() {
+        use std::cell::Cell;
+        let version = Cell::new(0);
+        let mut pasted = None;
+        let (outcome, session) = write_then_paste(
+            &|| {
+                if version.get() == 1 {
+                    // Simulate Copy in another app while checking the receiver.
+                    version.set(2);
+                }
+                true
+            },
+            || {
+                version.set(1);
+                Ok(1)
+            },
+            |id| version.get() == *id,
+            || {
+                pasted = Some(version.get());
+                Ok(())
+            },
+        );
+        assert_eq!(pasted, None);
+        assert_eq!(outcome, InjectionOutcome::Refused);
+        assert_eq!(session, Some(1));
     }
 
     #[test]
