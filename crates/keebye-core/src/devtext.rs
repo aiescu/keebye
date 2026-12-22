@@ -241,9 +241,16 @@ struct FileWord<'a> {
 
 /// Keep quoted arguments together, including spaces, before either shell
 /// punctuation cleanup or file matching can strip their delimiters. Unclosed
-/// quotes protect the remaining text. Keep splitting at tabs and newlines.
+/// quotes protect the remaining text, except an apostrophe: without a closing
+/// one it only starts a word ("'cause"). Keep splitting at tabs and newlines.
 fn terminal_words(text: &str) -> impl Iterator<Item = (usize, &str, bool)> {
     let protected = crate::dictionary::Protected::literals(text);
+    let last_closing = |mark: char| {
+        text.rmatch_indices(mark)
+            .find(|(n, mark)| !text[n + mark.len()..].starts_with(char::is_alphanumeric))
+            .map(|(n, _)| n)
+    };
+    let (straight, curly) = (last_closing('\''), last_closing('’'));
     let mut quote = None;
     let mut code = false;
     let mut start = 0;
@@ -278,9 +285,10 @@ fn terminal_words(text: &str) -> impl Iterator<Item = (usize, &str, bool)> {
                     Some(end) if c == end => None,
                     Some(end) => Some(end),
                     None => match c {
-                        '"' | '\'' => Some(c),
+                        '"' => Some(c),
+                        '\'' if straight > Some(offset + i) => Some(c),
                         '“' | '„' => Some('”'),
-                        '‘' => Some('’'),
+                        '‘' if curly > Some(offset + i) => Some('’'),
                         '«' => Some('»'),
                         _ => None,
                     },
@@ -1550,6 +1558,30 @@ mod tests {
             ),
         ] {
             assert_eq!(apply(spoken, &ctx), (expected.into(), false), "{spoken}");
+        }
+    }
+
+    #[test]
+    fn a_leading_apostrophe_is_not_an_opening_quotation_mark() {
+        let path = "@crates/keebye-core/src/session.rs";
+        for text in [
+            "It fails 'cause session.rs is broken.",
+            "Back in the '90s session.rs didn't exist.",
+            "Get ‘em from session.rs, don’t wait.",
+            "Get 'em out of session.rs 'til Monday.",
+        ] {
+            assert_eq!(
+                resolve_files(text, &files(), "@"),
+                text.replace("session.rs", path)
+            );
+        }
+        // With a closing mark still to come it is a quotation.
+        for text in [
+            "Print 'session.rs is broken' and stop.",
+            "He wrote 'don't touch session.rs' there.",
+            "Say ‘look at session.rs’ again.",
+        ] {
+            assert_eq!(resolve_files(text, &files(), "@"), text);
         }
     }
 
