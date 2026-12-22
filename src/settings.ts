@@ -236,14 +236,15 @@ let premiumVerificationRequired = false;
 let accountGeneration = 0;
 let shownStorageError: string | null = null;
 let accountRevision = -1;
-let accountEmail: string | null | undefined;
+let accountSignedIn: boolean | undefined;
+let accountEmail: string | undefined;
 let syncReplyAccount: ReturnType<typeof wireTranslatedReply> | undefined;
 function renderAccount(auth: AuthState): void {
   const revision = auth.session_revision;
   if (revision !== undefined && revision < accountRevision) return;
   const email = auth.user?.email;
   const changed = revision !== undefined && accountRevision >= 0 && revision !== accountRevision;
-  if (!auth.authenticated || accountEmail === null || changed || (accountEmail && email && accountEmail !== email)) {
+  if (!auth.authenticated || accountSignedIn === false || changed || (accountEmail && email && accountEmail !== email)) {
     // The Settings window can outlive a login. Keep saved preferences, never
     // an unfinished choice of model waiting for its source language.
     choosingCanarySource = undefined;
@@ -253,7 +254,8 @@ function renderAccount(auth: AuthState): void {
     renderDictionary();
   }
   if (revision !== undefined) accountRevision = revision;
-  accountEmail = auth.authenticated ? email : null;
+  accountSignedIn = auth.authenticated;
+  accountEmail = email;
   renderHomeAccount(auth);
   const owner = !auth.authenticated ? null : auth.session_revision === undefined
     ? auth.user?.email || "active" : String(auth.session_revision);
@@ -299,8 +301,8 @@ function renderPremium(): void {
   cloudOption.disabled = !capabilities.cloudStt;
   (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !canUsePolish();
   renderCanaryControls();
-  document.getElementById("speech-upgrade")!.hidden = accountEmail === null || premiumVerificationRequired || (capabilities.canary && capabilities.localLlm);
-  document.getElementById("premium-hint")!.textContent = accountEmail === null
+  document.getElementById("speech-upgrade")!.hidden = accountSignedIn === false || premiumVerificationRequired || (capabilities.canary && capabilities.localLlm);
+  document.getElementById("premium-hint")!.textContent = accountSignedIn === false
     ? "Sign in to dictate. Your speech preferences are saved on this device." : premiumVerificationRequired
     ? "Check Pro access online in Account. Free dictation remains available." :
     (!capabilities.canary && isCanary(pending.stt_engine)) || (!capabilities.localLlm && pending.polish_mode === "local_llm")
@@ -1022,6 +1024,13 @@ function resumeModelProgress(): void {
 // Idle status only describes the missing model. Keep the specific reason for
 // the last failed download until that model is retried or becomes available.
 let downloadFailure: { engine: string; message: string } | null = null;
+// Free dictation may use Standard without overwriting the user's saved
+// Canary preference. A translation request is never eligible for fallback.
+function speechDownloadTarget(): string {
+  return accountSignedIn && isCanary(pending.stt_engine) && !canUseCanary() && !pending.translate_to_english
+    ? "parakeet_int8" : pending.stt_engine;
+}
+
 async function renderEngineModelState(): Promise<void> {
   const generation = ++modelStateGeneration;
   downloadingEngine = undefined;
@@ -1040,14 +1049,22 @@ async function renderEngineModelState(): Promise<void> {
     return;
   }
   if (select.value !== engine) return;
+  const model = speechDownloadTarget();
+  const fallback = model !== engine;
+  if (btn.dataset.model !== model) {
+    if (btn === document.activeElement) select.focus();
+    btn.hidden = true;
+  }
   if (isCanary(engine) && !canUseCanary()) {
-    hint.textContent = accountEmail === null
+    hint.textContent = accountSignedIn === false
       ? "Sign in with Pro to use Canary. Your language preferences are saved."
       : pending.translate_to_english
       ? "Translation is paused. Check Pro access in Account or choose Parakeet to dictate without translation."
       : "Canary is paused. Dictation uses Parakeet Standard while Pro access is unavailable.";
-    btn.hidden = true;
-    return;
+    if (!fallback) {
+      btn.hidden = true;
+      return;
+    }
   }
   if (engine === "native") {
     hint.textContent = "Uses Apple Speech — nothing to download.";
@@ -1059,11 +1076,18 @@ async function renderEngineModelState(): Promise<void> {
     btn.hidden = true;
     return;
   }
-  const status = await invoke<{ status: string; model?: string; pct?: number; message?: string }>("model_status").catch(
-    () => null,
-  );
-  if (generation !== modelStateGeneration || engine !== pending.stt_engine) return;
-  if (status?.model && status.model !== engine) {
+  const status = await invoke<{ status: string; model?: string; pct?: number; reason?: string }>(
+    fallback ? "effective_model_status" : "model_status",
+  ).catch(() => null);
+  if (generation !== modelStateGeneration || engine !== pending.stt_engine || model !== speechDownloadTarget()) return;
+  if (fallback) {
+    // Explicit, current native evidence is required for a different download.
+    if (status?.model !== model || (status.status !== "downloading" &&
+        !(status.status === "error" && status.reason === "missing"))) {
+      btn.hidden = true;
+      return;
+    }
+  } else if (status?.model && status.model !== model) {
     btn.hidden = true;
     hint.textContent = "The speech engine changed in another window. Reload settings to check the selected model.";
     document.getElementById("settings-retry")!.hidden = false;
@@ -1071,15 +1095,21 @@ async function renderEngineModelState(): Promise<void> {
   }
   const ready = status?.status === "ready";
   const downloading = status?.status === "downloading";
-  if (downloading) downloadingEngine = engine;
-  if ((ready || downloading) && downloadFailure?.engine === engine) downloadFailure = null;
-  const failure = downloadFailure?.engine === engine ? downloadFailure.message : undefined;
-  btn.hidden = ready || (isCanary(engine) && !canUseCanary());
-  btn.disabled = downloading || startingDownloads.has(engine);
-  btn.textContent = `${downloading ? "Downloading" : failure || !status ? "Retry download" : "Download model"} (${ENGINE_SIZES[engine] ?? "size unknown"})`;
-  hint.textContent = ready ? "Model ready." : downloading
-    ? speechDownloadText(status?.pct)
-    : failure ?? (status ? "Download once to dictate on this device." : "Could not check the model. Retry or select another engine.");
+  if (downloading) downloadingEngine = model;
+  if ((ready || downloading) && downloadFailure?.engine === model) downloadFailure = null;
+  const failure = downloadFailure?.engine === model ? downloadFailure.message : undefined;
+  btn.hidden = ready;
+  btn.disabled = downloading || startingDownloads.has(model);
+  btn.dataset.model = model;
+  const action = downloading ? "Downloading" : failure || !status ? "Retry" : "Download";
+  btn.textContent = fallback
+    ? `${action} Parakeet Standard`
+    : `${downloading ? action : action === "Retry" ? "Retry download" : "Download model"} (${ENGINE_SIZES[model] ?? "size unknown"})`;
+  if (ready) hint.textContent = "Model ready.";
+  else if (downloading) hint.textContent = speechDownloadText(status?.pct);
+  else if (failure) hint.textContent = failure;
+  else if (fallback) hint.textContent = `Download Parakeet Standard (${ENGINE_SIZES[model]}) to dictate on Free. Your Canary preferences will stay saved.`;
+  else hint.textContent = status ? "Download once to dictate on this device." : "Could not check the model. Retry or select another engine.";
 }
 
 function wireSttEngine(): void {
@@ -1210,14 +1240,16 @@ function wireSttEngine(): void {
 
   download.addEventListener("click", async () => {
     const engine = pending.stt_engine;
+    const model = speechDownloadTarget();
     if (download.hidden || download.disabled || savingSpeech || select.value !== engine
-        || (isCanary(engine) && !canUseCanary())) return;
-    startingDownloads.add(engine);
+        || download.dataset.model !== model || (isCanary(model) && !canUseCanary())) return;
+    startingDownloads.add(model);
     download.disabled = true;
     downloadFailure = null;
-    try { await invoke("start_model_download", { model: engine }); }
-    catch (e) { downloadFailure = { engine, message: uiError(e) }; }
-    finally { startingDownloads.delete(engine); }
+    try {
+      await invoke(model === engine ? "start_model_download" : "start_effective_model_download", { model });
+    } catch (e) { downloadFailure = { engine: model, message: uiError(e) }; }
+    finally { startingDownloads.delete(model); }
     void renderEngineModelState();
   });
   const panel = document.getElementById("panel-settings")!;
@@ -1229,11 +1261,11 @@ function wireSttEngine(): void {
       // Only a native status snapshot can begin or finish a transfer.
       // Tagged intermediate progress needs no repeat filesystem checks.
       if (name === "model-progress" && model) {
-        if (model !== pending.stt_engine && model !== "local_llm") return;
+        if (model !== speechDownloadTarget() && model !== "local_llm") return;
         if (document.hidden || panel.hidden) { skippedProgress = true; return; }
         const pct = event.payload.pct;
         if (pct !== undefined && Number.isInteger(pct) && pct >= 0 && pct < 100) {
-          if (model === downloadingEngine && select.value === model) {
+          if (model === downloadingEngine && select.value === pending.stt_engine && download.dataset.model === model) {
             const text = speechDownloadText(pct);
             if (speechHint.textContent !== text) speechHint.textContent = text;
             return;
@@ -1247,7 +1279,7 @@ function wireSttEngine(): void {
       }
       // Older backends sent untagged events. Always query those.
       // model-status describes the selection itself, including external changes.
-      if (name === "model-status" || !model || model === pending.stt_engine) {
+      if (name === "model-status" || !model || model === speechDownloadTarget()) {
         if (model && name === "model-download-error") {
           downloadFailure = { engine: model, message: event.payload.message || "Download failed." };
         }

@@ -173,6 +173,75 @@ it.each(["downgrade", "another login", "same account", "unrelated focus"])(
   },
 );
 
+it.each(["canary", december])("recovers a missing Free fallback without changing the saved %s model", async engine => {
+  backend.stt_engine = engine;
+  replies.auth_get_state = () => account(false);
+  let status: Record<string, unknown> = { status: "error", reason: "missing", model: "parakeet_int8" };
+  replies.effective_model_status = () => status;
+  replies.dictation_availability = () => ({ available: true, reason: "ready" });
+  await boot();
+  el("home-status-action").click(); await settle();
+  const btn = el("engine-download");
+  expect(btn.hidden).toBe(false);
+  expect(btn.textContent).toBe("Download Parakeet Standard");
+  expect(el("engine-hint").textContent).toMatch(/671 MB/);
+  expect(el("stt-engine").value).toBe(engine);
+  expect(calls("start_effective_model_download")).toHaveLength(0);
+  replies.start_effective_model_download = () => {
+    status = { status: "downloading", model: "parakeet_int8", pct: 43 };
+  };
+  btn.click(); btn.click(); await settle();
+  expect(calls("start_effective_model_download")).toEqual([["start_effective_model_download", { model: "parakeet_int8" }]]);
+  expect(btn.disabled).toBe(true);
+  expect(el("engine-hint").textContent).toContain("43%");
+  events["model-progress"]({ payload: { model: "parakeet_int8", pct: 55 } });
+  expect(el("engine-hint").textContent).toContain("55%");
+  status = { status: "error", reason: "missing", model: "parakeet_int8" };
+  events["model-download-error"]({ payload: { model: "parakeet_int8", message: "Disk full" } }); await settle();
+  expect(el("engine-hint").textContent).toContain("Disk full");
+  expect(btn.textContent).toContain("Retry");
+  btn.click(); await settle();
+  status = { status: "ready", model: "parakeet_int8" };
+  events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
+  expect(btn.hidden).toBe(true);
+  expect(el("engine-hint").textContent).toContain("Parakeet Standard");
+  expect(calls("start_model_download")).toHaveLength(0);
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(backend.stt_engine).toBe(engine);
+});
+
+it.each(["signed out", "translation", "different engine", "no status", "configuration"])(
+  "withholds Free fallback download for %s", async state => {
+    backend.stt_engine = december;
+    backend.translate_to_english = state === "translation";
+    replies.auth_get_state = () => ({ ...account(false), authenticated: state !== "signed out" });
+    replies.effective_model_status = () => state === "no status" ? null : {
+      status: "error", reason: state === "configuration" ? "configuration" : "missing",
+      model: state === "different engine" ? "parakeet_fp32" : "parakeet_int8",
+    };
+    await boot();
+    el("tab-settings").click(); await settle();
+    expect(el("engine-download").hidden).toBe(true);
+    el("engine-download").click(); await settle();
+    expect(calls("start_effective_model_download")).toHaveLength(0);
+    expect(calls("start_model_download")).toHaveLength(0);
+  },
+);
+
+it("does not retarget a Free download button to Canary when Pro returns", async () => {
+  backend.stt_engine = december;
+  replies.auth_get_state = () => account(false);
+  replies.effective_model_status = () => ({ status: "error", reason: "missing", model: "parakeet_int8" });
+  await boot();
+  const button = el("engine-download");
+  expect(button.hidden).toBe(false);
+  events["auth-state-changed"]({ payload: account(true) });
+  button.click(); await settle();
+  expect(calls("start_model_download")).toHaveLength(0);
+  expect(calls("start_effective_model_download")).toHaveLength(0);
+  expect(button.hidden).toBe(true);
+});
+
 it("discards pending December choices on a tray change or loss of Pro", async () => {
   Object.assign(backend, { stt_engine: "parakeet_int8", stt_language: "auto" });
   await boot();
