@@ -171,8 +171,8 @@ pub fn press_cmd_v() -> Result<(), PasteError> {
 /// SSH/tmux, some remote/hardened apps) where a Cmd-V paste is dropped. Gated on
 /// Accessibility trust like [`press_cmd_v`]. Chunked to stay within the
 /// per-event Unicode limit.
-pub fn type_text(text: &str) -> Result<(), PasteError> {
-    type_while(text, None, &|| true).map(|_| ())
+pub fn type_text(mut text: &str) -> Result<(), PasteError> {
+    type_while(&mut text, None, &|| true).map(|_| ())
 }
 
 /// Limit by UTF-16 units. One non-BMP character takes two units and must
@@ -188,8 +188,10 @@ fn next_chunk(text: &str) -> (&str, &str) {
     (text, "")
 }
 
+/// `text` becomes what is not typed yet. After an error it begins with the
+/// piece that failed.
 pub(crate) fn type_while(
-    mut text: &str,
+    text: &mut &str,
     to: Option<i32>,
     ready: &impl Fn() -> bool,
 ) -> Result<bool, PasteError> {
@@ -216,7 +218,7 @@ pub(crate) fn type_while(
             return Ok(false);
         }
         sleep(TYPE_EVENT_GAP);
-        text = rest;
+        *text = rest;
     }
     Ok(true)
 }

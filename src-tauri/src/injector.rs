@@ -76,8 +76,9 @@ pub enum InjectEvent {
     /// Refused to start.
     Refused { reason: String },
     /// Paste synthesis failed; the transcript is left on the clipboard so the
-    /// user can paste manually. No restore is performed.
-    Fallback,
+    /// user can paste manually. No restore is performed. With `rest`, its
+    /// beginning has arrived, and only what follows is there.
+    Fallback { rest: bool },
     /// Clipboard preparation failed; no reliable insertion occurred.
     Failed,
     /// The text is in, but the item the user had copied could not be saved.
@@ -140,7 +141,9 @@ pub(crate) fn inject_while(
         // typed path handles the whole string either way. Secure/skip decisions
         // above still apply.
         InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } if mode == InsertMode::Type => {
-            type_out(text, ready, emit, |go_on| type_while(text, to, &go_on))
+            type_out(text, ready, emit, |go_on, rest| {
+                type_while(rest, to, &go_on)
+            })
         }
         InjectPlan::PasteWhole => paste_whole(text, to, restore_clipboard, ready, emit),
         InjectPlan::PasteChunked { max_chunk } => {
@@ -149,16 +152,18 @@ pub(crate) fn inject_while(
     }
 }
 
-/// Type `text` as Unicode keystrokes. On failure, fall back to leaving the text
-/// on the clipboard (and emit [`InjectEvent::Fallback`]) so it is never lost.
+/// Type `text` as Unicode keystrokes. On failure, fall back to leaving what is
+/// not typed yet on the clipboard (and emit [`InjectEvent::Fallback`]) so it is
+/// never lost. A line that has arrived can be a message that is already sent.
 fn type_out(
     text: &str,
     ready: &impl Fn() -> Result<(), Stop>,
     emit: &impl Fn(InjectEvent),
-    type_words: impl FnOnce(&dyn Fn() -> bool) -> Result<bool, PasteError>,
+    type_words: impl FnOnce(&dyn Fn() -> bool, &mut &str) -> Result<bool, PasteError>,
 ) -> InjectionOutcome {
     let why = Cell::new(Stop::Changed);
-    match type_words(&|| ready().map_err(|stop| why.set(stop)).is_ok()) {
+    let mut rest = text;
+    match type_words(&|| ready().map_err(|stop| why.set(stop)).is_ok(), &mut rest) {
         Ok(true) => return InjectionOutcome::Inserted,
         Ok(false) => return InjectionOutcome::Stopped(why.get()),
         Err(PasteError::SecureInput) => return InjectionOutcome::Stopped(Stop::SecureInput),
@@ -171,20 +176,18 @@ fn type_out(
     if let Err(stop) = ready() {
         return InjectionOutcome::Stopped(stop);
     }
-    let outcome = match write_piece(text, initial, None, None) {
-        Ok(Some(_)) => InjectionOutcome::Fallback,
+    match write_piece(rest, initial, None, None) {
+        Ok(Some(_)) => {
+            emit(InjectEvent::Fallback {
+                rest: rest.len() < text.len(),
+            });
+            InjectionOutcome::Fallback
+        }
         Ok(None) => InjectionOutcome::Stopped(Stop::Changed),
-        Err(_) => InjectionOutcome::Failed,
-    };
-    report_outcome(outcome, emit);
-    outcome
-}
-
-fn report_outcome(outcome: InjectionOutcome, emit: &impl Fn(InjectEvent)) {
-    match outcome {
-        InjectionOutcome::Fallback => emit(InjectEvent::Fallback),
-        InjectionOutcome::Failed => emit(InjectEvent::Failed),
-        _ => {}
+        Err(_) => {
+            emit(InjectEvent::Failed);
+            InjectionOutcome::Failed
+        }
     }
 }
 
@@ -332,7 +335,9 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
         let text: String = pieces.clone().collect();
         if safe_to_type(&text) {
             drop(lease);
-            return type_out(&text, ready, emit, |go_on| type_while(&text, None, &go_on));
+            return type_out(&text, ready, emit, |go_on, rest| {
+                type_while(rest, None, &go_on)
+            });
         }
     }
     let mut last_session = None;
@@ -377,7 +382,9 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
             if !owns_write(&manual) {
                 return InjectionOutcome::Stopped(Stop::Changed);
             }
-            emit(InjectEvent::Fallback);
+            emit(InjectEvent::Fallback {
+                rest: last_session.is_some(),
+            });
             return InjectionOutcome::Fallback;
         }
         if let InjectionOutcome::Stopped(stop) = outcome {
@@ -396,7 +403,7 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
             return outcome;
         }
         if outcome != InjectionOutcome::Inserted {
-            report_outcome(outcome, emit);
+            emit(InjectEvent::Failed);
             return outcome;
         }
         last_session = session;
@@ -578,7 +585,9 @@ mod tests {
         for failed_at in 0..chunks.len() {
             set_plain_text("Original copy");
             let count = Cell::new(0);
-            let result = paste_pieces(chunks.into_iter(), true, &|| Ok(()), &|_| {}, || {
+            let said = Cell::new(None);
+            let emit = |event| said.set(Some(event));
+            let result = paste_pieces(chunks.into_iter(), true, &|| Ok(()), &emit, || {
                 || {
                     let i = count.get();
                     count.set(i + 1);
@@ -593,6 +602,8 @@ mod tests {
             assert_eq!(result, InjectionOutcome::Fallback);
             assert_eq!(count.get(), failed_at + 1);
             assert_eq!(read_plain_text().unwrap(), chunks[failed_at..].concat());
+            let rest = failed_at > 0;
+            assert_eq!(said.take(), Some(InjectEvent::Fallback { rest }));
         }
     }
 
@@ -694,7 +705,7 @@ mod tests {
                     assert_eq!(outcome, InjectionOutcome::Stopped(why));
                 });
                 threads.spawn(move || {
-                    let failed = |_: &dyn Fn() -> bool| Err(PasteError::NotTrusted);
+                    let failed = |_: &dyn Fn() -> bool, _: &mut &str| Err(PasteError::NotTrusted);
                     let outcome = type_out("a", &|| Err(why), &|_| {}, failed);
                     assert_eq!(outcome, InjectionOutcome::Stopped(why));
                 });
@@ -711,19 +722,19 @@ mod tests {
         set_plain_text("Original copy");
         let quiet = |event| panic!("the caller reports it: {event:?}");
         for why in [Stop::Changed, Stop::SecureInput] {
-            let halfway = |go_on: GoOn| {
+            let halfway = |go_on: GoOn, _: &mut &str| {
                 assert!(go_on());
                 Ok(go_on())
             };
             let outcome = type_out("words", &stops_after(1, why), &quiet, halfway);
             assert_eq!(outcome, InjectionOutcome::Stopped(why));
             // Typing failed, and it must not fall back to the clipboard.
-            let failed = |_: GoOn| Err(PasteError::NotTrusted);
+            let failed = |_: GoOn, _: &mut &str| Err(PasteError::NotTrusted);
             let outcome = type_out("words", &stops_after(0, why), &quiet, failed);
             assert_eq!(outcome, InjectionOutcome::Stopped(why));
         }
         // Only the last look saw it. It is off again a moment later.
-        let seen = |_: GoOn| Err(PasteError::SecureInput);
+        let seen = |_: GoOn, _: &mut &str| Err(PasteError::SecureInput);
         let outcome = type_out("words", &|| Ok(()), &quiet, seen);
         assert_eq!(outcome, InjectionOutcome::Stopped(Stop::SecureInput));
         assert_eq!(read_plain_text().as_deref(), Some("Original copy"));
@@ -740,14 +751,31 @@ mod tests {
         let paste = || || Err(PasteError::HeldKeys);
         let ways: [&dyn Fn() -> InjectionOutcome; 2] = [
             &|| paste_pieces(std::iter::once("words"), true, &go, &emit, paste),
-            &|| type_out("words", &go, &emit, |_| Err(PasteError::HeldKeys)),
+            &|| type_out("words", &go, &emit, |_, _| Err(PasteError::HeldKeys)),
         ];
         for insert in ways {
             set_plain_text("Original copy");
             assert_eq!(insert(), InjectionOutcome::Fallback);
-            assert_eq!(said.take(), Some(InjectEvent::Fallback));
+            assert_eq!(said.take(), Some(InjectEvent::Fallback { rest: false }));
             assert_eq!(read_plain_text().as_deref(), Some("words"));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_line_that_was_typed_is_not_offered_again() {
+        use crate::pasteboard::read_plain_text;
+        let _turn = lease::turn();
+        let said = Cell::new(None);
+        let halfway = |_: &dyn Fn() -> bool, rest: &mut &str| {
+            *rest = &rest["one\n".len()..];
+            Err(PasteError::HeldKeys)
+        };
+        let emit = |event| said.set(Some(event));
+        let outcome = type_out("one\ntwo", &|| Ok(()), &emit, halfway);
+        assert_eq!(outcome, InjectionOutcome::Fallback);
+        assert_eq!(read_plain_text().as_deref(), Some("two"));
+        assert_eq!(said.take(), Some(InjectEvent::Fallback { rest: true }));
     }
 
     #[cfg(target_os = "macos")]

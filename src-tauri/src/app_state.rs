@@ -144,6 +144,11 @@ struct ReasonPayload {
 }
 
 #[derive(Clone, Serialize)]
+struct FallbackPayload {
+    rest: bool,
+}
+
+#[derive(Clone, Serialize)]
 struct CulpritPayload {
     culprit: Option<String>,
 }
@@ -1028,8 +1033,8 @@ impl AppInjector {
                         },
                     );
                 }
-                InjectEvent::Fallback => {
-                    let _ = app.emit("inject-fallback", ());
+                InjectEvent::Fallback { rest } => {
+                    let _ = app.emit("inject-fallback", FallbackPayload { rest });
                 }
                 InjectEvent::CopyReplaced => {
                     let _ = app.emit(

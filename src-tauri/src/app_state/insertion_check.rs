@@ -40,7 +40,7 @@ fn run(window: tauri::WebviewWindow, typing: bool) -> Result<(), String> {
         return Err("Keep this window in front and close any password prompts.".into());
     }
     if typing {
-        if crate::paste_key::type_while(SAMPLE, None, &ready) != Ok(true) {
+        if crate::paste_key::type_while(&mut { SAMPLE }, None, &ready) != Ok(true) {
             return Err("Typing stopped. Keep this window in front and try again.".into());
         }
     } else if injector::paste_draft(SAMPLE, ready).is_err() {

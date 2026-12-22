@@ -9,7 +9,7 @@ use std::thread::sleep;
 use std::time::Instant;
 
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-use keebye_core::inject_plan::{keystrokes, wait_for_release, Keystroke};
+use keebye_core::inject_plan::{next_keystroke, wait_for_release, Keystroke};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
@@ -94,17 +94,15 @@ pub(crate) fn press_mask_key() {
 /// Type `text` directly via `enigo` (SendInput Unicode), no clipboard involved —
 /// the Windows counterpart of the macOS Unicode-injection path. Reaches targets
 /// that drop a Ctrl-V paste.
-pub fn type_text(text: &str) -> Result<(), PasteError> {
-    type_while(text, &|| true).map(|_| ())
+pub fn type_text(mut text: &str) -> Result<(), PasteError> {
+    type_while(&mut text, &|| true).map(|_| ())
 }
 
-pub(crate) fn type_while(text: &str, ready: &impl Fn() -> bool) -> Result<bool, PasteError> {
+/// `text` becomes what is not typed yet. After an error it begins with the
+/// step that failed.
+pub(crate) fn type_while(text: &mut &str, ready: &impl Fn() -> bool) -> Result<bool, PasteError> {
     let mut enigo = marked_input()?;
-    for (sent, step) in keystrokes(text).into_iter().enumerate() {
-        // The caller has waited before the first one.
-        if sent > 0 {
-            wait_for_held_keys();
-        }
+    while let Some((step, rest)) = next_keystroke(text) {
         // Enter or Tab can open another window.
         if !ready() {
             return Ok(false);
@@ -118,6 +116,11 @@ pub(crate) fn type_while(text: &str, ready: &impl Fn() -> bool) -> Result<bool, 
             Keystroke::Tab => enigo.key(Key::Tab, Direction::Click),
         }
         .map_err(|_| PasteError::EventCreateFailed)?;
+        *text = rest;
+        // The caller has waited before the first step.
+        if !rest.is_empty() {
+            wait_for_held_keys();
+        }
     }
     Ok(true)
 }

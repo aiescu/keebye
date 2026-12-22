@@ -307,29 +307,21 @@ pub enum Keystroke<'a> {
     Tab,
 }
 
-/// The steps that type `text`. A line break or a tab is one key and not a
-/// character as well, or programs would act on it twice.
-pub fn keystrokes(mut text: &str) -> Vec<Keystroke<'_>> {
-    let mut steps = Vec::new();
-    while let Some(at) = text.find(['\n', '\r', '\t']) {
-        let (before, key) = text.split_at(at);
-        if !before.is_empty() {
-            steps.push(Keystroke::Text(before));
-        }
-        let (step, length) = if key.starts_with('\t') {
-            (Keystroke::Tab, 1)
-        } else if key.starts_with("\r\n") {
-            (Keystroke::Enter, 2)
-        } else {
-            (Keystroke::Enter, 1)
-        };
-        steps.push(step);
-        text = &key[length..];
+/// The first step that types `text`, and the text after it. A line break or a
+/// tab is one key and not a character as well, or programs would act on it twice.
+pub fn next_keystroke(text: &str) -> Option<(Keystroke<'_>, &str)> {
+    let at = text.find(['\n', '\r', '\t']).unwrap_or(text.len());
+    if at > 0 {
+        let (before, rest) = text.split_at(at);
+        return Some((Keystroke::Text(before), rest));
     }
-    if !text.is_empty() {
-        steps.push(Keystroke::Text(text));
+    if let Some(rest) = text.strip_prefix('\t') {
+        return Some((Keystroke::Tab, rest));
     }
-    steps
+    let rest = text
+        .strip_prefix("\r\n")
+        .or_else(|| text.strip_prefix(['\n', '\r']))?;
+    Some((Keystroke::Enter, rest))
 }
 
 /// How long an insertion on Windows waits for keys that the user still holds.
@@ -365,6 +357,15 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    fn keystrokes(mut text: &str) -> Vec<Keystroke<'_>> {
+        std::iter::from_fn(|| {
+            let (step, rest) = next_keystroke(text)?;
+            text = rest;
+            Some(step)
+        })
+        .collect()
+    }
+
     #[test]
     fn a_line_break_or_a_tab_is_typed_as_one_key() {
         use Keystroke::{Enter, Tab, Text};
@@ -379,6 +380,16 @@ mod tests {
         );
         assert_eq!(keystrokes("one line."), [Text("one line.")]);
         assert_eq!(keystrokes(""), []);
+    }
+
+    #[test]
+    fn each_key_leaves_exactly_the_text_that_is_still_to_come() {
+        let mut text = "one\r\n\ttwo";
+        for rest in ["\r\n\ttwo", "\ttwo", "two", ""] {
+            text = next_keystroke(text).unwrap().1;
+            assert_eq!(text, rest);
+        }
+        assert_eq!(next_keystroke(text), None);
     }
 
     /// Wait for a key that is up again after `looks` looks. Every pause ends

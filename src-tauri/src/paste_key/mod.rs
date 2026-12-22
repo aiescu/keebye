@@ -56,7 +56,7 @@ pub(crate) fn prepare_paste(_to: Option<i32>) -> impl FnOnce() -> Result<(), Pas
 
 #[cfg(target_os = "windows")]
 pub(crate) fn type_while(
-    text: &str,
+    text: &mut &str,
     _to: Option<i32>,
     ready: &impl Fn() -> bool,
 ) -> Result<bool, PasteError> {

@@ -229,10 +229,10 @@ export function wireDictationCheck(settings: () => Settings): void {
     }
   }).catch(() => {});
   for (const name of ["session-error", "inject-refused", "inject-fallback"]) {
-    void listen<{ message?: string; reason?: string } | null>(name, ({ payload }) => {
+    void listen<{ message?: string; reason?: string; rest?: boolean } | null>(name, ({ payload }) => {
       if (!panel.open || !recording) return;
       copied = name === "inject-fallback";
-      finish(copied ? `Your words are on the clipboard. Press ${windows ? "Ctrl+V" : "⌘V"} to paste them.`
+      finish(copied ? `${payload?.rest ? "The rest of your words is" : "Your words are"} on the clipboard. Press ${windows ? "Ctrl+V" : "⌘V"} to paste them.`
         : payload?.message || payload?.reason || "Keebye couldn’t insert text. Check the destination app.");
     }).catch(() => {});
   }

@@ -75,8 +75,8 @@ test("Windows asks for the microphone only, not for permissions it does not have
   expect(el("check-result").textContent).toBe("The shortcut listener is off. Choose another shortcut or restart Keebye.");
   events["dictation-availability"]({ payload: { available: true, reason: "ready" } });
   phase("recording");
-  events["inject-fallback"]({ payload: null });
-  expect(el("check-result").textContent).toContain("Press Ctrl+V");
+  events["inject-fallback"]({ payload: { rest: true } });
+  expect(el("check-result").textContent).toBe("The rest of your words is on the clipboard. Press Ctrl+V to paste them.");
   const own = el("check-field") as HTMLTextAreaElement;
   own.value = "My copied sentence";
   own.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste" }));

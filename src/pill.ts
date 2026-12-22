@@ -21,7 +21,7 @@
 //   model-download-error: { model: string, message: string }
 //   session-error       : { message: string }
 //   inject-refused      : { reason: string }
-//   inject-fallback     : ()  (no payload)
+//   inject-fallback     : { rest: boolean }  (the beginning has arrived, only the rest is there)
 //   factory-sent        : { message: string }  ("Sent to Factory ✓ · …")
 //   live-preview        : { text: string }  (last words heard; "" clears)
 //   secure-input-active : { culprit: string | null }
@@ -442,8 +442,8 @@ void listenWithRecovery<{ message: string }>("factory-sent", (event) => {
   showMessage(event.payload.message, "ok");
 });
 
-void listenWithRecovery("inject-fallback", () => {
-  showMessage("Text left on clipboard — paste manually", "warn");
+void listenWithRecovery<{ rest: boolean }>("inject-fallback", (event) => {
+  showMessage(`${event.payload.rest ? "The rest is" : "Text left"} on clipboard — paste manually`, "warn");
 });
 
 void listenWithRecovery<{ culprit: string | null }>("secure-input-active", (event) => {

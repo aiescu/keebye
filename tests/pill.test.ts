@@ -439,9 +439,11 @@ test('status changes are announced once, without the running clock or dictated w
   expect(status.textContent).toBe('Listening. Press Escape to cancel.');
   state('transcribing');
   expect(status.textContent).toBe('Transcribing…');
-  events['inject-fallback']({ payload: null });
+  events['inject-fallback']({ payload: { rest: false } });
   state('idle');
   expect(status.textContent).toBe('Text left on clipboard — paste manually');
+  events['inject-fallback']({ payload: { rest: true } });
+  expect(status.textContent).toBe('The rest is on clipboard — paste manually');
   await vi.advanceTimersByTimeAsync(3000);
   expect(status.textContent).toBe('Dictation is busy');
 });
