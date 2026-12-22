@@ -147,8 +147,10 @@ export class Pane {
     this.chip.hidden = !label;
     hover(this.chip, STATUS_HINT[this.status]);
     if (terminal) {
-      write(this.name, placeName(terminal));
-      write(this.title, plainTitle(terminal.title) || AGENTS[terminal.agent]);
+      const place = placeName(terminal), title = plainTitle(terminal.title);
+      write(this.name, place);
+      // Codex calls its terminal like the folder. The name of the agent says more than the same word twice.
+      write(this.title, title && title !== place ? title : AGENTS[terminal.agent]);
       hover(this.name, terminal.project || "Your home folder");
       hover(this.title, this.title.textContent!);
       const on = planned(terminal.plan);

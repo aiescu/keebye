@@ -185,6 +185,13 @@ test("old output is drawn at the size of its pane, and the program hears of no o
   expect(drawnAt).toBe(120);
   expect(calls("terminals_resize").every(size => size.cols === 120 && size.rows === 30)).toBe(true);
 });
+test("the header never says the project twice", async () => {
+  app.add({ projectName: "keebye", title: "✳ Fix the login test" });
+  app.add({ agent: "codex", projectName: "website", title: "website" });
+  app.add({ projectName: "docs" });
+  await start();
+  expect(all(".pane-title").map(title => title.textContent)).toEqual(["Fix the login test", "Codex", "Claude Code"]);
+});
 
 test("keys go to the terminal they were typed in", async () => {
   app.add();
