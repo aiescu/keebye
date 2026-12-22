@@ -66,6 +66,15 @@ use crate::{
 /// 500 ms. The microphone is kept running so the first word is not clipped.
 pub const PREROLL_SAMPLES: usize = 8_000;
 
+/// How long nothing was heard after the key press, for
+/// [`CapturedAudio::check_start`]. The recording began `since_press` after it
+/// and `waited` for its microphone. One that is already running makes up for
+/// a late beginning, but only as far as its pre-roll reaches.
+pub fn unheard(waited: Duration, since_press: Duration) -> Duration {
+    let preroll = Duration::from_millis(PREROLL_SAMPLES as u64 / 16);
+    waited.max(since_press.saturating_sub(preroll))
+}
+
 /// Audio after the key press below which a recording was not meant as a
 /// dictation: 1.2 s. The pre-roll is not counted, since it was recorded
 /// before anyone pressed anything; counting it made a hold of 400 ms, which
@@ -1730,6 +1739,36 @@ mod tests {
                 let typed: &[&str] = if pressed { &[] } else { &[heard] };
                 assert_eq!(s.injector.injected, typed, "{case}");
             }
+        }
+    }
+
+    #[test]
+    fn a_recording_that_begins_later_than_its_pre_roll_reaches_is_not_whole() {
+        let ms = Duration::from_millis;
+        for (waited, since_press, whole) in [
+            // A microphone that is running, and the time its pre-roll covers.
+            (0, 5, true),
+            (1, 300, true),
+            (1, 600, true),
+            // Something else held up the start for too long.
+            (1, 650, false),
+            (1, 2_000, false),
+            // The microphone was slow, as before.
+            (400, 410, false),
+            // The press was not seen on this clock.
+            (1, 0, true),
+        ] {
+            let mut capture = CapturedAudio {
+                samples: vec![900; 16_000],
+                complete: true,
+                start: Start::Whole,
+                history_enabled_at_start: true,
+                open_ms: 1_000,
+                chorded: false,
+            };
+            capture.check_start(unheard(ms(waited), ms(since_press)));
+            let case = format!("waited {waited} ms, pressed {since_press} ms ago");
+            assert_eq!(capture.start == Start::Whole, whole, "{case}");
         }
     }
 

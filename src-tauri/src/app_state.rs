@@ -325,7 +325,7 @@ struct AppRecorder {
     timed_words: bool,
     history_enabled_at_start: bool,
     loss_events_at_start: u64,
-    /// How long the start of the recording in flight waited for its microphone.
+    /// How long the recording in flight heard nothing after its key press.
     waited: Duration,
     /// When the gate was opened for the recording in flight.
     opened_at: Option<Instant>,
@@ -478,6 +478,14 @@ impl AppRecorder {
         // A release during device setup also leaves the ring empty. Only a
         // successful open starts the clock used to diagnose a silent mic.
         self.opened_at = self.gate.open().then(Instant::now);
+        // The checks above take time too. What was said meanwhile is lost
+        // once it is older than the pre-roll.
+        if let Some(state) = self.app.try_state::<AppState>() {
+            let desk = state.ask_desk();
+            let since_press = desk.now_ms().saturating_sub(desk.pressed_ms());
+            self.waited =
+                keebye_core::session::unheard(self.waited, Duration::from_millis(since_press));
+        }
         Ok(())
     }
 }
