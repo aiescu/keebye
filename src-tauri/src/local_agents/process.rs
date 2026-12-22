@@ -15,6 +15,22 @@ struct ChildState {
 }
 
 impl ChildState {
+    fn create(command: &mut Command) -> io::Result<Self> {
+        #[cfg(windows)]
+        let job = job::Job::new()?;
+        #[cfg(windows)]
+        let child = job::spawn_suspended(command)?;
+        #[cfg(not(windows))]
+        let child = command.spawn()?;
+        Ok(Self {
+            child,
+            #[cfg(windows)]
+            job,
+            reaped: false,
+            stopped: false,
+        })
+    }
+
     fn stop(&mut self) {
         if !self.reaped && !self.stopped {
             self.stopped = true;
@@ -66,20 +82,13 @@ impl Budget {
 
 impl Process {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        Self::start(ChildState::create(command)?)
+    }
+
+    fn start(state: ChildState) -> io::Result<Self> {
+        // Any setup error drops the state and reaps the still-suspended child.
         #[cfg(windows)]
-        let job = job::Job::new()?;
-        let child = command.spawn()?;
-        let state = ChildState {
-            child,
-            #[cfg(windows)]
-            job,
-            reaped: false,
-            stopped: false,
-        };
-        // Assign before exposing the prompt pipe. If an enclosing Windows
-        // job disallows nesting, dropping state stops and reaps this child.
-        #[cfg(windows)]
-        state.job.assign(&state.child)?;
+        state.job.start(&state.child)?;
         Ok(Self(Arc::new(Mutex::new(state))))
     }
 
@@ -151,41 +160,4 @@ fn kill_group(pid: u32) {
 // A process tree lookup by PID fails after the CLI exits. Keep an owned
 // handle to a private job so cancellation still reaches its descendants.
 #[cfg(windows)]
-mod job {
-    use std::io;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::process::Child;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
-    };
-
-    pub(super) struct Job(OwnedHandle);
-
-    impl Job {
-        pub(super) fn new() -> io::Result<Self> {
-            // SAFETY: null name and default security create a fresh,
-            // non-inheritable handle. OwnedHandle closes it exactly once.
-            let handle =
-                unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(io::Error::other)?;
-            Ok(Self(unsafe { OwnedHandle::from_raw_handle(handle.0) }))
-        }
-
-        pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
-            // SAFETY: both owned handles remain live throughout this call.
-            unsafe {
-                AssignProcessToJobObject(
-                    HANDLE(self.0.as_raw_handle()),
-                    HANDLE(child.as_raw_handle()),
-                )
-            }
-            .map_err(io::Error::other)
-        }
-
-        pub(super) fn stop(&self) {
-            // SAFETY: the handle identifies only the job we created.
-            let _ = unsafe { TerminateJobObject(HANDLE(self.0.as_raw_handle()), 1) };
-        }
-    }
-}
+mod job;
