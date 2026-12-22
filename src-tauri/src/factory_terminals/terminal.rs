@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop};
 use keebye_core::screen::Screen;
+use keebye_core::task_limit::stays_awake;
 use portable_pty::PtySize;
 
 use super::clock::{Clock, Moment};
@@ -25,8 +26,6 @@ const SETTLED: Duration = Duration::from_secs(6);
 /// A working agent prints all the time. After this long without a word it does
 /// not work any more.
 const WORKING: Duration = Duration::from_secs(120);
-/// A reset further away than this is not worth a computer that stays awake.
-const WORTH_WAITING_FOR: i64 = 12 * 60 * 60;
 const LOG_ENTRIES: usize = 50;
 /// A question that is drawn again is still the same one.
 const SAME_NEWS_MS: i64 = 60_000;
@@ -580,7 +579,7 @@ impl Live {
         }
         match state.autonomy.phase() {
             Phase::Watching => now.instant.duration_since(state.last_output) < WORKING,
-            Phase::Waiting { until } => until.is_none_or(|at| at - now.unix < WORTH_WAITING_FOR),
+            Phase::Waiting { until } => until.is_none_or(|at| stays_awake(now.unix, at)),
             Phase::Off | Phase::NeedsYou | Phase::Stopped { .. } => false,
         }
     }

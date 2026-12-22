@@ -636,11 +636,15 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
     let until = Some(afternoon);
     assert_eq!(desk.view(&id).phase, Phase::Waiting { until });
     assert_eq!(desk.view(&id).log[0].until, until);
-    let now = Moment {
-        unix: morning,
-        ..Moment::now()
+    let awake = |hours_before: i64, seconds: i64| {
+        desk.terminals.need_computer(&Moment {
+            unix: afternoon - hours_before * HOUR - seconds,
+            ..Moment::now()
+        })
     };
-    assert!(desk.terminals.need_computer(&now));
+    // As for a task: not through the rest of a week.
+    assert!(awake(6, 0) && awake(12, 0));
+    assert!(!awake(12, 1) && !awake(5 * 24, 0));
 
     // Not while the person types.
     desk.look_at(afternoon - 60, 600);
