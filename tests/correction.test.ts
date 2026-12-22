@@ -121,6 +121,11 @@ test("signing out during copy clears the draft and prevents late selection or a 
   expect(invoke).not.toHaveBeenCalled();
 });
 
+test("a correction in Arabic or Hebrew is written from the right", () => {
+  const own = [...document.querySelectorAll<HTMLElement>("dialog :is(textarea, input, #corrected)")];
+  expect(own.map(part => [part.id, part.dir])).toEqual([["original-words", "auto"], ["heard", "auto"], ["written", "auto"], ["corrected", "auto"]]);
+});
+
 test("selection suggests only a phrase, preview is plain text, copying never persists", async () => {
   const quote = document.querySelector<HTMLTextAreaElement>("#original-words")!;
   expect(quote.value).toBe(original);

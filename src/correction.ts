@@ -39,10 +39,10 @@ function openCorrection(text: string, opener: HTMLButtonElement, translated: boo
     <form>
       <h2 id="correction-title">Correct a word or phrase</h2>
       <label for="original-words">Select what Keebye heard or type it below.</label>
-      <textarea id="original-words" rows="3" readonly spellcheck="false"></textarea>
+      <textarea id="original-words" dir="auto" rows="3" readonly spellcheck="false"></textarea>
       <div class="correction-fields">
-        <label>Heard<input id="heard" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
-        <label>Write instead<input id="written" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+        <label>Heard<input id="heard" dir="auto" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+        <label>Write instead<input id="written" dir="auto" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
       </div>
       <p class="correction-preview" id="corrected" role="region" aria-label="Preview" tabindex="0" dir="auto"></p>
       <p id="correction-message" role="status"></p>

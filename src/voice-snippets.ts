@@ -72,8 +72,8 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
     el("snippet-empty").hidden = entries.length > 0;
     entries.forEach(([phrase, text]) => {
       const row = document.createElement("li");
-      const heading = document.createElement("strong"); heading.textContent = phrase;
-      const preview = document.createElement("p"); preview.textContent = text;
+      const heading = document.createElement("strong"); heading.dir = "auto"; heading.textContent = phrase;
+      const preview = document.createElement("p"); preview.dir = "auto"; preview.textContent = text;
       const actions = document.createElement("div"); actions.className = "row";
       const edit = document.createElement("button"); edit.type = "button"; edit.textContent = "Edit";
       edit.setAttribute("aria-label", `Edit snippet ${phrase}`);
