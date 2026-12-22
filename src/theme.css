@@ -158,6 +158,9 @@ a { color: var(--accent); text-underline-offset: 3px; }
 [data-tone="ok"] { color: var(--accent); }
 [data-tone="error"] { color: var(--error); }
 button.danger { color: var(--error); }
+/* What opens in place comes up a little. */
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: no-preference) { details[open] > :not(summary) { animation: rise var(--t-2) var(--ease-out) backwards; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 @media (forced-colors: active) {
   .brand::before { background: CanvasText; -webkit-mask: url("/icons/mark.png") center/contain no-repeat; mask: url("/icons/mark.png") center/contain no-repeat; }

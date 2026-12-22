@@ -149,11 +149,10 @@ body[data-collapsed="true"] #open-terminals { align-self:center; }
 }
 @media (prefers-reduced-motion:no-preference) {
   .draft-keys[data-active=true] .draft-path path { animation:draft-link .7s var(--ease-out) both; }
-  .draft-desktop:not([hidden]), .draft-recovery:not([hidden]), #coding-setup:not([hidden]) { animation:draft-enter .26s var(--ease-out) both; }
+  .draft-desktop:not([hidden]), .draft-recovery:not([hidden]), #coding-setup:not([hidden]) { animation:rise var(--t-2) var(--ease-out) backwards; }
   #draft-desktop[data-sending=true] .primary { animation:draft-breathe .8s ease-in-out alternate infinite; }
 }
 @keyframes draft-link { from { stroke-dashoffset:100; } to { stroke-dashoffset:0; } }
-@keyframes draft-enter { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:none; } }
 @keyframes draft-breathe { to { opacity:.72; } }
 @media (prefers-reduced-motion:reduce) { .destination-card { transition:none; } }
 /* Windows contrast themes: see the end of settings.css. */
