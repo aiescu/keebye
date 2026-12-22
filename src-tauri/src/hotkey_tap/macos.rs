@@ -8,8 +8,8 @@
 //! forwarded to the caller via `on_cmd` (invoked on the tap thread).
 //!
 //! Machine state lives entirely inside the tap thread (`Rc<RefCell<..>>`, no
-//! cross-thread mutability). A repeating ~100 ms `CFRunLoopTimer` on the same
-//! run loop drives `HotkeyMachine::tick` for the max-utterance cap.
+//! cross-thread mutability). The run loop's existing shutdown checks also
+//! enforce the maximum recording length without a separate timer.
 //!
 //! The machine is told before every hotkey event whether the key is worked
 //! by holding or by tapping (`trigger`, read live from settings). It also
@@ -39,17 +39,14 @@
 //! ([`super`]); this file is the macOS arm behind `#[cfg(target_os = "macos")]`.
 
 use std::cell::RefCell;
-use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use core_foundation::date::CFDate;
 use core_foundation::runloop::{
-    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext,
-    CFRunLoopTimerRef,
+    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopRunResult,
 };
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
@@ -75,8 +72,6 @@ const ESCAPE_KEYCODE: i64 = 53;
 /// `kCGScrollWheelEventMomentumPhase`: non-zero while a scroll coasts on
 /// after the fingers have left the trackpad.
 const SCROLL_MOMENTUM_PHASE: u32 = 123;
-/// Tick interval for the max-utterance cap timer, in seconds.
-const TICK_INTERVAL_S: f64 = 0.1;
 /// How long each `CFRunLoopRunInMode` slice runs before the tap thread
 /// re-checks its stop flag.
 const RUNLOOP_SLICE: Duration = Duration::from_millis(250);
@@ -190,6 +185,30 @@ struct Shared {
 impl Shared {
     fn now_ms(&self) -> u64 {
         self.anchor.elapsed().as_millis() as u64
+    }
+
+    /// The recording limit exceeds one shutdown slice, so a new press
+    /// cannot expire within the current slice. Shorten only the last one.
+    fn next_slice(&self, now: u64) -> Duration {
+        let deadline = match &self.custom {
+            Some(custom) => custom.borrow().cap_deadline_ms(),
+            None => self.machine.borrow().cap_deadline_ms(),
+        };
+        let Some(deadline) = deadline else {
+            return RUNLOOP_SLICE;
+        };
+        if deadline > now {
+            return RUNLOOP_SLICE.min(Duration::from_millis(deadline - now));
+        }
+        if let Some(custom) = &self.custom {
+            custom
+                .borrow_mut()
+                .tick(now, |cmd| (self.on_cmd)(cmd, HeldModifiers::default()));
+        } else {
+            let cmd = self.machine.borrow_mut().tick(now);
+            self.emit(cmd, HeldModifiers::default());
+        }
+        RUNLOOP_SLICE
     }
 
     /// Feed one hotkey down/up to the machine; `held` are the other modifiers
@@ -346,9 +365,8 @@ pub fn spawn_tap(
 }
 
 /// Clears the tap cell on drop, breaking the `tap_cell` ↔ tap-callback `Rc`
-/// cycle even if the run phase unwinds (e.g. a panic in the event callback
-/// or timer). Without it, an unwind would skip the cycle break and leak the
-/// tap and everything its callback captures.
+/// cycle even if the run phase unwinds. Otherwise the tap and everything
+/// captured by its callback would leak.
 struct TapCellClearGuard {
     cell: Rc<RefCell<Option<CGEventTap<'static>>>>,
 }
@@ -475,52 +493,23 @@ fn tap_thread(
         }
     }
 
-    // Repeating ~100 ms timer driving HotkeyMachine::tick (max-utterance cap).
-    // `info` points at the Shared kept alive by `shared` on this stack frame,
-    // which outlives the run loop (and therefore every timer fire).
-    let mut timer_context = CFRunLoopTimerContext {
-        version: 0,
-        info: Rc::as_ptr(&shared) as *mut c_void,
-        retain: None,
-        release: None,
-        copyDescription: None,
-    };
-    let timer = CFRunLoopTimer::new(
-        CFDate::now().abs_time() + TICK_INTERVAL_S,
-        TICK_INTERVAL_S,
-        0,
-        0,
-        tick_timer_fired,
-        &mut timer_context,
-    );
-    runloop.add_timer(&timer, unsafe { kCFRunLoopCommonModes });
-
     let _ = ready_tx.send(Ok(runloop));
 
-    // Run in bounded slices, re-checking the stop flag between them. The
-    // default mode is a member of the common modes the source and timer were
-    // added to, so both are serviced. See `TapHandle::drop` for why a plain
-    // `CFRunLoopRun` + `CFRunLoopStop` pair is not enough.
+    // Re-check the stop flag between bounded slices. See `TapHandle::drop`
+    // for why a plain `CFRunLoopRun` + `CFRunLoopStop` pair is not enough.
     while !stop.load(Ordering::Acquire) {
-        CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, RUNLOOP_SLICE, false);
+        let slice = shared.next_slice(shared.now_ms());
+        if CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, slice, false)
+            == CFRunLoopRunResult::Finished
+        {
+            // No sources left. Do not spin or submit an interrupted recording.
+            shared.cancel();
+            break;
+        }
     }
 
     // `_tap_guard` (dropped after this frame ends, even on unwind) tears the
     // tap down before the Rcs captured by its callback go away.
-}
-
-extern "C" fn tick_timer_fired(_timer: CFRunLoopTimerRef, info: *mut c_void) {
-    // SAFETY: `info` points at the `Shared` owned by `tap_thread`'s stack
-    // frame; the timer only fires while that frame's run loop is running.
-    let shared = unsafe { &*(info as *const Shared) };
-    if let Some(custom) = &shared.custom {
-        custom.borrow_mut().tick(shared.now_ms(), |cmd| {
-            (shared.on_cmd)(cmd, HeldModifiers::default())
-        });
-        return;
-    }
-    let cmd = shared.machine.borrow_mut().tick(shared.now_ms());
-    shared.emit(cmd, HeldModifiers::default());
 }
 
 /// Whether a mouse event counts as the hotkey being used as a modifier: a
@@ -769,6 +758,60 @@ mod tests {
     }
 
     #[test]
+    fn only_a_near_deadline_shortens_the_shutdown_slice() {
+        let (tap, admission, rx) = harness();
+        admission.release();
+        assert_eq!(tap.next_slice(0), RUNLOOP_SLICE);
+        assert!(tap.gesture(true, 400, HeldModifiers::default()));
+        assert_eq!(tap.next_slice(1_000), RUNLOOP_SLICE);
+        assert_eq!(tap.next_slice(300_375), Duration::from_millis(26));
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(tap.next_slice(300_401), RUNLOOP_SLICE);
+        assert_eq!(rx.try_recv(), Ok(Cmd::StopAndInsert));
+        assert!(!tap.gesture(false, 300_450, HeldModifiers::default()));
+        assert_eq!(tap.next_slice(300_500), RUNLOOP_SLICE);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn custom_tap_released_before_deadline_still_times_out_once() {
+        use keebye_core::custom_hotkey::{Chord, KeyCode};
+        let (mut tap, admission, rx) = harness();
+        admission.release();
+        let chord = Chord {
+            code: KeyCode::parse("KeyK").unwrap(),
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        };
+        let mut custom = ChordMachine::new(chord, false);
+        custom.set_trigger(Trigger::Tap);
+        for (down, now_ms) in [(true, 20), (false, 90)] {
+            assert!(custom.key_event(
+                KeyEvent {
+                    down,
+                    now_ms,
+                    repeat: false,
+                    alt_graph: false,
+                    modifiers: chord.modifiers
+                },
+                |_| true,
+                |cmd| (tap.on_cmd)(cmd, HeldModifiers::default()),
+            ));
+        }
+        tap.custom = Some(RefCell::new(custom));
+        assert_eq!(tap.next_slice(300_020), Duration::from_millis(1));
+        assert_eq!(tap.next_slice(300_050), RUNLOOP_SLICE);
+        assert_eq!(tap.next_slice(300_100), RUNLOOP_SLICE);
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        assert_eq!(rx.try_recv(), Ok(Cmd::StopAndInsert));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn interrupted_preset_never_submits_on_a_late_release_or_timer() {
         let (tap, admission, rx) = harness();
         admission.release();
@@ -778,7 +821,7 @@ mod tests {
         assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
         assert_eq!(rx.try_recv(), Ok(Cmd::Cancel));
         admission.finished(Cmd::Cancel, true);
-        assert_eq!(tap.machine.borrow_mut().tick(300_001), Cmd::None);
+        assert_eq!(tap.next_slice(300_001), RUNLOOP_SLICE);
         assert!(!tap.gesture(false, 300_002, HeldModifiers::default()));
         assert!(tap.gesture(true, 300_003, HeldModifiers::default()));
         assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
