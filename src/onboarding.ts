@@ -2011,7 +2011,7 @@ async function boot(): Promise<void> {
     // Re-run setup explicitly stores step zero. Only shortcut the repair
     // that follows a previously completed wizard, never a partial setup.
     repairOnly = current?.onboarding_done === true && STEPS[start] === "done";
-    if (repairOnly) $("perm-intro").textContent = "Your settings are saved. Dictation needs both permissions.";
+    if (repairOnly) $("perm-intro").textContent = `Your settings are saved. Dictation needs ${isWindows() ? "microphone access" : "both permissions"}.`;
     permissionReturn = start;
     start = 0;
   }

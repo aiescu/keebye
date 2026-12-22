@@ -1352,6 +1352,13 @@ describe("platform shortcuts and setup", () => {
     expect(calls).not.toContain("request_accessibility");
   });
 
+  it("asks only for the microphone when a finished Windows setup needs access again", async () => {
+    backend.onboarding_done = true;
+    await windows(7, false);
+    expect(visibleStep()).toBe("permissions");
+    expect($("#perm-intro").textContent).toBe("Your settings are saved. Dictation needs microphone access.");
+  });
+
   it("gives a manual Windows route when opening microphone settings fails", async () => {
     overrides.request_microphone = () => { throw "Unavailable"; };
     await windows(0, false);

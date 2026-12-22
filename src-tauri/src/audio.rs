@@ -231,8 +231,15 @@ impl StreamCheck {
 }
 
 /// Why a recording did not start when there is no stream to record from.
-pub const NO_MICROPHONE: &str =
-    "No microphone to record from. Check that one is connected and selected in System Settings.";
+pub const NO_MICROPHONE: &str = no_microphone(cfg!(windows));
+
+const fn no_microphone(windows: bool) -> &'static str {
+    if windows {
+        "No microphone to record from. Check that one is connected and selected in Windows Settings."
+    } else {
+        "No microphone to record from. Check that one is connected and selected in System Settings."
+    }
+}
 
 /// How long between full comparisons: [`DEVICE_POLL`] where only they can
 /// see a change, [`SLOW_POLL`] where the quick check already sees most.
@@ -1635,6 +1642,12 @@ mod tests {
         assert!(quick_needs_rebuild(None, None, false, true));
         // What already forced a rebuild still does.
         assert!(quick_needs_rebuild(Some(&built), Some(same), true, false));
+    }
+
+    #[test]
+    fn a_missing_microphone_names_the_settings_of_this_system() {
+        assert!(no_microphone(false).ends_with("selected in System Settings."));
+        assert!(no_microphone(true).ends_with("selected in Windows Settings."));
     }
 
     #[test]

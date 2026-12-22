@@ -1511,6 +1511,10 @@ function wireHistory(): void {
   const encrypted = document.getElementById(
     "history-encrypted",
   ) as HTMLInputElement;
+  if (isWindows()) {
+    document.getElementById("history-encrypted-hint")!.textContent =
+      "Encrypts saved history with a key in Windows Credential Manager; a change applies after you restart Keebye.";
+  }
   encrypted.addEventListener("change", () => {
     const value = encrypted.checked;
     void apply((s) => (s.history_encrypted = value));
@@ -1567,6 +1571,10 @@ function wireBehavior(): void {
   // not go through `apply`. It has always rolled its own control back on
   // failure — that pattern is now the rule rather than the exception.
   const autostart = document.getElementById("autostart") as HTMLInputElement;
+  if (isWindows()) {
+    document.getElementById("autostart-hint")!.textContent =
+      "Starts Keebye in the notification area when you log in.";
+  }
   autostart.addEventListener("change", async () => {
     try {
       await invoke("set_autostart", { enabled: autostart.checked });

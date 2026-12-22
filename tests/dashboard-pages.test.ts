@@ -523,6 +523,16 @@ test.each(["free", "pro"] as const)("Windows neither offers nor sells the termin
   expect(backend).toMatchObject({ agents_can_ask: true, terminal_mode: true, voice_commands: true });
 });
 
+test("Windows never names a place or a key that only a Mac has", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  await boot();
+  // Two lines for the Mac stay in the page, always hidden.
+  for (const id of ["home-paste-hint", "talk-help-commands"]) { expect(el(id).hidden, id).toBe(true); el(id).remove(); }
+  expect(document.body.textContent).not.toMatch(/System Settings|[Mm]enu bar|Accessibility|\bReturn\b|Finder|[⌘⌥⌃]|[Kk]eychain|macOS/);
+  expect(el("autostart-hint").textContent).toBe("Starts Keebye in the notification area when you log in.");
+  expect(el("history-encrypted-hint").textContent).toBe("Encrypts saved history with a key in Windows Credential Manager; a change applies after you restart Keebye.");
+});
+
 test("Free users see Pro badges and Unlock with Pro instead of the switches", async () => {
   Object.assign(backend, { factory_target: false, terminal_mode: false, voice_commands: false, agents_can_ask: false });
   await boot(); el("tab-integrations").click(); await settle();

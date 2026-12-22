@@ -20,6 +20,12 @@ const unavailable: Record<string, string> = {
   busy: "Wait for the current dictation to finish.",
   secure_input: secureHint,
 };
+// Windows has a microphone permission only. A shortcut needs none.
+const unavailableOnWindows: Record<string, string> = {
+  ...unavailable,
+  permissions: "Allow desktop apps to use your microphone in Windows Settings.",
+  shortcut: "The shortcut listener is off. Choose another shortcut or restart Keebye.",
+};
 const el = (id: string) => document.getElementById(id)!;
 const phases: Record<string, string> = {
   recording: "Shortcut detected. Listening…",
@@ -37,6 +43,7 @@ export function wireDictationCheck(settings: () => Settings): void {
   const type = el("check-type") as HTMLButtonElement;
   const buttons = panel.querySelectorAll("button");
   const windows = isWindows();
+  const reasons = windows ? unavailableOnWindows : unavailable;
   el("check-insert").hidden = windows;
   let revision = 0;
   let timer = 0;
@@ -77,7 +84,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     testing = null;
     field.value = "";
     controls();
-    if (blocked) show(unavailable[blocked], "warning");
+    if (blocked) show(reasons[blocked], "warning");
     else show("Waiting for your shortcut");
   }
   function finish(message: string, state = "warning") {
@@ -111,7 +118,7 @@ export function wireDictationCheck(settings: () => Settings): void {
       if (!panel.open || id !== revision) return;
       if (!status.available) {
         blocked = status.reason;
-        finish(unavailable[status.reason] ?? "Choose a working shortcut in Settings.");
+        finish(reasons[status.reason] ?? "Choose a working shortcut in Settings.");
       } else if (!hotkeyActive(s, key)) {
         show("The selected shortcut isn’t active. Choose another key.", "warning");
       } else if (scope === "blocked") {
@@ -171,7 +178,7 @@ export function wireDictationCheck(settings: () => Settings): void {
       inserted = true;
     } else if (copied && event instanceof InputEvent && event.inputType === "insertFromPaste" && field.value) {
       copied = false;
-      show("Manual paste detected. Check permissions for automatic insertion.");
+      show(`Manual paste detected. ${windows ? "Dictate again to check" : "Check permissions for"} automatic insertion.`);
     } else if (!testing && !recording && !blocked) {
       ++revision;
       show(field.value ? "Clear the field to try a sample." : "Waiting for your shortcut");
@@ -192,7 +199,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     if ((recording || copied) && blocked === "insertion") { controls(); return; }
     if (testing && !samplesBlocked()) { controls(); return; }
     copied = false;
-    if (!payload.available) finish(unavailable[payload.reason] ?? "Check your shortcut in Settings.");
+    if (!payload.available) finish(reasons[payload.reason] ?? "Check your shortcut in Settings.");
     else finish(field.value ? "Clear the field to try a sample." : "Waiting for your shortcut", "idle");
   }).catch(() => {});
   void listen<{ state: string; destination?: string }>("pill-state", ({ payload }) => {

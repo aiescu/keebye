@@ -59,6 +59,30 @@ test.each(["paste", "type"])("the %s test requires the exact text to arrive", as
   expect(field.value).toBe("");
 });
 
+test("Windows asks for the microphone only, not for permissions it does not have", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  document.documentElement.innerHTML = html;
+  (el("dictation-check") as HTMLDialogElement).showModal = function () { this.open = true; };
+  wireDictationCheck(() => ({ hotkey: "Fn", dictation_mode: "tap" }) as Settings);
+  agent.mockRestore();
+  let reason = "permissions";
+  const reply = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation(async command => command === "dictation_availability" ? { available: false, reason } : reply(command));
+  el("home-test").click(); await vi.advanceTimersByTimeAsync(0);
+  expect(el("check-result").textContent).toBe("Allow desktop apps to use your microphone in Windows Settings.");
+  reason = "shortcut";
+  el("home-test").click(); await vi.advanceTimersByTimeAsync(0);
+  expect(el("check-result").textContent).toBe("The shortcut listener is off. Choose another shortcut or restart Keebye.");
+  events["dictation-availability"]({ payload: { available: true, reason: "ready" } });
+  phase("recording");
+  events["inject-fallback"]({ payload: null });
+  expect(el("check-result").textContent).toContain("Press Ctrl+V");
+  const own = el("check-field") as HTMLTextAreaElement;
+  own.value = "My copied sentence";
+  own.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste" }));
+  expect(el("check-result").textContent).toBe("Manual paste detected. Dictate again to check automatic insertion.");
+});
+
 test("a successful native call with no input is not a successful paste", async () => {
   el("home-test").click();
   el("check-paste").click();
