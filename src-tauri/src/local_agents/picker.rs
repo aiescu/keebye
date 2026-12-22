@@ -217,6 +217,47 @@ pub fn list(scope: Option<Scope>, discovered: Vec<Project>) -> Vec<ProjectOption
     result
 }
 
+/// A listed project that one of Factory's terminals works in.
+#[derive(Clone)]
+pub(crate) struct Folder(Repository);
+
+impl Folder {
+    pub fn dir(&self) -> &Path {
+        &self.0.dir
+    }
+
+    pub fn name(&self) -> String {
+        project_at(&self.0.dir).name
+    }
+
+    /// The same check as before a coding task, and again before a restart.
+    pub fn check(&self) -> Result<(), String> {
+        self.0.check()
+    }
+}
+
+/// `wanted` is the ID or the path of a project in [`list`]. Any other path is
+/// refused, so a page cannot name a folder of its own.
+pub(crate) fn folder(scope: Scope, wanted: &str) -> Result<Folder, String> {
+    folder_in(scope, wanted, super::projects())
+}
+
+pub(super) fn folder_in(
+    scope: Scope,
+    wanted: &str,
+    discovered: Vec<Project>,
+) -> Result<Folder, String> {
+    const GONE: &str = "This project is no longer in the list. Choose it again.";
+    let option = list(Some(scope), discovered)
+        .into_iter()
+        .find(|option| option.project.id == wanted || option.detail == wanted)
+        .ok_or(GONE)?;
+    let checkout = snapshots(scope, &[option.project]).pop().ok_or(GONE)?;
+    let folder = Folder(checkout.repo);
+    folder.check()?;
+    Ok(folder)
+}
+
 /// The draft stores immutable identities, not a path looked up again at
 /// start. An explicit choice must still match its original snapshot.
 pub(super) fn snapshots(scope: Scope, projects: &[Project]) -> Vec<Checkout> {

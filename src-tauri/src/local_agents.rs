@@ -852,6 +852,30 @@ pub(crate) fn git() -> Option<std::process::Command> {
     Some(git)
 }
 
+/// An installed agent, for one of Factory's terminals.
+pub(crate) struct Program {
+    pub program: std::path::PathBuf,
+    /// Comes before the agent's own options.
+    pub args: Vec<std::ffi::OsString>,
+    /// The PATH coding tasks get.
+    pub path: Option<std::ffi::OsString>,
+}
+
+/// Looks an agent up as for a coding task. Starts nothing.
+pub(crate) fn program(agent: Agent) -> Option<Program> {
+    let found = installed();
+    let binary = match agent {
+        Agent::Claude => found.claude,
+        Agent::Codex => found.codex,
+    };
+    let command = binary?.command();
+    Some(Program {
+        program: command.get_program().into(),
+        args: command.get_args().map(Into::into).collect(),
+        path: found.path,
+    })
+}
+
 pub fn available() -> bool {
     let i = installed();
     i.claude.is_some() || i.codex.is_some()
@@ -1750,7 +1774,7 @@ pub fn revoke_superseded(scope: Scope) {
     }
 }
 
-mod command;
+pub(crate) mod command;
 pub(crate) mod process;
 mod runner;
 mod verification;

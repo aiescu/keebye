@@ -179,6 +179,37 @@ fn replacing_only_the_git_directory_invalidates_an_approved_choice() {
 }
 
 #[test]
+fn a_terminal_opens_only_in_a_listed_folder_that_is_still_the_same() {
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let path = extra(&sandbox, "chosen");
+    let chosen = picker::remember(who, None, picker::validate(&path).unwrap()).unwrap();
+    let discovered = || vec![sandbox.project.clone()];
+    let folder = |wanted: &str| picker::folder_in(who, wanted, discovered());
+    for (wanted, dir) in [
+        (&chosen.project.id, &chosen.detail),
+        (&chosen.detail, &chosen.detail),
+        (&sandbox.project.id, &sandbox.project.id),
+    ] {
+        let found = folder(wanted).unwrap();
+        assert_eq!(found.dir(), Path::new(dir));
+        assert!(found.check().is_ok());
+    }
+    assert_eq!(folder(&chosen.detail).unwrap().name(), "chosen");
+    let nested = path.join("nested");
+    fs::create_dir(&nested).unwrap();
+    for other in [&nested, &sandbox.root, Path::new("")] {
+        assert!(folder(&other.to_string_lossy()).is_err());
+    }
+    // Another checkout took its place after the terminal was opened.
+    let open = folder(&chosen.detail).unwrap();
+    fs::rename(&path, sandbox.root.join("previous")).unwrap();
+    init(&path);
+    assert!(open.check().is_err());
+    assert!(folder(&chosen.detail).is_err());
+}
+
+#[test]
 fn require_an_actual_top_level_git_checkout() {
     let sandbox = Sandbox::new();
     let nested = Path::new(&sandbox.project.id).join("nested");

@@ -46,21 +46,24 @@ pub(super) fn session_id(id: &str) -> bool {
 }
 
 /// A Git-launched app can inherit another checkout's worktree, index, config
-/// and object paths. A task always starts with the selected project's Git state.
+/// and object paths.
+pub(crate) const INHERITED_GIT: [&str; 11] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+];
+
+/// A task always starts with the selected project's Git state.
 fn clear_git_env(cmd: &mut Command) {
-    for key in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CEILING_DIRECTORIES",
-        "GIT_NAMESPACE",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-    ] {
+    for key in INHERITED_GIT {
         cmd.env_remove(key);
     }
     cmd.env("GIT_TERMINAL_PROMPT", "0");

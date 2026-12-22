@@ -14,6 +14,8 @@ use tauri::AppHandle;
 use crate::local_agents::picker::ProjectOption;
 use crate::windows::TERMINALS as WINDOW;
 
+mod keys;
+mod launch;
 mod output;
 mod pty;
 mod tree;
