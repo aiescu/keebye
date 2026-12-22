@@ -150,6 +150,9 @@ impl Process {
 /// parent. So freeze parents before children first: a frozen process starts
 /// nothing more, and a finished child it has not collected keeps its pid.
 /// Then kill children before parents, so that nothing reacts or wakes.
+///
+/// Only processes with a living parent are found. A program that such a command
+/// left running in the background, like a development server, survives Cancel.
 #[cfg(unix)]
 fn kill_tree(tool: u32) {
     // A start already under way when its parent froze still goes through, a
