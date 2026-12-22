@@ -1,3 +1,4 @@
+@import './icons.css';
 /* Open Sky. The same compact scale is used in each desktop webview.
    Figtree is packaged with Keebye so all screens work offline. */
 @font-face { font-family: "Figtree"; src: url("/fonts/Figtree-normal.woff2") format("woff2"); font-weight: 300 900; font-style: normal; font-display: swap; }
@@ -100,7 +101,7 @@ h2 { font-family: var(--font-text); font-size: 14px; line-height: 1.35; letter-s
 code, kbd, pre, samp { font-family: var(--font-mono); font-size: .92em; }
 time, .tabular { font-variant-numeric: tabular-nums; }
 .brand { display: flex; align-items: center; gap: .38em; font: 750 20px/1.3 var(--font-text); letter-spacing: -.045em; }
-.brand::before { content: ''; width: 1.24em; height: 1.24em; background: url("/signal.svg") center/contain no-repeat; }
+.brand::before { content: ''; width: 1.24em; height: 1.24em; background: url("/icons/mark.png") center/contain no-repeat; }
 .hint, .lede { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 8px 0 12px; max-width: 72ch; }
 button, input, select, textarea { font: inherit; }
 button, select, textarea, input:not([type="radio"]):not([type="checkbox"]) { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); color: var(--ink); padding: 8px 14px; min-height: 40px; max-width: 100%; }

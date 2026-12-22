@@ -41,3 +41,29 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Desktop app and control icons
+
+Keebye packages icons locally under `public/icons`. Product icons identify
+their respective apps and belong to their owners. Their presence does not
+imply sponsorship or endorsement.
+
+- Controls use [Material Icons](https://github.com/google/material-design-icons/tree/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/png)
+  from Google, rounded and outlined PNGs. The [Apache 2.0 license](public/icons/LICENSE-material.txt) is included.
+- The [ChatGPT](https://openai.com/brand/) icon belongs to OpenAI. The Claude
+  icon belongs to Anthropic. ChatGPT, Claude, Chrome, iTerm2, Messages, Notion,
+  Safari, Slack, Terminal and Visual Studio Code use the 128 px representations
+  from their respective Mac app bundles.
+- [Lobe Icons](https://github.com/lobehub/lobe-icons) supplies the Claude Code
+  and Codex artwork under the [MIT license](public/icons/LICENSE-lobe.txt).
+- The [Windows Terminal icon](https://github.com/microsoft/terminal/blob/main/res/terminal/images/Square44x44Logo.targetsize-64.png)
+  is unmodified. Copyright Microsoft Corporation, licensed under
+  [CC BY-ND 4.0](public/icons/LICENSE-terminal.txt).
+- [Google sign-in](https://www.gstatic.com/images/branding/product/2x/googleg_48dp.png),
+  [PowerShell](https://github.com/PowerShell/PowerShell/tree/master/assets),
+  [Warp](https://www.warp.dev/favicon-128x128.png), [WezTerm](https://wezterm.org/favicon.png),
+  [kitty](https://github.com/kovidgoyal/kitty/tree/master/logo), [Ghostty](https://ghostty.org/favicon-32.png),
+  [Alacritty](https://github.com/alacritty/alacritty/tree/master/extra/logo/compat),
+  [Gemini CLI](https://geminicli.com/icon.png), [OpenCode](https://opencode.ai/favicon-96x96-v3.png),
+  [Aider](https://aider.chat/assets/icons/apple-touch-icon.png), [Amp](https://ampcode.com/app-icon.png?v=4)
+  and [Droid](https://factory.ai/apple-touch-icon.png) use PNGs from their respective projects.

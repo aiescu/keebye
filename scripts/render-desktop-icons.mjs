@@ -20,6 +20,9 @@ try {
   const vector = readFileSync(input, "utf8");
   if (!vector.includes('viewBox="0 0 96 96"')) throw new Error("Check the icon grid before rendering");
   writeFileSync(mac, vector.replace('viewBox="0 0 96 96"', 'viewBox="-10.5 -10.5 117 117"'));
+  const mark = join(work, "mark");
+  render(join(icons, "wordmark-sign.svg"), mark);
+  copyFileSync(join(mark, "128x128.png"), join(root, "public/icons/mark.png"));
   render(input, full);
   render(mac, dock);
   for (const name of readdirSync(icons)) {
