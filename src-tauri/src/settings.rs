@@ -7,9 +7,11 @@
 //! permissions). Saving creates the parent directory as needed and replaces the
 //! file in one step. A file that cannot be read is renamed, never overwritten.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -682,9 +684,20 @@ pub fn load_at_start() -> (Settings, Option<String>) {
     settings_path().map_or_else(Default::default, |path| load_at_start_from(&path))
 }
 
+/// Settings files that were missing or out of reach at the start. The settings
+/// in use do not come from them, so the first save keeps what it finds there.
+static NOT_LOADED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
 fn load_at_start_from(path: &Path) -> (Settings, Option<String>) {
-    match std::fs::read(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Default::default(),
+    let not_loaded = || {
+        let mut files = NOT_LOADED.lock().unwrap_or_else(|e| e.into_inner());
+        files.insert(path.to_path_buf());
+    };
+    match patiently(Duration::from_secs(1), || std::fs::read(path)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            not_loaded();
+            return Default::default();
+        }
         Err(e) => eprintln!("keebye: could not read the settings file: {e}"),
         Ok(bytes) => {
             if let Some(settings) = parse(&bytes) {
@@ -699,18 +712,41 @@ fn load_at_start_from(path: &Path) -> (Settings, Option<String>) {
         ),
         Err(e) => {
             eprintln!("keebye: could not set the unreadable settings file aside: {e}");
+            not_loaded();
             String::new()
         }
     };
     let problem = format!(
         "Keebye could not read your settings, so it is starting with new ones.{kept} \
-         Please go through setup again."
+         Please go through setup again. Dictations are saved in History again; you can \
+         turn that off in Settings."
     );
     (Settings::default(), Some(problem))
 }
 
-/// Rename an unreadable settings file and return its new path. Never replaces
-/// a copy kept earlier.
+/// Repeat `step` for up to `limit` while another program, such as a virus
+/// scanner, holds the file.
+fn patiently<T>(
+    limit: Duration,
+    mut step: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let start = Instant::now();
+    loop {
+        match step() {
+            Err(e) if e.kind() != ErrorKind::NotFound && start.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    patiently(Duration::from_millis(200), || std::fs::rename(from, to))
+}
+
+/// Rename a settings file that was not loaded and return its new path. Never
+/// replaces a copy kept earlier.
 fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
     let mut kept = path.with_extension("json.damaged");
     let mut copy = 2;
@@ -718,7 +754,7 @@ fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
         kept = path.with_extension(format!("json.damaged-{copy}"));
         copy += 1;
     }
-    std::fs::rename(path, &kept)?;
+    rename(path, &kept)?;
     Ok(kept)
 }
 
@@ -742,7 +778,10 @@ fn save_to(path: &Path, settings: &Settings) -> anyhow::Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(e).with_context(|| format!("read settings in {}", path.display())),
     };
-    let damaged = stored.as_ref().is_some_and(|bytes| parse(bytes).is_none());
+    let mut not_loaded = NOT_LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    let keep = stored
+        .as_ref()
+        .is_some_and(|bytes| not_loaded.contains(path) || parse(bytes).is_none());
     let mut json = serde_json::to_value(settings).context("serialize settings")?;
     // Keep what a newer version added, for when it is installed again.
     let stored = stored.and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -766,16 +805,18 @@ fn save_to(path: &Path, settings: &Settings) -> anyhow::Result<()> {
         file.write_all(&json)?;
         file.sync_all()?;
         drop(file);
-        if damaged {
+        if keep {
             set_aside(&target)?;
         }
-        std::fs::rename(&tmp, &target)
+        rename(&tmp, &target)
     };
     replace()
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
-        .with_context(|| format!("write settings to {}", path.display()))
+        .with_context(|| format!("write settings to {}", path.display()))?;
+    not_loaded.remove(path);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1248,6 +1289,8 @@ mod tests {
             });
             let problem = problem.expect("the user must be told");
             assert!(problem.contains(&kept.display().to_string()), "{problem}");
+            // Whoever had turned it off has to turn it off again.
+            assert!(problem.contains("saved in History"), "{problem}");
             save_to(&path, &settings).unwrap();
             assert_eq!(load_at_start_from(&path), (settings, None));
         }
@@ -1266,6 +1309,96 @@ mod tests {
             assert_eq!(settings, Settings::default());
             assert!(problem.unwrap().contains("settings.json.damaged-5"));
             assert_eq!(files_beside(&path).len(), 5);
+        }
+    }
+
+    #[test]
+    fn a_file_another_program_holds_is_tried_again_for_a_while() {
+        let step = |held: u32, error: ErrorKind| {
+            let mut tries = 0;
+            patiently(Duration::from_millis(100), || {
+                tries += 1;
+                match tries > held {
+                    true => Ok(tries),
+                    false => Err(error.into()),
+                }
+            })
+        };
+        assert_eq!(step(2, ErrorKind::PermissionDenied).unwrap(), 3);
+        // But not for ever, and not when there is no file.
+        assert!(step(u32::MAX, ErrorKind::PermissionDenied).is_err());
+        assert!(step(1, ErrorKind::NotFound).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_is_held_for_a_moment_at_start_is_read_after_all() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = settings_file("held");
+        let healthy = with_a_dictionary("healthy");
+        save_to(&path, &healthy).unwrap();
+        let access =
+            |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        access(0o000);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                access(0o600);
+            });
+            assert_eq!(load_at_start_from(&path), (healthy, None));
+        });
+        assert_eq!(files_beside(&path), [SETTINGS_FILE]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_was_out_of_reach_at_start_survives_the_next_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = settings_file("out_of_reach");
+        save_to(&path, &with_a_dictionary("healthy")).unwrap();
+        let healthy = std::fs::read(&path).unwrap();
+        let access = |file, folder| {
+            let set = |path, mode| {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            set(path.parent().unwrap(), 0o700);
+            set(&path, file);
+            set(path.parent().unwrap(), folder);
+        };
+        // It can neither be read nor renamed.
+        access(0o000, 0o500);
+        let (settings, problem) = load_at_start_from(&path);
+        assert_eq!(settings, Settings::default());
+        assert!(!problem.unwrap().contains("Nothing was deleted"));
+
+        // By the time setup is done, whatever held it has let go.
+        access(0o600, 0o700);
+        for settings in [settings, with_a_dictionary("new")] {
+            save_to(&path, &settings).unwrap();
+            assert_eq!(load_from(&path), settings);
+            // The first save keeps the old file, and only the first.
+            let kept = "settings.json.damaged";
+            assert_eq!(files_beside(&path), [SETTINGS_FILE, kept]);
+            assert_eq!(std::fs::read(path.with_file_name(kept)).unwrap(), healthy);
+        }
+    }
+
+    #[test]
+    fn a_settings_file_that_appears_after_the_start_survives_the_next_save() {
+        // It can be a link to a disk that is connected later.
+        let path = settings_file("appears");
+        save_to(&path, &with_a_dictionary("healthy")).unwrap();
+        let healthy = std::fs::read(&path).unwrap();
+        let away = path.with_file_name("away");
+        std::fs::rename(&path, &away).unwrap();
+        assert_eq!(load_at_start_from(&path), (Settings::default(), None));
+        std::fs::rename(&away, &path).unwrap();
+        let kept = "settings.json.damaged";
+        for settings in [Settings::default(), with_a_dictionary("new")] {
+            save_to(&path, &settings).unwrap();
+            assert_eq!(load_from(&path), settings);
+            assert_eq!(files_beside(&path), [SETTINGS_FILE, kept]);
+            assert_eq!(std::fs::read(path.with_file_name(kept)).unwrap(), healthy);
         }
     }
 
