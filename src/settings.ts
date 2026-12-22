@@ -1,5 +1,6 @@
 import { createFactory } from "./factory";
 import type { HotkeyStatus } from "./hotkey-status";
+import { wireTranslatedReply } from "./translated-reply";
 import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
 import { createSnippetEditor } from "./voice-snippets";
@@ -1482,6 +1483,7 @@ async function boot(): Promise<void> {
     ["updates", wireUpdates],
     ["voice", wireVoice],
     ["permissions", wirePermissions],
+    ["voice answer review", () => wireTranslatedReply(message => flash(message, true))],
     ["account", wireAccount],
     ["hotkey", wireHotkey],
     ["custom hotkey", () => wireCustomHotkey(apply, showShortcutStatus)],
