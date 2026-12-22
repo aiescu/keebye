@@ -48,7 +48,7 @@
           <ul class="ob-card ob-rows">
             <li class="ob-row" id="perm-mic">
               <span class="ob-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" /></svg>
+                <span class="glyph g-mic" aria-hidden="true"></span>
               </span>
               <span class="ob-row-text"><strong>Microphone</strong><span id="perm-mic-info">Local dictation can include up to half a second of audio before you press the key.</span></span>
               <button type="button" class="ob-enable" id="perm-mic-btn" aria-label="Enable microphone access" aria-describedby="perm-mic-info">Enable</button>
@@ -56,7 +56,7 @@
             </li>
             <li class="ob-row" id="perm-ax">
               <span class="ob-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2.5" /><path d="M7 10h.01M10.5 10h.01M14 10h.01M17 10h.01M8 14h8" /></svg>
+                <span class="glyph g-keyboard" aria-hidden="true"></span>
               </span>
               <span class="ob-row-text"><strong>Accessibility</strong><span id="perm-ax-info">Keebye uses this to type where your cursor is.</span></span>
               <button type="button" class="ob-enable" id="perm-ax-btn" aria-label="Enable Accessibility" aria-describedby="perm-ax-info">Enable</button>
@@ -80,7 +80,7 @@
             <span class="ob-sr" id="lang-picked-keys">Use left and right arrows to move between selected languages. Enter removes one.</span>
             <div class="ob-card ob-langs">
               <label class="ob-search">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
+                <span class="glyph g-search" aria-hidden="true"></span>
                 <input type="search" id="lang-search" placeholder="Search languages" aria-label="Search languages" aria-controls="lang-list" aria-describedby="lang-keys" autocomplete="off" spellcheck="false" />
                 <span class="ob-sr" id="lang-keys">Down arrow moves to the results. Enter adds a single match. Escape clears the search.</span>
                 <span class="ob-browse-cue" aria-hidden="true">↓ Browse</span>
@@ -133,7 +133,7 @@
           <button type="button" class="ob-capture" id="hk-capture" aria-describedby="hk-status">
             <span class="ob-keys" id="hk-keys"></span>
             <span class="ob-capture-hint">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8"/><path d="m4.5 8 2.4 2.4 4.7-5" pathLength="1"/></svg>
+              <span class="glyph g-check-circle" aria-hidden="true"></span>
               <span id="hk-status" role="status">Record a shortcut</span>
             </span>
           </button>
@@ -169,7 +169,7 @@
           <p class="ob-lede">Choose your speech model. Standard cleanup needs no extra download.</p>
           <div class="ob-card ob-mac">
             <span class="ob-mac-glyph" aria-hidden="true">
-              <svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2" /><path d="M8 20h8M12 16.5V20" /></svg>
+              <span class="glyph g-desktop-mac" aria-hidden="true"></span>
             </span>
             <span class="ob-mac-text">
               <strong id="mac-chip">Your computer</strong>
@@ -220,7 +220,7 @@
                 <span id="try-label">Try saying</span>
                 <button class="ob-link" type="button" id="try-another" aria-controls="try-example">
                   Next example
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5m5 0A8 8 0 1 0 18 17" /></svg>
+                  <span class="glyph g-refresh" aria-hidden="true"></span>
                 </button>
               </div>
               <q id="try-example" aria-live="polite"></q>
@@ -248,7 +248,7 @@
       <footer class="ob-nav">
         <div class="ob-nav-start">
           <button type="button" class="ob-back" id="ob-back" aria-label="Back">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6" /></svg>
+            <span class="glyph g-arrow-back" aria-hidden="true"></span>
           </button>
           <button type="button" class="ob-link" id="ob-more" aria-controls="ob-stage" hidden>More ↓</button>
         </div>

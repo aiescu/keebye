@@ -86,6 +86,9 @@ body {
 /* Mic glyph — the whole widget when at rest & ready; hidden otherwise. */
 .mic {
   display: none;
+  background: currentColor;
+  -webkit-mask: url("/icons/ui/mic.png") center / contain no-repeat;
+  mask: url("/icons/ui/mic.png") center / contain no-repeat;
   width: 15px;
   height: 15px;
   flex: none;

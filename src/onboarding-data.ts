@@ -62,12 +62,12 @@ export function matchesLanguage(language: Language, query: string): boolean {
   return !q || [language.name, language.native, language.code].some(field => fold(field).includes(q));
 }
 
-export interface UseCase { id: string; title: string; body: string; icon?: string; soon?: boolean }
+export interface UseCase { id: string; title: string; body: string; soon?: boolean }
 
 export const USE_CASES: UseCase[] = [
-  { id: "write", title: "Messages", icon: "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2ZM7 9h10M7 13h6", body: "Write a quick reply or capture a thought." },
-  { id: "terminal", title: "Terminal", icon: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 5 3 2-3 2m6 0h4", body: "Speak a prompt and review it before pressing Enter." },
-  { id: "agents", title: "Assistant tasks", icon: "M9 6h11M9 12h11M9 18h7M3 6l1 1 2-2m-3 7 1 1 2-2m-3 7 1 1 2-2", body: "Use Factory to draft a task for ChatGPT or Claude." },
+  { id: "write", title: "Messages", body: "Write a quick reply or capture a thought." },
+  { id: "terminal", title: "Terminal", body: "Speak a prompt and review it before pressing Enter." },
+  { id: "agents", title: "Assistant tasks", body: "Use Factory to draft a task for ChatGPT or Claude." },
   { id: "meetings", title: "Meeting notes", body: "Notes and a summary of your calls.", soon: true },
   { id: "transcribe", title: "Transcribe files", body: "Turn recordings into text.", soon: true },
 ];

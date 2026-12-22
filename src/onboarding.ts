@@ -11,6 +11,7 @@
 // `onboarding_step` (and mirrored locally) because granting Accessibility can
 // restart the app; on load the wizard resumes where the user left off.
 
+import { appIcon, terminalIcon, glyph } from "./app-icons";
 import { altGrHint, conflictingKeys, draftGesture, isDestination, quickPair, reservedForAltGr } from "./factory-route";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -559,10 +560,16 @@ function wireUseCases(): void {
   $("use-list").innerHTML = USE_CASES.map(use => `
     <li${use.soon ? " hidden" : ""}><label class="ob-use">
       <input type="checkbox" value="${use.id}" ${use.soon ? "disabled" : saved.includes(use.id) ? "checked" : ""} />
-      ${use.icon ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${use.icon}" /></svg>` : ""}
+      <span class="ob-use-art" aria-hidden="true"></span>
       <span class="ob-use-title">${use.title}</span>
       <span class="ob-use-body">${use.body}</span>
     </label></li>`).join("");
+  for (const art of $("use-list").querySelectorAll(".ob-use-art")) {
+    const value = art.closest("label")?.querySelector("input")?.value;
+    if (value === "agents") art.append(appIcon("chatgpt"), appIcon("claude"));
+    if (value === "terminal") art.append(terminalIcon());
+    if (value === "write") art.append(isWindows() ? glyph("chat") : appIcon("messages"));
+  }
   const other = saved.find(entry => entry.startsWith(OTHER_PREFIX));
   if (other) $<HTMLInputElement>("use-other").value = other.slice(OTHER_PREFIX.length);
   wireSpelling($("spell"), () => current?.dictionary?.length ?? 0, async pair => {
@@ -1414,7 +1421,7 @@ function planDownloads(list: Download[], account: string | undefined, settings?:
   $("dl-list").hidden = false;
   $("dl-list").innerHTML = downloads.map(item => `
     <li class="dl-row" data-model="${item.id}">
-      <div class="dl-head"><strong>${item.title}</strong><span class="dl-name" id="dl-${item.id}-name"></span><span class="dl-pct tabular"></span><span class="dl-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg></span></div>
+      <div class="dl-head"><strong>${item.title}</strong><span class="dl-name" id="dl-${item.id}-name"></span><span class="dl-pct tabular"></span><span class="dl-check" aria-hidden="true"><span class="glyph g-check" aria-hidden="true"></span></span></div>
       <div class="dl-bar" role="progressbar" aria-label="${item.title} download" aria-describedby="dl-${item.id}-name" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
       <div class="dl-meta tabular"><span class="dl-bytes"></span><span class="dl-speed"></span><span class="dl-eta"></span></div>
       <button type="button" class="dl-retry" aria-label="Retry ${item.id} download" aria-describedby="dl-${item.id}-name" hidden>Retry</button>

@@ -45,7 +45,7 @@ h2 { margin: 0 0 6px; font: 710 27px/1.13 var(--font-display); letter-spacing: -
 #waiting h2, #waiting p { margin: 0; }
 #instructions { min-height: 3em; text-wrap: balance; }
 #deadline { display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 13px; }
-#deadline svg { color: var(--accent); }
+#deadline .glyph { width: 16px; height: 16px; color: var(--accent); }
 #retry { margin-top: 6px; background: var(--card); }
 #retry:hover:not(:disabled) { background: var(--raised); }
 .status { color: var(--muted); margin-top: 12px; font-size: 13px; line-height: 1.4; text-wrap: balance; }
