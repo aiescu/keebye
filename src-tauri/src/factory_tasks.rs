@@ -242,7 +242,9 @@ pub fn draft_from_gesture(
     if !feature_on(app) {
         return Err(TURNED_OFF.into());
     }
-    let cwd = crate::terminal::focused_cwd();
+    let cwd = crate::factory_terminals::focused_pane(app)
+        .map(|pane| pane.cwd)
+        .or_else(crate::terminal::focused_cwd);
     compose_with_hint(text, cwd.as_deref(), &task_agent(app), scope, Some(voice))?;
     if !feature_on(app) || work_scope(app) != Some(scope) {
         return Err("The session changed. Dictate a new task.".into());
