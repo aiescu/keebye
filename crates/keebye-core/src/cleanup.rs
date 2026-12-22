@@ -61,14 +61,9 @@ pub fn strip_fillers(text: &str) -> String {
             && follows_subject(&words);
         if hesitation || aside {
             i += if aside { 2 } else { 1 };
-            // Drop both commas in "we should, uh, test" but leave the
-            // greeting comma in "yes, uh, I agree".
-            if raw[i - 1].ends_with(',') {
-                let subject = follows_subject(&words);
+            if raw[i - 1].ends_with(',') && only_a_pause(&words, &raw[i..]) {
                 if let Some(prev) = words.last_mut() {
-                    if subject || auxiliary(prev) {
-                        *prev = prev.trim_end_matches(',');
-                    }
+                    *prev = prev.trim_end_matches(',');
                 }
             }
             continue;
@@ -186,6 +181,84 @@ fn follows_subject(words: &[&str]) -> bool {
             && prefix
                 .last()
                 .is_none_or(|w| one_of(w, &["so", "and", "then", "but"])))
+}
+
+// Whether the comma before a removed hesitation only marked the pause, because the
+// phrase can't end there: "we should, uh, test", "the, um, meeting". Elsewhere the
+// sentence may need it: "yes, uh, I agree", "apples, um, pears", "Anna, uh, can you".
+fn only_a_pause(words: &[&str], ahead: &[&str]) -> bool {
+    let Some(last) = words.last().map(|w| w.trim_end_matches(',')) else {
+        return false;
+    };
+    if follows_subject(words) || auxiliary(last) {
+        return true;
+    }
+    let mut ahead = ahead
+        .iter()
+        .skip_while(|w| is_hesitation(w.trim_end_matches(',')));
+    let next = ahead.next().copied().unwrap_or("");
+    let after = ahead.next().copied().unwrap_or("");
+    // Another aside needs the comma: "it's, uh, you know, slow", "it's, uh, like, slow".
+    let aside = one_of(next, &["like,", "well,"])
+        || one_of(next, &["i", "you"])
+            && one_of(
+                after,
+                &["know", "know,", "mean", "mean,", "think,", "guess,", "see,"],
+            );
+    // Capitals are a name: plan A, the UN.
+    if aside || last.chars().all(char::is_uppercase) {
+        return false;
+    }
+    match last.to_lowercase().replace('’', "'").as_str() {
+        "the" | "a" | "an" | "my" | "your" | "our" | "their" | "his" | "its" => true,
+        "and" | "or" | "but" | "because" | "if" | "when" | "as" | "than" | "be" => true,
+        // The same in Romanian.
+        "un" | "o" | "lui" | "de" | "la" | "în" | "din" | "cu" | "pe" | "pentru" => true,
+        "și" | "că" | "să" => true,
+        // A clause can end on these: "hold on, uh, let me check".
+        "to" | "of" | "for" | "from" | "with" | "at" | "in" | "on" | "into" | "about" | "by" => {
+            const NEXT_CLAUSE: &[&str] = &[
+                "i", "we", "you", "he", "she", "they", "it", "let", "then", "but", "and", "or",
+                "so", "because", "not", "please", "thanks", "is", "are", "was", "can", "could",
+                "will", "would", "should",
+            ];
+            let next = next.split(|c: char| !c.is_alphanumeric()).next(); // I'll, let's
+            !next.is_some_and(|w| one_of(w, NEXT_CLAUSE))
+        }
+        "you" | "it" => is_subject(words),
+        "it's" | "that's" | "there's" | "here's" | "what's" | "who's" | "where's" | "how's" => true,
+        "he's" | "she's" | "let's" => true,
+        // Not "if you can't, uh, call me" or "that's Anna's, uh, not mine".
+        word => ["'re", "'m", "'ve", "'ll", "'d"]
+            .iter()
+            .any(|ending| word.ends_with(ending)),
+    }
+}
+
+// Whether a last "you" or "it" is the subject: "if it", "can you". Elsewhere it may
+// be the object that ends a clause: "if you hit it", "thank you", "I told you".
+fn is_subject(words: &[&str]) -> bool {
+    const OPENERS: &[&str] = &[
+        "and", "but", "or", "so", "because", "that", "if", "when", "then",
+    ];
+    const VERB_FIRST: &[&str] = &["is", "are", "was", "were", "has", "have", "does", "did"];
+    let clause_start = |words: &[&str]| {
+        words
+            .last()
+            .is_none_or(|w| !w.ends_with(char::is_alphanumeric) || one_of(w, OPENERS))
+    };
+    let [before @ .., pronoun] = words else {
+        return false;
+    };
+    let you = one_of(pronoun.trim_end_matches(','), &["you"]);
+    match before {
+        // A question puts the verb first: "can it", "what do you".
+        [.., verb] if one_of(verb, &["can", "could", "will", "would", "should"]) => true,
+        [.., verb] if you && one_of(verb, &["do", "did"]) => true,
+        // "Is it ready", but not "this is it", "how are you" or "I did it".
+        [rest @ .., verb] if one_of(verb, VERB_FIRST) => clause_start(rest),
+        _ => clause_start(before),
+    }
 }
 
 // Keep a quoted phrase or inline code together so its contents are literal.
@@ -333,6 +406,51 @@ mod tests {
         );
         assert_eq!(cleanup("Yes, uh, I agree."), "Yes, I agree.");
         assert_eq!(cleanup("He said “Um.”"), "He said “Um.”");
+    }
+
+    #[test]
+    fn drops_the_comma_of_a_pause_and_keeps_the_one_the_sentence_needs() {
+        for (spoken, clean) in [
+            ("The, uh, meeting is at five.", "The meeting is at five."),
+            ("We went to, uh, London.", "We went to London."),
+            (
+                "Can you, uh, send me the file?",
+                "Can you send me the file?",
+            ),
+            (
+                "Fix the, uh, login handler and, um, return a result.",
+                "Fix the login handler and return a result.",
+            ),
+            (
+                "If you, um, need help, call me.",
+                "If you need help, call me.",
+            ),
+            ("Is it, uh, ready?", "Is it ready?"),
+            ("What do you, uh, think?", "What do you think?"),
+            ("It's, uh, fine.", "It's fine."),
+            ("Ne vedem la, um, birou.", "Ne vedem la birou."),
+        ] {
+            assert_eq!(cleanup(spoken), clean);
+        }
+        for clean in [
+            "I like apples, oranges and bananas.",
+            "It's not working, can you help?",
+            "Thank you, that helps.",
+            "How are you, is it ready?",
+            "If you hit it, it breaks.",
+            "If you can't, call me.",
+            "Hold on, let me check.",
+            "Come on, so what's next?",
+            "I know who it's from, thanks.",
+            "That's Anna's, not mine.",
+            "Foto's, video's en muziek.",
+            "When you log in, you see it.",
+            "Take plan A, not plan B.",
+            "It's, you know, slow.",
+            "Can you, you know, send it?",
+        ] {
+            assert_eq!(cleanup(&clean.replace(", ", ", uh, ")), clean);
+        }
     }
 
     #[test]
