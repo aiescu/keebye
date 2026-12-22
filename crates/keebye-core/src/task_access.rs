@@ -546,6 +546,16 @@ fn holds_back_at(part: &[&str], i: usize) -> bool {
             next != "else"
         }
         "not" if has("in into", next) => is_project(&rest[1..]),
+        // "Show me the diff first", but "show the newest entries first"
+        "first" if next.is_empty() => {
+            let start = before.iter().rposition(|w| has("and then", w));
+            match &before[start.map_or(0, |at| at + 1)..] {
+                ["let", "me", ..] => true,
+                [tell, "me", ..] => *tell == "send" || has(TELLS, tell),
+                [tell, ..] => has("describe explain outline propose sketch suggest", tell),
+                [] => false,
+            }
+        }
         _ => is_no(part, i) && forbids(before, rest),
     }
 }
@@ -687,6 +697,9 @@ mod tests {
                 "Remove the old parser. Actually, please don't.",
                 "Remove the old parser. Actually, please do not.",
                 "What is wrong with the login test? Do not, under any circumstances, fix it.",
+                "Fix the login bug but show me the diff first.",
+                "Update the config, but explain your approach first.",
+                "Rename the helper but let me review it first.",
                 "Change the headline, but only after I've asked my partner, so not right now.",
                 "Rename the button. No, forget it.",
                 "Delete the old folder. Scratch that, just list what is in it.",
@@ -721,6 +734,8 @@ mod tests {
                 "Add a cache, and don't forget it has to expire.",
                 "Hide the menu until the page has loaded.",
                 "Nothing happens when I press save. Please repair it.",
+                "Fix the history list, but show the newest entries first.",
+                "Remove the old parser, and clean up its tests first.",
             ],
         );
     }
