@@ -1732,16 +1732,19 @@ pub fn set_settings(
     expected: Option<Settings>,
 ) -> Result<(), String> {
     let caps = capabilities(&app);
-    let old = {
+    let (old, prepare_model) = {
         let mut guard = state.settings.lock().unwrap_or_else(|p| p.into_inner());
-        persist_settings_update(
+        let old = persist_settings_update(
             &mut guard,
             &new,
             expected.as_ref(),
             caps,
             &state.admission,
             |value| settings::save(value).map_err(|e| format!("{e:#}")),
-        )?
+        )?;
+        // Compare with the normalized settings actually saved.
+        let prepare = should_prepare_model(&old, &guard, caps);
+        (old, prepare)
     };
     if old.factory_target && !new.factory_target {
         crate::assistant::reset(&app);
@@ -1754,7 +1757,7 @@ pub fn set_settings(
     if old.polish_mode != new.polish_mode {
         state.prepare_cleanup(true);
     }
-    if old.stt_engine != new.stt_engine || old.translate_to_english != new.translate_to_english {
+    if prepare_model {
         state.prepare_model();
     }
     if old.live_preview && !new.live_preview {
@@ -2125,6 +2128,20 @@ fn speech_engine(
         }
     }
     Ok(kind)
+}
+
+fn should_prepare_model(
+    old: &Settings,
+    saved: &Settings,
+    caps: crate::entitlements::Capabilities,
+) -> bool {
+    old.stt_engine != saved.stt_engine
+        || old.translate_to_english != saved.translate_to_english
+        // A bad imported source prevented warmup. A normal switch between
+        // supported Canary languages can keep using the resident engine.
+        || (old.stt_language != saved.stt_language
+            && speech_engine(old, caps).is_err()
+            && speech_engine(saved, caps).is_ok())
 }
 
 fn effective_status_with(
@@ -3401,6 +3418,34 @@ mod premerge_state_tests {
         plain.stt_engine = "parakeet_int8".into();
         plain.prepare_speech_change(&saved).unwrap();
         assert!(validate_premium_change(&saved, &plain, Capabilities::default()).is_ok());
+    }
+
+    #[test]
+    fn repairing_a_canary_source_warms_the_engine_without_reloading_on_every_language_change() {
+        let pro = Capabilities::for_status(Some("pro"));
+        let invalid = Settings {
+            stt_engine: "canary".into(),
+            stt_language: "unknown".into(),
+            translate_to_english: true,
+            ..Settings::default()
+        };
+        let mut fixed = invalid.clone();
+        fixed.stt_language = "ro-RO".into();
+        fixed.prepare_speech_change(&invalid).unwrap();
+        assert!(should_prepare_model(&invalid, &fixed, pro));
+        assert!(!should_prepare_model(
+            &invalid,
+            &fixed,
+            Capabilities::default()
+        ));
+        let mut french = fixed.clone();
+        french.stt_language = "fr".into();
+        assert!(!should_prepare_model(&fixed, &french, pro));
+        let mut english = fixed.clone();
+        english.stt_language = "en-GB".into();
+        english.prepare_speech_change(&fixed).unwrap();
+        assert!(!english.translate_to_english);
+        assert!(should_prepare_model(&fixed, &english, pro));
     }
 
     #[test]
