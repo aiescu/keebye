@@ -66,9 +66,9 @@ If the other agent is installed too, **Continue with Codex** or **Continue with 
 
 ### Send a prompt several times, or run a task again
 
-**Send this prompt** repeats the task up to 10 times in the same conversation, for example to find and fix one more problem each round. The task shows the round. A question, a failure or **Cancel** ends the rounds early, and a review follows only the last round. Every round uses your provider's limits.
+**Send this prompt** repeats the task up to 10 times in the same conversation, for example to find and fix one more problem each round. The task shows the round. A question, a failure or **Stop** ends the rounds early, and a review follows only the last round. Every round uses your provider's limits.
 
-**Run again** on a finished, failed or cancelled task puts the same text, project, agent and access on the card as a new draft.
+**Run again** on a finished, failed or stopped task puts the same text, project, agent and access on the card as a new draft.
 
 A task that may edit files always needs a second confirmation before it keeps going or repeats. Waiting, repeating and continuing never give an agent more access than you confirmed.
 

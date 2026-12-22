@@ -860,7 +860,7 @@ test("the list shows all six states in words, with what each one needs", async (
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-23T10:07:00Z"));
   await openTasks(allStates());
   const pills = [...document.querySelectorAll<HTMLElement>("#tasks-list .state-pill")];
-  expect(pills.map(pill => pill.textContent)).toEqual(["Queued", "Running", "?Needs you", "✓Done", "!Failed", "×Cancelled"]);
+  expect(pills.map(pill => pill.textContent)).toEqual(["Queued", "Running", "?Needs you", "✓Done", "!Failed", "×Stopped"]);
   expect(pills.map(pill => pill.dataset.state)).toEqual(["queued", "running", "needs_you", "done", "failed", "cancelled"]);
   for (const pill of pills) expect(pill.querySelector('[aria-hidden="true"]')).not.toBeNull();
   expect(row("queued").textContent).toContain("Task queued"); expect(row("queued").textContent).toContain("keebye");
@@ -985,7 +985,7 @@ test("a rejected answer stays in the field with the reason beside it", async () 
   expect(part("needs", "answer").value).toBe("yes"); expect(part("needs", "respond").disabled).toBe(false);
 });
 
-test("Cancel asks in the page first and only then sends the job id", async () => {
+test("Stop asks in the page first and only then sends the job id", async () => {
   const confirm = vi.fn(); vi.stubGlobal("confirm", confirm);
   await openTasks(allStates());
   part("running", "cancel").click();
@@ -998,7 +998,7 @@ test("Cancel asks in the page first and only then sends the job id", async () =>
   replies.tasks_list = () => allStates().map(item => item.id === "running" ? job("running", "cancelled") : item);
   part("running", "cancel").click(); part("running", "cancel-confirm").click(); await settle();
   expect(calls("tasks_cancel")).toEqual([{ jobId: "running" }]);
-  expect(row("running").querySelector(".state-pill")!.textContent).toBe("×Cancelled");
+  expect(row("running").querySelector(".state-pill")!.textContent).toBe("×Stopped");
   expect(part("running", "cancel")).toBeNull(); expect(confirm).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
 });

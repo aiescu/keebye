@@ -112,7 +112,7 @@ const STATE: Record<JobState, { label: string; icon: string }> = {
   needs_you: { label: "Needs you", icon: "?" },
   done: { label: "Done", icon: "✓" },
   failed: { label: "Failed", icon: "!" },
-  cancelled: { label: "Cancelled", icon: "×" },
+  cancelled: { label: "Stopped", icon: "×" },
 };
 const ACTIVE: JobState[] = ["queued", "running", "needs_you"];
 /** How often an open, active feed asks for new lines. */
@@ -1348,10 +1348,9 @@ export function createTasks(apply: Apply) {
         no.addEventListener("click", () => { confirming.delete(job.id); renderJobs(); focusControl(job.id, "cancel"); });
         actions.append(yes, no);
       } else {
-        const name = waiting ? "Stop" : "Cancel";
-        const cancel = control(make("button", "quiet", name), "cancel");
+        const cancel = control(make("button", "quiet", "Stop"), "cancel");
         cancel.type = "button";
-        cancel.setAttribute("aria-label", `${name} task: ${job.task}`);
+        cancel.setAttribute("aria-label", `Stop task: ${job.task}`);
         hover(cancel, "Stops this task. Keebye asks once more first.");
         cancel.addEventListener("click", () => { confirming.add(job.id); renderJobs(); focusControl(job.id, "cancel-keep"); });
         (waiting ? actions : side).append(cancel);
