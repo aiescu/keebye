@@ -2262,6 +2262,85 @@ describe("dictation availability during practice", () => {
     await boot();
   }
 
+  const phase = (state: string, destination?: string) => events["pill-state"]({ payload: { state, destination } });
+
+  it("keeps a slow practice result on its original language and step until insertion finishes", async () => {
+    await practice();
+    const field = $<HTMLTextAreaElement>("#try-field");
+    phase("recording"); phase("transcribing");
+    expect($("#try-cheer").textContent).toMatch(/transcribing/i);
+    expect(field.disabled).toBe(false);
+    expect(next().disabled).toBe(true);
+    $("#try-another").click(); $("#ob-back").click(); await clickNext();
+    expect(visibleStep()).toBe("try");
+    expect($("#try-example").lang).toBe("ro");
+    expect(document.activeElement).toBe(field);
+    phase("injecting");
+    field.value = "Bună ziua!"; field.dispatchEvent(new Event("input"));
+    expect($("#try-cheer").textContent).not.toContain("Your words");
+    expect(next().disabled).toBe(true);
+    phase("idle");
+    expect($("#try-cheer").textContent).toContain("Your words");
+    expect(next().disabled).toBe(false);
+    $("#try-another").click();
+    expect($("#try-example").lang).toBe("en");
+    expect(field.value).toBe("Bună ziua!");
+  });
+
+  it.each(["blur", "timeout", "escape", "idle"])("releases practice on %s and ignores a late injection", async reason => {
+    await practice();
+    const field = $<HTMLTextAreaElement>("#try-field");
+    phase("recording", "english"); phase("transcribing");
+    expect(next().disabled).toBe(true);
+    if (reason === "blur") window.dispatchEvent(new Event("blur"));
+    if (reason === "escape") field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    if (reason === "timeout") vi.advanceTimersByTime(6000);
+    if (reason === "idle") phase("idle");
+    phase("injecting");
+    expect(next().disabled).toBe(false);
+    expect($<HTMLButtonElement>("#ob-back").disabled).toBe(false);
+    expect($<HTMLButtonElement>("#try-another").disabled).toBe(false);
+    expect($("#try-cheer").textContent).toBe("");
+  });
+
+  it("leaves keyboard focus and navigation alone for unrelated or unfocused recordings", async () => {
+    await practice();
+    phase("recording", "claude"); phase("transcribing");
+    expect(next().disabled).toBe(false);
+    $("#try-another").focus();
+    phase("recording"); phase("transcribing");
+    expect(next().disabled).toBe(false);
+    expect(document.activeElement).toBe($("#try-another"));
+  });
+
+  it("protects the first Tab during insertion but allows a deliberate keyboard exit", async () => {
+    await practice();
+    const field = $<HTMLTextAreaElement>("#try-field");
+    const tab = () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", cancelable: true }));
+    phase("recording"); phase("transcribing");
+    expect(tab()).toBe(false);
+    expect($("#try-cheer").textContent).toMatch(/Tab again/i);
+    phase("injecting");
+    expect(tab()).toBe(true);
+    expect(next().disabled).toBe(false);
+    next().focus();
+    phase("idle");
+    expect(document.activeElement).toBe(next());
+  });
+
+  it("does not mistake editing while waiting for a successful dictation", async () => {
+    await practice();
+    const field = $<HTMLTextAreaElement>("#try-field");
+    phase("recording"); phase("transcribing");
+    field.value = "My correction"; field.setSelectionRange(3, 5);
+    field.dispatchEvent(new InputEvent("input", { inputType: "insertText" }));
+    phase("idle");
+    expect($("#try-cheer").textContent).toBe("");
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([3, 5]);
+    expect(field.value).toBe("My correction");
+  });
+
   it("repairs a refused key in place while preserving a corrected phrase, language and selection", async () => {
     await practice();
     $("#try-another").click();

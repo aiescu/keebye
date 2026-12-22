@@ -825,7 +825,6 @@ function wireShortcut(): void {
 
 // --- First dictation -----------------------------------------------------
 
-let celebrated = false;
 let practice: PracticeExample[] = [];
 let exampleIndex = 0;
 
@@ -842,24 +841,80 @@ function showExample(): void {
 
 function wireTry(): void {
   const field = $<HTMLTextAreaElement>("try-field");
-  $("try-another").addEventListener("click", () => {
-    if (STEPS[step] !== "try" || field.disabled || !practice.length) return;
+  const another = $<HTMLButtonElement>("try-another");
+  const status = $("try-cheer");
+  const panel = document.querySelector('[data-step="try"]')!;
+  const labels = { recording: "Listening…", transcribing: "Transcribing…", injecting: "Inserting text…" };
+  let phase: keyof typeof labels | undefined;
+  let received = false;
+  let leaving = false;
+  let timer: number;
+  const hasText = () => Boolean(field.value.trim());
+  another.addEventListener("click", () => {
+    if (STEPS[step] !== "try" || phase || field.disabled || !practice.length) return;
     exampleIndex = (exampleIndex + 1) % practice.length;
     showExample();
     field.focus();
   });
-  field.addEventListener("input", () => {
-    const hasText = Boolean(field.value.trim());
-    if (field.disabled || celebrated === hasText) return;
-    celebrated = hasText;
-    document.querySelector('[data-step="try"]')!.classList.toggle("is-celebrating", hasText);
-    $("try-cheer").textContent = hasText ? "Your words are here. Try another sentence or continue." : "";
-    $("try-model").hidden = true;
+  function showResult(celebrate: boolean): void {
+    panel.classList.toggle("is-celebrating", celebrate);
+    status.textContent = celebrate ? "Your words are here. Try another sentence or continue." : "";
     renderNav();
+  }
+  function release(completed = false): void {
+    if (!phase) return;
+    clearTimeout(timer);
+    phase = undefined;
+    leaving = false;
+    delete status.dataset.waiting;
+    another.disabled = backBtn.disabled = false;
+    showResult(completed && received && hasText());
+  }
+  // Only protect a paste that began in this field. Never redirect a user's
+  // focus, and release the controls even if a native completion event is lost.
+  void listen<{ state: string; destination?: string }>("pill-state", ({ payload }) => {
+    const state = payload?.state;
+    if (state === phase) return;
+    if (state === "recording") {
+      release();
+      if (STEPS[step] !== "try" || field.disabled || document.activeElement !== field || !document.hasFocus()
+          || (payload.destination && payload.destination !== "english")) return;
+      received = false;
+    } else if (!phase) return;
+    else if (state !== "transcribing" && state !== "injecting") { release(state === "idle"); return; }
+    phase = state;
+    clearTimeout(timer);
+    timer = window.setTimeout(() => release(), 5000);
+    another.disabled = backBtn.disabled = true;
+    panel.classList.remove("is-celebrating");
+    status.dataset.waiting = "true";
+    if (!leaving) status.textContent = labels[phase] + " Esc to use controls.";
+    renderNav();
+  }).catch(() => { /* Keep practice editable on an older event bridge. */ });
+  window.addEventListener("blur", () => release());
+  field.addEventListener("blur", () => release());
+  field.addEventListener("keydown", event => {
+    if (!phase || event.isComposing) return;
+    // With the buttons disabled a single Tab would leave the webview and
+    // lose the paste target. A second Tab deliberately resumes navigation.
+    if (event.key === "Escape") release();
+    else if (event.key === "Tab") {
+      if (leaving && !event.repeat) { release(); return; }
+      event.preventDefault();
+      leaving = true;
+      status.textContent = "Press Tab again to leave before the text arrives.";
+    }
+  });
+  field.addEventListener("input", () => {
+    if (field.disabled) return;
+    if (phase) { if (phase === "injecting") received = true; return; }
+    if (panel.classList.contains("is-celebrating") !== hasText()) showResult(hasText());
   });
   specs.try = {
-    label: () => (celebrated ? "Continue" : "Skip for now"),
+    label: () => hasText() ? "Continue" : "Skip for now",
+    ready: () => !phase,
     enter: () => { void showSpeechReadiness(true); },
+    leave: release,
   };
 }
 
