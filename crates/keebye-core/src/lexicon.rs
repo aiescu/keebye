@@ -229,6 +229,65 @@ const AFTER_KEY_BY: &[&str] = &[
     "and", "or", "but", "so", "is", "was", "works", "app", "to", "please",
 ];
 
+/// Nouns that follow the name of a tool: "the Claude call session" is about
+/// Claude Code, but "the Claude call" is one request to the model.
+const TOOL_NOUNS: &[&str] = &[
+    "account",
+    "agent",
+    "agents",
+    "app",
+    "chat",
+    "cli",
+    "command",
+    "commands",
+    "config",
+    "docs",
+    "hook",
+    "hooks",
+    "instance",
+    "job",
+    "limit",
+    "limits",
+    "model",
+    "pane",
+    "plan",
+    "process",
+    "project",
+    "prompt",
+    "repo",
+    "run",
+    "sdk",
+    "session",
+    "sessions",
+    "settings",
+    "skill",
+    "skills",
+    "subscription",
+    "tab",
+    "tabs",
+    "task",
+    "tasks",
+    "team",
+    "terminal",
+    "thread",
+    "tool",
+    "update",
+    "usage",
+    "user",
+    "users",
+    "version",
+    "window",
+    "windows",
+];
+
+/// French words before the verb "aider", which means to help.
+const BEFORE_FRENCH_AIDER: &[&str] = &[
+    "nous", "vous", "les", "à", "pour", "sans", "faire", "va", "vas", "vais", "vont", "allez",
+    "allons", "peut", "peux", "pouvez", "pouvons", "peuvent", "pouvoir", "pouvant", "pourra",
+    "pourrait", "pourrais", "pourriez", "veut", "veux", "voulez", "veulent", "voudrais", "doit",
+    "dois", "devez", "doivent", "devrait", "faut", "aimerais", "pas", "mieux", "aussi", "vraiment",
+];
+
 /// The shipped list is immutable. Compile it once, with the most specific
 /// forms first. Every heard form in this list starts with an ASCII word.
 fn candidates(word: &str) -> &'static [Entry] {
@@ -372,6 +431,7 @@ fn rewrite(
                 let boundary = dictionary::boundary(&tokens[..i], &tokens[end..], |t| t.text);
                 if !tokens[i..end].iter().any(|t| t.protected)
                     && boundary != Boundary::Identifier
+                    && !ordinary(&tokens, i, end, e)
                     && allowed(&tokens, i, end, e, context, media)
                 {
                     out.push_str(if boundary == Boundary::Whole {
@@ -419,6 +479,44 @@ fn match_at(tokens: &[Token], i: usize, e: &Entry) -> Option<usize> {
         idx += 2;
     }
     Some(idx)
+}
+
+/// Whether the words mean what they say, even next to an agent's name.
+fn ordinary(tokens: &[Token], i: usize, end: usize, e: &Entry) -> bool {
+    let next_to = |gap: Option<&Token>, word: Option<&Token>| match (gap, word) {
+        (Some(gap), Some(word)) if gap.text.trim().is_empty() => dictionary::key(word.text),
+        _ => String::new(),
+    };
+    let left = &tokens[..i];
+    let before = next_to(left.last(), left.iter().nth_back(1));
+    let after = next_to(tokens.get(end), tokens.get(end + 1));
+    let one = matches!(before.as_str(), "a" | "each" | "every" | "per");
+    let tool = TOOL_NOUNS.contains(&after.as_str());
+    let named = tokens[end - 1].text.starts_with(char::is_uppercase);
+    match e.heard.as_slice() {
+        // "Cache the Claude call": a request to the model.
+        ["claude", "call"] => (one || before == "the") && !tool && !named,
+        // "on each cloud desktop": a remote computer. "Open the cloud
+        // desktop" can still be the app.
+        ["cloud", "desktop"] => one && !tool && !named,
+        // "Which codecs does it support?" and "what codecs do we need",
+        // but not "what Codex did".
+        ["codecs"] if before == "what" => matches!(after.as_str(), "do" | "are" | "were" | "have"),
+        ["codecs"] => before == "which" && !tool,
+        // "Please open code review for this branch."
+        ["open", "code"] if after == "review" => {
+            let object = next_to(tokens.get(end + 2), tokens.get(end + 3));
+            matches!(object.as_str(), "" | "for")
+                && ["", "please", "and", "then", "to", "you", "the", "an"]
+                    .contains(&before.as_str())
+        }
+        // "L'agent va nous aider", "Peux-tu m'aider ?"
+        ["aider"] => {
+            let elided = left.len() > 1 && dictionary::key(left[i - 1].text) == "'";
+            elided || BEFORE_FRENCH_AIDER.contains(&before.as_str())
+        }
+        _ => false,
+    }
 }
 
 fn allowed(tokens: &[Token], i: usize, end: usize, e: &Entry, context: bool, media: bool) -> bool {
@@ -656,6 +754,41 @@ mod tests {
         );
         // The ordinary mishearings are still fixed.
         assert_eq!(fix("ask cloud code to fix it"), "ask Claude Code to fix it");
+    }
+
+    #[test]
+    fn ordinary_words_near_an_agent_stay_and_the_product_is_still_fixed() {
+        for (ordinary, heard, product) in [
+            (
+                "Cache the Claude call and log the latency. Every Claude call costs money.",
+                "Open the Claude call session and check the Claude call usage and hooks.",
+                "Open the Claude Code session and check the Claude Code usage and hooks.",
+            ),
+            (
+                "Install the monitoring agent on each cloud desktop.",
+                "Open a cloud desktop window next to the cloud desktop app.",
+                "Open a Claude Desktop window next to the Claude Desktop app.",
+            ),
+            (
+                "Which codecs does the agent support, and what codecs do we need?",
+                "Which codecs session is open, and what codecs did in the repo?",
+                "Which Codex session is open, and what Codex did in the repo?",
+            ),
+            (
+                "Please open code review for this branch. Close the open code review.",
+                "Ask open code review my changes, or run open code review for bugs.",
+                "Ask opencode review my changes, or run opencode review for bugs.",
+            ),
+            (
+                "L'agent va nous aider demain. Peux-tu m’aider ? Il cherche a\u{300} aider.",
+                "Lance aider dans le terminal, puis ask aider to commit.",
+                "Lance Aider dans le terminal, puis ask Aider to commit.",
+            ),
+        ] {
+            assert_eq!(fix(ordinary), ordinary);
+            assert_eq!(apply(ordinary, &[], true), ordinary);
+            assert_eq!(apply(heard, &[], true), product);
+        }
     }
 
     // -- Claude Code and Claude ---------------------------------------------
