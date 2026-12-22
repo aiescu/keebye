@@ -1848,6 +1848,28 @@ describe("setup and downloads", () => {
     expect(writes).toHaveLength(0);
   });
 
+  it.each(["speech first", "cleanup first", "live speech update"])(
+    "restores both approved model downloads in one snapshot (%s)", async order => {
+      backend.polish_mode = "local_llm";
+      overrides.effective_model_status = () => ({ status: "downloading", model: december });
+      overrides.llm_model_status = () => ({ status: "downloading", model: "local_llm" });
+      let reply!: (result: unknown) => void;
+      overrides.model_download_status = () => new Promise(resolve => { reply = resolve; });
+      await resume();
+      const speech = { model: december, pct: 40, bytes: 264 * MB, total: 660 * MB };
+      const polish = { model: "local_llm", pct: 64, bytes: 640 * MB, total: 1000 * MB };
+      if (order === "live speech update") {
+        events["model-progress"]({ payload: { ...speech, pct: 50, bytes: 330 * MB } });
+      }
+      reply(order === "cleanup first" ? [polish, speech] : [speech, polish]);
+      await settle();
+      expect($('[data-model="dictation"] .dl-pct').textContent).toBe(order === "live speech update" ? "50%" : "40%");
+      expect($('[data-model="cleanup"] .dl-pct').textContent).toBe("64%");
+      expect(calls).not.toContain("start_llm_download");
+      expect(calls).not.toContain("start_effective_model_download");
+    },
+  );
+
   it("a delayed catch-up cannot replace more recent progress for the same model", async () => {
     let reply!: (result: unknown) => void;
     overrides.effective_model_status = () => ({ status: "downloading", model: december });

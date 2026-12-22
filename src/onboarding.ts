@@ -1096,6 +1096,7 @@ interface Download {
   issue?: string;
   meter?: RateMeter;
   accepting?: Promise<void>;
+  revision?: number;
 }
 interface ProgressPayload { pct?: number; bytes?: number; total?: number; model?: string; done?: boolean }
 
@@ -1344,7 +1345,7 @@ function startNext(): void {
 // acknowledgement if setup finishes while that request is already in flight.
 function startDownload(item: Download): Promise<void> | undefined {
   if (item.state !== "waiting") return item.accepting;
-  ++progressRevision;
+  item.revision = ++progressRevision;
   item.state = "downloading";
   active ??= item;
   renderDownload(item);
@@ -1434,7 +1435,7 @@ function applyProgress(payload: ProgressPayload): void {
   const item = targetOf(payload);
   if (!item) return;
   if (!payload.model) restoring?.set(item.model, { state: "downloading", pct: payload.pct, bytes: payload.bytes, total: payload.total });
-  ++progressRevision;
+  item.revision = ++progressRevision;
   if (typeof payload.total === "number" && payload.total > 0) item.total = payload.total;
   if (typeof payload.bytes === "number") { item.bytes = payload.bytes; item.meter?.sample(payload.bytes, Date.now()); }
   if (typeof payload.pct === "number") item.pct = payload.pct;
@@ -1454,7 +1455,7 @@ function finishActive(state: "ready" | "error", payload: { model?: string; messa
     && (entry.state === "missing" || entry.state === "waiting" || (state === "ready" && entry.state === "error")));
   if (!item || item.issue) return;
   if (!payload.model) restoring?.set(item.model, { state, message: payload.message });
-  ++progressRevision;
+  item.revision = ++progressRevision;
   item.state = state; item.message = payload.message;
   if (state === "ready" && setup) {
     if (item.id === "cleanup") setup.llmReady = true;
@@ -1467,20 +1468,22 @@ function finishActive(state: "ready" | "error", payload: { model?: string; messa
 
 async function catchUp(): Promise<void> {
   if (!active) return;
-  const revision = progressRevision;
+  // A retry or a live event may overtake one row while the other is
+  // still waiting for its initial progress. Only restore those we asked for.
+  const pending = new Map(downloads.filter(item => item.state === "downloading")
+    .map(item => [item, item.revision] as const));
   const status = await quiet<unknown>("model_download_status", null);
-  // A retry or a live update may have overtaken this snapshot.
-  if (revision !== progressRevision) return;
   const entries = Array.isArray(status) ? status
     : status && typeof status === "object" && Array.isArray((status as { downloads?: unknown }).downloads) ? (status as { downloads: unknown[] }).downloads
     : status ? [status] : [];
   for (const entry of entries) {
     if (!entry || typeof entry !== "object") continue;
     const snapshot = entry as ProgressPayload;
-    if (!targetOf(snapshot)) continue;
+    if (!snapshot.model && pending.size !== 1) continue;
+    const item = targetOf(snapshot);
+    if (!item || !pending.has(item) || pending.get(item) !== item.revision) continue;
     applyProgress(snapshot);
     if (snapshot.done) finishActive("ready", snapshot);
-    break;
   }
 }
 

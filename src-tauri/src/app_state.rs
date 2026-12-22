@@ -2099,8 +2099,8 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
 
         for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
             if kind == SttEngineKind::Canary && !capabilities(&app).canary {
-                drop(guard);
                 crate::model_progress::TRACKER.fail(model_name(kind));
+                drop(guard);
                 let _ = app.emit(
                     "model-download-error",
                     ModelStatusPayload::error(
@@ -2122,8 +2122,8 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
             };
             match model_fetch::download_model(&manifest, &dest, on_progress).await {
                 Ok(()) => {
-                    drop(guard);
                     crate::model_progress::TRACKER.finish(model_name(kind));
+                    drop(guard);
                     if let Some(state) = app.try_state::<AppState>() {
                         state.prepare_model();
                     }
@@ -2138,8 +2138,8 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
                     if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
                         // All attempts exhausted: surface the honest final error.
                         let message = format!("{e:#}");
-                        drop(guard);
                         crate::model_progress::TRACKER.fail(model_name(kind));
+                        drop(guard);
                         let _ = app.emit("model-status", model_status());
                         let _ = app.emit(
                             "model-download-error",
@@ -2326,8 +2326,8 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
             let expected = engine.as_ref().map(|_| owner);
             let accepted = cleanup_owner(&app, expected, engine.as_deref());
             if accepted != Ok(owner) {
-                drop(guard);
                 crate::model_progress::TRACKER.fail(LLM_MODEL);
+                drop(guard);
                 let message = accepted
                     .err()
                     .unwrap_or("Your account changed. Retry from Settings.");
@@ -2341,8 +2341,8 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
             let on_progress = crate::model_progress::reporter(app.clone(), LLM_MODEL);
             match model_fetch::download_model(&manifest, &dest, on_progress).await {
                 Ok(()) => {
-                    drop(guard);
                     crate::model_progress::TRACKER.finish(LLM_MODEL);
+                    drop(guard);
                     app.state::<AppState>().prepare_cleanup(true);
                     let _ = app.emit("model-download-done", ModelStatusPayload::ready(LLM_MODEL));
                     let _ = app.emit("model-status", model_status());
@@ -2350,8 +2350,8 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
                 }
                 Err(e) => {
                     if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
-                        drop(guard);
                         crate::model_progress::TRACKER.fail(LLM_MODEL);
+                        drop(guard);
                         let message = format!("polish model download failed: {e:#}");
                         let _ = app.emit("model-status", model_status());
                         let _ = app.emit(
