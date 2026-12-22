@@ -31,10 +31,6 @@ impl Sandbox {
     }
 
     fn compose(&self, task: &str, agent: &str, pending: bool) -> Draft {
-        let binary = install::Binary::native(
-            self.root
-                .join(format!("fixture{}", std::env::consts::EXE_SUFFIX)),
-        );
         prepare(
             task,
             Some(&self.project.id),
@@ -45,13 +41,21 @@ impl Sandbox {
                 active: &|| true,
                 translated: false,
             }),
-            install::Installed {
-                claude: Some(binary.clone()),
-                codex: Some(binary),
-                path: None,
-            },
+            self.agents(),
         )
         .unwrap()
+    }
+
+    fn agents(&self) -> install::Installed {
+        let binary = install::Binary::native(
+            self.root
+                .join(format!("fixture{}", std::env::consts::EXE_SUFFIX)),
+        );
+        install::Installed {
+            claude: Some(binary.clone()),
+            codex: Some(binary),
+            path: None,
+        }
     }
 
     fn request<'a>(&'a self, draft: &'a Draft) -> Start<'a> {
@@ -185,7 +189,7 @@ fn pending_drafts_are_fifo_single_use_bounded_and_account_scoped() {
     let d = sandbox.compose("Fix the request", "auto", false);
     assert!(take_pending(who).is_none());
     assert!(reserve(scope(72), sandbox.request(&d)).is_err());
-    let (id, _, _) = reserve(who, sandbox.request(&d)).unwrap();
+    let id = reserve(who, sandbox.request(&d)).unwrap().id;
     assert_eq!(
         last_project(who).as_deref(),
         Some(sandbox.project.id.as_str())
@@ -209,7 +213,7 @@ fn an_update_that_closes_keebye_waits_until_no_task_is_open() {
     let who = sandbox.scope;
     let draft = sandbox.compose("Fix this", "auto", false);
     assert!(spare_tasks(true).is_ok(), "a draft is not a task yet");
-    let (id, _, _) = reserve(who, sandbox.request(&draft)).unwrap();
+    let id = reserve(who, sandbox.request(&draft)).unwrap().id;
     for state in [JobState::Running, JobState::NeedsYou] {
         store().runs[0].job.state = state;
         assert!(spare_tasks(true).unwrap_err().contains("coding task"));
@@ -824,6 +828,88 @@ fn edits_that_keep_going_or_repeat_always_need_the_second_click() {
     request.confirmed = false;
     request.autonomy = Some("read");
     assert_eq!(request.level(&draft).unwrap(), "read");
+}
+
+#[test]
+fn run_again_drafts_the_same_task_with_the_same_access_and_starts_nothing() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    let again = |id: &str| compose_again(sandbox.scope, id, false, vec![], sandbox.agents());
+    for (task, access, drafted) in [
+        ("Codex, fix this", None, "edit"),
+        ("Codex, fix this", Some("read"), "read"),
+        // Its words ask for more than edits, so it needs the second click again.
+        ("Codex, fix, commit and push it", None, "edit_pr"),
+    ] {
+        sandbox.scenario("success");
+        let draft = sandbox.compose(task, "auto", false);
+        let mut request = sandbox.request(&draft);
+        request.autonomy = access;
+        request.confirmed = true;
+        let (id, _) = start(sandbox.context(), request).unwrap();
+        let first = sandbox.settled(&id);
+        let draft = again(&id).unwrap();
+        assert_eq!(draft.task, first.task);
+        assert_eq!(draft.autonomy, drafted);
+        assert_eq!(draft.specialist.as_deref(), Some("Codex"));
+        assert_eq!(draft.project.as_ref(), Some(&sandbox.project));
+        assert_eq!(sandbox.read("visits"), "start\n");
+        // The agent stays, whatever the setting says by now.
+        let mut request = sandbox.request(&draft);
+        request.task_agent = "claude";
+        request.confirmed = true;
+        let (second, _) = start(sandbox.context(), request).unwrap();
+        assert_eq!(sandbox.settled(&second).state, JobState::Done);
+        // A new conversation, and the first task stays in the list.
+        assert_eq!(sandbox.read("visits"), "start\nstart\n");
+        assert_eq!(job(sandbox.scope, &id).unwrap().state, JobState::Done);
+    }
+    // Not while it runs, and not for someone else's task.
+    sandbox.scenario("blocked");
+    let draft = sandbox.compose("Codex, fix this", "auto", false);
+    let (id, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+    assert!(again(&id).is_err());
+    cancel(sandbox.scope, &id).unwrap();
+    assert!(again(&id).is_ok());
+    assert!(compose_again(scope(72), &id, false, vec![], sandbox.agents()).is_err());
+}
+
+#[test]
+fn the_other_agent_takes_a_limited_task_over_only_when_it_is_started() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for (agent, other) in [("Claude Code", "Codex"), ("Codex", "Claude Code")] {
+        let (context, _) = sandbox.clock(RESET - 3600, 0);
+        let id = sandbox.keep_going(agent, "limit-once", context);
+        let limit = sandbox.waiting(&id).limit.unwrap();
+        assert_eq!(limit.other_agent.as_deref(), Some(other));
+        let draft = compose_again(sandbox.scope, &id, true, vec![], sandbox.agents()).unwrap();
+        assert_eq!(draft.specialist.as_deref(), Some(other));
+        assert!(draft
+            .task
+            .starts_with("Fix this\n\nAnother coding agent worked"));
+        assert_eq!(
+            (draft.autonomy.as_str(), &draft.project),
+            ("edit", &Some(sandbox.project.clone()))
+        );
+        // The draft alone changes nothing about the task that waits.
+        assert!(job(sandbox.scope, &id).unwrap().limit.is_some());
+        let (next, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+        assert_eq!(job(sandbox.scope, &id).unwrap().state, JobState::Cancelled);
+        assert_eq!(sandbox.settled(&next).state, JobState::Done);
+        assert_eq!(sandbox.settled(&id).state, JobState::Cancelled);
+        assert_eq!(sandbox.read("visits"), "start\nstart\n");
+    }
+    // Without the other agent there is nothing to offer.
+    let gone = install::Installed {
+        claude: None,
+        ..sandbox.agents()
+    };
+    let (context, _) = sandbox.clock(RESET - 3600, 0);
+    let id = sandbox.keep_going("Codex", "limit-once", context);
+    sandbox.waiting(&id);
+    let refused = compose_again(sandbox.scope, &id, true, vec![], gone).unwrap_err();
+    assert!(refused.starts_with("Claude Code is unavailable"));
 }
 
 #[test]

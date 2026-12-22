@@ -74,7 +74,7 @@ fn chosen_folder_is_scoped_to_the_reviewed_card_and_not_a_webview_path() {
     assert!(reserve(who, request).is_err());
     let mut request = sandbox.request(&draft);
     request.project_id = &chosen.project.id;
-    let (id, _, prompt) = reserve(who, request).unwrap();
+    let Reserved { id, prompt, .. } = reserve(who, request).unwrap();
     assert_eq!(prompt, "Review this");
     let s = store();
     let run = s.runs.iter().find(|r| r.job.id == id).unwrap();

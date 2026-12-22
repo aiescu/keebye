@@ -1009,6 +1009,45 @@ test("a repeated prompt names its round", async () => {
   expect(row("once").textContent).not.toContain("Round");
 });
 
+test("Run again puts a task that ended on the card for review", async () => {
+  await openTasks(allStates());
+  for (const id of ["queued", "running", "needs"]) expect(part(id, "again")).toBeNull();
+  for (const id of ["done", "failed", "cancelled"]) expect(part(id, "again").textContent).toBe("Run again");
+  const reply = deferred<Draft>(); replies.tasks_compose = () => reply.promise;
+  part("done", "again").focus(); part("done", "again").click(); await settle();
+  expect(calls("tasks_compose")).toEqual([{ again: "done" }]);
+  expect(el("task-text").value).toBe("Task done"); expect(document.activeElement).toBe(el("task-text"));
+  reply.resolve(draft({ task: "Task done", autonomy: "read", specialist: "Codex" })); await settle();
+  expect(el("task-card").dataset.state).toBe("ready"); expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-card-agent").textContent).toBe("Codex"); expect(calls("tasks_start")).toHaveLength(0);
+  // A draft under review is never replaced.
+  el("task-text").value = "My own words";
+  part("failed", "again").focus(); part("failed", "again").click(); await settle();
+  expect(calls("tasks_compose")).toHaveLength(1); expect(el("task-text").value).toBe("My own words");
+  expect(row("failed").querySelector('[role="alert"]')!.textContent).toBe("Start or discard the draft above first.");
+  expect(document.activeElement).toBe(part("failed", "again"));
+  // A refusal is told where the button is.
+  el("task-discard").click();
+  replies.tasks_compose = () => { throw "That task can't be found"; };
+  part("failed", "again").focus(); part("failed", "again").click(); await settle();
+  expect(row("failed").querySelector('[role="alert"]')!.textContent).toContain("Could not draft the task again: That task can't be found");
+  expect(el("task-card").dataset.state).toBe("empty"); expect(document.activeElement).toBe(part("failed", "again"));
+});
+
+test("a task at its limit can go to the other agent when that is installed", async () => {
+  const limit = { resets_at: "2030-01-01T00:00:00Z", retry_at: null };
+  await openTasks([
+    job("waits", "running", { limit: { ...limit, retry_at: limit.resets_at, other_agent: "Codex" } }),
+    job("stopped", "failed", { limit: { ...limit, other_agent: "Claude Code" } }), job("alone", "failed", { limit }),
+  ]);
+  expect(part("stopped", "continue-other").textContent).toBe("Continue with Claude Code"); expect(part("alone", "continue-other")).toBeNull();
+  replies.tasks_compose = () => draft({ specialist: "Codex" });
+  part("waits", "continue-other").focus(); part("waits", "continue-other").click(); await settle();
+  expect(calls("tasks_compose")).toEqual([{ again: "waits", switchAgent: true }]);
+  expect(document.activeElement).toBe(el("task-text"));
+  expect(el("task-status").textContent).toBe("Ready for review. Starting it stops the task that waits.");
+});
+
 test("a waiting task says until when, stops polling and offers Continue now and Stop", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: new Date(2026, 11, 22, 22, 0) });
   const reset = new Date(2026, 11, 23, 3, 45).toISOString(), retry = new Date(2026, 11, 22, 22, 30).toISOString();

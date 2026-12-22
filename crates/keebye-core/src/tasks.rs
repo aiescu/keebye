@@ -120,6 +120,8 @@ pub struct UsageLimit {
     pub resets_at: Option<String>,
     /// When Keebye continues the task by itself, or `None` when it does not.
     pub retry_at: Option<String>,
+    /// The other agent when it is installed, to continue the task with.
+    pub other_agent: Option<String>,
 }
 
 /// A task started through the tasks scope.

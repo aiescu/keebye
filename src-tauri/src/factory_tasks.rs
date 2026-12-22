@@ -396,15 +396,30 @@ pub async fn tasks_choose_project(
 }
 
 /// Compose a task from `text` with Keebye's project hint. Nothing starts.
+/// With `again`, compose that earlier task once more, for the other agent if
+/// `switch_agent` says so.
 #[tauri::command]
 pub async fn tasks_compose(
     app: AppHandle,
     webview: tauri::Webview,
-    text: String,
+    text: Option<String>,
+    again: Option<String>,
+    switch_agent: Option<bool>,
 ) -> Result<Composed, String> {
     let scope = gate_work(&app, &webview)?;
-    let cwd = crate::terminal::focused_cwd();
-    let composed = compose_with_hint(&text, cwd.as_deref(), &task_agent(&app), scope, None)?;
+    let composed = if let Some(job) = again {
+        let projects = local_agents::projects();
+        composed(local_agents::again(
+            scope,
+            &job,
+            switch_agent.unwrap_or(false),
+            projects,
+        )?)
+    } else {
+        let cwd = crate::terminal::focused_cwd();
+        let text = text.unwrap_or_default();
+        compose_with_hint(&text, cwd.as_deref(), &task_agent(&app), scope, None)?
+    };
     if gate_work(&app, &webview)? != scope {
         return Err("The session changed. Compose a new task.".into());
     }

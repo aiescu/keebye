@@ -20,6 +20,9 @@ const CONTINUE: &str =
 /// Before the task's text when there is no conversation to resume.
 const AFRESH: &str = "An earlier run of this task stopped at a usage limit. Check first what is already done, do not redo finished steps, then finish the task.";
 
+/// After the task's text when another agent takes it over.
+const HANDOVER: &str = "Another coding agent worked on this task in the same folder until it reached its usage limit, so look at the current state first and do not redo finished steps.";
+
 /// The limit that ended a turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limit {
@@ -242,6 +245,15 @@ pub fn resume_prompt(task: &str, same_conversation: bool) -> String {
     }
 }
 
+/// The text of a new draft for the other agent, which knows nothing of the
+/// conversation so far.
+pub fn handover(task: &str) -> String {
+    if task.ends_with(HANDOVER) {
+        return task.into();
+    }
+    format!("{task}\n\n{HANDOVER}")
+}
+
 /// How often a prompt can be sent.
 pub const ROUNDS: [u32; 5] = [1, 2, 3, 5, 10];
 
@@ -307,6 +319,14 @@ mod tests {
                 read_from_text
             );
         }
+    }
+
+    #[test]
+    fn a_handover_adds_one_sentence_once() {
+        let text = handover("Fix the label.");
+        assert_eq!(text, format!("Fix the label.\n\n{HANDOVER}"));
+        assert_eq!(HANDOVER.matches('.').count(), 1);
+        assert_eq!(handover(&text), text);
     }
 
     #[test]

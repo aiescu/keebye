@@ -55,6 +55,13 @@ impl Agent {
             Agent::Codex => "Codex",
         }
     }
+
+    fn other(self) -> Self {
+        match self {
+            Agent::Claude => Agent::Codex,
+            Agent::Codex => Agent::Claude,
+        }
+    }
 }
 
 /// The agent the `task_agent` setting asks for: `"claude"` or `"codex"`.
@@ -951,6 +958,10 @@ fn project_at(path: &Path) -> Project {
 struct Run {
     job: Job,
     agent: Agent,
+    /// The other agent, when it was installed too.
+    other: Option<Agent>,
+    /// What the card calls `project`.
+    project_id: String,
     project: Repository,
     binary: install::Binary,
     path: Option<std::ffi::OsString>,
@@ -1004,6 +1015,7 @@ impl Run {
         UsageLimit {
             resets_at: resets_at.map(iso8601_at),
             retry_at: retry_at.map(iso8601_at),
+            other_agent: self.other.map(|agent| agent.label().to_owned()),
         }
     }
 
@@ -1035,6 +1047,9 @@ pub struct Scope {
 struct Prepared {
     draft: Draft,
     agent: Agent,
+    other: Option<Agent>,
+    /// The task that ends when this one starts in its place.
+    replaces: Option<String>,
     preference: Option<&'static str>,
     binary: install::Binary,
     path: Option<std::ffi::OsString>,
@@ -1173,34 +1188,133 @@ fn prepare(
         preferred_agent(task_agent),
     )
     .ok_or_else(|| match explicit.or_else(|| preferred_agent(task_agent)) {
-        Some(agent) => format!(
-            "{} is unavailable. Choose a different agent or install it and try again.",
-            agent.label()
-        ),
+        Some(agent) => unavailable(agent),
         None => "Connect Claude Code or Codex to run a coding task.".into(),
     })?;
-    let binary = match agent {
-        Agent::Claude => i.claude,
-        Agent::Codex => i.codex,
-    }
-    .ok_or_else(|| "The selected agent is unavailable.".to_string())?;
-    let projects = picker::snapshots(scope, projects);
-    let project = hint
-        .and_then(|id| projects.iter().find(|p| p.id == id))
-        .map(picker::Checkout::project);
     let task = if translated {
         text.trim().to_owned()
     } else {
         strip_agent(text)
     };
+    let new = NewDraft {
+        agent,
+        preference: explicit
+            .is_none()
+            .then(|| normalized_task_agent(task_agent)),
+        autonomy: guess_autonomy(&task),
+        task,
+        translated,
+        hint: hint.map(str::to_owned),
+        replaces: None,
+    };
+    enqueue(new, projects, scope, voice, i)
+}
+
+fn unavailable(agent: Agent) -> String {
+    format!(
+        "{} is unavailable. Choose a different agent or install it and try again.",
+        agent.label()
+    )
+}
+
+/// A new draft of a task that has ended: its text, project, agent and access,
+/// for the person to review. With `switch`, a task at its usage limit goes to
+/// the other agent instead, with a sentence about the work so far.
+pub fn again(
+    scope: Scope,
+    job_id: &str,
+    switch: bool,
+    discovered: Vec<Project>,
+) -> Result<Draft, String> {
+    compose_again(scope, job_id, switch, discovered, installed())
+}
+
+fn compose_again(
+    scope: Scope,
+    job_id: &str,
+    switch: bool,
+    mut discovered: Vec<Project>,
+    i: install::Installed,
+) -> Result<Draft, String> {
+    let (new, project) = {
+        let store = store();
+        let run = store
+            .runs
+            .iter()
+            .find(|r| r.scope == scope && r.job.id == job_id)
+            .ok_or_else(|| "That task can't be found".to_string())?;
+        if switch && run.job.limit.is_none() {
+            return Err("This task is not waiting at a usage limit.".into());
+        }
+        if !switch && run.job.state.is_active() {
+            return Err("This task has not ended yet.".into());
+        }
+        let task = run.job.task.clone();
+        let new = NewDraft {
+            agent: if switch { run.agent.other() } else { run.agent },
+            // The agent is part of the choice. The setting does not matter.
+            preference: None,
+            autonomy: match guess_autonomy(&task) {
+                _ if run.autonomy == "read" => "read",
+                "edit_pr" => "edit_pr",
+                _ => "edit",
+            },
+            task: if switch {
+                task_limit::handover(&task)
+            } else {
+                task
+            },
+            translated: false,
+            hint: Some(run.project_id.clone()),
+            replaces: switch.then(|| job_id.to_owned()),
+        };
+        (new, project_at(&run.project.dir))
+    };
+    // The focused terminal may have led to it, which no search finds again.
+    discovered.push(project);
+    let projects: Vec<_> = picker::list(Some(scope), discovered)
+        .into_iter()
+        .map(|choice| choice.project)
+        .collect();
+    enqueue(new, &projects, scope, None, i)
+}
+
+/// What a draft is made of once its agent, text and access are known.
+struct NewDraft {
+    task: String,
+    agent: Agent,
+    preference: Option<&'static str>,
+    autonomy: &'static str,
+    translated: bool,
+    hint: Option<String>,
+    replaces: Option<String>,
+}
+
+fn enqueue(
+    new: NewDraft,
+    projects: &[Project],
+    scope: Scope,
+    voice: Option<VoiceDraft<'_>>,
+    i: install::Installed,
+) -> Result<Draft, String> {
+    let (own, other) = match new.agent {
+        Agent::Claude => (i.claude, i.codex),
+        Agent::Codex => (i.codex, i.claude),
+    };
+    let binary = own.ok_or_else(|| unavailable(new.agent))?;
+    let projects = picker::snapshots(scope, projects);
+    let project = new
+        .hint
+        .and_then(|id| projects.iter().find(|p| p.id == id))
+        .map(picker::Checkout::project);
     let draft = Draft {
         draft_id: new_id("d"),
         project,
-        specialist: Some(agent.label().to_string()),
-        translated,
-        label: label_for(&task),
-        autonomy: guess_autonomy(&task).to_string(),
-        task,
+        specialist: Some(new.agent.label().to_string()),
+        translated: new.translated,
+        label: label_for(&new.task),
+        autonomy: new.autonomy.to_string(),
+        task: new.task,
         question: None,
     };
     // Discovery and checkout resolution can outlive a pause. Check once
@@ -1218,10 +1332,10 @@ fn prepare(
     }
     store.drafts.push_back(Prepared {
         draft: draft.clone(),
-        agent,
-        preference: explicit
-            .is_none()
-            .then(|| normalized_task_agent(task_agent)),
+        agent: new.agent,
+        other: other.map(|_| new.agent.other()),
+        replaces: new.replaces,
+        preference: new.preference,
         binary,
         path: i.path,
         projects,
@@ -1273,9 +1387,19 @@ impl Start<'_> {
     }
 }
 
+/// A registered job, ready to launch.
+#[derive(Debug)]
+struct Reserved {
+    id: String,
+    label: String,
+    prompt: String,
+    /// The task that ends now that this one takes its place.
+    replaces: Option<String>,
+}
+
 /// Validate filesystem identity without blocking cancellation, then claim
 /// the draft and register its job under a single lock before spawning.
-fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String), String> {
+fn reserve(scope: Scope, request: Start<'_>) -> Result<Reserved, String> {
     if !task_limit::ROUNDS.contains(&request.times) {
         return Err("Choose how often to send this prompt again.".into());
     }
@@ -1353,6 +1477,8 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
     let mut run = Run {
         job,
         agent,
+        other: prepared.other,
+        project_id: request.project_id.to_owned(),
         project,
         binary: prepared.binary,
         path: prepared.path,
@@ -1373,13 +1499,23 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
     run.info(format!("Started {} in {}", agent.label(), name));
     store.last_project = Some((scope, request.project_id.to_owned()));
     store.runs.insert(0, run);
-    Ok((id, label, prompt))
+    Ok(Reserved {
+        id,
+        label,
+        prompt,
+        replaces: prepared.replaces,
+    })
 }
 
 pub fn start(context: Context, request: Start<'_>) -> Result<(String, String), String> {
-    let (job_id, label, prompt) = reserve(context.scope, request)?;
-    runner::launch(context, &job_id, prompt)?;
-    Ok((job_id, label))
+    let new = reserve(context.scope, request)?;
+    if let Some(old) = new.replaces {
+        // Two agents must never work on the same task in the same folder. The
+        // old one may be forgotten by now.
+        let _ = cancel(context.scope, &old);
+    }
+    runner::launch(context, &new.id, new.prompt)?;
+    Ok((new.id, new.label))
 }
 
 /// Jobs, newest first.
@@ -2071,6 +2207,8 @@ mod tests {
                 updated_at: None,
             },
             agent: Agent::Codex,
+            other: None,
+            project_id: "p".into(),
             project: Repository::fixture(dir()),
             binary: install::Binary::native("fixture".into()),
             path: None,

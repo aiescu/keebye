@@ -71,8 +71,9 @@ export interface Job {
   state: JobState;
   autonomy?: Autonomy | null;
   verification?: "pending" | "running" | "reported_pass" | "checks_failed" | "unverified" | "unfinished" | "skipped" | null;
-  /** The account's usage limit holds the task up. `retry_at`: when Keebye continues by itself. */
-  limit?: { resets_at: string | null; retry_at: string | null } | null;
+  /** The account's usage limit holds the task up. `retry_at`: when Keebye continues by itself.
+      `other_agent`: the other agent, when it is installed. */
+  limit?: { resets_at: string | null; retry_at: string | null; other_agent?: string | null } | null;
   /** Which time the prompt is sent, of `rounds`. Only when it is sent more than once. */
   round?: number | null;
   rounds?: number | null;
@@ -705,6 +706,40 @@ export function createTasks(apply: Apply) {
     }
   }
 
+  /** Draft a task that has ended once more, or hand one at its usage limit to the other agent. */
+  async function again(job: Job, switchAgent: boolean): Promise<void> {
+    if (!drafting() || working.has(job.id)) return;
+    if (card.phase !== "empty") {
+      // The draft on the card may hold the person's own words.
+      rowErrors.set(job.id, "Start or discard the draft above first.");
+      renderJobs();
+      return;
+    }
+    const role = (document.activeElement as HTMLElement | null)?.dataset.role;
+    const generation = ++cardGeneration;
+    card = { ...emptyCard(), phase: "composing", source: job.task };
+    el<HTMLTextAreaElement>("task-text").value = "";
+    writeTask(job.task);
+    rowErrors.delete(job.id);
+    say("Composing your task…");
+    renderProjectOptions(); renderCard(); renderJobs();
+    focusReview();
+    try {
+      const draft = await invoke<Draft>("tasks_compose", { again: job.id, ...(switchAgent && { switchAgent }) });
+      if (generation !== cardGeneration) return;
+      if (!draft || typeof draft.draft_id !== "string") throw "Keebye could not read this task.";
+      adopt(draft, draft.task, null);
+      if (waits(job)) { say("Ready for review. Starting it stops the task that waits."); renderCard(); }
+    } catch (e) {
+      if (generation !== cardGeneration) return;
+      discard();
+      rowErrors.set(job.id, `Could not draft the task again: ${taskError(e)}`);
+      renderJobs();
+      const focused = document.activeElement;
+      if (role && (focused === document.body || el("task-card-body").contains(focused))) focusControl(job.id, role);
+    }
+  }
+
   function answer(): void {
     const field = el<HTMLInputElement>("task-answer");
     const reply = field.value.trim();
@@ -1225,6 +1260,21 @@ export function createTasks(apply: Apply) {
       go.setAttribute("aria-label", `Continue now: ${job.task}`);
       go.addEventListener("click", () => void act(job.id, "tasks_respond", "Could not continue the task", {}));
       actions.append(go);
+      const other = job.limit!.other_agent;
+      if (other && drafting()) {
+        const hand = control(make("button", "pill-button", `Continue with ${other}`), "continue-other");
+        hand.type = "button"; hand.disabled = busy;
+        hand.setAttribute("aria-label", `Continue with ${other}: ${job.task}`);
+        hand.addEventListener("click", () => void again(job, true));
+        actions.append(hand);
+      }
+    }
+    if (["done", "failed", "cancelled"].includes(state) && drafting()) {
+      const repeat = control(make("button", "quiet", "Run again"), "again");
+      repeat.type = "button"; repeat.disabled = busy;
+      repeat.setAttribute("aria-label", `Run again: ${job.task}`);
+      repeat.addEventListener("click", () => void again(job, false));
+      actions.append(repeat);
     }
 
     if (ACTIVE.includes(state)) {
