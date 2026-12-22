@@ -1,12 +1,13 @@
-# Ask by voice: let a local agent ask you a question
+# Answer an agent by voice
 
-A coding agent configured for MCP (for example, Claude Code or Codex) can call one tool,
-`ask_user_by_voice`, with a question. Keebye shows the question above the
-pill; you hold your dictation key, speak, release, and what you said goes back
-to the agent as the tool's result. It is not typed into the app in front.
+A coding agent configured for MCP can call `ask_user_by_voice` to show a
+question above the pill. Dictate a reply to return it to that caller.
+When you translate speech into English, Keebye lets you edit the translation
+before sending it.
 
-Off by default. Nothing listens and no agent can ask until the
-`agents_can_ask` setting is on.
+Ask by voice is an optional Pro integration. Turn it on only for agents you
+trust. You can dictate at the cursor and use [Factory](voice-tasks.md)
+without enabling it.
 
 ## How it fits together
 
@@ -52,18 +53,27 @@ A question that is refused for one of the last three reasons is never shown.
 ## What you see and do
 
 - The question appears in a card above the pill, with a × to dismiss it.
-- The **next plain dictation** is the answer. It gets the same dictionary,
-  snippets and polish as any dictation. It is not pasted, and it is saved to
-  history only if history is on.
+- The **next plain dictation** answers that agent. Ordinary transcription uses
+  your dictionary, snippets and cleanup. Translation uses the English result
+  directly and asks you to review it.
 - A question must have been showing for a second and a half before a press of
   the dictation key answers it. A press that was already on its way when the
   question appeared is an ordinary dictation and is typed where you were
   typing.
-- Once you are speaking an answer, the question waits for it: it does not time
-  out while you talk, however close to the limit you started. If you dismiss
-  the question while speaking, or the agent is stopped, the answer has nowhere
-  to go. It is not typed into the app in front. The pill says "That question
-  is no longer waiting", and with history on the words are saved there.
+- A recording in progress holds the question while you speak and transcribe,
+  within the capture limit. The agent can still withdraw its question.
+  If that happens, a late answer cannot reach a new question or the cursor.
+  With history enabled an ordinary, untranslated recording can still appear
+  there.
+- For an English translation, open **Review reply** in Keebye, check the
+  numbers, names and intended action, then choose **Send reply**. Only the
+  approved text goes to the agent. With history on, only that text is saved.
+  Further dictation types at the cursor while the review is open.
+- **Record again** discards the draft and keeps the question open. Wait for
+  the pill to invite another answer. **Dismiss question** ends the request.
+  Escape closes the editor so you can reopen the draft. The original timeout
+  still applies during review. If the caller leaves, access changes or you
+  pause dictation, Keebye discards the draft.
 - A [Factory shortcut](voice-tasks.md) still prepares a desktop draft or a
   coding task and leaves the question unanswered. The built-in task runner
   uses its own review and reply controls. You can use those without MCP.
@@ -74,92 +84,43 @@ A question that is refused for one of the last three reasons is never shown.
   none is shown for 30 seconds, and at most six are shown in ten minutes.
 - Dismiss two questions in a row (within ten minutes, with no answered
   question between them) and Keebye stops taking questions until you allow
-  them again: switch "Agents can ask you" off and on in Integrations → Agent tools, or restart
+  them again. Toggle **Ask by voice** in **Integrations → Agent tools** or restart
   Keebye. The pill says so when it happens. Your setting is not changed.
 - While a question is showing, the pill's window is taller and the question
   card takes clicks so the × works. Clicks on the card do not reach the app
   underneath until the question ends; clicks anywhere else still do.
 
-## Set-up
+## Connect an existing agent
 
-1. Turn on `agents_can_ask`. Until the control ships in Settings, quit Keebye,
-   set `"agents_can_ask": true` in
-   `~/Library/Application Support/com.keebye.app/settings.json`, and start
-   Keebye again.
-2. Find the binary. For an installed app it is inside the bundle:
+1. In Keebye, open **Integrations → Developer**. Copy the command for your
+   coding agent. Keebye uses the executable you launched. Move it to its
+   intended location first. Register again if you move it later.
+2. Run the command in Terminal on Mac or PowerShell on Windows. The command
+   adds a local stdio server named `keebye` and passes it the argument `mcp`.
+   Use your existing installation of Claude Code or Codex CLI.
+3. In Keebye, turn on **Integrations → Agent tools → Ask by voice**.
+4. Use `claude mcp list` or `codex mcp list` to check the registration. Start a
+   fresh agent session and ask it to use `ask_user_by_voice` for one decision.
+   Check the question before speaking. To disable replies, turn the switch off.
 
-   ```bash
-   ls /Applications/Keebye.app/Contents/MacOS/
-   ```
+The Claude command uses the user scope, making the tool available across
+projects. For one project, omit `--scope user` and run the command in that
+project. Other MCP clients can start the same executable with `mcp` as its
+only argument.
 
-   The examples below use `/Applications/Keebye.app/Contents/MacOS/keebye`. A
-   local dev bundle is `Keebye Dev.app`; a plain `cargo build` leaves it at
-   `target/debug/keebye`.
-3. Register it with your agent.
+Give the tool long enough for a reply. For example, to allow a ten-minute
+question and 20 seconds of overhead, add `tool_timeout_sec = 620` to the
+existing `[mcp_servers.keebye]` section of `~/.codex/config.toml`. Leave the
+executable and arguments created by registration in place.
 
-### Claude Code
+### Local compatibility checks
 
-```bash
-claude mcp add --transport stdio --scope user keebye -- /Applications/Keebye.app/Contents/MacOS/keebye mcp
-```
-
-Everything after `--` is the command Claude Code runs. `--scope user` makes the
-tool available in every project; leave it out to add it to the current project
-only. Check it with `claude mcp list`, or `/mcp` inside a session.
-
-The same thing as a project file (`.mcp.json` at the project root):
-
-```json
-{
-  "mcpServers": {
-    "keebye": {
-      "command": "/Applications/Keebye.app/Contents/MacOS/keebye",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-Claude Code's own limit on a tool call is far longer than the ten minutes a
-question can wait, so no timeout setting is needed.
-
-### Codex
-
-```bash
-codex mcp add keebye -- /Applications/Keebye.app/Contents/MacOS/keebye mcp
-```
-
-Codex stops a tool call after 60 seconds unless told otherwise, which is
-shorter than the default two-minute wait for an answer. Raise it in
-`~/.codex/config.toml`:
-
-```toml
-[mcp_servers.keebye]
-command = "/Applications/Keebye.app/Contents/MacOS/keebye"
-args = ["mcp"]
-tool_timeout_sec = 620
-```
-
-Check it with `codex mcp list`, or `/mcp` inside the terminal UI.
-
-### Other agents
-
-Anything that can start a stdio MCP server works: the command is the Keebye
-binary, the only argument is `mcp`. Give tool calls at least as long as the
-`timeout_seconds` you intend to use.
-
-### What was checked, and what was not
-
-Checked against the vendors' documentation on 2026-11-23: the
-`claude mcp add [options] <name> -- <command> [args...]` form, `--transport`,
-`--scope`, `.mcp.json`, `claude mcp list`; the `codex mcp add <name> --
-<command>` form, the `[mcp_servers.<name>]` table with `command` / `args`,
-`tool_timeout_sec` (seconds, default 60), `codex mcp list`.
-
-Not verified: neither command was run against a real Claude Code or Codex
-install, the binary's name inside a released bundle (hence the `ls`), and
-whether those clients open with the `initialize` handshake or with the
-stateless revision. The bridge serves both.
+On macOS, disposable offline profiles registered and listed the Keebye
+binary with Claude Code and two Codex CLI builds. All preserved a path
+with spaces, an apostrophe and non-ASCII characters. Claude Code reported a
+connected server. Separate protocol tests exercised initialization, tool
+discovery and the error returned when no app is listening. These checks
+used no provider credentials.
 
 ## Protocol
 
@@ -203,8 +164,8 @@ is `-32700`, an unknown method `-32601`, an unknown tool `-32602`, a batch
 - Refused while secure input is active, and an answer is not delivered while a
   password field has focus: the same rule dictation follows.
 - The answer goes only to the request that asked. A late answer to a question
-  that has ended is never pasted and never given to a later question; it is
-  kept in history when history is on.
+  that has ended cannot be pasted or reused for a different question.
+  Unapproved translations are discarded with the question.
 - Neither the question nor the answer is logged.
 
 ### A discovery file left behind
