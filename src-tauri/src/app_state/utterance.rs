@@ -155,20 +155,18 @@ impl Utterance {
             }
             (list, commands.then(|| s.hotkey_enum()))
         };
-        #[cfg(target_os = "windows")]
-        let _ = key;
         #[cfg(target_os = "macos")]
         if self.pane.borrow().is_none() {
             self.pending.set(terminal::Pending::start(list, key));
         }
         if let Some(pinned) = self.pane.borrow_mut().as_mut() {
-            pinned.read(list);
+            pinned.read(list, key.is_some());
         }
     }
 
     pub fn terminal(&self, grace: Duration) -> (Option<terminal::Reading>, Option<Target>) {
         if let Some(pinned) = self.pane.borrow_mut().as_mut() {
-            return (pinned.finish(grace), None);
+            return pinned.finish(grace);
         }
         #[cfg(target_os = "macos")]
         if let Some((reading, guard)) = self.pending.take().and_then(|p| p.finish(grace)) {
@@ -265,8 +263,10 @@ mod tests {
         let u = Utterance::default();
         assert!(u.terminal(Duration::ZERO).0.is_none());
         u.pin_pane(&Fake::at(pane("a", "claude")));
-        u.pane.borrow_mut().as_mut().unwrap().read(false);
-        assert!(u.terminal(Duration::ZERO).0.is_some());
+        u.pane.borrow_mut().as_mut().unwrap().read(false, true);
+        let (reading, command) = u.terminal(Duration::ZERO);
+        assert!(reading.is_some());
+        assert_eq!(command, Some(Target::Agent));
         assert_eq!(u.take_pane(), Some(pane("a", "claude")));
     }
 

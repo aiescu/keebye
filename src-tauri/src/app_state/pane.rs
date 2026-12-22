@@ -12,18 +12,21 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use keebye_core::devtext::{target_for, Context};
+use keebye_core::devtext::{target_for, Context, Target};
 use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan, Stop};
-use tauri::{AppHandle, Emitter};
+use keebye_core::voice_command::{Key, VoiceCommand};
+use tauri::{AppHandle, Emitter, Manager};
 
-use super::{AppInjector, CapturePermit, ReasonPayload};
-use crate::factory_terminals::{self, Pane};
+use super::{lock_settings, AppInjector, CapturePermit, ReasonPayload};
+use crate::factory_terminals::{self, Pane, PaneKey};
 use crate::focus;
 use crate::injector::InjectionOutcome;
 use crate::terminal::{self, Foreground, Place, Reading};
 
-/// History "target" for words that went to a pane.
+/// History "target" for words and commands that went to a pane.
 pub(super) const HISTORY_TARGET: &str = "Keebye terminal";
+
+const NO_KEY: &str = "This terminal, its program or your access changed. No key was pressed.";
 
 /// What dictation needs of the terminals window. The tests bring their own.
 pub(super) trait Terminals {
@@ -32,6 +35,7 @@ pub(super) trait Terminals {
     /// Whether what is typed into `pane` now can be a password.
     fn secret(&self, pane: &Pane) -> bool;
     fn type_words(&self, pane: &Pane, text: &str) -> bool;
+    fn press(&self, pane: &Pane, key: PaneKey) -> bool;
 }
 
 impl Terminals for AppHandle {
@@ -50,12 +54,17 @@ impl Terminals for AppHandle {
     fn type_words(&self, pane: &Pane, text: &str) -> bool {
         factory_terminals::type_words(self, pane, text)
     }
+
+    fn press(&self, pane: &Pane, key: PaneKey) -> bool {
+        factory_terminals::press(self, pane, key)
+    }
 }
 
 /// The pane one recording belongs to.
 pub(super) struct Pinned {
     pub(super) pane: Pane,
     reading: Option<mpsc::Receiver<Reading>>,
+    commands: bool,
 }
 
 impl Pinned {
@@ -63,11 +72,12 @@ impl Pinned {
         Self {
             pane,
             reading: None,
+            commands: false,
         }
     }
 
     /// Look up the project's names and files while the user speaks.
-    pub(super) fn read(&mut self, list_files: bool) {
+    pub(super) fn read(&mut self, list_files: bool, commands: bool) {
         let at = Foreground {
             process: self.pane.process.clone(),
             cwd: self.pane.cwd.clone(),
@@ -78,19 +88,25 @@ impl Pinned {
             .name("keebye-terminal".into())
             .spawn(move || tx.send(terminal::reading(at, list_files)));
         self.reading = Some(rx);
+        self.commands = commands;
     }
 
-    /// What shapes the words. A lookup that takes longer than `grace` costs the
-    /// file names only: which program runs here is known since the start.
-    pub(super) fn finish(&mut self, grace: Duration) -> Option<Reading> {
-        let found = self.reading.take()?.recv_timeout(grace);
-        Some(found.unwrap_or_else(|_| Reading {
+    /// What shapes the words, and what a spoken command would go to. A lookup
+    /// that takes longer than `grace` costs the file names only: which program
+    /// runs here is known since the start.
+    pub(super) fn finish(&mut self, grace: Duration) -> (Option<Reading>, Option<Target>) {
+        let Some(reading) = self.reading.take() else {
+            return (None, None);
+        };
+        let target = target_for(&self.pane.process);
+        let reading = reading.recv_timeout(grace).unwrap_or_else(|_| Reading {
             context: Context {
-                target: target_for(&self.pane.process),
+                target,
                 files: Vec::new(),
             },
             place: Place::default(),
-        }))
+        });
+        (Some(reading), self.commands.then_some(target))
     }
 }
 
@@ -140,6 +156,26 @@ pub(super) fn insert(
     })
 }
 
+/// Press the key of a spoken command in the pinned pane, if it still has the
+/// keyboard and runs the program the command was meant for.
+pub(super) fn press(
+    to: &impl Terminals,
+    pinned: &Pane,
+    key: Key,
+    allowed: impl FnOnce() -> bool,
+) -> bool {
+    let key = match key {
+        Key::Return => PaneKey::Return,
+        Key::Escape => PaneKey::Escape,
+    };
+    allowed()
+        && to
+            .focused()
+            .is_some_and(|now| now.id == pinned.id && now.process == pinned.process)
+        && !to.secret(pinned)
+        && to.press(pinned, key)
+}
+
 impl AppInjector {
     /// [`insert`] for this recording, with the target for History.
     pub(super) fn type_in_pane(
@@ -153,6 +189,31 @@ impl AppInjector {
             self.refuse(reason);
         })?;
         Some((outcome, Some(HISTORY_TARGET.into())))
+    }
+
+    /// [`press`], as long as the same account may still use voice commands.
+    pub(super) fn press_in_pane(
+        &self,
+        pinned: &Pane,
+        command: VoiceCommand,
+        recording: CapturePermit,
+        translated: bool,
+    ) -> InjectionOutcome {
+        let pressed = press(&self.app, pinned, command.key, || {
+            let auth = self.app.state::<crate::auth::AuthState>();
+            // Not held while the terminals window is asked.
+            let switched_on = lock_settings(&self.settings).voice_commands;
+            !translated
+                && switched_on
+                && recording.active(&self.app)
+                && auth.capabilities().agent_tools
+                && auth.task_session_epoch() == Some(recording.account)
+        });
+        if pressed {
+            return InjectionOutcome::Inserted;
+        }
+        self.refuse(NO_KEY.into());
+        InjectionOutcome::Refused
     }
 
     fn refuse(&self, reason: String) {
@@ -186,6 +247,9 @@ pub(super) mod tests {
         }
         fn type_words(&self, pane: &Pane, text: &str) -> bool {
             self.note(format!("{}: {text}", pane.id))
+        }
+        fn press(&self, pane: &Pane, key: PaneKey) -> bool {
+            self.note(format!("{}: [{key:?}]", pane.id))
         }
     }
 
@@ -303,25 +367,63 @@ pub(super) mod tests {
         assert!(to.got.borrow().is_empty());
     }
 
+    #[test]
+    fn a_command_presses_its_key_in_the_program_it_was_meant_for() {
+        let to = Fake::at(pane("a", "claude"));
+        // Changing folders does not make it another program.
+        let mut pinned = pane("a", "claude");
+        pinned.cwd = "/elsewhere".into();
+        assert!(press(&to, &pinned, Key::Return, || true));
+        assert!(press(&to, &pinned, Key::Escape, || true));
+        assert_eq!(*to.got.borrow(), ["a: [Return]", "a: [Escape]"]);
+    }
+
+    #[test]
+    fn a_command_presses_nothing_once_anything_changed() {
+        let pinned = pane("a", "claude");
+        for now in [
+            // Claude Code has quit: Return would run what the shell holds.
+            Some(pane("a", "zsh")),
+            Some(pane("b", "claude")),
+            None,
+        ] {
+            let to = Fake::default();
+            to.focused.replace(now);
+            assert!(!press(&to, &pinned, Key::Return, || true));
+            assert!(to.got.borrow().is_empty());
+        }
+        let to = Fake::at(pinned.clone());
+        assert!(!press(&to, &pinned, Key::Return, || false));
+        to.secret.replace(vec!["a"]);
+        assert!(!press(&to, &pinned, Key::Return, || true));
+        assert!(to.got.borrow().is_empty());
+        to.secret.take();
+        to.deaf.set(true);
+        assert!(!press(&to, &pinned, Key::Return, || true));
+    }
+
     /// What a pane running `process` makes of the words.
-    fn shaped(process: &str) -> (String, bool) {
+    fn shaped(process: &str) -> (String, bool, Option<Target>) {
         let mut pinned = Pinned::new(pane("a", process));
-        pinned.read(true);
-        let reading = pinned.finish(Duration::from_secs(20));
+        pinned.read(true, true);
+        let (reading, target) = pinned.finish(Duration::from_secs(20));
         let context = reading.expect("a pane is always read").context;
-        devtext::apply("Git push dash dash force.", &context)
+        let (text, prose) = devtext::apply("Git push dash dash force.", &context);
+        (text, prose, target)
     }
 
     #[test]
     fn a_shell_gets_commands_and_an_agent_gets_sentences() {
         for shell in ["zsh", "-zsh", "bash", "fish", "powershell", "pwsh", "cmd"] {
-            let command = ("git push --force".to_string(), false);
+            let command = ("git push --force".to_string(), false, Some(Target::Shell));
             assert_eq!(shaped(shell), command, "{shell}");
         }
         let said = "Git push dash dash force.".to_string();
-        for other in ["claude", "codex", "vim"] {
-            assert_eq!(shaped(other), (said.clone(), true), "{other}");
+        for agent in ["claude", "codex"] {
+            let sentence = (said.clone(), true, Some(Target::Agent));
+            assert_eq!(shaped(agent), sentence, "{agent}");
         }
+        assert_eq!(shaped("vim"), (said, true, Some(Target::Other)));
     }
 
     #[test]
@@ -329,17 +431,23 @@ pub(super) mod tests {
         let (_never_answers, reading) = mpsc::channel();
         let mut pinned = Pinned {
             reading: Some(reading),
+            commands: true,
             pane: pane("a", "zsh"),
         };
-        let reading = pinned.finish(Duration::ZERO);
+        let (reading, target) = pinned.finish(Duration::ZERO);
         let context = reading.expect("known without the lookup").context;
-        assert_eq!(context.target, devtext::Target::Shell);
-        assert!(context.files.is_empty());
+        assert_eq!((context.target, context.files.len()), (Target::Shell, 0));
+        assert_eq!(target, Some(Target::Shell));
     }
 
     #[test]
     fn with_the_switches_off_a_pane_gets_plain_words() {
         let mut pinned = Pinned::new(pane("a", "zsh"));
-        assert!(pinned.finish(Duration::ZERO).is_none());
+        let (reading, target) = pinned.finish(Duration::ZERO);
+        assert!(reading.is_none() && target.is_none());
+        // Terminal mode without voice commands.
+        pinned.read(true, false);
+        let (reading, target) = pinned.finish(Duration::from_secs(20));
+        assert!(reading.is_some() && target.is_none());
     }
 }

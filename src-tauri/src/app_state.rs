@@ -883,18 +883,23 @@ impl Injector for AppInjector {
     ) {
         #[cfg(target_os = "macos")]
         let permit = self.utterance.take_command();
+        let pane = self.utterance.take_pane();
         let Some((recording, source)) = self.source() else {
             return;
         };
-        let initial_focus = focus::focus_info();
+        let initial_focus = match &pane {
+            Some(pane) => pane::focus_info(&self.app, pane),
+            None => focus::focus_info(),
+        };
         let plan = plan_injection(&initial_focus, command.word);
-        let outcome = match plan {
-            InjectPlan::Skip => InjectionOutcome::Skipped,
-            InjectPlan::Refuse { reason } => {
+        let outcome = match (plan, pane) {
+            (InjectPlan::Skip, _) => InjectionOutcome::Skipped,
+            (InjectPlan::Refuse { reason }, _) => {
                 let _ = self.app.emit("inject-refused", ReasonPayload { reason });
                 InjectionOutcome::Refused
             }
-            InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {
+            (_, Some(pane)) => self.press_in_pane(&pane, command, recording, source.translated),
+            (InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. }, None) => {
                 #[cfg(target_os = "macos")]
                 let sent = crate::paste_key::press_key_checked(command.key, || {
                     let (account, guard) = permit?;
