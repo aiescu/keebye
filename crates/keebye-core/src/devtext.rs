@@ -731,6 +731,62 @@ fn word_ends(rest: &[String]) -> bool {
     }
 }
 
+/// One-letter options said as one word, "dash it" or "dash lah": never the
+/// rest of a name or of a long option.
+const OPTION_LETTERS: &[&str] = &[
+    "it", "ti", "rf", "la", "am", "lah", "alh", "lha", "ltr", "lart", "avz", "avzh", "avzp", "xzf",
+    "xvf", "czf", "cvf", "xzvf", "czvf", "rni", "rin", "fssl", "itd", "dit", "vvv", "tulpn",
+];
+
+fn option_letters(word: &str) -> bool {
+    word.len() == 1 || OPTION_LETTERS.contains(&word)
+}
+
+/// Whether `word` is an option `command` writes out after a single dash:
+/// "find src dash name", "go test dash run".
+fn word_option(command: &str, word: &str) -> bool {
+    match command {
+        "find" => matches!(
+            word,
+            "name"
+                | "iname"
+                | "path"
+                | "type"
+                | "size"
+                | "mtime"
+                | "mmin"
+                | "newer"
+                | "user"
+                | "perm"
+                | "empty"
+                | "not"
+                | "maxdepth"
+                | "mindepth"
+                | "exec"
+                | "delete"
+                | "print"
+                | "prune"
+        ),
+        "go" => matches!(
+            word,
+            "run" | "race" | "count" | "bench" | "cover" | "timeout" | "tags" | "short"
+        ),
+        _ => false,
+    }
+}
+
+/// Whether a dash said right after `option` is a hyphen inside it, as in
+/// "dash dash no dash verify". Otherwise `next` starts another option, as in
+/// "dash a dash m".
+fn joins_option(option: &str, next: &str) -> bool {
+    if option.contains('=') {
+        return !option_letters(next);
+    }
+    // "-only-testing" is a long option with one dash.
+    let long = option.len() > 2 && option.starts_with("--") || matches!(option, "-only" | "-skip");
+    long && !option_letters(next) && number(next).is_none()
+}
+
 /// Commands followed by a path. Later in a line any other word before a slash
 /// can be a folder: "and and scripts slash run dot sh".
 const PATH_COMMANDS: &[&str] = &[
@@ -814,6 +870,12 @@ pub fn spoken_shell(text: &str) -> String {
             true => 2,
             false => usize::from(w == "dashdash"),
         };
+        // What a dash here comes before: the letter in "dash capital c".
+        let after_dash = match next.as_deref() {
+            Some("capital") => lower.get(i + 2),
+            _ => lower.get(i + 1),
+        }
+        .map_or("", String::as_str);
         let (original, literal) = raw[i];
         let (symbol, used, glue): (String, usize, Glue) = if literal || (in_quote && w != "unquote")
         {
@@ -833,20 +895,24 @@ pub fn spoken_shell(text: &str) -> String {
                 dashes,
                 if alone { Glue::None } else { Glue::Next },
             )
-        } else if misheard_dash(&w) && out.last().is_some_and(|t| t.starts_with('-')) && !glue_next
+        } else if (w == "dash" || w == "minus" || misheard_dash(&w))
+            && out.last().is_some_and(|t| t.starts_with('-'))
+            && !glue_next
         {
-            // "force dez with dez lease": inside a flag, a misheard dash
-            // is a hyphen. Anywhere else it is the word it sounds like.
-            ("-".into(), 1, Glue::Both)
+            // "force dez with dez lease": next to a flag, a misheard dash is
+            // one too. Anywhere else it is the word it sounds like.
+            let joined = joins_option(&out[out.len() - 1], after_dash);
+            ("-".into(), 1, if joined { Glue::Both } else { Glue::Next })
         } else if w == "dash" || w == "minus" {
-            let in_flag = out.last().is_some_and(|t| t.starts_with('-')) && !glue_next;
             let short = next
                 .as_deref()
-                .is_some_and(|n| n.len() <= 2 || number(n).is_some());
+                .is_some_and(|n| n.len() <= 2 || number(n).is_some())
+                || option_letters(after_dash)
+                || word_option(out.get(command).map_or("", String::as_str), after_dash);
             let after_word = out
                 .last()
                 .is_some_and(|t| t.chars().all(|c| c.is_alphanumeric()));
-            if in_flag || (after_word && !short && out.len() > 1) {
+            if after_word && !short && out.len() > 1 {
                 ("-".into(), 1, Glue::Both)
             } else {
                 ("-".into(), 1, Glue::Next)
@@ -1414,6 +1480,72 @@ mod tests {
             // The same words can still be the rest of a name.
             ("cat style dot less", "cat style.less"),
             ("rm star dot log and and ls", "rm *.log && ls"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn options_said_one_after_another_stay_apart() {
+        for (spoken, command) in [
+            (
+                "git commit dash a dash m quote fix the login unquote",
+                "git commit -a -m \"fix the login\"",
+            ),
+            (
+                "docker run dash d dash p 80 colon 80 nginx",
+                "docker run -d -p 80:80 nginx",
+            ),
+            ("ls dash l dash a", "ls -l -a"),
+            ("rm dash r dash f build", "rm -r -f build"),
+            (
+                "git log dash dash oneline dash n 5",
+                "git log --oneline -n 5",
+            ),
+            (
+                "git log dash dash oneline dash ten",
+                "git log --oneline -10",
+            ),
+            (
+                "docker run dash it dash dash rm dash p 8080 colon 80 name colon 1 dot 2",
+                "docker run -it --rm -p 8080:80 name:1.2",
+            ),
+            (
+                "docker run dash dash rm dash it ubuntu",
+                "docker run --rm -it ubuntu",
+            ),
+            (
+                "docker run dash dash name equals web dash p 80 colon 80 nginx",
+                "docker run --name=web -p 80:80 nginx",
+            ),
+            (
+                "find dot dash type f dash name notes",
+                "find . -type f -name notes",
+            ),
+            ("find dot dash empty dash delete", "find . -empty -delete"),
+            ("npm run build dash dash dash p", "npm run build -- -p"),
+            // The hyphens inside one option stay hyphens.
+            (
+                "git commit dash dash no dash verify",
+                "git commit --no-verify",
+            ),
+            (
+                "git merge dash dash no dash ff main",
+                "git merge --no-ff main",
+            ),
+            (
+                "git push dash dash set dash upstream dash to origin",
+                "git push --set-upstream-to origin",
+            ),
+            (
+                "git log dash dash since equals 2024 dash 12 dash 01",
+                "git log --since=2024-12-01",
+            ),
+            ("run dash dash name equals my dash app", "run --name=my-app"),
+            (
+                "xcodebuild dash only dash testing",
+                "xcodebuild -only-testing",
+            ),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
