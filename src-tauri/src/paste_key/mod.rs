@@ -41,6 +41,8 @@ pub use macos::{press_cmd_v, press_key, type_text};
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{press_cmd_v, press_key, type_text};
+#[cfg(target_os = "windows")]
+pub(crate) use windows::press_mask_key;
 
 // Windows sends keys to whatever has the focus, so there is no process to name.
 #[cfg(target_os = "windows")]

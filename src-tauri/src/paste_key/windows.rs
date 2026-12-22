@@ -43,6 +43,14 @@ pub fn press_key(key: keebye_core::voice_command::Key) -> Result<(), PasteError>
     Ok(())
 }
 
+/// Press a key that no keyboard has, so that an Alt held right now counts as
+/// part of a shortcut. AutoHotkey uses the same key for this.
+pub(crate) fn press_mask_key() {
+    if let Ok(mut enigo) = Enigo::new(&Settings::default()) {
+        let _ = enigo.key(Key::Other(0xE8), Direction::Click);
+    }
+}
+
 /// Type `text` directly via `enigo` (SendInput Unicode), no clipboard involved —
 /// the Windows counterpart of the macOS Unicode-injection path. Reaches targets
 /// that drop a Ctrl-V paste.

@@ -134,6 +134,9 @@ struct HookState {
     /// Windows must see all of a press or none of it. Half of one leaves the
     /// key stuck down, and a lone tap opens the Start menu or a menu bar.
     held: Held,
+    /// Keebye kept a key that was pressed with Alt held. Windows saw only the
+    /// Alt, so the hook has to show it another key (see [`keyboard_hook_proc`]).
+    mask_alt: bool,
     anchor: Instant,
     hook: HHOOK,
     timer: CapTimer,
@@ -209,17 +212,18 @@ impl HookState {
                 // The hook runs before asynchronous state is updated for this
                 // terminal key. Modifier events have already been delivered.
                 custom.set_trigger((self.trigger)());
+                let modifiers = Modifiers {
+                    ctrl: held(0xA2) || held(0xA3),
+                    alt: held(0xA4) || held(0xA5),
+                    shift: held(0xA0) || held(0xA1),
+                    meta: held(0x5B) || held(0x5C),
+                };
                 let mut refused = false;
                 let owned = custom.key_event(
                     KeyEvent {
                         down: is_down,
                         repeat: false,
-                        modifiers: Modifiers {
-                            ctrl: held(0xA2) || held(0xA3),
-                            alt: held(0xA4) || held(0xA5),
-                            shift: held(0xA0) || held(0xA1),
-                            meta: held(0x5B) || held(0x5C),
-                        },
+                        modifiers,
                         alt_graph: held(0xA5),
                         now_ms: self.anchor.elapsed().as_millis() as u64,
                     },
@@ -233,12 +237,14 @@ impl HookState {
                         accepted
                     },
                 );
-                // The chord machine hands a refused start to the app in front,
-                // which would run its own shortcut for it. Keep it here.
-                if refused {
-                    self.held = Held::Owned;
+                if is_down && self.held == Held::Up {
+                    // The chord machine hands a refused start to the app in
+                    // front, which would run its own shortcut for it. Keep it.
+                    let ours = owned || refused;
+                    self.held = if ours { Held::Owned } else { Held::Passed };
+                    self.mask_alt = ours && modifiers.alt;
                 }
-                let swallowed = owned || self.held == Held::Owned;
+                let swallowed = self.held == Held::Owned;
                 if is_up {
                     self.held = Held::Up;
                 }
@@ -280,6 +286,7 @@ impl HookState {
                 }
                 // Keebye's from here on, even if the start is refused.
                 self.held = Held::Owned;
+                self.mask_alt = modifiers.option;
                 let now = self.now_ms();
                 let cmd = self
                     .machine
@@ -572,6 +579,7 @@ unsafe fn install_hook(
             } else {
                 Held::Up
             },
+            mask_alt: false,
             anchor: Instant::now(),
             hook,
             timer: CapTimer::new(),
@@ -615,10 +623,19 @@ unsafe fn run_message_loop() {
 /// a gesture; otherwise passes them on via `CallNextHookEx`.
 unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
-        let swallow = HOOK_STATE.with(|cell| match cell.borrow_mut().as_mut() {
-            Some(state) => state.handle_key(wparam, lparam),
-            None => false,
+        let (swallow, mask_alt) = HOOK_STATE.with(|cell| match cell.borrow_mut().as_mut() {
+            Some(state) => (
+                state.handle_key(wparam, lparam),
+                std::mem::take(&mut state.mask_alt),
+            ),
+            None => (false, false),
         });
+        // A lone Alt tap moves the app in front to its menu bar, and the text
+        // would go there. Alt is still down here. Sending a key runs this
+        // procedure again before it returns, so the state is free by now.
+        if mask_alt {
+            crate::paste_key::press_mask_key();
+        }
         if swallow {
             return LRESULT(1);
         }
@@ -661,6 +678,7 @@ mod tests {
                 custom: None,
                 target_scan: 0,
                 held: Held::Up,
+                mask_alt: false,
                 anchor: Instant::now(),
                 hook: HHOOK::default(),
                 timer: CapTimer::new(),
@@ -801,6 +819,67 @@ mod tests {
             assert!(hook.process_key(WM_KEYDOWN, &event, held));
             assert_eq!(admission.state(), "recording");
         }
+    }
+
+    #[test]
+    fn a_shortcut_with_left_alt_never_leaves_windows_a_lone_alt_tap() {
+        use keebye_core::custom_hotkey::{Chord, KeyCode};
+        let chord = Chord {
+            code: KeyCode::parse("KeyK").unwrap(),
+            modifiers: Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        };
+        let letter = KBDLLHOOKSTRUCT {
+            vkCode: u32::from(b'K'),
+            scanCode: u32::from(chord.code.windows_scan_code()),
+            ..Default::default()
+        };
+        let alt = |vk| vk == u32::from(VK_LMENU.0);
+        for trigger in [Trigger::Hold, Trigger::Tap] {
+            let (mut hook, admission) = wired(HotKey::Custom(chord), trigger);
+            hook.custom = Some(ChordMachine::new(chord, false));
+            hook.target_scan = letter.scanCode;
+            // The press that starts, one that stops or comes too early, and
+            // one after dictation was switched off, which the app gets whole.
+            for kept in [true, true, false] {
+                if !kept {
+                    hook.armed = Box::new(|_| false);
+                }
+                assert_eq!(hook.process_key(WM_SYSKEYDOWN, &letter, alt), kept);
+                assert_eq!(std::mem::take(&mut hook.mask_alt), kept, "{trigger:?}");
+                assert_eq!(hook.process_key(WM_SYSKEYDOWN, &letter, alt), kept);
+                assert!(!hook.mask_alt, "once, not on every repeat");
+                if trigger == Trigger::Hold {
+                    thread::sleep(std::time::Duration::from_millis(450));
+                }
+                assert_eq!(hook.process_key(WM_SYSKEYUP, &letter, alt), kept);
+                assert!(!hook.mask_alt);
+            }
+            assert_eq!(admission.state(), "transcribing");
+        }
+    }
+
+    #[test]
+    fn a_draft_with_left_alt_is_masked_and_other_presses_are_not() {
+        for (held, masked) in [
+            (vec![VK_LMENU.0], true),
+            (vec![VK_RSHIFT.0], false),
+            (vec![], false),
+        ] {
+            let (mut hook, admission) = wired(HotKey::Fn, Trigger::Hold);
+            assert!(press(&mut hook, WM_KEYDOWN, &held));
+            assert_eq!(std::mem::take(&mut hook.mask_alt), masked, "{held:x?}");
+            assert!(press(&mut hook, WM_KEYDOWN, &held));
+            assert!(press(&mut hook, WM_KEYUP, &held));
+            assert!(!hook.mask_alt);
+            assert_eq!(admission.state(), "recording");
+        }
+        // Left Alt as the dictation key is swallowed whole.
+        let (mut hook, _) = wired(HotKey::LeftOption, Trigger::Hold);
+        assert!(press(&mut hook, WM_SYSKEYDOWN, &[VK_LMENU.0]));
+        assert!(!hook.mask_alt);
     }
 
     #[test]
