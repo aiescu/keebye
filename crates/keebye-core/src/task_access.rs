@@ -571,9 +571,11 @@ fn is_no(part: &[&str], i: usize) -> bool {
 /// Whether the words after a "don't" keep the agent from any change, and not
 /// only from changing the tests.
 fn forbids(before: &[&str], rest: &[&str]) -> bool {
-    // "Remove it. Actually, please don't."
+    // "Remove it. Actually, please don't.", "... please do not."
     if rest.is_empty() {
-        return before.iter().all(|word| has("actually no please so", word));
+        return before
+            .iter()
+            .all(|word| has("actually do no please so", word));
     }
     rest.iter().enumerate().any(|(i, word)| {
         let object = &rest[i + 1..];
@@ -683,6 +685,8 @@ mod tests {
                 "As a thought experiment, remove the cache and tell me what breaks.",
                 "Rename the helper tomorrow.",
                 "Remove the old parser. Actually, please don't.",
+                "Remove the old parser. Actually, please do not.",
+                "What is wrong with the login test? Do not, under any circumstances, fix it.",
                 "Change the headline, but only after I've asked my partner, so not right now.",
                 "Rename the button. No, forget it.",
                 "Delete the old folder. Scratch that, just list what is in it.",
