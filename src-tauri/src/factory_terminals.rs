@@ -14,6 +14,13 @@ use tauri::AppHandle;
 use crate::local_agents::picker::ProjectOption;
 use crate::windows::TERMINALS as WINDOW;
 
+mod output;
+mod pty;
+mod tree;
+
+/// How many terminals can be open side by side.
+const MAX_TERMINALS: usize = 9;
+
 const WRONG_WINDOW: &str = "Terminals can only be used from their own window";
 const LATER: &str = "Terminals are not ready yet.";
 

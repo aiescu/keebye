@@ -1,0 +1,348 @@
+//! Real programs in real terminals: small shell scripts, never an agent.
+use super::*;
+use crate::terminal::started;
+use std::sync::Condvar;
+
+/// Generous: the test computer may be busy with other work.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct Told {
+    pieces: Vec<(u64, String)>,
+    end: Option<Option<i32>>,
+}
+
+/// Writes down what a terminal tells.
+#[derive(Default)]
+struct Notes {
+    told: Mutex<Told>,
+    news: Condvar,
+}
+
+impl Watch for Notes {
+    fn output(&self, seq: u64, text: &str) {
+        let mut told = lock(&self.told);
+        assert!(told.end.is_none(), "output after the end");
+        told.pieces.push((seq, text.to_owned()));
+        self.news.notify_all();
+    }
+
+    fn ended(&self, code: Option<i32>) {
+        assert!(lock(&self.told).end.replace(code).is_none(), "ended twice");
+        self.news.notify_all();
+    }
+}
+
+impl Notes {
+    fn until<T>(&self, what: &str, look: impl Fn(&Told) -> Option<T>) -> T {
+        let deadline = Instant::now() + PATIENCE;
+        let mut told = lock(&self.told);
+        loop {
+            if let Some(found) = look(&told) {
+                return found;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "no {what}; got {:?}", text_of(&told));
+            told = self.news.wait_timeout(told, left).unwrap().0;
+        }
+    }
+
+    fn until_text(&self, needle: &str) -> String {
+        self.until(needle, |told| {
+            Some(text_of(told)).filter(|text| text.contains(needle))
+        })
+    }
+
+    fn until_end(&self) -> Option<i32> {
+        self.until("end", |told| told.end)
+    }
+
+    fn text(&self) -> String {
+        text_of(&lock(&self.told))
+    }
+}
+
+fn text_of(told: &Told) -> String {
+    told.pieces.iter().map(|(_, text)| text.as_str()).collect()
+}
+
+fn script(code: &str) -> CommandBuilder {
+    let mut command = CommandBuilder::new("/bin/sh");
+    command.args(["-c", code]);
+    command.cwd(std::env::temp_dir());
+    command
+}
+
+fn run(code: &str) -> (Arc<Pty>, Arc<Notes>) {
+    let notes = Arc::new(Notes::default());
+    let pty = Pty::start(script(code), size(80, 24), 0, notes.clone()).unwrap();
+    (pty, notes)
+}
+
+/// The number a script printed after `name`, followed by a dot.
+fn number(text: &str, name: &str) -> i32 {
+    let rest = text.split(name).nth(1).unwrap();
+    rest.split('.').next().unwrap().trim().parse().unwrap()
+}
+
+fn gone_soon(pid: i32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if started(pid).is_none() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+#[test]
+fn output_comes_in_order_and_the_exit_code_after_it() {
+    let (pty, notes) = run("echo one; echo two; exit 3");
+    assert_eq!(notes.until_end(), Some(3));
+    assert_eq!(notes.text(), "one\r\ntwo\r\n");
+    let told = lock(&notes.told);
+    let numbers: Vec<u64> = told.pieces.iter().map(|(seq, _)| *seq).collect();
+    assert_eq!(numbers, (1..=numbers.len() as u64).collect::<Vec<_>>());
+    assert_eq!(
+        pty.attach(),
+        (numbers.len() as u64, "one\r\ntwo\r\n".into())
+    );
+}
+
+#[test]
+fn exit_codes_are_the_programs_own_and_a_signal_has_none() {
+    for (code, expected) in [
+        ("exit 0", Some(0)),
+        ("exit 255", Some(255)),
+        ("kill -KILL $$", None),
+    ] {
+        assert_eq!(run(code).1.until_end(), expected, "{code}");
+    }
+}
+
+#[test]
+fn a_program_that_is_missing_is_reported_without_its_command_line() {
+    let mut command = CommandBuilder::new("/nowhere/private-name");
+    command.cwd(std::env::temp_dir());
+    let problem = Pty::start(command, size(80, 24), 0, Arc::new(Notes::default()));
+    assert_eq!(problem.err(), Some(NOT_STARTED));
+}
+
+#[test]
+fn numbers_go_on_after_a_restart() {
+    let notes = Arc::new(Notes::default());
+    let pty = Pty::start(script("echo again"), size(80, 24), 41, notes.clone()).unwrap();
+    notes.until_end();
+    assert_eq!(lock(&notes.told).pieces[0].0, 42);
+    assert!(pty.attach().0 >= 42);
+}
+
+#[test]
+fn five_thousand_keys_arrive_in_the_order_they_were_typed() {
+    let keys: Vec<String> = (0..5000).map(|n| format!("{n},")).collect();
+    let truth = keys.concat();
+    let (pty, notes) = run(&format!(
+        "stty raw -echo; printf ready:; head -c {}",
+        truth.len()
+    ));
+    notes.until_text("ready:");
+    for key in keys {
+        pty.write(key.into_bytes()).unwrap();
+    }
+    assert_eq!(notes.until_end(), Some(0));
+    assert_eq!(notes.text(), format!("ready:{truth}"));
+}
+
+#[test]
+fn a_character_printed_in_two_halves_is_shown_whole() {
+    let (_pty, notes) = run(r"printf 'a\342\202'; sleep 0.2; printf '\254b\360\237'");
+    notes.until_end();
+    assert_eq!(notes.text(), "a€b\u{fffd}");
+}
+
+#[test]
+fn a_return_is_not_part_of_the_text_before_it() {
+    // `dd` shows what a single read returns.
+    let (pty, notes) =
+        run("stty raw -echo; printf ready:; dd bs=100 count=1 2>/dev/null; printf :; dd bs=100 count=1 2>/dev/null | od -An -c");
+    notes.until_text("ready:");
+    pty.write_and_return(b"hello".to_vec()).unwrap();
+    notes.until_end();
+    assert!(
+        notes.text().starts_with("ready:hello:"),
+        "{:?}",
+        notes.text()
+    );
+    assert!(notes.text().contains("\\r"));
+}
+
+#[test]
+fn a_program_learns_the_size_and_the_latest_one_wins() {
+    let (pty, notes) = run("stty size; trap 'stty size' WINCH; while :; do sleep 0.05; done");
+    notes.until_text("24 80");
+    pty.want_size(size(90, 30));
+    pty.want_size(size(5000, 1));
+    pty.apply_size();
+    notes.until_text("2 1000");
+    assert!(!notes.text().contains("30 90"));
+    pty.stop();
+    // Afterwards it is ignored.
+    notes.until_end();
+    pty.apply_size();
+}
+
+fn resident_bytes() -> u64 {
+    // SAFETY: the call fills at most `size` bytes of the plain structure.
+    unsafe {
+        let mut info: libc::proc_taskinfo = std::mem::zeroed();
+        let size = size_of::<libc::proc_taskinfo>() as i32;
+        let target = (&mut info as *mut libc::proc_taskinfo).cast();
+        let pid = std::process::id() as i32;
+        assert_eq!(
+            libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, target, size),
+            size
+        );
+        info.pti_resident_size
+    }
+}
+
+/// A piece can grow by one read past its limit.
+const PIECE_LIMIT: usize = super::super::output::PIECE_BYTES + READ_BYTES;
+
+#[derive(Default)]
+struct Count(AtomicUsize);
+
+impl Watch for Count {
+    fn output(&self, _: u64, text: &str) {
+        self.0.fetch_add(text.len(), Ordering::Relaxed);
+    }
+    fn ended(&self, _: Option<i32>) {}
+}
+
+#[test]
+fn a_flood_waits_for_the_page_instead_of_filling_memory() {
+    let count = Arc::new(Count::default());
+    let before = resident_bytes();
+    let start = Instant::now();
+    let pty = Pty::start(script("exec yes"), size(80, 24), 0, count.clone()).unwrap();
+    thread::sleep(Duration::from_secs(1));
+    let grown = resident_bytes().saturating_sub(before);
+    let shown = count.0.load(Ordering::Relaxed);
+    let most = start.elapsed().as_millis() as usize / 16 * PIECE_LIMIT + PIECE_LIMIT;
+    assert!(shown > 0 && shown <= most, "{shown} of at most {most}");
+    assert!(grown < 64 * 1024 * 1024, "{grown} bytes more in memory");
+    assert!(pty.attach().1.len() <= super::super::output::KEPT_BYTES);
+    let asked = Instant::now();
+    pty.stop();
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    eprintln!("yes: {shown} bytes shown, {grown} more in memory");
+}
+
+#[test]
+fn a_window_that_opens_during_a_flood_misses_and_repeats_nothing() {
+    // Raw, because a Mac prints some line ends twice when its buffer is full.
+    let (pty, notes) = run("stty raw; seq 1 150000");
+    let mut attached = Vec::new();
+    while lock(&notes.told).end.is_none() {
+        attached.push(pty.attach());
+        thread::sleep(Duration::from_millis(3));
+    }
+    let truth: String = (1..=150_000).map(|n| format!("{n}\n")).collect();
+    assert!(notes.text() == truth, "{} bytes", notes.text().len());
+    let told = lock(&notes.told);
+    assert!(attached.len() > 5);
+    for (seq, kept) in attached {
+        // What the page shows: the kept text, then every later event.
+        let later = told.pieces.iter().filter(|(number, _)| *number > seq);
+        let shown: String = std::iter::once(kept.as_str())
+            .chain(later.map(|(_, text)| text.as_str()))
+            .collect();
+        assert!(truth.ends_with(&shown), "attached at {seq}");
+        let before = truth.len() - shown.len();
+        assert!(before == 0 || kept.len() > 128 * 1024, "attached at {seq}");
+    }
+}
+
+#[test]
+fn a_program_that_ignores_the_hang_up_ends_all_the_same() {
+    let (pty, notes) = run("trap '' HUP TERM INT; echo pid:$$.; while :; do sleep 1; done");
+    let pid = number(&notes.until_text("."), "pid:");
+    let start = Instant::now();
+    pty.stop();
+    let took = start.elapsed();
+    assert_eq!(notes.until_end(), None);
+    assert!(gone_soon(pid));
+    eprintln!("stubborn program ended after {took:?}");
+    pty.stop();
+}
+
+#[test]
+fn a_program_gets_the_chance_to_say_goodbye() {
+    let (pty, notes) =
+        run("trap 'echo saved; exit 5' HUP; echo ready; while :; do sleep 0.05; done");
+    notes.until_text("ready");
+    pty.stop();
+    assert_eq!(notes.until_end(), Some(5));
+    assert!(notes.text().contains("saved"));
+}
+
+/// Starts a helper in a session of its own, where no hang-up reaches it.
+const HELPER: &str = r#"perl -MPOSIX -e '$SIG{HUP}="IGNORE"; fork && exit 0 if $ARGV[0]; setsid(); $|=1; print "helper:$$."; sleep 600' "#;
+
+#[test]
+fn helpers_in_a_session_of_their_own_end_with_the_terminal() {
+    // One parent ends at the hang-up and leaves an orphan, one stays.
+    for parent in ["", "trap '' HUP;"] {
+        let (pty, notes) = run(&format!("{parent} {HELPER} & wait; sleep 600"));
+        let helper = number(&notes.until_text("."), "helper:");
+        assert!(started(helper).is_some());
+        pty.stop();
+        assert!(gone_soon(helper), "parent {parent:?}");
+        notes.until_end();
+    }
+}
+
+#[test]
+fn closing_never_runs_a_half_typed_command() {
+    let file = std::env::temp_dir().join(format!("keebye-half-{}", uuid::Uuid::new_v4()));
+    let notes = Arc::new(Notes::default());
+    let mut command = CommandBuilder::new("/bin/sh");
+    command.arg("-i");
+    command.env("PS1", "prompt>");
+    command.cwd(std::env::temp_dir());
+    let pty = Pty::start(command, size(200, 24), 0, notes.clone()).unwrap();
+    notes.until_text("prompt>");
+    let typed = format!("touch {}", file.display());
+    pty.write(typed.clone().into_bytes()).unwrap();
+    notes.until_text(&typed);
+    pty.stop();
+    notes.until_end();
+    drop(pty);
+    thread::sleep(Duration::from_millis(100));
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_program_that_does_not_read_holds_up_nobody() {
+    let (pty, notes) = run("stty raw -echo; echo ready; exec sleep 600");
+    notes.until_text("ready");
+    let start = Instant::now();
+    let mut accepted = 0;
+    while pty.write(vec![b'x'; 1024 * 1024]).is_ok() {
+        accepted += 1;
+    }
+    assert_eq!(accepted, 4);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    pty.stop();
+    notes.until_end();
+}
+
+#[test]
+fn something_left_running_does_not_keep_an_ended_terminal_open() {
+    let (_pty, notes) = run("trap '' HUP; sleep 20 & echo bye; exit 4");
+    let start = Instant::now();
+    assert_eq!(notes.until_end(), Some(4));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(notes.text(), "bye\r\n");
+}

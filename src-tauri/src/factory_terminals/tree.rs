@@ -1,0 +1,171 @@
+//! The program in a terminal and everything it started. Ending one is asking
+//! first, as a closed terminal window does, and killing whatever stays.
+
+use std::io;
+use std::sync::{Condvar, Mutex, MutexGuard};
+#[cfg(target_os = "macos")]
+use std::time::{Duration, Instant};
+
+use portable_pty::Child;
+
+#[cfg(windows)]
+use crate::local_agents::process::job::Job;
+#[cfg(target_os = "macos")]
+use crate::local_agents::process::{children, kill_trees, signal};
+#[cfg(target_os = "macos")]
+use crate::terminal::started;
+
+/// How long programs get to save their work and end by themselves. Quitting
+/// Keebye waits for this.
+#[cfg(target_os = "macos")]
+const GRACE: Duration = Duration::from_millis(700);
+
+pub(super) struct Tree {
+    #[cfg(target_os = "macos")]
+    pid: i32,
+    #[cfg(windows)]
+    job: Job,
+    /// Whether the program has ended and its pid may belong to another one.
+    gone: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Tree {
+    pub fn new(child: &(dyn Child + Send + Sync)) -> io::Result<Self> {
+        let missing = || io::Error::other("the program has no process");
+        #[cfg(windows)]
+        let job = {
+            let job = Job::new()?;
+            // The library cannot start a program suspended. What it starts in
+            // the moment before this line is not part of the job.
+            job.adopt(child.as_raw_handle().ok_or_else(missing)?)?;
+            job
+        };
+        Ok(Self {
+            #[cfg(target_os = "macos")]
+            pid: child
+                .process_id()
+                .and_then(|pid| i32::try_from(pid).ok())
+                .filter(|pid| *pid > 1)
+                .ok_or_else(missing)?,
+            #[cfg(windows)]
+            job,
+            gone: Mutex::new(false),
+            changed: Condvar::new(),
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    fn gone(&self) -> MutexGuard<'_, bool> {
+        self.gone.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Blocks until the program ends. Returns its exit code, or `None` when a
+    /// signal ended it.
+    pub fn wait(&self, mut child: Box<dyn Child + Send + Sync>) -> Option<i32> {
+        #[cfg(target_os = "macos")]
+        wait_without_collecting(self.pid);
+        // On a Mac the pid is free for another program once this returns, so
+        // nobody may be about to signal it.
+        #[cfg(target_os = "macos")]
+        let mut gone = self.gone();
+        let status = child.wait().ok();
+        #[cfg(windows)]
+        let mut gone = self.gone();
+        *gone = true;
+        self.changed.notify_all();
+        status
+            .filter(|status| status.signal().is_none())
+            .map(|status| status.exit_code() as i32)
+    }
+
+    /// Ends the program and everything it started. Blocks for up to a second.
+    #[cfg(target_os = "macos")]
+    pub fn stop(&self) {
+        let mut gone = self.gone();
+        if *gone {
+            return;
+        }
+        // Remember them now. When the program ends first, what it leaves behind
+        // has no living parent and cannot be found any more.
+        let started = descendants(self.pid);
+        for pid in started.iter().map(|(pid, _)| *pid).chain([self.pid]) {
+            signal(pid, libc::SIGHUP);
+            // A paused job reads the signal only once it runs again.
+            signal(pid, libc::SIGCONT);
+        }
+        let deadline = Instant::now() + GRACE;
+        while Instant::now() < deadline && !(*gone && started.iter().all(|one| !lives(one))) {
+            let look_again = Duration::from_millis(20);
+            gone = match self.changed.wait_timeout(gone, look_again) {
+                Ok((gone, _)) => gone,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+        let mut left: Vec<i32> = started
+            .iter()
+            .filter(|one| lives(one))
+            .map(|(pid, _)| *pid)
+            .collect();
+        if !*gone {
+            left.push(self.pid);
+        }
+        if !left.is_empty() {
+            // `gone` stays locked, so the program is not collected meanwhile.
+            kill_trees(left);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn stop(&self) {
+        self.job.stop();
+    }
+}
+
+/// A process with the moment it started. The pid alone may be used again.
+#[cfg(target_os = "macos")]
+type Known = (i32, (u64, u64));
+
+#[cfg(target_os = "macos")]
+fn lives((pid, since): &Known) -> bool {
+    started(*pid) == Some(*since)
+}
+
+#[cfg(target_os = "macos")]
+fn descendants(program: i32) -> Vec<Known> {
+    let mut found: Vec<Known> = Vec::new();
+    let mut parents = vec![program];
+    while let Some(parent) = parents.pop() {
+        for child in children(parent) {
+            if let Some(since) =
+                started(child).filter(|_| found.iter().all(|(pid, _)| *pid != child))
+            {
+                found.push((child, since));
+                parents.push(child);
+            }
+        }
+    }
+    found
+}
+
+/// Blocks until `pid` ends, and leaves it uncollected so that the pid stays
+/// taken.
+#[cfg(target_os = "macos")]
+fn wait_without_collecting(pid: i32) {
+    loop {
+        // SAFETY: `info` is plain data the call may write to, and `pid` is our
+        // own child, which nobody else collects.
+        let ended = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) == 0
+        };
+        if ended || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return;
+        }
+    }
+}
