@@ -45,7 +45,9 @@ Under **Integrations → Agent tools**, choose **Voice commands in coding agents
 | stop, cancel, interrupt | Escape | An agent only |
 
 Anything longer ("send it to Bob") is dictated as text. The password-field and
-secure-input checks run first, as for dictation.
+secure-input checks run first, as for dictation. If the recording had to wait
+for the microphone, for example after five idle minutes, the word is typed as
+text instead of pressing its key: delete it and say it again.
 
 For voice commands, keep one terminal session open in the app and leave the
 cursor in its main text area. Keebye checks the terminal app, focused control,

@@ -27,9 +27,9 @@
 //! A complete recording whose first words only *may* be missing
 //! ([`Start::InDoubt`]) is never thrown away. It goes where it was meant to
 //! go, and unless that is a plain dictation, the user is told. No key is
-//! pressed and no snippet expanded. A reply to an agent waits for the user's
-//! approval whenever the start had to wait for its microphone, even if
-//! nothing seems to be missing.
+//! pressed and no snippet expanded. Whenever the start had to wait for its
+//! microphone, even if nothing seems to be missing, a reply to an agent waits
+//! for the user's approval and no key is pressed.
 //!
 //! Each look also gives the words heard so far, which go to [`Ui::preview`]
 //! for the pill to show. Nothing is inserted before release; the preview is
@@ -876,7 +876,7 @@ where
         let ctx = self.policy.context();
         // A dropped chunk or a late start can leave only "send" from a
         // longer sentence. Keep recoverable dictation, but only an intact
-        // utterance can trigger a snippet or a key press.
+        // utterance can trigger a snippet.
         let intact = capture.complete && capture.start != Start::InDoubt;
         let snippet = if intact {
             snippets::expand(&raw, &ctx.voice_snippets)
@@ -887,7 +887,11 @@ where
         // A dictation that is only a command word, into a terminal program
         // that takes it, presses its key instead. A snippet the user defined
         // for the same word wins; an idea or an answer is never a command.
-        if intact
+        // Nobody sees a key press before it acts, and not every cut start is
+        // noticed. So a start that had to wait never presses one, even if
+        // nothing seems to be missing: the word is typed instead.
+        if capture.complete
+            && capture.start == Start::Whole
             && snippet.is_none()
             && self.gesture == Gesture::Dictate
             && self.destination == Destination::Paste
@@ -1700,6 +1704,31 @@ mod tests {
         s.handle(Cmd::StopAndInsert);
         assert_eq!(*sent.lock().unwrap(), ["Ship it."]);
         assert_eq!(s.ui.notices, ["Review your task in Keebye"]);
+    }
+
+    #[test]
+    fn a_recording_that_had_to_wait_for_its_microphone_never_presses_a_key() {
+        for (target, heard) in [
+            (devtext::Target::Shell, "send"),
+            (devtext::Target::Agent, "send"),
+            (devtext::Target::Agent, "approve"),
+            (devtext::Target::Agent, "stop"),
+        ] {
+            // Up to 100 ms is no wait. Nothing sounds cut in any of these.
+            for (waited, pressed) in [(600, false), (101, false), (100, true), (0, true)] {
+                let case = format!("{heard}, {waited} ms");
+                let mut s = session(vec![], FakeStt::ok(heard), false, vec![]);
+                s.policy.command_target = Some(target);
+                s.recorder.samples = (0..8_000).map(hush).chain((0..16_000).map(tone)).collect();
+                s.recorder.waited = Duration::from_millis(waited);
+                s.handle(Cmd::StartRecording);
+                s.handle(Cmd::StopAndInsert);
+                assert_eq!(s.injector.pressed.len(), usize::from(pressed), "{case}");
+                // Not lost either: the word is typed, for the user to see.
+                let typed: &[&str] = if pressed { &[] } else { &[heard] };
+                assert_eq!(s.injector.injected, typed, "{case}");
+            }
+        }
     }
 
     #[test]
