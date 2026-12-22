@@ -963,6 +963,57 @@ test("a task that stopped at the usage limit says when it resets and continues o
   vi.useRealTimers();
 });
 
+test("keep going is off, remembered, sent only when chosen and asks twice for edits", async () => {
+  await boot({ task_autonomy_cap: "edit" }); await composeFromInput();
+  expect(el("task-keep-going").checked).toBe(false); expect(el("task-autonomy").dataset.beyond).toBe("false");
+  const hint = el("task-keep-going").closest("label")!.querySelector(".hint")!.textContent!;
+  expect(hint.match(/[.!?](\s|$)/g)).toHaveLength(1);
+  el("task-keep-going").click(); await settle();
+  expect(settings.task_keep_going).toBe(true); expect(el("task-autonomy").dataset.beyond).toBe("true");
+  replies.tasks_list = () => [job("j9", "running")];
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(0); expect(el("task-start").textContent).toBe("Confirm local edits");
+  // Another choice on the card takes the confirmation back.
+  el("task-keep-going").click(); expect(el("task-start").textContent).toBe("Start task");
+  el("task-keep-going").click(); await settle();
+  el("task-start").click(); el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([expect.objectContaining({ confirmed: true, keepGoing: true })]);
+  // The next draft starts with the choice. Reading needs no second click.
+  await composeFromInput();
+  expect(el("task-keep-going").checked).toBe(true);
+  el("task-read-only").click(); el("task-start").click(); await settle();
+  expect(calls("tasks_start")[1]).toMatchObject({ autonomy: "read", keepGoing: true });
+  expect(calls("tasks_start")[1]).not.toHaveProperty("confirmed");
+});
+
+test("a waiting task says until when, stops polling and offers Continue now and Stop", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: new Date(2026, 11, 22, 22, 0) });
+  const reset = new Date(2026, 11, 23, 3, 45).toISOString(), retry = new Date(2026, 11, 22, 22, 30).toISOString();
+  const waiting = (id: string, resets_at: string | null) => job(id, "running", { summary: null, limit: { resets_at, retry_at: retry } });
+  const page = { lines: [], next: 0, running: true }; replies.tasks_activity = () => page;
+  await openTasks([waiting("known", reset), waiting("unknown", null)]);
+  const note = (id: string) => row(id).querySelector(".task-row-summary")!.textContent!.replace(/\u202f/g, " ");
+  expect(note("known")).toBe("Waiting for your limit to reset, 3:45 AM");
+  expect(note("unknown")).toBe("Waiting for your limit to reset. The agent gave no time, so Keebye tries again at 10:30 PM.");
+  expect(row("known").querySelector(".state-pill")!.textContent).toBe("Waiting");
+  expect(row("known").textContent).not.toContain("Live activity");
+  // Read once, then nothing until it goes on.
+  const reads = calls("tasks_activity").length;
+  await vi.advanceTimersByTimeAsync(1700); await settle();
+  expect(calls("tasks_activity")).toHaveLength(reads);
+  expect(part("known", "cancel").textContent).toBe("Stop");
+  part("known", "cancel").click();
+  expect(document.activeElement).toBe(part("known", "cancel-keep")); expect(part("known", "cancel-keep").textContent).toBe("Keep waiting");
+  part("known", "cancel-keep").click(); expect(part("known", "continue")).not.toBeNull();
+  replies.tasks_respond = () => job("known", "running"); replies.tasks_list = () => [job("known", "running"), waiting("unknown", null)];
+  part("known", "continue").focus(); part("known", "continue").click(); await settle();
+  expect(calls("tasks_respond")).toEqual([{ jobId: "known" }]); expect(document.activeElement).toBe(row("known"));
+  expect(row("known").textContent).toContain("Live activity");
+  await vi.advanceTimersByTimeAsync(1700); await settle();
+  expect(calls("tasks_activity").length).toBeGreaterThan(reads);
+  vi.useRealTimers();
+});
+
 test("the keyboard stays with a task when the pressed control goes away", async () => {
   await openTasks(allStates());
   const answered = () => allStates().map(item => item.id === "needs" ? job("needs", "running") : item);

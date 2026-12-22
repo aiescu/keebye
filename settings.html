@@ -225,6 +225,10 @@
                         <span>If checks fail, allow up to two more fixes and retest</span>
                       </label>
                     </div>
+                    <label class="review-setting">
+                      <input type="checkbox" id="task-keep-going" />
+                      <span>Keep going at the usage limit<span class="hint">Keebye waits for the reset, continues the same conversation and keeps this computer awake until the task ends.</span></span>
+                    </label>
                   </div>
                   <p class="hint" id="task-privacy">Your agent may share the task and project context with its provider. Usage limits apply.</p>
                   <div class="row task-actions"><button type="button" id="task-start" class="primary" aria-describedby="task-privacy">Start task</button><button type="button" id="task-discard">Discard</button></div>

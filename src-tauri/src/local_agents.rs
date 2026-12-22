@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use keebye_core::task_limit;
+use keebye_core::autonomy::LimitKind;
+use keebye_core::task_limit::{self, Limit, Tries};
 use keebye_core::tasks::{Draft, Job, JobState, Project, UsageLimit, Verification};
 use serde::Serialize;
 
@@ -958,6 +959,9 @@ struct Run {
     session: Option<String>,
     /// The person asked for a review when the task is done.
     review: bool,
+    /// Wait at a usage limit and go on after the reset.
+    keep_going: bool,
+    tries: Tries,
     retry_failed_checks: bool,
     child: Option<process::Cancellation>,
     cancelled: bool,
@@ -991,6 +995,16 @@ impl Run {
 
     fn info(&mut self, title: impl AsRef<str>) {
         self.log(Activity::new("info", title, None));
+    }
+
+    /// `limit` for the page. `retry_at` is when Keebye goes on by itself.
+    fn limited(&self, limit: &Limit, retry_at: Option<i64>) -> UsageLimit {
+        // A reset says nothing about an empty purse.
+        let resets_at = limit.resets_at.filter(|_| limit.kind != LimitKind::Pay);
+        UsageLimit {
+            resets_at: resets_at.map(iso8601_at),
+            retry_at: retry_at.map(iso8601_at),
+        }
     }
 
     /// The limit no longer holds the task up.
@@ -1230,6 +1244,8 @@ pub struct Start<'a> {
     pub cap: &'a str,
     pub verify: bool,
     pub retry_failed_checks: bool,
+    /// Wait at the account's usage limit and go on after the reset.
+    pub keep_going: bool,
 }
 
 impl Start<'_> {
@@ -1240,8 +1256,10 @@ impl Start<'_> {
             _ => return Err("Choose read-only or compose a new edit task.".into()),
         }
         let prompt = self.task.unwrap_or(&draft.task);
+        // Edits that go on without the person are always confirmed.
         if !self.confirmed
-            && (!matches!(self.cap, "edit" | "edit_pr")
+            && (self.keep_going
+                || !matches!(self.cap, "edit" | "edit_pr")
                 || draft.autonomy == "edit_pr"
                 || guess_autonomy(prompt) == "edit_pr")
         {
@@ -1334,6 +1352,8 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
         autonomy: level.into(),
         session: None,
         review: request.verify,
+        keep_going: request.keep_going,
+        tries: Tries::default(),
         retry_failed_checks: request.retry_failed_checks,
         child: None,
         cancelled: false,
@@ -1453,6 +1473,7 @@ pub fn respond(context: Context, job_id: &str, text: &str) -> Result<Job, String
         run.job.state = JobState::Running;
         run.job.verification = None;
         run.review = false;
+        run.tries = Tries::default();
         run.retry_failed_checks = false;
         run.alive = true;
         run.job.question = None;
@@ -1465,8 +1486,8 @@ pub fn respond(context: Context, job_id: &str, text: &str) -> Result<Job, String
     job(scope, job_id)
 }
 
-/// Go on with a task that stopped at its account's usage limit: the same
-/// conversation, project, agent and access.
+/// Go on now with a task that waits or stopped at its account's usage limit:
+/// the same conversation, project, agent and access.
 pub fn continue_now(context: Context, job_id: &str) -> Result<Job, String> {
     let scope = context.scope;
     let prompt = {
@@ -1478,6 +1499,15 @@ pub fn continue_now(context: Context, job_id: &str) -> Result<Job, String> {
             .ok_or_else(|| "That task can't be found".to_string())?;
         if run.job.limit.is_none() {
             return Err("This task is not waiting at a usage limit.".to_string());
+        }
+        run.tries = Tries::default();
+        if run.alive && run.job.state == JobState::Running {
+            // Its supervisor waits and goes on as soon as the limit is off.
+            run.go_on();
+            if let Some(waiting) = &run.child {
+                waiting.wake();
+            }
+            return Ok(run.shown());
         }
         if run.alive {
             return Err("The last run is still stopping. Try again in a moment.".to_string());
@@ -2035,6 +2065,8 @@ mod tests {
             autonomy: "edit".into(),
             session: None,
             review: false,
+            keep_going: false,
+            tries: Tries::default(),
             retry_failed_checks: false,
             child: None,
             cancelled: false,

@@ -4,6 +4,7 @@
 use std::io;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, Weak};
+use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 struct ChildState {
@@ -57,12 +58,35 @@ fn lock(state: &Mutex<ChildState>) -> MutexGuard<'_, ChildState> {
     state.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-pub(super) struct Cancellation(Weak<Mutex<ChildState>>);
+/// Ends what a run is busy with: its program, or its wait for a reset.
+pub(super) struct Cancellation(Busy);
+
+enum Busy {
+    Program(Weak<Mutex<ChildState>>),
+    /// A supervisor in `thread::park_timeout`. It checks its run when woken.
+    Wait(Thread),
+}
 
 impl Cancellation {
+    pub fn waiting() -> Self {
+        Self(Busy::Wait(thread::current()))
+    }
+
     pub fn stop(self) {
-        if let Some(state) = self.0.upgrade() {
-            lock(&state).stop();
+        match &self.0 {
+            Busy::Program(state) => {
+                if let Some(state) = state.upgrade() {
+                    lock(&state).stop();
+                }
+            }
+            Busy::Wait(_) => self.wake(),
+        }
+    }
+
+    /// Let a waiting supervisor look at its run now. A program is left alone.
+    pub fn wake(&self) {
+        if let Busy::Wait(thread) = &self.0 {
+            thread.unpark();
         }
     }
 }
@@ -93,7 +117,7 @@ impl Process {
     }
 
     pub fn cancellation(&self) -> Cancellation {
-        Cancellation(Arc::downgrade(&self.0))
+        Cancellation(Busy::Program(Arc::downgrade(&self.0)))
     }
 
     pub fn stopped(&self) -> bool {
@@ -107,7 +131,7 @@ impl Process {
         let deadline = Instant::now() + duration;
         let budget = Budget { _done, deadline };
         let child = self.cancellation();
-        std::thread::Builder::new()
+        thread::Builder::new()
             .name("keebye-agent-limit".into())
             .spawn(move || {
                 if matches!(

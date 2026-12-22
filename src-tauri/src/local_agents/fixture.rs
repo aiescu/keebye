@@ -6,9 +6,10 @@ use std::{env, fs, io, process, thread, time::Duration};
 /// End this turn at the account's usage limit, when the case says so.
 fn limit(case: &str, visits: usize, claude: bool) {
     let limited = match case {
-        "once" | "once-worked" | "no-time" | "words" | "edit" => visits == 1,
+        "once" | "words" | "edit" => visits == 1,
+        // Twice, with one finished step before each.
+        "worked" => visits <= 4,
         "review" => visits == 2,
-        "second-round" => visits == 2,
         "warning" => false,
         _ => true,
     };
@@ -16,13 +17,13 @@ fn limit(case: &str, visits: usize, claude: bool) {
         // What a tool prints is no limit, whatever it says.
         println!(
             r#"{{"type":"user","message":{{"content":[{{"type":"{}","is_error":true,"content":"You've hit your limit · resets in 9h"}}]}}}}"#,
-            if case == "once-worked" {
+            if case == "worked" {
                 "tool_result"
             } else {
                 "text"
             }
         );
-    } else if case == "once-worked" {
+    } else if case == "worked" {
         println!(
             r#"{{"type":"item.completed","item":{{"type":"command_execution","command":"ls","status":"completed","exit_code":0,"aggregated_output":"You've hit your usage limit."}}}}"#
         );

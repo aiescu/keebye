@@ -173,6 +173,14 @@ function resetNote(iso: string, now = Date.now()): string {
   return `The limit resets ${Date.parse(iso) - now >= 86_400_000 ? "on" : "at"} ${resetTime(iso, now)}.`;
 }
 
+/** The task waits for its account's usage limit. Nothing runs meanwhile. */
+const waits = (job: Job): boolean => job.state === "running" && !!job.limit;
+
+function waitNote({ resets_at, retry_at }: NonNullable<Job["limit"]>): string {
+  if (resets_at) return `Waiting for your limit to reset, ${resetTime(resets_at)}`;
+  return `Waiting for your limit to reset. The agent gave no time, so Keebye tries again${retry_at ? ` at ${resetTime(retry_at)}` : " later"}.`;
+}
+
 const sameEasy = (a: EasyTask, b: EasyTask): boolean =>
   a.label === b.label && a.task === b.task && (a.project ?? null) === (b.project ?? null) && a.autonomy === b.autonomy;
 
@@ -291,10 +299,12 @@ export function createTasks(apply: Apply) {
     projectChosen: boolean;
     readOnly: boolean;
     verify: boolean;
+    /** Wait at the usage limit and go on after the reset. */
+    keepGoing: boolean;
     /** Permission for extra repair turns is bound to this draft and project only. */
     retryProject: string | null;
   }
-  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, retryProject: null, verify: settings?.task_review_by_default === true });
+  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, retryProject: null, verify: settings?.task_review_by_default === true, keepGoing: settings?.task_keep_going === true });
   let card = emptyCard();
   let cardGeneration = 0;
   type Tone = "ok" | "error" | "warn" | "";
@@ -362,6 +372,10 @@ export function createTasks(apply: Apply) {
     return level === "read" ? "edit" : level;
   }
 
+  /** Whether `level` asks for a second click on this card. */
+  const beyondCap = (level: Autonomy): boolean =>
+    aboveCap(level, settings?.task_autonomy_cap ?? "read") || (level !== "read" && card.keepGoing);
+
   function renderCard(): void {
     const { phase, draft, preset } = card;
     const busy = phase === "composing" || phase === "starting";
@@ -381,8 +395,7 @@ export function createTasks(apply: Apply) {
     el("task-card-label").hidden = phase === "empty" || !label;
 
     const level = accessLevel();
-    const cap = settings?.task_autonomy_cap ?? "read";
-    const beyond = level !== null && aboveCap(level, cap);
+    const beyond = level !== null && beyondCap(level);
     const autonomy = el("task-autonomy");
     autonomy.textContent = level === null ? "…" : autonomyLabel(level);
     autonomy.dataset.beyond = String(beyond);
@@ -400,6 +413,9 @@ export function createTasks(apply: Apply) {
     const verify = el<HTMLInputElement>("task-verify");
     verify.checked = card.verify;
     verify.disabled = phase !== "ready";
+    const keepGoing = el<HTMLInputElement>("task-keep-going");
+    keepGoing.checked = card.keepGoing;
+    keepGoing.disabled = phase !== "ready";
     const select = el<HTMLSelectElement>("task-project");
     const retry = el<HTMLInputElement>("task-retry");
     const canRetry = card.verify && level !== null && level !== "read"
@@ -622,10 +638,9 @@ export function createTasks(apply: Apply) {
     if (!select.value) {
       say("Choose a project first.", true); renderCard(); select.focus(); return;
     }
-    const cap = settings?.task_autonomy_cap ?? "read";
     const level = accessLevel();
     const revised = text !== draft.task;
-    if (level && (aboveCap(level, cap) || (revised && level !== "read"))) {
+    if (level && (beyondCap(level) || (revised && level !== "read"))) {
       if (!card.armed) {
         card.armed = true;
         say("This agent can edit files locally in the selected project. Confirm to proceed.", false, false, "warn");
@@ -647,6 +662,7 @@ export function createTasks(apply: Apply) {
       ...(level !== draft.autonomy && { autonomy: level }),
       ...(card.verify && { verify: true }),
       ...(card.retryProject === select.value && { retryFailedChecks: true }),
+      ...(card.keepGoing && { keepGoing: true }),
       ...(revised && { task: text }),
     };
     try {
@@ -845,7 +861,7 @@ export function createTasks(apply: Apply) {
     next: number;
     fetches: number;
     inFlight: boolean;
-    /** Read once more after the job settled; nothing more will come. */
+    /** Read once more after the job settled; nothing more comes until it goes on. */
     final: boolean;
     /** The command rejected for this job: the feed is hidden. */
     failed: boolean;
@@ -864,12 +880,14 @@ export function createTasks(apply: Apply) {
 
   const isOpen = (job: Job): boolean => opened.get(job.id) ?? job.state === "running";
   const active = (job: Job): boolean => ACTIVE.includes(job.state);
+  /** New lines can come at any moment. */
+  const live = (job: Job): boolean => active(job) && !waits(job);
   const feedShown = (job: Job): boolean => !activityMissing && !feeds.get(job.id)?.failed;
 
   function wantsActivity(job: Job): boolean {
     if (document.hidden || !turnedOn() || !feedShown(job) || !isOpen(job) || el("panel-factory")?.hidden) return false;
     const feed = feeds.get(job.id);
-    return active(job) || !feed?.final;
+    return live(job) || !feed?.final;
   }
 
   function feedFor(id: string): Feed {
@@ -983,7 +1001,7 @@ export function createTasks(apply: Apply) {
     const feed = feedFor(job.id);
     if (feed.inFlight) return;
     feed.inFlight = true;
-    const settled = !active(job);
+    const settled = !live(job);
     try {
       const page = await invoke<ActivityPage>("tasks_activity", { jobId: job.id, since: feed.next });
       if (feeds.get(job.id) !== feed) return;
@@ -992,7 +1010,7 @@ export function createTasks(apply: Apply) {
       feed.fetches++;
       if (typeof page.next === "number" && page.next > feed.next) feed.next = page.next;
       else if (fresh.length) feed.next = Math.max(...fresh.map(line => line.seq)) + 1;
-      if (settled) feed.final = true;
+      feed.final = settled;
       feed.node.hidden = false;
       appendLines(feed, fresh);
     } catch (error) {
@@ -1014,7 +1032,7 @@ export function createTasks(apply: Apply) {
   /** Read every open feed that has not been read yet, then keep polling. */
   function kickActivity(): void {
     // A feed nobody has read yet, or one whose task just settled, is read now.
-    for (const job of jobs ?? []) if (wantsActivity(job) && ((feeds.get(job.id)?.fetches ?? 0) === 0 || !active(job))) void fetchActivity(job);
+    for (const job of jobs ?? []) if (wantsActivity(job) && ((feeds.get(job.id)?.fetches ?? 0) === 0 || !live(job))) void fetchActivity(job);
     schedulePoll();
   }
 
@@ -1030,8 +1048,8 @@ export function createTasks(apply: Apply) {
   function activityPart(job: Job, row: HTMLElement, control: <T extends HTMLElement>(node: T, role: string) => T): void {
     if (!feedShown(job) || job.state === "queued" && !feeds.has(job.id)) return;
     const open = isOpen(job);
-    const live = active(job);
-    const toggle = control(make("button", "activity-toggle", open ? (live ? "Hide live activity" : "Hide what it did") : live ? "Show live activity" : "Show what it did"), "activity-toggle");
+    const now = live(job);
+    const toggle = control(make("button", "activity-toggle", open ? (now ? "Hide live activity" : "Hide what it did") : now ? "Show live activity" : "Show what it did"), "activity-toggle");
     toggle.type = "button";
     toggle.setAttribute("aria-expanded", String(open));
     toggle.setAttribute("aria-controls", `activity-${job.id}`);
@@ -1040,10 +1058,10 @@ export function createTasks(apply: Apply) {
     row.append(toggle);
     if (!open) return;
     const feed = feedFor(job.id);
-    feed.node.dataset.live = String(live);
-    feed.title.textContent = live ? "Live activity" : "What it did";
-    feed.empty.textContent = live ? "Waiting for the first step…" : "Nothing was recorded for this task.";
-    feed.log.setAttribute("aria-label", `${live ? "Live activity" : "What it did"}: ${job.task}`);
+    feed.node.dataset.live = String(now);
+    feed.title.textContent = now ? "Live activity" : "What it did";
+    feed.empty.textContent = now ? "Waiting for the first step…" : "Nothing was recorded for this task.";
+    feed.log.setAttribute("aria-label", `${now ? "Live activity" : "What it did"}: ${job.task}`);
     row.append(feed.node);
   }
 
@@ -1104,8 +1122,10 @@ export function createTasks(apply: Apply) {
   function jobRow(job: Job): HTMLLIElement {
     const state = STATE[job.state] ? job.state : "queued";
     const busy = working.has(job.id);
+    const waiting = waits(job);
+    const shown = waiting ? "waiting" : state;
     const row = make("li", "task-row");
-    row.dataset.state = state;
+    row.dataset.state = shown;
     row.setAttribute("aria-busy", String(busy));
     const control = <T extends HTMLElement>(node: T, role: string): T => { node.dataset.role = role; node.dataset.job = job.id; return node; };
     control(row, "row").tabIndex = -1;
@@ -1136,10 +1156,10 @@ export function createTasks(apply: Apply) {
       copy.append(review);
     }
     const pill = make("span", "state-pill");
-    pill.dataset.state = state;
+    pill.dataset.state = shown;
     const icon = make("span", "state-icon", STATE[state].icon);
     icon.setAttribute("aria-hidden", "true");
-    pill.append(icon, STATE[state].label);
+    pill.append(icon, waiting ? "Waiting" : STATE[state].label);
     const side = make("div", "task-row-side");
     side.append(pill);
     head.append(copy, side);
@@ -1182,40 +1202,40 @@ export function createTasks(apply: Apply) {
       const reset = state === "failed" && job.limit?.resets_at;
       row.append(message("Result", reset ? `${job.summary} ${resetNote(reset)}` : job.summary, "task-row-summary"));
     }
+    if (waiting) row.append(make("p", "task-row-summary", waitNote(job.limit!)));
     const problem = rowErrors.get(job.id);
     if (problem) { const alert = make("p", "task-row-error", problem); alert.setAttribute("role", "alert"); row.append(alert); }
     activityPart(job, row, control);
 
-    if (state === "failed" && job.limit) {
-      const actions = make("div", "row task-row-actions");
+    const actions = make("div", "row task-row-actions");
+    if (waiting || (state === "failed" && job.limit)) {
       const go = control(make("button", "pill-button", busy ? "Continuing…" : "Continue now"), "continue");
       go.type = "button"; go.disabled = busy;
       go.setAttribute("aria-label", `Continue now: ${job.task}`);
       go.addEventListener("click", () => void act(job.id, "tasks_respond", "Could not continue the task", {}));
       actions.append(go);
-      row.append(actions);
     }
 
     if (ACTIVE.includes(state)) {
-      const actions = make("div", "row task-row-actions");
       if (confirming.has(job.id)) {
-        actions.append(make("span", "", "Stop this task?"));
+        actions.replaceChildren(make("span", "", "Stop this task?"));
         const yes = control(make("button", "pill-button danger", busy ? "Stopping…" : "Stop task"), "cancel-confirm");
         yes.type = "button"; yes.disabled = busy;
         yes.addEventListener("click", () => void act(job.id, "tasks_cancel", "Could not stop the task", {}));
-        const no = control(make("button", "quiet", "Keep going"), "cancel-keep");
+        const no = control(make("button", "quiet", waiting ? "Keep waiting" : "Keep going"), "cancel-keep");
         no.type = "button"; no.disabled = busy;
         no.addEventListener("click", () => { confirming.delete(job.id); renderJobs(); focusControl(job.id, "cancel"); });
         actions.append(yes, no);
-        row.append(actions);
       } else {
-        const cancel = control(make("button", "quiet", "Cancel"), "cancel");
+        const name = waiting ? "Stop" : "Cancel";
+        const cancel = control(make("button", "quiet", name), "cancel");
         cancel.type = "button";
-        cancel.setAttribute("aria-label", `Cancel task: ${job.task}`);
+        cancel.setAttribute("aria-label", `${name} task: ${job.task}`);
         cancel.addEventListener("click", () => { confirming.add(job.id); renderJobs(); focusControl(job.id, "cancel-keep"); });
-        side.append(cancel);
+        (waiting ? actions : side).append(cancel);
       }
     }
+    if (actions.childElementCount) row.append(actions);
     return row;
   }
 
@@ -1397,6 +1417,12 @@ export function createTasks(apply: Apply) {
     el("task-verify").addEventListener("change", () => {
       card.verify = el<HTMLInputElement>("task-verify").checked;
       updateReview();
+    });
+    el("task-keep-going").addEventListener("change", () => {
+      const on = card.keepGoing = el<HTMLInputElement>("task-keep-going").checked;
+      updateReview();
+      // The next draft starts with the same choice.
+      void apply(next => { next.task_keep_going = on; });
     });
     el("task-text").addEventListener("input", () => { if (card.armed) { card.armed = false; say(""); renderCard(); } });
 

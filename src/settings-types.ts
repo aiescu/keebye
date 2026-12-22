@@ -98,6 +98,9 @@ export interface Settings {
   task_voice_alerts?: boolean;
   /** Preselect a single follow-up review in new coding drafts, off by default. */
   task_review_by_default?: boolean;
+  /** Preselect waiting for the reset at the usage limit in new coding drafts,
+   * off by default. The card's switch saves its last choice here. */
+  task_keep_going?: boolean;
   /** A dictation of only "send" presses Return (at a shell prompt it runs the
    * typed command); in Claude Code or Codex "approve", "deny" or "stop" press
    * the matching key. Default off.

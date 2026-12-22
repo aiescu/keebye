@@ -2,6 +2,8 @@
 //! No tests use installed agent binaries, credentials, or a user's checkout.
 use super::*;
 use std::fs;
+use std::sync::atomic::AtomicI64;
+use std::sync::Arc;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -63,6 +65,7 @@ impl Sandbox {
             cap: "edit",
             verify: false,
             retry_failed_checks: false,
+            keep_going: false,
         }
     }
 }
@@ -361,7 +364,42 @@ impl Sandbox {
             changed: Box::new(|| {}),
             alert: |_| {},
             now: Box::new(unix_now),
+            pause: Box::new(std::thread::park_timeout),
         }
+    }
+
+    /// A clock that starts at `now` and only moves while a task waits, so no
+    /// test really does. It stands still at `stop`.
+    fn clock(&self, now: i64, stop: i64) -> (Context, Arc<AtomicI64>) {
+        let clock = Arc::new(AtomicI64::new(now));
+        let (read, wait) = (clock.clone(), clock.clone());
+        let context = Context {
+            now: Box::new(move || read.load(Ordering::SeqCst)),
+            pause: Box::new(move |step| {
+                if wait.load(Ordering::SeqCst) < stop {
+                    wait.fetch_add(step.as_secs() as i64, Ordering::SeqCst);
+                } else {
+                    std::thread::park_timeout(step);
+                }
+            }),
+            ..self.context()
+        };
+        (context, clock)
+    }
+
+    /// Start "fix this" with `agent`, waiting at usage limits.
+    fn keep_going(&self, agent: &str, scenario: &str, context: Context) -> String {
+        self.scenario(scenario);
+        let draft = self.compose(&format!("{agent}, fix this"), "auto", false);
+        let mut request = self.request(&draft);
+        request.keep_going = true;
+        request.confirmed = true;
+        start(context, request).unwrap().0
+    }
+
+    fn waiting(&self, id: &str) -> Job {
+        until(|| job(self.scope, id).unwrap().limit.is_some());
+        job(self.scope, id).unwrap()
     }
 
     fn settled(&self, id: &str) -> Job {
@@ -564,6 +602,138 @@ fn continue_now_resumes_the_same_conversation_with_the_same_access() {
     sandbox.settled(&id);
     let input = sandbox.read("resume-stdin");
     assert!(input.contains("exactly where you left off") && !input.contains("odd label"));
+}
+
+#[test]
+fn a_task_that_keeps_going_resumes_one_minute_after_the_reset() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for agent in ["Claude Code", "Codex"] {
+        let (context, clock) = sandbox.clock(RESET - 3600, i64::MAX);
+        let id = sandbox.keep_going(agent, "limit-once", context);
+        let job = sandbox.settled(&id);
+        assert_eq!((job.state, job.limit), (JobState::Done, None), "{agent}");
+        assert_eq!(sandbox.read("visits"), "start\nresume\n");
+        assert!(sandbox.read("resume-args").contains(SESSION));
+        assert!(sandbox
+            .read("resume-stdin")
+            .contains("exactly where you left off"));
+        let went_on = clock.load(Ordering::SeqCst);
+        assert!((RESET + 60..RESET + 65).contains(&went_on), "{went_on}");
+        let lines = activity(sandbox.scope, &id, 0).unwrap().lines;
+        for title in [
+            "Waiting for the usage limit to reset",
+            "Continued after the usage limit",
+        ] {
+            assert_eq!(lines.iter().filter(|line| line.title == title).count(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_computer_that_slept_past_the_reset_goes_on_at_once() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    let (context, clock) = sandbox.clock(RESET - 3600, 0);
+    let id = sandbox.keep_going("Codex", "limit-once", context);
+    let job = sandbox.waiting(&id);
+    assert_eq!(job.state, JobState::Running);
+    let limit = job.limit.unwrap();
+    assert_eq!(limit.resets_at, Some(iso8601_at(RESET)));
+    assert_eq!(limit.retry_at, Some(iso8601_at(RESET + 60)));
+    clock.store(RESET + 7200, Ordering::SeqCst);
+    // The next look at the clock would come within seconds. Do not wait.
+    store().runs[0].child.as_ref().unwrap().wake();
+    assert_eq!(sandbox.settled(&id).state, JobState::Done);
+}
+
+#[test]
+fn stop_and_a_revoked_session_end_a_wait_at_once_and_continue_now_skips_it() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    let started = std::time::Instant::now();
+    for (index, agent) in ["Claude Code", "Codex", "Claude Code"].iter().enumerate() {
+        let (context, clock) = sandbox.clock(RESET - 3600, 0);
+        let id = sandbox.keep_going(agent, "limit-once", context);
+        sandbox.waiting(&id);
+        // An answer is not what it waits for.
+        assert!(respond(sandbox.context(), &id, "Go").is_err());
+        match index {
+            0 => {
+                let going = continue_now(sandbox.context(), &id).unwrap();
+                assert_eq!((going.state, going.limit), (JobState::Running, None));
+                assert_eq!(sandbox.settled(&id).state, JobState::Done);
+                assert_eq!(sandbox.read("visits"), "start\nresume\n");
+            }
+            1 => {
+                let job = cancel(sandbox.scope, &id).unwrap();
+                assert_eq!((job.state, job.limit), (JobState::Cancelled, None));
+                assert_eq!(sandbox.settled(&id).state, JobState::Cancelled);
+                assert!(continue_now(sandbox.context(), &id).is_err());
+                assert_eq!(sandbox.read("visits"), "start\n");
+            }
+            _ => {
+                revoke();
+                assert!(jobs(sandbox.scope).is_empty());
+                // The supervisor has gone, and its context with it.
+                until(|| Arc::strong_count(&clock) == 1);
+                assert_eq!(sandbox.read("visits"), "start\n");
+            }
+        }
+    }
+    // Three waits of an hour each, none of them slept through.
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_limit_that_does_not_lift_ends_the_task_with_its_reason() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for agent in ["Claude Code", "Codex"] {
+        for (scenario, runs, why) in [
+            (
+                "limit-always",
+                3,
+                "Keebye stopped trying because the limit did not lift.",
+            ),
+            (
+                "limit-no-time",
+                12,
+                "Keebye stopped trying because the limit did not lift.",
+            ),
+            ("limit-pay", 1, "Waiting does not help."),
+            ("limit-model", 1, "It did not say when the limit resets."),
+        ] {
+            let (context, _) = sandbox.clock(RESET - 3600, i64::MAX);
+            let id = sandbox.keep_going(agent, scenario, context);
+            let job = sandbox.settled(&id);
+            assert_eq!(job.state, JobState::Failed, "{agent} {scenario}");
+            let summary = job.summary.unwrap();
+            assert!(summary.ends_with(why), "{agent} {scenario}: {summary}");
+            assert_eq!(sandbox.read("visits").lines().count(), runs, "{scenario}");
+            assert_eq!(job.limit.unwrap().retry_at, None);
+        }
+    }
+    // Four limits, but something was done before each of them.
+    let (context, _) = sandbox.clock(RESET - 3600, i64::MAX);
+    let id = sandbox.keep_going("Codex", "limit-worked", context);
+    assert_eq!(sandbox.settled(&id).state, JobState::Done);
+    assert_eq!(sandbox.read("visits").lines().count(), 5);
+}
+
+#[test]
+fn edits_that_keep_going_always_need_the_second_click() {
+    let sandbox = Sandbox::new();
+    let draft = sandbox.compose("Fix this", "auto", false);
+    let mut request = sandbox.request(&draft);
+    assert_eq!(request.level(&draft).unwrap(), "edit");
+    request.keep_going = true;
+    assert!(request.level(&draft).is_err());
+    request.confirmed = true;
+    assert_eq!(request.level(&draft).unwrap(), "edit");
+    request.confirmed = false;
+    request.autonomy = Some("read");
+    assert_eq!(request.level(&draft).unwrap(), "read");
 }
 
 #[test]

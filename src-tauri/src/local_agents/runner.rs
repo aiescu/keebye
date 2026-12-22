@@ -2,15 +2,14 @@
 //! written until the process is registered for cancellation and access is
 //! rechecked. Only the supervisor can publish a final result.
 use super::{
-    activity_for, command, event_for, iso8601_at,
-    process::Process,
+    activity_for, command, event_for,
+    process::{Cancellation, Process},
     settle, shorten, store, touch,
     verification::{asks_for_input, Evidence},
-    Activity, Agent, Event, JobState, Repository, Run, Scope, UsageLimit, Verification, MAX_SHOWN,
+    Activity, Agent, Event, JobState, Repository, Run, Scope, Verification, MAX_SHOWN,
     VOICE_ALERTS,
 };
-use keebye_core::autonomy::LimitKind;
-use keebye_core::task_limit::{explain, Limit, Watch};
+use keebye_core::task_limit::{explain, resume_prompt, Limit, Next, Watch};
 use serde_json::Value;
 use std::io::{BufReader, Write};
 use std::sync::{atomic::Ordering, mpsc, Arc};
@@ -21,6 +20,9 @@ const STOPPED: &str = "The task was stopped before the agent could continue.";
 const IO_FAILED: &str = "Keebye couldn't read the agent's response.";
 const REVIEW_LIMIT: Duration = Duration::from_secs(10 * 60);
 
+/// How often a wait looks at the clock. A computer that slept through the
+/// reset goes on this soon after it wakes.
+const WAIT_STEP: Duration = Duration::from_secs(5);
 const REPAIR_LIMIT: u8 = 2;
 const REVIEW_EXPIRED: &str = "The extra review reached its ten-minute limit.";
 
@@ -49,7 +51,16 @@ impl Turn<'_> {
 enum Halt {
     Unfinished(String),
     Refused(String),
-    Limited(Limit, String),
+    Limited(AtLimit),
+}
+
+/// A turn that ended at the account's usage limit.
+#[derive(Debug, PartialEq)]
+struct AtLimit {
+    limit: Limit,
+    /// The turn had finished at least one step.
+    progress: bool,
+    reason: String,
 }
 
 impl<T: Into<String>> From<T> for Halt {
@@ -61,7 +72,9 @@ impl<T: Into<String>> From<T> for Halt {
 impl Halt {
     fn reason(self) -> String {
         match self {
-            Self::Unfinished(reason) | Self::Refused(reason) | Self::Limited(_, reason) => reason,
+            Self::Unfinished(reason)
+            | Self::Refused(reason)
+            | Self::Limited(AtLimit { reason, .. }) => reason,
         }
     }
 }
@@ -79,6 +92,8 @@ pub struct Context {
     pub alert: fn(String),
     /// Seconds since 1970.
     pub now: Box<dyn Fn() -> i64 + Send + Sync>,
+    /// Sleep for this long, or until the thread is unparked.
+    pub pause: Box<dyn Fn(Duration) + Send + Sync>,
 }
 
 struct Ticket {
@@ -88,7 +103,7 @@ struct Ticket {
 }
 
 pub(super) fn launch(context: Context, id: &str, prompt: String) -> Result<(), String> {
-    let generation = {
+    let (generation, unattended) = {
         let mut store = store();
         let run = store
             .runs
@@ -96,7 +111,7 @@ pub(super) fn launch(context: Context, id: &str, prompt: String) -> Result<(), S
             .find(|r| r.scope == context.scope && r.job.id == id)
             .ok_or(STOPPED)?;
         run.generation += 1;
-        run.generation
+        (run.generation, run.keep_going)
     };
     let ticket = Arc::new(Ticket {
         id: id.into(),
@@ -109,6 +124,8 @@ pub(super) fn launch(context: Context, id: &str, prompt: String) -> Result<(), S
     if thread::Builder::new()
         .name("keebye-agent-run".into())
         .spawn(move || {
+            // Nobody may be there to touch a key for hours.
+            let _awake = unattended.then(crate::keep_awake::hold);
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(&prompt)));
             worker.finish(result.unwrap_or_else(|_| Err(IO_FAILED.into())));
@@ -147,7 +164,7 @@ impl Ticket {
     /// opt-in and a real failed check from the preceding turn authorize a
     /// repair. Every follow-up shares a single deadline and the same session.
     fn run(&self, prompt: &str) -> Result<Outcome, Halt> {
-        let mut outcome = self.turn(Turn::Task(prompt), Evidence::default())?;
+        let mut outcome = self.request(prompt)?;
         if !outcome.can_continue() || self.check().is_err() {
             return Ok(outcome);
         }
@@ -201,6 +218,70 @@ impl Ticket {
         Ok(outcome)
     }
 
+    /// One turn with the person's words, continued across usage limits for as
+    /// long as the task may keep going.
+    fn request(&self, prompt: &str) -> Result<Outcome, Halt> {
+        let mut result = self.turn(Turn::Task(prompt), Evidence::default());
+        loop {
+            match result {
+                Err(Halt::Limited(at)) => {
+                    let prompt = self.wait_out(at)?;
+                    result = self.turn(Turn::Task(&prompt), Evidence::default());
+                }
+                Ok(_) => {
+                    self.with_run(|run| run.tries.finished());
+                    return result;
+                }
+                halt => return halt,
+            }
+        }
+    }
+
+    /// Wait until the limit has reset or the person says to go on. Answers
+    /// with what to send then. The clock is read again and again instead of
+    /// sleeping for the whole time, which a sleeping computer would stretch.
+    fn wait_out(&self, at: AtLimit) -> Result<String, Halt> {
+        self.check()?;
+        let now = (self.context.now)();
+        let until = self
+            .with_run(|run| {
+                if run.cancelled || !run.keep_going {
+                    return Err(at.reason.clone());
+                }
+                match run.tries.next(&at.limit, now, at.progress) {
+                    Next::GiveUp(why) => Err(explain(&at.limit, Some(why), run.agent.label())),
+                    Next::WaitUntil(until) => {
+                        run.child = Some(Cancellation::waiting());
+                        run.job.limit = Some(run.limited(&at.limit, Some(until)));
+                        run.job.summary = None;
+                        run.info("Waiting for the usage limit to reset");
+                        touch(&mut run.job);
+                        Ok(until)
+                    }
+                }
+            })
+            .ok_or(STOPPED)?
+            .map_err(|reason| Halt::Limited(AtLimit { reason, ..at }))?;
+        (self.context.changed)();
+        loop {
+            self.check()?;
+            let time = (self.context.now)() >= until;
+            let ready = self.with_run(|run| {
+                if time && run.job.limit.is_some() {
+                    run.go_on();
+                }
+                // "Continue now" takes the limit off as well.
+                let ready = run.job.limit.is_none();
+                ready.then(|| resume_prompt(&run.job.task, run.session.is_some()))
+            });
+            if let Some(prompt) = ready.flatten() {
+                (self.context.changed)();
+                return Ok(prompt);
+            }
+            (self.context.pause)(WAIT_STEP);
+        }
+    }
+
     /// Review or repair a task that has already finished. When that turn
     /// breaks off, keep the last completed answer and say what is missing.
     fn follow_up(&self, last: Outcome, deadline: Instant, repair: bool) -> Result<Outcome, Halt> {
@@ -211,7 +292,9 @@ impl Ticket {
         } = last;
         evidence.begin_review();
         match self.turn(Turn::Review { deadline, repair }, evidence) {
-            Err(Halt::Unfinished(reason) | Halt::Limited(_, reason)) if self.check().is_ok() => {
+            Err(Halt::Unfinished(reason) | Halt::Limited(AtLimit { reason, .. }))
+                if self.check().is_ok() =>
+            {
                 // A repair starts on a recorded failing check. Until a repair
                 // finishes, that result stands.
                 let (verification, title) = if repair {
@@ -339,8 +422,11 @@ impl Ticket {
             return Err(reason.into());
         };
         self.with_run(|run| run.session = session);
-        let reason = explain(&limit, None, agent.label());
-        Err(Halt::Limited(limit, reason))
+        Err(Halt::Limited(AtLimit {
+            reason: explain(&limit, None, agent.label()),
+            progress: watch.progress,
+            limit,
+        }))
     }
 
     fn finish(&self, result: Result<Outcome, Halt>) {
@@ -353,17 +439,14 @@ impl Ticket {
                 outcome.evidence.passed(),
                 outcome.evidence.retryable_failure(),
             ),
-            Err(Halt::Limited(at, reason)) => {
-                limit = Some(UsageLimit {
-                    // A reset says nothing about an empty purse.
-                    resets_at: at
-                        .resets_at
-                        .filter(|_| at.kind != LimitKind::Pay)
-                        .map(iso8601_at),
-                    retry_at: None,
-                });
-                let session = self.with_run(|run| run.session.take()).flatten();
-                (reason, session, true, false, false)
+            Err(Halt::Limited(at)) => {
+                let session = self
+                    .with_run(|run| {
+                        limit = Some(run.limited(&at.limit, None));
+                        run.session.take()
+                    })
+                    .flatten();
+                (at.reason, session, true, false, false)
             }
             Err(halt) => (halt.reason(), None, true, false, false),
         };

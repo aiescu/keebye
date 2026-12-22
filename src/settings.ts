@@ -94,6 +94,7 @@ const DEFAULT_SETTINGS: Settings = {
   task_agent: "auto",
   mic_idle_release: true,
   task_review_by_default: false,
+  task_keep_going: false,
   task_voice_alerts: true,
   voice_commands: false,
 };
@@ -1328,6 +1329,7 @@ function wireSttEngine(): void {
         || fresh.factory_target !== pending.factory_target
         || fresh.factory_destination !== pending.factory_destination
         || fresh.task_review_by_default !== pending.task_review_by_default
+        || fresh.task_keep_going !== pending.task_keep_going
         || fresh.task_agent !== pending.task_agent
         || fresh.task_autonomy_cap !== pending.task_autonomy_cap;
       pending = fresh;

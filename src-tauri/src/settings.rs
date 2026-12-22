@@ -247,6 +247,10 @@ pub struct Settings {
     /// on the review card before starting a task.
     #[serde(default)]
     pub task_review_by_default: bool,
+    /// Preselect waiting for the reset at the account's usage limit for newly
+    /// composed tasks. The task card remembers its last choice here.
+    #[serde(default)]
+    pub task_keep_going: bool,
     /// Say out loud, with the system's on-device voice, when a coding
     /// task finishes, needs an answer or fails. Default on. Applies without a
     /// restart.
@@ -394,6 +398,7 @@ impl Default for Settings {
             mic_idle_release: true,
             task_agent: default_task_agent(),
             task_review_by_default: false,
+            task_keep_going: false,
             task_voice_alerts: true,
             voice_commands: false,
             languages: Vec::new(),
@@ -1118,6 +1123,7 @@ mod tests {
         let s = parse_or_default(base.as_bytes());
         assert!(s.task_voice_alerts);
         assert!(!s.task_review_by_default);
+        assert!(!s.task_keep_going);
         assert!(!s.voice_commands, "voice commands are opt-in");
         let d = Settings::default();
         assert!(d.task_voice_alerts);
@@ -1126,13 +1132,14 @@ mod tests {
     }
 
     #[test]
-    fn preselecting_a_review_does_not_change_permissions_or_enable_tasks() {
+    fn preselecting_a_review_or_keep_going_does_not_change_permissions_or_enable_tasks() {
         let saved = Settings {
             task_review_by_default: true,
+            task_keep_going: true,
             ..Default::default()
         };
         let reloaded = parse_or_default(&serde_json::to_vec(&saved).unwrap());
-        assert!(reloaded.task_review_by_default);
+        assert!(reloaded.task_review_by_default && reloaded.task_keep_going);
         assert_eq!(reloaded.task_autonomy_cap, "read");
         assert!(!reloaded.factory_target);
     }
