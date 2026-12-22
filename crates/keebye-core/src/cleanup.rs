@@ -76,14 +76,13 @@ pub fn strip_fillers(text: &str) -> String {
         }
         // Keep "had had", emphasis, repeated digits and developer terms
         // such as "dash dash". Only collapse high-confidence stutters.
-        const STUTTER_WORDS: &[&str] = &[
-            "the", "an", "a", "i", "we", "you", "he", "she", "they", "it",
-        ];
+        const STUTTER_WORDS: &[&str] = &["the", "an", "a", "i", "we", "he", "she", "they"];
+        // "I told you you were right" needs both.
         let stutter = words
             .last()
             .is_some_and(|prev| prev.eq_ignore_ascii_case(word))
             && word != "A"
-            && one_of(word, STUTTER_WORDS);
+            && (one_of(word, STUTTER_WORDS) || one_of(word, &["you", "it"]) && is_subject(&words));
         if !stutter {
             words.push(word);
         }
@@ -269,6 +268,9 @@ fn is_subject(words: &[&str]) -> bool {
     const OPENERS: &[&str] = &[
         "and", "but", "or", "so", "because", "that", "if", "when", "then",
     ];
+    const SUBJECT_NEXT: &[&str] = &[
+        "as", "what", "where", "how", "can", "could", "will", "would", "should",
+    ];
     const VERB_FIRST: &[&str] = &["is", "are", "was", "were", "has", "have", "does", "did"];
     let clause_start = |words: &[&str]| {
         words
@@ -280,9 +282,9 @@ fn is_subject(words: &[&str]) -> bool {
     };
     let you = one_of(pronoun.trim_end_matches(','), &["you"]);
     match before {
-        // A question puts the verb first: "can it", "what do you".
-        [.., verb] if one_of(verb, &["can", "could", "will", "would", "should"]) => true,
-        [.., verb] if you && one_of(verb, &["do", "did"]) => true,
+        // Always the subject after these: "what you", "as it", "can you", "what do you".
+        [.., w] if one_of(w, SUBJECT_NEXT) => true,
+        [.., w] if you && one_of(w, &["do", "did"]) => true,
         // "Is it ready", but not "this is it", "how are you" or "I did it".
         [rest @ .., verb] if one_of(verb, VERB_FIRST) => clause_start(rest),
         _ => clause_start(before),
@@ -525,10 +527,23 @@ mod tests {
             "Merge foarte foarte bine",
             "Nu nu vreau asta",
             "A A batteries",
+            "I told you you were right.",
+            "Did I tell you you look great today?",
+            "If you hit it it breaks.",
+            "This is it it works.",
         ] {
             assert_eq!(strip_fillers(line), line);
         }
         assert_eq!(cleanup("I I found the uh the bug"), "I found the bug.");
+        for (spoken, clean) in [
+            ("It it works.", "It works."),
+            ("and it it works", "And it works."),
+            ("So, you you need this.", "So, you need this."),
+            ("What do you you think?", "What do you think?"),
+            ("What you you need is time.", "What you need is time."),
+        ] {
+            assert_eq!(cleanup(spoken), clean);
+        }
     }
 
     #[test]
