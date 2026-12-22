@@ -413,6 +413,33 @@ test.each([false, true])("fresh baseline renders after no-op or rejected save (r
   expect(el("#history-enabled").checked).toBe(true);
   expect(writes).toHaveLength(reject ? 1 : 0);
 });
+test.each(["same", "other", "outside"])("language saves keep %s focus through a delayed response", async where => {
+  el("#tab-settings").click(); await settle();
+  const ro = '#language-chips [data-lang="ro"]';
+  const other = [...document.querySelectorAll<HTMLButtonElement>('#language-chips [data-lang]')]
+    .find(chip => !["en", "ro"].includes(chip.dataset.lang!))!;
+  const target = where === "same" ? ro : where === "other"
+    ? '#language-chips [data-lang="' + other.dataset.lang + '"]' : "#polish-mode";
+  saveGate = deferred();
+  el(ro).focus();
+  el(ro).click(); await settle();
+  el(target).focus();
+  expect(document.activeElement).toBe(el(target));
+  saveGate.resolve(); await settle();
+  expect(backend.languages).toEqual(["en", "ro"]);
+  expect(document.activeElement).toBe(el(target));
+});
+
+test("a removed language outside the preview keeps keyboard navigation on More", async () => {
+  backend.languages = ["en", "uk"];
+  events["settings-changed"](); await settle();
+  el("#tab-settings").click(); await settle();
+  const uk = el('#language-chips [data-lang="uk"]');
+  uk.focus(); uk.click(); await settle();
+  expect(backend.languages).toEqual(["en"]);
+  expect(document.activeElement).toBe(el("#language-chips [data-more]"));
+});
+
 test("the Romanian suggestion follows the selected languages without switching or downloading", async () => {
   const language = () => document.querySelector<HTMLButtonElement>('#language-chips [data-lang="ro"]')!;
   expect(el("#engine-build-hint").textContent).toBe("");

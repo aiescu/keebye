@@ -1488,7 +1488,15 @@ function renderLanguages(): void {
     more.textContent = `${others.length - LANGUAGE_PREVIEW} more`;
     chips.push(more);
   }
+  // A save can finish after the user has tabbed to another language or
+  // left the group. Restore only the control that this render replaces.
+  const active = root.querySelector<HTMLButtonElement>("button:focus");
   root.replaceChildren(...chips);
+  if (active) {
+    const next = chips.find(chip => chip.dataset.lang === active.dataset.lang)
+      ?? chips.find(chip => chip.dataset.more) ?? chips[0];
+    next?.focus();
+  }
 }
 
 function wireLanguages(): void {
@@ -1514,7 +1522,7 @@ function wireLanguages(): void {
       // The first choice also selects the practice language. Keep that
       // preference when another language is added or removed.
       s.languages = [...new Set(next)];
-    }).then(() => root.querySelector<HTMLButtonElement>(`[data-lang="${code}"]`)?.focus());
+    });
   });
 }
 
