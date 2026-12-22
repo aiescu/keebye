@@ -612,6 +612,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-switch input:checked + span::after { background: HighlightText; }
   select:not([multiple]):not([size]) { appearance: auto; }
   .ob-dots li, .dl-bar, .dl-bar span { forced-color-adjust: none; }
+  .ob-voice { fill: CanvasText; }
 }
 
 @media (prefers-color-scheme: dark) {

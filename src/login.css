@@ -71,3 +71,8 @@ h2 { margin: 0 0 6px; font: 710 27px/1.13 var(--font-display); letter-spacing: -
   #google { background: var(--sky-key); color: var(--accent-ink); border-color: transparent; }
   #google:hover:not(:disabled) { background: #fff; }
 }
+
+/* The spoken words are pale for the sky, which a Windows contrast theme takes away. */
+@media (forced-colors: active) {
+  .spoken { fill: CanvasText; }
+}

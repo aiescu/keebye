@@ -13,7 +13,12 @@
 }
 /* A Windows contrast theme paints every background in the page's own color,
    and a symbol is a background behind a mask. */
-@media (forced-colors: active) { .glyph { background-color: CanvasText; } }
+@media (forced-colors: active) {
+  .glyph { background-color: CanvasText; }
+  /* Elsewhere a copy only changes the color of its button, which no contrast theme shows. */
+  [data-copied="true"] > .glyph { --symbol: url("/icons/ui/check.png"); }
+  [data-copied="false"] > .glyph { --symbol: url("/icons/ui/close.png"); }
+}
 .g-arrow-back { --symbol: url("/icons/ui/arrow-back.png"); }
 .g-arrow-forward { --symbol: url("/icons/ui/arrow-forward.png"); }
 .g-bar-chart { --symbol: url("/icons/ui/bar-chart.png"); }

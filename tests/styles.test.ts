@@ -78,6 +78,14 @@ test("the reason a snippet was refused stops above the save message", () => {
   expect(px(bar, "bottom")).toBeGreaterThan(0);
   expect(px(rule(css, "#snippet-status {"), "scroll-margin-bottom")).toBeGreaterThan(px(bar, "bottom") + 40);
 });
+test("a Windows contrast theme shows a finished copy, keeps words out from under buttons and the ribbon readable", () => {
+  const contrast = (file: string) => read(file).split("@media (forced-colors: active) {").slice(1).join("");
+  expect(rule(contrast("icons.css"), '[data-copied="true"]')).toContain("/icons/ui/check.png");
+  expect(rule(contrast("icons.css"), '[data-copied="false"]')).toContain("/icons/ui/close.png");
+  expect(rule(contrast("settings.css"), ".recent-actions {")).toContain("background: Canvas !important");
+  expect(rule(contrast("onboarding.css"), ".ob-voice {")).toContain("fill: CanvasText");
+  expect(rule(contrast("login.css"), ".spoken {")).toContain("fill: CanvasText");
+});
 test("a Windows contrast theme keeps the icons, the switches and what is chosen", () => {
   const contrast = (file: string) => read(file).split("@media (forced-colors: active) {")[1] ?? "";
   expect(rule(contrast("icons.css"), ".glyph {")).toContain("background-color: CanvasText");
