@@ -206,6 +206,74 @@ The latency rows exclude loading, microphone capture, paste and user
 interface delays. These small samples on one machine describe the tested
 workload. Timing varies with the recording, processor and other apps.
 
+### What changes in translation
+
+In a separate replay of the 387 Romanian development recordings, we used
+the parallel English references for 147 distinct written sentences.
+The optimized decoder and the earlier build produced the same 387 strings.
+One recording returned no translation in both. Keebye asks you to check
+the language or repeat the phrase when a voiced recording has no translation.
+
+SacreBLEU 2.5.1 scored the output at **30.16 BLEU** (13a, mixed case) and
+**57.27 chrF++** (word order 2). These measure overlap with a reference.
+They do not give the percentage of translations with the right meaning.
+Only **62 of 67** standalone integer occurrences written in digits in both
+the source and reference survived verbatim. Check figures and names before
+you act on translated instructions.
+
+We also checked the first eight distinct development prompts with an English
+alignment in each of 25 [FLEURS](https://huggingface.co/datasets/google/fleurs)
+languages. The sample overlaps the Romanian set above. On the same 200
+recordings, the three recognizers returned text for all recordings.
+Canary returned text on 191 of 192 non-English translation attempts. The
+blank was the same Romanian recording. All 49 repeat checks with a regional
+language tag produced exactly the same text as the primary language code.
+
+| Raw dictation | Word edits over 3,989 reference words |
+| --- | ---: |
+| Standard | 722 (18.10%) |
+| December | 503 (12.61%) |
+| Canary with the source language selected | 404 (10.13%) |
+
+These checks cover switching languages, scripts and translation direction.
+Eight prompts per language cannot establish accuracy for individual
+languages or accents. Pooled scores depend on the language mix and text
+normalization.
+
+### How the CPU decoder reuses work
+
+Canary predicts a sequence of tokens. In the original int8 decoder, parts
+of the cross-attention calculation used the same audio on every step.
+The [CPU implementation](../src-tauri/src/stt/canary/cached.rs) evaluates
+those parts once per audio block. It passes their outputs to each token
+step and discards them at the end of the call. A change of recording,
+language or direction starts with a fresh state.
+
+This uses the existing [pinned ONNX export](https://huggingface.co/istupakov/canary-1b-v2-onnx/tree/7a5091cce4a32c051058999c6316c2376f81bd08)
+of [NVIDIA Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2)
+by istupakov, available under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The transformation partitions the decoder graph while keeping the original
+weights and operations. [Other Canary exports](https://huggingface.co/collectiveai/canary-1b-v2-onnx-split-int8)
+also separate the audio projections from the token steps. Keebye reads
+ranges from the installed decoder, with no second download, extra cache
+on disk or Python dependency in the desktop app. A different decoder,
+an unsupported graph or an accelerated build uses the original loader.
+An inference error never triggers a second automatic attempt.
+
+Developers can regenerate the byte ranges and the SHA-256 checks for
+both graphs with Python and `onnx==1.20.1`. Set `KEEBYE_CANARY_DIR` to
+the directory containing the verified model files.
+
+```sh
+python scripts/canary_plan.py "$KEEBYE_CANARY_DIR/decoder-model.int8.onnx" src-tauri/src/stt/canary/plan.json
+git diff --exit-code -- src-tauri/src/stt/canary/plan.json
+cargo test --locked -p keebye --lib cached_decoder_matches_original_after_language_and_direction_changes -- --ignored --test-threads=1
+```
+
+The test explicitly requires the optimized path. It compares the Romanian
+and English public fixtures with the original decoder, translates Romanian
+into English and then switches back to Romanian on the same loaded model.
+
 ### Recognition versus cleanup
 
 Replaying the **same Standard transcripts** through the previous rule set
