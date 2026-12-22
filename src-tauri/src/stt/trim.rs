@@ -64,10 +64,18 @@ fn range_with_guard(pcm: &[i16], conservative: bool) -> Range<usize> {
 
     // Check each side separately. Soft final words should not resurrect
     // compressor hiss at the start, or vice versa.
-    if conservative || segment::quiet_speech(&levels[..range.start / FRAME]) {
+    // A short correction can dominate the proposed discard. Check the
+    // preceding pause as well, but never extend an inaudible edge.
+    let preserve = |dropped: &[f32], edge: &[i16], leading: bool| {
+        conservative
+            || segment::quiet_speech(dropped)
+            || (dropped.iter().any(audible) && segment::speech_beyond_pause(edge, leading))
+    };
+    if preserve(&levels[..range.start / FRAME], &pcm[..first * FRAME], true) {
         range.start = start(levels.iter().position(audible).unwrap_or(first));
     }
-    if conservative || segment::quiet_speech(&levels[range.end.div_ceil(FRAME)..]) {
+    let tail = ((last + 1) * FRAME).min(pcm.len());
+    if preserve(&levels[range.end.div_ceil(FRAME)..], &pcm[tail..], false) {
         range.end = end(levels.iter().rposition(audible).unwrap_or(last));
     }
     range
@@ -154,6 +162,38 @@ mod tests {
         .concat();
         assert_eq!(speech_range(&steady), 0..1000 * MS + MARGIN);
         assert_eq!(conservative_range(&steady), 0..steady.len());
+    }
+
+    #[test]
+    fn quiet_corrections_that_invalidate_a_preview_survive_the_final_trim() {
+        for (pause, spoken) in [(500, 140), (540, 760), (650, 140), (800, 1700)] {
+            let mut pcm: Vec<_> = (0..7000 * MS)
+                .map(|i| if i % 40 < 20 { 6000 } else { -6000 })
+                .collect();
+            pcm.extend((0..pause * MS).map(|i| if i % 2 == 0 { 40 } else { -40 }));
+            let heard = pcm.len();
+            assert!(segment::pause_start(&pcm).is_some());
+            // Only 5% of the earlier level. A 650 ms gap puts the onset
+            // halfway through a frame, with soft edges at both ends.
+            pcm.extend((0..spoken * MS).map(|i| {
+                let v = if i < FRAME || i >= spoken * MS - FRAME {
+                    150
+                } else {
+                    300
+                };
+                if i % 40 < 20 {
+                    v
+                } else {
+                    -v
+                }
+            }));
+            assert!(!segment::quiet_after(&pcm, heard));
+            for mut input in [gain::normalize(&pcm), pcm] {
+                assert_eq!(speech_range(&input).end, input.len(), "{pause} ms");
+                input.reverse();
+                assert_eq!(speech_range(&input).start, 0, "{pause} ms");
+            }
+        }
     }
 
     #[test]
