@@ -850,6 +850,15 @@ test("a task, the agent's words and your answer take their direction from their 
   expect(part("asks", "answer").dir).toBe("auto");
 });
 
+test("every field for your own words takes its direction from them", () => {
+  for (const page of ["settings.html", "onboarding.html"]) {
+    const { body } = new DOMParser().parseFromString(readFileSync(page, "utf8"), "text/html");
+    const fields = [...body.querySelectorAll<HTMLElement>("textarea, input:not([type], [readonly]), input[type=text]:not([readonly]), #task-question-text")];
+    expect(fields.length).toBeGreaterThan(4);
+    expect(fields.filter(field => field.dir !== "auto").map(field => field.id)).toEqual([]);
+  }
+});
+
 test("a long answer is shown whole in a box the keyboard can scroll, and keeps its place", async () => {
   const report = Array.from({ length: 60 }, (_, n) => `${n + 1}. Field ${n + 1} accepts an empty name.`).join("\n");
   const list = (step: string) => [job("busy", "running", { summary: step }), job("long", "done", { summary: report }), job("short", "done")];

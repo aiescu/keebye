@@ -159,7 +159,7 @@
           </section>
           <section id="draft-desktop" class="draft-desktop" aria-labelledby="draft-title" hidden>
             <label for="desktop-prompt" class="block-title" id="draft-title">Write a draft</label>
-            <textarea id="desktop-prompt" rows="3" maxlength="16000" aria-describedby="desktop-note" placeholder="Summarize what changed in the last release and list the open questions."></textarea>
+            <textarea id="desktop-prompt" dir="auto" rows="3" maxlength="16000" aria-describedby="desktop-note" placeholder="Summarize what changed in the last release and list the open questions."></textarea>
             <p id="desktop-note" class="hint"></p>
             <div class="row"><button id="desktop-paste" type="button" class="primary" disabled>Paste draft</button>
               <button id="desktop-copy" type="button" class="quiet" disabled>Copy</button>
@@ -180,13 +180,13 @@
             <section id="start-notice" class="start-notice" aria-labelledby="start-notice-title" hidden><h2 id="start-notice-title">Hand off a task by voice</h2><p id="start-notice-text"></p><button type="button" id="start-notice-action" class="primary"></button></section>
             <div id="start-workspace" class="start-workspace" hidden>
               <div class="start-column">
-                <section class="start-block composer"><label class="block-title" for="task-input"><span class="step-number" aria-hidden="true">1</span>What should get done?</label><textarea id="task-input" rows="3" maxlength="4000" aria-describedby="task-input-hint" placeholder="Fix the failing login test in the web app and tell me what was wrong."></textarea><div class="row composer-foot"><span class="hint" id="task-input-hint"><kbd>⌘</kbd><kbd>↩</kbd> drafts it. Nothing runs until you press Start.</span><button type="button" id="task-compose" class="primary">Draft task</button></div></section>
+                <section class="start-block composer"><label class="block-title" for="task-input"><span class="step-number" aria-hidden="true">1</span>What should get done?</label><textarea id="task-input" dir="auto" rows="3" maxlength="4000" aria-describedby="task-input-hint" placeholder="Fix the failing login test in the web app and tell me what was wrong."></textarea><div class="row composer-foot"><span class="hint" id="task-input-hint"><kbd>⌘</kbd><kbd>↩</kbd> drafts it. Nothing runs until you press Start.</span><button type="button" id="task-compose" class="primary">Draft task</button></div></section>
                 <section class="start-block easy-block" aria-labelledby="easy-heading"><div class="block-heading"><h2 id="easy-heading" class="block-title">Easy start</h2><button type="button" id="easy-edit" class="quiet" aria-expanded="false" aria-controls="easy-editor">Edit</button></div>
                   <div id="easy-list" class="easy-list"></div><p id="easy-empty" class="hint" hidden>No easy tasks yet. Add one for something you ask for often.</p>
                   <div id="easy-editor" class="easy-editor" hidden><ul id="easy-manage" class="easy-manage"></ul>
                     <form id="easy-form" class="easy-form" novalidate><h3 id="easy-form-heading">Add an easy task</h3>
-                      <label for="easy-label">Button name</label><input id="easy-label" maxlength="40" placeholder="Review my changes" />
-                      <label for="easy-task">What it asks for</label><textarea id="easy-task" rows="2" maxlength="4000" placeholder="Review my uncommitted changes and list real problems"></textarea>
+                      <label for="easy-label">Button name</label><input id="easy-label" dir="auto" maxlength="40" placeholder="Review my changes" />
+                      <label for="easy-task">What it asks for</label><textarea id="easy-task" dir="auto" rows="2" maxlength="4000" placeholder="Review my uncommitted changes and list real problems"></textarea>
                       <label for="easy-project">Project</label><select id="easy-project"><option value="">Suggest a project</option></select>
                       <label for="easy-autonomy">It may</label><select id="easy-autonomy"><option value="read">Read only</option><option value="edit">Edit files</option></select>
                       <div class="row"><button id="easy-save" type="submit">Add task</button><button id="easy-cancel" type="button" hidden>Cancel edit</button></div>
@@ -200,7 +200,7 @@
                 </div>
                 <div id="task-card-empty" class="task-card-empty"><p>Review the project, agent and permissions here before starting.</p></div>
                 <div id="task-card-body" class="task-card-body" hidden>
-                  <label id="task-text-label" for="task-text">Task</label><textarea id="task-text" rows="3" maxlength="4000"></textarea>
+                  <label id="task-text-label" for="task-text">Task</label><textarea id="task-text" dir="auto" rows="3" maxlength="4000"></textarea>
                   <dl class="task-facts">
                     <div class="fact fact-project"><dt><label for="task-project">Project</label>
                     <button id="task-browse" type="button" class="quiet" aria-label="Browse for a local Git project">Browse…</button></dt><dd><select id="task-project" aria-describedby="task-project-path task-project-hint"><option value="">Choose a project…</option></select></dd></div>
@@ -209,7 +209,7 @@
                   </dl>
                   <p id="task-project-path" class="hint" dir="auto" hidden></p>
                   <p id="task-project-hint" class="hint" hidden>Check the project before starting.</p>
-                  <div id="task-question" class="task-question" hidden><p id="task-question-text"></p><label for="task-answer">Your answer</label><div class="row"><input id="task-answer" /><button type="button" id="task-answer-send">Answer</button></div></div>
+                  <div id="task-question" class="task-question" hidden><p id="task-question-text" dir="auto"></p><label for="task-answer">Your answer</label><div class="row"><input id="task-answer" dir="auto" /><button type="button" id="task-answer-send">Answer</button></div></div>
                   <div class="task-options">
                     <label class="review-setting" id="task-read-wrap" hidden>
                       <input type="checkbox" id="task-read-only" />
@@ -267,9 +267,9 @@
             </div>
             <div class="group-list">
               <div class="dict-add row">
-                <input id="dict-from" placeholder="Heard as…" aria-label="Word as heard" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+                <input id="dict-from" dir="auto" placeholder="Heard as…" aria-label="Word as heard" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
                 <span class="dict-arrow" aria-hidden="true">→</span>
-                <input id="dict-to" placeholder="Write as…" aria-label="Word as written" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+                <input id="dict-to" dir="auto" placeholder="Write as…" aria-label="Word as written" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
                 <button id="dict-add" type="button" class="primary">Add</button>
                 <button id="dict-cancel" type="button" hidden>Cancel</button>
               </div>
@@ -296,8 +296,8 @@
               <h2 id="snippet-heading" class="group-title">Add a snippet</h2>
               <div class="group-list">
                 <form id="snippet-form" class="snippet-form" novalidate>
-                  <label for="snippet-trigger">Spoken phrase</label><input id="snippet-trigger" aria-describedby="snippet-limits" placeholder="my sign off" required />
-                  <label for="snippet-expansion">Text to insert</label><textarea id="snippet-expansion" rows="4" placeholder="Best wishes,&#10;Your name" required></textarea>
+                  <label for="snippet-trigger">Spoken phrase</label><input id="snippet-trigger" dir="auto" aria-describedby="snippet-limits" placeholder="my sign off" required />
+                  <label for="snippet-expansion">Text to insert</label><textarea id="snippet-expansion" dir="auto" rows="4" placeholder="Best wishes,&#10;Your name" required></textarea>
                   <p id="snippet-limits" class="hint">Up to 100 snippets. Phrase: 120 characters. Text: 10,000 characters.</p>
                   <div class="row"><button id="snippet-save" type="submit" class="primary">Add snippet</button><button id="snippet-cancel" type="button" hidden>Cancel edit</button></div>
                 </form><p id="snippet-status" class="status" role="status" aria-live="polite"></p>
@@ -519,7 +519,7 @@
           <div><h2 id="check-title">Test dictation</h2><p id="check-guide"></p></div>
         </header>
         <div class="check-body">
-          <textarea id="check-field" rows="3" aria-label="Dictation test field" placeholder="Your words will appear here" autocomplete="off" spellcheck="false" autofocus></textarea>
+          <textarea id="check-field" dir="auto" rows="3" aria-label="Dictation test field" placeholder="Your words will appear here" autocomplete="off" spellcheck="false" autofocus></textarea>
           <div class="check-line"><p id="check-result" role="status" aria-live="polite"></p><button type="button" class="quiet" id="check-clear">Clear</button></div>
           <div id="check-insert">
             <p class="hint">Try a sample here without using the microphone.</p>
