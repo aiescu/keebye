@@ -145,7 +145,7 @@ fn type_out(
         Err(_) => {}
     }
     let Some(_lease) = Lease::acquire() else {
-        return InjectionOutcome::Stopped(Stop::Changed);
+        return InjectionOutcome::Stopped(ready().err().unwrap_or(Stop::Changed));
     };
     let initial = generation();
     if let Err(stop) = ready() {
@@ -293,7 +293,7 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
     prepare: impl Fn() -> P,
 ) -> InjectionOutcome {
     let Some(lease) = Lease::acquire() else {
-        return InjectionOutcome::Stopped(Stop::Changed);
+        return InjectionOutcome::Stopped(ready().err().unwrap_or(Stop::Changed));
     };
     // A snapshot can materialize large, promised clipboard items.
     let initial = generation();
@@ -648,6 +648,29 @@ mod tests {
             // Only the last look saw it. It is off again a moment later.
             stop(restore, usize::MAX, &|| Err(PasteError::SecureInput));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_clipboard_that_stays_busy_never_hides_secure_input() {
+        let _turn = lease::turn();
+        let _busy = Lease::acquire().unwrap();
+        std::thread::scope(|threads| {
+            for why in [Stop::Changed, Stop::SecureInput] {
+                threads.spawn(move || {
+                    let stop = || Err(why);
+                    let paste = || -> Result<(), PasteError> { panic!("nothing is staged") };
+                    let outcome =
+                        paste_pieces(std::iter::once("a"), true, &stop, &|_| {}, || paste);
+                    assert_eq!(outcome, InjectionOutcome::Stopped(why));
+                });
+                threads.spawn(move || {
+                    let failed = |_: &dyn Fn() -> bool| Err(PasteError::NotTrusted);
+                    let outcome = type_out("a", &|| Err(why), &|_| {}, failed);
+                    assert_eq!(outcome, InjectionOutcome::Stopped(why));
+                });
+            }
+        });
     }
 
     #[cfg(target_os = "macos")]
