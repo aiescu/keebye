@@ -147,8 +147,8 @@ button.danger, button.quiet.danger { color: var(--error); }
 .status:empty { display: none; }
 
 /* Switch. */
-input.switch { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 36px; height: 21px; min-height: 0; margin: 0; padding: 0; border-radius: 11px; border: 0; background: var(--track); cursor: pointer; transition: background-color .2s ease; }
-input.switch::after { content: ''; position: absolute; top: 2.5px; left: 2.5px; width: 16px; height: 16px; border-radius: 50%; background: #f0f5ff; box-shadow: 0 1px 3px #0008; transition: transform .25s var(--ease-out); }
+input.switch { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 36px; height: 21px; min-height: 0; margin: 0; padding: 0; border-radius: 11px; border: 0; background: var(--track); cursor: pointer; transition: background-color var(--t-2) var(--ease-out); }
+input.switch::after { content: ''; position: absolute; top: 2.5px; left: 2.5px; width: 16px; height: 16px; border-radius: 50%; background: #f0f5ff; box-shadow: 0 1px 3px #0008; transition: transform var(--t-2) var(--ease-out); }
 input.switch:checked { background: var(--switch-on); }
 input.switch:checked::after { transform: translateX(15px); background: var(--switch-knob); }
 input.switch:disabled { opacity: .4; cursor: default; }
