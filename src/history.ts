@@ -50,16 +50,14 @@ function flash(text: string, error = false): void {
   statusTimer = window.setTimeout(() => (statusEl.textContent = ""), error ? 6000 : 1600);
 }
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const thisYear = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
-const otherYear = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
-
+// A format keeps the time zone it was made in, so none is kept.
 function dayName(date: Date): string {
   const now = new Date();
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (date.toDateString() === now.toDateString()) return "Today";
   if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return (date.getFullYear() === now.getFullYear() ? thisYear : otherYear).format(date);
+  const year = date.getFullYear() === now.getFullYear() ? undefined : "numeric";
+  return new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year }).format(date);
 }
 
 function engineLabel(engine: string, language: string, translated: boolean): string {
@@ -102,14 +100,13 @@ function copyButton(text: string): HTMLButtonElement {
   return button;
 }
 
-function createRow(d: Dictation, canEdit: boolean): HTMLLIElement {
+function createRow(d: Dictation, at: string, canEdit: boolean): HTMLLIElement {
   const li = document.createElement("li");
   li.className = "entry";
 
   const time = document.createElement("time");
-  const date = new Date(d.created_at);
-  time.dateTime = date.toISOString();
-  time.textContent = clock.format(date);
+  time.dateTime = new Date(d.created_at).toISOString();
+  time.textContent = at;
   li.append(time);
   const name = d.target_bundle ? appName(d.target_bundle) : "";
   if (name) {
@@ -207,14 +204,18 @@ function render(items: Dictation[], canEdit: boolean, inPlace: boolean): void {
   const nextRows: typeof rows = new Map();
   const nextDays: typeof days = new Map();
   const entries = new Map<string, HTMLLIElement[]>();
+  const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
   for (const d of items) {
-    const key = JSON.stringify(d);
-    const row = rows.get(key) ?? createRow(d, canEdit);
-    nextRows.set(key, row);
     const date = new Date(d.created_at);
+    const at = clock.format(date);
+    const key = JSON.stringify([d, at]);
+    const row = rows.get(key) ?? createRow(d, at, canEdit);
+    nextRows.set(key, row);
     const day = date.toDateString();
     if (!nextDays.has(day)) {
-      nextDays.set(day, days.get(day) ?? createDay(date));
+      const known = days.get(day) ?? createDay(date);
+      known.date = date;
+      nextDays.set(day, known);
       entries.set(day, []);
     }
     entries.get(day)!.push(row);

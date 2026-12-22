@@ -593,6 +593,37 @@ test('History lists each day under its own heading and names today and yesterday
   }
 });
 
+test('after a change of the time zone every dictation has the day and the time of the new one', async () => {
+  const before = process.env.TZ;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const shown = (parts: string) => Array.from(document.querySelectorAll(parts), part => part.textContent);
+  const inNewYork = (at: string, format: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(undefined, { ...format, timeZone: 'America/New_York' }).format(new Date(at));
+  const time = (at: string) => inNewYork(at, { hour: 'numeric', minute: '2-digit' });
+  try {
+    process.env.TZ = 'Europe/Bucharest';
+    vi.setSystemTime(new Date('2026-12-22T06:30:00+02:00'));
+    const [today, earlier] = ['2026-12-22T00:30:00+02:00', '2026-12-19T00:30:00+02:00'];
+    const rows = [today, earlier].map((at, i) => ({ ...note(2 - i), created_at: Date.parse(at) }));
+    await openHistory(rows);
+    expect(shown('#list h2')[0]).toBe('Today');
+    process.env.TZ = 'America/New_York';
+    const now = '2026-12-22T13:00:00-05:00';
+    vi.setSystemTime(new Date(now));
+    // In New York both were made on the day before.
+    const friday = inNewYork('2026-12-18T12:00:00-05:00', { weekday: 'long', month: 'long', day: 'numeric' });
+    window.dispatchEvent(new Event('focus'));
+    expect(shown('#list h2')).toEqual(['Yesterday', friday]);
+    rows.unshift({ ...note(3), created_at: Date.now() });
+    send('history-updated');
+    await vi.waitFor(() => expect(texts()).toHaveLength(3));
+    expect(shown('#list h2, #list time')).toEqual(['Today', time(now), 'Yesterday', time(today), friday, time(earlier)]);
+  } finally {
+    vi.useRealTimers();
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+});
+
 test('a dictation in History reads like one on Home, with all of its words and its speech model', async () => {
   const long = 'First line\n\n  Second line. ' + 'word '.repeat(300).trim();
   await openHistory([
