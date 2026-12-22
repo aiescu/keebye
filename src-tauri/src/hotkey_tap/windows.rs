@@ -398,7 +398,11 @@ fn is_key_press(kbd: &KBDLLHOOKSTRUCT) -> bool {
     // of their own. Keebye's window library taps Alt to bring a window to the
     // front. VK_PACKET is a typed character and not a key.
     let ambiguous = matches!(kbd.vkCode, 0x12 | 0x5B | 0xA4 | 0xA5 | 0xE7);
-    !(kbd.flags.contains(LLKHF_INJECTED) && (hidden || ambiguous))
+    // Some tools mark the Ctrl of a Ctrl+C they send as an extended key, and
+    // Windows takes that for VK_RCONTROL. They leave out the scan code, which
+    // a remapping tool fills in.
+    let bare_ctrl = kbd.vkCode == 0xA3 && kbd.scanCode == 0;
+    !(kbd.flags.contains(LLKHF_INJECTED) && (hidden || ambiguous || bare_ctrl))
 }
 
 /// Shift, Ctrl, Alt, Win and Caps Lock, in their generic and left/right forms.
@@ -1190,11 +1194,11 @@ mod tests {
 
     #[test]
     fn a_remapped_key_works_like_a_real_one_and_keebyes_own_keys_do_nothing() {
-        for key in [HotKey::Fn, HotKey::RightCmd] {
+        for (key, scan) in [(HotKey::Fn, 0x1D), (HotKey::RightCmd, 0x5C)] {
             let (mut hook, admission) = wired(key, Trigger::Hold);
             let (own, remapped) = (
-                sent(hook.target_vk, 0, OWN_KEYS),
-                sent(hook.target_vk, 0, 7),
+                sent(hook.target_vk, scan, OWN_KEYS),
+                sent(hook.target_vk, scan, 7),
             );
             assert!(!hook.process_key(WM_KEYDOWN, &own, |_| false));
             assert!(!hook.process_key(WM_KEYUP, &own, |_| false));
@@ -1204,7 +1208,7 @@ mod tests {
             assert!(hook.process_key(WM_KEYDOWN, &remapped, |_| false), "repeat");
             assert_eq!(admission.state(), "recording");
             for vk in [hook.target_vk, u32::from(VK_ESCAPE.0), u32::from(b'V')] {
-                let own = sent(vk, 0, OWN_KEYS);
+                let own = sent(vk, scan, OWN_KEYS);
                 assert!(!hook.process_key(WM_KEYDOWN, &own, |_| false));
                 assert!(!hook.process_key(WM_KEYUP, &own, |_| false));
             }
@@ -1219,8 +1223,14 @@ mod tests {
     #[test]
     fn keys_that_programs_send_for_themselves_are_not_key_presses() {
         use keebye_core::custom_hotkey::{Chord, KeyCode};
-        // Alt before a window comes to the front, or Windows+D from a mouse.
-        for key in [HotKey::LeftOption, HotKey::RightOption, HotKey::LeftCmd] {
+        // Alt before a window comes to the front, Windows+D from a mouse, or
+        // the Ctrl of a Ctrl+C that Windows takes for the right one.
+        for key in [
+            HotKey::LeftOption,
+            HotKey::RightOption,
+            HotKey::LeftCmd,
+            HotKey::Fn,
+        ] {
             let (mut hook, admission) = wired(key, Trigger::Tap);
             let tap = sent(hook.target_vk, 0, 0);
             assert!(!hook.process_key(WM_SYSKEYDOWN, &tap, |_| false));
@@ -1257,7 +1267,7 @@ mod tests {
             vkCode: VK_CAPITAL.0.into(),
             ..Default::default()
         };
-        let right_ctrl = sent(hook.target_vk, 0, 7);
+        let right_ctrl = sent(hook.target_vk, 0x1D, 7);
         for _ in 0..2 {
             assert!(!hook.process_key(WM_KEYDOWN, &caps_lock, |_| false));
             assert!(hook.process_key(WM_KEYDOWN, &right_ctrl, |_| false));
@@ -1269,8 +1279,8 @@ mod tests {
     #[test]
     fn a_key_that_powertoys_makes_from_caps_lock_is_held_as_long_as_caps_lock() {
         let (mut hook, admission) = wired(HotKey::Fn, Trigger::Hold);
-        let right_ctrl = sent(hook.target_vk, 0, 0x11);
-        let hidden = sent(hook.target_vk, 0, POWERTOYS_HIDDEN);
+        let right_ctrl = sent(hook.target_vk, 0x1D, 0x11);
+        let hidden = sent(hook.target_vk, 0x1D, POWERTOYS_HIDDEN);
         for _ in 0..3 {
             assert!(hook.process_key(WM_KEYDOWN, &right_ctrl, |_| false));
             assert!(!hook.process_key(WM_KEYUP, &hidden, |_| false));

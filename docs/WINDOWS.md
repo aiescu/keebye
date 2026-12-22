@@ -56,7 +56,7 @@ While dictation is on, the preset key belongs to Keebye. A press that comes whil
 
 The optional [Factory preset](voice-tasks.md) uses **Right Ctrl** for ordinary dictation. For a draft, hold **Right Shift** first and then press **Right Ctrl**. The hook checks the physical side of each key. It ignores AltGr combinations and the keys that Keebye sends itself. Check the keys in your keyboard layout before relying on them.
 
-A Right Windows or Right Ctrl key that PowerToys, AutoHotkey or the on-screen keyboard sends works like a real one, so you can remap another key if your keyboard has neither. Alt and Left Windows have to be real keys, because other programs send those for their own shortcuts.
+A Right Windows or Right Ctrl key that PowerToys, AutoHotkey or the on-screen keyboard sends works like a real one, so you can remap another key if your keyboard has neither. Alt and Left Windows have to be real keys, because other programs send those for their own shortcuts. The Ctrl of such a shortcut can look like Right Ctrl. Keebye knows it by its missing scan code and ignores it. If your remapping tool leaves out the scan code as well, remap to Right Windows instead.
 
 When a PC is very busy, Windows can stop passing keys to Keebye, and it does not say so. Keebye notices this while you use the keyboard and sets the shortcut up again. If the shortcut does nothing, keep trying it for half a minute. If a recording is running, it first goes on to the five-minute limit.
 
