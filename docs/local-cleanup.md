@@ -80,7 +80,8 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
   before its result is dropped. Quitting drains inference and releases Metal
   resources before the native libraries shut down.
 - On x86-64, llama.cpp is built for processors with AVX2, FMA, F16C and BMI2.
-  Where one is missing the model never loads and standard cleanup is used.
+  Where one is missing the model is not downloaded, never loads and standard
+  cleanup is used.
 - `keebye_lib::polish::state()` reports `off`, `loading`, `ready`, `failed` or
   `unsupported`.
   Settings refreshes after `llm-polish-changed`. **Retry loading** reuses

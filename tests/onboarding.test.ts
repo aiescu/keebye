@@ -2465,6 +2465,24 @@ describe("setup and downloads", () => {
     expect($("#done-how").textContent).toContain("Hold");
   });
 
+  it("says that a PC cannot run local polish, downloads nothing and still finishes setup", async () => {
+    const reason = "This PC’s processor can’t run AI polish. Dictation uses standard cleanup.";
+    overrides.start_llm_download = () => { throw reason; };
+    await resume(december, 4);
+    $("#setup-cleanup").click();
+    await clickNext();
+    overrides.effective_model_status = () => ({ status: "ready", model: december });
+    events["model-download-done"]({ payload: { model: december } }); await settle();
+    const polish = $('[data-model="cleanup"]');
+    expect(polish.dataset.state).toBe("error");
+    expect(polish.querySelector('[role="alert"]')!.textContent).toBe(reason);
+    expect($('[data-model="dictation"]').dataset.state).toBe("ready");
+    await clickNext(); await clickNext(); await clickNext();
+    expect(backend.onboarding_done).toBe(true);
+    expect(ipc.close).toHaveBeenCalledOnce();
+    expect(calls.filter(c => c === "start_llm_download")).toHaveLength(1);
+  });
+
   it("clears a stale finish message when the in-flight model completes", async () => {
     overrides.effective_model_status = () => ({ status: "downloading", model: december });
     await resume();

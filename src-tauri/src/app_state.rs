@@ -87,6 +87,7 @@ use crate::hotkey_tap::{self, HotKey, TapError, TapHandle};
 use crate::injector::{InjectEvent, InjectionOutcome, InsertMode};
 use crate::model_fetch::{ModelManifest, Precision, SttEngineKind};
 use crate::model_progress::{model_name, LLM_MODEL};
+use crate::polish::PolishState;
 use crate::settings::{self, Settings};
 use crate::stt::{self, SttEngine};
 use crate::{ask, audio, focus, injector, model_fetch, pasteboard};
@@ -2714,6 +2715,16 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
     });
 }
 
+/// A model that this processor can never run is not worth its download.
+fn check_processor(polish: PolishState) -> Result<(), &'static str> {
+    match polish {
+        PolishState::Unsupported => {
+            Err("This PC’s processor can’t run AI polish. Dictation uses standard cleanup.")
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Start the LLM polish model download (Pro), or report it ready when it is
 /// already on disk.
 #[tauri::command]
@@ -2724,6 +2735,7 @@ pub fn start_llm_download(
     expected_engine: Option<String>,
 ) -> Result<(), String> {
     let owner = cleanup_owner(&app, expected_session_revision, expected_engine.as_deref())?;
+    check_processor(crate::polish::state())?;
     if model_fetch::llm_model_present(&resolve_llm_model_dir()) {
         app.state::<AppState>().prepare_cleanup(true);
         let _ = app.emit("model-download-done", ModelStatusPayload::ready(LLM_MODEL));
@@ -4642,6 +4654,17 @@ mod premerge_state_tests {
         );
         new.stt_engine = Settings::default().stt_engine;
         assert!(validate_premium_change(&Settings::default(), &new, caps).is_err());
+    }
+
+    #[test]
+    fn a_processor_that_cannot_run_ai_polish_is_not_given_the_download() {
+        use PolishState::*;
+        let reason = check_processor(Unsupported).unwrap_err();
+        assert!(reason.contains("processor"), "{reason}");
+        assert!(reason.contains("standard cleanup"), "{reason}");
+        for state in [Off, Loading, Ready, Failed] {
+            assert_eq!(check_processor(state), Ok(()), "{state:?}");
+        }
     }
 
     #[test]
