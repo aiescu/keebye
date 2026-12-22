@@ -1155,6 +1155,37 @@ fn auth_destination(dto: &AuthStateDto) -> AuthDestination {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn reopen_target(dto: &AuthStateDto, setup_done: bool, setup_open: bool) -> &'static str {
+    match auth_destination(dto) {
+        AuthDestination::Login => crate::windows::LOGIN,
+        AuthDestination::SignedIn if !setup_done || setup_open => crate::windows::ONBOARDING,
+        _ => crate::windows::SETTINGS,
+    }
+}
+
+/// Finder and the Dock can reopen the existing process without starting a
+/// second instance. Resume setup in place, including a permissions repair.
+#[cfg(target_os = "macos")]
+pub(crate) fn reopen(app: &AppHandle) {
+    use crate::windows;
+    let (Some(auth), Some(state)) = (
+        app.try_state::<AuthState>(),
+        app.try_state::<crate::app_state::AppState>(),
+    ) else {
+        return;
+    };
+    match reopen_target(
+        &auth.dto(),
+        state.onboarding_done(),
+        app.get_webview_window(windows::ONBOARDING).is_some(),
+    ) {
+        windows::LOGIN => show_login(app),
+        windows::ONBOARDING => windows::show_onboarding_deferred(app),
+        _ => windows::show_settings_deferred(app),
+    }
+}
+
 /// Commit a verified login only while its originating generation is current.
 fn apply_session(app: &AppHandle, generation: u64, session: StoredSession) {
     if app
@@ -2767,6 +2798,20 @@ mod tests {
         assert!(state.background_snapshot().is_none());
         drop(flight);
         assert!(state.background_snapshot().is_some());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn finder_reopen_respects_login_setup_and_permissions_repair() {
+        use crate::windows::{LOGIN, ONBOARDING, SETTINGS};
+        let state = bare_state();
+        assert_eq!(reopen_target(&state.dto(), true, false), LOGIN);
+        assert!(state.install(0, cached_session(), true, |_| Ok(())));
+        assert_eq!(reopen_target(&state.dto(), false, false), ONBOARDING);
+        assert_eq!(reopen_target(&state.dto(), true, true), ONBOARDING);
+        assert_eq!(reopen_target(&state.dto(), true, false), SETTINGS);
+        state.record_storage_result(Err("storage error".into()));
+        assert_eq!(reopen_target(&state.dto(), false, true), SETTINGS);
     }
 
     #[test]

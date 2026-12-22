@@ -254,6 +254,12 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            // A visible dictation pill also counts as a visible window.
+            // Reopening Keebye must still bring up a usable window.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                auth::reopen(app);
+            }
             if let tauri::RunEvent::Exit = event {
                 assistant::reset(app);
                 if let Some(state) = app.try_state::<app_state::AppState>() {

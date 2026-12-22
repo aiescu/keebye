@@ -175,6 +175,10 @@ fn show(
     let _ = app.set_activation_policy(ActivationPolicy::Regular);
 
     if let Some(win) = app.get_webview_window(label) {
+        #[cfg(target_os = "macos")]
+        if win.is_minimized().unwrap_or(false) {
+            win.unminimize()?;
+        }
         win.show()?;
         win.set_focus()?;
         return Ok(());
