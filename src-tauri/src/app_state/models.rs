@@ -4,7 +4,7 @@
 
 use super::{
     capabilities, model_dir_for_kind, model_fetch, speech_engine, stt, AppState, Manager,
-    SttEngine, SttEngineKind,
+    ModelStatusPayload, SttEngine, SttEngineKind, MISSING_SPEECH_MODEL,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -16,11 +16,45 @@ type Engine = Box<dyn SttEngine>;
 #[derive(Default)]
 pub(super) struct LocalModels {
     slot: Mutex<Option<(SttEngineKind, Engine)>>,
+    // Published after the file check so the recorder never waits behind the
+    // slot during model initialization or inference. No I/O under this lock.
+    available: Mutex<Option<SttEngineKind>>,
     queued: AtomicBool,
     closing: AtomicBool,
 }
 
 impl LocalModels {
+    fn publish_available(&self, kind: Option<SttEngineKind>) {
+        *self.available.lock().unwrap_or_else(|e| e.into_inner()) = kind;
+    }
+
+    pub(super) fn check_before_recording(
+        &self,
+        kind: SttEngineKind,
+        files: impl FnOnce(SttEngineKind) -> ModelStatusPayload,
+    ) -> Result<(), &'static str> {
+        if matches!(kind, SttEngineKind::Native | SttEngineKind::Cloud) {
+            return Ok(());
+        }
+        if self.closing.load(Ordering::Acquire) {
+            return Err("Keebye is closing.");
+        }
+        let available = || *self.available.lock().unwrap_or_else(|e| e.into_inner()) == Some(kind);
+        if available() {
+            return Ok(());
+        }
+        // A download can finish before its completion event or warmup runs.
+        // Never cache a miss. The next press can use newly installed weights.
+        let status = files(kind);
+        if status.status == "ready" || available() {
+            Ok(())
+        } else if status.status == "downloading" {
+            Err("Your speech model is downloading. Check progress in Settings → Speech.")
+        } else {
+            Err(MISSING_SPEECH_MODEL)
+        }
+    }
+
     // Look up the live selection *after* obtaining the slot. Neither a stale
     // notification nor a queued refresh may reload a previous selection.
     fn access<T>(
@@ -36,9 +70,11 @@ impl LocalModels {
         let wanted = desired();
         if slot.as_ref().map(|(kind, _)| *kind) != wanted {
             // In particular, do not overlap an FP32 model and its replacement.
+            self.publish_available(None);
             *slot = None;
             let kind = wanted?;
-            *slot = Some((kind, load(kind)?));
+            *slot = load(kind).map(|engine| (kind, engine));
+            self.publish_available(slot.as_ref().map(|(kind, _)| *kind));
         }
         let (kind, engine) = slot.as_mut()?;
         if self.closing.load(Ordering::Acquire) {
@@ -50,6 +86,7 @@ impl LocalModels {
     pub(super) fn close(&self) {
         self.closing.store(true, Ordering::Release);
         *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.publish_available(None);
     }
 }
 
@@ -71,6 +108,7 @@ impl AppState {
         if !model_fetch::manifest_present(&dir, &kind.download_manifest()?) {
             return None;
         }
+        self.models.publish_available(Some(kind));
         let settings = Arc::clone(&self.settings);
         let loaded = match kind {
             SttEngineKind::Parakeet(precision) => {
@@ -142,6 +180,53 @@ mod tests {
     const LOCAL: SttEngineKind = SttEngineKind::Parakeet(Precision::Int8);
 
     #[test]
+    fn a_missing_download_blocks_only_until_all_files_arrive() {
+        let models = LocalModels::default();
+        for kind in [SttEngineKind::Native, SttEngineKind::Cloud] {
+            assert!(models
+                .check_before_recording(kind, |_| panic!("no local weights"))
+                .is_ok());
+        }
+        let check = |present, downloading| {
+            models.check_before_recording(LOCAL, |_| {
+                super::super::model_status_for("parakeet", present, downloading)
+            })
+        };
+        assert_eq!(check(false, false), Err(MISSING_SPEECH_MODEL));
+        assert!(check(false, true).unwrap_err().contains("downloading"));
+        // The last file has been renamed but the download guard is still held.
+        assert!(check(true, true).is_ok());
+    }
+
+    #[test]
+    fn a_press_during_warmup_needs_neither_the_engine_lock_nor_disk_access() {
+        let models = LocalModels::default();
+        // Publication can race a cold check that still saw a partial download.
+        assert!(models
+            .check_before_recording(LOCAL, |kind| {
+                models.publish_available(Some(kind));
+                ModelStatusPayload::downloading("parakeet")
+            })
+            .is_ok());
+        let slot = models.slot.lock().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let result = models.check_before_recording(LOCAL, |_| panic!("already warming"));
+                send.send(result).unwrap();
+            });
+            let checked = receive.recv_timeout(std::time::Duration::from_secs(2));
+            drop(slot);
+            assert_eq!(checked.unwrap(), Ok(()));
+        });
+        let other = SttEngineKind::Parakeet(Precision::Int8Dec2026);
+        assert_eq!(
+            models.check_before_recording(other, |_| ModelStatusPayload::error("other", "missing")),
+            Err(MISSING_SPEECH_MODEL)
+        );
+    }
+
+    #[test]
     fn one_resident_engine_is_reused_and_released_on_sign_out() {
         let models = LocalModels::default();
         let live = Arc::new(AtomicUsize::new(0));
@@ -156,6 +241,9 @@ mod tests {
         let report = |kind, _: &mut dyn SttEngine| kind;
         assert_eq!(models.access(|| None, load, report), None);
         assert_eq!(models.access(|| Some(LOCAL), load, report), Some(LOCAL));
+        assert!(models
+            .check_before_recording(LOCAL, |_| panic!("already resident"))
+            .is_ok());
         assert_eq!(
             models.access(|| Some(LOCAL), |_| panic!("already warm"), report),
             Some(LOCAL)
@@ -167,6 +255,7 @@ mod tests {
         assert_eq!(live.load(Ordering::SeqCst), 1);
         assert_eq!(models.access(|| None, load, report), None);
         assert_eq!(live.load(Ordering::SeqCst), 0);
+        assert!(models.available.lock().unwrap().is_none());
     }
 
     #[test]
@@ -177,11 +266,15 @@ mod tests {
         assert!(models
             .access(
                 || Some(SttEngineKind::Canary),
-                |_| None,
+                |kind| {
+                    models.publish_available(Some(kind));
+                    None
+                },
                 |_, _| panic!("wrong engine")
             )
             .is_none());
         assert!(models.slot.lock().unwrap().is_none());
+        assert!(models.available.lock().unwrap().is_none());
         let next = models.access(|| Some(SttEngineKind::Canary), load, |kind, _| kind);
         assert_eq!(next, Some(SttEngineKind::Canary));
     }

@@ -389,16 +389,20 @@ impl AppRecorder {
             // empty audio without starting a device or reporting a mic error.
             return Ok(());
         }
-        if let Some(state) = self.app.try_state::<AppState>() {
+        let selection = if let Some(state) = self.app.try_state::<AppState>() {
             let caps = capabilities(&self.app);
             let settings = state.settings.lock().unwrap_or_else(|e| e.into_inner());
-            speech_engine(&settings, caps).map_err(anyhow::Error::msg)?;
+            let kind = speech_engine(&settings, caps).map_err(anyhow::Error::msg)?;
             self.history_enabled_at_start = settings.history_enabled;
+            drop(settings);
             anyhow::ensure!(
                 self.utterance.active(&self.app) && state.auth_ok.load(Ordering::Acquire),
                 "Dictation is disabled or signed out"
             );
-        }
+            Some((state, kind))
+        } else {
+            None
+        };
         // The tap may outlive either grant. Read the same non-prompting
         // AVFoundation and Accessibility status as onboarding before opening
         // a device, asking a warm stream to resume, or reading terminal context.
@@ -415,6 +419,15 @@ impl AppRecorder {
         if !windows_microphone::available() {
             self.gate.suspend();
             anyhow::bail!("Allow microphone access for desktop apps in Windows Settings.");
+        }
+        if let Some((state, kind)) = selection {
+            state
+                .models
+                .check_before_recording(kind, model_status_for_kind)
+                .map_err(anyhow::Error::msg)?;
+        }
+        if !self.gate.is_armed() {
+            return Ok(());
         }
         #[cfg(target_os = "macos")]
         self.utterance.start_terminal(&self.app);
