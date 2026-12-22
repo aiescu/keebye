@@ -372,8 +372,12 @@ impl Autonomy {
             .writing_since
             .is_some_and(|at| self.time - at >= WRITING);
         if view.working || writing {
-            let began = *self.worked.get_or_insert(self.time);
-            self.progress |= self.time - began >= REAL_WORK;
+            // Codex starts its tools before any prompt and says that this can
+            // be interrupted.
+            if self.prompted {
+                let began = *self.worked.get_or_insert(self.time);
+                self.progress |= self.time - began >= REAL_WORK;
+            }
             self.asked = None;
             self.wait = None;
         }
@@ -2355,6 +2359,40 @@ mod tests {
             terminal.pass(1);
         }
         assert_eq!(terminal.next_act().1, say("Check it again."));
+    }
+
+    #[test]
+    fn an_agent_that_only_started_has_finished_nothing() {
+        let ready = codex("")
+            .replace("› fix the login", "")
+            .replace("• I read src/login.ts and changed two lines.", "")
+            .replace('■', "");
+        let starting = format!("• Booting MCP server: docs (3s • esc to interrupt)\n{ready}");
+        let mut autonomy = Autonomy::new(Agent::Codex, repeating(3));
+        let mut now = NOW;
+        let mut look = |screen: &str, quiet_ms, drafting| {
+            now += 1;
+            autonomy.observe(&Seen {
+                now,
+                utc_offset: EET,
+                screen,
+                quiet_ms,
+                drafting,
+            })
+        };
+        for _ in 0..10 {
+            look(&starting, 90, false);
+        }
+        for second in 1..600 {
+            assert_eq!(look(&ready, second * 1_000, false), Act::Nothing);
+        }
+        // After a prompt the same words are work.
+        look(&ready, 0, true);
+        for _ in 0..10 {
+            look(&starting, 90, false);
+        }
+        let sent = (1..60).find(|second| look(&ready, second * 1_000, false) != Act::Nothing);
+        assert_eq!(sent, Some(10));
     }
 
     /// Screens of Claude Code 2.1.356 and Codex 0.179.0 after Escape.
