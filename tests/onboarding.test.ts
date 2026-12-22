@@ -2159,13 +2159,15 @@ describe("setup and downloads", () => {
     expect(speech.hidden).toBe(false);
     expect(speech.textContent).toMatch(/Download.*Parakeet.*Dec.*2026/);
     expect(cleanup.textContent).toContain("Download Local AI polish");
-    expect($("#t-download").textContent).not.toContain("Downloading");
+    expect($("#t-download").textContent).toBe("Choose your downloads");
     expect(calls).not.toContain("start_effective_model_download");
     expect(calls).not.toContain("start_llm_download");
     speech.click(); await settle();
     expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: december });
     events["model-download-done"]({ payload: { model: december } }); await settle();
     expect(calls).not.toContain("start_llm_download");
+    // Two were left to choose from, now it is one.
+    expect($("#t-download").textContent).toBe("Download your model");
     cleanup.click(); await settle();
     expect(calls.filter(name => name === "start_llm_download")).toHaveLength(1);
   });

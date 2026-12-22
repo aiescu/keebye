@@ -1585,10 +1585,10 @@ function updateDownloadGuide(): void {
   const dictation = downloads.find(item => item.id === "dictation")?.state;
   const complete = downloads.every(item => item.state === "ready");
   const failed = downloads.some(item => item.state === "error");
-  const missing = downloads.some(item => item.state === "missing");
+  const missing = downloads.filter(item => item.state === "missing").length;
   const one = downloads.length === 1;
   $("t-download").innerHTML = complete ? `Your ${one ? "model is" : "models are"} <em>ready</em>`
-    : failed ? "Retry your <em>download</em>" : missing ? "Choose your <em>downloads</em>" : `Downloading your <em>${one ? "model" : "models"}</em>`;
+    : failed ? "Retry your <em>download</em>" : missing > 1 ? "Choose your <em>downloads</em>" : missing ? "Download your <em>model</em>" : `Downloading your <em>${one ? "model" : "models"}</em>`;
   $("dl-help").textContent = complete ? "Try your first dictation on the next screen."
     : dictation === "error" ? "Retry here or finish later in Settings → Speech. You need a speech model to dictate."
     : dictation === "missing" ? "Download your speech model to dictate, or finish later in Settings → Speech."
