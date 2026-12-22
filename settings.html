@@ -38,7 +38,7 @@
           <span id="context-title" data-tauri-drag-region>Home</span>
           <div class="search" role="search">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>
-            <input id="dashboard-search" type="search" placeholder="Search settings" aria-label="Search settings and integrations" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" />
+            <input id="dashboard-search" type="search" placeholder="Search settings" aria-label="Search settings, Factory and integrations" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" />
             <ul id="search-results" class="search-results" role="listbox" aria-label="Matching settings" hidden></ul>
           </div>
         </header>
@@ -357,10 +357,11 @@
                   <label for="stt-engine">Speech engine</label>
                   <p class="hint" id="engine-build-hint"></p>
                   <p class="hint" id="engine-hint" role="status"></p>
+                  <p class="hint" id="engine-language-hint">Canary (Pro) lets you dictate in one language or translate into English.</p>
                   <p class="hint" id="system-profile" hidden></p>
                 </div>
                 <div class="set-control">
-                  <select id="stt-engine" aria-describedby="engine-build-hint engine-hint">
+                  <select id="stt-engine" aria-describedby="engine-build-hint engine-hint engine-language-hint">
                     <option value="native">Native (Apple Speech) · no download</option>
                     <option value="parakeet_int8">Parakeet Standard · ~671 MB</option>
                     <option value="parakeet_int8_202612">Parakeet · Dec 2026 · ~660 MB</option>

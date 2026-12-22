@@ -68,6 +68,66 @@ afterEach(() => vi.restoreAllMocks());
 
 async function boot() { await import("../src/settings"); await settle(); }
 
+function findSetting(query: string): void {
+  const search = el("dashboard-search");
+  search.focus();
+  search.value = query;
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+}
+
+test.each(["free", "pro"] as const)("search explains Canary on %s without choosing an engine", async plan => {
+  replies.auth_get_state = () => auth(plan, plan === "free" ? FREE : PRO);
+  await boot();
+  for (const query of ["translate", "translation", "spoken language", "language", "fixed language", "Canary"]) {
+    findSetting(query);
+    expect(el("panel-settings").hidden, query).toBe(false);
+    expect(document.activeElement?.id, query).toBe("stt-engine");
+    expect(el("stt-engine").value).toBe("parakeet_int8");
+    expect(el("canary-options").hidden).toBe(true);
+    expect(el("stt-engine").getAttribute("aria-describedby")).toContain("engine-language-hint");
+    expect(el("engine-language-hint").textContent).toMatch(/Canary.*Pro.*one language.*English/);
+    el("tab-home").click();
+  }
+  await settle();
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+test.each([
+  ["en", "stt-language"], ["ro", "translate-english"],
+])("translation search focuses the first usable control when the source is %s", async (language, id) => {
+  Object.assign(backend, { stt_engine: "canary", stt_language: language });
+  replies.auth_get_state = () => auth("pro", PRO);
+  await boot();
+  findSetting("translation");
+  expect(document.activeElement?.id).toBe(id);
+  findSetting("spoken language");
+  expect(document.activeElement?.id).toBe("stt-language");
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(backend.translate_to_english).toBe(false);
+});
+
+test("search separates desktop drafts from CLI integrations and only focuses a destination", async () => {
+  backend.factory_target = false;
+  await boot();
+  for (const [query, value] of [["ChatGPT", "chatgpt"], ["Claude", "claude"], ["coding task", "tasks"]]) {
+    findSetting(query);
+    expect(el("panel-factory").hidden, query).toBe(false);
+    expect(document.activeElement).toBe(document.querySelector(`#draft-modes input[value="${value}"]`));
+    expect(document.querySelector<HTMLInputElement>("#draft-modes input:checked")?.value).toBe("tasks");
+    el("tab-home").click();
+  }
+  findSetting("Claude Code");
+  expect(el("panel-integrations").hidden).toBe(false);
+  findSetting("Right Option");
+  expect(document.activeElement?.id).toBe("draft-quick");
+  await settle();
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(calls("factory_paste")).toHaveLength(0);
+  expect(calls("tasks_start")).toHaveLength(0);
+});
+
 // --- Sidebar -----------------------------------------------------------------
 
 test("the sidebar lists the six pages in order and each opens alone", async () => {

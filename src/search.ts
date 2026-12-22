@@ -3,6 +3,7 @@
 // descriptions), so there is no index to keep in step with the markup.
 
 import { openPage } from "./dashboard";
+import { isWindows } from "./custom-hotkey";
 
 interface Entry { title: string; text: string; page: string; pageLabel: string; target: HTMLElement; category?: string }
 
@@ -11,6 +12,17 @@ const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, 
 
 function entries(): Entry[] {
   const list: Entry[] = [];
+  // Only public destination names. Never index a draft, job or project.
+  for (const label of document.querySelectorAll<HTMLLabelElement>("#draft-modes label")) {
+    const radio = label.querySelector("input");
+    const name = label.querySelector("strong")?.textContent;
+    if (!radio || !name) continue;
+    label.id ||= `search-destination-${radio.value}`;
+    const title = radio.value === "tasks" ? "Review a coding task" : name + " desktop draft";
+    list.push({ title, text: fold(title + " assistant"), page: "factory", pageLabel: "Factory", target: label });
+  }
+  const keys = isWindows() ? "right shift right ctrl" : "right option right command";
+  list.push({ title: "Factory shortcut", text: keys, page: "factory", pageLabel: "Factory", target: document.getElementById("draft-quick")! });
   let counter = 0;
   for (const row of document.querySelectorAll<HTMLElement>(".set-row, .int-row, .group")) {
     const panel = row.closest<HTMLElement>("[role='tabpanel']");
@@ -22,9 +34,21 @@ function entries(): Entry[] {
     if (!row.id) row.id = `search-target-${++counter}`;
     const section = row.closest<HTMLElement>(".int-section");
     const tab = document.querySelector<HTMLElement>(`[aria-controls="${panel.id}"]`);
-    list.push({ title, text: fold(`${title} ${row.querySelector(".hint")?.textContent ?? ""}`), page, pageLabel: tab?.getAttribute("aria-label") ?? page, target: row, category: section?.id });
+    const aliases = row.matches(".engine-row") ? "canary" : row.matches(".canary-source") ? "fixed language"
+      : titleNode?.getAttribute("for") === "translate-english" ? "translation" : "";
+    list.push({ title, text: fold(`${title} ${row.querySelector(".hint")?.textContent ?? ""} ${aliases}`), page, pageLabel: tab?.getAttribute("aria-label") ?? page, target: row, category: section?.id });
   }
   return list;
+}
+
+// Recheck at activation. A tray change can hide a result while search is open.
+function destination(target: HTMLElement): HTMLElement {
+  if (target.id === "draft-quick" && target.hidden) return document.getElementById("draft-enabled")!;
+  const panel = target.closest<HTMLElement>("#canary-options");
+  if (!panel) return target;
+  const source = document.getElementById("stt-language") as HTMLSelectElement;
+  if (panel.hidden || source.disabled) return document.querySelector<HTMLElement>(".engine-row")!;
+  return target.querySelector("#translate-english:disabled") ? source.closest<HTMLElement>(".set-row")! : target;
 }
 
 export function wireSearch(): void {
@@ -36,9 +60,10 @@ export function wireSearch(): void {
   const close = () => { results.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
   const go = (entry: Entry) => {
     if (entry.category) document.querySelector<HTMLButtonElement>(`.int-cat[aria-controls="${entry.category}"]`)?.click();
-    openPage(entry.page, entry.target.id);
-    entry.target.dataset.found = "true";
-    setTimeout(() => { delete entry.target.dataset.found; }, 1600);
+    const target = destination(entry.target);
+    openPage(entry.page, target.id);
+    target.dataset.found = "true";
+    setTimeout(() => { delete target.dataset.found; }, 1600);
     input.value = ""; close();
   };
   const render = () => {
@@ -72,7 +97,7 @@ export function wireSearch(): void {
   });
   input.addEventListener("keydown", event => {
     if (event.key === "Escape") { input.value = ""; close(); return; }
-    if (!matches.length) return;
+    if (results.hidden || !matches.length) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       active = (active + (event.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length;
