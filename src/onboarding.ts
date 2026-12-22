@@ -10,7 +10,7 @@
 // `onboarding_step` (and mirrored locally) because granting Accessibility can
 // restart the app; on load the wizard resumes where the user left off.
 
-import { conflictingKeys, quickPair, isDestination } from "./factory-route";
+import { conflictingKeys, draftGesture, quickPair, isDestination } from "./factory-route";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -526,6 +526,8 @@ function renderDrafts(settings: ReturnType<typeof hotkeyOf>): void {
     hint.textContent = "Right Alt can interfere with typing on AltGr keyboards. Try Right Ctrl instead.";
   } else if (conflict) {
     hint.textContent = "Choose different keys for dictation and the Factory modifier.";
+  } else if (current?.dictation_mode === "tap") {
+    hint.textContent = draftGesture(current);
   } else {
     const [modifier, key] = factoryKeys(settings);
     hint.textContent = `Hold ${modifier} before ${key} to draft a task.`;
@@ -1213,6 +1215,17 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
     : busy ? "Almost <em>ready</em>" : "Finish setup <em>later</em>";
   $("done-keys").hidden = !ready;
   if (ready) drawKeys("done-keys", keycapsFor(settings ?? hotkeyOf()));
+  const recap = $("done-draft");
+  const destination = settings?.factory_destination;
+  recap.hidden = true;
+  if (ready && settings?.factory_target && settings.use_cases?.includes("agents") && isDestination(destination)
+      && settings.hotkey !== "Custom" && !conflictingKeys(settings)) {
+    const task = destination === "tasks";
+    recap.querySelector("strong")!.textContent = task ? "Coding task in Factory" : `Draft in ${destinations[destination]}`;
+    recap.querySelector("span")!.textContent = draftGesture(settings)
+      + (task ? " Review before starting an agent with Pro." : " Review before sending.");
+    recap.hidden = false;
+  }
   const instructions = tap
     ? `Tap ${key} in any app, speak, and tap it again. Keebye types where your cursor is.`
     : `Hold ${key} in any app and speak. Let go, and Keebye types where your cursor is.`;

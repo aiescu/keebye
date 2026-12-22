@@ -14,9 +14,18 @@ export const quickPair: Pick<Settings, "hotkey" | "factory_modifier"> = isWindow
 
 // Spell out the order in instructions and accessible names. The first
 // key must already be held when the dictation key goes down.
-export function shortcutOrder(settings: Parameters<typeof factoryKeys>[0]): string {
-  return factoryKeys(settings).filter(Boolean).map(key => key.replace(/^[⌥⇧⌃] /, "")
-    .replace("⌘", "Command").replace("⌥", "Option").replace("⇧", "Shift")).join(", then ");
+type Shortcut = Parameters<typeof factoryKeys>[0] & Partial<Pick<Settings, "dictation_mode">>;
+const spokenKey = (key: string) => key.replace(/^[⌥⇧⌃] /, "")
+  .replace("⌘", "Command").replace("⌥", "Option").replace("⇧", "Shift");
+export function shortcutOrder(settings: Shortcut): string {
+  return factoryKeys(settings).filter(Boolean).map(spokenKey).join(settings.dictation_mode === "tap" ? ", then tap " : ", then ");
+}
+
+export function draftGesture(settings: Shortcut): string {
+  const start = `Hold ${shortcutOrder(settings)} and speak.`;
+  // The destination is latched at key-down. Only the dictation key needs
+  // to be tapped a second time to stop a tap-mode recording.
+  return settings.dictation_mode === "tap" ? start + ` Tap ${spokenKey(factoryKeys(settings)[1])} again to finish.` : start;
 }
 
 export function conflictingKeys({ hotkey, factory_modifier: modifier }: Pick<Settings, "hotkey" | "factory_modifier">): boolean {

@@ -772,6 +772,54 @@ describe("optional Factory drafts", () => {
   }
   afterEach(() => vi.restoreAllMocks());
 
+  it("explains how to stop a tapped draft instead of telling people to hold the dictation key", async () => {
+    Object.assign(backend, { factory_destination: "claude", factory_modifier: "RightOption", dictation_mode: "tap" });
+    await setup();
+    expect($("#hk-factory").textContent).toMatch(/Hold Right Option.*tap Right Command.*Tap Right Command again/);
+    expect(backend.factory_target).toBe(false);
+  });
+
+  it.each([
+    ["claude", "hold", /Claude.*Hold Right Option, then Right Command.*review/i],
+    ["chatgpt", "tap", /ChatGPT.*Hold Right Option.*tap Right Command.*Tap Right Command again/],
+    ["tasks", "hold", /Factory.*Hold Right Option, then Right Command.*Pro/],
+  ])("recaps the selected %s draft on Finish in %s mode only when ready", async (destination, mode, text) => {
+    Object.assign(backend, { onboarding_step: 7, use_cases: ["agents"], factory_target: true,
+      factory_destination: destination, factory_modifier: "RightOption", dictation_mode: mode });
+    perms = { microphone: true, accessibility: true };
+    overrides.effective_model_status = () => ({ status: "ready", model: backend.stt_engine });
+    await boot();
+    expect($("#done-draft").hidden).toBe(false);
+    expect($("#done-draft").textContent).toMatch(text);
+    expect($("#done-draft").textContent).not.toMatch(/auto|sent/i);
+    events["dictation-availability"]({ payload: { available: false, reason: "permissions" } }); await settle();
+    expect($("#done-draft").hidden).toBe(true);
+    expect(writes).toHaveLength(0);
+  });
+
+  it("updates the recap with the selected Windows destination and omits unavailable shortcuts", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+    Object.assign(backend, { onboarding_step: 7, use_cases: ["agents"], factory_target: true, hotkey: "Fn",
+      factory_destination: "chatgpt", factory_modifier: "RightShift", dictation_mode: "tap" });
+    perms = { microphone: true, accessibility: true };
+    overrides.effective_model_status = () => ({ status: "ready", model: backend.stt_engine });
+    await boot();
+    expect($("#done-draft").textContent).toMatch(/ChatGPT.*Right Shift.*tap Right Ctrl.*Tap Right Ctrl again/);
+    for (const change of [{ factory_target: false }, { use_cases: [] }, { hotkey: "Custom" },
+      { factory_destination: undefined }, { factory_modifier: "Control" }]) {
+      const saved = structuredClone(backend);
+      Object.assign(backend, change);
+      events["settings-changed"]({ payload: null }); await settle();
+      expect($("#done-draft").hidden).toBe(true);
+      backend = saved;
+    }
+    backend.factory_destination = "claude";
+    events["settings-changed"]({ payload: null }); await settle();
+    expect($("#done-draft").textContent).toContain("Claude");
+    expect($("#done-draft").textContent).not.toContain("ChatGPT");
+    expect(calls.filter(name => /paste|send|run_task|dispatch/.test(name))).toEqual([]);
+  });
+
   it("choosing keys and a destination does not enable drafts, starting them needs a separate opt-in", async () => {
     backend.factory_destination = "tasks";
     await setup();

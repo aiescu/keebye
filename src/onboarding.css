@@ -361,6 +361,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 
 /* Done. */
 .ob-keys-done { margin-top: 12px; }
+#done-draft { max-width: 53ch; text-wrap: balance; }
+#done-draft strong { display: block; color: var(--accent); margin-bottom: 3px; }
 
 /* Keyboard navigation stays in place. */
 .ob-nav {
