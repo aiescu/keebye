@@ -2,7 +2,7 @@
 
 Factory has its own window for terminals. Open up to nine side by side, each in a project folder you pick: Claude Code, Codex or a plain shell. The agents are the ones you already installed, with your own sign-in, usage limits and charges. Opening a terminal needs Pro.
 
-Open the window from the **Terminals** card in **Factory**, from the sidebar or from the tray icon. Closing the window keeps the terminals running. Open it again and they are as you left them. If one is still working when you quit Keebye, it asks you first. Quitting ends them.
+Open the window from the **Terminals** card in **Factory**, from the sidebar or from the tray icon. Closing the window keeps the terminals running. Open it again and they are as you left them. If one is still working when you choose **Quit Keebye** in the menu, it asks you first. Quitting ends them, with every command they started in the background. Logging out and shutting down end them without a question.
 
 ## Open a terminal
 
@@ -42,4 +42,4 @@ A waiting terminal offers **Continue with Codex** or **Continue with Claude Code
 
 ## Privacy
 
-Keebye reads the text of its own terminals to notice a limit, a question or the end of the work. That text stays in memory on this computer and is gone when the terminal closes. Keebye never reads an agent's sign-in or keys. What you send to an agent goes to its provider, as in any other terminal.
+Keebye reads the text of its own terminals to notice a limit, a question or the end of the work. That text stays in memory on this computer and is gone when the terminal closes. Keebye never reads an agent's sign-in or keys. A first prompt is handed to the agent as it starts, so other programs on this computer can see it in the list of running programs. What you send to an agent goes to its provider, as in any other terminal.
