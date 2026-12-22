@@ -6,7 +6,7 @@
   box-shadow:inset 0 0 0 1px #ffffff20;
 }
 .factory-head h1.display { margin:5px 0 4px; font-size:clamp(23px,4.2cqi,32px); line-height:1.08; letter-spacing:-.04em; max-width:none; color:inherit; }
-.factory-head .lede { color:#eff6ff; font-size:14px; max-width:45ch; margin:0; text-wrap:pretty; }
+.factory-head .lede { color:#fff; font-size:14px; max-width:45ch; margin:0; text-wrap:pretty; }
 .factory-eyebrow { font-weight:700; font-size:14px; line-height:1; display:flex; gap:7px; align-items:center; }
 .factory-eyebrow .glyph { width:21px; height:18px; color:#b6e4ff; }
 .factory-switch { display:flex; align-items:center; gap:10px; white-space:nowrap; padding:9px 13px; border-radius:40px; background:#0b1b46c7; border:1px solid #fff3; }
