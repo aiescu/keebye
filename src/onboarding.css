@@ -342,12 +342,12 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-link { justify-self: start; min-height: 0; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--accent); font-size: 13px; font-weight: 550; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 .ob-link:hover:not(:disabled) { background: none; text-decoration-color: currentColor; }
 .ob-size { color: var(--accent); font-weight: 575; font-size: var(--fs-base); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ob-switch { position: relative; display: inline-block; width: 46px; height: 28px; flex-shrink: 0; cursor: pointer; }
+.ob-switch { position: relative; display: inline-block; width: 36px; height: 21px; flex-shrink: 0; cursor: pointer; }
 .ob-switch input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
-.ob-switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--raised); border: 1px solid var(--line); transition: background-color .2s, box-shadow .3s; pointer-events: none; }
-.ob-switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--muted); box-shadow: 0 1px 3px #0008; transition: transform .25s var(--ease-out), background-color .2s; }
-.ob-switch input:checked + span { background: var(--accent); border-color: transparent; }
-.ob-switch input:checked + span::after { transform: translateX(18px); background: var(--accent-ink); }
+.ob-switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--track); transition: background-color .2s, box-shadow .3s; pointer-events: none; }
+.ob-switch span::after { content: ""; position: absolute; top: 2.5px; left: 2.5px; width: 16px; height: 16px; border-radius: 50%; background: #f0f5ff; box-shadow: 0 1px 3px #0008; transition: transform .25s var(--ease-out), background-color .2s; }
+.ob-switch input:checked + span { background: #3478e5; }
+.ob-switch input:checked + span::after { transform: translateX(15px); background: #fff; }
 .ob-switch input:disabled { cursor: default; }
 .ob-switch input:disabled + span { opacity: .45; }
 .ob-switch input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }

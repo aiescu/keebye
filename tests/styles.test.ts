@@ -8,6 +8,21 @@ test("a focused field has one frame", () => {
   const offset = Number(/outline-offset:\s*(-?[\d.]+)px/.exec(rule(read("theme.css"), "textarea:focus-visible"))![1]);
   expect(offset).toBeLessThanOrEqual(0);
 });
+test("setup has the same switches as the app", () => {
+  const app = read("settings.css"), setup = read("onboarding.css");
+  const same = (theirs: string, ours: string, names: string[]) => {
+    for (const name of names) {
+      const value = (line: string) => new RegExp(`[{;] ${name}: ([^;}]+)`).exec(line)?.[1];
+      expect(value(rule(setup, ours)), `${ours} ${name}`).toBe(value(rule(app, theirs)));
+      expect(value(rule(app, theirs)), `${theirs} ${name}`).toBeDefined();
+    }
+  };
+  same("input.switch {", ".ob-switch {", ["width", "height"]);
+  same("input.switch {", ".ob-switch span {", ["background"]);
+  same("input.switch::after {", ".ob-switch span::after {", ["top", "left", "width", "height", "background"]);
+  same("input.switch:checked {", ".ob-switch input:checked + span {", ["background"]);
+  same("input.switch:checked::after {", ".ob-switch input:checked + span::after {", ["transform", "background"]);
+});
 test("every scrim covers the window's own border and has its corners", () => {
   const css = read("settings.css");
   expect(rule(css, ".modal-backdrop { position")).toContain("position: fixed");
