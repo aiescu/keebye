@@ -769,5 +769,5 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
   body[data-collapsed="true"] .tabs { gap: 3px; }
   body[data-collapsed="true"] :is(.tabs button, .refer-open) { height: 36px; min-height: 36px; }
   .tabs { gap: 2px; }
-  .upgrade-card { display: none; }
 }
+@media (max-height: 610px) { .upgrade-card { display: none; } }
