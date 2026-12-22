@@ -8,7 +8,7 @@ import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } fr
 import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
 import { historyProblem } from "./history-problem";
-import { copyShortcut, copyText } from "./copy";
+import { copyShortcut, copyText, firstWords } from "./copy";
 import { countUp } from "./motion";
 import { wireSpotlight } from "./spotlight";
 import { invoke } from "@tauri-apps/api/core";
@@ -365,7 +365,8 @@ function copyButton(text: string): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "recent-copy";
-  button.setAttribute("aria-label", "Copy dictation");
+  const label = `Copy dictation: ${firstWords(text)}`;
+  button.setAttribute("aria-label", label);
   button.title = "Copy";
   button.append(glyph("content-copy"));
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -375,7 +376,7 @@ function copyButton(text: string): HTMLButtonElement {
       button.title = ok ? "Copied" : "Could not copy. Select the text and press " + copyShortcut() + ".";
       button.dataset.copied = String(ok);
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => { button.setAttribute("aria-label", "Copy dictation"); button.title = "Copy"; delete button.dataset.copied; }, 1600);
+      timer = setTimeout(() => { button.setAttribute("aria-label", label); button.title = "Copy"; delete button.dataset.copied; }, 1600);
     });
   });
   return button;

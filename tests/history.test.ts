@@ -156,7 +156,7 @@ test('History still allows copying without enabling draft edits if session obser
   invoke.mockReset().mockResolvedValue([{ id: 22, created_at: 1700000000000, language: 'ro', translated: true,
     text: 'Notes for today', engine: 'canary', target_bundle: null }]);
   await import('../src/history');
-  await vi.waitFor(() => expect(document.querySelector('#list .copy')?.getAttribute('aria-label')).toBe('Copy dictation'));
+  await vi.waitFor(() => expect(document.querySelector('#list .copy')?.getAttribute('aria-label')).toBe('Copy dictation: Notes for today'));
   expect(document.querySelector('#list .correct')).toBeNull();
   expect(document.querySelector('#status')?.textContent).toContain('Reopen History');
 });
@@ -658,14 +658,14 @@ test('copying in History confirms on the button, as on Home, and a refused clipb
     await openHistory([note(1)]);
     const copy = document.querySelector<HTMLButtonElement>('#list .copy')!;
     const said = () => [copy.getAttribute('aria-label'), copy.title, copy.dataset.copied];
-    expect(said()).toEqual(['Copy dictation', 'Copy', undefined]);
+    expect(said()).toEqual(['Copy dictation: Note 1', 'Copy', undefined]);
     copy.click();
     await vi.waitFor(() => expect(said()).toEqual(['Copied', 'Copied', 'true']));
     expect(writeText).toHaveBeenCalledWith('Note 1');
     writeText.mockRejectedValueOnce(Error('denied'));
     copy.click();
     await vi.waitFor(() => expect(said()).toEqual(['Could not copy', 'Could not copy. Select the text and press ⌘C.', 'false']));
-    await vi.waitFor(() => expect(said()).toEqual(['Copy dictation', 'Copy', undefined]), 3000);
+    await vi.waitFor(() => expect(said()).toEqual(['Copy dictation: Note 1', 'Copy', undefined]), 3000);
   } finally {
     vi.unstubAllGlobals();
   }
@@ -770,7 +770,7 @@ test('the keyboard goes on at the next dictation when one is deleted, then the o
   expect(place()).toEqual(['search', undefined]);
 });
 
-test('Delete says which dictation it is for, in at most 60 characters and whole words', async () => {
+test('every button of a dictation says which one it is for, in at most 60 characters and whole words', async () => {
   const names = {
     'Call Ana.': 'Call Ana.',
     'Ask the printer for the new price\n\nand tell Maria that the second delivery comes on Friday': 'Ask the printer for the new price and tell Maria that the…',
@@ -778,10 +778,13 @@ test('Delete says which dictation it is for, in at most 60 characters and whole 
     [`${'x'.repeat(29)} ${'y'.repeat(30)}`]: `${'x'.repeat(29)} ${'y'.repeat(30)}`,
     ['😀'.repeat(61)]: `${'😀'.repeat(60)}…`,
   };
-  await openHistory(Object.keys(names).map((text, i) => ({ ...note(9 - i), text })));
-  const buttons = Array.from(document.querySelectorAll('#list .danger'));
-  expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(Object.values(names).map(name => `Delete dictation: ${name}`));
-  expect(new Set(buttons.map(button => button.textContent))).toEqual(new Set(['Delete']));
+  await openHistory(Object.keys(names).map((text, i) => ({ ...note(9 - i), text, translated: i === 0 })));
+  const said = (button: string) => Array.from(document.querySelectorAll(`#list ${button}`), found => found.getAttribute('aria-label'));
+  const words = Object.values(names);
+  expect(said('.danger')).toEqual(words.map(name => `Delete dictation: ${name}`));
+  expect(said('.copy')).toEqual(words.map(name => `Copy dictation: ${name}`));
+  expect(said('.correct')).toEqual(words.map((name, i) => `Correct ${i === 0 ? 'a copy of this translation' : 'dictation'}: ${name}`));
+  expect(new Set(Array.from(document.querySelectorAll('#list .danger'), button => button.textContent))).toEqual(new Set(['Delete']));
 });
 
 test('a dictation that leaves the list by itself never hands the keyboard to Delete', async () => {

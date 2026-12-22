@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { copyShortcut, copyText } from "./copy";
+import { copyShortcut, copyText, firstWords } from "./copy";
 import { preventHeldActivation } from "./activation";
 import type { Settings } from "./settings-types";
 
@@ -24,7 +24,7 @@ export function correctionButton(text: string, translated = false): HTMLButtonEl
   button.textContent = "Correct";
   button.title = translated ? "Correct a copy of this translation" : "Correct a word or phrase";
   button.setAttribute("aria-haspopup", "dialog");
-  if (translated) button.setAttribute("aria-label", button.title);
+  button.setAttribute("aria-label", `${translated ? button.title : "Correct dictation"}: ${firstWords(text)}`);
   button.addEventListener("click", () => openCorrection(text, button, translated));
   return button;
 }

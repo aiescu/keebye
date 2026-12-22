@@ -8,7 +8,7 @@ import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
 import { appName } from "./app-name";
 import { appLabel, glyph } from "./app-icons";
-import { copyShortcut, copyText } from "./copy";
+import { copyShortcut, copyText, firstWords } from "./copy";
 import { historyProblem } from "./history-problem";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -81,7 +81,8 @@ function copyButton(text: string): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "copy";
-  button.setAttribute("aria-label", "Copy dictation");
+  const label = `Copy dictation: ${firstWords(text)}`;
+  button.setAttribute("aria-label", label);
   button.title = "Copy";
   button.append(glyph("content-copy"));
   let timer: number | undefined;
@@ -92,20 +93,12 @@ function copyButton(text: string): HTMLButtonElement {
     button.dataset.copied = String(ok);
     if (timer !== undefined) clearTimeout(timer);
     timer = window.setTimeout(() => {
-      button.setAttribute("aria-label", "Copy dictation");
+      button.setAttribute("aria-label", label);
       button.title = "Copy";
       delete button.dataset.copied;
     }, 1600);
   });
   return button;
-}
-
-/** The first words of a dictation, enough to tell it from the others by ear. */
-function firstWords(text: string): string {
-  const all = text.trim().replace(/\s+/g, " ");
-  // Whole words, or as much as fits of one that is longer.
-  const start = /^.{1,60}(?!\S)|^.{1,60}/u.exec(all)?.[0] ?? "";
-  return start === all ? all : `${start}…`;
 }
 
 function createRow(d: Dictation, at: string, canEdit: boolean): HTMLLIElement {

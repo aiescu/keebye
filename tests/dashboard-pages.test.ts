@@ -324,6 +324,7 @@ test("each of today's dictations reads time, app, words, then what you can do wi
   expect(cards[0].querySelector(".recent-text")!.textContent).toBe("Ship the release notes");
   expect([...cards[0].querySelectorAll(".recent-actions button")].map(button => button.className)).toEqual(["correct", "recent-copy"]);
   expect(cards[0].querySelector(".correct")?.textContent).toBe("Correct");
+  expect(cards[0].querySelector(".correct")?.getAttribute("aria-label")).toBe("Correct dictation: Ship the release notes");
   // Only the icon is drawn. Its name is the tooltip and what a screen reader says.
   const app = (card: HTMLElement) => card.querySelector<HTMLElement>(".recent-app");
   expect([app(cards[0])!.textContent, app(cards[0])!.title, app(cards[0])!.dataset.initial]).toEqual(["Slack", "Slack", undefined]);
@@ -443,7 +444,7 @@ test("each Today row copies its own text and says so, and a refused clipboard fa
   replies.history_list = () => [{ id: 1, text: "Ship the release notes", created_at: Date.now() }];
   await boot();
   const copy = el("home-recent").querySelector<HTMLButtonElement>("li.recent-card button.recent-copy")!;
-  expect(copy.getAttribute("aria-label")).toBe("Copy dictation");
+  expect(copy.getAttribute("aria-label")).toBe("Copy dictation: Ship the release notes");
   copy.click(); await settle();
   expect(clipboard).toHaveBeenCalledWith("Ship the release notes");
   expect(copy.getAttribute("aria-label")).toBe("Copied");
