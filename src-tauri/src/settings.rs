@@ -168,6 +168,8 @@ pub struct Settings {
     /// ignored by the other engines. Defaults to `false`.
     #[serde(default)]
     pub translate_to_english: bool,
+    /// Not written while unset. Such a field belongs in [`OMITTED_KEYS`], or a
+    /// save would bring its old value back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_canary_language: Option<PreviousLanguage>,
     /// Save each dictation's text to the local, on-device history DB (so a lost
