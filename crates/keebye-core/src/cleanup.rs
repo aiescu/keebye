@@ -150,7 +150,8 @@ fn um_is_a_word(words: &[&str], i: usize) -> bool {
             .iter()
             .any(|w| w.starts_with(char::is_lowercase) && w.contains(found))
     };
-    let other = near(OTHER)
+    // Not with a capital: "La Strada" and "Del Valle" are names in any language.
+    let other = nearby.iter().any(|w| OTHER.contains(&without_end_mark(w)))
         || letter(|c| c.is_alphabetic() && !c.is_ascii() && !"äöüßãõçáâàéêíóôú".contains(c));
     let previous = i.checked_sub(1).map(|p| words[p]);
     let next = words.get(i + 1).map_or("", |w| without_end_mark(w));
@@ -418,6 +419,9 @@ mod tests {
             "Três, dois, um, já!",
             "Quero um, por favor.",
             "Só tenho um, mas serve.",
+            "Wir treffen uns um acht im La Strada.",
+            "Tenho um amigo em La Paz.",
+            "Quero um suco Del Valle.",
         ] {
             assert_eq!(cleanup(line), line);
         }
