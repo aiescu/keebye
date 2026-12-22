@@ -1184,7 +1184,13 @@ describe("platform shortcuts and setup", () => {
     expect($("#try-recover").hidden).toBe(false);
     events["dictation-availability"]({ payload: { available: false, reason: "shortcut" } }); await settle();
     expect($("#try-model").textContent).toMatch(/shortcut step/i);
-    expect($("#try-recover").hidden).toBe(true);
+    expect($("#try-recover").hidden).toBe(false);
+    expect($("#try-recover").textContent).toContain("shortcut");
+    $("#try-recover").click(); await settle();
+    expect(visibleStep()).toBe("shortcut");
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("try");
+    expect(writes).toHaveLength(0);
   });
 
   it("labels the Windows keys and offers a deliberate pair without enabling Factory", async () => {
@@ -2255,6 +2261,81 @@ describe("dictation availability during practice", () => {
     overrides.effective_model_status = () => ({ status, model: "parakeet_int8" });
     await boot();
   }
+
+  it("repairs a refused key in place while preserving a corrected phrase, language and selection", async () => {
+    await practice();
+    $("#try-another").click();
+    const field = $<HTMLTextAreaElement>("#try-field");
+    field.value = "Bună, Keebye!";
+    field.dispatchEvent(new Event("input"));
+    field.setSelectionRange(6, 12);
+    const refused = { requested: "RightCmd", armed: "LeftOption" };
+    overrides.hotkey_status = () => refused;
+    events["hotkey-armed"]({ payload: refused }); await settle();
+    expect(field.disabled).toBe(true);
+    expect($("#try-how").textContent).toBe("");
+    expect($("#try-model").textContent).toContain("Left ⌥");
+    expect(document.activeElement).toBe($("#try-recover"));
+    $("#try-recover").click(); await settle();
+    expect(visibleStep()).toBe("shortcut");
+    expect(next().textContent).toMatch(/return to practice/i);
+    expect(backend.onboarding_step).toBe(6);
+    delete overrides.hotkey_status;
+    $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("try");
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("Bună, Keebye!");
+    expect([field.selectionStart, field.selectionEnd]).toEqual([6, 12]);
+    expect($("#try-example").lang).toBe("en");
+    expect($("#try-how").textContent).toContain("Fn");
+    expect(writes.map(item => item.onboarding_step)).toEqual([6]);
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(calls).not.toContain("system_profile");
+  });
+
+  it("withholds the final shortcut recap when the listener is missing and restores it after repair", async () => {
+    Object.assign(backend, { use_cases: ["agents"], factory_target: true, factory_destination: "claude" });
+    overrides.hotkey_status = () => ({ requested: "RightCmd", armed: null });
+    await practice(7);
+    expect($("#t-done").textContent).not.toMatch(/set/);
+    expect($("#done-keys").hidden).toBe(true);
+    expect($("#done-draft").hidden).toBe(true);
+    expect($("#done-recover").hidden).toBe(false);
+    $("#done-recover").click(); await settle();
+    expect(visibleStep()).toBe("shortcut");
+    delete overrides.hotkey_status;
+    $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("done");
+    expect($("#done-keys").hidden).toBe(false);
+    expect($("#done-draft").hidden).toBe(false);
+    expect($("#done-how").textContent).toContain("Fn");
+    expect(calls).not.toContain("open_dashboard");
+  });
+
+  it("keeps practice available after a late, superseded listener check", async () => {
+    let reply!: (result: unknown) => void;
+    overrides.hotkey_status = () => new Promise(resolve => { reply = resolve; });
+    await practice();
+    expect($("#try-practice").hidden).toBe(true);
+    delete overrides.hotkey_status;
+    events["hotkey-armed"]({ payload: { requested: "RightCmd", armed: "RightCmd" } }); await settle();
+    reply({ requested: "RightCmd", armed: null }); await settle();
+    expect($("#try-practice").hidden).toBe(false);
+    expect(document.activeElement).toBe($("#try-field"));
+  });
+
+  it("keeps keyboard focus in practice if the shortcut action disappears while paused", async () => {
+    await practice();
+    events["dictation-availability"]({ payload: { available: false, reason: "shortcut" } }); await settle();
+    expect(document.activeElement).toBe($("#try-recover"));
+    events["dictation-availability"]({ payload: { available: false, reason: "disabled" } }); await settle();
+    expect($("#try-recover").hidden).toBe(true);
+    expect(document.activeElement).toBe($("#t-try"));
+    events["dictation-availability"]({ payload: { available: true, reason: "ready" } }); await settle();
+    expect(document.activeElement).toBe($("#try-field"));
+  });
 
   it("checks actual access after a delayed model download and returns directly to practice", async () => {
     await practice(6, "downloading");

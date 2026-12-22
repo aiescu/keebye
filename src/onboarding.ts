@@ -162,6 +162,9 @@ function show(index: number): void {
 }
 
 function go(index: number): void {
+  // A shortcut repair is a detour, not a restart of model selection. Back
+  // and Continue both return to the original page without rewriting its step.
+  if (STEPS[step] === "shortcut" && shortcutReturn !== undefined) { show(shortcutReturn); return; }
   show(index);
   void saveStep(step);
 }
@@ -172,6 +175,11 @@ function wireNav(): void {
     const button = $(id);
     button.addEventListener("click", () => {
       if (button.hidden || finishing) return;
+      if (button.dataset.action === "shortcut") {
+        shortcutReturn = step;
+        show(STEPS.indexOf("shortcut"));
+        return;
+      }
       if (button.dataset.action !== "permissions") { go(STEPS.indexOf("setup")); return; }
       // Keep the saved step intact if granting access restarts the app.
       permissionReturn = step;
@@ -233,6 +241,10 @@ let permissionCheckFailed = false;
 let permissionGeneration = 0;
 let permissionReturn: number | undefined;
 
+function returnLabel(target?: number): string {
+  return target === undefined ? "Continue" : STEPS[target] === "try" ? "Return to practice" : "Finish setup";
+}
+
 function renderPermissions(): void {
   let advanceFocus = document.activeElement === nextBtn && !(micOk && axOk);
   for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
@@ -279,7 +291,7 @@ async function pollPermissions(): Promise<boolean> {
 function wirePermissions(): void {
   specs.permissions = {
     ready: () => micOk && axOk,
-    label: () => permissionReturn === undefined ? "Continue" : STEPS[permissionReturn] === "try" ? "Return to practice" : "Finish setup",
+    label: () => returnLabel(permissionReturn),
     enter: () => { renderPermissions(); startPermissionPolling(); },
     leave: () => { ++permissionGeneration; stopPermissionPolling(); },
     next: () => {
@@ -514,6 +526,7 @@ interface ShortcutCapture {
 }
 let capture: ShortcutCapture | undefined;
 let hotkeySaving = 0;
+let shortcutReturn: number | undefined;
 
 const hotkeyOf = (): Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifier"> => ({
   hotkey: current?.hotkey ?? "RightCmd", custom_hotkey: current?.custom_hotkey ?? null, factory_modifier: current?.factory_modifier ?? "Option",
@@ -804,8 +817,9 @@ function wireShortcut(): void {
   window.addEventListener("pagehide", () => void endCapture());
   specs.shortcut = {
     ready: () => !capture && hotkeySaving === 0,
+    label: () => returnLabel(shortcutReturn),
     enter: () => { renderShortcut(); void checkShortcut(); },
-    leave: () => { ++keyCheck; void endCapture(); },
+    leave: () => { shortcutReturn = undefined; ++keyCheck; void endCapture(); },
   };
 }
 
@@ -1265,34 +1279,38 @@ async function showSpeechReadiness(entering = false, change?: Availability): Pro
   if (page !== "try" && page !== "done") return;
   const generation = ++readinessGeneration;
   if (entering) renderSpeechReadiness(page, { status: "checking" }, current);
-  const [model, settings, access] = await Promise.all([
+  const [model, settings, access, keyStatus] = await Promise.all([
     quiet<ModelStatus>("effective_model_status", {}),
     quiet<Settings | undefined>("get_settings", current),
     change?.available === false ? change : checkAvailability(),
+    change?.available === false ? null : quiet<HotkeyStatus | null>("hotkey_status", null),
   ]);
   if (generation !== readinessGeneration || page !== STEPS[step]) return;
-  renderSpeechReadiness(page, model, settings, access);
+  const keyIssue = access.available && model.status === "ready" && (!settings || !hotkeyActive(settings, keyStatus))
+    ? shortcutIssue(keyStatus) : "";
+  renderSpeechReadiness(page, model, settings, access, keyIssue);
 }
 
-function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, settings?: Settings, access?: Availability): void {
+function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, settings?: Settings, access?: Availability, keyIssue = ""): void {
   const unavailable = unsupported(model.model ?? settings?.stt_engine);
   const issue = speechIssue(model);
   const field = $<HTMLTextAreaElement>("try-field");
   const active = document.activeElement;
   // Recording and injection both report busy. Never disable their paste target.
   if (page === "try" && !field.disabled && access?.reason === "busy") return;
-  const blocked = access && !access.available ? access.reason || "unknown" : undefined;
+  const blocked = keyIssue ? "shortcut" : access && !access.available ? access.reason || "unknown" : undefined;
   const permission = blocked === "permissions";
+  const shortcut = blocked === "shortcut";
   const recover = $(page + "-recover");
-  recover.hidden = blocked ? !permission : !issue && !unavailable && !(model.model === "cloud" && model.status === "error");
-  recover.dataset.action = permission ? "permissions" : "setup";
-  recover.textContent = permission ? "Review permissions" : "Choose a speech model";
+  recover.hidden = blocked ? !(permission || shortcut) : !issue && !unavailable && !(model.model === "cloud" && model.status === "error");
+  recover.dataset.action = permission ? "permissions" : shortcut ? "shortcut" : "setup";
+  recover.textContent = permission ? "Review permissions" : shortcut ? "Choose a shortcut" : "Choose a speech model";
   const ready = !blocked && !unavailable && model.status === "ready";
   const checking = model.status === "checking";
   const busy = !blocked && model.status === "downloading";
   const key = formatHotkey(settings ?? hotkeyOf());
   const tap = settings?.dictation_mode === "tap";
-  const help = blocked ? accessHint(blocked) : issue ? issue : unavailable ? APPLE_UNAVAILABLE
+  const help = blocked ? keyIssue || accessHint(blocked) : issue ? issue : unavailable ? APPLE_UNAVAILABLE
     : checking ? "Checking dictation…"
     : model.model === "cloud" && !ready ? model.message || CLOUD_UNAVAILABLE
     : busy ? "Your speech model is downloading. You can dictate when it’s ready."
@@ -1319,12 +1337,14 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
     $("try-how").textContent = ready ? how + context : "";
     $("try-practice").hidden = field.disabled = !ready;
     if (ready && (active === $("t-try") || active === recover)) field.focus({ preventScroll: true });
-    if (!ready && active && $("try-practice").contains(active)) (recover.hidden ? $("t-try") : recover).focus();
+    if (!ready && active && (active === recover || $("try-practice").contains(active))) {
+      (recover.hidden ? $("t-try") : recover).focus();
+    }
     return;
   }
   if (active === recover && recover.hidden) $("t-done").focus({ preventScroll: true });
   $("t-done").innerHTML = ready ? "You’re <em>set.</em>" : blocked === "busy" ? "Dictation in <em>progress</em>"
-    : blocked ? "Dictation <em>paused</em>" : checking ? "Checking <em>dictation</em>"
+    : shortcut ? "Shortcut <em>unavailable</em>" : blocked ? "Dictation <em>paused</em>" : checking ? "Checking <em>dictation</em>"
     : busy ? "Almost <em>ready</em>" : "Finish setup <em>later</em>";
   $("done-keys").hidden = !ready;
   if (ready) drawKeys("done-keys", keycapsFor(settings ?? hotkeyOf()));
@@ -1653,7 +1673,7 @@ function wireDownloads(): void {
 async function listenDownloads(): Promise<void> {
   try {
     await Promise.all([
-      listen<HotkeyStatus>("hotkey-armed", () => checkShortcut()),
+      listen<HotkeyStatus>("hotkey-armed", () => STEPS[step] === "shortcut" ? checkShortcut() : showSpeechReadiness()),
       listen<Availability>("dictation-availability", ({ payload }) => showSpeechReadiness(false, payload)),
       listen<ProgressPayload>("model-progress", event => observeTransfer(event.payload ?? {})),
       listen<{ model?: string }>("model-download-done", event => finishActive("ready", event.payload ?? {})),
