@@ -42,14 +42,17 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    the dictation, drop more than one word in five or more than three words
    however long the text is, grow past 2 × input + 4 words, loop, or add more
    than `1 + words / 6` words the speaker never said (so "what's the capital of
-   france" → "The capital of France is Paris." is rejected). "And", "so" and
-   other words that join sentences in nine languages do not use up the three
-   when a long sentence is broken up, for up to `3 + words / 10` dropped words
-   in all. Stutters and spoken punctuation do not count as dropped. Fillers and
-   what the speaker took back ("thursday no wait friday") may come on top, up to
-   `6 + words / 10` words in all, as long as the correction itself stays. Joined
-   forms (`parse_config`, `src/config.rs`) and figures for spoken numbers are
-   not counted as new.
+   france" → "The capital of France is Paris." is rejected). Two new words in a
+   row that replace nothing, a new word at the end and one that stands alone
+   ("Sure!") are too many as well, so a label such as "Here is the cleaned
+   transcript:" or a closing "Thank you." that nobody said triggers fallback.
+   "And", "so" and other words that join sentences in nine languages do not use
+   up the three when a long sentence is broken up, for up to `3 + words / 10`
+   dropped words in all. Stutters and spoken punctuation do not count as
+   dropped. Fillers and what the speaker took back ("thursday no wait friday")
+   may come on top, up to `6 + words / 10` words in all, as long as the
+   correction itself stays. Joined forms (`parse_config`, `src/config.rs`) and
+   figures for spoken numbers are not counted as new.
    The words that both texts say equally often must come in the same order, so
    "anna owes bob money" cannot become "Bob owes Anna money", nor "is it ready"
    become "It is ready". A cleanup that moves "please" or a day to another

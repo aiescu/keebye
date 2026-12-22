@@ -165,9 +165,11 @@ pub fn passes(input: &str, output: &str) -> bool {
 
     // Word for word the same, apart from punctuation, contractions, asides
     // and what the speaker said twice in a row.
-    let spelled = spelled_out(words(&without_asides(input, negated)));
+    let heard = words(&without_asides(input, negated));
+    let shown = words(&without_asides(output, negated));
+    let spelled = spelled_out(heard.clone());
     let said = without_repeats(spelled.clone());
-    let kept = spelled_out(words(&without_asides(output, negated)));
+    let kept = spelled_out(shown.clone());
     let same =
         in_tokens == out_tokens || content == words(output) || kept == spelled || kept == said;
 
@@ -218,11 +220,9 @@ pub fn passes(input: &str, output: &str) -> bool {
     }
 
     // Invented-words guard: reject an answer or added content.
-    if novel_words(&in_tokens, &out_tokens) > NOVEL_BASE + in_tokens.len() / NOVEL_PER_INPUT_WORDS {
-        return false;
-    }
-
-    true
+    let novel = novel_words(&in_tokens, &out_tokens).len();
+    novel <= NOVEL_BASE + in_tokens.len() / NOVEL_PER_INPUT_WORDS
+        && !adds_text(&heard, &shown, output)
 }
 
 fn is_negation(word: &str) -> bool {
@@ -428,10 +428,7 @@ fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &st
     for run in lost.chunk_by(|a, b| a + 1 == *b) {
         let (before, after) = neighbours(said, run);
         // A misheard word that was fixed has a new one in its place.
-        let fixed = gained
-            .chunk_by(|a, b| a + 1 == *b)
-            .find(|new| neighbours(kept, new) == (before, after))
-            .map_or(0, |new| new.len());
+        let fixed = between(kept, gained, (before, after));
         if after.is_none() && fixed < run.len() {
             return true;
         }
@@ -464,6 +461,14 @@ fn same_order(said: &[String], kept: &[String]) -> bool {
     }
     let shared = |word: &&String| more[word.as_str()] == 0 && !numeric(word);
     said.iter().filter(shared).eq(kept.iter().filter(shared))
+}
+
+/// How many of the `picked` words stand between these two neighbours.
+fn between(words: &[String], picked: &[usize], place: (Option<&String>, Option<&String>)) -> usize {
+    picked
+        .chunk_by(|a, b| a + 1 == *b)
+        .find(|run| neighbours(words, run) == place)
+        .map_or(0, |run| run.len())
 }
 
 /// The words around a run of positions.
@@ -693,20 +698,84 @@ fn preserves_literals(input: &str, output: &str, said_figures: bool) -> bool {
 /// alphanumeric piece of it was spoken ("src/config.rs" from "src slash config
 /// dot rs", "parse_config" from "parse config"); digits never count, since
 /// spoken numbers are written as figures ("five thirty" -> "5:30").
-fn novel_words(in_tokens: &[String], out_tokens: &[String]) -> usize {
+fn novel_words(in_tokens: &[String], out_tokens: &[String]) -> Vec<usize> {
+    // "Git hub" may become "GitHub".
+    let joined: Vec<String> = in_tokens.windows(2).map(|pair| pair.concat()).collect();
     let spoken: std::collections::HashSet<&str> = in_tokens
         .iter()
+        .chain(&joined)
         .flat_map(|t| t.split(|c: char| !c.is_alphanumeric()))
         .filter(|p| !p.is_empty())
         .collect();
-    out_tokens
+    let novel = |t: &String| {
+        t.split(|c: char| !c.is_alphanumeric())
+            .filter(|p| !p.is_empty())
+            .any(|p| !spoken.contains(p) && !p.chars().all(|c| c.is_numeric()))
+    };
+    (0..out_tokens.len())
+        .filter(|&i| novel(&out_tokens[i]))
+        .collect()
+}
+
+/// Added-text guard: a cleanup adds small words one at a time ("the meeting is
+/// at noon") and none after the last one. "Here is the cleaned transcript:" in
+/// front and "Thank you." at the end are more than that.
+fn adds_text(said: &[String], kept: &[String], output: &str) -> bool {
+    // An opener that went makes no room for other words.
+    let gone = said
         .iter()
-        .filter(|t| {
-            t.split(|c: char| !c.is_alphanumeric())
-                .filter(|p| !p.is_empty())
-                .any(|p| !spoken.contains(p) && !p.chars().all(|c| c.is_numeric()))
-        })
+        .take_while(|w| listed(OPENERS, w) && !kept.iter().take(3).any(|k| k == *w));
+    let said = &said[gone.count()..];
+    let lost = lost_words(said, kept);
+
+    // "Sure!" and "Transcript:" stand alone between two marks. "OK," is no
+    // more than an opener, and "1." the number of a step.
+    let text = output.to_lowercase();
+    let parts: Vec<&str> = text
+        .split([',', '.', '!', '?', ':', '\n'])
+        .map(|part| part.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|part| !part.is_empty())
+        .collect();
+    let alone = |word: &String, part: Option<&&str>| {
+        part == Some(&word.as_str()) && !numeric(word) && !listed(OPENERS, word)
+    };
+
+    // At both ends a word is too much if nothing that was said is missing
+    // without it. "Thanks" may become "thank you", one more than was lost.
+    let idle = |start: usize, end: usize| {
+        let rest = [&kept[..start], &kept[end..]].concat();
+        lost_words(said, &rest).len() == lost.len()
+    };
+    let (Some(first), Some(last)) = (kept.first(), kept.last()) else {
+        return false;
+    };
+    let front = match (0..said.len()).take_while(|i| lost.contains(i)).count() {
+        0 if alone(first, parts.first()) => 1,
+        lost => lost + 2,
+    };
+    let back = match (0..said.len())
+        .rev()
+        .take_while(|i| lost.contains(i))
         .count()
+    {
+        0 if alone(last, parts.last()) => 1,
+        lost => lost + 2,
+    };
+    if (front < kept.len() && idle(0, front))
+        || (back < kept.len() && idle(kept.len() - back, kept.len()))
+    {
+        return true;
+    }
+
+    // Anywhere else only words that were never said are certain to be new.
+    let mut novel = novel_words(said, kept);
+    novel.retain(|&i| !listed(OPENERS, &kept[i]));
+    novel.chunk_by(|a, b| a + 1 == *b).any(|new| {
+        let replaced = between(said, &lost, neighbours(kept, new));
+        let last = new[new.len() - 1];
+        new.len() > replaced + 1
+            || (replaced == 0 && (last + 1 == kept.len() || parts.contains(&kept[last].as_str())))
+    })
 }
 
 /// Positions of the input tokens that cannot be matched (consuming) against
@@ -2394,6 +2463,89 @@ mod tests {
             "send the report tomorrow",
             "Send the report tomorrow. Let me know if you need anything else."
         ));
+    }
+
+    #[test]
+    fn a_label_or_a_closing_that_nobody_said_fails() {
+        for (spoken, cleaned) in [
+            (
+                "please send the report to anna today",
+                "Please send the report to Anna today.",
+            ),
+            (
+                "so could you send me the updated version of the contract before the end of the day \
+                 i have to be sure that it is right and let the bank know by friday",
+                "Could you send me the updated version of the contract before the end of the day? \
+                 I have to be sure that it is right and let the bank know by Friday.",
+            ),
+        ] {
+            assert!(passes(spoken, cleaned), "{cleaned}");
+            for label in [
+                "Here is the cleaned transcript:\n",
+                "Here's the text: ",
+                "Transcript: ",
+                "Dear Anna, ",
+                "Sure! ",
+                "Voici le texte corrigé :\n",
+            ] {
+                let labelled = format!("{label}{cleaned}");
+                assert!(!passes(spoken, &labelled), "{labelled}");
+            }
+            for closing in [
+                " Thank you.",
+                " Danke!",
+                " Let me know.",
+                "\n\nBest regards,\nAnna",
+                " Let me know if you have any questions.",
+            ] {
+                let closed = format!("{cleaned}{closing}");
+                assert!(!passes(spoken, &closed), "{closed}");
+            }
+        }
+        // The same between two sentences.
+        let spoken = "the plumber comes on tuesday he will need about two hours \
+                      please leave the key under the mat before you go to work";
+        for (added, faithful) in [("", true), ("Thanks a lot. ", false), ("Notes:\n", false)] {
+            let cleaned = format!(
+                "The plumber comes on Tuesday. He will need about two hours. \
+                 {added}Please leave the key under the mat before you go to work."
+            );
+            assert_eq!(passes(spoken, &cleaned), faithful, "{cleaned}");
+        }
+    }
+
+    #[test]
+    fn small_words_that_were_missing_pass() {
+        for (spoken, cleaned) in [
+            (
+                "meeting is at noon tomorrow",
+                "The meeting is at noon tomorrow.",
+            ),
+            (
+                "been thinking about your offer and i like it",
+                "I've been thinking about your offer and I like it.",
+            ),
+            (
+                "thanks for the update i'll have a look",
+                "Thank you for the update. I'll have a look.",
+            ),
+            (
+                "please call the shop about the lamp thanks",
+                "Please call the shop about the lamp. Thank you.",
+            ),
+            (
+                "gibts noch kaffee in der küche",
+                "Gibt es noch Kaffee in der Küche?",
+            ),
+            ("okay so let's start", "OK, so let's start."),
+            ("the code is on my git hub", "The code is on my GitHub."),
+            (
+                "the folder is called user dash data",
+                "The folder is called user-data.",
+            ),
+        ] {
+            assert!(passes(spoken, cleaned), "{spoken} -> {cleaned}");
+        }
     }
 
     #[test]
