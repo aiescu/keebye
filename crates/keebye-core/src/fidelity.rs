@@ -89,27 +89,28 @@ const NEGATIONS: &str = "
     nicht nichts nie niemals niemand* nirgends nirgendwo ohne weder nein kein* kaum
     pas jamais rien aucun* sans non nulle nullement guère n'*
     nunca jamás nada nadie tampoco ningún ningun*
-    niente nulla nessun* senza
-    não ninguém nenhum* nem
-    niet niets niks geen* nooit nergens zonder nee
-    ikke aldrig ingen intet ingenting uden hverken nej ej
-    inte inget inga utan varken icke
+    niente nulla nessun* senza nemmeno neppure
+    não ninguém nenhum* nem tampouco
+    niet niets niks geen* nooit nergens zonder nee nauwelijks
+    ikke aldrig ingen intet ingenting uden hverken nej ej næppe
+    inte inget inga utan varken icke ingenstans knappast
     nigdy nikt nikogo nikomu nic niczego niczym nigdzie bez żaden żadn*
     není nikdy nikdo nikoho nikde žádn* nemá*
     nikto nič ničoho žiaden žiadn*
     nisem nisi nismo niste niso nikoli nihče nikjer brez noben* nima* noče*
     nije nisam nisu nikad* nitko nikoga ništa nigdje niti nijed* neću neće* nemoj* nema*
     не няма* никога никой нищо никъде нито недей* без
-    нет никогда никто никого никому ничто ничего нигде никуда нельзя никак*
+    нет нету никогда никто никого никому ничто ничего нигде никуда нельзя никак*
     ні ніколи ніхто нікого нікому ніщо нічого ніде немає нема жоден жодн* ніяк*
     δεν δε μην μη όχι ποτέ κανείς κανένας κανέναν κανένα καμία τίποτα τίποτε
-    πουθενά χωρίς ούτε
-    nincs* soha sosem semmi* senki* sehol nélkül
-    emme ette eivät älä älkää ilman eikä
+    πουθενά χωρίς δίχως ούτε μήτε ουδέποτε
+    nincs* sincs* soha sohasem sosem sose semmi* senki* sehol sehova sehonnan nélkül
+    emme ette eivät älä älkää ilman enkä etkä eikä emmekä ettekä eivätkä
+    enkö etkö eikö emmekö ettekö eivätkö
     pole polnud ära ärge ilma ega
     nav nekad neviens neviena nekas neko nekur nevis nē
     nėra niekada niekas nieko niekur joks jokia jokio jokių
-    mhux mhix mhumiex m'hemm* m'għand* qatt xejn ħadd mingħajr bla
+    mhux mhix mhijiex mhuwiex mhumiex m'hemm* m'għand* qatt xejn ħadd mingħajr bla
 ";
 /// Negations in one language and everyday words in another: "ne" is French
 /// for "not" and Romanian for "us". Only their number has to stay the same.
@@ -117,9 +118,9 @@ const MAYBE_NEGATIONS: [&str; 11] = [
     "ne", "ni", "ни", "ei", "ani", "mai", "ma", "sin", "sem", "noch", "mitte",
 ];
 /// What turns a word into its opposite: "invalid", "ungültig", "nevím".
-const OPPOSITE_PREFIXES: [&str; 18] = [
+const OPPOSITE_PREFIXES: [&str; 27] = [
     "ne", "не", "nie", "un", "in", "im", "il", "ir", "non", "dis", "des", "dés", "dez", "de", "dé",
-    "en", "on", "без",
+    "en", "on", "без", "бес", "u", "o", "mis", "miss", "mal", "mé", "epä", "eba",
 ];
 
 /// Returns true when `output` is a plausible cleaned-up version of `input`
@@ -247,6 +248,21 @@ fn reverses_a_word(content: &[String], out_tokens: &[String]) -> bool {
         .iter()
         .any(|word| count(content, word) != count(out_tokens, word))
     {
+        return true;
+    }
+    // Finnish "en tiedä" is "I don't know", and "tiedän" is "I know".
+    let affirmed = |negative: &[String], other: &[String]| {
+        negative.windows(2).any(|pair| {
+            let ending = match pair[0].as_str() {
+                "en" => 'n',
+                "et" => 't',
+                _ => return false,
+            };
+            let verb = format!("{}{ending}", pair[1]);
+            other.contains(&verb) && !negative.contains(&verb)
+        })
+    };
+    if affirmed(content, out_tokens) || affirmed(out_tokens, content) {
         return true;
     }
     let lost: Vec<&String> = content.iter().filter(|w| !out_tokens.contains(w)).collect();
@@ -1565,6 +1581,27 @@ mod tests {
             ("tai nėra paruošta", "Tai yra paruošta."),
             ("dan mhux lest", "Dan lest."),
             ("ma nistax niġi", "Nista niġi."),
+            // Long enough that two lost words alone would pass.
+            (
+                "у меня нету сегодня времени на эту встречу в офисе",
+                "У меня есть сегодня время на эту встречу в офисе.",
+            ),
+            (
+                "ő sose jön el időben a hétfői megbeszélésre az irodába",
+                "Ő mindig jön el időben a hétfői megbeszélésre az irodába.",
+            ),
+            (
+                "nemmeno anna viene alla riunione di domani mattina in ufficio",
+                "Anche Anna viene alla riunione di domani mattina in ufficio.",
+            ),
+            (
+                "en ole samaa mieltä tästä asiasta",
+                "Olen samaa mieltä tästä asiasta.",
+            ),
+            (
+                "enkä tiedä vielä milloin juna lähtee huomenna helsinkiin",
+                "Tiedän vielä, milloin juna lähtee huomenna Helsinkiin.",
+            ),
         ] {
             assert!(!passes(spoken, reversed), "{spoken} -> {reversed}");
             assert!(!passes(reversed, spoken), "{reversed} -> {spoken}");
@@ -1591,6 +1628,13 @@ mod tests {
                 "Contractul este valabil acum.",
             ),
             ("der vertrag ist ungültig", "Der Vertrag ist gültig."),
+            ("det er umuligt", "Det er muligt."),
+            ("det är omöjligt", "Det är möjligt."),
+            ("это бесполезно", "Это полезно."),
+            ("er hat das missverstanden", "Er hat das verstanden."),
+            ("le client est mécontent", "Le client est content."),
+            ("asia on epäselvä", "Asia on selvä."),
+            ("see on ebaselge", "See on selge."),
             ("enable the firewall today", "Disable the firewall today."),
         ] {
             assert!(!passes(spoken, reversed), "{spoken} -> {reversed}");

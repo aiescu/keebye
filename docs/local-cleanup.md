@@ -56,17 +56,20 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    place falls back too.
    Additional checks reject changes to recognized negation, command flags and
    quantities, including signs, scales, AM/PM markers, units, rates and
-   direction words close to a number. For example, "5 ms" becoming "5 s"
-   or "increase" becoming "decrease" beside an amount triggers fallback.
-   Supported spellings include "five milliseconds" and "5 ms", "january
-   fifteenth" and "January 15", "fifteen thousand dollars" and "$15,000",
-   "one hundred twenty" and "120", "5:30 p.m." and "5:30 PM". Spelled-out
-   numbers are recognized in English. Negations are recognized in the languages
-   the app offers, except for the short Finnish forms "en" and "et". A sentence
+   direction words close to a number. For example, "5 ms" becoming "5 s" or
+   "increase" becoming "decrease" beside an amount triggers fallback. Supported
+   spellings include "five milliseconds" and "5 ms", "january fifteenth" and
+   "January 15", "fifteen thousand dollars" and "$15,000", "one hundred twenty"
+   and "120", "5:30 p.m." and "5:30 PM". Spelled-out numbers are recognized in
+   English. Negations are recognized in the languages the app offers, also at
+   the beginning of a word ("unable", "umuligt"). Known gaps are the Lithuanian
+   "be", the Hungarian "se", the Italian "né", the French "personne" without
+   "ne", Finnish past forms ("en mennyt"), endings ("useless", "arbeitslos",
+   "lehetetlen", "mahdoton") and Greek words that begin with "α". A sentence
    with a negation keeps every word and value in its place. Only contractions
-   ("don’t" for "do not"), hyphens, stutters and asides between commas
-   (", like,") may change. Moving the negation from deleting one file to
-   another triggers the rule-based fallback.
+   ("don’t" for "do not"), hyphens, stutters and asides between commas (",
+   like,") may change. Moving the negation from deleting one file to another
+   triggers the rule-based fallback.
    These are conservative text checks. Read the result before submitting a
    command or a message, especially when the recognizer misheard the input.
 5. An accepted output gets the rule-based filler/stutter strip (and, on a
