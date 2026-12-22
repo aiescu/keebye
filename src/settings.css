@@ -312,7 +312,8 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .group-title { margin: 0 0 8px 2px; font: 600 12.5px/1.3 var(--font-text); color: var(--muted); }
 .group-head .group-title { margin-bottom: 8px; }
 .group-list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); overflow: hidden; }
-.group-list > :not(:first-child) { border-top: 1px solid var(--hairline); }
+/* Between visible rows only: a hidden first row must not leave its line behind. */
+.group-list > :not([hidden]) ~ :where(:not([hidden])) { border-top: 1px solid var(--hairline); }
 .set-row { display: flex; align-items: center; gap: 16px; min-height: 54px; padding: 11px 16px; }
 .set-row.stack { flex-direction: column; align-items: stretch; gap: 12px; }
 .set-copy { flex: 1; min-width: 0; }
@@ -399,6 +400,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .plan-badge:empty { display: none; }
 .plan-features { margin: 0; }
 .plan-features > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 14px; padding: 11px 16px; border-top: 1px solid var(--hairline); }
+.plan-features > div:first-child { border-top: 0; }
 .plan-features dt { font-size: 13px; font-weight: 600; }
 .plan-features dd { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
 #account-storage-error, #account-error { padding: 10px 16px; }
