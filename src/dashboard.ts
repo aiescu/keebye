@@ -346,6 +346,22 @@ function renderTodayCue(): void {
   if (message.textContent !== text) message.textContent = text;
 }
 
+/** Fit a whole number of rows between the header and privacy note. The
+ * available space also changes with the sidebar, banners and text wrapping.
+ * Size the list, never the observed viewport or its focusable buttons. */
+function fitHistoryRows(): void {
+  const list = byId("home-recent");
+  if (!list.parentElement || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(([entry]) => {
+    const height = entry.contentRect.height;
+    if (!height) return;
+    const rows = Math.max(1, Math.round(height / 80));
+    list.style.setProperty("--visible-rows", String(rows));
+    list.style.setProperty("--preview-lines", height / rows < 72 ? "1" : "2");
+  });
+  observer.observe(list.parentElement);
+}
+
 /** Today's dictations, newest first, from the local history, and today's totals. */
 async function refreshHistory(): Promise<void> {
   const generation = ++historyGeneration;
@@ -464,6 +480,7 @@ export const openPage = (page: string, focusId?: string): boolean => navigate(pa
  * shows (the Factory page lives in `tasks.ts`).
  */
 export function wireDashboard(reportError: (message: string) => void, onView?: (tabId: string) => void): void {
+  fitHistoryRows();
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
   const select = (index: number) => {
     tabs.forEach((tab, i) => {
