@@ -151,7 +151,7 @@ export const STATUS_HINT: Record<Status | "starting", string> = {
   ready: "The agent waits for a prompt.",
   working: "The agent is working.",
   finished: "The agent has finished and waits for your next prompt.",
-  needs: "The agent has a question. Answer it here, in its terminal.",
+  needs: "It waits for you. Answer its question, or send or delete what is in its input line.",
   waiting: "At the usage limit. Click to continue now or with the other agent.",
   stopped: "Autonomous mode has stopped. Click to see why.",
   ended: "The program has ended.",
@@ -163,7 +163,7 @@ export function logWords(entry: LogEntry, now: number): string {
     case "limit": return entry.until === null ? "Reached the usage limit. The reset time is not known." : `Reached the usage limit. It resets at ${clock(entry.until * 1000, now)}.`;
     case "continued": return "Told the agent to continue.";
     case "repeated": return "Sent the prompt again.";
-    case "needsYou": return "The agent asked a question and waited for you.";
+    case "needsYou": return "Waited for you: a question, or a text that was not sent.";
     case "finished": return "The agent finished.";
     case "stopped": return "Autonomous mode stopped.";
   }

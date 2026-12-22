@@ -489,7 +489,14 @@ impl Autonomy {
             .wait
             .as_ref()
             .is_some_and(|wait| self.is_due(wait, seen));
-        if !self.plan.keep_going || !due || !self.may_send(seen) {
+        if !self.plan.keep_going || !due {
+            return Act::Nothing;
+        }
+        if !self.may_send(seen) {
+            if seen.drafting {
+                // Only the person can say what becomes of their text.
+                self.phase = Phase::NeedsYou;
+            }
             return Act::Nothing;
         }
         let Some(wait) = &mut self.wait else {
@@ -2006,7 +2013,7 @@ mod tests {
         terminal.pass(60);
         terminal.drafting = true;
         terminal.pass(3 * HOUR);
-        assert!(matches!(terminal.autonomy.phase(), Phase::Waiting { .. }));
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
         // They sent it, and the agent works on that: the wait is over.
         terminal.drafting = false;
         terminal.work("something else", 30);
@@ -2019,6 +2026,23 @@ mod tests {
         terminal.work("and this", 30);
         terminal.answer();
         assert_eq!(terminal.next_act(), (10, say("Check it again.")));
+    }
+
+    #[test]
+    fn a_draft_at_the_reset_needs_the_person() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(60);
+        terminal.drafting = true;
+        terminal.now = at_three() - 60;
+        terminal.pass(60);
+        assert!(matches!(terminal.autonomy.phase(), Phase::Waiting { .. }));
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+        // They take it back, and it goes on.
+        terminal.drafting = false;
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
     }
 
     #[test]

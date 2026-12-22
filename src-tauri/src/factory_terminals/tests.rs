@@ -737,6 +737,7 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
         desk.look_at(afternoon + later, 600);
     }
     assert_eq!(desk.text(&id).matches("took:").count(), 1);
+    assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
     desk.live(&id).input("\x15".into()).unwrap();
     desk.until("empty line", &id, |desk| {
         desk.text(&id).ends_with("\x08 \x08")
@@ -753,7 +754,8 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
     assert_eq!(view.sent, 1);
     // Keebye's own words are nothing to go on with in another agent.
     assert_eq!(view.prompt, None);
-    assert_eq!(desk.log(&id), [Event::Limit, Event::Continued]);
+    let log = [Event::Limit, Event::NeedsYou, Event::Continued];
+    assert_eq!(desk.log(&id), log);
 }
 
 #[test]
