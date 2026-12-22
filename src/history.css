@@ -25,7 +25,7 @@ body { min-height: 100vh; background: var(--haze), var(--bg); background-attachm
 .actions button:not(.danger) { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
 .actions button:not(.danger):hover { border-color: var(--accent); }
 .empty { margin: 12vh auto 28px; max-width: 38ch; color: var(--muted); text-align: center; text-wrap: balance; }
-.empty::before { display: block; content: ''; width: 164px; height: 74px; margin: 0 auto 10px; background: url("/sky-wave.svg") center / contain no-repeat; }
+.empty::before { display: block; content: ''; width: 164px; height: 74px; margin: 0 auto 10px; -webkit-mask: url("/sky-wave.svg") center / contain no-repeat; mask: url("/sky-wave.svg") center / contain no-repeat; background: var(--accent); }
 .status:not([data-tone]) { color: var(--muted); }
 .status { text-align: center; }
 @media (max-width: 500px) { .page { padding-inline: 16px; } }
