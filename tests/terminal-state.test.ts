@@ -126,6 +126,15 @@ test("every entry of the record has a sentence", () => {
   expect(plain(logWords({ at: now, what: "limit", until: at(23, 3, 45) / 1000 }, now))).toBe("Reached the usage limit. It resets at 3:45 AM.");
 });
 
+test("a finished agent that draws its screen again is still finished", () => {
+  const activity = new Activity(true);
+  activity.output(now);
+  activity.output(now + 300);
+  expect(activity.at(now + 400)).toBe("finished");
+  for (let i = 0; i < 5; i++) activity.output(now + 1000 + i * 500);
+  expect(activity.at(now + 3200)).toBe("working");
+});
+
 test("a hand-over keeps the prompt and says where to look first", () => {
   expect(handover("Fix the login test. ")).toMatch(/^Fix the login test\.\n\nAnother agent worked on this .*current state first/);
   expect(handover(null)).toMatch(/^Another agent/);

@@ -70,8 +70,9 @@ export class Activity {
   }
 
   at(now: number): "ready" | "working" | "finished" {
-    if (!this.worked) return "ready";
-    return now - this.last < QUIET ? "working" : "finished";
+    // A program that only draws its screen again, after a click or a new size, has not gone back to work.
+    if (now - this.last < QUIET && this.last - this.since >= WORK) return "working";
+    return this.worked ? "finished" : "ready";
   }
 }
 
