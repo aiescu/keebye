@@ -922,7 +922,7 @@ fn acting(command: &[String]) -> usize {
     let from = match command.first().map_or("", String::as_str) {
         "find" => command.iter().take_while(|w| *w != "-exec").count(),
         // Packages are no files, and what takes paths itself runs no command.
-        "npm" | "pnpm" | "yarn" | "bun" => return 0,
+        "npm" | "pnpm" | "yarn" | "bun" | "cargo" => return 0,
         name if FILE_COMMANDS.contains(&name) || PATH_COMMANDS.contains(&name) => return 0,
         _ => 0,
     };
@@ -964,21 +964,48 @@ const WORD_OPTION_COMMANDS: &[&str] = &[
 /// Two-letter words that end a name. Any other two letters are options.
 const NAME_ENDINGS: &[&str] = &["ui", "js", "ts", "db", "ai", "qa", "ci", "py"];
 
+/// Whether `rest` starts with an extension, as in "dot jpg".
+fn extension(rest: &[String]) -> bool {
+    matches!(rest, [dot, next, ..] if dot == "dot" && !matches!(next.as_str(), "dot" | "slash"))
+        && !word_ends(&rest[1..])
+}
+
+/// Whether `rest`, said after a name and a dash, is an option of `command`:
+/// "rm build dash rf". The name goes on in "rm app dash r slash star", and rm
+/// has no option in "rm app dash n".
+fn late_option(command: &str, rest: &[String]) -> bool {
+    let word = |n: usize| rest.get(n).map_or("", String::as_str);
+    let options: &[&str] = match command {
+        "rm" | "trash" => &["r", "f", "rf", "fr", "v", "i"],
+        "cp" => &["r", "f", "rf", "fr", "v", "i", "n", "p"],
+        "mv" | "ln" => &["f", "v", "i", "n"],
+        "chmod" | "chown" => &["r", "f", "rf", "fr", "v"],
+        "mkdir" | "rmdir" => &["p", "v"],
+        _ => &[],
+    };
+    let dash = |w: &str| w == "minus" || spoken_dash(w);
+    options.contains(&word(0))
+        && match word(1) {
+            "slash" | "star" | "asterisk" | "underscore" => false,
+            "dot" => !extension(&rest[1..]),
+            w if dash(w) => dash(word(2)) || late_option(command, &rest[2..]),
+            _ => true,
+        }
+}
+
 /// Whether a dash said after the words of `command` is a hyphen in the last
 /// one, as in "app dash old". Otherwise it starts an option, as in "main
-/// dash f". `rest` is what was said after the dash, `next` its first word.
-fn joins_name(command: &[String], first: bool, next: &str, rest: &[String]) -> bool {
-    let Some((last, before)) = command.split_last() else {
+/// dash f". `rest` is what was said after the dash.
+fn joins_name(command: &[String], first: bool, rest: &[String]) -> bool {
+    let (Some((last, before)), Some(next)) = (command.split_last(), rest.first()) else {
         return false;
     };
+    let next = next.as_str();
     let name = before.first().unwrap_or(last).as_str();
     // No option has an extension, "report dash 2024 dot pdf", unless in its
     // value: "photo dot ppm dash mapfile=colors dot ppm".
     let value = next.contains('=') || rest.get(1).is_some_and(|w| w == "equals");
-    let extended = !value
-        && rest.get(1).is_some_and(|w| w == "dot")
-        && !word_ends(&rest[2..])
-        && !matches!(rest[2].as_str(), "dot" | "slash");
+    let extended = !value && extension(&rest[1..]);
 
     if before.is_empty() {
         // "sudo apt dash get", "./run dash all dot sh", but "cd dash".
@@ -989,8 +1016,10 @@ fn joins_name(command: &[String], first: bool, next: &str, rest: &[String]) -> b
     }
     if FILE_COMMANDS.contains(&name) {
         // Without any option yet, "rm build dash rf" is taken as it was said.
-        let option = matches!(next, "r" | "f" | "rf" | "fr" | "v" | "i" | "n" | "p")
-            && !before.iter().any(|t| t.starts_with('-'));
+        // After a mode comes no name: "chmod 755 dash capital r slash usr".
+        let mode = starts_argument(command, first);
+        let option = !before.iter().any(|t| t.starts_with('-'))
+            && late_option(name, if mode { &rest[..1] } else { rest });
         return !option && !matches!(last.as_str(), "." | ".." | ">" | "<");
     }
 
@@ -1185,11 +1214,7 @@ pub fn spoken_shell(text: &str) -> String {
             false => usize::from(w == "dashdash"),
         };
         // What a dash here comes before: the letter in "dash capital c".
-        let after_dash = match next.as_deref() {
-            Some("capital") => lower.get(i + 2),
-            _ => lower.get(i + 1),
-        }
-        .map_or("", String::as_str);
+        let after_dash = &lower[i + 1 + usize::from(next.as_deref() == Some("capital"))..];
         let dash_glue = |joined: bool| match joined {
             // Nothing follows: "cd dash", "cat dash pipe sort".
             _ if word_ends(&lower[i + 1..]) => Glue::None,
@@ -1231,13 +1256,14 @@ pub fn spoken_shell(text: &str) -> String {
         {
             // "force dez with dez lease": next to a flag, a misheard dash is
             // one too. Anywhere else it is the word it sounds like.
-            let joined = joins_option(&out[out.len() - 1], after_dash);
+            let word = after_dash.first().map_or("", String::as_str);
+            let joined = joins_option(&out[out.len() - 1], word);
             ("-".into(), 1, dash_glue(joined))
         } else if w == "dash" || w == "minus" {
             // Right after it, "ssh prod rm dash rf" is an option and "git
             // checkout rm dash old" a name.
             let words = if acts + 1 == out.len() { command } else { acts };
-            let joined = joins_name(&out[words..], words == 0, after_dash, &lower[i + 1..]);
+            let joined = joins_name(&out[words..], words == 0, after_dash);
             ("-".into(), 1, dash_glue(joined))
         } else if two("and", "and") || two("ampersand", "ampersand") {
             ("&&".into(), 2, Glue::None)
@@ -2151,6 +2177,7 @@ mod tests {
             ("rm dash rf touch slash old", "rm -rf touch/old"),
             ("rm dash rf mv slash old", "rm -rf mv/old"),
             ("npm rm react dash g", "npm rm react -g"),
+            ("cargo rm serde dash p app", "cargo rm serde -p app"),
             (
                 "find dot dash name trash dash type d dash delete",
                 "find . -name trash -type d -delete",
@@ -2160,6 +2187,34 @@ mod tests {
                 "git commit -m \"please rm old files\" -a",
             ),
             ("grep dash n rm notes dot txt", "grep -n rm notes.txt"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn a_letter_after_a_name_is_an_option_only_where_the_name_ends() {
+        for (spoken, command) in [
+            ("rm app dash r slash star", "rm app-r/*"),
+            ("rm photo dash r dot jpg", "rm photo-r.jpg"),
+            ("rm photo dash capital r dot jpg", "rm photo-R.jpg"),
+            ("rm app dash f star", "rm app-f*"),
+            ("rm plan dash i underscore old", "rm plan-i_old"),
+            ("rm app dash v dash 2", "rm app-v-2"),
+            ("rm app dash r dash f slash star", "rm app-r-f/*"),
+            ("chmod 644 app dash r slash etc", "chmod 644 app-r/etc"),
+            // No option of this command.
+            ("rm app dash n", "rm app-n"),
+            ("mv app dash r app dash s", "mv app-r app-s"),
+            // As it was said.
+            ("rm build dash r dash f", "rm build -r -f"),
+            ("cp src dash r dest", "cp src -r dest"),
+            ("mkdir src slash new dash p", "mkdir src/new -p"),
+            (
+                "chmod 755 dash capital r slash usr slash local",
+                "chmod 755 -R /usr/local",
+            ),
+            ("chown me dash capital r star", "chown me -R *"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
