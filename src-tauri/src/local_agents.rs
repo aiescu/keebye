@@ -1537,6 +1537,12 @@ pub fn start(context: Context, request: Start<'_>) -> Result<(String, String), S
         // Two agents must never work on the same task in the same folder. The
         // old one may be forgotten by now.
         let _ = cancel(context.scope, &old);
+        // One that had already stopped at its limit could still be continued.
+        let mut store = store();
+        let old = |r: &&mut Run| r.scope == context.scope && r.job.id == old;
+        if let Some(old) = store.runs.iter_mut().find(old) {
+            old.job.limit = None;
+        }
     }
     runner::launch(context, &new.id, new.prompt)?;
     Ok((new.id, new.label))

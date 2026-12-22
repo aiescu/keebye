@@ -945,6 +945,31 @@ fn the_other_agent_takes_a_limited_task_over_only_when_it_is_started() {
 }
 
 #[test]
+fn a_stopped_task_that_was_handed_over_cannot_go_on_beside_the_other_agent() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    sandbox.scenario("limit-always");
+    let draft = sandbox.compose("Codex, fix this", "auto", false);
+    let (id, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+    let old = sandbox.settled(&id);
+    assert_eq!(old.state, JobState::Failed);
+    assert!(old.limit.is_some());
+    let draft = compose_again(sandbox.scope, &id, true, vec![], sandbox.agents()).unwrap();
+    // The draft alone changes nothing.
+    assert!(job(sandbox.scope, &id).unwrap().limit.is_some());
+    sandbox.scenario("blocked");
+    let (next, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+    until(|| sandbox.read("visits") == "start\n");
+    let refused = continue_now(sandbox.context(), &id).map(|job| job.state);
+    assert!(refused.is_err(), "{refused:?}");
+    let old = job(sandbox.scope, &id).unwrap();
+    assert_eq!((old.state, old.limit), (JobState::Failed, None));
+    cancel(sandbox.scope, &next).unwrap();
+    sandbox.settled(&next);
+    assert_eq!(sandbox.read("visits"), "start\n");
+}
+
+#[test]
 fn only_the_agents_own_error_is_a_limit_and_a_refused_edit_wins_over_it() {
     let sandbox = Sandbox::new();
     sandbox.install_fixture();
