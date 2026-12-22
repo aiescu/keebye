@@ -51,8 +51,8 @@ paths and switches, before pressing Enter.
 
 ## Evidence from 1,531 recordings
 
-Measured December 21, 2026 on an Apple M2 with 16 GB of RAM. These are
-offline, single-pass recognition tests with public audio. They exclude the
+Measured December 21–22, 2026 on an Apple M2 with 16 GB of RAM. These are
+offline recognition tests with public audio. They exclude the
 microphone, an active desktop session, app-specific hints, personal
 dictionaries, AI cleanup and paste. The columns count substitutions,
 deletions and insertions divided by reference words. Lower is better.
@@ -98,7 +98,7 @@ the quieter voice first or last at 2.5–24% amplitude, with gaps up to
 
 | Stress case | Inputs changed | Reference words in changed inputs | Standard errors before → after | December errors before → after |
 | --- | ---: | ---: | ---: | ---: |
-| Quiet ending | 35 / 48 | 1,315 | 570 → 196 | 371 → 103 |
+| Quiet ending | 36 / 48 | 1,355 | 594 → 212 | 393 → 110 |
 | Separate start and end cases | 60 / 168 | 2,391 | 1,273 → 629 | 1,126 → 264 |
 | Noise controls | 3 / 216 | 72 | 16 → 16 | 11 → 12 |
 
@@ -119,16 +119,32 @@ words in a path and still miss its written spelling.
 
 | Output | Word error rate | Exact technical values |
 | --- | ---: | ---: |
-| Standard, local | 18.41% | 37 / 260 |
-| December, local | 17.71% | 58 / 260 |
+| Standard, one pass | 18.41% | 37 / 260 |
+| Standard, current | 15.74% | 40 / 260 |
+| December, one pass | 17.71% | 58 / 260 |
+| December, current | 14.87% | 53 / 260 |
+| Canary, one pass | 51.13% | 48 / 260 |
+| Canary, current | 16.43% | 51 / 260 |
+| Max (FP32), one pass | 16.65% | 57 / 260 |
 | Orukeet int8, local | 13.89% | 20 / 260 |
 | NVIDIA Parakeet TDT 0.6B v3, published predictions | 16.43% | 54 / 260 |
 | Whisper large-v3, published predictions | 16.51% | 52 / 260 |
 | ElevenLabs Scribe v2, published predictions | 16.34% | 93 / 260 |
 
-The December–Standard difference was −0.70 percentage points. The paired
-95% interval by recording spans −2.96 to +1.41 points. This set gives no
-clear overall winner between those two models. The last three rows rescore
+Here 51 recordings run over 45 seconds. The one-pass rows use the earlier
+whole-recording decoder. The current rows use the client with bounded
+segments. The largest change was in Canary, where long answers could
+end early when the decoder ran out of space.
+
+Compared with its one-pass run, December made 222 fewer word errors.
+Of the 55 samples, 32 improved, 17 got worse and six tied. **Five fewer
+technical values** were exact. A lower word error rate still leaves room
+for mistakes in a path, argument or package name. Check those before
+running a command. The new December–Standard difference was −0.87
+percentage points with a paired 95% resampling interval by recording of
+−1.86 to +0.10. The results are too close to pick a winner on this set.
+
+The last three rows rescore
 the dataset's [released predictions](https://huggingface.co/datasets/yunqi1766/voice-code-bench/tree/43083d88be5f610f514bf4d8977c1d839965a610/baselines/predictions)
 using the same scorer. No provider requests were made. Their recording
 preparation and decoder settings may differ.
@@ -141,6 +157,54 @@ Cap repeated matches at the annotated multiplicity within the recording.
 This extra literal-match count is specific to this check. See the
 [dataset card](https://huggingface.co/datasets/yunqi1766/voice-code-bench/blob/43083d88be5f610f514bf4d8977c1d839965a610/DATASET_CARD.md)
 for official metrics.
+
+### Long prompts and pauses
+
+Keebye keeps a recording of up to 45 seconds together. Longer recordings
+are split near quiet points with separate rules for [Parakeet](../src-tauri/src/stt/parakeet_ort.rs)
+and [Canary](../src-tauri/src/stt/canary.rs). If a voiced part returns no
+words, Keebye stops instead of treating the remaining pieces as a complete
+instruction. A recognizer can still skip words within an individual part.
+
+For a stress test we joined read-speech recordings with 200 ms gaps.
+Each row covers four composites, two each in English and Romanian.
+The table counts word errors before and after splitting, using the same
+source recordings. These are final recognition passes with translation
+off. A microphone session can process some audio during earlier pauses.
+
+| Target length | Words | Standard | December | Canary |
+| --- | ---: | ---: | ---: | ---: |
+| 50 seconds | 494 | 88 → 67 | 43 → 28 | 71 → 21 |
+| 125 seconds | 1,244 | 347 → 273 | 203 → 129 | 762 → 90 |
+| 277 seconds | 2,762 | 2,000 → 392 | 497 → 213 | 2,427 → 150 |
+| All 12 composites | 4,500 | 2,435 → 732 | 743 → 370 | 3,260 → 261 |
+
+The longest assemblies run to 288 seconds. The two sets of composites
+also informed the choice of cut points. They reuse public clips so they
+do not expand the number of independent recordings above.
+
+### Translation and recognition time
+
+On Apple silicon the CPU build shares up to four threads for the speech
+encoders and disables busy waiting. Parakeet’s small feature and decoding
+steps remain single-threaded. We compared this setup with the
+previous runtime defaults on an M2, keeping the model and inputs fixed.
+For Canary we used ten English and ten Romanian recordings for dictation,
+then translated the same ten Romanian recordings to English. We ran each
+combination twice with the order reversed on the second run.
+
+| Warm engine call | Runs per configuration | Median before → after | 95th percentile before → after |
+| --- | ---: | ---: | ---: |
+| Dictation | 40 | 1,271 → 1,059 ms | 2,843 → 2,419 ms |
+| Romanian to English | 20 | 1,427 → 1,324 ms | 2,598 → 2,207 ms |
+| Both | 60 | 1,366 → 1,168 ms | 2,776 → 2,418 ms |
+
+All 60 pairs returned identical text and token sequences. Of the 20
+translation calls, 17 were faster with the shared pool. Total process CPU
+time, including two loads per configuration, fell from 303 to 205 seconds.
+The latency rows exclude loading, microphone capture, paste and user
+interface delays. These small samples on one machine describe the tested
+workload. Timing varies with the recording, processor and other apps.
 
 ### Recognition versus cleanup
 
@@ -182,5 +246,5 @@ punctuation, capitalization and whether the pasted instruction is safe to run.
   fixtures. Its reference condition trims and pads the source WAVs. The
   table above uses the full original recordings, including their silence.
 
-None of these scores measures recording startup, key-release latency,
-clipboard integration or accuracy for a specific person's microphone.
+These tests exclude recording startup, key-release latency and clipboard
+integration. Individual microphone results will vary.
