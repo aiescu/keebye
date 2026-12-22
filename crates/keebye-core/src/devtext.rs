@@ -1393,7 +1393,10 @@ pub fn spoken_shell(text: &str) -> String {
             (word, 1, Glue::None)
         };
 
-        let attach = glue_next || matches!(glue, Glue::Both | Glue::Previous);
+        // An operator is no part of a name: "cd src slash and and ls".
+        let operator =
+            !quoted && matches!(symbol.as_str(), "&&" | "||" | "|" | ";" | ">" | ">>" | "<");
+        let attach = !operator && (glue_next || matches!(glue, Glue::Both | Glue::Previous));
         match out.last_mut() {
             Some(last) if attach => last.push_str(&symbol),
             // The words of a quotation are one argument.
@@ -2498,6 +2501,25 @@ mod tests {
             spoken_shell("export port equals three thousand"),
             "export port=three thousand"
         );
+    }
+
+    #[test]
+    fn a_command_ends_at_the_operator_after_a_folder() {
+        for (spoken, command) in [
+            (
+                "ls src slash and and rm dash rf app dash 2",
+                "ls src/ && rm -rf app-2",
+            ),
+            (
+                "ls tilde pipe xargs rm dash rf app dash 2",
+                "ls ~ | xargs rm -rf app-2",
+            ),
+            ("cd slash && Git status", "cd / && git status"),
+            ("ls src slash greater than out dot txt", "ls src/ > out.txt"),
+            ("echo quote | unquote", "echo \"|\""),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
     }
 
     #[test]
