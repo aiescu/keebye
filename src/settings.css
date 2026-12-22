@@ -413,9 +413,12 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .plan-features dt { font-size: 13px; font-weight: 600; }
 .plan-features dd { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
 #account-storage-error, #account-error { padding: 10px 16px; }
+#account-error p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+#account-storage-error button { margin-top: 10px; }
 #account-retry { margin: 0 16px 12px; }
 
 /* --- Dictionary -------------------------------------------------------------- */
+#snippet-status { scroll-margin-bottom: 90px; } /* The save message floats over the end of the page. */
 .dict-heading { flex-wrap: wrap; gap: 8px; }
 .dict-heading .group-title { margin: 0; }
 #dict-search { width: 184px; min-height: 28px; padding: 4px 10px; font-size: 13px; border-radius: 999px; }

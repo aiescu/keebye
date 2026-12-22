@@ -54,3 +54,15 @@ test("keycaps sit in the middle of their sentence", () => {
   const css = read("settings.css");
   for (const name of [".key-combo.compact {", "#home-factory-keys { vertical"]) expect(rule(css, name)).toContain("vertical-align: middle");
 });
+test("the messages above the plan in Account look alike", () => {
+  const css = read("settings.css");
+  expect(rule(css, "#account-error p {")).toMatch(/margin: 0;.*color: var\(--muted\)/);
+  expect(rule(css, "#account-storage-error button {")).toMatch(/margin-top: [1-9]/);
+});
+test("the reason a snippet was refused stops above the save message", () => {
+  const css = read("settings.css");
+  const px = (line: string, name: string) => Number(new RegExp(`${name}: (\\d+)px`).exec(line)?.[1]);
+  const bar = rule(css, ".statusbar { position");
+  expect(px(bar, "bottom")).toBeGreaterThan(0);
+  expect(px(rule(css, "#snippet-status {"), "scroll-margin-bottom")).toBeGreaterThan(px(bar, "bottom") + 40);
+});
