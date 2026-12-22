@@ -1291,7 +1291,7 @@ function wireSetup(): void {
       const shown = setup && shownEngine();
       if (shown && needsChoice(shown.engine, shown.issue) && !shown.ready) return "Set up later";
       const need = needsDownload();
-      return need.dictation || need.cleanup ? "Download models" : "Continue";
+      return need.dictation && need.cleanup ? "Download models" : need.dictation || need.cleanup ? "Download model" : "Continue";
     },
     enter: () => { void loadSetup(); },
     leave: () => {
@@ -1586,14 +1586,15 @@ function updateDownloadGuide(): void {
   const complete = downloads.every(item => item.state === "ready");
   const failed = downloads.some(item => item.state === "error");
   const missing = downloads.some(item => item.state === "missing");
-  $("t-download").innerHTML = complete ? "Your models are <em>ready</em>"
-    : failed ? "Retry your <em>download</em>" : missing ? "Choose your <em>downloads</em>" : "Downloading your <em>models</em>";
+  const one = downloads.length === 1;
+  $("t-download").innerHTML = complete ? `Your ${one ? "model is" : "models are"} <em>ready</em>`
+    : failed ? "Retry your <em>download</em>" : missing ? "Choose your <em>downloads</em>" : `Downloading your <em>${one ? "model" : "models"}</em>`;
   $("dl-help").textContent = complete ? "Try your first dictation on the next screen."
     : dictation === "error" ? "Retry here or finish later in Settings → Speech. You need a speech model to dictate."
     : dictation === "missing" ? "Download your speech model to dictate, or finish later in Settings → Speech."
     : missing ? "Local AI polish is optional. You can continue with standard cleanup."
     : failed ? "Standard cleanup is available while local AI polish is offline."
-    : "You can continue while your models download.";
+    : `You can continue while your ${one ? "model downloads" : "models download"}.`;
   renderNav();
 }
 

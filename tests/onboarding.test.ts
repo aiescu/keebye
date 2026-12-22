@@ -1690,7 +1690,7 @@ describe("setup and downloads", () => {
     expect($("#setup-dictation-reason").textContent).toMatch(/Romanian.*English/);
     expect($("#setup-use-recommended").hidden).toBe(true);
     expect($("#setup-recommended-reason").hidden).toBe(true);
-    expect(next().textContent).toBe("Download models");
+    expect(next().textContent).toBe("Download model");
     expect(calls).not.toContain("start_effective_model_download");
     await clickNext();
     expect($(".dl-name").textContent).toMatch(/Canary.*Dec.*2026/);
@@ -2614,7 +2614,7 @@ describe("setup and downloads", () => {
     expect($("#setup-use-recommended").textContent).toMatch(/Parakeet/);
     $("#setup-use-recommended").click(); await settle();
     expect(backend.stt_engine).toBe("cloud");
-    expect(next().textContent).toBe("Download models");
+    expect(next().textContent).toBe("Download model");
     await clickNext();
     expect(backend.stt_engine).toBe("parakeet_int8");
     expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: "parakeet_int8" });
@@ -2650,13 +2650,33 @@ describe("setup and downloads", () => {
     expect(backend.stt_engine).toBe("cloud");
   });
 
+  it("says how many models it downloads", async () => {
+    await resume(december, 4);
+    expect($('[data-step="setup"] .ob-lede').textContent).not.toMatch(/choose/i);
+    expect(next().textContent).toBe("Download model");
+    await clickNext();
+    expect($("#t-download").textContent).toBe("Downloading your model");
+    expect($("#dl-help").textContent).toBe("You can continue while your model downloads.");
+    events["model-download-done"]({ payload: { model: december } });
+    expect($("#t-download").textContent).toBe("Your model is ready");
+  });
+
+  it("says so when AI polish adds a second one", async () => {
+    await resume(december, 4);
+    $("#setup-cleanup").click();
+    expect(next().textContent).toBe("Download models");
+    await clickNext();
+    expect($("#t-download").textContent).toBe("Downloading your models");
+    expect($("#dl-help").textContent).toBe("You can continue while your models download.");
+  });
+
   it("shows the machine and the recommended models", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
     await boot();
     expect($("#mac-chip").textContent).toBe("Apple M3 Pro");
     expect($("#mac-memory").textContent).toContain("36 GB");
     expect($("#setup-dictation-size").textContent).toBe("671 MB");
-    expect(next().textContent).toBe("Download models");
+    expect(next().textContent).toBe("Download model");
   });
 
   it("falls back quietly when system_profile and model_download_status are missing", async () => {
@@ -3106,7 +3126,7 @@ describe("speech configuration recovery", () => {
     expect(document.activeElement).toBe(next());
     expect($("#setup-cleanup-row").hidden).toBe(false);
     expect(backend.stt_engine).toBe("canary");
-    expect(next().textContent).toBe("Download models");
+    expect(next().textContent).toBe("Download model");
     await clickNext();
     expect(backend.stt_engine).toBe("parakeet_int8");
     expect(backend.translate_to_english).toBe(false);
