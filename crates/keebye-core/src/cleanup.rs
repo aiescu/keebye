@@ -291,9 +291,11 @@ fn is_subject(words: &[&str]) -> bool {
 
 // Keep a quoted phrase or inline code together so its contents are literal.
 // Only open at a word boundary and allow apostrophes inside contractions.
-// Control whitespace (especially newlines) still separates words.
+// A word can start with one too ('cause, 'em, '90s), so open there only if a
+// closing one follows. Control whitespace (especially newlines) still separates words.
 fn words_outside_quotes(text: &str) -> Vec<&str> {
     let text = text.trim_end();
+    let closes = |i: usize, ch: char| !text[i + ch.len_utf8()..].starts_with(char::is_alphanumeric);
     let mut words = Vec::new();
     let mut start = 0;
     let mut quote = None;
@@ -304,11 +306,15 @@ fn words_outside_quotes(text: &str) -> Vec<&str> {
                 words.push(word);
             }
             start = i + ch.len_utf8();
-        } else if quote == Some(ch) && !text[i + ch.len_utf8()..].starts_with(char::is_alphanumeric)
-        {
+        } else if quote == Some(ch) && closes(i, ch) {
             quote = None;
         } else if start == i && quote.is_none() {
-            quote = closing_quote(ch);
+            quote = closing_quote(ch).filter(|&close| {
+                !matches!(ch, '\'' | '‘')
+                    || text[i + ch.len_utf8()..]
+                        .match_indices(close)
+                        .any(|(n, _)| closes(i + ch.len_utf8() + n, close))
+            });
         }
     }
     if start < text.len() {
@@ -543,6 +549,23 @@ mod tests {
         assert_eq!(cleanup("don't uh delete it"), "Don't delete it.");
         assert_eq!(strip_fillers("keep `a\r\nb`"), "keep `a b`");
         assert_eq!(strip_fillers("keep `a   \r\n b`"), "keep `a b`");
+    }
+
+    #[test]
+    fn a_leading_apostrophe_without_a_closing_one_is_not_a_quotation() {
+        for (spoken, clean) in [
+            (
+                "I was late 'cause um the the train broke down.",
+                "I was late 'cause the train broke down.",
+            ),
+            ("Tell 'em uh we don't know.", "Tell 'em we don't know."),
+            ("Tell ‘em uh we don’t know.", "Tell ‘em we don’t know."),
+            ("In the '90s um it was fine.", "In the '90s it was fine."),
+            ("Say 'um the the' again.", "Say 'um the the' again."),
+            ("Say ‘um the the’ again.", "Say ‘um the the’ again."),
+        ] {
+            assert_eq!(cleanup(spoken), clean);
+        }
     }
 
     #[test]
