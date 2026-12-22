@@ -1,0 +1,589 @@
+//! One terminal: its program, what its screen shows, and what autonomous mode
+//! does there. It outlives its program, so that the last output stays readable
+//! and the same agent can start again in the same folder.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop};
+use keebye_core::screen::Screen;
+use portable_pty::PtySize;
+
+use super::clock::{Clock, Moment};
+use super::keys::{self, Typing};
+use super::launch::Ready;
+use super::pty::{Pty, Watch, ENDED};
+use super::{Access, Attached, Event, LogEntry, Terminal};
+
+/// Between two looks at a screen.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// A working agent prints all the time. After this long without a word it does
+/// not work any more.
+const WORKING: Duration = Duration::from_secs(120);
+/// A reset further away than this is not worth a computer that stays awake.
+const WORTH_WAITING_FOR: i64 = 12 * 60 * 60;
+const LOG_ENTRIES: usize = 50;
+const STILL_RUNNING: &str = "This terminal is still running.";
+
+/// Where terminals tell the page about themselves.
+pub(super) trait Page: Send + Sync + 'static {
+    fn output(&self, id: &str, seq: u64, text: &str);
+    /// Something in the list is different.
+    fn changed(&self);
+}
+
+/// Makes the command anew for every start. Takes the first prompt.
+pub(super) type Prepare = Box<dyn Fn(Option<&str>) -> Result<Ready, String> + Send + Sync>;
+
+pub(super) struct About {
+    pub agent: Agent,
+    pub access: Access,
+    pub project: String,
+    pub project_name: String,
+}
+
+pub(super) struct Live {
+    pub id: String,
+    pub about: About,
+    prepare: Prepare,
+    page: Arc<dyn Page>,
+    clock: Arc<Clock>,
+    state: Mutex<State>,
+}
+
+struct State {
+    /// The program of the latest start. It stays after its end for its output,
+    /// until the next start.
+    pty: Option<Arc<Pty>>,
+    /// The last output event before the latest start.
+    seq_before: u64,
+    /// Counts the starts, so that late news of an earlier program is ignored.
+    run: u32,
+    running: bool,
+    /// Taken off the list. A start that is still under way ends at once.
+    closed: bool,
+    exit_code: Option<i32>,
+    started_at: i64,
+    screen: Screen,
+    title: String,
+    bracketed: bool,
+    typing: Typing,
+    /// A first prompt that waits until the program can take it.
+    unsent: Option<String>,
+    /// The person's latest prompt that went through Keebye.
+    prompt: Option<String>,
+    autonomy: Autonomy,
+    log: VecDeque<LogEntry>,
+    last_output: Instant,
+    /// When to look at the screen next. `None` while nothing happens.
+    look_at: Option<Instant>,
+}
+
+/// Whether autonomous mode is on.
+fn on(plan: &Plan) -> bool {
+    plan.keep_going || plan.repeat.is_some()
+}
+
+fn unix_ms() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |since| since.as_millis() as i64)
+}
+
+/// Agents turn a little wheel in their title. Without it the title changes only
+/// when it says something new.
+fn still(title: &str) -> &str {
+    title.trim_start_matches(|c: char| {
+        c.is_whitespace() || "·✢✳✶✻✽".contains(c) || ('\u{2800}'..='\u{28ff}').contains(&c)
+    })
+}
+
+impl State {
+    fn new(agent: Agent) -> Self {
+        Self {
+            pty: None,
+            seq_before: 0,
+            run: 0,
+            running: false,
+            closed: false,
+            exit_code: None,
+            started_at: 0,
+            screen: Screen::new(80, 24),
+            title: String::new(),
+            bracketed: false,
+            typing: Typing::default(),
+            unsent: None,
+            prompt: None,
+            autonomy: Autonomy::new(agent, Plan::default()),
+            log: VecDeque::new(),
+            last_output: Instant::now(),
+            look_at: None,
+        }
+    }
+
+    fn begin(&mut self, size: PtySize, unsent: Option<String>) {
+        self.run += 1;
+        self.running = true;
+        self.exit_code = None;
+        self.started_at = unix_ms();
+        // Drawn again, an old program's questions to the terminal would be
+        // answered to the new one.
+        if let Some(old) = self.pty.take() {
+            self.seq_before = old.attach().0;
+        }
+        self.screen = Screen::new(size.cols, size.rows);
+        self.title.clear();
+        self.bracketed = false;
+        self.typing.clear();
+        self.unsent = unsent;
+        self.last_output = Instant::now();
+        self.look_at = None;
+        // After a restart, waiting for a limit stays switched on. A prompt is
+        // not repeated in a conversation that never had it.
+        self.autonomy.set_plan(Plan {
+            repeat: None,
+            ..self.autonomy.plan().clone()
+        });
+    }
+
+    /// The program, while it runs.
+    fn program(&self) -> Result<&Arc<Pty>, &'static str> {
+        self.pty.as_ref().filter(|_| self.running).ok_or(ENDED)
+    }
+
+    fn note(&mut self, what: Event, until: Option<i64>) {
+        if self.log.len() == LOG_ENTRIES {
+            self.log.pop_front();
+        }
+        self.log.push_back(LogEntry {
+            at: unix_ms(),
+            what,
+            until,
+        });
+    }
+
+    /// Writes down what a look or the end of the program changed.
+    fn note_phase(&mut self, before: &Phase) {
+        let phase = self.autonomy.phase().clone();
+        if phase == *before || !on(self.autonomy.plan()) {
+            return;
+        }
+        match phase {
+            Phase::Waiting { until } => {
+                let known = matches!(before, Phase::Waiting { until: Some(_) });
+                let news = until.is_some() && !known;
+                if news || !matches!(before, Phase::Waiting { .. }) {
+                    self.note(Event::Limit, until);
+                }
+            }
+            Phase::NeedsYou => self.note(Event::NeedsYou, None),
+            Phase::Stopped {
+                reason: Stop::RepeatsDone,
+            } => self.note(Event::Finished, None),
+            Phase::Stopped { .. } => self.note(Event::Stopped, None),
+            Phase::Off | Phase::Watching => {}
+        }
+    }
+
+    fn carry_out(&mut self, act: Act) {
+        let Ok(program) = self.program().cloned() else {
+            return;
+        };
+        match act {
+            Act::Nothing => {}
+            Act::Say(text) => {
+                let repeat = self.autonomy.plan().repeat.as_ref();
+                let again = repeat.is_some_and(|repeat| repeat.prompt == text);
+                if program
+                    .write_and_return(keys::paste(&text, self.bracketed))
+                    .is_ok()
+                {
+                    if again {
+                        self.note(Event::Repeated, None);
+                        self.prompt = Some(text);
+                    } else {
+                        self.note(Event::Continued, None);
+                    }
+                }
+            }
+            Act::Press(keys) => {
+                let _ = program.write(keys.as_bytes().to_vec());
+            }
+        }
+    }
+
+    /// Gives a waiting first prompt to a program that is ready for it.
+    fn give_prompt(&mut self, agent: Agent, now: Instant) {
+        let quiet = now.duration_since(self.last_output) >= LOOK_EVERY;
+        let asks = *self.autonomy.phase() == Phase::NeedsYou;
+        let ready = agent == Agent::Shell || self.bracketed;
+        let nothing_yet = self.screen.text().trim().is_empty();
+        if !quiet || asks || !ready || nothing_yet || self.typing.drafting() {
+            return;
+        }
+        let Ok(program) = self.program().cloned() else {
+            return;
+        };
+        if let Some(prompt) = self.unsent.take() {
+            let _ = program.write_and_return(keys::paste(&prompt, self.bracketed));
+        }
+    }
+}
+
+impl Live {
+    pub fn new(about: About, prepare: Prepare, page: Arc<dyn Page>, clock: Arc<Clock>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            state: Mutex::new(State::new(about.agent)),
+            about,
+            prepare,
+            page,
+            clock,
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Starts the program, also again after it ended. Blocks while Git checks
+    /// the folder.
+    pub fn start(self: &Arc<Self>, size: PtySize, prompt: Option<&str>) -> Result<(), String> {
+        if self.running() {
+            return Err(STILL_RUNNING.into());
+        }
+        let ready = (self.prepare)(prompt)?;
+        let (run, after) = {
+            let mut state = self.state();
+            if state.running {
+                return Err(STILL_RUNNING.into());
+            }
+            state.begin(size, ready.paste);
+            if prompt.is_some() {
+                state.prompt = prompt.map(keys::clean);
+            }
+            (state.run, state.seq_before)
+        };
+        let feed = Feed {
+            live: Arc::downgrade(self),
+            run,
+        };
+        let started = Pty::start(ready.command, size, after, Arc::new(feed));
+        let mut state = self.state();
+        let pty = match started {
+            Ok(pty) => pty,
+            Err(problem) => {
+                state.running = false;
+                state.autonomy.closed();
+                return Err(problem.into());
+            }
+        };
+        state.pty = Some(pty.clone());
+        let closed = state.closed;
+        drop(state);
+        if closed {
+            pty.stop();
+            return Err(ENDED.into());
+        }
+        Ok(())
+    }
+
+    /// The same agent in the same folder, without its first prompt.
+    pub fn restart(self: &Arc<Self>, size: PtySize) -> Result<(), String> {
+        let started = self.start(size, None);
+        self.page.changed();
+        started
+    }
+
+    pub fn running(&self) -> bool {
+        self.state().running
+    }
+
+    /// Everything the running program printed, or the last one that ran.
+    pub fn attach(&self) -> Attached {
+        let state = self.state();
+        let kept = state.pty.as_ref().map(|pty| pty.attach());
+        let (seq, data) = kept.unwrap_or((state.seq_before, String::new()));
+        Attached { seq, data }
+    }
+
+    pub fn view(&self) -> Terminal {
+        let state = self.state();
+        Terminal {
+            id: self.id.clone(),
+            agent: self.about.agent,
+            title: state.title.clone(),
+            project: self.about.project.clone(),
+            project_name: self.about.project_name.clone(),
+            access: self.about.access,
+            running: state.running,
+            exit_code: state.exit_code,
+            started_at: state.started_at,
+            plan: state.autonomy.plan().clone(),
+            phase: state.autonomy.phase().clone(),
+            sent: state.autonomy.sent(),
+            prompt: state.prompt.clone(),
+            log: state.log.iter().cloned().collect(),
+            bracketed: state.bracketed,
+        }
+    }
+
+    /// What the person typed.
+    pub fn input(&self, keys: String) -> Result<(), &'static str> {
+        let mut state = self.state();
+        let program = state.program()?.clone();
+        // Keys that answer a question are no draft.
+        if *state.autonomy.phase() != Phase::NeedsYou {
+            state.typing.keys(&keys);
+        }
+        program.write(keys.into_bytes())
+    }
+
+    /// Puts a text into the program's input line and leaves it there.
+    pub fn insert(&self, text: &str) -> Result<(), &'static str> {
+        let bracketed = self.state().bracketed;
+        let pasted = keys::paste(text, bracketed);
+        self.input(String::from_utf8(pasted).unwrap_or_default())
+    }
+
+    /// Sends a prompt for the person. Not to an open question, where Return
+    /// would answer it, and not on top of something half typed.
+    pub fn say(&self, text: &str) -> bool {
+        let mut state = self.state();
+        if *state.autonomy.phase() == Phase::NeedsYou || state.typing.drafting() {
+            return false;
+        }
+        let pasted = keys::paste(text, state.bracketed);
+        let sent = state
+            .program()
+            .is_ok_and(|program| program.write_and_return(pasted).is_ok());
+        if sent {
+            state.prompt = Some(keys::clean(text));
+        }
+        sent
+    }
+
+    /// Returns at once. [`Live::apply_size`] may block.
+    pub fn want_size(&self, size: PtySize) {
+        let mut state = self.state();
+        state.screen.resize(size.cols, size.rows);
+        if let Some(pty) = &state.pty {
+            pty.want_size(size);
+        }
+    }
+
+    pub fn apply_size(&self) {
+        let pty = self.state().pty.clone();
+        if let Some(pty) = pty {
+            pty.apply_size();
+        }
+    }
+
+    pub fn set_plan(&self, plan: Plan) {
+        let mut state = self.state();
+        state.autonomy.set_plan(plan);
+        state.look_at = state.running.then(Instant::now);
+        drop(state);
+        self.clock.wake();
+        self.page.changed();
+    }
+
+    /// Ends the program and everything it started. Blocks for up to a second.
+    pub fn stop(&self) {
+        let pty = {
+            let mut state = self.state();
+            state.closed = true;
+            state.look_at = None;
+            state.pty.clone()
+        };
+        if let Some(pty) = pty {
+            pty.stop();
+        }
+    }
+
+    /// The program that has the terminal right now, and its folder. In a shell
+    /// that is the command it runs.
+    pub fn in_front(&self) -> Option<(String, PathBuf)> {
+        let program = self.state().program().ok()?.clone();
+        let agent = match self.about.agent {
+            Agent::Claude => Some("claude"),
+            Agent::Codex => Some("codex"),
+            Agent::Shell => None,
+        };
+        #[cfg(target_os = "macos")]
+        {
+            let front = program.device(|master| master.process_group_leader())?;
+            let found = crate::terminal::process(front)?;
+            // An agent can run under the name of its runtime or its version.
+            let name = agent.filter(|_| front == program.pid());
+            Some((name.map_or(found.process, Into::into), found.cwd))
+        }
+        #[cfg(windows)]
+        {
+            let _ = program;
+            let name = agent.unwrap_or("shell").to_owned();
+            Some((name, PathBuf::from(&self.about.project)))
+        }
+    }
+
+    /// Whether the program reads a line without showing it, as for a password.
+    #[cfg(target_os = "macos")]
+    pub fn hides_input(&self) -> bool {
+        let Some(program) = self.state().program().ok().cloned() else {
+            return false;
+        };
+        let modes = program.device(|master| {
+            let device = master.as_raw_fd()?;
+            // SAFETY: `master` keeps the descriptor open, and the call fills the
+            // plain structure when it succeeds.
+            unsafe {
+                let mut modes: libc::termios = std::mem::zeroed();
+                (libc::tcgetattr(device, &mut modes) == 0).then_some(modes.c_lflag)
+            }
+        });
+        modes.is_some_and(|modes| modes & libc::ICANON != 0 && modes & libc::ECHO == 0)
+    }
+
+    /// Windows does not tell.
+    #[cfg(windows)]
+    pub fn hides_input(&self) -> bool {
+        false
+    }
+
+    /// Looks at the screen if it is time, and does what autonomous mode asks
+    /// for. Returns when to look again.
+    pub fn look(&self, now: &Moment, permitted: &dyn Fn() -> bool) -> Option<Instant> {
+        let mut state = self.state();
+        let at = state.look_at.filter(|_| state.running)?;
+        if at > now.instant {
+            return Some(at);
+        }
+        let watched = on(state.autonomy.plan()) && self.about.agent != Agent::Shell;
+        // Without an account that may use it, autonomous mode does not even
+        // count: it goes on where it was.
+        let paused = watched && !permitted();
+        let changed = self.about.agent != Agent::Shell && !paused && self.observe(&mut state, now);
+        if state.unsent.is_some() {
+            state.give_prompt(self.about.agent, now.instant);
+        }
+        let settled = now.instant.duration_since(state.last_output) >= LOOK_EVERY;
+        let stopped = matches!(state.autonomy.phase(), Phase::Stopped { .. });
+        // Whatever a waiting prompt waits for shows up as output.
+        let idle = settled && (!watched || stopped);
+        state.look_at = (!idle).then(|| now.instant + LOOK_EVERY);
+        let next = state.look_at;
+        drop(state);
+        if changed {
+            self.page.changed();
+        }
+        next
+    }
+
+    /// Returns whether the page has something new to show.
+    fn observe(&self, state: &mut State, now: &Moment) -> bool {
+        let screen = state.screen.text();
+        let quiet = now.instant.duration_since(state.last_output);
+        let before = (
+            state.autonomy.phase().clone(),
+            state.autonomy.sent(),
+            state.log.back().cloned(),
+        );
+        let act = state.autonomy.observe(&Seen {
+            now: now.unix,
+            utc_offset: now.utc_offset,
+            screen: &screen,
+            quiet_ms: quiet.as_millis() as u64,
+            drafting: state.typing.drafting(),
+        });
+        state.note_phase(&before.0);
+        state.carry_out(act);
+        before
+            != (
+                state.autonomy.phase().clone(),
+                state.autonomy.sent(),
+                state.log.back().cloned(),
+            )
+    }
+
+    /// Whether the computer has to stay awake for this terminal.
+    pub fn needs_computer(&self, now: &Moment) -> bool {
+        let state = self.state();
+        if !state.running {
+            return false;
+        }
+        match state.autonomy.phase() {
+            Phase::Watching => now.instant.duration_since(state.last_output) < WORKING,
+            Phase::Waiting { until } => until.is_none_or(|at| at - now.unix < WORTH_WAITING_FOR),
+            Phase::Off | Phase::NeedsYou | Phase::Stopped { .. } => false,
+        }
+    }
+
+    fn output(&self, run: u32, seq: u64, text: &str) {
+        let mut state = self.state();
+        if state.run != run || state.closed {
+            return;
+        }
+        state.screen.feed(text);
+        state.last_output = Instant::now();
+        let title = still(state.screen.title()).to_owned();
+        let bracketed = state.screen.bracketed_paste();
+        let changed = title != state.title || bracketed != state.bracketed;
+        state.title = title;
+        state.bracketed = bracketed;
+        let observed = self.about.agent != Agent::Shell || state.unsent.is_some();
+        let wake = observed && state.look_at.is_none();
+        if wake {
+            state.look_at = Some(state.last_output + LOOK_EVERY);
+        }
+        drop(state);
+        self.page.output(&self.id, seq, text);
+        if wake {
+            self.clock.wake();
+        }
+        if changed {
+            self.page.changed();
+        }
+    }
+
+    fn ended(&self, run: u32, code: Option<i32>) {
+        let mut state = self.state();
+        if state.run != run {
+            return;
+        }
+        state.running = false;
+        state.exit_code = code;
+        state.unsent = None;
+        state.look_at = None;
+        let before = state.autonomy.phase().clone();
+        state.autonomy.closed();
+        state.note_phase(&before);
+        let closed = state.closed;
+        drop(state);
+        // The computer may sleep again.
+        self.clock.wake();
+        if !closed {
+            self.page.changed();
+        }
+    }
+}
+
+/// Carries the news of one start to its terminal.
+struct Feed {
+    live: Weak<Live>,
+    run: u32,
+}
+
+impl Watch for Feed {
+    fn output(&self, seq: u64, text: &str) {
+        if let Some(live) = self.live.upgrade() {
+            live.output(self.run, seq, text);
+        }
+    }
+
+    fn ended(&self, code: Option<i32>) {
+        if let Some(live) = self.live.upgrade() {
+            live.ended(self.run, code);
+        }
+    }
+}

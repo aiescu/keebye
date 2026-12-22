@@ -59,13 +59,13 @@ fn gate_work(app: &AppHandle, webview: &tauri::Webview) -> Result<local_agents::
 }
 
 /// Snapshot only a generation. Never hand a credential to an agent or webview.
-fn signed_in(app: &AppHandle) -> Option<local_agents::Scope> {
+pub(crate) fn signed_in(app: &AppHandle) -> Option<local_agents::Scope> {
     app.try_state::<crate::auth::AuthState>()?
         .task_session_epoch()
         .map(local_agents::scope)
 }
 
-fn work_scope(app: &AppHandle) -> Option<local_agents::Scope> {
+pub(crate) fn work_scope(app: &AppHandle) -> Option<local_agents::Scope> {
     let scope = signed_in(app)?;
     let auth = app.try_state::<crate::auth::AuthState>()?;
     (auth.capabilities().ai_factory && signed_in(app) == Some(scope)).then_some(scope)
@@ -349,10 +349,21 @@ pub async fn tasks_choose_project(
     webview: tauri::Webview,
     draft_id: Option<String>,
 ) -> Result<Option<picker::ProjectOption>, String> {
-    let scope = gate_work(&app, &webview)?;
+    choose_project(app, webview, draft_id, gate_work).await
+}
+
+/// The folder dialog over the window that asks for it. `gate` says whether
+/// that window may still choose, and for whom.
+pub(crate) async fn choose_project(
+    app: AppHandle,
+    webview: tauri::Webview,
+    draft_id: Option<String>,
+    gate: fn(&AppHandle, &tauri::Webview) -> Result<local_agents::Scope, String>,
+) -> Result<Option<picker::ProjectOption>, String> {
+    let scope = gate(&app, &webview)?;
     let window = webview.window();
     if !window.is_focused().unwrap_or(false) {
-        return Err("Focus Settings before choosing a project.".into());
+        return Err("Bring this window to the front before choosing a project.".into());
     }
     picker::ready(scope, draft_id.as_deref())?;
     let lease = picker::Lease::acquire()?;
@@ -360,8 +371,8 @@ pub async fn tasks_choose_project(
     let complete = move |result: picker::Selection| {
         let _ = sender.send((lease, result));
     };
-    let owner = app.clone();
-    let active = move || feature_on(&owner) && work_scope(&owner) == Some(scope);
+    let owner = (app.clone(), webview.clone());
+    let active = move || gate(&owner.0, &owner.1) == Ok(scope);
 
     #[cfg(target_os = "macos")]
     app.run_on_main_thread(move || {
@@ -394,7 +405,7 @@ pub async fn tasks_choose_project(
     tokio::task::spawn_blocking(move || {
         let _lease = lease;
         picker::finish(scope, draft_id.as_deref(), result, || {
-            if gate_work(&app, &webview)? != scope {
+            if gate(&app, &webview)? != scope {
                 return Err(SESSION_CHANGED.to_owned());
             }
             Ok(())

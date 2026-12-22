@@ -279,6 +279,7 @@ pub fn run() {
             }
             if let tauri::RunEvent::Exit = event {
                 assistant::reset(app);
+                factory_terminals::end_all();
                 if let Some(state) = app.try_state::<app_state::AppState>() {
                     state.shutdown();
                 }
