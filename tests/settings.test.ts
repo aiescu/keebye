@@ -1163,6 +1163,17 @@ test.each(['phrase', '  PHRASE?!… '])('pending add keeps continued snippet typ
   expect(backend.voice_snippets).toEqual([[continuedPhrase, 'latest\nversion']]);
   expect(el('#snippet-status').textContent).toBe('Saved');
 });
+test('deleting the snippet being edited keeps its draft as a new one', async () => {
+  await showSnippets([['one', '1'], ['two', '2']]);
+  el('#snippet-list button[aria-label="Edit snippet two"]').click();
+  snippetDraft('two', 'second');
+  el('#snippet-list button[aria-label="Delete snippet two"]').click(); await settle();
+  expect(backend.voice_snippets).toEqual([['one', '1']]);
+  expect(el('#snippet-expansion').value).toBe('second');
+  submitSnippet(); await settle();
+  expect(backend.voice_snippets).toEqual([['one', '1'], ['two', 'second']]);
+});
+
 test('pending add with a different snippet trigger keeps the continued draft as an addition', async () => {
   saveGate = deferred(); snippetDraft('phrase', 'first version'); submitSnippet(); await settle();
   snippetDraft('new phrase', 'new text'); saveGate.resolve(); await settle(); saveGate = undefined;

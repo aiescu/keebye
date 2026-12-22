@@ -86,7 +86,12 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
           const entries = settings.voice_snippets ?? [];
           entries.splice(locate(entries, [phrase, text]), 1);
           settings.voice_snippets = entries;
-        }).then(saved => { if (saved) { status("Snippet deleted"); trigger().focus(); } });
+        }).then(saved => {
+          if (!saved) return;
+          // Its draft stays as a new snippet: there is nothing left to save it over.
+          if (editing && editing[0] === phrase && editing[1] === text) { editing = null; controls(); }
+          status("Snippet deleted"); trigger().focus();
+        });
       });
       actions.append(edit, remove); row.append(heading, preview, actions); el("snippet-list").append(row);
     });
