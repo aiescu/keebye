@@ -19,7 +19,7 @@
 //!   the only way the user learns why their hotkey stopped working).
 //! - **Hotkey tap** (spawned by [`hotkey_tap::spawn_tap`]): its closure only
 //!   picks the gesture from the held modifiers ([`gesture::select`]) and does
-//!   `cmd_tx.send(WorkerMsg(cmd, gesture))`, keeping the tap thread
+//!   `cmd_tx.send(WorkerMsg(cmd, gesture, permit))`, keeping the tap thread
 //!   free of heavy work. A second closure tells the tap whether the key is
 //!   held or tapped (the `dictation_mode` setting), read at each gesture. A
 //!   third passes what the hotkey machine noticed besides commands
@@ -58,7 +58,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use utterance::{Recognition, Utterance};
+use utterance::{CapturePermit, Recognition, Utterance};
 
 use keebye_core::admission::Admission;
 use serde::Serialize;
@@ -273,7 +273,7 @@ enum TapMsg {
 // Always notify: an older request may be queued or installing even when the
 // installed key currently matches. The controller skips identical live taps.
 /// Work for the session worker thread.
-struct WorkerMsg(Cmd, Gesture);
+struct WorkerMsg(Cmd, Gesture, Option<CapturePermit>);
 
 fn queue_rekey(tx: &Sender<TapMsg>, wanted: HotKey) {
     let _ = tx.send(TapMsg::RestartWith(wanted));
@@ -359,8 +359,6 @@ impl AppRecorder {
 
     fn start_checked(&mut self) -> anyhow::Result<()> {
         self.opened_at = None;
-        self.utterance
-            .begin(self.app.state::<crate::auth::AuthState>().session_epoch());
         self.history_enabled_at_start = false;
         self.prepare_ring();
         if !self.gate.is_armed() {
@@ -1029,7 +1027,7 @@ struct AppDispatcher {
 
 impl Dispatcher for AppDispatcher {
     fn dispatch(&mut self, text: &str, history_enabled_at_start: bool) -> Result<String, String> {
-        let (account, source) = self.utterance.finish(&self.app)?;
+        let (permit, source) = self.utterance.finish(&self.app)?;
         match plan_injection(&focus::focus_info(), text) {
             InjectPlan::Skip => return Err("No speech detected. Try again.".to_string()),
             InjectPlan::Refuse { reason } => return Err(format!("Not sent: {reason}")),
@@ -1050,7 +1048,7 @@ impl Dispatcher for AppDispatcher {
             );
         }
         drop(s);
-        crate::assistant::dispatch(&self.app, account, destination, text)
+        crate::assistant::dispatch(&self.app, permit.account, destination, text)
     }
 }
 
@@ -1318,6 +1316,7 @@ pub struct AppState {
     /// short tail and stops by itself, so nothing said after release is
     /// captured even while the worker is still busy transcribing ahead.
     mic_gate: Arc<MicGate>,
+    capture_generation: AtomicU64,
     preview_visible: Mutex<bool>,
     cmd_tx: Sender<WorkerMsg>,
     settings: Arc<Mutex<Settings>>,
@@ -1382,6 +1381,9 @@ impl AppState {
     /// the device suspended until the next permitted press, even if the
     /// user's preference normally keeps it warm.
     pub(crate) fn suspend_capture(&self) {
+        // A stop already being decoded can no longer be dequeued by Cancel.
+        // Invalidate it as well as a press waiting for the worker to start.
+        self.capture_generation.fetch_add(1, Ordering::AcqRel);
         self.mic_gate.suspend();
         self.show_preview("");
         self.cancel_recording();
@@ -1425,7 +1427,7 @@ impl AppState {
             self.show_preview("");
             if self
                 .cmd_tx
-                .send(WorkerMsg(Cmd::Cancel, Gesture::Dictate))
+                .send(WorkerMsg(Cmd::Cancel, Gesture::Dictate, None))
                 .is_err()
             {
                 self.admission.release();
@@ -2529,6 +2531,7 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
         microphone_ok: AtomicBool::new(false),
         phase,
         mic_gate,
+        capture_generation: AtomicU64::new(0),
         preview_visible: Mutex::new(false),
         cmd_tx,
         settings,
@@ -2691,7 +2694,7 @@ fn spawn_session_worker(
             let policy = AppPolicy {
                 app: app.clone(),
                 settings: Arc::clone(&settings),
-                utterance,
+                utterance: utterance.clone(),
             };
             let polisher = cleanup::AppPolisher(app.clone());
             let mut session = Session::new(recorder, stt, injector, ui, policy, polisher)
@@ -2728,7 +2731,10 @@ fn spawn_session_worker(
                         Err(_) => break,
                     }
                 };
-                let WorkerMsg(cmd, gesture) = msg;
+                let WorkerMsg(cmd, gesture, permit) = msg;
+                if cmd == Cmd::StartRecording {
+                    utterance.begin(permit);
+                }
                 // Supervise the dispatch: a panic in `handle` (e.g. the native
                 // transcribe-rs / CoreML FFI aborting or unwrapping) must not
                 // kill this thread — that would leave `cmd_tx.send` silently
@@ -3004,8 +3010,6 @@ fn try_spawn_tap(
     let armed_auth = Arc::clone(auth_ok);
     let admission = Arc::clone(admission);
     let armed_admission = Arc::clone(&admission);
-    let dictation_enabled = Arc::clone(dictation_enabled);
-    let auth_ok = Arc::clone(auth_ok);
     // Whether the hotkey should be *captured* at all. The tap consults this
     // between gestures and passes the key through to the focused app when it is
     // closed, so a disabled or unentitled Keebye never sits on the user's key —
@@ -3041,10 +3045,15 @@ fn try_spawn_tap(
         // leave the recorder running with the mic hot.
         // A start also needs the mic gate to establish its audio boundary.
         let state = gate_app.try_state::<AppState>();
-        let gates_open = state.is_some()
-            && dictation_enabled.load(Ordering::Relaxed)
-            && auth_ok.load(Ordering::Relaxed);
-        if !(gates_open || !matches!(cmd, Cmd::StartRecording)) || !admission.admit(cmd) {
+        let permit = if cmd == Cmd::StartRecording {
+            let Some(permit) = CapturePermit::at_press(&gate_app) else {
+                return false;
+            };
+            Some(permit)
+        } else {
+            None
+        };
+        if !admission.admit(cmd) {
             return false;
         }
         let mut gesture = Gesture::Dictate;
@@ -3066,7 +3075,7 @@ fn try_spawn_tap(
                 Cmd::None => {}
             }
         }
-        if cmd_tx.send(WorkerMsg(cmd, gesture)).is_err() {
+        if cmd_tx.send(WorkerMsg(cmd, gesture, permit)).is_err() {
             admission.finished(cmd, true);
             return false;
         }

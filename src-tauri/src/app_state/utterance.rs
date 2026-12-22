@@ -4,6 +4,7 @@ use super::{cloud_language, model_name, AppHandle, AppState, Settings, SttEngine
 use crate::terminal;
 use keebye_core::devtext::Target;
 use std::cell::Cell;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::Manager;
 
@@ -32,9 +33,51 @@ impl Recognition {
     }
 }
 
+/// Ownership travels with the accepted press across the worker queue,
+/// model calls and any subsequent wait for a destination to become ready.
+/// The microphone may be legitimately closed by then. Pausing and resuming
+/// dictation, however, must never make an old recording eligible again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CapturePermit {
+    pub(crate) account: u64,
+    generation: u64,
+}
+
+impl CapturePermit {
+    pub(super) fn at_press(app: &AppHandle) -> Option<Self> {
+        let state = app.try_state::<AppState>()?;
+        let generation = state.capture_generation.load(Ordering::Acquire);
+        let account = app.state::<crate::auth::AuthState>().try_capture_epoch()?;
+        let permit = Self {
+            account,
+            generation,
+        };
+        permit.permitted(&state, Some(account)).then_some(permit)
+    }
+
+    fn permitted(self, state: &AppState, account: Option<u64>) -> bool {
+        self.matches(
+            account,
+            state.capture_generation.load(Ordering::Acquire),
+            state.dictation_enabled(),
+            state.auth_ok.load(Ordering::Acquire),
+        )
+    }
+
+    fn matches(self, account: Option<u64>, generation: u64, enabled: bool, gate: bool) -> bool {
+        enabled && gate && account == Some(self.account) && self.generation == generation
+    }
+
+    pub(crate) fn active(self, app: &AppHandle) -> bool {
+        let account = app.state::<crate::auth::AuthState>().session_epoch();
+        app.try_state::<AppState>()
+            .is_some_and(|s| self.permitted(&s, account))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Utterance {
-    account: Cell<Option<u64>>,
+    permit: Cell<Option<CapturePermit>>,
     recognition: Cell<Option<Recognition>>,
     #[cfg(target_os = "macos")]
     pending: Cell<Option<terminal::Pending>>,
@@ -43,9 +86,9 @@ pub(super) struct Utterance {
 }
 
 impl Utterance {
-    pub fn begin(&self, account: Option<u64>) {
+    pub fn begin(&self, permit: Option<CapturePermit>) {
         self.clear_terminal();
-        self.account.set(account);
+        self.permit.set(permit);
         self.recognition.set(None);
     }
 
@@ -90,7 +133,7 @@ impl Utterance {
 
     #[cfg(target_os = "macos")]
     pub fn take_command(&self) -> Option<(u64, terminal::CommandGuard)> {
-        Some((self.account.get()?, self.command.take()?))
+        Some((self.permit.get()?.account, self.command.take()?))
     }
 
     pub fn heard(&self, source: Recognition) {
@@ -98,29 +141,21 @@ impl Utterance {
     }
 
     pub fn active(&self, app: &AppHandle) -> bool {
-        let enabled = app
-            .try_state::<AppState>()
-            .is_some_and(|s| s.dictation_enabled());
-        let current = app.state::<crate::auth::AuthState>().session_epoch();
-        self.matches(current, enabled)
-    }
-
-    fn matches(&self, current: Option<u64>, enabled: bool) -> bool {
-        enabled && current.is_some() && self.account.get() == current
+        self.permit.get().is_some_and(|p| p.active(app))
     }
 
     // Only the recognizer knows which model actually ran. A saved Canary
     // preference may have fallen back to Parakeet on a Free account.
-    pub fn finish(&self, app: &AppHandle) -> Result<(u64, Recognition), &'static str> {
+    pub fn finish(&self, app: &AppHandle) -> Result<(CapturePermit, Recognition), &'static str> {
         self.take(self.active(app))
     }
 
-    fn take(&self, active: bool) -> Result<(u64, Recognition), &'static str> {
+    fn take(&self, active: bool) -> Result<(CapturePermit, Recognition), &'static str> {
         self.clear_terminal();
-        let account = self.account.take();
+        let permit = self.permit.take();
         let recognition = self.recognition.take();
-        match (active, account, recognition) {
-            (true, Some(id), Some(result)) => Ok((id, result)),
+        match (active, permit, recognition) {
+            (true, Some(permit), Some(result)) => Ok((permit, result)),
             _ => Err(CHANGED),
         }
     }
@@ -135,32 +170,53 @@ mod tests {
     #[test]
     fn terminal_permits_are_single_use_and_never_cross_recordings() {
         let u = Utterance::default();
-        u.begin(Some(12));
+        u.begin(Some(permit(12)));
         u.command.set(Some(terminal::CommandGuard::unverified()));
         assert_eq!(u.take_command().map(|(id, _)| id), Some(12));
         assert!(u.take_command().is_none());
         u.command.set(Some(terminal::CommandGuard::unverified()));
-        u.begin(Some(12));
+        u.begin(Some(permit(12)));
         assert!(u.take_command().is_none());
         u.command.set(Some(terminal::CommandGuard::unverified()));
         assert!(u.take(false).is_err());
         assert!(u.take_command().is_none());
     }
 
+    fn permit(account: u64) -> CapturePermit {
+        CapturePermit {
+            account,
+            generation: 1,
+        }
+    }
+
     #[test]
     fn reauthentication_or_disabling_during_decode_stops_every_delivery() {
         let u = Utterance::default();
-        for (now, enabled) in [(None, true), (Some(12), true), (Some(11), false)] {
-            u.begin(Some(11));
+        assert!(permit(11).matches(Some(11), 1, true, true));
+        for (now, generation, enabled, gate) in [
+            (None, 1, true, true),
+            (Some(12), 1, true, true),
+            (Some(11), 2, true, true),
+            (Some(11), 1, false, true),
+            (Some(11), 1, true, false),
+        ] {
+            u.begin(Some(permit(11)));
             u.heard(Recognition::from_engine(
                 SttEngineKind::Native,
                 &Settings::default(),
             ));
-            assert!(u.take(u.matches(now, enabled)).is_err());
+            assert!(u
+                .take(
+                    u.permit
+                        .get()
+                        .unwrap()
+                        .matches(now, generation, enabled, gate)
+                )
+                .is_err());
             assert!(u.take(true).is_err());
         }
         u.begin(None);
-        assert!(!u.matches(None, true));
+        assert!(u.take(true).is_err());
     }
 
     #[test]
@@ -171,17 +227,17 @@ mod tests {
             ..Settings::default()
         };
         let u = Utterance::default();
-        u.begin(Some(71));
+        u.begin(Some(permit(71)));
         let effective = super::super::effective_engine(&s.stt_engine, false);
         u.heard(Recognition::from_engine(effective, &s));
-        let (id, used) = u.take(u.matches(Some(71), true)).unwrap();
-        assert_eq!(id, 71);
+        let (id, used) = u.take(true).unwrap();
+        assert_eq!(id.account, 71);
         assert_eq!(
             (used.engine, used.language.as_str(), used.translated),
             ("parakeet_int8", "auto", false)
         );
         assert!(u.take(true).is_err());
-        u.begin(Some(71));
+        u.begin(Some(permit(71)));
         u.heard(Recognition::from_engine(
             SttEngineKind::Parakeet(Precision::Int8Dec2026),
             &s,
@@ -199,12 +255,12 @@ mod tests {
     #[test]
     fn starts_do_not_inherit_results_from_a_canceled_capture() {
         let u = Utterance::default();
-        u.begin(Some(2));
+        u.begin(Some(permit(2)));
         u.heard(Recognition::from_engine(
             SttEngineKind::Native,
             &Settings::default(),
         ));
-        u.begin(Some(2));
+        u.begin(Some(permit(2)));
         assert!(u.take(true).is_err());
     }
 }

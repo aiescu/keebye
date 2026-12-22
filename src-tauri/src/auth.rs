@@ -319,6 +319,16 @@ impl AuthState {
         (self.is_authenticated() && !self.login_in_progress()).then_some(*generation)
     }
 
+    /// Called only on key-down. A login change can hold these locks across
+    /// storage work. Never wait for it on the platform's shortcut thread,
+    /// or let a queued press attach itself to the replacement account.
+    pub(crate) fn try_capture_epoch(&self) -> Option<u64> {
+        let generation = self.generation.try_lock().ok()?;
+        let login = self.login_active.try_lock().ok()?;
+        (self.is_authenticated() && !login.is_some_and(|at| at.elapsed() < STATE_TTL))
+            .then_some(*generation)
+    }
+
     /// Starting a coding task requires a usable session, even if ordinary
     /// offline dictation is still available. Keep the token inside auth and
     /// check it under the same generation lock as account replacement.
@@ -1777,6 +1787,26 @@ mod tests {
             .open_login(None, |url| !url.contains("&method="))
             .unwrap();
         assert!(state.login_in_progress());
+    }
+
+    #[test]
+    fn shortcut_pins_the_signed_in_account_without_waiting_on_an_auth_change() {
+        let state = state_with_entitlement(None);
+        assert_eq!(state.try_capture_epoch(), Some(0));
+        {
+            let _changing = lock(&state.generation);
+            assert!(state.try_capture_epoch().is_none());
+        }
+        {
+            let _changing = lock(&state.login_active);
+            assert!(state.try_capture_epoch().is_none());
+        }
+        let _ = state.issue_state_nonce();
+        assert_eq!(state.try_capture_epoch(), None);
+        state.cancel_login_generation(None);
+        assert_eq!(state.try_capture_epoch(), Some(2));
+        state.authenticated.store(false, Ordering::Release);
+        assert_eq!(state.try_capture_epoch(), None);
     }
 
     #[test]
