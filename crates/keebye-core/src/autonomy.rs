@@ -286,7 +286,10 @@ impl Autonomy {
         }
         self.phase = self.phase_at_rest();
         let limit_menu = view.limit.as_ref().is_some_and(|limit| limit.menu);
-        if asks && !(limit_menu && self.plan.keep_going) {
+        // Keebye's own Escape at the menu of the limit is no stop.
+        let escaped = self.wait.as_ref().is_some_and(|wait| wait.escaped);
+        let interrupted = view.interrupted && !escaped && seen.quiet_ms >= settled;
+        if interrupted || asks && !(limit_menu && self.plan.keep_going) {
             self.phase = Phase::NeedsYou;
         } else if !view.working && seen.quiet_ms >= REST_MS {
             return self.at_rest(seen, &view);
@@ -935,6 +938,9 @@ const QUESTIONS: [&str; 10] = [
     "[y/n]",
 ];
 
+/// What both agents print when the person stops them.
+const INTERRUPTIONS: [&str; 2] = ["interrupted ·", "conversation interrupted"];
+
 /// A row of the screen without its frame, marks and spaces.
 struct Row {
     /// In lower case, see [`plain`].
@@ -1022,6 +1028,8 @@ struct View {
     working: bool,
     /// A menu or a question is open, also the menu of the limit.
     question: bool,
+    /// The person stopped the agent and has not said what to do instead.
+    interrupted: bool,
     /// The agent waits at its prompt.
     prompt: bool,
     /// A prompt that was sent is still to be seen.
@@ -1045,6 +1053,9 @@ impl View {
             prompt: !question && prompt_at(agent, part).is_some(),
             sent: !question && has_sent_prompt(agent, &rows),
             question,
+            interrupted: part
+                .iter()
+                .any(|row| INTERRUPTIONS.iter().any(|text| row.text.starts_with(text))),
             limit,
             wrapping_up: part
                 .iter()
@@ -2256,6 +2267,57 @@ mod tests {
             terminal.pass(1);
         }
         assert_eq!(terminal.next_act().1, say("Check it again."));
+    }
+
+    /// Screens of Claude Code 2.1.356 and Codex 0.179.0 after Escape.
+    const INTERRUPTED: [(Agent, &str); 2] = [
+        (
+            Agent::Claude,
+            "❯ Run this shell command: touch hello.txt\n\n⏺ Bash(touch hello.txt)\n  ⎿  Interrupted · What should Claude do instead?\n\n────────────────\n❯\n────────────────\n  ⏸ manual mode on · ? for shortcuts · ← 2 agents\n",
+        ),
+        (
+            Agent::Codex,
+            "› Run this shell command: touch hello.txt\n\n\n• I’ll run touch hello.txt in the current directory.\n\n✗ You canceled the request to run touch hello.txt\n    ▸ Ran touch hello.txt (exit 1)\n\n■ Conversation interrupted - use /feedback if something went wrong\n\n\n\n────────────────\n› Ask Codex to do anything\n────────────────\n  GPT-6.3-Astra low fast · ~/notes\n  ← for agents · ? for shortcuts\n",
+        ),
+    ];
+
+    #[test]
+    fn an_agent_the_person_stopped_waits_for_the_person() {
+        for (agent, stopped) in INTERRUPTED {
+            let mut autonomy = Autonomy::new(agent, repeating(3));
+            let mut now = NOW;
+            let mut look = |screen: &str, quiet_ms| {
+                now += 1;
+                let act = autonomy.observe(&Seen {
+                    now,
+                    utc_offset: EET,
+                    screen,
+                    quiet_ms,
+                    drafting: false,
+                });
+                (act, autonomy.phase().clone())
+            };
+            let working = "❯ fix the login\n\n✻ Thinking… (esc to interrupt)\n";
+            for _ in 0..30 {
+                look(working, 90);
+            }
+            for second in 1..3_600 {
+                let (act, phase) = look(stopped, second * 1_000);
+                assert_eq!((act, phase), (Act::Nothing, Phase::NeedsYou), "{second}");
+            }
+            // The person says what to do, so the old stop is over.
+            let pointer = if agent == Agent::Codex { '›' } else { '❯' };
+            let answered = stopped.replacen(
+                "────────────────\n",
+                &format!("{pointer} only list the files\n\n⏺ README.md\n\n────────────────\n"),
+                1,
+            );
+            for _ in 0..30 {
+                look(&answered.replace("? for", "esc to interrupt"), 90);
+            }
+            let sent = (1..60).find(|second| look(&answered, second * 1_000).0 != Act::Nothing);
+            assert!(sent.is_some(), "{answered}");
+        }
     }
 
     #[test]
