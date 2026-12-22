@@ -68,6 +68,8 @@ body { min-height: 100vh; background: var(--haze), var(--bg); background-attachm
 .empty { margin: 12vh auto 28px; max-width: 38ch; color: var(--muted); text-align: center; text-wrap: balance; }
 .empty.problem { max-width: 56ch; color: var(--ink); overflow-wrap: anywhere; }
 .empty::before { display: block; content: ''; width: 164px; height: 74px; margin: 0 auto 10px; -webkit-mask: url("/sky-wave.svg") center / contain no-repeat; mask: url("/sky-wave.svg") center / contain no-repeat; background: var(--accent); }
-.status:not([data-tone]) { color: var(--muted); }
-.status { text-align: center; }
+/* The dashboard's floating message, because the end of the page can be hundreds of rows away. */
+.status { position: fixed; left: 50%; bottom: 18px; z-index: 1; transform: translateX(-50%); width: max-content; max-width: min(560px, calc(100% - 32px)); font-size: 12.5px; text-align: center; }
+.status:not(:empty) { padding: 8px 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow-pop); }
+.status[data-tone="error"] { border-color: color-mix(in srgb, var(--error) 35%, var(--line)); }
 @media (max-width: 500px) { .page { padding-inline: 16px; } }

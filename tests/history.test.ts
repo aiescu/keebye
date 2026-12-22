@@ -738,6 +738,15 @@ test('a dictation that leaves the list by itself never hands the keyboard to Del
   expect(document.activeElement).toBe(document.querySelector('#list li .copy'));
 });
 
+test('a message is in view wherever the list is scrolled to', () => {
+  const css = readFileSync('src/history.css', 'utf8');
+  const rule = (selector: string) => css.split(`\n${selector} {`)[1].split('}')[0];
+  // The end of the page can be hundreds of rows away.
+  expect(rule('.status')).toContain('position: fixed;');
+  // Letting clicks through would press a button that the message covers.
+  expect(css).not.toMatch(/\.status[^{]*\{[^}]*pointer-events/);
+});
+
 test('after a mouse click the next key press cannot reach a button nobody chose', async () => {
   const rows = longHistory(450);
   await openHistory(rows);
