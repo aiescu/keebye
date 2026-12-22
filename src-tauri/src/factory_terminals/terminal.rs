@@ -225,13 +225,14 @@ impl State {
         }
     }
 
-    /// After Escape only the screen tells whether something is in the input line.
+    /// After some keys only the screen tells whether something is in the input line.
     /// Returns whether it is too early to say.
     fn await_line(&mut self, agent: Agent, now: Instant) -> bool {
         let Some(last_key) = self.typing.unsure() else {
             return false;
         };
         if agent == Agent::Shell {
+            // Its screen can show anything, so the keys have to do.
             self.typing.kept();
         } else if now.duration_since(last_key) < REDRAWN {
             return true;

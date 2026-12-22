@@ -1063,6 +1063,8 @@ while (sysread(STDIN, $key, 4096)) {
 }'"#;
 
 const WHICH_ONE: &str = "● Both ways work. Which database should I use?|  - Postgres needs a server.|  - SQLite is one file.|  The rest stays as it is.";
+const AT_LIMIT: &str = "● You've hit your limit · resets 3pm";
+
 impl Desk {
     /// The agent got a prompt, worked on it and says `says` now.
     fn after_work(&self, says: &str, plan: Plan) -> String {
@@ -1076,6 +1078,23 @@ impl Desk {
         self.until_seen(&id, MIDNIGHT, "drawn1.");
         self.look_at(MIDNIGHT + 20, 20);
         id
+    }
+
+    /// One key or text, and what the agent makes of it.
+    fn key(&self, id: &str, keys: &str) {
+        let drawn = self.text(id).matches("drawn").count();
+        self.live(id).input(keys.into()).unwrap();
+        self.until("drawing", id, |desk| {
+            desk.text(id).matches("drawn").count() > drawn
+        });
+    }
+
+    /// Five hours of looks from the reset on.
+    fn pass_the_reset(&self, id: &str) {
+        for later in (0..5 * HOUR).step_by(20) {
+            self.look_at(MIDNIGHT + 15 * HOUR + later, 600);
+        }
+        std::thread::sleep(Duration::from_millis(300));
     }
 
     /// What was sent after the first prompt.
@@ -1094,6 +1113,13 @@ fn repeating(prompt: &str) -> Plan {
             prompt: prompt.into(),
             times: 5,
         }),
+    }
+}
+
+fn keep_going() -> Plan {
+    Plan {
+        keep_going: true,
+        repeat: None,
     }
 }
 
@@ -1121,4 +1147,37 @@ fn a_half_written_answer_is_never_sent_with_a_prompt() {
     desk.until("the answer to be sent", &id, |desk| {
         desk.sent(&id).len() == 1
     });
+}
+
+#[test]
+fn nothing_is_added_to_a_new_line_or_an_earlier_prompt() {
+    for keys in [
+        &["\x1b[A"][..],
+        &["first line", "\n"],
+        &["first line", "\\", "\r"],
+    ] {
+        let desk = Desk::new();
+        let id = desk.after_work(AT_LIMIT, keep_going());
+        for key in keys {
+            desk.key(&id, key);
+        }
+        desk.pass_the_reset(&id);
+        assert_eq!(desk.sent(&id), Vec::<String>::new(), "{keys:?}");
+        // The page says why it did not go on.
+        assert_eq!(desk.view(&id).phase, Phase::NeedsYou, "{keys:?}");
+    }
+}
+
+#[test]
+fn a_line_emptied_by_words_does_not_hold_keebye_back() {
+    for delete in ["\x1b\x7f", "\x17"] {
+        let desk = Desk::new();
+        let id = desk.after_work(AT_LIMIT, keep_going());
+        assert!(matches!(desk.view(&id).phase, Phase::Waiting { .. }));
+        desk.key(&id, "hello");
+        desk.key(&id, delete);
+        desk.pass_the_reset(&id);
+        let sent = desk.sent(&id);
+        assert!(sent[0].starts_with("Continue"), "{delete:?}: {sent:?}");
+    }
 }

@@ -5,8 +5,6 @@ use std::time::Instant;
 
 const PASTE: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
-/// Presses that send the line or throw it away.
-const DONE: [char; 4] = ['\r', '\n', '\x03', '\x15'];
 const ESCAPE: char = '\x1b';
 const BACKSPACE: [char; 2] = ['\x7f', '\x08'];
 
@@ -19,8 +17,14 @@ pub(super) struct Typing {
     /// The first one is a number.
     number: bool,
     pasting: bool,
-    /// The last key since Escape. An agent may keep the draft then, or put the
-    /// last prompt back, so the keys do not tell any more what is in the line.
+    /// It holds more than letters typed one after the other, so counting does
+    /// not tell what is left after something is deleted.
+    mixed: bool,
+    /// Return may not send this line: it can pick a file after `@`, and after a
+    /// backslash it starts a new line.
+    picks: bool,
+    /// The last key since one whose effect only the screen shows. After Escape
+    /// an agent may keep the draft, or put the last prompt back.
     unsure: Option<Instant>,
     /// Something was typed or sent since the last [`Typing::take_news`].
     news: bool,
@@ -36,15 +40,48 @@ impl Typing {
         self.unsure
     }
 
-    /// Escape changed nothing in the line.
+    /// The keys tell enough.
     pub fn kept(&mut self) {
         self.unsure = None;
     }
 
     /// The line is empty.
     pub fn emptied(&mut self) {
-        self.unsure = None;
-        self.typed = 0;
+        *self = Self {
+            news: self.news,
+            ..Self::default()
+        };
+    }
+
+    fn look(&mut self) {
+        self.unsure = Some(Instant::now());
+    }
+
+    /// The line is most likely gone, but the screen has the last word.
+    fn maybe_emptied(&mut self) {
+        self.emptied();
+        self.look();
+    }
+
+    /// Several characters went at once.
+    fn deleted(&mut self) {
+        if self.drafting() {
+            self.look();
+        }
+    }
+
+    /// An earlier prompt, or something else, may stand in the line now.
+    fn recalled(&mut self) {
+        self.typed = self.typed.max(1);
+        self.number = false;
+        self.mixed = true;
+        self.look();
+    }
+
+    fn new_line(&mut self) {
+        self.typed += 1;
+        self.mixed = true;
+        self.look();
     }
 
     pub fn clear(&mut self) {
@@ -75,9 +112,7 @@ impl Typing {
                 rest = after;
             } else if key == ESCAPE {
                 let length = sequence(rest);
-                if length == 1 {
-                    self.unsure = Some(Instant::now());
-                }
+                self.sequence(&rest[1..length]);
                 rest = &rest[length..];
             } else {
                 self.key(key);
@@ -91,18 +126,66 @@ impl Typing {
         if self.pasting {
             // A line break in a pasted text does not send it.
             self.number = false;
+            self.mixed = true;
             self.typed += 1;
             self.news = true;
-        } else if DONE.contains(&key) {
-            self.emptied();
-        } else if BACKSPACE.contains(&key) {
-            self.typed = self.typed.saturating_sub(1);
-        } else if !key.is_control() {
-            if self.typed == 0 {
-                self.number = key.is_ascii_digit();
+            return;
+        }
+        match key {
+            '\r' if self.picks => self.maybe_emptied(),
+            '\r' | '\x03' => self.emptied(),
+            // Ctrl+J starts a new line in an agent and sends it in a shell.
+            '\n' => self.maybe_emptied(),
+            // Ctrl+U deletes up to the cursor, or one line of several.
+            '\x15' if self.mixed => self.maybe_emptied(),
+            '\x15' => self.emptied(),
+            _ if BACKSPACE.contains(&key) => {
+                self.typed = self.typed.saturating_sub(1);
+                if self.mixed {
+                    self.look();
+                }
             }
-            self.typed += 1;
-            self.news |= self.drafting();
+            // Ctrl with A, B, E or F moves the cursor.
+            '\x01' | '\x02' | '\x05' | '\x06' => self.mixed |= self.typed > 0,
+            // Ctrl with L, O or T changes only what is shown.
+            '\x0c' | '\x0f' | '\x14' => {}
+            // Ctrl with K or W.
+            '\x0b' | '\x17' => self.deleted(),
+            // Ctrl with N, P, R or Y brings a text back.
+            '\x0e' | '\x10' | '\x12' | '\x19' => self.recalled(),
+            // Tab can take over a suggestion, Ctrl+V a picture.
+            _ if key.is_control() => self.look(),
+            _ => {
+                if self.typed == 0 {
+                    self.number = key.is_ascii_digit();
+                }
+                self.typed += 1;
+                self.mixed |= !key.is_ascii();
+                self.picks = !key.is_whitespace() && (self.picks || matches!(key, '@' | '\\'));
+                self.news |= self.drafting();
+            }
+        }
+    }
+
+    /// What follows Escape in one key.
+    fn sequence(&mut self, rest: &str) {
+        let last = rest.chars().next_back();
+        match rest.chars().next() {
+            None => self.look(),
+            Some('[' | 'O') => match last {
+                Some('A' | 'B') => self.recalled(),
+                Some('C' | 'D' | 'F' | 'H') => self.mixed |= self.typed > 0,
+                Some('~') if rest.starts_with("[3") => self.deleted(),
+                _ => {}
+            },
+            // Answers to a program's questions.
+            Some(']' | 'P') => {}
+            // Option with an arrow moves by words.
+            Some('b' | 'f') => self.mixed |= self.typed > 0,
+            Some('d') => self.deleted(),
+            Some(key) if BACKSPACE.contains(&key) => self.deleted(),
+            Some('\r' | '\n') => self.new_line(),
+            Some(_) => self.look(),
         }
     }
 }
@@ -207,6 +290,54 @@ mod tests {
         }
     }
 
+    /// The keys in the line, and whether it still counts as a draft once the
+    /// screen has shown an empty one.
+    fn unsure(keys: &[&str]) -> bool {
+        let mut typing = Typing::default();
+        for key in keys {
+            typing.keys(key);
+        }
+        let unsure = typing.unsure().is_some();
+        assert!(!unsure || typing.drafting(), "{keys:?}");
+        typing.emptied();
+        assert!(!typing.drafting(), "{keys:?}");
+        unsure
+    }
+
+    #[test]
+    fn the_screen_tells_what_a_key_left_in_the_line() {
+        // An earlier prompt comes back into an empty line.
+        for key in ["\x1b[A", "\x1bOA", "\x1b[B", "\x10", "\x0e", "\x12", "\x19"] {
+            assert!(unsure(&[key]), "{key:?}");
+        }
+        // A suggestion or a picture.
+        assert!(unsure(&["\t"]) && unsure(&["\x16"]));
+        // Return that sends nothing.
+        for keys in [
+            &["a", "\n"][..],
+            &["a", "\x1b\r"],
+            &["a", "\\", "\r"],
+            &["see @src/ma", "\r"],
+        ] {
+            assert!(unsure(keys), "{keys:?}");
+        }
+        assert!(!unsure(&["see @src/main.rs please", "\r"]));
+        // More than one character goes at once.
+        for key in ["\x17", "\x0b", "\x1b\x7f", "\x1bd", "\x1b[3~", "\x1b[3;5~"] {
+            assert!(unsure(&["hello", key]), "{key:?}");
+            assert!(!unsure(&[key]), "{key:?}");
+        }
+        assert!(unsure(&["\x1b[200~one\rtwo\x1b[201~", "\x7f"]));
+        assert!(unsure(&["\x1b[200~one\rtwo\x1b[201~", "\x15"]));
+        assert!(unsure(&["👍🏽", "\x7f"]));
+        // Backspace in the middle of the line, or at its start.
+        for key in ["\x1b[D", "\x1bOH", "\x01", "\x1bb"] {
+            assert!(!unsure(&["hello", key]), "{key:?}");
+            assert!(unsure(&["hello", key, "\x7f"]), "{key:?}");
+            assert!(unsure(&["hello", key, "\x15"]), "{key:?}");
+        }
+    }
+
     #[test]
     fn a_line_sent_between_two_looks_is_noticed_once() {
         let mut typing = Typing::default();
@@ -225,7 +356,6 @@ mod tests {
     #[test]
     fn keys_that_type_nothing_are_no_draft() {
         for key in [
-            "\x1b[A",
             "\x1bOP",
             "\x1b[1;5C",
             "\x1b[I",
@@ -235,7 +365,8 @@ mod tests {
             "\x1b]11;rgb:0000/0000/0000\x1b\\",
             "\x1bP>|xterm\x1b\\",
             "\x1bb",
-            "\t",
+            "\x1b[5~",
+            "\x1b[Z",
             "\x0c",
         ] {
             assert!(!drafting(&[key]), "{key:?}");
@@ -243,7 +374,7 @@ mod tests {
         }
         // Option and Return starts a new line in the same draft.
         assert!(drafting(&["a", "\x1b\r"]));
-        assert!(drafting(&["\x1b[Aabc"]));
+        assert!(drafting(&["\x1b[Dabc"]));
     }
 
     #[test]
