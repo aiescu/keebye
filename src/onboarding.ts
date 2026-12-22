@@ -11,6 +11,7 @@
 // `onboarding_step` (and mirrored locally) because granting Accessibility can
 // restart the app; on load the wizard resumes where the user left off.
 
+import { wireHover } from "./hover";
 import { appIcon, terminalIcon, glyph } from "./app-icons";
 import { altGrHint, conflictingKeys, draftGesture, isDestination, quickPair, reservedForAltGr } from "./factory-route";
 import { invoke } from "@tauri-apps/api/core";
@@ -2020,3 +2021,4 @@ async function boot(): Promise<void> {
 }
 
 void boot();
+wireHover();

@@ -1,3 +1,4 @@
+import { wireHover } from "./hover";
 import { deliberateReturn, preventHeldActivation } from "./activation";
 import { createFactory } from "./factory";
 import type { HotkeyStatus } from "./hotkey-status";
@@ -1954,3 +1955,4 @@ void boot().catch((e) => {
   console.error("keebye: settings failed to start", e);
   flash(`Settings failed to start: ${uiError(e)}`, true);
 });
+wireHover();

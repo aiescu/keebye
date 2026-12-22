@@ -3,6 +3,7 @@
 // two-click "Clear all". Refreshes live when the session records a new dictation
 // (`history-updated`). History rows contain text and metadata only.
 
+import { wireHover } from "./hover";
 import { preventHeldActivation } from "./activation";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
@@ -423,3 +424,4 @@ void listen("history-updated", () => {
 });
 
 void refresh();
+wireHover();

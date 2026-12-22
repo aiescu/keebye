@@ -1,4 +1,5 @@
 @import './icons.css';
+@import './hover.css';
 /* Open Sky. The same compact scale is used in each desktop webview.
    Figtree is packaged with Keebye so all screens work offline. */
 @font-face { font-family: "Figtree"; src: url("/fonts/Figtree-normal.woff2") format("woff2"); font-weight: 300 900; font-style: normal; font-display: swap; }
