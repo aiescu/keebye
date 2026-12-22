@@ -5,7 +5,7 @@ import "./translated-reply.css";
 type Action = "send" | "retry" | "dismiss";
 interface Review { id: string; text: string }
 interface Draft { id: string; edit?: string; busy?: boolean }
-interface Account { authenticated: boolean; session_revision?: number }
+interface Account { authenticated: boolean; session_revision?: number; user?: { email: string } | null }
 
 function invalid(text: string): string {
   if (!text.trim()) return "Enter a reply before sending.";
@@ -16,7 +16,7 @@ function invalid(text: string): string {
 
 /** A notification never carries the question, opens a modal, or grants consent.
  * Only a deliberate action in this editor can resolve this exact native ID. */
-export function wireTranslatedReply(reportError: (message: string) => void): void {
+export function wireTranslatedReply(reportError: (message: string) => void): (account: Account) => void {
   const page = document.querySelector<HTMLElement>("main.page")!;
   const banner = document.createElement("aside");
   banner.id = "translated-reply-banner";
@@ -39,6 +39,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
   let checking = false;
   let signedOut = false;
   let revision: number | undefined;
+  let owner: string | undefined;
   const visible = () => banner.isConnected && !document.hidden && !signedOut;
 
   function clear(): void {
@@ -218,6 +219,19 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
     try { await listen<T>(name, ({ payload }) => handler(payload)); }
     catch { watching.delete(name); } // Retry registration when the dashboard returns.
   }
+  function syncAccount(auth: Account): void {
+    const next = auth?.session_revision;
+    if (next !== undefined && revision !== undefined && next < revision) return;
+    signedOut = !auth?.authenticated;
+    const email = auth?.user?.email;
+    // The first profile can arrive while a user is correcting a reply.
+    // Preserve those edits only while rechecking the same native reply ID.
+    if (signedOut || (revision !== undefined && next !== undefined && next !== revision)
+      || (owner && email && email !== owner)) clear();
+    if (next !== undefined) revision = next;
+    owner = signedOut ? undefined : email ?? owner;
+    if (!signedOut) void refresh();
+  }
   async function resume(): Promise<void> {
     if (!visible()) { clear(); return; }
     // A window can regain focus from the same click that activates Send.
@@ -226,13 +240,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
     checking = true;
     await Promise.all([
       watch("ask-review-changed", () => void refresh()),
-      watch<Account>("auth-state-changed", auth => {
-        if (auth?.session_revision !== undefined && revision !== undefined && auth.session_revision < revision) return;
-        signedOut = !auth?.authenticated;
-        if (signedOut || auth.session_revision !== revision) clear();
-        revision = auth?.session_revision;
-        if (!signedOut) void refresh();
-      }),
+      watch<Account>("auth-state-changed", syncAccount),
     ]);
     if (check === generation && visible()) await refresh();
   }
@@ -241,4 +249,5 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
   document.addEventListener("visibilitychange", resume);
   window.addEventListener("pagehide", clear);
   void resume();
+  return syncAccount;
 }

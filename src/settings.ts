@@ -234,6 +234,7 @@ let premiumVerificationRequired = false;
 let accountGeneration = 0;
 let shownStorageError: string | null = null;
 let accountRevision = -1;
+let syncReplyAccount: ReturnType<typeof wireTranslatedReply> | undefined;
 function renderAccount(auth: AuthState): void {
   if (auth.session_revision !== undefined) {
     if (auth.session_revision < accountRevision) return;
@@ -296,7 +297,10 @@ async function loadAccount(): Promise<void> {
   document.getElementById("account-loading")!.hidden = false;
   try {
     const auth = await invoke<AuthState>("auth_get_state");
-    if (generation === accountGeneration) renderAccount(auth);
+    if (generation === accountGeneration) {
+      syncReplyAccount?.(auth);
+      renderAccount(auth);
+    }
   } catch (e) {
     if (generation !== accountGeneration) return;
     document.getElementById("account-loading")!.hidden = true;
@@ -1579,7 +1583,7 @@ async function boot(): Promise<void> {
     ["updates", wireUpdates],
     ["voice", wireVoice],
     ["permissions", wirePermissions],
-    ["voice answer review", () => wireTranslatedReply(message => flash(message, true))],
+    ["voice answer review", () => { syncReplyAccount = wireTranslatedReply(message => flash(message, true)); }],
     ["account", wireAccount],
     ["hotkey", wireHotkey],
     ["custom hotkey", () => wireCustomHotkey(apply, showShortcutStatus)],

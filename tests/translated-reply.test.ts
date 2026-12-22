@@ -180,6 +180,64 @@ it("rechecks before opening and revokes an open draft immediately on a replaceme
   expect(dialog()).toBeNull();
 });
 
+it("keeps corrections through the first signed-in refresh only for the same waiting reply", async () => {
+  await boot(); await open();
+  change("Allow 1,000 items.");
+  field().setSelectionRange(6, 11);
+  const old = field();
+  const slow = deferred<Review>();
+  load = () => slow.promise;
+  auth(true, 13);
+  el("send").click();
+  expect(resolutions()).toEqual([]);
+  slow.done(original); await settle();
+  expect(field()).toBe(old);
+  expect([field().value, field().selectionStart, field().selectionEnd]).toEqual(["Allow 1,000 items.", 6, 11]);
+  auth(true, 13); await settle();
+  expect(field()).toBe(old);
+  auth(true, 14);
+  expect(old.value).toBe("");
+  expect(dialog()).toBeNull();
+});
+
+it("honors the initial account snapshot before any events and ignores obsolete revisions", async () => {
+  const syncAccount = wireTranslatedReply(report);
+  await settle();
+  syncAccount({ authenticated: true, session_revision: 10 });
+  await settle(); await open();
+  change("Private edit");
+  const old = field();
+  auth(false, 9); await settle();
+  expect(field()).toBe(old);
+  auth(true, 11);
+  expect(old.value).toBe("");
+  expect(dialog()).toBeNull();
+});
+
+it("clears a private edit on a known owner change from an older client without session revisions", async () => {
+  const syncAccount = wireTranslatedReply(report);
+  await settle();
+  syncAccount({ authenticated: true, user: { email: "one@example.test" } });
+  await settle(); await open();
+  change("Private edit");
+  const old = field();
+  syncAccount({ authenticated: true, user: { email: "two@example.test" } });
+  expect(old.value).toBe("");
+  expect(dialog()).toBeNull();
+});
+
+it("removes the old editor when initial account synchronization finds a different waiting reply", async () => {
+  await boot(); await open();
+  change("Private edit");
+  const old = field();
+  review = { id: "two", text: "New question" };
+  auth(true, 13); await settle();
+  expect(old.value).toBe("");
+  expect(dialog()).toBeNull();
+  await open();
+  expect(field().value).toBe("New question");
+});
+
 it("removes text on hide, ignores earlier reads and rejects obsolete login events after sign-out", async () => {
   let hidden = false;
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
