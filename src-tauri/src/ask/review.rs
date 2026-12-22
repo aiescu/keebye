@@ -14,9 +14,25 @@ use serde::{Deserialize, Serialize};
 pub(super) const EVENT: &str = "ask-review-changed";
 const SETTINGS_ONLY: &str = "Only the Keebye dashboard can review a reply";
 
-pub(super) struct Review {
+pub struct Review {
     draft: Draft,
     history: Option<Recognition>,
+}
+
+impl Review {
+    /// The question ended before the draft was approved, so nothing was sent.
+    /// `save` keeps the words in history, if it was on for the recording and
+    /// still is. Returns what the user is told.
+    pub(crate) fn orphaned(
+        self,
+        history_now: bool,
+        save: impl FnOnce(Recognition, &str) -> bool,
+    ) -> &'static str {
+        let Self { draft, history } = self;
+        keebye_core::ask::orphaned(history.is_some(), history_now, || {
+            history.is_some_and(|source| save(source, &draft.text))
+        })
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -60,26 +76,28 @@ pub(crate) enum Action {
 }
 
 impl Desk {
+    /// Keep `draft` with its question. If that has ended, both come back.
     pub(crate) fn stage_review(
         &self,
         id: QuestionId,
         draft: Draft,
         history: Option<Recognition>,
         active: impl FnOnce() -> bool,
-    ) -> bool {
+    ) -> Result<(), Review> {
+        let review = Review { draft, history };
         let mut state = self.current();
         let Some(waiting) = state.slot.get_mut(id) else {
-            return false;
+            return Err(review);
         };
         if waiting.review.is_some() || waiting.reply.is_closed() || !active() {
-            return false;
+            return Err(review);
         }
-        waiting.review = Some(Review { draft, history });
+        waiting.review = Some(review);
         state.slot.review(id);
         // Further dictation (including edits in the editor) goes to the cursor.
         state.slot.set_visible(id, false, self.now_ms());
         self.host.review_changed(true);
-        true
+        Ok(())
     }
 
     fn review(&self) -> Option<Draft> {

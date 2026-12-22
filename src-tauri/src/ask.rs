@@ -79,6 +79,8 @@
 //! dismissing the question, or the agent hanging up; the answer then finds
 //! no question, is saved to history if history is on, is not pasted, and the
 //! user is told (`keebye_core::ask::orphaned`, carried out by `AppAnswerer`).
+//! The same goes for a draft whose question times out or whose agent hangs up
+//! ([`Host::unsent`]). One the user dismisses is dropped.
 //!
 //! What the user sees goes through [`Host`]: the app's implementation emits
 //! `ask-question` to the pill and, while a question waits, enlarges the pill
@@ -145,6 +147,9 @@ pub trait Host: Send + Sync + 'static {
     fn show(&self, question: Option<&str>);
     /// Only the settings window can read the reply. Never include it in events.
     fn review_changed(&self, _open: bool) {}
+    /// The question ended before the user approved this reply: its time ran
+    /// out or the agent hung up. Called with the desk unlocked.
+    fn unsent(&self, _review: review::Review) {}
     /// Something the user should be told about asking itself (it was just
     /// switched off for the session).
     fn notice(&self, _message: &str) {}
@@ -337,29 +342,30 @@ impl Desk {
             .map(|waiting| waiting.question.clone())
     }
 
-    /// End `id` with `outcome`; false when that question already ended.
-    fn end(&self, id: QuestionId, outcome: Option<Outcome>) -> bool {
+    /// Deliver the dictated answer to `id`'s caller; false when that question
+    /// already ended, or has a draft to approve first.
+    pub fn answer(&self, id: QuestionId, text: &str) -> bool {
         let mut state = self.current();
-        if state.slot.pending() != Some(id)
-            || (outcome.is_some() && state.slot.peek().is_some_and(|q| q.review.is_some()))
-        {
+        if state.slot.get_mut(id).is_none_or(|q| q.review.is_some()) {
             return false;
         }
-        let ending = match outcome {
-            Some(Outcome::Answered(_)) => Ending::Answered,
-            _ => Ending::Withdrawn,
-        };
-        self.finish_locked(&mut state, outcome, ending)
-    }
-
-    /// Deliver the dictated answer to `id`'s caller.
-    pub fn answer(&self, id: QuestionId, text: &str) -> bool {
-        self.end(id, Some(Outcome::Answered(text.to_string())))
+        let answered = Outcome::Answered(text.to_string());
+        self.finish_locked(&mut state, Some(answered), Ending::Answered)
     }
 
     /// `id`'s caller hung up. Held or not: nobody is left to answer.
     pub fn expire(&self, id: QuestionId) -> bool {
-        self.end(id, None)
+        let mut state = self.current();
+        let Some(waiting) = state.slot.get_mut(id) else {
+            return false;
+        };
+        let review = waiting.review.take();
+        self.finish_locked(&mut state, None, Ending::Withdrawn);
+        drop(state);
+        if let Some(review) = review {
+            self.host.unsent(review);
+        }
+        true
     }
 
     /// `id` is `overdue_ms` past its deadline. It ends unless an answer to
@@ -370,9 +376,15 @@ impl Desk {
             ask::Expiry::Gone => ask::Expiry::Gone,
             ask::Expiry::Held => ask::Expiry::Held,
             // Dropping the reply is fine: the caller is the one timing out.
-            ask::Expiry::Expired(_) => {
+            ask::Expiry::Expired(waiting) => {
                 state.limiter.ended(Ending::TimedOut, self.now_ms());
                 self.host.show(None);
+                drop(state);
+                // Losing access discards a draft, noticed yet or not.
+                let review = waiting.review.filter(|_| self.allowed(waiting.owner));
+                if let Some(review) = review {
+                    self.host.unsent(review);
+                }
                 ask::Expiry::Expired(())
             }
         }
@@ -987,6 +999,13 @@ impl Host for AppHost {
             .emit_to(crate::windows::SETTINGS, review::EVENT, ());
         if open {
             crate::windows::show_settings_deferred(&self.app);
+        }
+    }
+
+    fn unsent(&self, review: review::Review) {
+        use tauri::Manager;
+        if let Some(state) = self.app.try_state::<crate::app_state::AppState>() {
+            self.notice(state.keep_unsent(review));
         }
     }
 

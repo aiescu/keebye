@@ -65,10 +65,10 @@ A question that is refused for one of the last three reasons is never shown.
 - A recording in progress holds the question while you speak and transcribe,
   within the capture limit. The agent can still withdraw its question.
   If that happens, a late answer cannot reach a new question or the cursor.
-  With history enabled, an answer that needs no review can still appear there.
+  With history on, Keebye keeps its words there.
 - For an English translation, open **Review reply** in Keebye, check the
   numbers, names and intended action, then choose **Send reply**. Only the
-  approved text goes to the agent. With history on, only that text is saved.
+  approved text goes to the agent. With history on, Keebye saves that text.
   Further dictation types at the cursor while the review is open.
 - A reply waits for the same review if its recording had to wait for the
   microphone, for example after five idle minutes. Words you say while the
@@ -77,8 +77,9 @@ A question that is refused for one of the last three reasons is never shown.
   the pill to invite another answer. **Dismiss question** ends the request.
   Escape closes the editor so you can reopen the draft. If the question's time
   runs out during the review, you have up to six more minutes to send the
-  reply or record another. If the caller leaves, access changes or you pause
-  dictation, Keebye discards the draft.
+  reply or record another. If those run out too, or the agent leaves, the
+  draft is not sent. With history on, Keebye keeps its words there. If access
+  changes or you pause dictation, Keebye discards the draft.
 - A [Factory shortcut](voice-tasks.md) still prepares a desktop draft or a
   coding task and leaves the question unanswered. The built-in task runner
   uses its own review and reply controls. You can use those without MCP.
@@ -172,7 +173,8 @@ is `-32700`, an unknown method `-32601`, an unknown tool `-32602`, a batch
   password field has focus: the same rule dictation follows.
 - The answer goes only to the request that asked. A late answer to a question
   that has ended cannot be pasted or reused for a different question.
-  Unapproved drafts are discarded with the question.
+  An unapproved draft ends with its question. At most its words stay in your
+  history on this device.
 - Neither the question nor the answer is logged.
 
 ### A discovery file left behind

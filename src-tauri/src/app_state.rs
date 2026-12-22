@@ -1194,7 +1194,7 @@ const ASK_HISTORY_TARGET: &str = "Agent question";
 /// nothing is returned and the question keeps waiting. An answer is saved to
 /// history only when history was on at the recording's start and still is.
 /// A translation, or an answer whose start had to wait for the microphone,
-/// waits for the user's approval, and only the approved text is saved.
+/// waits for the user's approval, and the approved text is saved.
 ///
 /// While the answer is being recorded the desk holds the question, so it
 /// cannot time out under the user's words. It can still go away: the user
@@ -1247,13 +1247,12 @@ impl Answerer for AppAnswerer {
             let history = (history_enabled_at_start
                 && lock_settings(&self.settings).history_enabled)
                 .then_some(source);
-            return if self
+            let staged = self
                 .desk
-                .stage_review(question, draft, history, || permit.active(&self.app))
-            {
-                Ok(confirmation.into())
-            } else {
-                Err("The question ended. No answer was sent.".into())
+                .stage_review(question, draft, history, || permit.active(&self.app));
+            return match staged {
+                Ok(()) => Ok(confirmation.into()),
+                Err(review) => Err(self.app.state::<AppState>().keep_unsent(review).into()),
             };
         }
         let delivered = self.desk.answer(question, text);
@@ -1530,6 +1529,21 @@ impl AppState {
     /// The desk holding the question an agent may have waiting.
     pub(crate) fn ask_desk(&self) -> &Arc<ask::Desk> {
         self.ask.desk()
+    }
+
+    /// The question ended before this reply was approved. Keeps the words in
+    /// history if it is on, and returns what the user is told.
+    pub(crate) fn keep_unsent(&self, review: ask::review::Review) -> &'static str {
+        let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        review.orphaned(settings.history_enabled, |source, text| {
+            record_history(
+                &self.app,
+                self.history.as_deref(),
+                text,
+                source,
+                Some(ASK_HISTORY_TARGET.to_string()),
+            )
+        })
     }
 
     pub(crate) fn save_reviewed_answer(&self, source: Recognition, text: &str) {
