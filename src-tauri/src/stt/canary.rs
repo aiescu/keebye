@@ -19,7 +19,7 @@ use transcribe_rs::{SpeechModel, TranscribeOptions};
 
 use keebye_core::{gain, segment, vad};
 
-use super::{trim, SttEngine};
+use super::{parts::LIMIT as PART_LIMIT, trim, SttEngine};
 use crate::settings::Settings;
 
 /// Source languages supported by Canary 1B v2 (BCP-47), mirroring transcribe-rs's
@@ -162,7 +162,6 @@ fn speech_input(pcm: &[i16]) -> &[i16] {
 // Canary 1B v2 has 1,024 decoder positions including nine prompt tokens.
 // transcribe-rs 0.3.11 returns partial text without an error at that limit.
 // Bound the audio per pass and leave ordinary dictation in one piece.
-const PART_LIMIT: usize = 45 * 16_000;
 const CUT_FRAME: usize = 1_600; // 100 ms
 
 fn next_part(pcm: &[i16], translating: bool) -> usize {
@@ -219,28 +218,11 @@ fn quiet_cut(window: &[i16]) -> usize {
 }
 
 fn transcribe_parts(
-    mut samples: &[i16],
+    samples: &[i16],
     translating: bool,
-    mut decode: impl FnMut(&[i16]) -> anyhow::Result<String>,
+    decode: impl FnMut(&[i16]) -> anyhow::Result<String>,
 ) -> anyhow::Result<String> {
-    if samples.len() <= PART_LIMIT {
-        return decode(samples);
-    }
-    let mut parts = Vec::new();
-    while !samples.is_empty() {
-        let (part, rest) = samples.split_at(next_part(samples, translating));
-        samples = rest;
-        if gain::is_silent(part) {
-            continue;
-        }
-        let text = decode(part)?;
-        anyhow::ensure!(
-            !text.trim().is_empty(),
-            "Canary missed part of the recording. Try shorter sections."
-        );
-        parts.push(text);
-    }
-    Ok(segment::stitch(&parts))
+    super::parts::transcribe("Canary", samples, |pcm| next_part(pcm, translating), decode)
 }
 
 #[cfg(test)]

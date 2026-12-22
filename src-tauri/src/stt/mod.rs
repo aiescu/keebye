@@ -16,6 +16,7 @@ pub mod canary;
 pub mod cloud;
 pub mod parakeet_ort;
 pub mod parakeet_tdt;
+mod parts;
 pub mod tdt;
 pub mod trim;
 pub mod wer;
