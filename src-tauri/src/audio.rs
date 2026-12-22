@@ -607,7 +607,10 @@ fn build_stream(
 /// fixed-chunk `rubato` resample → 16 kHz `i16` into the ring + throttled RMS.
 struct Pipe {
     resampler: FftFixedIn<f32>,
-    /// Required fixed input frame count per `resampler.process` call.
+    /// Scratch for the single output channel, allocated when the device opens.
+    resampled: Vec<f32>,
+    pcm: Vec<i16>,
+    /// Fixed input frame count per resampling call.
     required: usize,
     /// Accumulates mono f32 between variable cpal callbacks and the fixed resampler.
     in_buf: Vec<f32>,
@@ -639,10 +642,13 @@ impl Pipe {
         let resampler = FftFixedIn::<f32>::new(sample_rate, TARGET_RATE, CHUNK_IN, 1, 1)
             .context("construct FftFixedIn resampler")?;
         let required = resampler.input_frames_next();
+        let max_output = resampler.output_frames_max();
         let loss_events = ring.lock().unwrap_or_else(|p| p.into_inner()).loss_events();
         Ok(Self {
             loss_events,
             resampler,
+            resampled: vec![0.0; max_output],
+            pcm: Vec::with_capacity(max_output),
             required,
             in_buf: Vec::with_capacity(required * 4),
             channels,
@@ -652,7 +658,7 @@ impl Pipe {
             last_level: Instant::now() - LEVEL_INTERVAL,
             input_epoch: gate.input_epoch(),
             gate,
-            preroll: VecDeque::with_capacity(PREROLL_SAMPLES + 1),
+            preroll: VecDeque::with_capacity(PREROLL_SAMPLES),
             was_recording: false,
         })
     }
@@ -726,11 +732,20 @@ impl Pipe {
 
     /// Feeds every complete `required`-frame chunk through the resampler.
     fn drain(&mut self) {
+        if self.in_buf.len() < self.required {
+            return;
+        }
+        // Keep the output allocation across callbacks. A fixed input size
+        // can produce different output lengths at 44.1 kHz.
+        let mut output = std::mem::take(&mut self.resampled);
         let mut consumed = 0;
         while self.in_buf.len() - consumed >= self.required {
             let chunk = &self.in_buf[consumed..consumed + self.required];
-            match self.resampler.process(&[chunk], None) {
-                Ok(out) => self.emit(&out[0]),
+            match self
+                .resampler
+                .process_into_buffer(&[chunk], &mut [output.as_mut_slice()], None)
+            {
+                Ok((_, written)) => self.emit(&output[..written]),
                 Err(e) => {
                     self.loss_events.fetch_add(1, Ordering::SeqCst);
                     eprintln!("keebye audio: resample error: {e}");
@@ -738,9 +753,8 @@ impl Pipe {
             }
             consumed += self.required;
         }
-        if consumed > 0 {
-            self.in_buf.drain(0..consumed);
-        }
+        self.resampled = output;
+        self.in_buf.drain(..consumed);
     }
 
     /// Converts a resampled 16 kHz mono f32 frame to `i16`, then — depending on
@@ -753,40 +767,39 @@ impl Pipe {
         if mono.is_empty() {
             return;
         }
-        let samples: Vec<i16> = mono
-            .iter()
-            .map(|&x| (x.clamp(-1.0, 1.0) * 32_767.0) as i16)
-            .collect();
+        self.pcm.clear();
+        self.pcm
+            .extend(mono.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32_767.0) as i16));
+        let samples = self.pcm.as_slice();
 
         // RT-safety: `push_ring` never blocks this real-time callback on the ring
         // Mutex — a mid-drain contention drops one ~10-20 ms buffer rather than
         // stalling and risking a priority-inversion dropout.
         let recording = self.gate.is_open() && self.input_epoch == self.gate.input_epoch();
-        let level = rms(&samples);
         if recording {
+            let level = rms(samples);
             if !self.was_recording {
                 // Rising edge: prepend the pre-keypress audio so the first word is
                 // not clipped by mic cold-start latency.
-                let pre: Vec<i16> = self.preroll.iter().copied().collect();
-                self.push_ring(&pre);
+                self.preroll.make_contiguous();
+                self.push_ring(self.preroll.as_slices().0);
             }
-            self.push_ring(&samples);
+            self.push_ring(samples);
             // What the gate hears decides whether a release gets a tail.
             self.gate.heard(clock_ms(), level);
+            if self.last_level.elapsed() >= LEVEL_INTERVAL {
+                let _ = self.level_tx.send(level);
+                self.last_level = Instant::now();
+            }
         }
         self.was_recording = recording;
 
-        // Keep the rolling pre-roll current regardless of state.
-        self.preroll.extend(samples.iter().copied());
-        while self.preroll.len() > PREROLL_SAMPLES {
-            self.preroll.pop_front();
-        }
-
-        // Only animate the level meter while actually recording.
-        if recording && self.last_level.elapsed() >= LEVEL_INTERVAL {
-            let _ = self.level_tx.send(level);
-            self.last_level = Instant::now();
-        }
+        // Evict old audio before appending. The rolling buffer never needs
+        // space for more than the history that can reach the next recording.
+        let recent = &samples[samples.len().saturating_sub(PREROLL_SAMPLES)..];
+        let discard = (self.preroll.len() + recent.len()).saturating_sub(PREROLL_SAMPLES);
+        self.preroll.drain(..discard);
+        self.preroll.extend(recent.iter().copied());
     }
 }
 
@@ -794,6 +807,49 @@ impl Pipe {
 mod tests {
     use super::*;
     use keebye_core::session::CapturedAudio;
+
+    #[test]
+    fn preallocated_capture_matches_a_fresh_resampler_and_keeps_wrapped_pre_roll_in_order() {
+        for rate in [8_000, 16_000, 44_100, 48_000, 96_000] {
+            let ring = Arc::new(Mutex::new(RingBuffer::new(80_000)));
+            let gate = Arc::new(MicGate::new());
+            let (tx, _rx) = mpsc::channel();
+            let mut pipe = Pipe::new(rate, 2, ring.clone(), tx, gate.clone()).unwrap();
+            let capacity = pipe.preroll.capacity();
+            let mut reference = FftFixedIn::<f32>::new(rate, TARGET_RATE, CHUNK_IN, 1, 1).unwrap();
+            let mut expected = Vec::new();
+            // The input varies on every frame. Drive the actual callback in
+            // uneven pieces so stale samples or a missing suffix are visible.
+            let blocks = rate.div_ceil(CHUNK_IN);
+            for block in 0..blocks + 3 {
+                if block == blocks {
+                    expected = expected.split_off(expected.len() - PREROLL_SAMPLES);
+                    assert!(gate.open());
+                }
+                let mono: Vec<f32> = (0..CHUNK_IN)
+                    .map(|n| ((n + block * CHUNK_IN) % 97) as f32 / 64.0 - 0.75)
+                    .collect();
+                let stereo: Vec<_> = mono.iter().flat_map(|x| [*x, *x]).collect();
+                for callback in stereo.chunks(222) {
+                    pipe.feed_f32(callback);
+                }
+                let out = reference.process(&[mono], None).unwrap();
+                expected.extend(
+                    out[0]
+                        .iter()
+                        .map(|s| (s.clamp(-1.0, 1.0) * 32_767.0) as i16),
+                );
+            }
+            assert_eq!(
+                pipe.preroll.capacity(),
+                capacity,
+                "pre-roll grew at {rate} Hz"
+            );
+            let actual = ring.lock().unwrap().drain_all();
+            assert_eq!(actual.len(), expected.len(), "length at {rate} Hz");
+            assert!(actual == expected, "PCM changed at {rate} Hz");
+        }
+    }
 
     #[test]
     fn late_open_discards_buffered_and_partial_audio_before_the_next_press() {
