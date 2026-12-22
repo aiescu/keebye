@@ -1158,7 +1158,7 @@ export function createTasks(apply: Apply) {
       const actions = make("div", "row task-row-actions");
       if (confirming.has(job.id)) {
         actions.append(make("span", "", "Stop this task?"));
-        const yes = control(make("button", "danger", busy ? "Stopping…" : "Stop task"), "cancel-confirm");
+        const yes = control(make("button", "pill-button danger", busy ? "Stopping…" : "Stop task"), "cancel-confirm");
         yes.type = "button"; yes.disabled = busy;
         yes.addEventListener("click", () => void act(job.id, "tasks_cancel", "Could not stop the task", {}));
         const no = control(make("button", "quiet", "Keep going"), "cancel-keep");
