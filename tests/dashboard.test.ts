@@ -47,6 +47,17 @@ test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
   expect(el('sidebar-toggle').getAttribute('aria-label')).toBe('Expand sidebar');
   el('sidebar-toggle').click();expect(document.body.dataset.collapsed).toBe('false');
 });
+test('a saved rail opens at its final width and only animates deliberate changes', async () => {
+  localStorage.setItem('keebye.sidebar.collapsed', 'true');
+  await boot();
+  expect(document.body.dataset.collapsed).toBe('true');
+  expect(document.body.hasAttribute('data-animate-sidebar')).toBe(false);
+  el('sidebar-toggle').click();
+  expect(document.body.hasAttribute('data-animate-sidebar')).toBe(true);
+  window.dispatchEvent(new Event('resize'));
+  expect(document.body.hasAttribute('data-animate-sidebar')).toBe(false);
+  expect(document.body.dataset.collapsed).toBe('false');
+});
 test('sidebar remains usable when storage rejects access', async()=>{
   vi.spyOn(Storage.prototype,'getItem').mockImplementation(()=>{throw Error('blocked');});
   vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw Error('blocked');});

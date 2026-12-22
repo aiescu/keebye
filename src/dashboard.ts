@@ -540,8 +540,10 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   const toggle = byId("sidebar-toggle");
   let collapsed = false;
   try { const saved = localStorage.getItem(COLLAPSE_KEY); if (saved !== null) collapsed = saved === "true"; } catch { /* UI remains usable without storage. */ }
-  const renderCollapse = () => {
+  const renderCollapse = (animate = false) => {
     const compact = collapsed || window.innerWidth <= 700;
+    // Restore the saved width without first showing the full sidebar.
+    document.body.toggleAttribute("data-animate-sidebar", animate);
     document.body.dataset.collapsed = String(compact);
     toggle.setAttribute("aria-expanded", String(!compact));
     toggle.setAttribute("aria-label", compact ? "Expand sidebar" : "Collapse sidebar");
@@ -550,8 +552,12 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     if (selected) moveIndicator(selected);
   };
   renderCollapse();
-  window.addEventListener("resize", renderCollapse);
-  toggle.addEventListener("click", () => { collapsed = !collapsed; renderCollapse(); try { localStorage.setItem(COLLAPSE_KEY, String(collapsed)); } catch { /* Session preference still applies. */ } });
+  window.addEventListener("resize", () => renderCollapse());
+  toggle.addEventListener("click", () => {
+    collapsed = !collapsed;
+    renderCollapse(true);
+    try { localStorage.setItem(COLLAPSE_KEY, String(collapsed)); } catch { /* Session preference still applies. */ }
+  });
   wireWindowControls(reportError);
   const speech = byId("home-speech");
   speech.addEventListener("click", () => {
