@@ -348,7 +348,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     const note = !known ? "Update Keebye before using this shortcut."
       : next.hotkey === "Custom" ? "A custom shortcut always dictates. Pick a single key for Factory."
       : !usable ? "Choose different keys for dictation and the Factory modifier."
-      : !on ? `Turn on Factory, then hold ${shortcutOrder(next)}. Your regular dictation key stays the same.`
+      : !on ? `Turn on Factory and hold ${shortcutOrder(next)}. Your regular dictation key stays the same.`
       : (isWindows() && next.hotkey === "RightOption") ? "Right Alt can conflict with AltGr. Right Ctrl works on more keyboards."
       : `Hold ${shortcutOrder(next)} and speak. Release to ` + (desktop ? "paste your draft." : "review the task.");
     const warning = next.stt_engine === "cloud" ? " Cloud dictation sends audio online." : "";
@@ -356,7 +356,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     const quick = el<HTMLButtonElement>("draft-quick");
     quick.hidden = next.hotkey === quickPair.hotkey && next.factory_modifier === quickPair.factory_modifier;
     quick.textContent = "Use " + factoryShortcut(quickPair);
-    quick.title = "Set " + formatHotkey(quickPair) + " for dictation and " + shortcutOrder(quickPair) + " for Factory";
+    quick.title = `Set ${formatHotkey(quickPair)} for dictation. For Factory, hold ${shortcutOrder(quickPair)}.`;
     quick.setAttribute("aria-label", quick.title);
     if (!quick.hidden && next.hotkey !== quickPair.hotkey) quick.textContent = "Set " + formatHotkey(quickPair) + " for speech and " + factoryShortcut(quickPair) + " for drafts";
     el<HTMLSelectElement>("factory-modifier").value = next.factory_modifier;

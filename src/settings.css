@@ -292,6 +292,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .engine-row .set-copy { flex-basis: 210px; overflow-wrap: anywhere; }
 .engine-row .set-control { width: min(100%, 252px); margin-left: auto; }
 .engine-row select { width: 100%; }
+#engine-language-hint { margin: 0; }
 .engine-row:has(+ #canary-options:not([hidden])) #engine-language-hint { display: none; }
 .set-row > p { margin: 0; flex: 1; }
 .group-list > p.hint, .group-list > #account-loading, .group-list > #permissions-status, .group-list > #account-verification { margin: 0; padding: 10px 16px; }
