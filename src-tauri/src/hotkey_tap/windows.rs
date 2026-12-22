@@ -135,8 +135,9 @@ struct HookState {
     /// Windows must see all of a press or none of it. Half of one leaves the
     /// key stuck down, and a lone tap opens the Start menu or a menu bar.
     held: Held,
-    /// Keebye kept a key that was pressed with Alt held. Windows saw only the
-    /// Alt, so the hook has to show it another key (see [`keyboard_hook_proc`]).
+    /// Windows is about to see a lone tap: of Alt, because Keebye kept the key
+    /// that was pressed with it, or of the hotkey, because Windows has that one
+    /// down. The hook has to show it another key (see [`keyboard_hook_proc`]).
     mask_alt: bool,
     anchor: Instant,
     hook: HHOOK,
@@ -249,6 +250,8 @@ impl HookState {
                 let swallowed = self.held == Held::Owned;
                 if is_up {
                     self.held = Held::Up;
+                    // Windows can have it down, as with the presets below.
+                    return swallowed && !held(vk);
                 }
                 return swallowed;
             }
@@ -306,7 +309,11 @@ impl HookState {
                 let now = self.now_ms();
                 let cmd = self.machine.key_up(now);
                 self.emit(cmd, HeldModifiers::default());
-                return true;
+                // Windows has the key down if it stopped waiting for an answer,
+                // or if the press began in front of an elevated window, where
+                // the hook is not called. Then it needs the release as well.
+                self.mask_alt = held(self.target_vk);
+                return !self.mask_alt;
             }
             return false;
         }
@@ -647,9 +654,10 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
             ),
             None => (false, false),
         });
-        // A lone Alt tap moves the app in front to its menu bar, and the text
-        // would go there. Alt is still down here. Sending a key runs this
-        // procedure again before it returns, so the state is free by now.
+        // A lone Alt tap moves the app in front to its menu bar, and one of a
+        // Windows key opens the Start menu. The text would go there. The key is
+        // still down here. Sending a key runs this procedure again before it
+        // returns, so the state is free by now.
         if mask_alt {
             crate::paste_key::press_mask_key();
         }
@@ -1220,5 +1228,117 @@ mod tests {
         }
         assert!(hook.process_key(WM_KEYUP, &right_ctrl, |_| false));
         assert_eq!(hook.held, Held::Up);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Answer {
+        InTime,
+        /// Windows had stopped waiting when the hook looked at the key.
+        Late,
+        /// Windows stopped waiting right after that.
+        JustLate,
+        /// An elevated window is in front, so Windows does not call the hook.
+        NotCalled,
+    }
+
+    /// The hotkey as Windows sees it. Windows takes an event that the hook lets
+    /// through and one that it stopped waiting for.
+    #[derive(Default)]
+    struct Key {
+        event: KBDLLHOOKSTRUCT,
+        modifiers: Vec<u32>,
+        down: bool,
+        /// What Windows took, `true` for a key-down.
+        taken: Vec<bool>,
+    }
+
+    impl Key {
+        fn take(&mut self, down: bool) {
+            self.down = down;
+            self.taken.push(down);
+        }
+
+        /// A press, one repeat of it and the release.
+        fn press(&mut self, hook: &mut HookState, answers: [Answer; 3]) {
+            for (down, answer) in [true, true, false].into_iter().zip(answers) {
+                if matches!(answer, Answer::Late | Answer::NotCalled) {
+                    self.take(down);
+                }
+                if answer == Answer::NotCalled {
+                    continue;
+                }
+                let msg = if down { WM_KEYDOWN } else { WM_KEYUP };
+                let swallowed = hook.process_key(msg, &self.event, |vk| {
+                    (vk == self.event.vkCode && self.down) || self.modifiers.contains(&vk)
+                });
+                if answer == Answer::JustLate || (answer == Answer::InTime && !swallowed) {
+                    self.take(down);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hotkey_that_windows_saw_go_down_comes_up_for_it_too() {
+        use keebye_core::custom_hotkey::{Chord, KeyCode};
+        use Answer::*;
+        let chord = Chord {
+            code: KeyCode::parse("KeyK").unwrap(),
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        };
+        for key in [
+            HotKey::RightCmd,
+            HotKey::LeftCmd,
+            HotKey::Fn,
+            HotKey::RightOption,
+            HotKey::LeftOption,
+            HotKey::Custom(chord),
+        ] {
+            for (trigger, busy) in [
+                (Trigger::Hold, false),
+                (Trigger::Tap, false),
+                (Trigger::Hold, true),
+            ] {
+                for answers in [
+                    [Late, InTime, InTime],
+                    [JustLate, InTime, InTime],
+                    [InTime, Late, InTime],
+                    [InTime, JustLate, InTime],
+                    [NotCalled, InTime, InTime],
+                ] {
+                    let case = format!("{key:?} {trigger:?}, busy: {busy}, {answers:?}");
+                    let (mut hook, admission) = wired(key, trigger);
+                    let mut key = Key::default();
+                    key.event.vkCode = hook.target_vk;
+                    if hook.target_vk == 0 {
+                        hook.custom = Some(ChordMachine::new(chord, false));
+                        hook.target_scan = chord.code.windows_scan_code().into();
+                        key.event.vkCode = b'K'.into();
+                        key.event.scanCode = hook.target_scan;
+                        key.modifiers = vec![0xA2, 0xA0];
+                    }
+                    if busy {
+                        assert!(admission.admit(Cmd::StartRecording));
+                        assert!(admission.admit(Cmd::StopAndInsert));
+                    }
+                    key.press(&mut hook, answers);
+                    // No repeat got through. In some editors every Ctrl+Shift+K
+                    // deletes a line.
+                    assert_eq!(key.taken, [true, false], "{case}");
+                    let masked = std::mem::take(&mut hook.mask_alt);
+                    assert_eq!(masked, hook.custom.is_none(), "lone tap: {case}");
+                    let state = if busy { "transcribing" } else { "recording" };
+                    assert_eq!(admission.state(), state, "{case}");
+                    // Windows sees nothing of an ordinary press.
+                    key.taken.clear();
+                    key.press(&mut hook, [InTime; 3]);
+                    assert_eq!((key.taken, hook.mask_alt), (vec![], false), "{case}");
+                }
+            }
+        }
     }
 }
