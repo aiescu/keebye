@@ -423,6 +423,28 @@ fn autonomous_mode_looks_every_second_until_it_is_switched_off() {
 }
 
 #[test]
+fn keys_do_not_wait_while_the_account_is_asked() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Claude, ECHO, None).unwrap();
+    desk.until_text(&id, "ready>");
+    let live = desk.live(&id);
+    live.set_plan(Plan {
+        keep_going: true,
+        repeat: None,
+    });
+    let typed = std::cell::Cell::new(None);
+    desk.terminals.look(&Moment::now(), &|| {
+        let (live, (done, answer)) = (live.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || done.send(live.input("x".into())));
+        typed.set(answer.recv_timeout(Duration::from_secs(5)).ok());
+        true
+    });
+    assert_eq!(typed.get(), Some(Ok(())));
+    desk.until_text(&id, "ready>x");
+    assert_ne!(live.view().phase, Phase::Off);
+}
+
+#[test]
 fn the_clock_gives_a_first_prompt_by_itself() {
     let desk = Desk::new();
     desk.terminals.watch(|| true);

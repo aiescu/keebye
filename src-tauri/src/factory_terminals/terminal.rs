@@ -584,9 +584,16 @@ impl Live {
             return Some(at);
         }
         let watched = on(state.autonomy.plan()) && self.about.agent != Agent::Shell;
+        drop(state);
+        // Asking the account can take as long as a question of the keychain is
+        // open, and every key the person types needs the state.
         // Without an account that may use it, autonomous mode does not even
         // count: it goes on where it was.
         let paused = watched && !permitted();
+        state = self.state();
+        if !state.running {
+            return None;
+        }
         let before = state.shown();
         if self.about.agent != Agent::Shell && !paused {
             state.observe(now);
