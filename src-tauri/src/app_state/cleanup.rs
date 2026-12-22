@@ -47,6 +47,20 @@ fn reconcile<T>(
     false
 }
 
+// Compare with the last announced state, including Loading. A canceled
+// warmup can end in the same Off state from which it started.
+fn changes_since(
+    mut last: PolishState,
+    mut notify: impl FnMut(PolishState),
+) -> impl FnMut(PolishState) {
+    move |next| {
+        if next != last {
+            last = next;
+            notify(next);
+        }
+    }
+}
+
 impl AppState {
     fn wants_cleanup(&self) -> bool {
         !self.cleanup.closing.load(Ordering::Acquire)
@@ -73,6 +87,9 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let before = polish::state();
+            let mut announce = changes_since(before, |_| {
+                let _ = app.emit("llm-polish-changed", ());
+            });
             let wanted = reconcile(
                 &mut slot,
                 || state.wants_cleanup(),
@@ -85,7 +102,7 @@ impl AppState {
                         return None;
                     }
                     polish::set_state(PolishState::Loading);
-                    let _ = app.emit("llm-polish-changed", ());
+                    announce(PolishState::Loading);
                     let path = dir.join(model_fetch::LLM_MODEL_FILE);
                     match catch_unwind(|| LocalLlmPolisher::load(&path)) {
                         Ok(Ok(llm)) => Some(llm),
@@ -104,10 +121,9 @@ impl AppState {
             if !wanted {
                 polish::set_state(PolishState::Off);
             }
+            let after = polish::state();
             drop(slot);
-            if before != polish::state() || retry {
-                let _ = app.emit("llm-polish-changed", ());
-            }
+            announce(after);
         });
     }
 }
@@ -227,6 +243,22 @@ mod tests {
         assert!(!reconcile(&mut slot, || false, || panic!("disabled")));
         assert!(slot.is_none());
         assert!(!reconcile(&mut slot, || false, || panic!("still disabled")));
+    }
+
+    #[test]
+    fn every_warmup_reports_its_outcome_but_idle_refreshes_stay_quiet() {
+        use PolishState::*;
+        for state in [Off, Failed, Ready] {
+            let mut events = Vec::new();
+            {
+                let mut announce = changes_since(state, |s| events.push(s));
+                announce(state);
+                announce(Loading);
+                announce(state);
+                announce(state);
+            }
+            assert_eq!(events, [Loading, state]);
+        }
     }
 
     #[test]
