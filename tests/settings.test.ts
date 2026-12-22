@@ -1318,6 +1318,8 @@ test('expired Pro verification has an online recovery action without an upgrade 
   (events['auth-state-changed'] as Function)({payload:expired});
   expect(el('#account-plan').textContent).toBe('Pro · verification needed');
   expect(el('#sidebar-plan').textContent).toBe('Pro · verification needed');
+  // The sentence needs the whole line. The badge would stand on its last word.
+  expect([el('#sidebar-plan').hidden, el('#sidebar-pro').hidden]).toEqual([false, true]);
   expect(el('#account-verification').hidden).toBe(false); expect(el('#account-retry').hidden).toBe(false);
   expect(el('#account-retry').textContent).toBe('Check Pro access online');
   expect(el('#upgrade').hidden).toBe(true); expect(el('#speech-upgrade').hidden).toBe(true);
@@ -1328,6 +1330,7 @@ test('expired Pro verification has an online recovery action without an upgrade 
   expect(el('#account-plan').textContent).toContain('verification needed');
   (events['auth-state-changed'] as Function)({payload:{...expired, premium_verification_required:false, capabilities:{canary:true,localLlm:true}}});
   expect(el('#account-plan').textContent).toBe('Pro'); expect(el('#sidebar-plan').textContent).toBe('Pro plan');
+  expect([el('#sidebar-plan').hidden, el('#sidebar-pro').hidden]).toEqual([true, false]);
   expect(el('#account-verification').hidden).toBe(true); expect(el('#account-retry').hidden).toBe(true);
   expect(el('#stt-engine option[value="canary"]').disabled).toBe(false);
 });

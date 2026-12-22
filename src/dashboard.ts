@@ -232,10 +232,10 @@ export function renderHomeAccount(auth: HomeAuth): void {
   } else greeting.replaceChildren("Welcome back");
   const pro = isPro(auth);
   byId("upgrade-card").hidden = !auth.authenticated || pro;
-  byId("sidebar-pro").hidden = !pro;
-  byId("sidebar-plan").hidden = pro && !auth.premium_verification_required;
-  // "Pro · verification needed" keeps its full wording in the plan line only.
-  byId("sidebar-pro").textContent = auth.plan_label?.trim().replace(/ · .*$/, "") || "Pro";
+  // "Pro · verification needed" takes the whole line and says Pro itself, so the badge makes room for it.
+  byId("sidebar-pro").hidden = !pro || proCheckDue;
+  byId("sidebar-plan").hidden = pro && !proCheckDue;
+  byId("sidebar-pro").textContent = auth.plan_label?.trim() || "Pro";
 }
 
 async function refreshReadiness(): Promise<void> {
