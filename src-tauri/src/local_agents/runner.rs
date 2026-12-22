@@ -636,6 +636,8 @@ fn follow_up_requires_settled_evidence_and_no_request_for_input() {
         evidence: Evidence::default(),
     };
     assert!(outcome.can_continue());
+    outcome.text = "The dialog now asks \"Delete this project?\" first.".into();
+    assert!(outcome.can_continue());
     outcome.text = "Which setting should I use? Let me know.".into();
     assert!(!outcome.can_continue());
     outcome.text = "Finished.".into();

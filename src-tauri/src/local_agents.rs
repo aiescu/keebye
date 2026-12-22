@@ -2001,6 +2001,8 @@ mod tests {
     #[test]
     fn a_closing_question_waits_for_the_user() {
         assert_eq!(settle(Some("Done. Tests pass."), false).0, JobState::Done);
+        let quoted = "The dialog now asks \"Delete this project?\" first.";
+        assert_eq!(settle(Some(quoted), false).0, JobState::Done);
         let (state, question, _) = settle(Some("Should I also update the docs?"), false);
         assert_eq!(state, JobState::NeedsYou);
         assert_eq!(question.as_deref(), Some("Should I also update the docs?"));
