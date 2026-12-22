@@ -89,6 +89,16 @@ jobs:
             cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Verify the native model runtime selection
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $reports = Get-ChildItem 'target\debug\build\llama-cpp-sys-2-*\output' -File -ErrorAction Stop
+          if (!$reports) { throw 'Missing local model build reports.' }
+          foreach ($report in $reports) {
+            $links = Get-Content $report.FullName | Select-String 'rustc-link-lib='
+            if ($links -match '=(?:msvcrtd|libcmtd)$') { throw 'The model requests a developer CRT.' }
+          }
       - name: Verify packaged runtime dependencies and sign-in
         if: ${{ !cancelled() }}
         shell: pwsh
