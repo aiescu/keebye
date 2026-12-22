@@ -68,6 +68,9 @@ test('a live keyboard listener with blocked insertion points to access, not anot
   await boot();
   expect(el('home-status').dataset.ready).toBe('false');
   expect(el('home-status').textContent).toMatch(/typing|insertion/i);
+  expect(el('home-paste-hint').hidden).toBe(false);
+  expect(el('home-paste-hint').textContent).toContain('⌘V');
+  expect(el('home-instruction').hidden).toBe(true);
   expect(el('home-status-action').textContent).toBe('Review permissions');
   el('home-status-action').click();
   expect(el('panel-account').hidden).toBe(false);
@@ -79,6 +82,7 @@ test('a failed shortcut points directly to key selection even when the OS grante
     : cmd === 'effective_model_status' ? { status: 'ready' } : []);
   await boot();
   expect(el('home-status').textContent).toBe('Dictation shortcut unavailable');
+  expect(el('home-paste-hint').hidden).toBe(true);
   expect(el('home-status-action').textContent).toBe('Choose a shortcut');
   el('home-status-action').click();
   expect(el('panel-settings').hidden).toBe(false);

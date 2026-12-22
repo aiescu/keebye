@@ -235,6 +235,7 @@ async function refreshReadiness(): Promise<void> {
       speech: ["Open speech settings", "settings", "stt-engine"],
     };
     const reason = availability.available ? (ready ? "ready" : "speech") : availability.reason;
+    byId("home-paste-hint").hidden = reason !== "insertion";
     [action.textContent, action.dataset.navigate, action.dataset.focus] =
       routes[reason] ?? ["Open settings", "settings", ""];
     byId("home-retry").hidden = true;
@@ -246,6 +247,7 @@ async function refreshReadiness(): Promise<void> {
     status.dataset.ready = "false";
     delete status.dataset.busy;
     byId("home-retry").hidden = false;
+    byId("home-paste-hint").hidden = true;
     action.textContent = "Open settings"; action.dataset.navigate = "account"; action.dataset.focus = "";
     renderSpeechRoute();
   }

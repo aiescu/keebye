@@ -121,6 +121,22 @@ test("the keyboard can be active while macOS blocks insertion", async () => {
   expect(el("check-result").textContent).toBe("Waiting for your shortcut");
 });
 
+test("the native clipboard fallback survives the blocked status after recording", async () => {
+  el("home-test").click();
+  await vi.advanceTimersByTimeAsync(0);
+  phase("recording");
+  phase("transcribing");
+  events["inject-fallback"]({ payload: null });
+  phase("idle");
+  events["dictation-availability"]({ payload: { available: false, reason: "insertion" } });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(el("check-result").textContent).toMatch(/clipboard.*⌘V/i);
+  expect(el("check-paste").hasAttribute("disabled")).toBe(true);
+  expect(el("check-done").hasAttribute("disabled")).toBe(false);
+  events["dictation-availability"]({ payload: { available: true, reason: "ready" } });
+  expect(el("check-result").textContent).toBe("Waiting for your shortcut");
+});
+
 test("a silent listener or a blocked target gets actionable feedback", async () => {
   ipc.invoke.mockResolvedValueOnce({ requested: "Fn", armed: null });
   el("home-test").click();

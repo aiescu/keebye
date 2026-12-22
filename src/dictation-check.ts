@@ -42,6 +42,7 @@ export function wireDictationCheck(settings: () => Settings): void {
   let testing: "paste" | "type" | null = null;
   let recording = false;
   let inserted = false;
+  let copied = false;
   let blocked: "secure_input" | "insertion" | undefined;
 
   function show(message: string, state = "idle") {
@@ -59,6 +60,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     ++revision;
     clearTimeout(timer);
     recording = inserted = false;
+    copied = false;
     testing = null;
     field.value = "";
     controls();
@@ -162,6 +164,10 @@ export function wireDictationCheck(settings: () => Settings): void {
     if (payload.reason === "secure_input" || payload.reason === "insertion") blocked = payload.reason;
     else if (!blocked || payload.reason === "busy") return;
     else blocked = undefined;
+    // The idle status can arrive just after the clipboard fallback. Keep
+    // the manual paste instruction until access changes or the user retries.
+    if (copied && blocked === "insertion") { controls(); return; }
+    copied = false;
     if (!payload.available) finish(unavailable[payload.reason] ?? "Check your shortcut in Settings.");
     else finish(field.value ? "Clear the field to try a sample." : "Waiting for your shortcut", "idle");
   }).catch(() => {});
@@ -172,6 +178,7 @@ export function wireDictationCheck(settings: () => Settings): void {
       if (document.activeElement !== field || (payload.destination && payload.destination !== "english")) return;
       ++revision;
       recording = true;
+      copied = false;
       inserted = false;
       controls();
     }
@@ -188,9 +195,11 @@ export function wireDictationCheck(settings: () => Settings): void {
     }
   }).catch(() => {});
   for (const name of ["session-error", "inject-refused", "inject-fallback"]) {
-    void listen<{ message?: string; reason?: string }>(name, ({ payload }) => {
+    void listen<{ message?: string; reason?: string } | null>(name, ({ payload }) => {
       if (!panel.open || !recording) return;
-      finish(payload?.message || payload?.reason || "Keebye copied the words. Check Accessibility for the destination app.");
+      copied = name === "inject-fallback";
+      finish(copied ? `Your words are on the clipboard. Press ${windows ? "Ctrl+V" : "⌘V"} to paste them.`
+        : payload?.message || payload?.reason || "Keebye couldn’t insert text. Check the destination app.");
     }).catch(() => {});
   }
   window.addEventListener("blur", () => {
