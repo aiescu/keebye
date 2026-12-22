@@ -46,16 +46,13 @@ pub fn strip_fillers(text: &str) -> String {
     while i < raw.len() {
         let word = raw[i];
         let next = raw.get(i + 1);
-        // The recognizer often adds a comma. Keep acronyms (UM) and
-        // "um" before a time or number, as in German "um 14 Uhr".
+        // The recognizer often adds a comma. Keep acronyms (UM).
         let bare = if words.is_empty() {
             word.trim_end_matches([',', '.', '…'])
         } else {
             word.strip_suffix(',').unwrap_or(word)
         };
-        let hesitation = is_hesitation(bare)
-            && !(word.eq_ignore_ascii_case("um")
-                && next.is_some_and(|s| s.starts_with(char::is_numeric)));
+        let hesitation = is_hesitation(bare) && !um_is_a_word(&raw, i);
         // "We should you know move it" is a hesitation. A blanket
         // removal would also delete the verb in "do you know why?".
         let aside = word.eq_ignore_ascii_case("you")
@@ -96,6 +93,67 @@ pub fn strip_fillers(text: &str) -> String {
 
 pub(crate) fn is_hesitation(bare: &str) -> bool {
     matches!(bare, "uh" | "Uh" | "erm" | "Erm" | "um" | "Um")
+}
+
+// "Um" is also a German word ("um 14 Uhr", "es geht um die Firma") and the
+// Portuguese "a" ("um carro"). The language isn't known here, so the words nearby
+// have to show it. If they don't, as in English and Romanian, it is a hesitation.
+fn um_is_a_word(words: &[&str], i: usize) -> bool {
+    // Everyday words that English and Romanian don't have. German: the small words
+    // around "um" and the hours it tells. Portuguese: its small words, "I have",
+    // "I want", and what most often follows "um" ("um dia", "um pouco").
+    const GERMAN: &[&str] = &[
+        "ich", "wir", "uns", "mich", "dich", "sich", "es", "ist", "nicht", "und", "zu", "das",
+        "ein", "eine", "einen", "auf", "bitte", "uhr", "halb", "eins", "zwei", "drei", "vier",
+        "sechs", "sieben", "acht", "neun", "zehn", "zwölf",
+    ];
+    const PORTUGUESE: &[&str] = &[
+        "não", "é", "há", "só", "você", "uma", "ao", "para", "que", "por", "mais", "vou", "quero",
+        "preciso", "tenho", "temos", "dia", "pouco", "momento", "beijo",
+    ];
+    // Spanish, French, Italian and Hungarian share "es", "que" or accents with them.
+    const OTHER: &[&str] = &[
+        "el", "la", "un", "una", "en", "y", "con", "del", "az", "egy",
+    ];
+    let nearby = &words[i.saturating_sub(10)..words.len().min(i + 11)];
+    let near = |list: &[&str]| {
+        nearby.iter().map(|w| without_end_mark(w)).any(|w| {
+            let acronym = w.chars().nth(1).is_some_and(char::is_uppercase); // IST, EIN
+            !acronym && list.contains(&w.to_lowercase().as_str())
+        })
+    };
+    // Letters show a language too, unless the word may be a name (Jürgen, Dvořák).
+    let letter = |found: fn(char) -> bool| {
+        nearby
+            .iter()
+            .any(|w| w.starts_with(char::is_lowercase) && w.contains(found))
+    };
+    let other = near(OTHER)
+        || letter(|c| c.is_alphabetic() && !c.is_ascii() && !"äöüßãõçáâàéêíóôú".contains(c));
+    let previous = i.checked_sub(1).map(|p| words[p]);
+    let next = words.get(i + 1).map_or("", |w| without_end_mark(w));
+    match words[i] {
+        "um" | "Um" => {
+            next.starts_with(char::is_numeric)
+                || matches!(next, "die" | "den" | "elf" | "dos")
+                || !other
+                    && (near(GERMAN)
+                        || near(PORTUGUESE)
+                        // Not ä and ö, which Swedish and Finnish have as well.
+                        || letter(|c| "üßãõçáêíóú".contains(c))
+                        // English or Romanian has these, so they count only right before it.
+                        || previous.is_some_and(|w| one_of(w, &["com", "em", "tem", "foi", "cada"])))
+        }
+        // "Ich ziehe um, weil…" is part of the verb. A pause has a comma on both sides.
+        "um," => {
+            !other && near(GERMAN) && previous.is_some_and(|w| w.ends_with(char::is_alphanumeric))
+        }
+        _ => false,
+    }
+}
+
+fn without_end_mark(word: &str) -> &str {
+    word.trim_end_matches(|c: char| !c.is_alphanumeric())
 }
 
 fn one_of(word: &str, choices: &[&str]) -> bool {
@@ -203,6 +261,45 @@ mod tests {
             cleanup("Wir treffen uns um 14 Uhr"),
             "Wir treffen uns um 14 Uhr."
         );
+    }
+
+    #[test]
+    fn keeps_um_as_a_german_or_portuguese_word() {
+        for line in [
+            "Es geht um die Zukunft unserer Firma.",
+            "Wir treffen uns um zwei Uhr.",
+            "Um neun Uhr.",
+            "Mittagessen um zwölf.",
+            "Gleich um die Ecke.",
+            "Ich ziehe um, weil die Wohnung zu klein ist.",
+            "Eu tenho um carro novo.",
+            "Um dia eu vou lá.",
+            "Um dia.",
+            "É um prazer.",
+            "Ela tem um gato.",
+            "Um dos clientes ligou hoje.",
+        ] {
+            assert_eq!(cleanup(line), line);
+        }
+        for (spoken, clean) in [
+            ("Um, ich weiß nicht.", "Ich weiß nicht."),
+            ("Can um we go", "Can we go."),
+            ("Test um one two.", "Test one two."),
+            ("Eu um cred că da.", "Eu cred că da."),
+            (
+                "Can you um send it to Jürgen?",
+                "Can you send it to Jürgen?",
+            ),
+            ("At five IST um tomorrow.", "At five IST tomorrow."),
+            (
+                "Creo que um es muy tarde, y no sé.",
+                "Creo que es muy tarde, y no sé.",
+            ),
+            ("Tulen um myöhemmin tänään.", "Tulen myöhemmin tänään."),
+            ("Přijdu um pozdě, nemám čas.", "Přijdu pozdě, nemám čas."),
+        ] {
+            assert_eq!(cleanup(spoken), clean);
+        }
     }
 
     #[test]
