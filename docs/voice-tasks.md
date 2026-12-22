@@ -51,9 +51,9 @@ If you translate a task into English, check the names, numbers and meaning befor
 
 The agent receives your request and instructions to check its work and address failures within its permissions. An optional review resumes the same session with the same project, agent and access. **Settings → Review each coding task** preselects one extra review. You can opt out on any draft.
 
-For an editable Codex task, select a project and turn on review to see **If checks fail, allow up to two more fixes and retest**. Each task starts with retries off. If the review runs a recognized local check that fails with actionable diagnostics, Keebye can ask the same session to fix the failure and rerun that check. The review and both repairs share **10 minutes total**, in addition to the initial task. Every turn can use provider credits.
+For an editable Codex task, select a project and turn on review to see **If checks fail, allow up to two more fixes and retest**. Each task starts with retries off. Keebye looks for a recognized local check that failed during review. The agent must also report a defect it can fix within the permissions you granted. Only then can Keebye ask that same session to repair the defect and rerun the check. The review and both repairs share **10 minutes total**, in addition to the initial task. Every turn can use provider credits.
 
-Keebye stops requesting repairs when the check passes, the agent needs input, access changes or a run is incomplete. A missing tool, a skipped suite or a failure message without a recorded local check cannot trigger a repair. Replying to a question does not start another review cycle.
+Keebye stops requesting repairs when the check passes, the agent needs input, access changes or a run is incomplete. It checks for missing tools, connection failures and skipped suites. A failure message without a recorded local check cannot trigger a repair. Replying to a question does not start another review cycle.
 
 For a test suite, Keebye looks for a successful exit and a positive test count or individual passing results after the last change. A quiet lint, type or compile check can succeed without printing a count. An unrecognized result stays unverified. A prior failure can only clear when the same command runs successfully.
 
