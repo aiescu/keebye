@@ -76,6 +76,7 @@ reqwest = { version = "0.12", features = ["stream", "json"] }
 # Auth token at rest: macOS Keychain (Windows Credential Manager on the Windows
 # layer). The webview never sees the token; see auth.rs.
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
+ring = { version = "0.17", default-features = false }
 sha2 = "0.10"
 futures-util = "0.3"
 # On-device SQLite backing the local dictation history. One connection behind a

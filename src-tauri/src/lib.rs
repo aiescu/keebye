@@ -20,6 +20,7 @@ pub mod local_agents;
 pub mod local_ipc;
 pub mod mcp_stdio;
 pub mod model_fetch;
+mod model_hash;
 pub mod model_progress;
 pub mod overlay;
 pub mod paste_key;

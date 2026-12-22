@@ -15,15 +15,15 @@
 //! - **Idempotency**: files already present with a matching checksum are skipped.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::model_hash;
 use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
 use reqwest::header::RANGE;
 use reqwest::StatusCode;
-use sha2::{Digest, Sha256};
 
 /// One file within a model bundle.
 pub struct ModelFile {
@@ -198,7 +198,7 @@ pub async fn download_model_with_read_timeout(
         }
 
         let partial_path = partial_of(&final_path);
-        let mut hasher = Sha256::new();
+        let mut hasher = model_hash::start();
         let mut have: u64 = 0;
 
         if partial_path.exists() {
@@ -214,7 +214,7 @@ pub async fn download_model_with_read_timeout(
                 std::fs::remove_file(&partial_path)?;
             } else if plen < file.size {
                 // Resume: seed the running hash with the bytes already on disk.
-                seed_hasher(&mut hasher, &partial_path)?;
+                hasher = model_hash::read(File::open(&partial_path)?)?;
                 have = plen;
             } else {
                 // Larger than expected → corrupt; start over.
@@ -247,7 +247,7 @@ pub async fn download_model_with_read_timeout(
             // Either a fresh download, or the server ignored our Range (200):
             // restart from scratch.
             if have > 0 {
-                hasher = Sha256::new();
+                hasher = model_hash::start();
                 have = 0;
             }
             fh = File::create(&partial_path)
@@ -281,7 +281,7 @@ pub async fn download_model_with_read_timeout(
         }
 
         // Verify the completed file.
-        let digest = hex_lower(&hasher.finalize());
+        let digest = model_hash::finish(hasher);
         if digest != file.sha256 {
             std::fs::remove_file(&partial_path).ok();
             std::fs::remove_file(&final_path).ok();
@@ -549,34 +549,8 @@ fn rename_into_place(partial: &Path, final_path: &Path) -> Result<()> {
 
 /// Stream a file through SHA-256 and return the lowercase hex digest.
 fn hash_file(path: &Path) -> Result<String> {
-    let mut hasher = Sha256::new();
-    seed_hasher(&mut hasher, path)?;
-    Ok(hex_lower(&hasher.finalize()))
-}
-
-/// Feed an existing file's bytes into `hasher` (used to seed a resume).
-fn seed_hasher(hasher: &mut Sha256, path: &Path) -> Result<()> {
-    let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(())
-}
-
-/// Lowercase hex encoding without pulling in an extra crate.
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        s.push(HEX[(b >> 4) as usize] as char);
-        s.push(HEX[(b & 0xf) as usize] as char);
-    }
-    s
+    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    Ok(model_hash::finish(model_hash::read(file)?))
 }
 
 #[cfg(test)]

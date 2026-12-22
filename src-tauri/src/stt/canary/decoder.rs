@@ -7,17 +7,17 @@
 
 use std::{
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::Path,
 };
 
+use crate::model_hash;
 use anyhow::{ensure, Context, Result};
 use ort::{
     session::{builder::GraphOptimizationLevel, Session, SessionInputValue},
     value::{Tensor, TensorRef},
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use transcribe_rs::{
     decode::load_vocab,
     onnx::{
@@ -56,10 +56,6 @@ enum Piece {
     Copy(usize, usize),
 }
 
-fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 impl Plan {
     fn read() -> Result<Self> {
         Ok(serde_json::from_str(include_str!("plan.json"))?)
@@ -71,10 +67,9 @@ impl Plan {
             file.metadata()?.len() == self.size,
             "Different decoder version"
         );
-        let mut digest = Sha256::new();
-        io::copy(&mut file, &mut digest)?;
+        let digest = model_hash::read(&mut file)?;
         ensure!(
-            format!("{:x}", digest.finalize()) == self.source,
+            model_hash::finish(digest) == self.source,
             "Different decoder content"
         );
         Ok(file)
@@ -103,7 +98,7 @@ impl Graph {
             }
         }
         ensure!(
-            bytes.len() == self.length && hash(&bytes) == self.sha256,
+            bytes.len() == self.length && model_hash::bytes(&bytes) == self.sha256,
             "Decoder layout mismatch"
         );
         Ok(bytes)
@@ -295,6 +290,7 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
 
     #[test]
     fn recipe_targets_only_the_shipped_decoder() {
@@ -331,7 +327,7 @@ mod tests {
     fn invalid_ranges_lengths_and_hashes_fail_before_inference() {
         let mut graph = Graph {
             length: 5,
-            sha256: hash(b"ab!ef"),
+            sha256: model_hash::bytes(b"ab!ef"),
             pieces: vec![
                 Piece::Copy(0, 2),
                 Piece::Header(vec![b'!']),
