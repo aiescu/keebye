@@ -1208,10 +1208,11 @@ export function createTasks(apply: Apply) {
     renderJobs();
   }
 
-  /** Everything a row shows. */
-  const rowKey = (job: Job): string => JSON.stringify([job, relativeTime(job.updated_at), working.has(job.id), confirming.has(job.id), rowErrors.get(job.id),
+  /** Everything a row shows, except how long ago that was. */
+  const rowKey = (job: Job): string => JSON.stringify([job, job.limit?.resets_at && resetNote(job.limit.resets_at), working.has(job.id), confirming.has(job.id), rowErrors.get(job.id),
     opened.get(job.id), feeds.has(job.id), feeds.get(job.id)?.failed, activityMissing, drafting()]);
   const drawn = new WeakMap<Element, string>();
+  const tellTimes = (): void => { for (const time of el("tasks-list").querySelectorAll("time")) write(time, relativeTime(time.dateTime)); };
 
   function jobRow(job: Job): HTMLLIElement {
     const state = STATE[job.state] ? job.state : "queued";
@@ -1392,7 +1393,7 @@ export function createTasks(apply: Apply) {
     if (waiting) return; // The placeholder rows from the page stay until the first answer.
 
     const key = JSON.stringify([turnedOn(), jobs, jobsError, [...confirming], [...working], [...rowErrors], [...opened], activityMissing]);
-    if (!force && key === renderedJobs) { kickActivity(); return; }
+    if (!force && key === renderedJobs) { tellTimes(); kickActivity(); return; }
     renderedJobs = key;
     list.setAttribute("aria-busy", "false");
 
@@ -1422,6 +1423,7 @@ export function createTasks(apply: Apply) {
     const rows = jobs.map(job => before.get(rowKey(job)) ?? jobRow(job));
     for (const row of [...list.children]) if (!rows.includes(row)) row.remove();
     rows.forEach((row, i) => { if (list.children[i] !== row) list.insertBefore(row, list.children[i] ?? null); });
+    tellTimes();
     for (const node of long()) node.scrollTop = places.get(node.dataset.job) ?? 0;
     // A moved feed forgets where it was scrolled to.
     for (const feed of feeds.values()) if (list.contains(feed.node)) feed.log.scrollTop = feed.stuck ? feed.log.scrollHeight : feed.top;

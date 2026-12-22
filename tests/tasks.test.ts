@@ -717,6 +717,16 @@ test("a task that goes on takes no click away, not from the others and not from 
   expect(await lostClicks(async () => { await goesOn("Done soon")(); await vi.advanceTimersByTimeAsync(2100); await settle(); }, part("b", "cancel"))).not.toEqual([]);
 });
 
+test("the time that has passed since the last look is told without drawing the tasks again", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-23T10:02:00Z"));
+  replies.tasks_list = everyState;
+  await boot(); el("tab-factory").click(); await settle();
+  expect(row("c").querySelector("time")!.textContent).toBe("2 min ago");
+  vi.setSystemTime(new Date("2026-11-23T10:09:00Z"));
+  expect(await lostClicks(async () => { window.dispatchEvent(new Event("focus")); await settle(); })).toEqual([]);
+  expect(row("c").querySelector("time")!.textContent).toBe("9 min ago");
+});
+
 test("Factory with no agent is explained, and Check again recovers", async () => {
   replies.tasks_status = () => ({ available: false, name: null });
   await boot();
