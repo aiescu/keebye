@@ -1,7 +1,9 @@
 //! Explicit speech model checks share the downloader's exclusive slot. File
 //! I/O and engine teardown run off the UI thread, outside the status lock.
+mod markers;
 use super::{model_status_for, ModelStatusPayload};
 use keebye_core::admission::{Admission, SettingsReservation};
+use markers::Markers;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -42,15 +44,15 @@ impl Guard<'_> {
 
         // Only touch an empty directory never followed as a file. The
         // installed files and partial downloads are left untouched.
-        let marker = dir.join(RECHECK);
+        let markers = Markers::for_model(&dir);
         if good {
             // Normally leave no positive cache. Another running copy may
             // flag this model later. Override only a marker we could not clear.
-            if std::fs::remove_dir(&marker).is_err() && marker.exists() {
+            if !markers.clear() {
                 let mut files = self.0.lock().unwrap_or_else(|p| p.into_inner());
                 files.checked.push((dir, true));
             }
-        } else if std::fs::create_dir(&marker).is_err() && !marker.exists() {
+        } else if !markers.flag() {
             eprintln!("keebye: could not preserve a failed speech file check across restarts");
         }
     }
@@ -117,7 +119,7 @@ pub(super) fn status(
     dir: &Path,
     present: bool,
 ) -> ModelStatusPayload {
-    let flagged = dir.join(RECHECK).try_exists().unwrap_or(true);
+    let flagged = Markers::for_model(dir).flagged();
     let slot = files.lock().unwrap_or_else(|p| p.into_inner());
     let downloading = matches!(&slot.active, Some((Operation::Download, path)) if path == dir);
     if !slot.verdict(dir).unwrap_or(!flagged) {
@@ -139,7 +141,7 @@ pub(super) fn recheck_on_warmup(
     dir: &Path,
     verify: impl FnOnce() -> Option<bool>,
 ) -> bool {
-    if !dir.join(RECHECK).try_exists().unwrap_or(true) {
+    if !Markers::for_model(dir).flagged() {
         return false;
     }
     let Ok(Some(guard)) = claim(files, Operation::Verify, dir.to_owned()) else {
@@ -161,15 +163,16 @@ pub(super) fn recheck_on_warmup(
 }
 
 #[cfg(test)]
+fn scratch_model() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("keebye-check-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use Operation::{Download, Verify};
-
-    fn scratch_model() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("keebye-check-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        dir
-    }
 
     #[test]
     fn offline_damage_survives_restart_until_a_complete_local_recheck() {

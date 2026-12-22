@@ -123,6 +123,8 @@ jobs:
           foreach ($case in @(
             'offline_check_catches_equal_length_damage_in_every_speech_file',
             'offline_check_excludes_a_new_press_and_releases_after_success_or_damage',
+            'offline_check_falls_back_to_one_private_flag_when_the_model_folder_cannot_be_written',
+            'offline_check_notices_new_damage_after_a_second_client_checks_the_same_model',
             'offline_damage_survives_restart_until_a_complete_local_recheck',
             'checking_never_looks_like_a_download_and_failed_repair_stays_retryable',
             'damaged_weights_evict_only_the_affected_engine_until_a_clean_reload',

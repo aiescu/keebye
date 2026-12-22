@@ -48,9 +48,10 @@ keeps intact files and reuses verified downloads where possible.
 A check temporarily pauses new recordings. A failed check blocks that
 model and leaves a small marker in its directory. On restart Keebye
 checks flagged files locally when preparing that model. If the files
-have been restored, the marker clears without a download. If the model
-folder is read-only and the marker cannot be created, the block lasts
-for the current run. Repair the model before restarting.
+have been restored, the marker clears without a download. When the model
+folder is read-only, Keebye tries to save the marker under its settings
+folder using a hash of the directory path. If neither location is
+writable, repair the model before restarting.
 
 Checking files confirms the model on disk. Microphone and input
 permissions are separate. On Free, the check applies to the available
