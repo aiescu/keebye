@@ -378,7 +378,7 @@
                 <div class="set-copy">
                   <label for="stt-engine">Speech engine</label>
                   <p class="hint" id="engine-build-hint"></p>
-                  <p class="hint" id="engine-hint" role="status"></p>
+                  <p class="hint" id="engine-hint" role="status" aria-atomic="true"></p>
                   <p class="hint" id="system-profile" hidden></p>
                 </div>
                 <div class="set-control">
@@ -391,6 +391,10 @@
                     <option value="canary_202612">Canary · Dec 2026 · Pro · ~1.05 GB</option>
                     <option value="cloud">Cloud · Pro · sends your audio to Keebye</option>
                   </select>
+                  <button id="engine-verify" type="button" class="quiet" aria-describedby="engine-hint" hidden>
+                    <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M8 18H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h6l4 4v2M10.5 2v4.5H15"/><circle cx="12.5" cy="13" r="3.5"/><path d="m15 15.5 3 3"/></svg>
+                    Check files
+                  </button>
                   <button id="engine-download" type="button" class="pill-button" aria-describedby="engine-hint" hidden></button>
                   <p class="hint" id="engine-language-hint">Both Canary models (Pro) use one language at a time. Dictate in 25 languages or translate into English.</p>
                 </div>

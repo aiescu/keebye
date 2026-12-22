@@ -96,14 +96,14 @@ const DEFAULT_SETTINGS: Settings = {
 const CLOUD_HINT =
   "Each dictation is sent to Keebye's servers and on to a speech provider to be transcribed. Keebye does not keep the audio or the text; the provider handles them under its own terms. It needs an internet connection: with no connection, or once the month's cloud minutes are used, dictation stops until you pick an on-device engine.";
 
-/** Approximate download sizes, shown on the engine's Download button. */
-const ENGINE_SIZES: Record<string, string> = {
-  parakeet_int8: "~671 MB",
-  parakeet_int8_202612: "~660 MB",
-  parakeet_fp32: "~2.55 GB",
-  canary: "~1 GB",
-  canary_202612: "~1.05 GB",
-};
+/** Local file actions need a named target, including an effective Free fallback. */
+const SPEECH_MODELS = new Map([
+  ["parakeet_int8", { name: "Parakeet Standard", size: "~671 MB" }],
+  ["parakeet_int8_202612", { name: "Parakeet · Dec 2026", size: "~660 MB" }],
+  ["parakeet_fp32", { name: "Parakeet Max", size: "~2.55 GB" }],
+  ["canary", { name: "Canary Multilingual", size: "~1 GB" }],
+  ["canary_202612", { name: "Canary · Dec 2026", size: "~1.05 GB" }],
+]);
 
 function flash(text: string, error = false): void {
   // Only failures are surfaced. Every control applies on change, so a "Saved"
@@ -248,6 +248,9 @@ function renderAccount(auth: AuthState): void {
     // The Settings window can outlive a login. Keep saved preferences, never
     // an unfinished choice of model waiting for its source language.
     choosingCanarySource = undefined;
+    setSpeechActions("hidden");
+    speechHint.textContent = "";
+    downloadFailure = null;
     ++dictionarySession;
     resetDictionaryDraft(false);
     dictSearch.value = "";
@@ -1004,10 +1007,16 @@ function renderSttEngine(): void {
  * The download command targets the saved selection, so wait for both the
  * settings write and the model status before offering that action.
  */
+const speechHint = document.getElementById("engine-hint")!;
+const download = document.getElementById("engine-download") as HTMLButtonElement;
+const verifyFiles = document.getElementById("engine-verify") as HTMLButtonElement;
 let modelStateGeneration = 0;
 let downloadingEngine: string | undefined;
-// Model notifications may arrive before the native start command returns.
-const startingDownloads = new Set<string>();
+// A native check and a download start cannot overlap. Notifications may
+// arrive before either reply. Losing the selected model or account retires
+// the result without letting a second command race the first.
+let fileCommand: { stale: boolean } | undefined;
+let fileCheck: "checking" | "verified" | "damaged" | "failed" | undefined;
 let skippedProgress = false;
 let modelEventsUnavailable = false;
 const speechDownloadText = (pct?: number) => `Downloading speech model…${pct === undefined ? "" : ` ${pct}%`}`;
@@ -1031,14 +1040,42 @@ function speechDownloadTarget(): string {
     ? "parakeet_int8" : pending.stt_engine;
 }
 
-function setSpeechDownloadButton(button: HTMLButtonElement, state: "hidden" | "busy" | "available"): void {
-  // A transfer can start in another window. Keep focus in Speech only if
-  // the action disappearing here is still the user's keyboard target.
-  if (state !== "available" && button === document.activeElement) {
-    document.getElementById("stt-engine")!.focus();
+const fallbackHint = "Canary is paused. Dictation uses Parakeet Standard while Pro access is unavailable.";
+
+function checkableSpeechModel(model: string) {
+  if (loadFailed || !accountSignedIn || choosingCanarySource) return;
+  if (isCanary(model) && (!canUseCanary() || !speechLanguage(pending.stt_language))) return;
+  if (pending.translate_to_english && !canTranslate(pending)) return;
+  return SPEECH_MODELS.get(model);
+}
+
+function setSpeechActions(state: "hidden" | "busy" | "available" | "check"): void {
+  const focused = document.activeElement;
+  if (state === "hidden" && fileCommand) fileCommand.stale = true;
+  if (state !== "check") fileCheck = undefined;
+  download.hidden = state === "hidden" || state === "check";
+  download.disabled = state !== "available" || !!fileCommand;
+  // Keep the initiating button focused through verification. Native disabled
+  // would remove it from the keyboard order while the result is announced.
+  verifyFiles.hidden = state !== "check" || (!!fileCommand && fileCheck !== "checking");
+  verifyFiles.setAttribute("aria-busy", String(fileCheck === "checking"));
+  verifyFiles.setAttribute("aria-disabled", String(!!fileCommand));
+  if ((focused === download && download.disabled) || (focused === verifyFiles && verifyFiles.hidden)) {
+    (download.disabled ? document.getElementById("stt-engine")! : download).focus({ preventScroll: true });
   }
-  button.hidden = state === "hidden";
-  button.disabled = state !== "available";
+}
+
+function showFileCheck(model: string, name: string): void {
+  if (verifyFiles.dataset.model !== model) {
+    verifyFiles.dataset.model = model;
+    verifyFiles.setAttribute("aria-label", `Check files for ${name}`);
+  }
+  const message = fileCheck === "checking" ? `Checking ${name} files on this device…`
+    : fileCheck === "verified" ? `File check passed for ${name}.`
+    : fileCheck === "failed" ? `Could not check ${name} files. Try again after dictation and downloads finish.`
+    : model !== pending.stt_engine ? fallbackHint : "Model ready.";
+  if (speechHint.textContent !== message) speechHint.textContent = message;
+  setSpeechActions("check");
 }
 
 async function renderEngineModelState(): Promise<void> {
@@ -1046,82 +1083,118 @@ async function renderEngineModelState(): Promise<void> {
   downloadingEngine = undefined;
   const engine = pending.stt_engine;
   const select = document.getElementById("stt-engine") as HTMLSelectElement;
-  const hint = document.getElementById("engine-hint") as HTMLElement;
-  const btn = document.getElementById("engine-download") as HTMLButtonElement;
   if (choosingCanarySource) {
-    setSpeechDownloadButton(btn, "hidden");
-    hint.textContent = "";
+    setSpeechActions("hidden");
+    speechHint.textContent = "";
     return;
   }
   if (engine === "native" && isWindows()) {
-    hint.textContent = "Apple Speech requires macOS. Choose Parakeet to dictate on this PC.";
-    setSpeechDownloadButton(btn, "hidden");
+    speechHint.textContent = "Apple Speech requires macOS. Choose Parakeet to dictate on this PC.";
+    setSpeechActions("hidden");
     return;
   }
-  if (select.value !== engine) return;
+  if (select.value !== engine) { setSpeechActions("hidden"); return; }
   const model = speechDownloadTarget();
   const fallback = model !== engine;
-  if (btn.dataset.model !== model) setSpeechDownloadButton(btn, "hidden");
-  if (isCanary(engine) && !canUseCanary()) {
-    hint.textContent = accountSignedIn === false
+  if (download.dataset.model !== model || download.dataset.engine !== engine) {
+    setSpeechActions("hidden");
+    if (fallback) speechHint.textContent = fallbackHint;
+  }
+  if (isCanary(engine) && !canUseCanary() && !fallback) {
+    speechHint.textContent = accountSignedIn === false
       ? "Sign in with Pro to use Canary. Your language preferences are saved."
       : pending.translate_to_english
       ? "Translation is paused. Check Pro access in Account or choose Parakeet to dictate without translation."
-      : "Canary is paused. Dictation uses Parakeet Standard while Pro access is unavailable.";
-    if (!fallback) {
-      setSpeechDownloadButton(btn, "hidden");
-      return;
-    }
+      : fallbackHint;
+    setSpeechActions("hidden");
+    return;
   }
   if (engine === "native") {
-    hint.textContent = "Uses Apple Speech — nothing to download.";
-    setSpeechDownloadButton(btn, "hidden");
+    speechHint.textContent = "Uses Apple Speech — nothing to download.";
+    setSpeechActions("hidden");
     return;
   }
   if (engine === "cloud") {
-    hint.textContent = capabilities.cloudStt ? CLOUD_HINT : "Cloud transcription needs Pro. Pick an on-device engine to dictate.";
-    setSpeechDownloadButton(btn, "hidden");
+    speechHint.textContent = capabilities.cloudStt ? CLOUD_HINT : "Cloud transcription needs Pro. Pick an on-device engine to dictate.";
+    setSpeechActions("hidden");
     return;
   }
   const status = await invoke<{ status: string; model?: string; pct?: number; reason?: string }>(
     fallback ? "effective_model_status" : "model_status",
   ).catch(() => null);
   if (generation !== modelStateGeneration || engine !== pending.stt_engine || model !== speechDownloadTarget()) return;
-  if (fallback) {
-    // Explicit, current native evidence is required for a different download.
-    if (status?.model !== model || (status.status !== "downloading" &&
-        !(status.status === "error" && status.reason === "missing"))) {
-      setSpeechDownloadButton(btn, "hidden");
-      return;
-    }
-  } else if (status?.model && status.model !== model) {
-    setSpeechDownloadButton(btn, "hidden");
-    hint.textContent = "The speech engine changed in another window. Reload settings to check the selected model.";
+  if (!status && fileCheck) {
+    if (fileCheck === "checking") return;
+    setSpeechActions("hidden");
+    speechHint.textContent = "Could not read the file status. Reload settings to try again.";
     document.getElementById("settings-retry")!.hidden = false;
     return;
   }
   const ready = status?.status === "ready";
   const downloading = status?.status === "downloading";
+  const damaged = (status?.status === "error" && status.reason === "damaged")
+    || (ready && fileCheck === "damaged");
+  if (fallback) {
+    // Explicit, current native evidence is required for a different model.
+    if (status?.model !== model || (!ready && !downloading && !damaged &&
+        !(status.status === "error" && status.reason === "missing"))) {
+      setSpeechActions("hidden");
+      speechHint.textContent = fallbackHint;
+      return;
+    }
+  } else if (status?.model && status.model !== model) {
+    setSpeechActions("hidden");
+    speechHint.textContent = "The speech engine changed in another window. Reload settings to check the selected model.";
+    document.getElementById("settings-retry")!.hidden = false;
+    return;
+  }
   if (downloading) downloadingEngine = model;
   if ((ready || downloading) && downloadFailure?.engine === model) downloadFailure = null;
   const failure = downloadFailure?.engine === model ? downloadFailure.message : undefined;
-  const busy = downloading || startingDownloads.has(model);
-  setSpeechDownloadButton(btn, ready ? "hidden" : busy ? "busy" : "available");
-  btn.dataset.model = model;
+  download.dataset.model = model;
+  download.dataset.engine = engine;
+  const files = status?.model === model ? checkableSpeechModel(model) : undefined;
+  if (damaged) {
+    if (!files) {
+      setSpeechActions("hidden");
+      speechHint.textContent = accountSignedIn ? "Check your speech settings before repairing the model."
+        : "Sign in to repair model files.";
+      return;
+    }
+    // The damage notification may precede the reply. Keep the keyboard on
+    // Check files until the user can actually activate Repair.
+    if (fileCheck === "checking") return;
+    const reason = failure ? "Repair failed. Try again." : `${files.name} files are damaged.`;
+    speechHint.textContent = `${reason} Repair may download ${files.size}.`
+      + (fallback ? " Your Canary preferences will stay saved." : "");
+    download.dataset.repair = "true";
+    download.textContent = `Repair ${files.name}`;
+    setSpeechActions("available");
+    return;
+  }
+  delete download.dataset.repair;
+  if (ready) {
+    if (files) showFileCheck(model, files.name);
+    else {
+      setSpeechActions("hidden");
+      speechHint.textContent = fallback ? fallbackHint : "Model ready.";
+    }
+    return;
+  }
+  const size = SPEECH_MODELS.get(model)?.size ?? "size unknown";
   const action = downloading ? "Downloading" : failure || !status ? "Retry" : "Download";
-  btn.textContent = fallback
+  download.textContent = fallback
     ? `${action} Parakeet Standard`
-    : `${downloading ? action : action === "Retry" ? "Retry download" : "Download model"} (${ENGINE_SIZES[model] ?? "size unknown"})`;
-  if (ready) hint.textContent = "Model ready.";
-  else if (downloading) hint.textContent = speechDownloadText(status?.pct);
-  else if (failure) hint.textContent = failure;
-  else if (fallback) hint.textContent = `Download Parakeet Standard (${ENGINE_SIZES[model]}) to dictate on Free. Your Canary preferences will stay saved.`;
-  else hint.textContent = status ? "Download once to dictate on this device." : "Could not check the model. Retry or select another engine.";
+    : `${downloading ? action : action === "Retry" ? "Retry download" : "Download model"} (${size})`;
+  if (downloading) speechHint.textContent = speechDownloadText(status?.pct);
+  else if (failure) speechHint.textContent = failure;
+  else if (fallback) speechHint.textContent = `Download Parakeet Standard (${size}) to dictate on Free. Your Canary preferences will stay saved.`;
+  else speechHint.textContent = status ? "Download once to dictate on this device." : "Could not check the model. Retry or select another engine.";
+  setSpeechActions(downloading ? "busy" : "available");
 }
 
 function wireSttEngine(): void {
   const select = document.getElementById("stt-engine") as HTMLSelectElement;
-  const download = document.getElementById("engine-download") as HTMLButtonElement;
   const language = document.getElementById("stt-language") as HTMLSelectElement;
   const translate = document.getElementById("translate-english") as HTMLInputElement;
   const cancel = document.getElementById("canary-cancel") as HTMLButtonElement;
@@ -1154,8 +1227,8 @@ function wireSttEngine(): void {
       }
       if (revision !== speechRevision) return;
       if (fresh.stt_engine !== pending.stt_engine) {
-        setSpeechDownloadButton(download, "hidden");
-        document.getElementById("engine-hint")!.textContent = "Checking speech model…";
+        setSpeechActions("hidden");
+        speechHint.textContent = "Checking speech model…";
       }
       const languagesChanged = JSON.stringify(fresh.languages) !== JSON.stringify(pending.languages);
       const polishChanged = fresh.polish_mode !== pending.polish_mode;
@@ -1235,9 +1308,9 @@ function wireSttEngine(): void {
       return;
     }
     ++modelStateGeneration;
-    setSpeechDownloadButton(download, "hidden");
+    setSpeechActions("hidden");
     document.getElementById("engine-build-hint")!.textContent = "";
-    document.getElementById("engine-hint")!.textContent = "Checking speech model…";
+    speechHint.textContent = "Checking speech model…";
     saveSpeech(s => {
       if (isCanary(value) && !canUseCanary()) throw new Error("Canary requires Pro.");
       if (value === "cloud" && !capabilities.cloudStt) throw new Error("Cloud dictation requires Pro.");
@@ -1245,22 +1318,48 @@ function wireSttEngine(): void {
     });
   });
 
+  verifyFiles.addEventListener("click", async () => {
+    const model = speechDownloadTarget();
+    const files = checkableSpeechModel(model);
+    if (!files || verifyFiles.hidden || verifyFiles.getAttribute("aria-disabled") === "true"
+        || savingSpeech || fileCommand || select.value !== pending.stt_engine
+        || verifyFiles.dataset.model !== model || download.dataset.engine !== pending.stt_engine) return;
+    ++modelStateGeneration; // An older status read must not undo the user's check.
+    const request = { stale: false };
+    fileCommand = request;
+    fileCheck = "checking";
+    showFileCheck(model, files.name);
+    let result: "verified" | "damaged" | undefined;
+    try { result = await invoke<"verified" | "damaged">("verify_speech_model", { model }); }
+    catch { /* File read errors may contain private paths. Offer a safe retry. */ }
+    if (!request.stale && fileCheck === "checking") {
+      fileCheck = result === "verified" || result === "damaged" ? result : "failed";
+    }
+    fileCommand = undefined;
+    // A transfer, deletion or a different selection may have won the race.
+    void renderEngineModelState();
+  });
+
   download.addEventListener("click", async () => {
     const engine = pending.stt_engine;
     const model = speechDownloadTarget();
-    if (download.hidden || download.disabled || savingSpeech || select.value !== engine
-        || download.dataset.model !== model || (isCanary(model) && !canUseCanary())) return;
-    startingDownloads.add(model);
-    setSpeechDownloadButton(download, "busy");
+    const repair = download.dataset.repair === "true";
+    if (download.hidden || download.disabled || savingSpeech || fileCommand || select.value !== engine
+        || download.dataset.model !== model || download.dataset.engine !== engine
+        || (isCanary(model) && !canUseCanary()) || (repair && !checkableSpeechModel(model))) return;
+    ++modelStateGeneration;
+    const request = { stale: false };
+    fileCommand = request;
+    setSpeechActions("busy");
     downloadFailure = null;
     try {
       await invoke(model === engine ? "start_model_download" : "start_effective_model_download", { model });
-    } catch (e) { downloadFailure = { engine: model, message: uiError(e) }; }
-    finally { startingDownloads.delete(model); }
+    } catch (e) {
+      if (!request.stale) downloadFailure = { engine: model, message: repair ? "Repair failed. Try again." : uiError(e) };
+    } finally { fileCommand = undefined; }
     void renderEngineModelState();
   });
   const panel = document.getElementById("panel-settings")!;
-  const speechHint = document.getElementById("engine-hint")!;
   document.addEventListener("visibilitychange", () => { if (panel.isConnected) resumeModelProgress(); });
   for (const name of ["model-download-done", "model-download-error", "model-progress", "model-status"]) {
     void listen<{ model?: string; message?: string; pct?: number }>(name, event => {
@@ -1287,6 +1386,7 @@ function wireSttEngine(): void {
       // Older backends sent untagged events. Always query those.
       // model-status describes the selection itself, including external changes.
       if (name === "model-status" || !model || model === speechDownloadTarget()) {
+        if (model && name === "model-download-done") fileCheck = undefined;
         if (model && name === "model-download-error") {
           downloadFailure = { engine: model, message: event.payload.message || "Download failed." };
         }

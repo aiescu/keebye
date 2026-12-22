@@ -294,6 +294,9 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .engine-row .set-copy, .polish-row .set-copy { flex-basis: 210px; overflow-wrap: anywhere; }
 .engine-row .set-control, .polish-row .set-control { width: min(100%, 252px); margin-left: auto; }
 .engine-row select, .polish-row select { width: 100%; }
+#engine-verify { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); }
+#engine-verify svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+#engine-verify[aria-disabled="true"] { color: var(--muted); cursor: progress; }
 #engine-language-hint { margin: 0; }
 .engine-row:has(+ #canary-options:not([hidden])) #engine-language-hint { display: none; }
 .set-row > p { margin: 0; flex: 1; }
