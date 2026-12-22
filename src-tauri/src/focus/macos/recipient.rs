@@ -72,14 +72,17 @@ fn running(pid: i32) -> Option<Retained<NSRunningApplication>> {
         .filter(|app| !app.isTerminated())
 }
 
-/// The front app can show a control of a helper process in its own window, such
-/// as a web page or the Save panel, and hands the keys on itself. So ask it
-/// before sending them past it. If it hangs, a panel above it still gets them.
+/// macOS lists helper processes too, such as the one that draws a web page or
+/// the Save panel. They have no bundle, or one that is not an app.
 fn is_panel(pid: i32, front: Option<i32>) -> bool {
-    running(pid).is_some()
-        && !front
+    let is_app = running(pid)
+        .and_then(|app| app.bundleURL()?.pathExtension())
+        .is_some_and(|extension| extension.to_string() == "app");
+    inject_plan::is_panel(pid, is_app, || {
+        front
             .filter(|&front| running(front).is_some_and(|app| covers(&app)))
-            .is_some_and(|front| focused(Some(front)) == Focused::In(pid))
+            .map_or(Focused::Unknown, |front| focused(Some(front)))
+    })
 }
 
 /// Who owns the focused control of one app, or of whichever has the keyboard.

@@ -50,9 +50,8 @@ pub struct Recipient {
 }
 
 impl Recipient {
-    /// `is_panel` confirms that a process still runs as an app, and that its
-    /// control is not just part of a window of the front app (a web page, the
-    /// Save panel). Whatever is in doubt goes to the front app.
+    /// `is_panel` says whether the process that has the keyboard is a floating
+    /// panel (see [`is_panel`]). If it is not, the words go to the front app.
     pub fn pin(
         front: Option<i32>,
         focused: Focused,
@@ -108,6 +107,16 @@ fn keyboard_owner(
         }
         _ => front,
     }
+}
+
+/// Whether `pid`, which has the keyboard, is a floating panel above the front
+/// app. Only an app can be one. A helper process draws a web page or the Save
+/// panel in a window of the front app, which hands the keys on itself. An app
+/// can lend it a control in the same way, so `front_says` asks the front app
+/// for its own. No answer does not rule out a panel: above an app that hangs,
+/// it has the keyboard all the same.
+pub fn is_panel(pid: i32, is_app: bool, front_says: impl FnOnce() -> Focused) -> bool {
+    is_app && front_says() != Focused::In(pid)
 }
 
 /// Why an insertion that had started must stop.
@@ -419,6 +428,59 @@ mod tests {
             // No answer in time says nothing about the panel or the app.
             assert!(still(&to, Focused::Silent));
         }
+    }
+
+    const HELPER: i32 = 91;
+
+    #[test]
+    fn a_helper_process_never_gets_the_words_and_never_stops_them() {
+        for front_says in [
+            Focused::In(HELPER),
+            Focused::In(FRONT),
+            Focused::In(PANEL),
+            Focused::Unknown,
+            Focused::Silent,
+        ] {
+            let judge = |pid| is_panel(pid, false, || front_says);
+            let page = Recipient::pin(Some(FRONT), Focused::In(HELPER), KEEBYE, judge);
+            assert_eq!(page.pid(), Some(FRONT), "{front_says:?}");
+            let app = pin(Focused::In(FRONT));
+            for to in [page, app] {
+                let page = || Focused::In(HELPER);
+                let goes_on = to.unchanged(Some(FRONT), ASK_AGAIN, page, judge);
+                assert!(goes_on, "{front_says:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_floating_panel_gets_the_words_even_above_an_app_that_hangs() {
+        let open = || Focused::In(PANEL);
+        for front_says in [
+            Focused::In(FRONT),
+            Focused::In(HELPER),
+            Focused::Unknown,
+            Focused::Silent,
+        ] {
+            let judge = |pid| is_panel(pid, true, || front_says);
+            let panel = Recipient::pin(Some(FRONT), open(), KEEBYE, judge);
+            assert_eq!(panel.pid(), Some(PANEL), "{front_says:?}");
+            assert!(panel.unchanged(Some(FRONT), ASK_AGAIN, open, judge));
+            // It opened after the words had started for the app behind it.
+            let app = pin(Focused::In(FRONT));
+            let goes_on = app.unchanged(Some(FRONT), ASK_AGAIN, open, judge);
+            assert!(!goes_on, "{front_says:?}");
+        }
+        // An app can also lend a control to a window of the front app.
+        let judge = |pid| is_panel(pid, true, || Focused::In(pid));
+        let app = Recipient::pin(Some(FRONT), open(), KEEBYE, judge);
+        assert_eq!(app.pid(), Some(FRONT));
+        assert!(app.unchanged(Some(FRONT), ASK_AGAIN, open, judge));
+    }
+
+    #[test]
+    fn a_helper_process_is_known_without_waiting_for_a_busy_front_app() {
+        assert!(!is_panel(HELPER, false, || panic!("asked for nothing")));
     }
 
     #[test]
