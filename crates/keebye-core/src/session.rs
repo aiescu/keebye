@@ -92,6 +92,21 @@ pub fn engine_failed(error: &anyhow::Error) -> String {
     format!("Couldn't transcribe: {error}")
 }
 
+/// What the user is told when a model could not be downloaded. The error
+/// itself names web addresses and files, so it belongs in the log.
+pub fn download_failed(error: &anyhow::Error) -> &'static str {
+    let disk_full = error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::StorageFull)
+    });
+    if disk_full {
+        "Not enough disk space. Free some space and try again."
+    } else {
+        "The download stopped. Check your internet connection and try again."
+    }
+}
+
 /// One capture; privacy eligibility is snapshotted when the microphone gate opens.
 pub struct CapturedAudio {
     pub samples: Vec<i16>,
@@ -971,6 +986,24 @@ where
 mod tests {
     use super::*;
     use crate::hotkey::Cmd;
+
+    #[test]
+    fn a_failed_download_says_what_to_do_and_never_names_an_address() {
+        let offline = anyhow::anyhow!("error sending request for url (https://models.example/a)")
+            .context("GET https://models.example/a");
+        let text = download_failed(&offline);
+        assert!(text.contains("internet connection"), "{text}");
+        assert!(!text.contains("http") && !text.contains("GET"), "{text}");
+
+        let full = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            .context("write /models/encoder.partial");
+        let text = download_failed(&full);
+        assert!(text.contains("disk space"), "{text}");
+        assert!(
+            !text.contains("internet") && !text.contains("/models"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn captured_duration_includes_actual_preroll_and_overflow_is_not_forgotten() {

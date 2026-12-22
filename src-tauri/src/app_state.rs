@@ -2465,14 +2465,16 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
                 }
                 Err(e) => {
                     if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
-                        // All attempts exhausted: surface the honest final error.
-                        let message = format!("{e:#}");
+                        // All attempts exhausted: the cause goes to the log, and
+                        // the screen says what to do.
+                        eprintln!("keebye: model download failed ({e:#})");
+                        let message = keebye_core::session::download_failed(&e);
                         crate::model_progress::TRACKER.fail(model_name(kind));
                         drop(guard);
                         let _ = app.emit("model-status", model_status());
                         let _ = app.emit(
                             "model-download-error",
-                            ModelStatusPayload::error(model_name(kind), &message),
+                            ModelStatusPayload::error(model_name(kind), message),
                         );
                         return;
                     }
@@ -2682,11 +2684,12 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
                     if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
                         crate::model_progress::TRACKER.fail(LLM_MODEL);
                         drop(guard);
-                        let message = format!("polish model download failed: {e:#}");
+                        eprintln!("keebye: LLM model download failed ({e:#})");
+                        let message = keebye_core::session::download_failed(&e);
                         let _ = app.emit("model-status", model_status());
                         let _ = app.emit(
                             "model-download-error",
-                            ModelStatusPayload::error(LLM_MODEL, &message),
+                            ModelStatusPayload::error(LLM_MODEL, message),
                         );
                         return;
                     }
