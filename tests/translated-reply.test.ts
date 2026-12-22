@@ -214,3 +214,55 @@ it("retries a lost subscription on focus and refreshes missed timeouts", async (
   window.dispatchEvent(new Event("focus")); await settle();
   expect(dialog()).toBeNull();
 });
+
+it("blocks a pending click during foreground revalidation and ignores a released Enter from before blur", async () => {
+  await boot(); await open();
+  const slow = deferred<Review>();
+  const send = el("send");
+  send.focus();
+  send.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  window.dispatchEvent(new Event("blur"));
+  load = () => slow.promise;
+  window.dispatchEvent(new Event("focus"));
+  send.click();
+  expect(resolutions()).toEqual([]);
+  await settle();
+  slow.done(original); await settle();
+  send.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+  expect(resolutions()).toEqual([]);
+  send.click();
+  expect(resolutions()).toEqual([{ action: "send", text: original.text, id: original.id }]);
+});
+
+it("doesn’t open an old editor after another field or window took focus", async () => {
+  await boot();
+  const late = deferred<Review>();
+  load = () => late.promise;
+  el("open").click();
+  document.getElementById("search")!.focus();
+  late.done(original); await settle();
+  expect(dialog()).toBeNull();
+  const later = deferred<Review>();
+  load = () => later.promise;
+  el("open").click();
+  window.dispatchEvent(new Event("blur"));
+  later.done(original); await settle();
+  expect(dialog()).toBeNull();
+});
+
+it("guards the background in older webviews and ignores detached dialog controls", async () => {
+  await boot(); await open();
+  const search = document.getElementById("search")!;
+  const outside = vi.fn();
+  search.addEventListener("click", outside);
+  search.focus(); search.click();
+  expect(document.activeElement).toBe(field());
+  expect(outside).not.toHaveBeenCalled();
+  const dismiss = el("dismiss");
+  el("close").click();
+  dismiss.click();
+  expect(resolutions()).toEqual([]);
+  search.focus(); search.click();
+  expect(document.activeElement).toBe(search);
+  expect(outside).toHaveBeenCalledOnce();
+});

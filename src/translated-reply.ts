@@ -107,11 +107,22 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
     const native = typeof dialog.showModal === "function";
     field.value = text;
 
+    // Older webviews with no modal dialog support may also lack inert.
+    const keepInside = (event: Event) => {
+      if (event.target instanceof Node && dialog.contains(event.target)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.type === "focusin") field.focus();
+    };
     const dispose = () => {
       editor = undefined;
       field.value = "";
       if (native && dialog.open) dialog.close();
-      if (!native) page.inert = false;
+      if (!native) {
+        document.removeEventListener("focusin", keepInside, true);
+        document.removeEventListener("click", keepInside, true);
+        page.inert = false;
+      }
       dialog.remove();
     };
     const close = () => {
@@ -129,7 +140,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
       if (status.textContent !== next) status.textContent = next;
     }
     async function resolve(action: Action): Promise<void> {
-      if (draft !== target || !visible() || checking || target.busy || !dialog.open) return;
+      if (draft !== target || !visible() || checking || target.busy || !dialog.isConnected || (native && !dialog.open)) return;
       if (action === "send" && invalid(field.value)) { validate(); return; }
       target.busy = open.disabled = field.readOnly = true;
       button("send").disabled = button("retry").disabled = button("dismiss").disabled = true;
@@ -147,7 +158,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
         target.busy = open.disabled = field.readOnly = false;
         button("retry").disabled = button("dismiss").disabled = false;
         const message = typeof error === "string" ? error : "Couldn’t update your reply. Try again.";
-        if (dialog.open) validate(message);
+        if (dialog.isConnected) validate(message);
         else reportError(message);
         void refresh();
       }
@@ -155,12 +166,12 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
 
     // Buttons have no implicit form submission. A held Return key must not
     // approve a draft, including when a fresh editor replaces a stale one.
-    let enter: HTMLButtonElement | undefined;
+    let enter: { button: HTMLButtonElement; generation: number } | undefined;
     dialog.addEventListener("keydown", event => {
       if (event.key === "Escape") { event.preventDefault(); close(); return; }
       if (event.key === "Enter" && event.target instanceof HTMLButtonElement) {
         event.preventDefault();
-        enter = event.repeat || event.isComposing ? undefined : event.target;
+        enter = event.repeat || event.isComposing || checking ? undefined : { button: event.target, generation };
       }
       if (!native && event.key === "Tab") {
         const last = button("send").disabled ? button("retry").disabled ? field : button("retry") : button("send");
@@ -173,7 +184,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
       if (event.key !== "Enter") return;
       const pressed = enter;
       enter = undefined;
-      if (pressed && pressed === event.target && pressed === document.activeElement) pressed.click();
+      if (pressed?.generation === generation && pressed.button === event.target && pressed.button === document.activeElement) pressed.button.click();
     });
     dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
     button("close").addEventListener("click", close);
@@ -186,7 +197,10 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
     document.body.append(dialog);
     if (native) dialog.showModal();
     else {
-      page.inert = dialog.open = true;
+      page.inert = true;
+      document.addEventListener("focusin", keepInside, true);
+      document.addEventListener("click", keepInside, true);
+      dialog.setAttribute("open", "");
       dialog.setAttribute("role", "dialog");
       dialog.setAttribute("aria-modal", "true");
       dialog.className = "reply-fallback";
@@ -206,6 +220,10 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
   }
   async function resume(): Promise<void> {
     if (!visible()) { clear(); return; }
+    // A window can regain focus from the same click that activates Send.
+    // Revoke pending gestures immediately, before the first async step.
+    const check = ++generation;
+    checking = true;
     await Promise.all([
       watch("ask-review-changed", () => void refresh()),
       watch<Account>("auth-state-changed", auth => {
@@ -216,8 +234,9 @@ export function wireTranslatedReply(reportError: (message: string) => void): voi
         if (!signedOut) void refresh();
       }),
     ]);
-    if (visible()) await refresh();
+    if (check === generation && visible()) await refresh();
   }
+  window.addEventListener("blur", () => { ++generation; checking = true; });
   window.addEventListener("focus", resume);
   document.addEventListener("visibilitychange", resume);
   window.addEventListener("pagehide", clear);
