@@ -78,13 +78,17 @@
 #task-project-path { margin:0; overflow-wrap:anywhere; }
 .task-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr)); gap:8px; margin:12px 0 10px; }
 .review-setting { display:flex; gap:11px; align-items:flex-start; font-size:14px; cursor:pointer; padding:9px 10px; border:1px solid var(--hairline); border-radius:var(--radius-sm); }
+.task-follow-up { display:grid; align-content:start; gap:5px; cursor:default; }
+.review-choice { display:flex; gap:11px; align-items:flex-start; cursor:pointer; }
+.retry-choice { font-size:12px; line-height:1.45; padding-block:2px; }
+.retry-choice[hidden] { display:none; }
 .review-setting input { margin-top:3px; flex-shrink:0; accent-color:var(--accent); }
 .review-setting .hint { display:block; font-size:12px; font-weight:400; margin:3px 0 0; }
 .review-setting:has(:checked) { border-color:var(--accent); background:var(--accent-soft); }
 .review-setting:has(:focus-visible) { outline:2px solid var(--focus); outline-offset:2px; }
 #task-privacy { margin:10px 0; font-size:12px; }
 .review-state { font-size:12px; color:var(--accent); margin:4px 0 0; }
-.review-state[data-state="unverified"], .review-state[data-state="skipped"] { color:var(--amber); }
+.review-state[data-state="checks_failed"], .review-state[data-state="unverified"], .review-state[data-state="skipped"] { color:var(--amber); }
 @container factory (max-width:485px) {
   .task-card .task-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .fact-project { grid-column:1 / -1; }

@@ -209,10 +209,16 @@
                       <input type="checkbox" id="task-read-only" />
                       <span>Limit to reading<span class="hint">Inspect this project without editing files.</span></span>
                     </label>
-                    <label class="review-setting">
-                      <input type="checkbox" id="task-verify" aria-describedby="task-verify-detail" />
-                      <span><span id="task-verify-title">Add a review</span><span class="hint" id="task-verify-detail"></span></span>
-                    </label>
+                    <div class="review-setting task-follow-up">
+                      <label class="review-choice">
+                        <input type="checkbox" id="task-verify" aria-describedby="task-verify-detail" />
+                        <span><span id="task-verify-title">Add a review</span><span class="hint" id="task-verify-detail"></span></span>
+                      </label>
+                      <label class="review-choice retry-choice" id="task-retry-wrap" hidden>
+                        <input type="checkbox" id="task-retry" aria-describedby="task-verify-detail task-privacy" />
+                        <span>Retry failed checks up to twice</span>
+                      </label>
+                    </div>
                   </div>
                   <p class="hint" id="task-privacy">Your agent may share the task and project context with its provider. Usage limits apply.</p>
                   <div class="row task-actions"><button type="button" id="task-start" class="primary" aria-describedby="task-privacy">Start task</button><button type="button" id="task-discard">Discard</button></div>

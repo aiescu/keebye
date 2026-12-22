@@ -41,7 +41,7 @@ Keebye keeps up to eight unsent drafts in memory for 15 minutes. Turning Factory
 3. Dictate a task or type it and select **Draft task**. For a first run, try “Review the changes to the sign-in form and tell me which cases need tests.” You have room for 4,000 characters.
 4. Check the project **path**. Choose **Browse…** to select a local Git checkout or linked worktree. A folder selected this way is available for this session. If the folder or its Git metadata is replaced, choose it again.
 5. Check the access level. **Read only** asks the agent to inspect the project. **Edit files** permits local changes. You can narrow a proposed edit to a review. Some changes need a second confirmation. Keebye does not offer a permission to publish, push or create a pull request.
-6. If useful, request one more review. Select **Start task**. You can follow activity, respond to a question and stop a running task in **Tasks**. Stopping cannot undo edits the agent already made.
+6. Choose whether to add a review. For an editable task that can run local checks, you can also allow repairs. Select **Start task**. You can follow activity, respond to a question and stop a running task in **Tasks**. Stopping cannot undo edits the agent already made.
 
 If you translate a task into English, check the names, numbers and meaning before you start. Keebye keeps the whole translation and uses the agent you selected in Settings. It can suggest the focused terminal’s verified checkout. Otherwise, choose the project yourself. If the translated task names a different agent, correct the wording or make a new draft with that agent selected.
 
@@ -49,7 +49,11 @@ If you translate a task into English, check the names, numbers and meaning befor
 
 ### What the extra review means
 
-The agent is asked to implement the requested change, check it, and fix relevant failures within its permissions. A separate review can resume the same session once for up to ten minutes. It keeps the same project, agent and access. **Settings → Review each coding task** preselects the option on future drafts. You can change it on each draft.
+The agent receives your request and instructions to check its work and address failures within its permissions. An optional review resumes the same session with the same project, agent and access. **Settings → Review each coding task** preselects one extra review. You can opt out on any draft.
+
+For an editable Codex task, select a project and turn on review to see **Retry failed checks up to twice**. Each task starts with retries off. If the review runs a recognized local check that fails with actionable diagnostics, Keebye can ask the same session to fix the failure and rerun that check. The review and both repairs share **10 minutes total**, in addition to the initial task. Every turn can use provider credits.
+
+Keebye stops requesting repairs when the check passes, the agent needs input, access changes or a run is incomplete. A missing tool, a skipped suite or a failure message without a recorded local check cannot trigger a repair. Replying to a question does not start another review cycle.
 
 | Agent | Access during the run |
 | --- | --- |

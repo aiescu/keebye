@@ -67,7 +67,7 @@ export interface Job {
   project: string;
   task: string;
   state: JobState;
-  verification?: "pending" | "running" | "reported_pass" | "unverified" | "skipped" | null;
+  verification?: "pending" | "running" | "reported_pass" | "checks_failed" | "unverified" | "skipped" | null;
   question: string | null;
   summary: string | null;
   updated_at: string;
@@ -84,6 +84,7 @@ const VERIFICATION = {
   pending: "Review queued",
   running: "Review in progress",
   reported_pass: "Agent reported passing checks",
+  checks_failed: "A local check still failed",
   unverified: "Checks unverified",
   skipped: "Review skipped",
 } as const;
@@ -263,8 +264,10 @@ export function createTasks(apply: Apply) {
     projectChosen: boolean;
     readOnly: boolean;
     verify: boolean;
+    /** Permission for extra repair turns is bound to this draft and project only. */
+    retryProject: string | null;
   }
-  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, verify: settings?.task_review_by_default === true });
+  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, retryProject: null, verify: settings?.task_review_by_default === true });
   let card = emptyCard();
   let cardGeneration = 0;
   type Tone = "ok" | "error" | "warn" | "";
@@ -367,13 +370,21 @@ export function createTasks(apply: Apply) {
     const verify = el<HTMLInputElement>("task-verify");
     verify.checked = card.verify;
     verify.disabled = phase !== "ready";
-    const claude = agent.textContent === "Claude Code";
-    el("task-verify-title").textContent = level === "read" ? "Review the findings once more" : "Review and fix once more";
-    el("task-verify-detail").textContent = claude
+    const select = el<HTMLSelectElement>("task-project");
+    const retry = el<HTMLInputElement>("task-retry");
+    const canRetry = card.verify && level !== null && level !== "read"
+      && draft?.specialist?.toLowerCase() === "codex" && Boolean(select.value);
+    if (!canRetry || select.value !== card.retryProject) card.retryProject = null;
+    el("task-retry-wrap").hidden = !canRetry;
+    retry.checked = card.retryProject !== null;
+    retry.disabled = !canRetry || phase !== "ready" || !!picking;
+    el("task-verify-title").textContent = level === "read" ? "Review the findings once more"
+      : retry.checked ? "Review and fix" : "Review and fix once more";
+    el("task-verify-detail").textContent = agent.textContent === "Claude Code"
       ? "One extra turn, up to 10 minutes. Claude Code can inspect files but can’t run shell tests."
+      : retry.checked ? "Up to 3 extra turns, 10 minutes total."
       : "One extra turn, up to 10 minutes. Same project, agent and permissions.";
 
-    const select = el<HTMLSelectElement>("task-project");
     select.disabled = phase === "starting" || !!picking;
     const browse = el<HTMLButtonElement>("task-browse");
     browse.disabled = phase !== "ready" || !drafting() || !!picking;
@@ -597,6 +608,7 @@ export function createTasks(apply: Apply) {
       ...(card.armed && { confirmed: true }),
       ...(level === "read" && draft.autonomy !== "read" && { autonomy: "read" }),
       ...(card.verify && { verify: true }),
+      ...(card.retryProject === select.value && { retryFailedChecks: true }),
       ...(revised && { task: text }),
     };
     try {
@@ -1277,6 +1289,11 @@ export function createTasks(apply: Apply) {
     });
     el("task-read-only").addEventListener("change", () => {
       card.readOnly = el<HTMLInputElement>("task-read-only").checked;
+      updateReview();
+    });
+    el("task-retry").addEventListener("change", () => {
+      card.retryProject = el<HTMLInputElement>("task-retry").checked
+        ? el<HTMLSelectElement>("task-project").value : null;
       updateReview();
     });
     el("task-verify").addEventListener("change", () => {

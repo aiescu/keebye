@@ -349,11 +349,11 @@ test("extra review is reported separately from completion or an unverified pass"
   replies.tasks_list = () => [
     job("1", "running", { verification: "pending" }), job("2", "running", { verification: "running" }),
     job("3", "done", { verification: "reported_pass" }), job("4", "done", { verification: "unverified" }),
-    job("5", "cancelled", { verification: "skipped" }), job("6", "done"),
+    job("5", "cancelled", { verification: "skipped" }), job("6", "done"), job("7", "done", { verification: "checks_failed" }),
   ];
   await boot();
   expect([...el("tasks-list").querySelectorAll(".review-state")].map(node => node.textContent)).toEqual([
-    "Review queued", "Review in progress", "Agent reported passing checks", "Checks unverified", "Review skipped",
+    "Review queued", "Review in progress", "Agent reported passing checks", "Checks unverified", "Review skipped", "A local check still failed",
   ]);
 });
 
@@ -1161,4 +1161,52 @@ test("a Free account's refusal reads as the Pro upsell, not an error", async () 
   expect(el("task-status").textContent).toBe("Coding tasks require Keebye Pro.");
   expect(el("task-status").dataset.tone).toBe("warn");
   expect(el("factory-locked").hidden).toBe(false);
+});
+
+test("retries require one more explicit choice for this edit and re-arm Start", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit", specialist: "Codex" });
+  await boot({ task_autonomy_cap: "read", task_review_by_default: true });
+  await composeFromInput();
+  expect(el("task-retry-wrap").hidden).toBe(false);
+  expect(el("task-retry").checked).toBe(false);
+  el("task-start").click();
+  expect(el("task-start").dataset.confirm).toBe("true");
+  el("task-retry").click();
+  expect(el("task-start").dataset.confirm).toBe("false");
+  expect(el("task-verify-detail").textContent).toMatch(/10 minutes total/);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toHaveLength(0);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye", confirmed: true, verify: true, retryFailedChecks: true }]);
+  await composeFromInput("second");
+  expect(el("task-retry").checked).toBe(false);
+});
+
+test("changes to access, project or review clear permission for another repair", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit", specialist: "codex" });
+  await boot({ task_autonomy_cap: "edit" }); await composeFromInput();
+  expect(el("task-retry-wrap").hidden).toBe(true);
+  el("task-verify").click();
+  expect(el("task-retry-wrap").hidden).toBe(false);
+  for (const id of ["task-read-only", "task-verify"]) {
+    el("task-retry").click();
+    expect(el("task-retry").checked).toBe(true);
+    el(id).click();
+    expect(el("task-retry-wrap").hidden).toBe(true);
+    el(id).click();
+    expect(el("task-retry").checked).toBe(false);
+  }
+  el("task-retry").click();
+  el("task-project").value = "p-site";
+  el("task-project").dispatchEvent(new Event("change"));
+  expect(el("task-retry").checked).toBe(false);
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-site", verify: true }]);
+});
+
+test.each(["Claude Code", "unrecognized"])("no retry permission appears for %s", async specialist => {
+  replies.tasks_compose = () => draft({ autonomy: "edit", specialist });
+  await boot({ task_review_by_default: true }); await composeFromInput();
+  expect(el("task-retry-wrap").hidden).toBe(true);
+  expect(el("task-retry").disabled).toBe(true);
 });
