@@ -5,7 +5,7 @@
   pointer-events: none; user-select: none; vertical-align: middle;
 }
 .app-icon { object-fit: contain; }
-.meta .app .app-icon { margin-right: 4px; width: 16px; height: 16px; vertical-align: -4px; }
+.perapp .app-icon, .meta .app .app-icon { margin-right: 4px; width: 16px; height: 16px; vertical-align: -4px; }
 .glyph {
   background-color: currentColor;
   -webkit-mask: var(--symbol) center / contain no-repeat;

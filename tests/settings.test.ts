@@ -1584,3 +1584,11 @@ test("a refused snippet is explained once, beside the form", async () => {
   expect(el("#snippet-status").textContent).toContain("spoken phrase");
   expect(document.querySelector(".statusbar")!.textContent).not.toContain("spoken phrase");
 });
+
+test("per-app cleanup names the app and keeps its id in the tooltip", async () => {
+  backend.per_app_enhancement = { "com.tinyspeck.slackmacgap": true };
+  change("#history-enabled", false); await settle();
+  expect(el("#perapp-list li").textContent).toContain("Slack");
+  expect(el("#perapp-list li").textContent).not.toContain("com.tinyspeck");
+  expect(el("#perapp-list [title]").title).toBe("com.tinyspeck.slackmacgap");
+});

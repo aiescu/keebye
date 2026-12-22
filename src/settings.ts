@@ -15,6 +15,8 @@ import { LANGUAGES, speechLanguage } from "./onboarding-data";
 import { isCanary, type CanaryEngine } from "./canary";
 import { canTranslate, sameSpeechSelection, selectSpeechEngine } from "./speech-language";
 import { AGENT_NAMES, agentName } from "./targets";
+import { appLabel } from "./app-icons";
+import { appName } from "./app-name";
 import { uiError } from "./ui-error";
 // Settings window controller. Every control saves immediately: the change is
 // applied to a freshly-read copy of the settings and persisted via
@@ -928,11 +930,13 @@ function renderPerApp(): void {
       const value = cb.checked;
       void apply((s) => (s.per_app_enhancement[bundle] = value));
     });
-    label.append(cb, document.createTextNode(` ${bundle}`));
+    const app = appLabel(appName(bundle));
+    app.title = bundle;
+    label.append(cb, app);
     const rm = document.createElement("button");
     rm.type = "button";
     rm.textContent = "Remove";
-    rm.setAttribute("aria-label", `Remove override for ${bundle}`);
+    rm.setAttribute("aria-label", `Remove override for ${appName(bundle)}`);
     rm.addEventListener("click", event => {
       if (event.detail > 1) return;
       void apply((s) => delete s.per_app_enhancement[bundle]);
