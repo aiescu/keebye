@@ -93,12 +93,17 @@ $weights = Join-Path $env:RUNNER_TEMP "keebye-speech-$env:GITHUB_RUN_ATTEMPT"
 $env:KEEBYE_MODEL_DIR = Join-Path $weights 'parakeet'
 $env:KEEBYE_DECEMBER_DIR = Join-Path $weights 'december'
 $env:KEEBYE_CANARY_DIR = Join-Path $weights 'canary'
+$env:KEEBYE_CANARY_DECEMBER_DIR = Join-Path $weights 'canary_202612'
 $probe = Join-Path $binary.DirectoryName 'speech-fixture.exe'
 Copy-Item -LiteralPath $tests[0].FullName -Destination $probe -ErrorAction Stop
 Push-Location -LiteralPath $binary.DirectoryName
 try {
-  & $probe --ignored --test-threads=1
+  $speech = & $probe --ignored --test-threads=1
+  $speech | Write-Output
   if ($LASTEXITCODE -ne 0) { throw "Speech test failed with the extracted $BuildProfile runtime." }
+  if (-not ($speech -match 'test result: ok\. 4 passed')) {
+    throw "Expected all four models with the extracted $BuildProfile runtime."
+  }
 } finally {
   Pop-Location
   Remove-Item -LiteralPath $probe

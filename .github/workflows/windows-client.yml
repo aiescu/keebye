@@ -78,6 +78,7 @@ jobs:
             'diagnostic_audio_uses_only_the_active_profile_or_an_explicit_destination',
             'review_deadline_bounds_a_helper_holding_only_stderr',
             'cancel_after_cli_exit_interrupts_a_helper_holding_only_stderr',
+            'dropping_supervisor_terminates_the_stdout_holder',
             'job_owns_helper_started_before_stdin_even_after_wrapper_exit',
             'denied_job_assignment_reaps_wrapper_without_running_it',
             'unexpected_suspend_count_reaps_wrapper_without_running_it',
@@ -107,17 +108,18 @@ jobs:
         run: |
           $env:KEEBYE_WIN32_FIXTURE = 'ephemeral'
           cargo test --locked -p keebye --lib win32_factory_ci -- --ignored --test-threads=1 --nocapture
-      - name: Check both Parakeet models, Romanian speech and Canary translation on Windows CPU
+      - name: Check both Parakeet and both Canary models on Windows CPU
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $env:KEEBYE_FRESH_DIR = Join-Path $env:RUNNER_TEMP "keebye-speech-$env:GITHUB_RUN_ATTEMPT"
-          $env:KEEBYE_CHECK_MODELS = "parakeet,december,canary"
+          $env:KEEBYE_CHECK_MODELS = "parakeet,december,canary,canary_202612"
           cargo test --locked -p keebye --test model_download_live -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:KEEBYE_MODEL_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'parakeet'
           $env:KEEBYE_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'december'
           $env:KEEBYE_CANARY_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary'
+          $env:KEEBYE_CANARY_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary_202612'
           # Compare the same two int8 exports on the runner CPU before the
           # independent cold loads. Record the instruction sets for each run.
           $log = cargo test --locked -p keebye --lib check_x64_quantized_speech -- --ignored --test-threads=1 --nocapture
@@ -126,19 +128,23 @@ jobs:
           if (-not ($log -match 'test result: ok\. 1 passed')) {
             throw "Expected a native x64 precision check."
           }
-          # The pinned decoder must use the optimized route and preserve text
+          # Check the optimized decoder and the newer native cache layout
           # while switching language and translation direction in one process.
-          $log = cargo test --locked -p keebye --lib cached_decoder_matches_original_after_language_and_direction_changes -- --ignored --test-threads=1 --nocapture
+          $log = cargo test --locked -p keebye --lib decoder_matches_original_after_language_and_direction_changes -- --ignored --test-threads=1 --nocapture
           $log | Write-Output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not ($log -match 'test result: ok\. 1 passed')) {
-            throw "Expected one Canary decoder equivalence test."
+          if (-not ($log -match 'test result: ok\. 2 passed')) {
+            throw "Expected both Canary decoder equivalence tests."
           }
-          # Re-open both engines in a new process to cover cold-load variance.
+          # Re-open all four models in a new process to cover cold-load variance.
           foreach ($trial in 1..2) {
             Write-Host "Local model test pass $trial"
-            cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1 --nocapture
+            $log = cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1 --nocapture
+            $log | Write-Output
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not ($log -match 'test result: ok\. 4 passed')) {
+              throw "Expected two Parakeet and two Canary speech tests."
+            }
           }
       - name: Verify the native model runtime selection
         if: ${{ !cancelled() }}
