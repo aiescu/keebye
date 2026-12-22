@@ -377,7 +377,10 @@ fn listed(words: &str, word: &str) -> bool {
 /// Whether the output lost more than a cleanup may drop. `gained` are the
 /// positions of the words in `kept` that were never spoken.
 fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &str) -> bool {
-    let end = said.iter().rposition(|w| !is_symbol_now(w, output));
+    // "That's the point" ends with the word, not with a spoken full stop.
+    let end = said
+        .iter()
+        .rposition(|w| !is_symbol_now(w, output) || kept.last() == Some(w));
     let said = &said[..end.map_or(0, |end| end + 1)];
     let openers = said.iter().take_while(|w| listed(OPENERS, w)).count();
     let spoken = said.len() - openers;
@@ -2111,6 +2114,10 @@ mod tests {
                 "hi anna comma new line thanks for the report period new line best comma new line dan",
                 "Hi Anna,\nThanks for the report.\nBest,\nDan",
             ),
+            // The last word only looks like spoken punctuation.
+            ("yeah i think that's the point", "I think that's the point."),
+            ("so what's your question", "What's your question?"),
+            ("bueno ese es el punto period", "Ese es el punto."),
             // Long sentences that are broken up.
             (
                 "so we meet at my place at nine and then we drive to the lake and tom brings his \
