@@ -602,3 +602,14 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
     .ob-stage { padding-block: 6px; }
   }
 }
+/* Windows contrast themes: see the end of settings.css. */
+@media (forced-colors: active) {
+  .ob-chip[aria-pressed="true"], .ob-mode input:checked + span { outline: 3px solid Highlight; outline-offset: -2px; }
+  .ob-chip[aria-pressed="true"]:focus-visible, .ob-mode input:checked:focus-visible + span { outline: 7px double Highlight; }
+  .ob-search:focus-within { outline: 2px solid Highlight; }
+  .ob-switch span::after { background: CanvasText; }
+  .ob-switch input:checked + span { background: Highlight; }
+  .ob-switch input:checked + span::after { background: HighlightText; }
+  select:not([multiple]):not([size]) { appearance: auto; }
+  .ob-dots li, .dl-bar, .dl-bar span { forced-color-adjust: none; }
+}

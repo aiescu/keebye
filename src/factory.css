@@ -146,3 +146,8 @@
 @keyframes draft-enter { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:none; } }
 @keyframes draft-breathe { to { opacity:.72; } }
 @media (prefers-reduced-motion:reduce) { .destination-card { transition:none; } }
+/* Windows contrast themes: see the end of settings.css. */
+@media (forced-colors: active) {
+  .draft-modes input:checked + span { outline:3px solid Highlight; outline-offset:-2px; }
+  .draft-modes input:checked:focus-visible + span { outline:7px double Highlight; }
+}

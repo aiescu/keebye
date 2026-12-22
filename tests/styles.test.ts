@@ -66,3 +66,19 @@ test("the reason a snippet was refused stops above the save message", () => {
   expect(px(bar, "bottom")).toBeGreaterThan(0);
   expect(px(rule(css, "#snippet-status {"), "scroll-margin-bottom")).toBeGreaterThan(px(bar, "bottom") + 40);
 });
+test("a Windows contrast theme keeps the icons, the switches and what is chosen", () => {
+  const contrast = (file: string) => read(file).split("@media (forced-colors: active) {")[1] ?? "";
+  expect(rule(contrast("icons.css"), ".glyph {")).toContain("background-color: CanvasText");
+  expect(rule(contrast("settings.css"), "input.switch::after {")).toContain("background: CanvasText");
+  expect(rule(contrast("onboarding.css"), ".ob-switch span::after {")).toContain("background: CanvasText");
+  const chosen = {
+    "settings.css": ['[aria-selected="true"]', '[aria-current="true"]', '[aria-pressed="true"]', "#hotkey-group label:has(:checked)"],
+    "factory.css": [".draft-modes input:checked + span"],
+    "onboarding.css": ['.ob-chip[aria-pressed="true"]', ".ob-mode input:checked + span"],
+  };
+  for (const [file, names] of Object.entries(chosen)) {
+    for (const name of names) expect(rule(contrast(file), name), name).toContain("solid Highlight");
+    // The keyboard is often on the chosen item. Its frame has to look different there.
+    expect(rule(contrast(file), ":focus-visible"), file).toContain("double Highlight");
+  }
+});
