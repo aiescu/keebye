@@ -443,10 +443,13 @@ impl Live {
     pub fn input(&self, keys: String) -> Result<(), &'static str> {
         let mut state = self.state();
         let program = state.program()?.clone();
-        // A key that answers a question needs no Return. As a draft it would
-        // hold Keebye back for good.
+        // A key that answers a menu needs no Return. As a draft it would hold
+        // Keebye back for good. An answer in the input line is a draft like any
+        // other: the agent can also ask in plain words.
+        let agent = self.about.agent;
         let answers = state.phase() == Phase::NeedsYou
-            || !state.typing.drafting() && state.asks(self.about.agent, &Moment::now());
+            && !takes_prompt(agent, &state.screen.text())
+            || !state.typing.drafting() && state.asks(agent, &Moment::now());
         if !answers {
             state.typing.keys(&keys);
         }

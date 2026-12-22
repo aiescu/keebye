@@ -1032,3 +1032,93 @@ fn escape_in_an_empty_line_does_not_end_the_repeat() {
     desk.look_at(MIDNIGHT + 1, 1);
     desk.wait_for(&id, MIDNIGHT + 20, "sent:again.");
 }
+
+/// An agent that asks `$SAYS` in plain words, or says it, above its input line.
+/// A long line wraps and pushes the rest up, as in a small pane. It knows the
+/// keys that delete a word, bring back the last prompt or start a new line.
+const PANE: &str = r#"stty raw -echo; exec perl -e '$|=1; $n = 0;
+sub draw {
+    @rows = ("❯ start", split(/\|/, $ENV{SAYS}), "────────");
+    $left = $text; @in = ();
+    while (length($left) > 44) { push @in, substr($left, 0, 44, ""); }
+    push @in, $left;
+    push @rows, "❯ " . shift(@in); push @rows, "  $_" for @in;
+    push @rows, "────────", "  ? for shortcuts";
+    splice(@rows, 0, @rows - 14) if @rows > 14;
+    print "\e[?2004h\e[2J\e[H" . join("\r\n", @rows) . "\r\ndrawn$n."; $n++;
+}
+draw();
+while (sysread(STDIN, $key, 4096)) {
+    $key =~ s/\e\[20[01]~//g;
+    if ($key eq "\e\x7f" || $key eq "\x17") { $text =~ s/\s*\S+\s*$//; draw(); next; }
+    if ($key eq "\e[A") { $text = "fix the login"; draw(); next; }
+    if ($key eq "\n" || $key eq "\r" && $text =~ s/\\$//) { $text .= " / "; draw(); next; }
+    $sent = $key =~ s/\r$//;
+    $text .= $key;
+    if ($sent) {
+        print "\e[2J\e[HSENT[$text]\r\n✻ Working (esc to interrupt)";
+        select(undef, undef, undef, 0.3); $text = "";
+    }
+    draw();
+}'"#;
+
+const WHICH_ONE: &str = "● Both ways work. Which database should I use?|  - Postgres needs a server.|  - SQLite is one file.|  The rest stays as it is.";
+impl Desk {
+    /// The agent got a prompt, worked on it and says `says` now.
+    fn after_work(&self, says: &str, plan: Plan) -> String {
+        let code = format!("export SAYS=\"{says}\"; {PANE}");
+        let id = self.open(Agent::Claude, &code, None).unwrap();
+        self.live(&id).want_size(pty::size(48, 15));
+        self.live(&id).set_plan(plan);
+        self.until_text(&id, "drawn0.");
+        self.look_at(MIDNIGHT, 1);
+        self.live(&id).input("start\r".into()).unwrap();
+        self.until_seen(&id, MIDNIGHT, "drawn1.");
+        self.look_at(MIDNIGHT + 20, 20);
+        id
+    }
+
+    /// What was sent after the first prompt.
+    fn sent(&self, id: &str) -> Vec<String> {
+        let text = self.text(id);
+        let sent = text.split("SENT[").skip(2);
+        sent.filter_map(|after| Some(after.split(']').next()?.to_owned()))
+            .collect()
+    }
+}
+
+fn repeating(prompt: &str) -> Plan {
+    Plan {
+        keep_going: false,
+        repeat: Some(Repeat {
+            prompt: prompt.into(),
+            times: 5,
+        }),
+    }
+}
+
+#[test]
+fn a_half_written_answer_is_never_sent_with_a_prompt() {
+    let desk = Desk::new();
+    let id = desk.after_work(WHICH_ONE, repeating("again"));
+    assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+    // Long enough to push the question off the screen.
+    let drawn = desk.text(&id).matches("drawn").count();
+    let answer = "Use Postgres because we already run one for the other service, ".repeat(6);
+    desk.live(&id).insert(&answer).unwrap();
+    desk.until("answer", &id, |desk| {
+        desk.text(&id).matches("drawn").count() > drawn
+    });
+    for later in (40..300).step_by(20) {
+        desk.look_at(MIDNIGHT + later, 600);
+    }
+    let delivery = desk.terminals.send(std::slice::from_ref(&id), "common");
+    assert_eq!(delivery.skipped, std::slice::from_ref(&id));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(desk.sent(&id), Vec::<String>::new());
+    // The person sends it, and the repeat goes on.
+    desk.live(&id).input("\r".into()).unwrap();
+    desk.until("the answer to be sent", &id, |desk| {
+        desk.sent(&id).len() == 1
+    });
+}
