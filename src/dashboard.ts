@@ -642,6 +642,8 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   };
   renderCollapse();
   window.addEventListener("resize", () => renderCollapse());
+  // WebKit can run this file before the style sheet is there. The marker is measured again once it is.
+  window.addEventListener("load", () => renderCollapse());
   toggle.addEventListener("click", () => {
     collapsed = !collapsed;
     renderCollapse(true);

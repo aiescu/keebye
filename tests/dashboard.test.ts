@@ -58,6 +58,16 @@ test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
   expect(el('sidebar-toggle').getAttribute('aria-label')).toBe('Expand sidebar');
   el('sidebar-toggle').click();expect(document.body.dataset.collapsed).toBe('false');
 });
+test('the marker of the open page is measured again once the styles are there', async()=>{
+  let top=53,height=18;
+  vi.spyOn(HTMLElement.prototype,'offsetTop','get').mockImplementation(()=>top);
+  vi.spyOn(HTMLElement.prototype,'offsetHeight','get').mockImplementation(()=>height);
+  await boot();
+  const marker=()=>['--indicator-y','--indicator-h'].map(name=>document.querySelector<HTMLElement>('.tabs')!.style.getPropertyValue(name));
+  expect(marker()).toEqual(['53px','18px']);
+  top=0;height=38;window.dispatchEvent(new Event('load'));
+  expect(marker()).toEqual(['0px','38px']);
+});
 test('without the names in the sidebar the hover text says which page it is', async()=>{
   await boot();
   expect(el('tab-insights').dataset.hover).toBe('Your words, pace and streak from the last 30 days');
