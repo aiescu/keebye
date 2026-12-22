@@ -223,6 +223,8 @@ test('History says why it cannot be opened for as long as that lasts', async () 
   const empty = document.querySelector<HTMLElement>('#empty')!;
   await vi.waitFor(() => expect(empty.hidden).toBe(false));
   expect(empty.textContent).toBe(problem);
+  // Trying again cannot help before Keebye restarts.
+  expect(document.querySelector<HTMLElement>('#retry')!.hidden).toBe(true);
   // Nothing can be deleted, so nothing may report "History cleared".
   expect(document.querySelector<HTMLButtonElement>('#clear')!.disabled).toBe(true);
   const search = document.querySelector<HTMLInputElement>('#search')!;
@@ -252,7 +254,46 @@ test('one failed read of a working history keeps the dictations on screen', asyn
   await vi.waitFor(() => expect(document.querySelector('#status')?.textContent).toBe('Could not load history: disk I/O error'));
   expect(list.textContent).toContain('Recent note');
   expect(document.querySelector<HTMLElement>('#empty')!.hidden).toBe(true);
+  expect(document.querySelector<HTMLElement>('#retry')!.hidden).toBe(true);
   expect(document.querySelector<HTMLButtonElement>('#clear')!.disabled).toBe(false);
+});
+
+test('a history that cannot be read says so until trying again works', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  let failed = true;
+  invoke.mockReset().mockImplementation(async (command: string) => {
+    if (command === 'history_stats') return { available: true, problem: null };
+    if (failed) throw 'disk I/O error';
+    return longHistory(3);
+  });
+  vi.useFakeTimers();
+  try {
+    await import('../src/history');
+    const empty = document.querySelector<HTMLElement>('#empty')!;
+    const retry = document.querySelector<HTMLButtonElement>('#retry')!;
+    const said = 'Could not load your dictations. If this keeps happening, restart Keebye.';
+    await vi.advanceTimersByTimeAsync(5000);
+    expect([empty.hidden, empty.textContent, retry.hidden]).toEqual([false, said, false]);
+    expect(document.querySelector('#status')!.textContent).toBe('');
+    retry.focus();
+    retry.click();
+    await vi.advanceTimersByTimeAsync(5000);
+    // The sentence has not changed. The reason shows that it was tried, for long enough to read it.
+    expect(document.querySelector('#status')!.textContent).toBe('Could not load history: disk I/O error');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(document.querySelector('#status')!.textContent).toBe('');
+    expect([empty.hidden, empty.textContent, retry.hidden]).toEqual([false, said, false]);
+    failed = false;
+    retry.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(texts()).toHaveLength(3);
+    expect([empty.hidden, retry.hidden]).toEqual([true, true]);
+    // The button is gone, so the keyboard goes on in the list.
+    expect(document.activeElement?.closest('li')).toBe(document.querySelector('#list li'));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 interface Row { id: number; created_at: number; text: string; engine: string }

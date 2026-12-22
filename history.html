@@ -20,10 +20,13 @@
         Keebye saves text on this device for 30 days and discards the audio. You can turn history off in Settings.
       </p>
       <ul id="list" class="cards"></ul>
-      <p id="empty" class="empty" hidden>No saved dictations yet. Your next dictation will appear here when history is enabled.</p>
+      <div aria-live="polite">
+        <p id="empty" class="empty" hidden>No saved dictations yet. Your next dictation will appear here when history is enabled.</p>
+      </div>
       <div class="end">
         <p id="note" aria-live="polite"></p>
         <button id="older" type="button" hidden>Show older</button>
+        <button id="retry" type="button" hidden>Try again</button>
       </div>
       <div id="status" class="status" aria-live="polite"></div>
     </main>

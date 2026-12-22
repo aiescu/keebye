@@ -28,7 +28,7 @@ body { min-height: 100vh; background: var(--haze), var(--bg); background-attachm
 .end { text-align: center; }
 #note { margin: 0; color: var(--muted); font-size: 13px; }
 #note:not(:empty), #older { margin-top: 16px; }
-#older { min-width: 108px; min-height: 30px; padding: 3px 14px; border-radius: 999px; font-size: 12.5px; }
+.end button { min-width: 108px; min-height: 30px; padding: 3px 14px; border-radius: 999px; font-size: 12.5px; }
 #older[aria-disabled="true"] { color: var(--muted); cursor: progress; }
 .empty { margin: 12vh auto 28px; max-width: 38ch; color: var(--muted); text-align: center; text-wrap: balance; }
 .empty.problem { max-width: 56ch; color: var(--ink); overflow-wrap: anywhere; }

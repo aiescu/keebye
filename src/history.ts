@@ -33,6 +33,7 @@ const barEl = document.querySelector<HTMLElement>(".bar")!;
 const listEl = document.getElementById("list") as HTMLUListElement;
 const noteEl = document.getElementById("note") as HTMLElement;
 const olderEl = document.getElementById("older") as HTMLButtonElement;
+const retryEl = document.getElementById("retry") as HTMLButtonElement;
 const emptyEl = document.getElementById("empty") as HTMLElement;
 const searchEl = document.getElementById("search") as HTMLInputElement;
 const emptyHistory = emptyEl.textContent;
@@ -44,7 +45,8 @@ function flash(text: string, error = false): void {
   statusEl.textContent = text;
   statusEl.dataset.tone = error ? "error" : "ok";
   if (statusTimer !== undefined) clearTimeout(statusTimer);
-  statusTimer = window.setTimeout(() => (statusEl.textContent = ""), 1600);
+  // An error says what to do about it, which takes longer to read than "Copied".
+  statusTimer = window.setTimeout(() => (statusEl.textContent = ""), error ? 6000 : 1600);
 }
 
 const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -171,6 +173,7 @@ function renderEnd(more: boolean, note = ""): void {
   olderEl.hidden = !more;
   olderEl.textContent = "Show older";
   olderEl.removeAttribute("aria-disabled");
+  retryEl.hidden = true;
   noteEl.textContent = note;
 }
 
@@ -212,7 +215,7 @@ async function refresh(older = false): Promise<void> {
     const canEdit = await sessionReady;
     if (request !== generation) return;
     emptyEl.textContent = q ? "No matching dictations. Try a different word or phrase." : emptyHistory;
-    const asked = document.activeElement === olderEl;
+    const pressed = [olderEl, retryEl].find(button => button === document.activeElement);
     const loading = olderEl.hasAttribute("aria-disabled");
     const had = shown.length;
     const items = [...found.values()];
@@ -224,8 +227,9 @@ async function refresh(older = false): Promise<void> {
     renderEnd(more, q && items.length >= SEARCH_LIMIT
       ? `Only the newest ${SEARCH_LIMIT} matches are shown. Use a longer phrase to find older ones.` : "");
     // The button that was pressed has moved down or gone, so the keyboard goes on at the first row that was added.
-    if (asked && (olderEl.hidden || loading)) {
-      (listEl.children[had] ?? listEl.lastElementChild)?.querySelector("button")?.focus({ preventScroll: true });
+    if (pressed && (pressed.hidden || loading)) {
+      const row = listEl.children[had] ?? listEl.lastElementChild;
+      (row?.querySelector("button") ?? searchEl).focus({ preventScroll: true });
     }
   } catch (e) {
     const problem = await historyProblem();
@@ -240,14 +244,22 @@ async function refresh(older = false): Promise<void> {
       renderEnd(false);
       return;
     }
-    renderEnd(!olderEl.hidden, older ? "Could not load older dictations. Try again." : noteEl.textContent ?? "");
-    if (!older) flash(`Could not load history: ${e}`, true);
+    // The sentence below stays the same when trying again fails too, so say that it was tried.
+    if (!older && (shown.length || !retryEl.hidden)) flash(`Could not load history: ${e}`, true);
+    if (shown.length) {
+      renderEnd(!olderEl.hidden, older ? "Could not load older dictations. Try again." : noteEl.textContent ?? "");
+      return;
+    }
+    // There are no rows to look at, so this stays until a load works.
+    emptyEl.textContent = "Could not load your dictations. If this keeps happening, restart Keebye.";
+    emptyEl.hidden = false;
+    retryEl.hidden = false;
   }
 }
 
 // A held key must not press the button the focus moves to.
-listEl.addEventListener("keydown", preventHeldActivation);
-olderEl.addEventListener("keydown", preventHeldActivation);
+for (const el of [listEl, olderEl, retryEl] as HTMLElement[]) el.addEventListener("keydown", preventHeldActivation);
+retryEl.addEventListener("click", () => void refresh());
 olderEl.addEventListener("click", () => {
   // It keeps the focus while it loads, so it is not really disabled.
   if (olderEl.getAttribute("aria-disabled") === "true") return;
