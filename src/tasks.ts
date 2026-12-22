@@ -71,6 +71,8 @@ export interface Job {
   state: JobState;
   autonomy?: Autonomy | null;
   verification?: "pending" | "running" | "reported_pass" | "checks_failed" | "unverified" | "unfinished" | "skipped" | null;
+  /** The account's usage limit holds the task up. `retry_at`: when Keebye continues by itself. */
+  limit?: { resets_at: string | null; retry_at: string | null } | null;
   question: string | null;
   summary: string | null;
   updated_at: string;
@@ -156,6 +158,19 @@ export function relativeTime(iso: string, now = Date.now()): string {
   if (days === 1) return "Yesterday";
   if (days < 7) return `${days} days ago`;
   return new Date(then).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+/** When a limit resets: the time, and the day too when it is a day or more away. */
+export function resetTime(iso: string, now = Date.now()): string {
+  const at = Date.parse(iso);
+  const day = at - now >= 86_400_000 ? { weekday: "short", month: "short", day: "numeric" } as const : {};
+  return new Date(at).toLocaleString(undefined, { ...day, hour: "numeric", minute: "2-digit" });
+}
+
+/** The sentence after "Codex reached its usage limit." */
+function resetNote(iso: string, now = Date.now()): string {
+  if (Date.parse(iso) <= now) return "The limit has reset.";
+  return `The limit resets ${Date.parse(iso) - now >= 86_400_000 ? "on" : "at"} ${resetTime(iso, now)}.`;
 }
 
 const sameEasy = (a: EasyTask, b: EasyTask): boolean =>
@@ -1163,10 +1178,23 @@ export function createTasks(apply: Apply) {
       box.append(line);
       row.append(box);
     }
-    if ((state === "done" || state === "failed" || state === "running") && job.summary) row.append(message("Result", job.summary, "task-row-summary"));
+    if ((state === "done" || state === "failed" || state === "running") && job.summary) {
+      const reset = state === "failed" && job.limit?.resets_at;
+      row.append(message("Result", reset ? `${job.summary} ${resetNote(reset)}` : job.summary, "task-row-summary"));
+    }
     const problem = rowErrors.get(job.id);
     if (problem) { const alert = make("p", "task-row-error", problem); alert.setAttribute("role", "alert"); row.append(alert); }
     activityPart(job, row, control);
+
+    if (state === "failed" && job.limit) {
+      const actions = make("div", "row task-row-actions");
+      const go = control(make("button", "pill-button", busy ? "Continuing…" : "Continue now"), "continue");
+      go.type = "button"; go.disabled = busy;
+      go.setAttribute("aria-label", `Continue now: ${job.task}`);
+      go.addEventListener("click", () => void act(job.id, "tasks_respond", "Could not continue the task", {}));
+      actions.append(go);
+      row.append(actions);
+    }
 
     if (ACTIVE.includes(state)) {
       const actions = make("div", "row task-row-actions");

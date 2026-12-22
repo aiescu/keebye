@@ -3,6 +3,86 @@
 use std::io::{Read, Write};
 use std::{env, fs, io, process, thread, time::Duration};
 
+/// End this turn at the account's usage limit, when the case says so.
+fn limit(case: &str, visits: usize, claude: bool) {
+    let limited = match case {
+        "once" | "once-worked" | "no-time" | "words" | "edit" => visits == 1,
+        "review" => visits == 2,
+        "second-round" => visits == 2,
+        "warning" => false,
+        _ => true,
+    };
+    if claude {
+        // What a tool prints is no limit, whatever it says.
+        println!(
+            r#"{{"type":"user","message":{{"content":[{{"type":"{}","is_error":true,"content":"You've hit your limit · resets in 9h"}}]}}}}"#,
+            if case == "once-worked" {
+                "tool_result"
+            } else {
+                "text"
+            }
+        );
+    } else if case == "once-worked" {
+        println!(
+            r#"{{"type":"item.completed","item":{{"type":"command_execution","command":"ls","status":"completed","exit_code":0,"aggregated_output":"You've hit your usage limit."}}}}"#
+        );
+    }
+    if case == "warning" && claude {
+        println!(
+            r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed_warning","resetsAt":1900000000}}}}"#
+        );
+    }
+    if case == "warning" || case == "words" {
+        // Ends without a result, after the agent wrote about a limit.
+        let words = "You've hit your usage limit. Try again in 9h.";
+        if claude {
+            println!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{words}"}}]}}}}"#
+            );
+        } else {
+            println!(
+                r#"{{"type":"item.completed","item":{{"type":"agent_message","text":"{words}"}}}}"#
+            );
+        }
+        process::exit(1);
+    }
+    if !limited {
+        return;
+    }
+    if case == "edit" {
+        println!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Edit","input":{{"file_path":"../outside"}}}}]}}}}"#
+        );
+    }
+    if case == "stderr" {
+        eprintln!("starting\nERROR: You've hit your usage limit. Try again in 2h.");
+        process::exit(1);
+    }
+    let text = match case {
+        "no-time" => "You've hit your limit",
+        "pay" => "You've hit your monthly spend limit",
+        "model" => "You've hit your Opus limit",
+        _ => "You've hit your limit · resets in 9h",
+    };
+    if claude {
+        // The event has the exact time, the text only a rough one.
+        if !matches!(case, "no-time" | "pay" | "model") {
+            println!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","resetsAt":1900000000}}}}"#
+            );
+        }
+        println!(r#"{{"type":"result","subtype":"success","is_error":true,"result":"{text}"}}"#);
+    } else {
+        let message = if matches!(case, "no-time" | "pay" | "model") {
+            text.to_owned()
+        } else {
+            r#"{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\",\"resets_at\":1900000000}}"#.to_owned()
+        };
+        println!(r#"{{"type":"turn.failed","error":{{"message":"{message}"}}}}"#);
+    }
+    process::exit(1);
+}
+
 fn main() {
     let dir = env::current_dir().unwrap();
     assert!(dir.ends_with("reviewed repo"));
@@ -50,6 +130,10 @@ fn main() {
     }
     if scenario == "empty" {
         return;
+    }
+    let visits = fs::read_to_string("visits").unwrap().lines().count();
+    if let Some(case) = scenario.strip_prefix("limit-") {
+        limit(case, visits, claude);
     }
     if scenario == "outside" || resume && scenario == "review-outside" {
         if claude {

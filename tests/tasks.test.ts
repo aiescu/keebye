@@ -944,6 +944,25 @@ test("Cancel asks in the page first and only then sends the job id", async () =>
   vi.unstubAllGlobals();
 });
 
+test("a task that stopped at the usage limit says when it resets and continues on a click", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 22, 22, 0) });
+  const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).toISOString();
+  const stopped = (id: string, resets_at: string | null) => job(id, "failed", { summary: "Codex reached its usage limit.", limit: { resets_at, retry_at: null } });
+  await openTasks([stopped("soon", at(23, 3, 45)), stopped("far", at(26, 9)), stopped("past", at(22, 21)), stopped("unknown", null), job("other", "failed")]);
+  const summary = (id: string) => row(id).querySelector(".task-row-summary")!.textContent!.replace(/\u202f/g, " ");
+  expect(summary("soon")).toBe("Codex reached its usage limit. The limit resets at 3:45 AM.");
+  expect(summary("far")).toBe("Codex reached its usage limit. The limit resets on Sat, Dec 26, 9:00 AM.");
+  expect(summary("past")).toBe("Codex reached its usage limit. The limit has reset.");
+  expect(summary("unknown")).toBe("Codex reached its usage limit.");
+  expect(part("other", "continue")).toBeNull();
+  replies.tasks_respond = () => job("soon", "running");
+  replies.tasks_list = () => [job("soon", "running")];
+  part("soon", "continue").focus(); part("soon", "continue").click(); await settle();
+  expect(calls("tasks_respond")).toEqual([{ jobId: "soon" }]);
+  expect(part("soon", "continue")).toBeNull(); expect(document.activeElement).toBe(row("soon"));
+  vi.useRealTimers();
+});
+
 test("the keyboard stays with a task when the pressed control goes away", async () => {
   await openTasks(allStates());
   const answered = () => allStates().map(item => item.id === "needs" ? job("needs", "running") : item);

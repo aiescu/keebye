@@ -113,6 +113,15 @@ pub enum Verification {
     Skipped,
 }
 
+/// The account's usage limit holding a task up. Both times are ISO 8601, UTC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimit {
+    /// `None` when the agent named no time.
+    pub resets_at: Option<String>,
+    /// When Keebye continues the task by itself, or `None` when it does not.
+    pub retry_at: Option<String>,
+}
+
 /// A task started through the tasks scope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
@@ -130,6 +139,10 @@ pub struct Job {
     /// Omitted for ordinary single-turn tasks and replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<Verification>,
+    /// The task waits for the reset ([`JobState::Running`]) or stopped at the
+    /// limit ([`JobState::Failed`]). The person can continue it either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<UsageLimit>,
     /// Set only in [`JobState::NeedsYou`].
     #[serde(default)]
     pub question: Option<String>,
@@ -454,6 +467,7 @@ mod tests {
             state,
             autonomy: None,
             verification: None,
+            limit: None,
             question: None,
             summary: None,
             updated_at: None,

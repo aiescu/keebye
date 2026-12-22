@@ -226,7 +226,7 @@ fn bounded_exchange_preserves_oversized_event_and_diagnostic_flags() {
     let process = launch("large");
     let stale = process.cancellation();
     let mut ready = false;
-    let (hint, incomplete) = exchange(
+    let end = exchange(
         process,
         &Turn::Task("fixture"),
         || Ok("fixture".repeat(100_000)),
@@ -236,7 +236,7 @@ fn bounded_exchange_preserves_oversized_event_and_diagnostic_flags() {
         },
     )
     .unwrap();
-    assert!(ready && incomplete && hint.contains("Sign in"));
+    assert!(ready && end.finished && end.incomplete && end.failure.contains("Sign in"));
     // The job has settled. A stale cancellation handle no longer has a target.
     stale.stop();
 }

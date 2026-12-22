@@ -85,6 +85,7 @@ fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::
             let _ = events.emit("tasks-changed", ());
         }),
         alert: crate::speak::say,
+        now: Box::new(local_agents::unix_now),
     }
 }
 
@@ -463,17 +464,24 @@ pub async fn tasks_list(app: AppHandle, webview: tauri::Webview) -> Result<Vec<J
     Ok(jobs)
 }
 
-/// Answer a task that is waiting for the user.
+/// Answer a task that is waiting for the user. Without a text the person tells
+/// a task at its usage limit to continue now.
 #[tauri::command]
 pub async fn tasks_respond(
     app: AppHandle,
     webview: tauri::Webview,
     job_id: String,
-    text: String,
+    text: Option<String>,
 ) -> Result<Job, String> {
     let scope = gate_work(&app, &webview)?;
-    validate_task_text(&text)?;
-    let job = local_agents::respond(runner_context(&app, scope), &job_id, &text)?;
+    let context = runner_context(&app, scope);
+    let job = match text {
+        Some(text) => {
+            validate_task_text(&text)?;
+            local_agents::respond(context, &job_id, &text)?
+        }
+        None => local_agents::continue_now(context, &job_id)?,
+    };
     kick_poller(&app);
     Ok(job)
 }

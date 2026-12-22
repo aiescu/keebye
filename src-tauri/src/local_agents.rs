@@ -8,9 +8,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use keebye_core::tasks::{Draft, Job, JobState, Project, Verification};
+use keebye_core::task_limit;
+use keebye_core::tasks::{Draft, Job, JobState, Project, UsageLimit, Verification};
 use serde::Serialize;
 
 /// The name the dashboard shows for this target.
@@ -955,6 +956,8 @@ struct Run {
     scope: Scope,
     autonomy: String,
     session: Option<String>,
+    /// The person asked for a review when the task is done.
+    review: bool,
     retry_failed_checks: bool,
     child: Option<process::Cancellation>,
     cancelled: bool,
@@ -988,6 +991,14 @@ impl Run {
 
     fn info(&mut self, title: impl AsRef<str>) {
         self.log(Activity::new("info", title, None));
+    }
+
+    /// The limit no longer holds the task up.
+    fn go_on(&mut self) {
+        self.job.limit = None;
+        self.job.summary = Some("Continuing after the usage limit…".into());
+        self.info("Continued after the usage limit");
+        touch(&mut self.job);
     }
 
     /// The job for the page, with the access that a reply runs with too.
@@ -1033,6 +1044,19 @@ fn store() -> MutexGuard<'static, Store> {
         .get_or_init(|| Mutex::new(Store::default()))
         .lock()
         .unwrap_or_else(|p| p.into_inner())
+}
+
+/// Seconds since 1970. An alarm set on this clock is still right after the
+/// computer slept.
+pub(crate) fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// [`iso8601_utc`] for a time in the future, in Unix seconds.
+fn iso8601_at(secs: i64) -> String {
+    iso8601_utc(UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64))
 }
 
 /// Unix time → `YYYY-MM-DDTHH:MM:SSZ` (UTC).
@@ -1294,6 +1318,7 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
         state: JobState::Running,
         autonomy: None,
         verification: request.verify.then_some(Verification::Pending),
+        limit: None,
         question: None,
         summary: Some(format!("Starting {}…", agent.label())),
         updated_at: None,
@@ -1308,6 +1333,7 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
         scope,
         autonomy: level.into(),
         session: None,
+        review: request.verify,
         retry_failed_checks: request.retry_failed_checks,
         child: None,
         cancelled: false,
@@ -1426,6 +1452,7 @@ pub fn respond(context: Context, job_id: &str, text: &str) -> Result<Job, String
         }
         run.job.state = JobState::Running;
         run.job.verification = None;
+        run.review = false;
         run.retry_failed_checks = false;
         run.alive = true;
         run.job.question = None;
@@ -1435,6 +1462,35 @@ pub fn respond(context: Context, job_id: &str, text: &str) -> Result<Job, String
         touch(&mut run.job);
     }
     runner::launch(context, job_id, text.to_owned())?;
+    job(scope, job_id)
+}
+
+/// Go on with a task that stopped at its account's usage limit: the same
+/// conversation, project, agent and access.
+pub fn continue_now(context: Context, job_id: &str) -> Result<Job, String> {
+    let scope = context.scope;
+    let prompt = {
+        let mut store = store();
+        let run = store
+            .runs
+            .iter_mut()
+            .find(|r| r.scope == scope && r.job.id == job_id)
+            .ok_or_else(|| "That task can't be found".to_string())?;
+        if run.job.limit.is_none() {
+            return Err("This task is not waiting at a usage limit.".to_string());
+        }
+        if run.alive {
+            return Err("The last run is still stopping. Try again in a moment.".to_string());
+        }
+        run.job.state = JobState::Running;
+        if run.review {
+            run.job.verification = Some(Verification::Pending);
+        }
+        run.alive = true;
+        run.go_on();
+        task_limit::resume_prompt(&run.job.task, run.session.is_some())
+    };
+    runner::launch(context, job_id, prompt)?;
     job(scope, job_id)
 }
 
@@ -1451,6 +1507,7 @@ pub fn cancel(scope: Scope, job_id: &str) -> Result<Job, String> {
             run.cancelled = true;
             run.job.state = JobState::Cancelled;
             run.job.question = None;
+            run.job.limit = None;
             run.job.summary = Some("Cancelled".into());
             run.job.verification = match run.job.verification {
                 Some(Verification::Pending) => Some(Verification::Skipped),
@@ -1529,7 +1586,6 @@ mod runner_tests;
 mod tests {
     #[test]
     fn agent_events_use_utc() {
-        use std::time::Duration;
         assert_eq!(iso8601_utc(UNIX_EPOCH), "1970-01-01T00:00:00Z");
         assert_eq!(
             iso8601_utc(UNIX_EPOCH + Duration::from_secs(1_791_882_000)),
@@ -1966,6 +2022,7 @@ mod tests {
                 state: JobState::Running,
                 autonomy: None,
                 verification: None,
+                limit: None,
                 question: None,
                 summary: None,
                 updated_at: None,
@@ -1977,6 +2034,7 @@ mod tests {
             scope: scope(0),
             autonomy: "edit".into(),
             session: None,
+            review: false,
             retry_failed_checks: false,
             child: None,
             cancelled: false,

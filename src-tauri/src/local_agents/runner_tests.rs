@@ -360,6 +360,7 @@ impl Sandbox {
             permitted: Box::new(|| true),
             changed: Box::new(|| {}),
             alert: |_| {},
+            now: Box::new(unix_now),
         }
     }
 
@@ -480,6 +481,134 @@ fn failed_incomplete_and_out_of_scope_turns_fail_closed_and_cancel_reaps_a_block
         cancel(sandbox.scope, &id).unwrap().state,
         JobState::Cancelled
     );
+}
+
+const SESSION: &str = "019fe8f3-e859-7f6d-90fd-b72a079d5050";
+/// When the limit of the stand-in agent resets.
+const RESET: i64 = 1_900_000_000;
+
+#[test]
+fn a_task_at_the_usage_limit_says_so_and_keeps_its_conversation() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for agent in ["Claude Code", "Codex"] {
+        for (scenario, summary, reset) in [
+            ("limit-once", "reached its usage limit.", Some(RESET)),
+            (
+                "limit-no-time",
+                "reached its usage limit. It did not say when the limit resets.",
+                None,
+            ),
+            (
+                "limit-pay",
+                "reached its spending limit. Waiting does not help.",
+                None,
+            ),
+            (
+                "limit-model",
+                "reached the limit of the model it uses. It did not say when the limit resets.",
+                None,
+            ),
+        ] {
+            sandbox.scenario(scenario);
+            let draft = sandbox.compose(&format!("{agent}, fix this"), "auto", false);
+            let (id, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+            let job = sandbox.settled(&id);
+            assert_eq!(job.state, JobState::Failed, "{agent} {scenario}");
+            assert_eq!(job.summary, Some(format!("{agent} {summary}")));
+            let limit = job.limit.expect("the limit is on the task");
+            assert_eq!(limit.resets_at, reset.map(iso8601_at), "{agent} {scenario}");
+            assert_eq!(limit.retry_at, None);
+            assert_eq!(store().runs[0].session.as_deref(), Some(SESSION));
+            // Nothing goes on by itself, and an answer is not what it needs.
+            assert_eq!(sandbox.read("visits"), "start\n");
+            assert!(respond(sandbox.context(), &id, "Continue").is_err());
+        }
+    }
+}
+
+#[test]
+fn continue_now_resumes_the_same_conversation_with_the_same_access() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for agent in ["Claude Code", "Codex"] {
+        sandbox.scenario("limit-once");
+        let draft = sandbox.compose(&format!("{agent}, fix this"), "auto", false);
+        let mut request = sandbox.request(&draft);
+        request.autonomy = Some("read");
+        request.verify = true;
+        let (id, _) = start(sandbox.context(), request).unwrap();
+        assert_eq!(
+            sandbox.settled(&id).verification,
+            Some(Verification::Skipped)
+        );
+        let going = continue_now(sandbox.context(), &id).unwrap();
+        assert_eq!((going.state, going.limit), (JobState::Running, None));
+        let job = sandbox.settled(&id);
+        assert_eq!(job.state, JobState::Done, "{agent}");
+        assert_eq!(job.limit, None);
+        // The review that was asked for still comes, after the work.
+        assert_eq!(job.verification, Some(Verification::Unverified));
+        assert_eq!(sandbox.read("visits"), "start\nresume\nresume\n");
+        let args = sandbox.read("resume-args");
+        assert!(args.contains(SESSION));
+        assert!(!args.contains("workspace-write") && !args.contains("acceptEdits"));
+        assert!(continue_now(sandbox.context(), &id).is_err());
+    }
+    // The first resumed turn is told to go on, not given the task again.
+    sandbox.scenario("limit-once");
+    let draft = sandbox.compose("Fix the odd label", "auto", false);
+    let (id, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+    sandbox.settled(&id);
+    continue_now(sandbox.context(), &id).unwrap();
+    sandbox.settled(&id);
+    let input = sandbox.read("resume-stdin");
+    assert!(input.contains("exactly where you left off") && !input.contains("odd label"));
+}
+
+#[test]
+fn only_the_agents_own_error_is_a_limit_and_a_refused_edit_wins_over_it() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    let run = |agent: &str, scenario: &str| {
+        sandbox.scenario(scenario);
+        let draft = sandbox.compose(&format!("{agent}, fix this"), "auto", false);
+        let (id, _) = start(sandbox.context(), sandbox.request(&draft)).unwrap();
+        sandbox.settled(&id)
+    };
+    for agent in ["Claude Code", "Codex"] {
+        for scenario in ["limit-words", "limit-warning"] {
+            let job = run(agent, scenario);
+            assert_eq!(job.state, JobState::Failed, "{agent} {scenario}");
+            assert_eq!(job.limit, None, "{agent} {scenario}");
+            assert!(job.summary.unwrap().contains("stopped before finishing"));
+        }
+        let limit = run(agent, "limit-stderr").limit.unwrap();
+        assert!(limit.resets_at.is_some(), "{agent}");
+    }
+    let job = run("Claude Code", "limit-edit");
+    assert_eq!(job.limit, None);
+    assert!(job.summary.unwrap().contains("outside this task"));
+}
+
+#[test]
+fn a_limit_during_the_review_leaves_the_task_done() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for agent in ["Claude Code", "Codex"] {
+        let id = sandbox.verify(agent, "limit-review", sandbox.context());
+        let job = sandbox.settled(&id);
+        assert_eq!(job.state, JobState::Done, "{agent}");
+        assert_eq!(job.verification, Some(Verification::Unfinished));
+        assert_eq!(job.limit, None);
+        let lines = activity(sandbox.scope, &id, 0).unwrap().lines;
+        let line = lines.iter().rfind(|line| line.kind == "error").unwrap();
+        assert_eq!(line.title, "The extra review did not finish.");
+        assert_eq!(
+            line.detail,
+            Some(format!("{agent} reached its usage limit."))
+        );
+    }
 }
 
 impl Sandbox {

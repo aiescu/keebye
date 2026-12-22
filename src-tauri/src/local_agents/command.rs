@@ -181,11 +181,19 @@ pub(super) fn next_event(
 
 /// Keep diagnostics separate from the prompt and agent transcript. The CLI
 /// may echo private data to stderr. Only map a few known failures to UI copy.
-pub(super) fn failure_hint(mut reader: impl Read) -> &'static str {
+/// The last line comes along because it can name a usage limit; it is never
+/// shown or kept.
+pub(super) fn failure_hint(mut reader: impl Read) -> (&'static str, String) {
     let mut prefix = Vec::new();
     let _ = reader.by_ref().take(16384).read_to_end(&mut prefix);
-    let _ = io::copy(&mut reader, &mut io::sink());
-    let prefix = String::from_utf8_lossy(&prefix).to_ascii_lowercase();
+    let cut = io::copy(&mut reader, &mut io::sink()).unwrap_or(1) > 0;
+    let prefix = String::from_utf8_lossy(&prefix);
+    let last = prefix.lines().rfind(|line| !line.trim().is_empty() && !cut);
+    (hint(&prefix), last.unwrap_or_default().to_owned())
+}
+
+fn hint(errors: &str) -> &'static str {
+    let prefix = errors.to_ascii_lowercase();
     if prefix.contains("unknown option") || prefix.contains("unexpected argument") {
         "Update your coding agent to use this permission mode, then try again."
     } else if prefix.contains("no rollout found") {
@@ -222,7 +230,7 @@ mod tests {
                 "device",
             ),
         ] {
-            let message = failure_hint(error.as_bytes());
+            let (message, _) = failure_hint(error.as_bytes());
             assert!(message.contains(hint), "{message}");
             assert!(!message.contains("private-value"));
         }
@@ -304,7 +312,22 @@ mod tests {
         assert!(incomplete);
         assert_eq!(scratch, b"{\"type\":\"turn.completed\"}\n");
         assert!(!next_event(&mut reader, &mut scratch, &mut incomplete).unwrap());
-        assert!(!failure_hint(&b"failed: very-private-content"[..]).contains("very-private"));
-        assert!(failure_hint(&b"unknown option --restricted"[..]).contains("Update"));
+        assert!(!failure_hint(&b"failed: very-private-content"[..])
+            .0
+            .contains("very-private"));
+        assert!(failure_hint(&b"unknown option --restricted"[..])
+            .0
+            .contains("Update"));
+    }
+
+    #[test]
+    fn only_the_last_line_of_a_short_diagnostic_can_name_a_limit() {
+        let last = |text: &str| failure_hint(text.as_bytes()).1;
+        assert_eq!(
+            last("starting\nUsage limit reached\n\n"),
+            "Usage limit reached"
+        );
+        assert_eq!(last(""), "");
+        assert_eq!(last(&"Usage limit reached\n".repeat(2000)), "");
     }
 }

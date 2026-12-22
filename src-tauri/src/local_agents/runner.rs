@@ -2,13 +2,15 @@
 //! written until the process is registered for cancellation and access is
 //! rechecked. Only the supervisor can publish a final result.
 use super::{
-    activity_for, command, event_for,
+    activity_for, command, event_for, iso8601_at,
     process::Process,
     settle, shorten, store, touch,
     verification::{asks_for_input, Evidence},
-    Activity, Agent, Event, JobState, Repository, Run, Scope, Verification, MAX_SHOWN,
+    Activity, Agent, Event, JobState, Repository, Run, Scope, UsageLimit, Verification, MAX_SHOWN,
     VOICE_ALERTS,
 };
+use keebye_core::autonomy::LimitKind;
+use keebye_core::task_limit::{explain, Limit, Watch};
 use serde_json::Value;
 use std::io::{BufReader, Write};
 use std::sync::{atomic::Ordering, mpsc, Arc};
@@ -41,11 +43,13 @@ impl Turn<'_> {
 }
 
 /// Why a turn gave no outcome. A review the agent could not finish leaves the
-/// completed task standing. Anything Keebye refused fails the whole task.
+/// completed task standing. Anything Keebye refused fails the whole task. At
+/// the account's usage limit the conversation is kept to go on with.
 #[derive(Debug, PartialEq)]
 enum Halt {
     Unfinished(String),
     Refused(String),
+    Limited(Limit, String),
 }
 
 impl<T: Into<String>> From<T> for Halt {
@@ -57,7 +61,7 @@ impl<T: Into<String>> From<T> for Halt {
 impl Halt {
     fn reason(self) -> String {
         match self {
-            Self::Unfinished(reason) | Self::Refused(reason) => reason,
+            Self::Unfinished(reason) | Self::Refused(reason) | Self::Limited(_, reason) => reason,
         }
     }
 }
@@ -73,6 +77,8 @@ pub struct Context {
     pub permitted: Box<dyn Fn() -> bool + Send + Sync>,
     pub changed: Box<dyn Fn() + Send + Sync>,
     pub alert: fn(String),
+    /// Seconds since 1970.
+    pub now: Box<dyn Fn() -> i64 + Send + Sync>,
 }
 
 struct Ticket {
@@ -110,7 +116,7 @@ pub(super) fn launch(context: Context, id: &str, prompt: String) -> Result<(), S
         .is_err()
     {
         let reason = "Keebye couldn't start the agent worker.".to_string();
-        ticket.finish(Err(reason.clone()));
+        ticket.finish(Err(reason.clone().into()));
         return Err(reason);
     }
     Ok(())
@@ -140,10 +146,8 @@ impl Ticket {
     /// One review may follow the user's initial request. Only an explicit
     /// opt-in and a real failed check from the preceding turn authorize a
     /// repair. Every follow-up shares a single deadline and the same session.
-    fn run(&self, prompt: &str) -> Result<Outcome, String> {
-        let mut outcome = self
-            .turn(Turn::Task(prompt), Evidence::default())
-            .map_err(Halt::reason)?;
+    fn run(&self, prompt: &str) -> Result<Outcome, Halt> {
+        let mut outcome = self.turn(Turn::Task(prompt), Evidence::default())?;
         if !outcome.can_continue() || self.check().is_err() {
             return Ok(outcome);
         }
@@ -199,7 +203,7 @@ impl Ticket {
 
     /// Review or repair a task that has already finished. When that turn
     /// breaks off, keep the last completed answer and say what is missing.
-    fn follow_up(&self, last: Outcome, deadline: Instant, repair: bool) -> Result<Outcome, String> {
+    fn follow_up(&self, last: Outcome, deadline: Instant, repair: bool) -> Result<Outcome, Halt> {
         let Outcome {
             text,
             session,
@@ -207,7 +211,7 @@ impl Ticket {
         } = last;
         evidence.begin_review();
         match self.turn(Turn::Review { deadline, repair }, evidence) {
-            Err(Halt::Unfinished(reason)) if self.check().is_ok() => {
+            Err(Halt::Unfinished(reason) | Halt::Limited(_, reason)) if self.check().is_ok() => {
                 // A repair starts on a recorded failing check. Until a repair
                 // finishes, that result stands.
                 let (verification, title) = if repair {
@@ -227,7 +231,7 @@ impl Ticket {
                     evidence: Evidence::default(),
                 })
             }
-            result => result.map_err(Halt::reason),
+            result => result,
         }
     }
 
@@ -281,13 +285,21 @@ impl Ticket {
                 }
             })
         };
+        // A turn can last for hours, and "resets in 2h" counts from its message.
+        let clock = || {
+            let now = (self.context.now)();
+            (now, crate::insights::utc_offset(now))
+        };
+        let mut watch = Watch::default();
         let mut transcript = Transcript::default();
-        let (failure, incomplete) = exchange(process, &turn, input, |line| {
+        let end = exchange(process, &turn, input, |line| {
             let Ok(mut value) = serde_json::from_slice::<Value>(line) else {
                 evidence.incomplete = true;
                 return Ok(());
             };
             check_edits(&value, agent, &project, &autonomy).map_err(Halt::Refused)?;
+            let (now, offset) = clock();
+            watch.observe(&value, now, offset);
             evidence.observe(agent, &mut value);
             let event = event_for(agent, &value);
             let activity = activity_for(agent, &value, &project.dir);
@@ -311,11 +323,28 @@ impl Ticket {
                 .observe(event, expected.as_deref())
                 .map_err(Halt::Refused)
         })?;
-        evidence.incomplete |= incomplete;
-        Ok(transcript.outcome(expected.as_deref(), failure, evidence)?)
+        evidence.incomplete |= end.incomplete;
+        let session = transcript.session(expected.as_deref());
+        let reason = if end.finished {
+            match transcript.outcome(expected.as_deref(), end.failure, evidence) {
+                Ok(outcome) => return Ok(outcome),
+                Err(reason) => reason,
+            }
+        } else {
+            end.failure.into()
+        };
+        // Only now that the turn has failed can a limit be the cause.
+        let (now, offset) = clock();
+        let Some(limit) = watch.limit(&end.complaint, now, offset) else {
+            return Err(reason.into());
+        };
+        self.with_run(|run| run.session = session);
+        let reason = explain(&limit, None, agent.label());
+        Err(Halt::Limited(limit, reason))
     }
 
-    fn finish(&self, result: Result<Outcome, String>) {
+    fn finish(&self, result: Result<Outcome, Halt>) {
+        let mut limit = None;
         let (text, session, failed, passed, checks_failed) = match result {
             Ok(outcome) => (
                 outcome.text,
@@ -324,7 +353,19 @@ impl Ticket {
                 outcome.evidence.passed(),
                 outcome.evidence.retryable_failure(),
             ),
-            Err(error) => (error, None, true, false, false),
+            Err(Halt::Limited(at, reason)) => {
+                limit = Some(UsageLimit {
+                    // A reset says nothing about an empty purse.
+                    resets_at: at
+                        .resets_at
+                        .filter(|_| at.kind != LimitKind::Pay)
+                        .map(iso8601_at),
+                    retry_at: None,
+                });
+                let session = self.with_run(|run| run.session.take()).flatten();
+                (reason, session, true, false, false)
+            }
+            Err(halt) => (halt.reason(), None, true, false, false),
         };
         let (state, question, summary) = settle(Some(&text), failed);
         let alert = self.with_run(|run| {
@@ -367,6 +408,7 @@ impl Ticket {
             run.job.state = state;
             run.job.question = question;
             run.job.summary = summary;
+            run.job.limit = limit;
             touch(&mut run.job);
             alert
         });
@@ -380,6 +422,19 @@ impl Ticket {
     }
 }
 
+/// How the program ended once it had nothing more to say.
+#[derive(Debug)]
+struct End {
+    /// It read its input and left without an error.
+    finished: bool,
+    /// Part of its output was lost.
+    incomplete: bool,
+    /// What to tell the person if the turn failed.
+    failure: &'static str,
+    /// The last line of its standard error, only to look for a usage limit.
+    complaint: String,
+}
+
 /// Keep the group leader unreaped until every pipe has closed. A helper can
 /// inherit any one of them after the CLI exits. Only the supervisor may update
 /// a job, so a reader that outlives cancellation cannot publish a late result.
@@ -388,12 +443,12 @@ fn exchange(
     turn: &Turn<'_>,
     input: impl FnOnce() -> Result<String, String>,
     mut observe: impl FnMut(&[u8]) -> Result<(), Halt>,
-) -> Result<(&'static str, bool), Halt> {
+) -> Result<End, Halt> {
     enum Pipe {
         Line(Vec<u8>),
         End(std::io::Result<bool>),
         Written(bool),
-        Diagnostics(&'static str),
+        Diagnostics(&'static str, String),
     }
 
     let budget = turn
@@ -408,7 +463,8 @@ fn exchange(
     thread::Builder::new()
         .name("keebye-agent-err".into())
         .spawn(move || {
-            let _ = diagnostics.send(Pipe::Diagnostics(command::failure_hint(stderr)));
+            let (hint, complaint) = command::failure_hint(stderr);
+            let _ = diagnostics.send(Pipe::Diagnostics(hint, complaint));
         })
         .map_err(|_| IO_FAILED)?;
     let output = input_tx.clone();
@@ -459,7 +515,7 @@ fn exchange(
         match rx.recv_timeout(wait) {
             Ok(Pipe::Line(line)) => observe(&line)?,
             Ok(Pipe::End(result)) => incomplete = Some(result.map_err(|_| IO_FAILED)?),
-            Ok(Pipe::Diagnostics(hint)) => failure = Some(hint),
+            Ok(Pipe::Diagnostics(hint, complaint)) => failure = Some((hint, complaint)),
             Ok(Pipe::Written(ok)) => written = ok,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -473,11 +529,13 @@ fn exchange(
     if process.stopped() {
         return Err(STOPPED.into());
     }
-    let failure = failure.ok_or(IO_FAILED)?;
-    if !status.success() || !written {
-        return Err(failure.into());
-    }
-    Ok((failure, incomplete.ok_or(IO_FAILED)?))
+    let (failure, complaint) = failure.ok_or(IO_FAILED)?;
+    Ok(End {
+        finished: status.success() && written,
+        incomplete: incomplete.ok_or(IO_FAILED)?,
+        failure,
+        complaint,
+    })
 }
 
 struct Outcome {
@@ -525,6 +583,13 @@ impl Transcript {
         Ok(())
     }
 
+    /// The conversation to go on with, if the agent named a usable one. A turn
+    /// that ended before it could name one still belongs to `expected`.
+    fn session(&self, expected: Option<&str>) -> Option<String> {
+        let session = self.session.as_deref().or(expected);
+        session.filter(|_| !self.invalid_session).map(str::to_owned)
+    }
+
     fn outcome(
         self,
         expected: Option<&str>,
@@ -534,16 +599,12 @@ impl Transcript {
         if self.failed || (expected.is_some() && self.session.as_deref() != expected) {
             return Err(failure.into());
         }
+        let session = self.session(expected);
         // Neither exit code zero nor a partial message is a completed turn.
         let text = self
             .completed
             .filter(|value| !value.trim().is_empty())
             .ok_or(failure)?;
-        let session = if self.invalid_session {
-            None
-        } else {
-            self.session
-        };
         if session.is_none() && asks_for_input(&text) {
             return Err(
                 "The agent asked a question without a resumable session. Start a new task.".into(),
