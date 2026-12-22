@@ -310,7 +310,7 @@ fn protect_personal(tokens: &mut [Token], user: &[(String, String)]) {
         // Filter on both ends before testing each occurrence. Many rules
         // can share their first word (for example a list of team names).
         let mut words = value
-            .split(|c: char| !c.is_alphanumeric())
+            .split(|c| !dictionary::word_character(c))
             .filter(|s| !s.is_empty());
         let Some(first) = words.next() else { continue };
         let Some(starts) = positions.get(&first.to_ascii_lowercase()) else {
@@ -322,7 +322,7 @@ fn protect_personal(tokens: &mut [Token], user: &[(String, String)]) {
         {
             continue;
         }
-        let phrase = tokenize(value.trim_matches(|c: char| !c.is_alphanumeric()));
+        let phrase = tokenize(value.trim_matches(|c| !dictionary::word_character(c)));
         for &start in starts {
             let Some(span) = tokens.get_mut(start..start + phrase.len()) else {
                 continue;
@@ -493,9 +493,9 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
     let Some(first) = text.chars().next() else {
         return tokens;
     };
-    let mut is_word = first.is_alphanumeric();
+    let mut is_word = dictionary::word_character(first);
     for (i, c) in text.char_indices().skip(1) {
-        if c.is_alphanumeric() != is_word {
+        if dictionary::word_character(c) != is_word {
             tokens.push(Token {
                 is_word,
                 text: &text[start..i],
@@ -519,6 +519,18 @@ mod tests {
 
     fn fix(text: &str) -> String {
         apply(text, &[], false)
+    }
+
+    #[test]
+    fn canonical_marks_never_split_a_name_into_a_product_and_an_accent() {
+        assert_eq!(
+            fix("Kibi\u{301}, Kibí și Kibi."),
+            "Kibi\u{301}, Kibí și Keebye."
+        );
+        for written in ["Cafe\u{301} Kibi", "Kibi Cafe\u{301}"] {
+            let user = [("our project".into(), written.into())];
+            assert_eq!(apply(written, &user, false), written);
+        }
     }
 
     // -- Keebye -------------------------------------------------------------

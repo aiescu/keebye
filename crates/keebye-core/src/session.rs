@@ -1306,6 +1306,26 @@ mod tests {
     }
 
     #[test]
+    fn canonical_user_spellings_survive_switching_translation_on_and_off() {
+        let phrase = "don’t edit i\u{302}nca\u{306} 71, not 17.";
+        let mut s = session(
+            loud(16_000),
+            FakeStt::ok(phrase),
+            true,
+            dict("don't edit încă", "keepText"),
+        );
+        for translated in [false, true, false] {
+            s.recorder.samples = loud(16_000);
+            s.stt.translated = translated;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+        }
+        let corrected = "keepText 71, not 17.";
+        assert_eq!(s.injector.injected, [corrected, phrase, corrected]);
+        assert!(s.injector.pressed.is_empty());
+    }
+
+    #[test]
     fn an_explicit_factory_gesture_keeps_the_translation_as_its_draft() {
         let mut stt = FakeStt::ok("Send.");
         stt.translated = true;

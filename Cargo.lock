@@ -2568,6 +2568,7 @@ name = "keebye-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "icu_normalizer",
  "serde",
  "serde_json",
 ]

@@ -148,10 +148,9 @@ const INFLECTIONS: &[&str] = &["s", "es", "d", "ed", "er", "ly", "ing"];
 /// Lowercase letters and digits of `text`: what two spellings of one name
 /// have in common.
 fn key(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let mut key = dictionary::key(text);
+    key.retain(dictionary::word_character);
+    key
 }
 
 fn is_common(key: &str) -> bool {
@@ -178,7 +177,7 @@ fn eligible(name: &str) -> bool {
 pub fn names(projects: &[String], branch: Option<&str>, extra_projects: &[String]) -> Vec<Hint> {
     let branch_words = branch
         .into_iter()
-        .flat_map(|b| b.split(|c: char| !c.is_alphanumeric()))
+        .flat_map(|b| b.split(|c| !dictionary::word_character(c)))
         .map(Hint::branch);
     let mut seen: Vec<String> = Vec::new();
     let mut out = Vec::new();
@@ -284,7 +283,7 @@ fn tokenize<'a>(text: &'a str, personal: &dictionary::Protected) -> Vec<Token<'a
     let mut start = 0;
     let mut kind: Option<bool> = None;
     for (at, ch) in text.char_indices() {
-        let word = ch.is_alphanumeric();
+        let word = dictionary::word_character(ch);
         if kind.is_some_and(|k| k != word) {
             tokens.push(Token {
                 word: !word && !literals.contains(start),
@@ -353,7 +352,10 @@ fn judge<'a>(
         if single {
             // The same word. Only a name with casing or punctuation of its
             // own has anything to change.
-            let plain = name.text == name.key;
+            let plain = name
+                .text
+                .chars()
+                .all(|c| dictionary::word_character(c) && !c.is_uppercase());
             return Some(if plain || name.text == words[0] {
                 Verdict::Keep
             } else {
@@ -615,6 +617,23 @@ mod tests {
             fix("the eleven labs key", &["ElevenLabs"]),
             "the ElevenLabs key"
         );
+    }
+
+    #[test]
+    fn canonical_project_names_match_without_losing_accents_or_changing_literals() {
+        let mac = "Cafe\u{301}Lab";
+        assert_eq!(fix("Open CaféLab.", &[mac]), format!("Open {mac}."));
+        assert_eq!(fix(&format!("Open {mac}."), &["CaféLab"]), "Open CaféLab.");
+        for unchanged in [
+            "Open cafelab.",
+            "Open `Cafe\u{301}Lab`.",
+            "Keep Cafe\u{301}Lab.ts.",
+            "Try https://example.test/Cafe\u{301}Lab now.",
+        ] {
+            assert_eq!(fix(unchanged, &[mac]), unchanged);
+        }
+        assert_eq!(names(&[mac.into(), "CaféLab".into()], None, &[]).len(), 1);
+        assert_eq!(fix("Open CAFÉLAB.", &["cafe\u{301}lab"]), "Open CAFÉLAB.");
     }
 
     #[test]

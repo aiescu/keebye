@@ -1,6 +1,8 @@
 //! Personal replacements, applied once to whole words and phrases.
 //! Keep spelling, punctuation and whitespace outside the matched span intact.
 
+use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
+use icu_normalizer::ComposingNormalizerBorrowed;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -39,10 +41,26 @@ impl Initial {
     }
 }
 
-/// The same spelling can arrive from the keyboard or the speech model.
-fn key(s: &str) -> String {
-    let lower = s.to_lowercase();
-    if lower.is_ascii() {
+/// A combining mark belongs to its word even when a Mac supplies a
+/// decomposed name. Keep the original byte offsets for previews and edits.
+pub(crate) fn combining_mark(c: char) -> bool {
+    c >= '\u{0300}' && (c <= '\u{036f}' || CanonicalCombiningClassMapBorrowed::new().get_u8(c) != 0)
+}
+
+pub(crate) fn word_character(c: char) -> bool {
+    c.is_alphanumeric() || combining_mark(c)
+}
+
+/// Compose only lookup keys. Never strip accents, use compatibility
+/// normalization, or change the spelling inserted by a personal rule.
+pub(crate) fn key(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    let lower = ComposingNormalizerBorrowed::new_nfc()
+        .normalize(s)
+        .to_lowercase();
+    if !lower.contains(['’', '‘', 'ʼ', 'ş', 'ţ']) {
         return lower;
     }
     lower
@@ -183,7 +201,7 @@ fn words(text: &str) -> Vec<Word> {
         let part = c.is_alphanumeric()
             || c == '_'
             || ((internal || connector) && followed_by_letter)
-            || (start.is_some() && matches!(c, '+' | '#' | '\u{0300}'..='\u{036f}'));
+            || (start.is_some() && (matches!(c, '+' | '#') || combining_mark(c)));
         if part {
             start.get_or_insert(i);
         } else if let Some(begin) = start.take() {
@@ -415,6 +433,54 @@ mod tests {
             apply("ŞTEFAN, CAFÉ, ΑΘΉΝΑ, O’Neil!", &entries),
             "Ștefan I., Café, Αθήνα, O’Neill!"
         );
+    }
+
+    #[test]
+    fn canonical_spellings_preserve_original_spans_and_replacement_bytes() {
+        let written = "S\u{326}ablon.Mac";
+        for (heard, speech, control) in [
+            ("Ștefan", "S\u{327}TEFAN", "Stefan"),
+            ("StraDă", "STRADA\u{306}", "strada"),
+            ("T\u{326}ara", "ŢARA", "Tara"),
+            ("Iaşi", "IAS\u{326}I", "Iașiului"),
+            (
+                "don't edit încă",
+                "don’t EDIT i\u{302}nca\u{306}",
+                "don't edit inca",
+            ),
+            ("Léa D'Amour", "Le\u{301}a D’Amour", "Léa, D'Amour"),
+            ("Cafe\u{301}", "Café", "cafe"),
+            ("ήλιος", "η\u{301}λιος", "ηλιος"),
+            ("йога", "и\u{306}ога", "иога"),
+            ("ガラス", "カ\u{3099}ラス", "カラス"),
+            ("Șablon.ts", "S\u{326}ablon.ts", "Șablon.ts.bak"),
+            ("C++", "c++", "C++20"),
+            ("C#", "c#", "C#-sdk"),
+            ("Node.js", "NODE.JS", "node.js.org"),
+        ] {
+            let rule = e(heard, written);
+            let raw = format!("🦊 {speech}, nu {control}! `{speech}` și {speech}.");
+            let expected = format!("🦊 {written}, nu {control}! `{speech}` și {written}.");
+            assert_eq!(
+                apply(&raw, std::slice::from_ref(&rule)),
+                expected,
+                "{heard}"
+            );
+            let parts = preview(&raw, rule.0, rule.1).unwrap();
+            assert_eq!(parts.len(), 3);
+            assert_eq!(parts.join(written), expected);
+        }
+    }
+
+    #[test]
+    fn canonical_duplicates_are_rejected_without_invalidating_legacy_rows() {
+        let nfc = e("Ștefan și Ana", "one");
+        let nfd = e("S\u{327}TEFAN  s\u{326}i ANA", "two");
+        let legacy = [nfc.clone(), nfd.clone()];
+        assert!(validate_update(std::slice::from_ref(&nfc), &legacy).is_err());
+        assert!(validate_update(&legacy, std::slice::from_ref(&nfd)).is_ok());
+        assert!(validate_update(&[], &[nfc, e("Stefan si Ana", "three")]).is_ok());
+        assert_eq!(apply("Ştefan și Ana", &legacy), "one");
     }
 
     #[test]
