@@ -217,8 +217,12 @@ impl Screen {
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        self.cols = cols.clamp(2, MAX_COLS).into();
+        let cols = cols.clamp(2, MAX_COLS).into();
         let rows = rows.clamp(1, MAX_ROWS).into();
+        if (cols, rows) == (self.cols, self.grid.rows.len()) {
+            return;
+        }
+        self.cols = cols;
         match &mut self.normal {
             Some(normal) => {
                 fit(normal, &mut self.history, self.cols, rows);
@@ -274,7 +278,10 @@ impl Screen {
                 self.end_title();
                 self.escape(char::from(c as u8 - 0x40));
             }
-            '\x18' | '\x1a' => self.state = State::Text,
+            '\x18' | '\x1a' => {
+                self.last = None;
+                self.state = State::Text;
+            }
             _ => match self.state {
                 State::Text => self.text_or_control(c),
                 State::Escape => self.escape(c),
@@ -446,7 +453,11 @@ impl Screen {
                 self.move_to_row(one - 1);
                 self.stay_inside();
             }
-            (None, None, 'e') => self.down(one),
+            // Unlike the other way down, this one leaves the scrolling part.
+            (None, None, 'e') => {
+                self.stay_inside();
+                self.grid.y = (self.grid.y + one).min(self.grid.rows.len() - 1);
+            }
             (None, None, 'h' | 'l') if self.sequence.param(0) == 4 => self.insert = c == 'h',
             (None, None, 'r') => self.set_scrolling_part(),
             (None, None, 's') => self.save_cursor(),
@@ -719,7 +730,8 @@ impl Screen {
         match self.sequence.param(0) {
             0 => self.grid.blank_rows(y + 1..rows),
             1 => self.grid.blank_rows(0..y),
-            3 => return self.history.clear(),
+            // Only the normal screen has rows above it.
+            3 if self.normal.is_none() => return self.history.clear(),
             2 => self.grid.blank_rows(0..rows),
             _ => return,
         }
@@ -1003,6 +1015,7 @@ mod tests {
             ("\x1b[2;3r\x1b[2;1H\x1b[Mx", "a\nx\n\nd"),
             ("\x1b[2;3r\x1b[S", "a\nc\n\nd"),
             ("\x1b[2;3r\x1b[?6hx\x1b[9;1Hy", "a\nx\ny\nd"),
+            ("\x1b[2;3r\x1b[9Bx\x1b[9ey", "a\nb\nx\ndy"),
             ("\x1b[3;2rx", "a\nb\nc\ndx"),
             ("\x1b[2;3r\x1b[r\x1b[4;1H\nx", "b\nc\nd\nx"),
             ("\x1b[2;3r\x1b[!p\x1b[4;1H\nx", "b\nc\nd\nx"),
@@ -1133,7 +1146,23 @@ mod tests {
         screen.feed("!");
         screen.resize(10, 6);
         assert_eq!(screen.text(), "1\n2\n3\n4\n5\n6!");
+        screen.resize(10, 1);
+        screen.feed("\x1b[?1049h\x1b[3J\x1b[?1049l");
+        screen.resize(10, 2);
+        assert_eq!(screen.text(), "5\n6!");
+        screen.feed("\x1b[3J");
+        screen.resize(10, 3);
+        assert_eq!(screen.text(), "5\n6!\n");
         check(&screen);
+    }
+
+    #[test]
+    fn the_same_size_again_changes_nothing() {
+        let mut screen = Screen::new(5, 4);
+        screen.feed("a\r\nb\r\nc\r\nd\x1b[3r");
+        screen.resize(5, 4);
+        screen.feed("\x1b[9T");
+        assert_eq!(screen.text(), "a\nb\n\n");
     }
 
     #[test]
