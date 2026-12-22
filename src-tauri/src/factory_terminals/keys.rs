@@ -17,6 +17,8 @@ pub(super) struct Typing {
     /// The first one is a number.
     number: bool,
     pasting: bool,
+    /// Something was typed or sent since the last [`Typing::take_news`].
+    news: bool,
 }
 
 impl Typing {
@@ -27,6 +29,17 @@ impl Typing {
 
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// A prompt went in without the keyboard.
+    pub fn sent(&mut self) {
+        self.news = true;
+    }
+
+    /// Whether there is a draft, or was one since the last call. A line that is
+    /// typed and sent between two looks would go unnoticed otherwise.
+    pub fn take_news(&mut self) -> bool {
+        std::mem::take(&mut self.news) || self.drafting()
     }
 
     /// `input` is what the page sent for one or more keys. A key that is a
@@ -58,6 +71,7 @@ impl Typing {
             // A line break in a pasted text does not send it.
             self.number = false;
             self.typed += 1;
+            self.news = true;
         } else if DONE.contains(&key) {
             self.typed = 0;
         } else if BACKSPACE.contains(&key) {
@@ -67,6 +81,7 @@ impl Typing {
                 self.number = key.is_ascii_digit();
             }
             self.typed += 1;
+            self.news |= self.drafting();
         }
     }
 }
@@ -159,6 +174,21 @@ mod tests {
         // Typed and deleted again.
         assert!(!drafting(&["h", "i", "\x7f", "\x7f", "\x7f"]));
         assert!(drafting(&["h", "i", "\x7f"]));
+    }
+
+    #[test]
+    fn a_line_sent_between_two_looks_is_noticed_once() {
+        let mut typing = Typing::default();
+        assert!(!typing.take_news());
+        typing.keys("go on\r");
+        assert!(!typing.drafting());
+        assert!(typing.take_news());
+        assert!(!typing.take_news());
+        // An answer to a question and an arrow are no prompt.
+        typing.keys("1\x1b[A\r");
+        assert!(!typing.take_news());
+        typing.sent();
+        assert!(typing.take_news() && !typing.take_news());
     }
 
     #[test]

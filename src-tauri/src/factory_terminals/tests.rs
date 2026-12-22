@@ -554,6 +554,21 @@ impl Desk {
         });
     }
 
+    /// Looks every 20 seconds from `unix` on, while the program stays quiet.
+    /// Returns when the text appeared.
+    fn wait_for(&self, id: &str, unix: i64, needle: &str) -> i64 {
+        for later in (0..=600).step_by(20) {
+            self.look_at(unix + later, 600);
+            for _ in 0..5 {
+                std::thread::sleep(Duration::from_millis(30));
+                if self.text(id).contains(needle) {
+                    return unix + later;
+                }
+            }
+        }
+        panic!("no {needle}: {:?}", self.text(id));
+    }
+
     fn log(&self, id: &str) -> Vec<Event> {
         self.view(id).log.iter().map(|entry| entry.what).collect()
     }
@@ -586,21 +601,44 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
     };
     assert!(desk.terminals.need_computer(&now));
 
-    // Not a second too early.
-    desk.look_at(afternoon, 600);
-    assert_eq!(desk.text(&id).matches("took:").count(), 1);
     // Not while the person types.
+    desk.look_at(afternoon - 60, 600);
     desk.live(&id).input("wait".into()).unwrap();
-    desk.look_at(afternoon + 90, 600);
+    for later in (0..600).step_by(20) {
+        desk.look_at(afternoon + later, 600);
+    }
     assert_eq!(desk.text(&id).matches("took:").count(), 1);
     desk.live(&id).input("\x15".into()).unwrap();
-    desk.look_at(afternoon + 100, 600);
-    desk.until_seen(&id, afternoon + 101, "all done");
+    let sent = desk.wait_for(&id, afternoon + 600, "took:Continue");
+    desk.until_seen(&id, sent, "all done");
     let view = desk.view(&id);
     assert_eq!(view.sent, 1);
     // Keebye's own words are nothing to go on with in another agent.
     assert_eq!(view.prompt, None);
     assert_eq!(desk.log(&id), [Event::Limit, Event::Continued]);
+}
+
+#[test]
+fn autonomous_mode_goes_on_a_minute_after_the_reset() {
+    let desk = Desk::new();
+    let code =
+        agent("prompt; printf \"● You've hit your limit · resets 3pm\\r\\n\"; prompt; prompt");
+    let id = desk.open(Agent::Claude, &code, None).unwrap();
+    desk.live(&id).set_plan(Plan {
+        keep_going: true,
+        repeat: None,
+    });
+    desk.until_text(&id, "❯");
+    let reset = MIDNIGHT + 15 * HOUR;
+    desk.look_at(reset - 40, 2);
+    desk.live(&id).input("start\r".into()).unwrap();
+    desk.until_seen(&id, reset - 40, "resets 3pm");
+    let sent = desk.wait_for(&id, reset - 20, "took:Continue");
+    assert!(
+        (reset + 60..reset + 120).contains(&sent),
+        "{}",
+        sent - reset
+    );
 }
 
 #[test]
@@ -621,8 +659,9 @@ fn autonomous_mode_sends_the_prompt_as_often_as_asked() {
     for n in 1..=3 {
         let now = MIDNIGHT + 60 * n;
         desk.until_seen(&id, now, &format!("finished:{n}."));
-        desk.look_at(now + 12, 12);
-        desk.look_at(now + 13, 13);
+        for later in [12, 14, 30] {
+            desk.look_at(now + later, 12);
+        }
     }
     let view = desk.view(&id);
     assert_eq!(desk.text(&id).matches("took:one more.").count(), 2);

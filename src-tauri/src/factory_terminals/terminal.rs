@@ -25,6 +25,8 @@ const WORKING: Duration = Duration::from_secs(120);
 /// A reset further away than this is not worth a computer that stays awake.
 const WORTH_WAITING_FOR: i64 = 12 * 60 * 60;
 const LOG_ENTRIES: usize = 50;
+/// A question that is drawn again is still the same one.
+const SAME_NEWS_MS: i64 = 60_000;
 const STILL_RUNNING: &str = "This terminal is still running.";
 
 /// Where terminals tell the page about themselves.
@@ -122,7 +124,7 @@ impl State {
         }
     }
 
-    fn begin(&mut self, size: PtySize, unsent: Option<String>) {
+    fn begin(&mut self, agent: Agent, size: PtySize, unsent: Option<String>) {
         self.run += 1;
         self.running = true;
         self.exit_code = None;
@@ -141,10 +143,11 @@ impl State {
         self.look_at = None;
         // After a restart, waiting for a limit stays switched on. A prompt is
         // not repeated in a conversation that never had it.
-        self.autonomy.set_plan(Plan {
+        let plan = Plan {
             repeat: None,
             ..self.autonomy.plan().clone()
-        });
+        };
+        self.autonomy = Autonomy::new(agent, plan);
     }
 
     /// The program, while it runs.
@@ -153,14 +156,15 @@ impl State {
     }
 
     fn note(&mut self, what: Event, until: Option<i64>) {
+        let at = unix_ms();
+        let known = |last: &LogEntry| last.what == what && at - last.at < SAME_NEWS_MS;
+        if what == Event::NeedsYou && self.log.back().is_some_and(known) {
+            return;
+        }
         if self.log.len() == LOG_ENTRIES {
             self.log.pop_front();
         }
-        self.log.push_back(LogEntry {
-            at: unix_ms(),
-            what,
-            until,
-        });
+        self.log.push_back(LogEntry { at, what, until });
     }
 
     /// Writes down what a look or the end of the program changed.
@@ -213,10 +217,24 @@ impl State {
         }
     }
 
+    /// Whether a question is open right now. The phase is as old as the last
+    /// look, and a Return must not answer what has just appeared.
+    fn asks(&self, now: &Moment) -> bool {
+        let mut look = self.autonomy.clone();
+        look.observe(&Seen {
+            now: now.unix,
+            utc_offset: now.utc_offset,
+            screen: &self.screen.text(),
+            quiet_ms: LOOK_EVERY.as_millis() as u64,
+            drafting: false,
+        });
+        *look.phase() == Phase::NeedsYou
+    }
+
     /// Gives a waiting first prompt to a program that is ready for it.
-    fn give_prompt(&mut self, agent: Agent, now: Instant) {
-        let quiet = now.duration_since(self.last_output) >= LOOK_EVERY;
-        let asks = *self.autonomy.phase() == Phase::NeedsYou;
+    fn give_prompt(&mut self, agent: Agent, now: &Moment) {
+        let quiet = now.instant.duration_since(self.last_output) >= LOOK_EVERY;
+        let asks = self.asks(now);
         let ready = agent == Agent::Shell || self.bracketed;
         let nothing_yet = self.screen.text().trim().is_empty();
         if !quiet || asks || !ready || nothing_yet || self.typing.drafting() {
@@ -227,6 +245,7 @@ impl State {
         };
         if let Some(prompt) = self.unsent.take() {
             let _ = program.write_and_return(keys::paste(&prompt, self.bracketed));
+            self.typing.sent();
         }
     }
 }
@@ -259,7 +278,7 @@ impl Live {
             if state.running {
                 return Err(STILL_RUNNING.into());
             }
-            state.begin(size, ready.paste);
+            state.begin(self.about.agent, size, ready.paste);
             if let Some(prompt) = prompt.map(keys::prompt).filter(|text| !text.is_empty()) {
                 state.prompt = Some(prompt);
             }
@@ -351,7 +370,7 @@ impl Live {
     /// would answer it, and not on top of something half typed.
     pub fn say(&self, text: &str) -> bool {
         let mut state = self.state();
-        if *state.autonomy.phase() == Phase::NeedsYou || state.typing.drafting() {
+        if state.asks(&Moment::now()) || state.typing.drafting() {
             return false;
         }
         let prompt = keys::prompt(text);
@@ -361,6 +380,7 @@ impl Live {
             .is_ok_and(|program| program.write_and_return(pasted).is_ok());
         if sent {
             state.prompt = Some(prompt);
+            state.typing.sent();
         }
         sent
     }
@@ -466,7 +486,7 @@ impl Live {
         let paused = watched && !permitted();
         let changed = self.about.agent != Agent::Shell && !paused && self.observe(&mut state, now);
         if state.unsent.is_some() {
-            state.give_prompt(self.about.agent, now.instant);
+            state.give_prompt(self.about.agent, now);
         }
         let settled = now.instant.duration_since(state.last_output) >= LOOK_EVERY;
         let stopped = matches!(state.autonomy.phase(), Phase::Stopped { .. });
@@ -490,12 +510,13 @@ impl Live {
             state.autonomy.sent(),
             state.log.back().cloned(),
         );
+        let drafting = state.typing.take_news();
         let act = state.autonomy.observe(&Seen {
             now: now.unix,
             utc_offset: now.utc_offset,
             screen: &screen,
             quiet_ms: quiet.as_millis() as u64,
-            drafting: state.typing.drafting(),
+            drafting,
         });
         state.note_phase(&before.0);
         state.carry_out(act);
