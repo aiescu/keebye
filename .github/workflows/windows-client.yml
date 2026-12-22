@@ -103,6 +103,14 @@ jobs:
           if (-not ($log -match 'test result: ok\. 1 passed')) {
             throw "Expected a native x64 precision check."
           }
+          # The pinned decoder must use the optimized route and preserve text
+          # while switching language and translation direction in one process.
+          $log = cargo test --locked -p keebye --lib cached_decoder_matches_original_after_language_and_direction_changes -- --ignored --test-threads=1 --nocapture
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($log -match 'test result: ok\. 1 passed')) {
+            throw "Expected one Canary decoder equivalence test."
+          }
           # Re-open both engines in a new process to cover cold-load variance.
           foreach ($trial in 1..2) {
             Write-Host "Local model test pass $trial"
