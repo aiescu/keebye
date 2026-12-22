@@ -115,11 +115,15 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateDto, String> {
     Ok(inner.dto.clone())
 }
 
-/// The Windows installer closes Keebye, and a coding task would end halfway.
+/// The Windows installer closes Keebye, and a coding task or a program in a
+/// terminal would end halfway.
 /// On macOS the update applies at the next launch.
 pub(crate) fn spare_tasks(installer_closes_keebye: bool) -> Result<(), String> {
     if installer_closes_keebye && crate::local_agents::any_open() {
         return Err("A coding task is still open, and Keebye closes to install the update. Finish or cancel the task first".into());
+    }
+    if installer_closes_keebye && crate::factory_terminals::any_running() {
+        return Err("A terminal is still running, and Keebye closes to install the update. Close your terminals first".into());
     }
     Ok(())
 }
