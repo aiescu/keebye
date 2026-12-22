@@ -89,6 +89,21 @@ When a coding agent is the target, say an explicit flag such as
 in a regular text editor is prose. Review the draft, in particular file
 paths and switches, before pressing Enter.
 
+In Terminal mode on a Mac, read every command that deletes, moves or
+overwrites files before you press Enter. Keebye types the command and has no
+way to undo it. A few phrases need care:
+
+- Say one folder per `rm`. A second full path goes on with the first: “rm
+  dash rf dist slash tmp slash old” is `rm -rf dist/tmp/old`.
+- Say “and and” or “semicolon” before the next command. After a full stop
+  only a command that deletes ends. `mv`, `cp`, `chmod` and `chown` take the
+  next words as more names.
+- A single letter at the end can be an option: “rm part dash f” is
+  `rm part -f` and deletes `part`, not `part-f`.
+- “double greater than” adds to a file. “two greater than” overwrites it.
+- Say the underscore in a variable: “dollar build underscore dir” is
+  `$BUILD_DIR`, but “dollar build dir” is `$BUILD dir`.
+
 ## Evidence from 1,531 recordings
 
 Measured December 21–22, 2026 on an Apple M2 with 16 GB of RAM. These are
