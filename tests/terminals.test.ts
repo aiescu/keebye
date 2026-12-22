@@ -98,10 +98,28 @@ test("without a project the first click asks for a folder, and Cancel opens noth
   expect(calls("terminals_open")[0].request.project).toBe("p9");
 });
 
-test("signed out or without Pro, the page says so and leads back to Keebye", async () => {
-  app.agents = { claude: true, codex: true, blocked: "Terminals need Keebye Pro." };
+test("without Pro, the page says what Terminals are and leads to the plans", async () => {
+  const [, blocked] = readFileSync("src-tauri/src/factory_terminals.rs", "utf8").match(/NEED_PRO: &str = "(.+)"/)!;
+  app.agents = { claude: true, codex: true, blocked };
   await start();
-  expect($("#empty-text").textContent).toBe("Terminals need Keebye Pro.");
+  expect($("#empty-title").textContent).toBe("Terminals are part of Pro");
+  expect($("#empty-text").textContent).toContain("up to nine terminals");
+  expect($("#empty-open").textContent).toBe("See plans");
+  await click("#empty-open");
+  expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
+  app.refuse.auth_open_site = "no browser";
+  await click("#empty-open");
+  expect($("#term-notice-text").textContent).toBe("Could not open Pro: no browser");
+  app.agents.blocked = null;
+  await click("#empty-more");
+  expect($("#empty-title").textContent).toBe("Put your agents side by side");
+});
+
+test("signed out, the page says so and leads back to Keebye", async () => {
+  app.agents = { claude: true, codex: true, blocked: "Sign in to open a terminal." };
+  await start();
+  expect($("#empty-title").textContent).toBe("Terminals are not ready yet");
+  expect($("#empty-text").textContent).toBe("Sign in to open a terminal.");
   await click("#empty-open");
   expect(bridge.emitted).toEqual(["open-settings"]);
   app.agents.blocked = null;

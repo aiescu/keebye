@@ -527,7 +527,7 @@ test("appName turns a bundle id into a short app name", async () => {
 test("Free users see the upgrade card; See plans opens pricing; Pro users see a badge instead", async () => {
   await boot();
   expect(el("upgrade-card").hidden).toBe(false); expect(el("sidebar-pro").hidden).toBe(true);
-  for (const item of ["Coding tasks with Claude Code or Codex", "Terminal mode", "Agent voice tools", "Canary speech and local AI polish"]) expect(el("upgrade-card").textContent).toContain(item);
+  for (const item of ["Coding tasks with Claude Code or Codex", "Terminals side by side", "Terminal mode", "Agent voice tools", "Canary speech and local AI polish"]) expect(el("upgrade-card").textContent).toContain(item);
   el("upgrade-plans").click(); await settle();
   expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
   expect(el("sidebar-plan").textContent).toBe("Free plan");
@@ -611,8 +611,8 @@ test.each(["free", "pro"] as const)("Windows offers the terminal switches for Ke
   expect(el("talk-help-commands").hidden).toBe(false);
   const cats = [...document.querySelectorAll<HTMLButtonElement>(".int-cat")];
   expect(cats.map(cat => cat.textContent!.trim())).toEqual(["Factory", "Terminal mode", "Agent tools", "Developer"]);
-  expect([...document.querySelectorAll("#upgrade-card li")].map(item => item.textContent)).toEqual(["Coding tasks with Claude Code or Codex", "Terminal mode", "Agent voice tools", "Canary speech and local AI polish"]);
-  expect(el("plan-extra").nextElementSibling!.textContent).toMatch(/^Coding tasks with Claude Code or Codex, Terminal mode, agent voice tools, Canary /);
+  expect([...document.querySelectorAll("#upgrade-card li")].map(item => item.textContent)).toEqual(["Coding tasks with Claude Code or Codex", "Terminals side by side", "Terminal mode", "Agent voice tools", "Canary speech and local AI polish"]);
+  expect(el("plan-extra").nextElementSibling!.textContent).toMatch(/^Coding tasks with Claude Code or Codex, terminals side by side, Terminal mode, agent voice tools, Canary /);
   expect(el("plan-base").nextElementSibling!.textContent).toContain("quota. Parakeet models, dictionary");
   el("tab-home").click();
   for (const query of ["project names", "PowerShell"]) {

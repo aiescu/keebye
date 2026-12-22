@@ -21,6 +21,7 @@ export const calls = {
   send: (ids: string[], text: string) => invoke<{ sent: string[]; skipped: string[] }>("terminals_send", { ids, text }),
   plan: (id: string, plan: Plan) => invoke<Terminal>("terminals_plan", { id, plan }),
   restart: (id: string, size: Size) => invoke<Terminal>("terminals_restart", { id, ...size }),
+  plans: () => invoke<void>("auth_open_site", { path: "/#pricing" }),
   close: (id: string) => invoke<void>("terminals_close", { id }),
   focus: (id: string | null) => invoke<void>("terminals_focus", { id }),
   projects: () => invoke<Project[]>("terminals_projects"),

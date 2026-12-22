@@ -251,24 +251,29 @@ function nextNeedy(): void {
   if (next) show(next);
 }
 
+/** What `factory_terminals.rs` answers a free account. */
+const NEEDS_PRO = "Terminals need Keebye Pro.";
+const ABOUT = "Open up to nine terminals, each in its own project. They keep running when you close this window.";
+
 function drawEmpty(): void {
   const empty = listed && offer !== null && !panes.length;
   el("term-empty").hidden = !empty;
   el("term-grid").hidden = !panes.length;
   if (!empty) return;
-  const { agents } = offered(), first = usual(offered()), none = !agents.claude && !agents.codex;
+  const { agents } = offered(), first = usual(offered()), none = !agents.claude && !agents.codex, pro = agents.blocked === NEEDS_PRO;
   const start = el<HTMLButtonElement>("empty-open"), more = el<HTMLButtonElement>("empty-more");
-  write(el("empty-title"), agents.blocked ? "Terminals are not ready yet" : none ? "No coding agent found" : "Put your agents side by side");
-  write(el("empty-text"), agents.blocked ?? (none
+  write(el("empty-title"), pro ? "Terminals are part of Pro" : agents.blocked ? "Terminals are not ready yet" : none ? "No coding agent found" : "Put your agents side by side");
+  write(el("empty-text"), pro ? ABOUT : agents.blocked ?? (none
     ? "Keebye found neither Claude Code nor Codex on this computer. Install one and check again, or open a plain shell."
-    : "Open up to nine terminals, each in its own project. They keep running when you close this window."));
+    : ABOUT));
   const agent = AGENTS[first.agent];
-  write(start, agents.blocked ? "Open Keebye" : none ? "Check again" : first.project ? `Open ${agent} in ${first.project.name}` : `Choose a folder for ${agent}`);
+  write(start, pro ? "See plans" : agents.blocked ? "Open Keebye" : none ? "Check again" : first.project ? `Open ${agent} in ${first.project.name}` : `Choose a folder for ${agent}`);
   write(more, agents.blocked ? "Check again" : none ? "Open a shell" : "Choose agent and project");
 }
 
 async function emptyStart(): Promise<void> {
   const { agents } = offered();
+  if (agents.blocked === NEEDS_PRO) return calls.plans().catch(error => notice(`Could not open Pro: ${uiError(error)}`));
   if (agents.blocked) return void emit("open-settings").catch(() => notice("Open Keebye from the menu bar or tray."));
   if (!agents.claude && !agents.codex) return loadOffer();
   const { agent, project } = usual(offered());

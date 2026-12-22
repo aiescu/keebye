@@ -63,7 +63,7 @@ export class FakeTerminals {
         this.terminals = this.terminals.filter(t => t.id !== args.id);
         return this.changed();
       case "terminals_input": case "terminals_resize": this.get(args.id); return;
-      case "terminals_focus": return;
+      case "terminals_focus": case "auth_open_site": return;
       case "terminals_quit_question": return answer(this.quitQuestion);
       case "terminals_quit": this.quitQuestion = null; return;
     }
