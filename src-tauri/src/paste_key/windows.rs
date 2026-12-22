@@ -41,9 +41,16 @@ pub fn press_key(key: keebye_core::voice_command::Key) -> Result<(), PasteError>
 /// the Windows counterpart of the macOS Unicode-injection path. Reaches targets
 /// that drop a Ctrl-V paste.
 pub fn type_text(text: &str) -> Result<(), PasteError> {
+    type_while(text, &|| true).map(|_| ())
+}
+
+pub(crate) fn type_while(text: &str, ready: &impl Fn() -> bool) -> Result<bool, PasteError> {
     let mut enigo = Enigo::new(&Settings::default()).map_err(|_| PasteError::EventCreateFailed)?;
+    if !ready() {
+        return Ok(false);
+    }
     enigo
         .text(text)
         .map_err(|_| PasteError::EventCreateFailed)?;
-    Ok(())
+    Ok(true)
 }

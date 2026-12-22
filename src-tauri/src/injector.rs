@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan};
 
-use crate::paste_key::{press_cmd_v, type_text};
+use crate::paste_key::{press_cmd_v, type_while};
 use crate::pasteboard::{
     draft_snapshot, owns_write, restore_if_owned, snapshot, write_draft, write_tagged,
     PasteboardSnapshot, WriteSession,
@@ -60,7 +60,7 @@ pub enum InjectionOutcome {
 /// Side effects the orchestrator surfaces to the caller. Kept Tauri-agnostic.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InjectEvent {
-    /// Refused to insert into a secure context. Nothing touched the clipboard.
+    /// Refused to start or continue. Previously inserted chunks may remain.
     Refused { reason: String },
     /// Paste synthesis failed; the transcript is left on the clipboard so the
     /// user can paste manually. No restore is performed.
@@ -82,6 +82,19 @@ pub fn inject(
     mode: InsertMode,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
+    inject_while(text, focus, restore_clipboard, mode, &|| true, emit)
+}
+
+/// The caller checks the recording and destination again after any wait.
+/// A refusal never falls back to copying the transcript elsewhere.
+pub(crate) fn inject_while(
+    text: &str,
+    focus: FocusInfo,
+    restore_clipboard: bool,
+    mode: InsertMode,
+    ready: &impl Fn() -> bool,
+    emit: &impl Fn(InjectEvent),
+) -> InjectionOutcome {
     match plan_injection(&focus, text) {
         InjectPlan::Skip => InjectionOutcome::Skipped,
         InjectPlan::Refuse { reason } => {
@@ -92,20 +105,27 @@ pub fn inject(
         // typed path handles the whole string either way. Secure/skip decisions
         // above still apply.
         InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } if mode == InsertMode::Type => {
-            type_out(text, emit)
+            type_out(text, ready, emit)
         }
-        InjectPlan::PasteWhole => paste_whole(text, restore_clipboard, emit),
+        InjectPlan::PasteWhole => paste_whole(text, restore_clipboard, ready, emit),
         InjectPlan::PasteChunked { max_chunk } => {
-            paste_chunked(text, max_chunk, restore_clipboard, emit)
+            paste_chunked(text, max_chunk, restore_clipboard, ready, emit)
         }
     }
 }
 
 /// Type `text` as Unicode keystrokes. On failure, fall back to leaving the text
 /// on the clipboard (and emit [`InjectEvent::Fallback`]) so it is never lost.
-fn type_out(text: &str, emit: &impl Fn(InjectEvent)) -> InjectionOutcome {
-    if type_text(text).is_ok() {
-        return InjectionOutcome::Inserted;
+fn type_out(
+    text: &str,
+    ready: &impl Fn() -> bool,
+    emit: &impl Fn(InjectEvent),
+) -> InjectionOutcome {
+    match type_while(text, ready) {
+        Ok(true) => return InjectionOutcome::Inserted,
+        Ok(false) => return interrupted(emit),
+        Err(_) if !ready() => return interrupted(emit),
+        Err(_) => {}
     }
     let outcome = if write_tagged(text).is_ok() {
         InjectionOutcome::Fallback
@@ -116,6 +136,14 @@ fn type_out(text: &str, emit: &impl Fn(InjectEvent)) -> InjectionOutcome {
     outcome
 }
 
+fn interrupted(emit: &impl Fn(InjectEvent)) -> InjectionOutcome {
+    emit(InjectEvent::Refused {
+        reason: "Insertion stopped because dictation, the target app, or the clipboard changed."
+            .into(),
+    });
+    InjectionOutcome::Refused
+}
+
 fn report_outcome(outcome: InjectionOutcome, emit: &impl Fn(InjectEvent)) {
     match outcome {
         InjectionOutcome::Fallback => emit(InjectEvent::Fallback),
@@ -124,22 +152,28 @@ fn report_outcome(outcome: InjectionOutcome, emit: &impl Fn(InjectEvent)) {
     }
 }
 
-/// Never synthesize paste unless the clipboard write succeeded.
+/// Check before staging text and again after the write. A user who has
+/// copied a different item wins. That item must never be pasted or replaced.
 fn write_then_paste<T>(
+    ready: &impl Fn() -> bool,
     write: impl FnOnce() -> anyhow::Result<T>,
+    owned: impl FnOnce(&T) -> bool,
     paste: impl FnOnce() -> anyhow::Result<()>,
 ) -> (InjectionOutcome, Option<T>) {
-    match write() {
-        Err(_) => (InjectionOutcome::Failed, None),
-        Ok(session) => {
-            let outcome = if paste().is_ok() {
-                InjectionOutcome::Inserted
-            } else {
-                InjectionOutcome::Fallback
-            };
-            (outcome, Some(session))
-        }
+    if !ready() {
+        return (InjectionOutcome::Refused, None);
     }
+    let Ok(session) = write() else {
+        return (InjectionOutcome::Failed, None);
+    };
+    let outcome = if !owned(&session) || !ready() {
+        InjectionOutcome::Refused
+    } else if paste().is_ok() {
+        InjectionOutcome::Inserted
+    } else {
+        InjectionOutcome::Fallback
+    };
+    (outcome, Some(session))
 }
 
 /// Drafts may switch apps. Recheck the intended receiver after materializing
@@ -183,46 +217,61 @@ fn guarded_paste<T>(
 fn paste_whole(
     text: &str,
     restore_clipboard: bool,
+    ready: &impl Fn() -> bool,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
-    // A snapshot can materialize large, promised clipboard items.
-    let snap = restore_clipboard.then(snapshot);
-    let (outcome, session) = write_then_paste(
-        || write_tagged(text),
-        || press_cmd_v().map_err(|_| anyhow::anyhow!("Paste synthesis failed")),
-    );
-    report_outcome(outcome, emit);
-    if outcome == InjectionOutcome::Inserted {
-        if let Some((snap, session)) = snap.zip(session) {
-            spawn_restore(snap, session, RESTORE_DELAY);
-        }
-    }
-    outcome
+    paste_pieces(std::iter::once(text), restore_clipboard, ready, emit)
 }
 
 fn paste_chunked(
     text: &str,
     max_chunk: usize,
     restore_clipboard: bool,
+    ready: &impl Fn() -> bool,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
-    let snap = restore_clipboard.then(snapshot);
     let chunks = chunk_utf8(text, max_chunk);
-    let last = chunks.len().saturating_sub(1);
+    paste_pieces(
+        chunks.iter().map(String::as_str),
+        restore_clipboard,
+        ready,
+        emit,
+    )
+}
+
+fn paste_pieces<'a>(
+    pieces: impl Iterator<Item = &'a str>,
+    restore_clipboard: bool,
+    ready: &impl Fn() -> bool,
+    emit: &impl Fn(InjectEvent),
+) -> InjectionOutcome {
+    // A snapshot can materialize large, promised clipboard items.
+    let snap = restore_clipboard.then(snapshot);
     let mut last_session = None;
-    for (i, chunk) in chunks.iter().enumerate() {
+    for piece in pieces {
+        if let Some(previous) = &last_session {
+            sleep(CHUNK_GAP);
+            if !owns_write(previous) {
+                return interrupted(emit);
+            }
+        }
         let (outcome, session) = write_then_paste(
-            || write_tagged(chunk),
+            ready,
+            || write_tagged(piece),
+            owns_write,
             || press_cmd_v().map_err(|_| anyhow::anyhow!("Paste synthesis failed")),
         );
+        if outcome == InjectionOutcome::Refused {
+            if let Some((snap, session)) = snap.zip(session.or(last_session)) {
+                restore_if_owned(&snap, &session);
+            }
+            return interrupted(emit);
+        }
         if outcome != InjectionOutcome::Inserted {
             report_outcome(outcome, emit);
             return outcome;
         }
         last_session = session;
-        if i != last {
-            sleep(CHUNK_GAP);
-        }
     }
     if let Some((snap, session)) = snap.zip(last_session) {
         spawn_restore(snap, session, RESTORE_DELAY);
@@ -292,18 +341,48 @@ mod tests {
     }
 
     #[test]
+    fn paused_recordings_and_replaced_clipboards_cannot_paste_or_fall_back() {
+        use std::cell::Cell;
+        for (start, end, owned) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let enabled = Cell::new(start);
+            let (outcome, staged) = write_then_paste(
+                &|| enabled.get(),
+                || {
+                    assert!(start);
+                    enabled.set(end);
+                    Ok(11)
+                },
+                |_| owned,
+                || panic!("a stopped recording must not be pasted"),
+            );
+            assert_eq!(outcome, InjectionOutcome::Refused);
+            assert_eq!(staged, start.then_some(11));
+        }
+    }
+
+    #[test]
     fn clipboard_failure_never_pastes_and_paste_failure_is_fallback() {
         let (outcome, _) = write_then_paste::<()>(
+            &|| true,
             || Err(anyhow::anyhow!("clipboard busy")),
+            |_| true,
             || panic!("must not paste stale clipboard"),
         );
         assert_eq!(outcome, InjectionOutcome::Failed);
-        let (outcome, session) =
-            write_then_paste(|| Ok(42), || Err(anyhow::anyhow!("paste failed")));
+        let (outcome, session) = write_then_paste(
+            &|| true,
+            || Ok(42),
+            |_| true,
+            || Err(anyhow::anyhow!("paste failed")),
+        );
         assert_eq!(outcome, InjectionOutcome::Fallback);
         assert_eq!(session, Some(42));
         assert_eq!(
-            write_then_paste(|| Ok(()), || Ok(())).0,
+            write_then_paste(&|| true, || Ok(()), |_| true, || Ok(())).0,
             InjectionOutcome::Inserted
         );
     }

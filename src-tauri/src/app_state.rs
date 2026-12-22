@@ -790,7 +790,9 @@ impl Injector for AppInjector {
     ) {
         #[cfg(target_os = "macos")]
         let permit = self.utterance.take_command();
-        let Some(source) = self.source() else { return };
+        let Some((recording, source)) = self.source() else {
+            return;
+        };
         let initial_focus = focus::focus_info();
         let plan = plan_injection(&initial_focus, command.word);
         let outcome = match plan {
@@ -805,17 +807,13 @@ impl Injector for AppInjector {
                     let (account, guard) = permit?;
                     guard.recipient(command, |key| {
                         let auth = self.app.state::<crate::auth::AuthState>();
-                        let enabled = self
-                            .app
-                            .try_state::<AppState>()
-                            .is_some_and(|s| s.dictation_enabled());
                         let still_configured = self
                             .settings
                             .lock()
                             .is_ok_and(|s| s.voice_commands && s.hotkey_enum() == key);
                         !source.translated
-                            && enabled
                             && still_configured
+                            && recording.active(&self.app)
                             && auth.capabilities().agent_tools
                             && auth.task_session_epoch() == Some(account)
                     })
@@ -844,6 +842,9 @@ impl Injector for AppInjector {
                 }
             }
         };
+        if !recording.active(&self.app) {
+            return;
+        }
         if let Some(db) = &self.history {
             let mut record = db::NewDictation {
                 metrics: None,
@@ -874,9 +875,9 @@ impl Injector for AppInjector {
 }
 
 impl AppInjector {
-    fn source(&self) -> Option<Recognition> {
+    fn source(&self) -> Option<(CapturePermit, Recognition)> {
         match self.utterance.finish(&self.app) {
-            Ok((_, source)) => Some(source),
+            Ok(result) => Some(result),
             Err(reason) => {
                 let _ = self.app.emit(
                     "inject-refused",
@@ -897,21 +898,31 @@ impl AppInjector {
         metrics: Option<DictationMetrics>,
         history_enabled_at_start: bool,
     ) {
-        let Some(source) = self.source() else { return };
+        let Some((recording, source)) = self.source() else {
+            return;
+        };
         let (restore_clipboard, insert_mode) = {
             let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
             (s.restore_clipboard, InsertMode::parse(&s.insert_mode))
         };
         // The app the transcript is being pasted into (never Keebye — it's an
         // accessory overlay that doesn't take focus). Captured for history.
-        let target_bundle = focus::frontmost_bundle_id();
-
+        let target = focus::focus_info();
+        let target_bundle = target.bundle_id.clone();
+        let ready = || {
+            // Snapshotting the clipboard or typing a long message can take
+            // time. Stop if the application has changed in the meantime.
+            recording.active(&self.app)
+                && focus::frontmost_bundle_id() == target_bundle
+                && !focus::secure_input_active()
+        };
         let app = self.app.clone();
-        let outcome = injector::inject(
+        let outcome = injector::inject_while(
             pasted,
-            focus::focus_info(),
+            target,
             restore_clipboard,
             insert_mode,
+            &ready,
             &move |event| match event {
                 InjectEvent::Refused { reason } => {
                     let _ = app.emit("inject-refused", ReasonPayload { reason });
@@ -931,6 +942,9 @@ impl AppInjector {
             },
         );
 
+        if !recording.active(&self.app) {
+            return;
+        }
         // Keep recovery history on insertion failure, but never count it as WPM.
         // Hold the settings lock through persistence so history-off cannot race a save.
         if let Some(db) = &self.history {

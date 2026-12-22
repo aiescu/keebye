@@ -127,6 +127,10 @@ pub fn press_cmd_v() -> Result<(), PasteError> {
 /// Accessibility trust like [`press_cmd_v`]. Chunked to stay within the
 /// per-event Unicode limit.
 pub fn type_text(text: &str) -> Result<(), PasteError> {
+    type_while(text, &|| true).map(|_| ())
+}
+
+pub(crate) fn type_while(text: &str, ready: &impl Fn() -> bool) -> Result<bool, PasteError> {
     // SAFETY: FFI to a pure predicate with no arguments; always sound.
     if !unsafe { accessibility_sys::AXIsProcessTrusted() } {
         return Err(PasteError::NotTrusted);
@@ -143,11 +147,14 @@ pub fn type_text(text: &str) -> Result<(), PasteError> {
         let event = CGEvent::new_keyboard_event(source.clone(), 0, true)
             .map_err(|()| PasteError::EventCreateFailed)?;
         event.set_string(&piece);
+        if !ready() {
+            return Ok(false);
+        }
         event.post(CGEventTapLocation::HID);
         sleep(TYPE_EVENT_GAP);
     }
 
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
