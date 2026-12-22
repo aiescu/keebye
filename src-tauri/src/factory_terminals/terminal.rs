@@ -71,7 +71,6 @@ struct State {
     /// Taken off the list. A start that is still under way ends at once.
     closed: bool,
     exit_code: Option<i32>,
-    started_at: i64,
     screen: Screen,
     title: String,
     bracketed: bool,
@@ -116,7 +115,6 @@ impl State {
             running: false,
             closed: false,
             exit_code: None,
-            started_at: 0,
             screen: Screen::new(80, 24),
             title: String::new(),
             bracketed: false,
@@ -135,7 +133,6 @@ impl State {
         self.run += 1;
         self.running = true;
         self.exit_code = None;
-        self.started_at = unix_ms();
         // Drawn again, an old program's questions to the terminal would be
         // answered to the new one.
         if let Some(old) = self.pty.take() {
@@ -432,13 +429,11 @@ impl Live {
             access: self.about.access,
             running: state.running,
             exit_code: state.exit_code,
-            started_at: state.started_at,
             plan: state.autonomy.plan().clone(),
             phase: state.phase(),
-            sent: state.autonomy.sent(),
+            repeats: state.autonomy.repeats(),
             prompt: state.prompt.clone(),
             log: state.log.iter().cloned().collect(),
-            bracketed: state.bracketed,
         }
     }
 
@@ -666,10 +661,9 @@ impl Live {
         state.screen.feed(text);
         state.last_output = Instant::now();
         let title = still(state.screen.title()).to_owned();
-        let bracketed = state.screen.bracketed_paste();
-        let changed = title != state.title || bracketed != state.bracketed;
+        let changed = title != state.title;
         state.title = title;
-        state.bracketed = bracketed;
+        state.bracketed = state.screen.bracketed_paste();
         let observed = self.about.agent != Agent::Shell || state.unsent.is_some();
         let wake = observed && state.look_at.is_none();
         if wake {

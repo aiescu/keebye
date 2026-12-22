@@ -244,6 +244,11 @@ impl Autonomy {
         self.sent
     }
 
+    /// How often it sent the prompt of the plan.
+    pub fn repeats(&self) -> u32 {
+        self.repeats
+    }
+
     /// The person does not want to wait for the reset any longer: the next
     /// looks close the menu of the limit and continue. `false` when nothing
     /// waits.
@@ -2011,6 +2016,7 @@ mod tests {
             terminal.answer();
             assert_eq!(terminal.next_act(), (10, say("Check it again.")));
             assert_eq!(terminal.autonomy.sent(), 2 + round);
+            assert_eq!(terminal.autonomy.repeats(), 1 + round);
             terminal.work("Check it again.", 100);
         }
         terminal.answer();

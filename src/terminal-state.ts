@@ -20,14 +20,13 @@ export interface Terminal {
   access: Access;
   running: boolean;
   exitCode: number | null;
-  startedAt: number;
   plan: Plan;
   phase: Phase;
-  sent: number;
+  /** How often the prompt of the plan was sent. */
+  repeats: number;
   /** The last prompt Keebye was given for this terminal, or sent to it. */
   prompt: string | null;
   log: LogEntry[];
-  bracketed: boolean;
 }
 
 export const NO_PLAN: Plan = { keepGoing: false, repeat: null };
@@ -126,11 +125,12 @@ export function summary(statuses: Status[]): string {
 }
 
 /** What autonomous mode is going to do, in plain words. */
-export function planWords(plan: Plan): string {
+export function planWords(plan: Plan, repeats = 0): string {
   const parts: string[] = [];
   if (plan.keepGoing) parts.push("At its usage limit, Keebye waits for the reset and tells the agent to continue.");
   if (plan.repeat) parts.push(plan.repeat.times === 1 ? "When the agent has finished, Keebye sends the prompt once more."
     : `Each time the agent has finished, Keebye sends the prompt again, ${plan.repeat.times} times at most.`);
+  if (plan.repeat && repeats) parts.push(`Sent ${repeats} of ${plan.repeat.times} so far.`);
   return parts.length ? parts.join(" ") + " A question always waits for you." : "Off. The agent stops when it has finished or reached its limit.";
 }
 
@@ -139,10 +139,10 @@ export const handover = (prompt: string | null): string =>
   (prompt ? prompt.trim() + "\n\n" : "") + "Another agent worked on this in the same folder until it reached its usage limit. Look at the current state first, then go on from there.";
 
 /** The same in a few words, for the button that opens autonomous mode. */
-export function planHint(plan: Plan): string {
+export function planHint(plan: Plan, repeats = 0): string {
   if (!planned(plan)) return "Autonomous mode is off. Click to let the agent keep going by itself.";
-  const parts = [plan.keepGoing ? "continues after a usage limit" : "", plan.repeat ? "sends the prompt again" : ""];
-  return "Autonomous mode is on. Keebye " + parts.filter(Boolean).join(" and ") + ".";
+  const parts = [plan.keepGoing ? "continues after a usage limit" : "", plan.repeat ? "sends the prompt again" + (repeats ? ` (${repeats} of ${plan.repeat.times})` : "") : ""];
+  return "Autonomous mode is on: " + parts.filter(Boolean).join(", ") + ".";
 }
 
 /** What a pane's chip means. */

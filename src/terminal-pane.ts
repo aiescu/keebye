@@ -161,7 +161,7 @@ export class Pane {
       hover(this.title, this.title.textContent!);
       const on = planned(terminal.plan);
       this.planButton.toggleAttribute("data-on", on);
-      describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), planHint(terminal.plan));
+      describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), planHint(terminal.plan, terminal.repeats));
     }
     const label2 = [AGENTS[this.agent] + " in " + this.name.textContent, label].filter(Boolean).join(", ");
     if (this.root.getAttribute("aria-label") !== label2) this.root.setAttribute("aria-label", label2);

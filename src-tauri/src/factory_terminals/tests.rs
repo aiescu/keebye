@@ -315,7 +315,6 @@ fn a_prompt_goes_to_every_terminal_that_can_take_it() {
     }
     desk.until_ended(&ended);
     desk.live(&typing).input("half".into()).unwrap();
-    assert!(desk.view(&marked).bracketed && !desk.view(&plain).bracketed);
 
     let ids = [&plain, &marked, &typing, &ended, &"unknown".to_owned()].map(Clone::clone);
     let delivery = desk.terminals.send(&ids, "one\x1b[201~\ntwo\x03\n");
@@ -619,13 +618,11 @@ fn the_page_reads_the_names_of_the_contract() {
         "access",
         "running",
         "exitCode",
-        "startedAt",
         "plan",
         "phase",
-        "sent",
+        "repeats",
         "prompt",
         "log",
-        "bracketed",
     ];
     expected.sort_unstable();
     assert_eq!(names, expected);
@@ -756,7 +753,7 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
     assert!(desk.terminals.need_computer(&just_sent));
     desk.until_seen(&id, sent, "all done");
     let view = desk.view(&id);
-    assert_eq!(view.sent, 1);
+    assert_eq!(view.repeats, 0);
     // Keebye's own words are nothing to go on with in another agent.
     assert_eq!(view.prompt, None);
     let log = [Event::Limit, Event::NeedsYou, Event::Continued];
@@ -824,7 +821,7 @@ fn autonomous_mode_sends_the_prompt_as_often_as_asked() {
     }
     let view = desk.view(&id);
     assert_eq!(desk.text(&id).matches("took:one more.").count(), 2);
-    assert_eq!(view.sent, 2);
+    assert_eq!(view.repeats, 2);
     assert_eq!(view.plan.repeat, None);
     assert_eq!(view.prompt.as_deref(), Some("one more"));
     assert_eq!(

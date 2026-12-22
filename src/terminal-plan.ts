@@ -43,7 +43,7 @@ export class PlanFields {
     this.times.max = String(MOST_REPEATS);
     this.times.value = String(REPEATS);
     this.times.id = id + "-times";
-    const often = make("label", "", "How often");
+    const often = make("label", "", "How many more times");
     often.htmlFor = this.times.id;
     const line = make("div", "plan-times");
     line.append(often, this.times);
@@ -138,8 +138,13 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
   fields.suggest(pane.terminal!.prompt ?? "");
   panel.append(title, where, now, fields.root, words, status, heading, log);
 
+  function drawWords(): void {
+    const { plan, repeats } = pane.terminal!, wanted = fields.read();
+    write(words, planWords(wanted, wanted.repeat && plan.repeat && wanted.repeat.prompt === plan.repeat.prompt ? repeats : 0));
+  }
+
   async function save(): Promise<void> {
-    write(words, planWords(fields.read()));
+    drawWords();
     // Nothing is saved that would silently leave the repeat out.
     if (fields.missing) return;
     try {
@@ -157,6 +162,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
     go.disabled = false;
   };
 
+  let repeating = false;
   function update(): void {
     const terminal = pane.terminal!, time = Date.now(), { phase } = terminal;
     const stopped = stopWords(phase);
@@ -165,7 +171,12 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
     write(nowText, stopped || (phase.state !== "waiting" ? "" : phase.until === null
       ? "At the usage limit. The reset time is not on the screen, so Keebye tries again after 30 minutes, then every hour."
       : `At the usage limit until ${clock(phase.until * 1000, time)}. Keebye continues then.`));
-    if (!fields.missing) write(words, planWords(fields.read()));
+    // Waiting does not help there, so no word of what would happen after a wait.
+    words.hidden = !!stopped;
+    // The last repeat was sent, and its switch goes off.
+    if (repeating && !terminal.plan.repeat) fields.write(terminal.plan);
+    repeating = !!terminal.plan.repeat;
+    if (!fields.missing) drawWords();
     heading.hidden = log.hidden = !terminal.log.length;
     // Newest first: that is what one looks for in the morning.
     const lines = [...terminal.log].reverse().map(entry => clock(entry.at, time) + "\n" + logWords(entry, time));

@@ -6,7 +6,7 @@ const now = new Date(2026, 11, 22, 23, 30).getTime();
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
 const terminal = (phase: Phase = { state: "off" }, more: Partial<Terminal> = {}): Terminal => ({
   id: "a", agent: "claude", title: "", project: "/work/app", projectName: "app", access: "ask", running: true, exitCode: null,
-  startedAt: now, plan: NO_PLAN, phase, sent: 0, prompt: null, log: [], bracketed: true, ...more,
+  plan: NO_PLAN, phase, repeats: 0, prompt: null, log: [], ...more,
 });
 const label = (t: Terminal, activity = new Activity()) => statusLabel(t, statusOf(t, activity, now), now);
 /** An agent that printed every 100 ms for a while, until `quiet` ms ago. */
@@ -117,6 +117,10 @@ test("autonomous mode is described by what it will do", () => {
   expect(planWords({ ...NO_PLAN, keepGoing: true })).toBe("At its usage limit, Keebye waits for the reset and tells the agent to continue. A question always waits for you.");
   expect(planWords({ ...NO_PLAN, repeat: { prompt: "x", times: 5 } })).toContain("5 times at most");
   expect(planWords({ ...NO_PLAN, repeat: { prompt: "x", times: 1 } })).toContain("once more");
+  const repeat = { prompt: "x", times: 3 };
+  expect(planWords({ keepGoing: false, repeat })).not.toContain("so far");
+  expect(planWords({ keepGoing: false, repeat }, 2)).toContain("3 times at most. Sent 2 of 3 so far.");
+  expect(planHint({ keepGoing: true, repeat }, 2)).toBe("Autonomous mode is on: continues after a usage limit, sends the prompt again (2 of 3).");
 });
 
 test("every entry of the record has a sentence", () => {
@@ -136,8 +140,8 @@ test("a finished agent that draws its screen again is still finished", () => {
 });
 
 test("every hover text is short enough to read in passing", () => {
-  const repeat = { prompt: "x", times: 9 };
-  for (const text of [...Object.values(STATUS_HINT), planHint(NO_PLAN), planHint({ keepGoing: true, repeat }), planHint({ keepGoing: false, repeat })]) expect(text.length, text).toBeLessThanOrEqual(90);
+  const repeat = { prompt: "x", times: 50 };
+  for (const text of [...Object.values(STATUS_HINT), planHint(NO_PLAN), planHint({ keepGoing: true, repeat }, 49), planHint({ keepGoing: false, repeat })]) expect(text.length, text).toBeLessThanOrEqual(90);
 });
 
 test("a hand-over keeps the prompt and says where to look first", () => {

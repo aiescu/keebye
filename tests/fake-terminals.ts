@@ -32,7 +32,7 @@ export class FakeTerminals {
     const id = "t" + this.next++;
     const terminal: Terminal = {
       id, agent: "claude", title: "", project: this.projects[0]?.detail ?? "", projectName: this.projects[0]?.name ?? "", access: "ask",
-      running: true, exitCode: null, startedAt: this.now(), plan: NO_PLAN, phase: { state: "off" }, sent: 0, prompt: null, log: [], bracketed: true, ...more,
+      running: true, exitCode: null, plan: NO_PLAN, phase: { state: "off" }, repeats: 0, prompt: null, log: [], ...more,
     };
     this.terminals.push(terminal);
     this.kept.set(id, { seq: screen ? 1 : 0, data: screen });

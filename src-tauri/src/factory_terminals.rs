@@ -96,19 +96,15 @@ pub struct Terminal {
     pub access: Access,
     pub running: bool,
     pub exit_code: Option<i32>,
-    /// Unix milliseconds.
-    pub started_at: i64,
     pub plan: Plan,
     pub phase: Phase,
-    /// How many prompts Keebye sent on its own.
-    pub sent: u32,
+    /// How often Keebye sent the prompt of the plan.
+    pub repeats: u32,
     /// The person's latest prompt that went through Keebye, so that the page can
     /// offer to go on with it in another agent.
     pub prompt: Option<String>,
     /// Newest last.
     pub log: Vec<LogEntry>,
-    /// The program takes several lines at once.
-    pub bracketed: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

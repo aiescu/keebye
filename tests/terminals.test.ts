@@ -416,6 +416,27 @@ test("autonomous mode is switched on in the pane and repeats the last prompt", a
   expect($(".plan-panel")).toBeNull();
 });
 
+test("the panel counts the repeats, and the switch goes off after the last one", async () => {
+  const terminal = app.add({ plan: { keepGoing: true, repeat: { prompt: "Run the tests.", times: 3 } }, repeats: 2 });
+  await start();
+  const open = panes()[0].querySelector<HTMLElement>('[aria-haspopup="dialog"]')!;
+  expect(open.dataset.hover).toContain("(2 of 3)");
+  await click(open);
+  const [going, again] = all<HTMLInputElement>(".plan-panel input[role=switch]");
+  expect($(".plan-words").textContent).toContain("Sent 2 of 3 so far.");
+  Object.assign(terminal, { plan: { keepGoing: true, repeat: null }, repeats: 3 });
+  app.phase("t1", { state: "watching" });
+  await settle();
+  expect([going.checked, again.checked]).toEqual([true, false]);
+  expect($(".plan-words").textContent).not.toContain("again");
+  expect(calls("terminals_plan")).toEqual([]);
+  // At a spending limit nothing goes on, so the panel does not say so either.
+  app.phase("t1", { state: "stopped", reason: "accountProblem" });
+  await settle();
+  expect($(".plan-now").textContent).toContain("Waiting does not help");
+  expect($<HTMLElement>(".plan-words").hidden).toBe(true);
+});
+
 test("at the limit the panel shows the time, continues now, or hands over to the other agent for review", async () => {
   const until = new Date(2026, 11, 23, 3, 45).getTime() / 1000;
   app.add({ prompt: "Fix the parser.", access: "auto", projectName: "website", project: "/Users/ada/work/website" });
