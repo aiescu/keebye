@@ -1,11 +1,14 @@
 //! Synthetic Cmd-V paste via `CGEventPostToPid`.
 //!
 //! After [`crate::pasteboard::write_tagged`] stages the transcript, we
-//! synthesize a Command-V keystroke so the frontmost app pastes it. The
-//! keycode is the *physical* `kVK_ANSI_V` (9), deliberately layout-independent:
-//! it is the V-position key regardless of the user's text layout. It only
-//! misfires under key-remapping layouts (e.g. Dvorak that moves V), which the
-//! clipboard-toast fallback covers.
+//! synthesize a Command-V keystroke so the target app pastes it. The keycode
+//! is the *physical* `kVK_ANSI_V` (9), deliberately layout-independent: it is
+//! the V-position key regardless of the user's text layout. An app goes by the
+//! letter on that key, though. On a layout that moves V, such as Dvorak, it
+//! sees another shortcut and pastes nothing, and no message follows because
+//! the keys were sent. "Insert by: Typing" works there. The right key is not
+//! looked up, because that system call must run on the main thread and crashes
+//! the app elsewhere.
 
 use std::thread::sleep;
 use std::time::Duration;
