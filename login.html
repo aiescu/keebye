@@ -38,11 +38,11 @@
         <p class="tagline" id="intro">Sign in through your browser to set up dictation.</p>
 
         <div id="choices">
-          <button id="google" type="button" class="primary" aria-describedby="intro">
+          <button id="google" type="button" class="primary" aria-describedby="intro" data-hover="Opens Google in your browser">
             <img class="app-icon" src="/icons/apps/google.png" alt="" draggable="false" />
             Continue with Google
           </button>
-          <button id="email" type="button" aria-describedby="intro">
+          <button id="email" type="button" aria-describedby="intro" data-hover="Opens a page in your browser to sign in by email">
             <span class="glyph g-email" aria-hidden="true"></span>
             Continue with email
           </button>
@@ -55,7 +55,7 @@
             <span class="glyph g-schedule" aria-hidden="true"></span>
             Each sign-in request lasts 5 minutes.
           </p>
-          <button id="retry" type="button" aria-describedby="instructions deadline" aria-keyshortcuts="Escape">Cancel sign-in</button>
+          <button id="retry" type="button" aria-describedby="instructions deadline" aria-keyshortcuts="Escape" data-hover="Stops waiting for your browser">Cancel sign-in</button>
         </div>
 
         <p id="status" class="status" role="status" aria-live="polite"></p>
