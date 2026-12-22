@@ -563,8 +563,8 @@ test.each(["free", "pro"] as const)("Windows offers the terminal switches for Ke
   expect(el("talk-help-commands").hidden).toBe(false);
   const cats = [...document.querySelectorAll<HTMLButtonElement>(".int-cat")];
   expect(cats.map(cat => cat.textContent!.trim())).toEqual(["Factory", "Terminal mode", "Agent tools", "Developer"]);
-  expect([...document.querySelectorAll("#upgrade-card li")].map(item => item.textContent)).toEqual(["Coding tasks with Claude Code or Codex", "Agent voice tools", "Canary speech and local AI polish"]);
-  expect(el("plan-extra").nextElementSibling!.textContent).toMatch(/^Coding tasks with Claude Code or Codex, agent voice tools, Canary /);
+  expect([...document.querySelectorAll("#upgrade-card li")].map(item => item.textContent)).toEqual(["Coding tasks with Claude Code or Codex", "Terminal mode", "Agent voice tools", "Canary speech and local AI polish"]);
+  expect(el("plan-extra").nextElementSibling!.textContent).toMatch(/^Coding tasks with Claude Code or Codex, Terminal mode, agent voice tools, Canary /);
   expect(el("plan-base").nextElementSibling!.textContent).toContain("quota. Parakeet models, dictionary");
   el("tab-home").click();
   for (const query of ["project names", "PowerShell"]) {

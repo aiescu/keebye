@@ -202,9 +202,8 @@ const openPricing = (): void => {
 };
 const integrations = createIntegrations(openPricing, () => void openPage("account", "account-retry"));
 
-// Terminal mode, voice commands and project names need what runs in the
-// focused terminal, which only the Mac app can read. Drop them from Settings
-// search too.
+// Project names and the list of terminals need what runs in the focused
+// terminal, which only the Mac app can read. Drop them from Settings search too.
 if (isWindows()) for (const node of document.querySelectorAll("[data-mac-only]")) node.remove();
 
 /** Re-sync every control from `pending`. */

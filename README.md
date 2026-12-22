@@ -72,7 +72,7 @@ With the Factory preset, hold **Right Option** then **Right Command** on Mac, or
 
 - **Dictate where you work.** Hold to talk or tap to start and stop. Try an editor, chat box or terminal.
 - **Work offline.** The default NVIDIA Parakeet model runs on your computer. Download the model and sign in before going offline.
-- **Review a command on Mac.** Say “cargo test dash dash workspace” to draft `cargo test --workspace`. You decide when to press Enter. Terminal mode can also resolve spoken filenames in a local project.
+- **Review a command.** Say “cargo test dash dash workspace” to draft `cargo test --workspace`. You decide when to press Enter. Terminal mode can also resolve spoken filenames in a local project. On Windows it works in terminals you open in Keebye.
 - **Give a coding agent instructions.** Dictate directly into its terminal, start an approved task with Claude Code or Codex, or [answer an agent’s questions by voice](docs/ask-by-voice.md).
 - **Translate into English.** Choose the language you speak in Canary. Switch between a translation and a transcript from the menu bar or Windows tray.
 - **Your vocabulary.** In Home or History, choose **Correct** on a recent dictation. Preview every match, copy the corrected text once or save the spelling to Dictionary. The original entry stays intact.
@@ -111,7 +111,7 @@ Open Keebye, sign in, allow the microphone and grant Accessibility on Mac. Choos
 | Paste reviewed drafts in ChatGPT or Claude | Yes | Yes |
 | Canary engine: 25 European languages, translation to English | | Yes |
 | Local AI cleanup | | Yes |
-| Terminal mode and voice commands, on Mac | | Yes |
+| Terminal mode and voice commands (on Windows, in terminals you open in Keebye) | | Yes |
 | Answer questions from coding agents by voice | | Yes |
 | Start coding agents by voice (beta) | | Yes |
 
@@ -146,13 +146,13 @@ Yes, with a downloaded local model and a valid sign-in session. The session rene
 <details>
 <summary><b>Is it a Wispr Flow or Superwhisper alternative?</b></summary>
 
-Yes. Keebye combines local dictation and personal spellings with terminal formatting on Mac and a separate shortcut for drafts and coding tasks.
+Yes. Keebye combines local dictation and personal spellings with terminal formatting and a separate shortcut for drafts and coding tasks.
 </details>
 
 <details>
 <summary><b>How is it different from the voice mode in Claude Code?</b></summary>
 
-The same Keebye shortcut works across editors, chats and terminals. You can dictate into an SSH session. On Mac, Terminal mode can also turn spoken flags and paths into syntax.
+The same Keebye shortcut works across editors, chats and terminals. You can dictate into an SSH session. Terminal mode can also turn spoken flags and paths into syntax, on Windows only in terminals you open in Keebye.
 </details>
 
 <details>
