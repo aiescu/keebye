@@ -13,6 +13,14 @@ test("every scrim covers the window's own border and has its corners", () => {
   expect(rule(css, ".modal-backdrop { position")).toContain("position: fixed");
   expect(rule(css, 'body:not([data-maximized="true"]) :is(.correction-backdrop')).toContain(".modal-backdrop");
 });
+test("a dictated app's hidden name leaves no speck beside its icon", () => {
+  expect(rule(read("settings.css"), ".recent-app {")).toMatch(/gap: [1-9]/);
+  expect(rule(read("history.css"), ".app { grid-column")).toMatch(/gap: [1-9]/);
+});
+test("a copied row keeps its colour for as long as its buttons stay", () => {
+  const css = read("settings.css");
+  for (const name of [".recent-card:is(:hover", ".recent-card:is(:hover, :has(:focus-visible, [data-copied])) .recent-actions"]) expect(rule(css, name)).toContain("[data-copied]");
+});
 test("a long address wraps on Account at every width", () => {
   const css = read("settings.css");
   const at = css.indexOf("#panel-account .set-copy { overflow-wrap: anywhere; }");
