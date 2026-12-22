@@ -1678,6 +1678,20 @@ test("per-app cleanup names the app and keeps its id in the tooltip", async () =
   expect(el("#perapp-list [title]").title).toBe("com.tinyspeck.slackmacgap");
 });
 
+test("pointing at a language or an app in Settings says what a click does", async () => {
+  Object.assign(backend, { languages: ["en"], per_app_enhancement: { "com.tinyspeck.slackmacgap": true } });
+  change("#history-enabled", false); await settle();
+  const chip = (code: string) => el(`#language-chips [data-lang="${code}"]`).dataset.hover;
+  expect(chip("en")).toBe("English. Keebye needs at least one language.");
+  const other = [...document.querySelectorAll<HTMLElement>("#language-chips [aria-pressed=false]")][0];
+  expect(other.dataset.hover).toMatch(/^\p{L}.*\. Click to add it\.$/u);
+  expect([...document.querySelectorAll<HTMLElement>("#perapp-list [data-hover]")].map(node => node.dataset.hover))
+    .toEqual(["App ID: com.tinyspeck.slackmacgap", "This app then follows your default again"]);
+  backend.languages = ["en", other.dataset.lang!];
+  change("#history-enabled", true); await settle();
+  expect(chip("en")).toBe("English. Click to remove it.");
+});
+
 test("Return held after adding a snippet does not submit the empty form", async () => {
   await showDictionary([]);
   const enter = (repeat: boolean) => {

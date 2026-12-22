@@ -974,6 +974,7 @@ function renderPerApp(): void {
     });
     const app = appLabel(appTitle(bundle));
     app.title = bundle;
+    app.dataset.hover = `App ID: ${bundle}`;
     label.append(cb, app);
     const rm = document.createElement("button");
     rm.type = "button";
@@ -982,6 +983,7 @@ function renderPerApp(): void {
     rm.setAttribute("aria-label", `Remove override for ${appTitle(bundle)}`);
     rm.dataset.remove = "";
     rm.addEventListener("keydown", preventHeldActivation);
+    rm.dataset.hover = "This app then follows your default again";
     rm.addEventListener("click", event => {
       if (event.detail > 1) return;
       void apply((s) => delete s.per_app_enhancement[bundle]).then(holdPlace(rm, list, document.getElementById("enh-default")!));
@@ -1777,6 +1779,7 @@ function renderLanguages(): void {
     chip.setAttribute("aria-pressed", String(chosen.has(lang.code)));
     chip.textContent = lang.name;
     chip.title = lang.native;
+    chip.dataset.hover = `${lang.native}. ` + (!chosen.has(lang.code) ? "Click to add it." : chosen.size > 1 ? "Click to remove it." : "Keebye needs at least one language.");
     return chip;
   });
   if (!languagesExpanded && others.length > LANGUAGE_PREVIEW) {
@@ -1784,6 +1787,7 @@ function renderLanguages(): void {
     more.type = "button";
     more.className = "lang-more";
     more.dataset.more = "true";
+    more.dataset.hover = "Shows every language you can choose";
     more.textContent = `${others.length - LANGUAGE_PREVIEW} more`;
     chips.push(more);
   }

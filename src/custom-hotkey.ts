@@ -90,7 +90,7 @@ export function wireCustomHotkey(
 ): void {
   const root = get("custom-hotkey-controls");
   if (!root) return;
-  root.innerHTML = `<div class="custom-shortcut"><h3>Custom shortcut</h3><p id="custom-hotkey-value"></p><div class="row"><button type="button" id="custom-hotkey-record">Record shortcut</button><button type="button" id="custom-hotkey-save" disabled>Use shortcut</button><button type="button" id="custom-hotkey-cancel" hidden>Cancel</button></div><p class="hint">Combine ${isWindows() ? "Control or left Alt" : "Control, Option/Alt or Command"} with a letter, number, function key or Space.</p><p id="custom-hotkey-status" class="hint" role="status"></p></div>`;
+  root.innerHTML = `<div class="custom-shortcut"><h3>Custom shortcut</h3><p id="custom-hotkey-value"></p><div class="row"><button type="button" id="custom-hotkey-record" data-hover="Then press the key or keys you want to dictate with">Record shortcut</button><button type="button" id="custom-hotkey-save" disabled>Use shortcut</button><button type="button" id="custom-hotkey-cancel" hidden>Cancel</button></div><p class="hint">Combine ${isWindows() ? "Control or left Alt" : "Control, Option/Alt or Command"} with a letter, number, function key or Space.</p><p id="custom-hotkey-status" class="hint" role="status"></p></div>`;
   let lease: number | undefined;
   const release = async () => {
     if (lease === undefined) return;
