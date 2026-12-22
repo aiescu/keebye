@@ -99,6 +99,8 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
   const refused = failed ? undefined : shortcutFailure(settings);
   shortcutWarning = !refused ? "" : refused.armed ? "Using your previous shortcut" : "Dictation shortcut unavailable";
   byId("home-hotkey").textContent = failed ? "—" : refused ? physicalKey(refused.armed) : formatHotkey(settings);
+  setHover("home-hotkey", failed ? "" : !refused ? "Your dictation shortcut. You can change it in Settings."
+    : refused.armed ? "This one works until your new choice can be set." : "This one does not work right now. Choose another in Settings.");
   byId("home-instruction").textContent = failed ? "" : refused ? "Choose a working shortcut in Settings." : settings.dictation_mode === "tap"
     ? "Tap your key in any text field, speak, then tap again." : "Hold your key in any text field and speak.";
   historyPaused = !failed && settings.history_enabled === false;
@@ -120,6 +122,7 @@ function factoryKeycaps(settings: Settings): HTMLElement {
   keys.className = "key-combo";
   keys.setAttribute("role", "img");
   keys.setAttribute("aria-label", shortcutOrder(settings));
+  keys.dataset.hover = `${factoryKeys(settings)[0]} first. The other way round starts a normal dictation.`;
   const [modifier, hotkey] = factoryKeys(settings);
   const kbd = (label: string) => { const node = document.createElement("kbd"); node.textContent = label; return node; };
   const then = document.createElement("span"); then.className = "plus"; then.textContent = "then";
@@ -142,6 +145,7 @@ function renderTalkHint(settings: Settings | null): void {
   const locked = codingNeedsPro && dest === "tasks";
   const usable = !locked && !unavailable && !!settings && settings.factory_target && settings.hotkey !== "Custom" && !conflictingKeys(settings);
   const logos = byId("home-talk-icons");
+  setHover("home-talk-icons", !usable ? "Apps that can take a spoken draft" : dest === "tasks" ? "The coding agent that gets your task" : `Your drafts go to ${target}`);
   if (usable && isDestination(dest)) {
     logos.replaceChildren(destinationIcon(dest, settings.task_agent));
   } else {
@@ -176,6 +180,7 @@ async function refreshSavedSummary(): Promise<void> {
     shortcutWarning = "";
     renderTalkHint(null);
     byId("home-hotkey").textContent = "—";
+    setHover("home-hotkey", "");
     byId("home-instruction").textContent = "";
     renderSpeechRoute();
   }
@@ -272,6 +277,17 @@ async function refreshReadiness(): Promise<void> {
       speech: ["Open speech settings", "settings", "stt-engine"],
     };
     const reason = availability.available ? (ready ? "ready" : "speech") : availability.reason;
+    setHover("home-status", {
+      ready: "Sign-in, permissions, shortcut and speech model are all in order",
+      disabled: "Dictation was switched off in the Keebye menu",
+      secure_input: "An app is taking protected input, such as a password, so Keebye does not listen",
+    }[reason]);
+    setHover("home-status-action", {
+      ready: "Pick a different dictation key in Settings", busy: "Pick a different dictation key in Settings",
+      signed_out: "Sign in on the Account page", disabled: "Switches dictation on again",
+      permissions: "See what is allowed on the Account page", insertion: "See what is allowed on the Account page",
+      speech: "Choose or download a speech model",
+    }[reason]);
     byId("home-paste-hint").hidden = reason !== "insertion";
     // While Keebye listens there is nothing to repair, so the button stays as it was.
     [action.textContent, action.dataset.navigate, action.dataset.focus] =
@@ -284,11 +300,18 @@ async function refreshReadiness(): Promise<void> {
     status.textContent = "Could not check dictation status";
     status.dataset.ready = "false";
     delete status.dataset.busy;
+    setHover("home-status", ""); setHover("home-status-action", "");
     byId("home-retry").hidden = false;
     byId("home-paste-hint").hidden = true;
     action.textContent = "Open settings"; action.dataset.navigate = "account"; action.dataset.focus = "";
     renderSpeechRoute();
   }
+}
+
+/** A hover text that depends on what is going on. Without one the element says nothing. */
+function setHover(id: string, text = ""): void {
+  const node = byId(id);
+  if (text) node.dataset.hover = text; else delete node.dataset.hover;
 }
 
 export { appName };
@@ -358,6 +381,14 @@ function renderToday(): void {
   count("home-dictations", counted?.dictations, "dictation");
   updateTotal("home-wpm", today?.wpm ?? null);
   updateTotal("home-saved", counted?.savedMinutes ?? null, formatSaved);
+  const say = (id: string, text: string) => { byId(id).closest<HTMLElement>(".today-stat")!.dataset.hover = text; };
+  if (counted) {
+    say("home-words", `Words spoken today: ${counted.words.toLocaleString()}. Counted on this device.`);
+    say("home-dictations", `Dictations saved today: ${counted.dictations.toLocaleString()}. Spoken commands are not counted.`);
+    say("home-saved", `Time saved today: ${formatSaved(counted.savedMinutes ?? 0)}, compared with typing ${TYPING_WPM} words per minute`);
+  }
+  // Not today's pace: the average covers everything History still holds.
+  if (today?.wpm) say("home-wpm", `Speaking pace: average of your saved dictations, ${today.wpm.toLocaleString()} words per minute`);
 }
 
 /** The copy button of one Today row. A refused clipboard only relabels it. */
@@ -368,15 +399,16 @@ function copyButton(text: string): HTMLButtonElement {
   const label = `Copy dictation: ${firstWords(text)}`;
   button.setAttribute("aria-label", label);
   button.title = "Copy";
+  button.dataset.hover = "Copies this dictation";
   button.append(glyph("content-copy"));
   let timer: ReturnType<typeof setTimeout> | undefined;
   button.addEventListener("click", () => {
     void copyText(text).then(ok => {
       button.setAttribute("aria-label", ok ? "Copied" : "Could not copy");
-      button.title = ok ? "Copied" : "Could not copy. Select the text and press " + copyShortcut() + ".";
+      button.title = button.dataset.hover = ok ? "Copied" : "Could not copy. Select the text and press " + copyShortcut() + ".";
       button.dataset.copied = String(ok);
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => { button.setAttribute("aria-label", label); button.title = "Copy"; delete button.dataset.copied; }, 1600);
+        timer = setTimeout(() => { button.setAttribute("aria-label", label); button.title = "Copy"; button.dataset.hover = "Copies this dictation"; delete button.dataset.copied; }, 1600);
     });
   });
   return button;
@@ -425,6 +457,8 @@ async function refreshHistory(): Promise<void> {
       const date = new Date(item.created_at);
       time.dateTime = date.toISOString();
       time.textContent = clock.format(date);
+      const spoken = item.text.match(/\S+/g)?.length ?? 0, words = `${spoken.toLocaleString()} ${spoken === 1 ? "word" : "words"}`;
+      time.dataset.hover = item.text.startsWith("[command] ") ? `Spoken command at ${time.textContent}` : `Dictated at ${time.textContent}: ${words}`;
       row.append(time);
       const name = typeof item.target_bundle === "string" ? appName(item.target_bundle) : "";
       if (name) {
@@ -432,16 +466,20 @@ async function refreshHistory(): Promise<void> {
         const app = appLabel(name);
         app.className = "recent-app";
         app.title = name;
+        app.dataset.hover = `Dictated into ${name}`;
         if (!app.querySelector("img")) app.dataset.initial = Array.from(name)[0].toLocaleUpperCase();
         row.append(app);
       }
-      const text = document.createElement("p"); text.className = "recent-text"; text.dir = "auto"; text.textContent = item.text;
+      const text = document.createElement("p"); text.className = "recent-text"; text.dir = "auto"; text.textContent = item.text; text.dataset.words = words;
       const actions = document.createElement("div"); actions.className = "recent-actions";
       if (item.translated || !item.text.startsWith("[command] ")) actions.append(correctionButton(item.text, item.translated));
       actions.append(copyButton(item.text));
       row.append(text, actions);
       return row;
     }));
+    for (const text of list.querySelectorAll<HTMLElement>(".recent-text")) {
+      if (text.scrollHeight > text.clientHeight + 1) text.dataset.hover = `${text.dataset.words} in all. View all shows the whole text.`;
+    }
     today = todayStats(stats, todays, now);
     renderToday();
     message.hidden = todays.length > 0;

@@ -57,12 +57,12 @@
                 <p id="home-paste-hint" hidden>Once your words are copied, press <strong>⌘V</strong> to paste.</p>
               </div>
               <div class="ready-actions">
-                <button type="button" class="pill-button" id="home-test" data-test-dictation aria-haspopup="dialog">Test dictation</button>
+                <button type="button" class="pill-button" id="home-test" data-test-dictation aria-haspopup="dialog" data-hover="Opens a practice box for your dictation key">Test dictation</button>
                 <button type="button" class="pill-button" id="home-status-action" data-navigate="settings">Change shortcut</button>
-                <button type="button" class="pill-button" id="home-retry" hidden>Check again</button>
+                <button type="button" class="pill-button" id="home-retry" hidden data-hover="Reads the dictation status again">Check again</button>
               </div>
             </section>
-            <button type="button" id="home-speech" hidden>
+            <button type="button" id="home-speech" hidden data-hover="Language, speech engine and where your audio goes. Opens Speech settings.">
               <span class="glyph g-graphic-eq" aria-hidden="true"></span>
               <span class="speech-summary" aria-live="polite" aria-atomic="true">
                 <strong id="home-language"></strong>
@@ -77,7 +77,7 @@
               <h2 id="home-talk-title">Draft by voice</h2>
               <p id="home-talk-text">Draft for ChatGPT, Claude, Claude Code or Codex.</p>
             </div>
-            <button type="button" class="pill-button" data-navigate="factory">Open Factory</button>
+            <button type="button" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go and which keys start one">Open Factory</button>
           </aside>
           <section class="today" aria-labelledby="home-today-title">
             <div class="today-head">
@@ -85,15 +85,15 @@
               <dl id="home-stats" class="today-stats" aria-label="Today so far" hidden>
                 <div class="today-stat"><dt>words</dt><dd id="home-words">—</dd></div>
                 <div class="today-stat"><dt>dictations</dt><dd id="home-dictations">—</dd></div>
-                <div class="today-stat" title="Your average speaking pace, in words per minute"><dt>wpm</dt><dd id="home-wpm">—</dd></div>
-                <div class="today-stat" title="Compared with typing at 40 words per minute"><dt>saved</dt><dd id="home-saved">—</dd></div>
+                <div class="today-stat"><dt>wpm</dt><dd id="home-wpm">—</dd></div>
+                <div class="today-stat"><dt>saved</dt><dd id="home-saved">—</dd></div>
               </dl>
-              <button type="button" id="home-history" class="quiet">View all</button>
+              <button type="button" id="home-history" class="quiet" data-hover="Opens every dictation of the last 30 days in its own window">View all</button>
             </div>
             <div class="today-card">
               <ul id="home-recent" class="recent-list"></ul>
               <p id="home-history-message" class="recent-empty" data-kind="loading">Loading today’s dictations…</p>
-              <button type="button" id="home-history-retry" class="pill-button" hidden>Try again</button>
+              <button type="button" id="home-history-retry" class="pill-button" hidden data-hover="Reads today’s dictations again">Try again</button>
             </div>
             <p id="home-history-note" class="today-note">History saves text on this device and discards the audio.</p>
           </section>

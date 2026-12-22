@@ -347,6 +347,41 @@ test("Home shows today's words, dictations, pace and time saved from the local c
   expect(el("home-saved").textContent).toBe("22 min");
 });
 
+test("pointing at a number or a dictation on Home says what it is, with its live value", async () => {
+  const now = Date.now();
+  replies.insights_stats = () => ({ words_total: 9000, dictations_total: 300, wpm: 150, streak_current: 2, streak_longest: 5,
+    days: [{ date: todayKey(), words: 1200, dictations: 24 }] });
+  replies.history_list = () => [
+    { id: 1, text: "Ship the release notes", created_at: now, target_bundle: "com.tinyspeck.slackmacgap" },
+    { id: 2, text: "[command] send", created_at: now },
+  ];
+  await boot();
+  const said = (id: string) => el(id).closest<HTMLElement>("[data-hover]")?.dataset.hover;
+  expect(said("home-words")).toBe(`Words spoken today: ${(1200).toLocaleString()}. Counted on this device.`);
+  expect(said("home-dictations")).toBe("Dictations saved today: 24. Spoken commands are not counted.");
+  // All saved dictations, not only today's.
+  expect(said("home-wpm")).toBe("Speaking pace: average of your saved dictations, 150 words per minute");
+  expect(said("home-saved")).toBe("Time saved today: 22 min, compared with typing 40 words per minute");
+  expect(said("home-hotkey")).toBe("Your dictation shortcut. You can change it in Settings.");
+  const [row, command] = el("home-recent").querySelectorAll<HTMLElement>("li");
+  const at = row.querySelector("time")!.textContent;
+  expect([...row.querySelectorAll<HTMLElement>("[data-hover]")].map(node => node.dataset.hover)).toEqual([
+    `Dictated at ${at}: 4 words`, "Dictated into Slack", "Fix a misheard word and teach it to the Dictionary", "Copies this dictation"]);
+  expect(command.querySelector("time")!.dataset.hover).toBe(`Spoken command at ${at}`);
+});
+
+test("the status on Home says why, and its button what it does", async () => {
+  const said = () => [el("home-status").dataset.hover, el("home-status-action").dataset.hover];
+  await boot();
+  expect(said()).toEqual(["Sign-in, permissions, shortcut and speech model are all in order", "Pick a different dictation key in Settings"]);
+  replies.dictation_availability = () => ({ available: false, reason: "disabled" });
+  events["dictation-availability"]({ payload: undefined }); await settle();
+  expect(said()).toEqual(["Dictation was switched off in the Keebye menu", "Switches dictation on again"]);
+  replies.dictation_availability = () => { throw new Error("offline"); };
+  events["dictation-availability"]({ payload: undefined }); await settle();
+  expect(said()).toEqual([undefined, undefined]);
+});
+
 test("the day's numbers read as words beside Today and stay away when there is nothing to count", async () => {
   const stats = (words: number, dictations: number, wpm: number | null) => () => ({ words_total: words, dictations_total: dictations, wpm,
     streak_current: 1, streak_longest: 1, days: [{ date: todayKey(), words, dictations }] });

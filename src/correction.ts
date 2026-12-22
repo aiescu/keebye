@@ -22,9 +22,9 @@ export function correctionButton(text: string, translated = false): HTMLButtonEl
   button.type = "button";
   button.className = "correct";
   button.textContent = "Correct";
-  button.title = translated ? "Correct a copy of this translation" : "Correct a word or phrase";
+  button.dataset.hover = translated ? "Edit a copy of this translation" : "Fix a misheard word and teach it to the Dictionary";
   button.setAttribute("aria-haspopup", "dialog");
-  button.setAttribute("aria-label", `${translated ? button.title : "Correct dictation"}: ${firstWords(text)}`);
+  button.setAttribute("aria-label", `${translated ? "Correct a copy of this translation" : "Correct dictation"}: ${firstWords(text)}`);
   button.addEventListener("click", () => openCorrection(text, button, translated));
   return button;
 }
