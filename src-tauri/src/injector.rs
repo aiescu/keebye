@@ -9,6 +9,9 @@
 //! Decoupled from Tauri: callers pass an `emit` closure, so this stays testable
 //! and reusable independent of the app's event system.
 
+mod lease;
+
+use lease::Lease;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -17,7 +20,7 @@ use keebye_core::inject_plan::{plan_injection, FocusInfo, InjectPlan};
 use crate::paste_key::{press_cmd_v, type_while};
 use crate::pasteboard::{
     draft_snapshot, generation, owns_write, restore_if_owned, snapshot, write_draft, write_piece,
-    write_tagged, PasteboardSnapshot, WriteSession,
+    PasteboardSnapshot, WriteSession,
 };
 
 /// Delay before restoring the user's clipboard, giving the target app time to
@@ -124,13 +127,19 @@ fn type_out(
     match type_while(text, ready) {
         Ok(true) => return InjectionOutcome::Inserted,
         Ok(false) => return interrupted(emit),
-        Err(_) if !ready() => return interrupted(emit),
         Err(_) => {}
     }
-    let outcome = if write_tagged(text).is_ok() {
-        InjectionOutcome::Fallback
-    } else {
-        InjectionOutcome::Failed
+    let Some(_lease) = Lease::acquire() else {
+        return interrupted(emit);
+    };
+    let initial = generation();
+    if !ready() {
+        return interrupted(emit);
+    }
+    let outcome = match write_piece(text, initial, None) {
+        Ok(Some(_)) => InjectionOutcome::Fallback,
+        Ok(None) => return interrupted(emit),
+        Err(_) => InjectionOutcome::Failed,
     };
     report_outcome(outcome, emit);
     outcome
@@ -183,6 +192,9 @@ fn write_then_paste<T>(
 /// promises, and once more between the transient write and the paste shortcut.
 /// Never synthesize Return, type into an unknown app, or fall back to Copy.
 pub(crate) fn paste_draft(text: &str, ready: impl FnMut() -> bool) -> bool {
+    let Some(lease) = Lease::acquire() else {
+        return false;
+    };
     let Some(snap) = draft_snapshot() else {
         return false;
     };
@@ -194,7 +206,7 @@ pub(crate) fn paste_draft(text: &str, ready: impl FnMut() -> bool) -> bool {
     );
     if let Some(session) = session {
         if pasted {
-            spawn_restore(snap, session, RESTORE_DELAY);
+            spawn_restore(snap, session, lease);
         } else {
             restore_if_owned(&snap, &session);
         }
@@ -248,6 +260,9 @@ fn paste_pieces<'a>(
     ready: &impl Fn() -> bool,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
+    let Some(lease) = Lease::acquire() else {
+        return interrupted(emit);
+    };
     // A snapshot can materialize large, promised clipboard items.
     let initial = generation();
     let snap = restore_clipboard.then(snapshot);
@@ -275,17 +290,18 @@ fn paste_pieces<'a>(
         last_session = session;
     }
     if let Some((snap, session)) = snap.zip(last_session) {
-        spawn_restore(snap, session, RESTORE_DELAY);
+        spawn_restore(snap, session, lease);
     }
     InjectionOutcome::Inserted
 }
 
 /// Restore the user's clipboard on a detached thread after `delay`, so callers
 /// never block on the guard window.
-fn spawn_restore(snap: PasteboardSnapshot, session: WriteSession, delay: Duration) {
+fn spawn_restore(snap: PasteboardSnapshot, session: WriteSession, lease: Lease) {
     std::thread::spawn(move || {
-        sleep(delay);
+        sleep(RESTORE_DELAY);
         let _ = restore_if_owned(&snap, &session);
+        drop(lease);
     });
 }
 

@@ -1,0 +1,60 @@
+//! A second paste must never back up a transient transcript or a concealed
+//! draft while the previous paste is waiting to restore the user's clipboard.
+//! A lease can move to the delayed restore thread. No OS clipboard handle or
+//! Rust mutex is held during the delay, and other apps remain free to copy.
+
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+static ACTIVE: Mutex<bool> = Mutex::new(false);
+static FINISHED: Condvar = Condvar::new();
+
+pub(super) struct Lease(());
+
+impl Lease {
+    pub(super) fn acquire() -> Option<Self> {
+        Self::within(super::RESTORE_DELAY + Duration::from_millis(100))
+    }
+
+    fn within(limit: Duration) -> Option<Self> {
+        let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut active, _) = FINISHED
+            .wait_timeout_while(active, limit, |busy| *busy)
+            .unwrap_or_else(|e| e.into_inner());
+        if *active {
+            return None;
+        }
+        *active = true;
+        Some(Self(()))
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        FINISHED.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn only_a_finished_restore_releases_the_next_snapshot() {
+        let lease = Lease::acquire().unwrap();
+        let (finish, pending) = mpsc::channel();
+        let restore = std::thread::spawn(move || {
+            pending.recv().unwrap();
+            drop(lease);
+        });
+        assert!(Lease::within(Duration::ZERO).is_none());
+        finish.send(()).unwrap();
+        let next = Lease::within(Duration::from_secs(2)).unwrap();
+        restore.join().unwrap();
+        assert!(Lease::within(Duration::ZERO).is_none());
+        drop(next);
+        assert!(Lease::within(Duration::ZERO).is_some());
+    }
+}
