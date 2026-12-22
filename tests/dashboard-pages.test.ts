@@ -512,6 +512,37 @@ test("model advice follows the chosen languages and work without changing the sa
   expect(calls("system_profile")).toHaveLength(hits);
 });
 
+test("translation keeps hardware information without suggesting a dictation-only model", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  replies.system_profile = () => ({ chip: "M2", memory_gb: 16, recommended: { label: "Parakeet December" } });
+  Object.assign(backend, { languages: ["ro"], stt_language: "ro" });
+  await boot();
+  expect(el("system-profile").textContent).toContain("Parakeet December");
+  const reads = calls("system_profile").length;
+  Object.assign(backend, { stt_engine: "canary", translate_to_english: true });
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(el("system-profile").textContent).toBe("This Mac · M2, 16 GB");
+  expect(el("engine-build-hint").textContent).toBe("");
+  expect(el("translate-english").checked).toBe(true);
+  Object.assign(backend, { stt_engine: "parakeet_int8", translate_to_english: false });
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(el("system-profile").textContent).toContain("Parakeet December");
+  expect(calls("system_profile")).toHaveLength(reads);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+test("translation ignores a delayed recommendation for the previous engine", async () => {
+  let finish!: (p: unknown) => void;
+  replies.auth_get_state = () => auth("pro", PRO);
+  replies.system_profile = () => new Promise(done => { finish = done; });
+  await boot();
+  Object.assign(backend, { stt_engine: "canary", stt_language: "ro", translate_to_english: true });
+  events["settings-changed"]({ payload: null }); await settle();
+  finish({ chip: "Unknown", memory_gb: 0, recommended: { label: "Standard" } }); await settle();
+  expect(el("system-profile").hidden).toBe(true);
+  expect(el("system-profile").textContent).toBe("");
+});
+
 test("a delayed model recommendation cannot overwrite newer advice", async () => {
   let resolve!: (p: unknown) => void;
   replies.system_profile = () => new Promise(done => { resolve = done; });

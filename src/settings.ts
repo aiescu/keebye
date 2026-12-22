@@ -927,6 +927,7 @@ function renderCanaryControls(): void {
   const allowed = canUseCanary();
   if (selected || source || !allowed) choosingCanarySource = false;
   panel.hidden = !selected && !choosingCanarySource;
+  showSpeechAdvice();
   language.value = source?.code ?? "";
   language.disabled = panel.hidden || !allowed || savingSpeech || loadFailed;
   translate.disabled = language.disabled || !canTranslate(pending);
@@ -1531,6 +1532,18 @@ function wireLanguages(): void {
 interface SystemProfile { chip: string; memory_gb: number; recommended?: { label?: string } }
 let suggestionKey: string | undefined;
 let suggestionRequest = 0;
+let speechAdvice = { device: "", label: "" };
+function showSpeechAdvice(): void {
+  const node = document.getElementById("system-profile");
+  if (!node) return;
+  // These recommendations compare dictation models. Switching to one during
+  // a translation would turn off the user's English output.
+  const suggest = pending.stt_engine?.startsWith("parakeet_") && !choosingCanarySource;
+  const { device, label } = speechAdvice;
+  const text = [device, suggest && label && `Suggested model · ${label}`].filter(Boolean).join("   /   ");
+  if (node.textContent !== text) node.textContent = text;
+  node.hidden = !text;
+}
 /** Speech suggestions depend on preferences. Avoid a new hardware read for unrelated settings. */
 async function renderSystemProfile(): Promise<void> {
   const node = document.getElementById("system-profile");
@@ -1538,6 +1551,8 @@ async function renderSystemProfile(): Promise<void> {
   const key = JSON.stringify([pending.languages, pending.use_cases]);
   if (key === suggestionKey) return;
   suggestionKey = key;
+  speechAdvice.label = "";
+  showSpeechAdvice();
   const request = ++suggestionRequest;
   try {
     const profile = await invoke<SystemProfile>("system_profile");
@@ -1547,14 +1562,12 @@ async function renderSystemProfile(): Promise<void> {
     const label = typeof recommended?.label === "string" ? recommended.label : "";
     const hardware = [chip !== "Unknown" && chip, memory_gb > 0 && `${memory_gb} GB`].filter(Boolean).join(", ");
     const device = isWindows() ? "PC" : "Mac";
-    node.textContent = [
-      hardware && `This ${device} · ${hardware}`,
-      label && `Suggested model · ${label}`,
-    ].filter(Boolean).join("   /   ");
-    node.hidden = !node.textContent;
+    speechAdvice = { device: hardware && `This ${device} · ${hardware}`, label };
+    showSpeechAdvice();
   } catch {
     if (request === suggestionRequest) {
-      node.hidden = true;
+      speechAdvice = { device: "", label: "" };
+      showSpeechAdvice();
       suggestionKey = undefined;
     }
   }
