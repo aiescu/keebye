@@ -4,7 +4,7 @@
 // (`history-updated`). History rows contain text and metadata only.
 
 import { canaryLabel, isCanary } from "./canary";
-import { correctionButton } from "./correction";
+import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
 import { appName } from "./app-name";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -166,5 +166,6 @@ searchEl.addEventListener("input", () => void refresh());
 
 // Live-refresh when a new dictation is recorded while the window is open.
 void listen("history-updated", () => void refresh());
+void listen<CorrectionSession>("auth-state-changed", event => syncCorrectionSession(event.payload));
 
 void refresh();

@@ -1,5 +1,5 @@
 import { canaryLabel, isCanary } from "./canary";
-import { correctionButton } from "./correction";
+import { correctionButton, syncCorrectionSession } from "./correction";
 import { appName } from "./app-name";
 import { conflictingKeys, destinations, isDestination, shortcutOrder, tapStopHint } from "./factory-route";
 import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
@@ -151,6 +151,7 @@ async function refreshSavedSummary(): Promise<void> {
 
 export interface HomeAuth {
   authenticated: boolean;
+  session_revision?: number;
   capabilities?: { canary: boolean; cloudStt?: boolean };
   user: { name: string | null } | null;
   entitlement: { status: string } | null;
@@ -169,6 +170,7 @@ export const isPro = (auth: HomeAuth): boolean => {
 };
 
 export function renderHomeAccount(auth: HomeAuth): void {
+  syncCorrectionSession(auth);
   const verified = auth.authenticated && !auth.premium_verification_required;
   speechAccess = {
     signedIn: auth.authenticated,

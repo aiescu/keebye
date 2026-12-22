@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { correctionButton } from "../src/correction";
+import { correctionButton, syncCorrectionSession } from "../src/correction";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -122,6 +122,22 @@ test("saving uses exactly the reviewed pair even if the native read is delayed",
     ["set_settings", { expected: saved, new: { ...saved, dictionary: [["bee", "B"], ["Even","Evin"]] } }]
   ]);
   expect(document.activeElement).toBe(el("#cancel-correction"));
+});
+
+test("signing out during the settings read discards a pending correction and its fields", async () => {
+  input("#heard", "Even"); input("#written", "Evin");
+  await vi.runAllTimersAsync();
+  let finish!: (value: typeof saved) => void;
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const field = el("#written");
+  el("#save-correction").click();
+  syncCorrectionSession({ authenticated: false });
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(field.value).toBe("");
+  finish(saved);
+  await vi.runAllTimersAsync();
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["preview_correction", "get_settings"]);
+  expect(write).not.toHaveBeenCalled();
 });
 
 test("an unfinished input composition cannot be previewed, saved or copied", async () => {

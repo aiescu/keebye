@@ -2,6 +2,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { copyShortcut, copyText } from "./copy";
 import type { Settings } from "./settings-types";
 
+export interface CorrectionSession { authenticated: boolean; session_revision?: number }
+let revision = -1;
+let dismiss: (() => void) | undefined;
+
+/** History belongs to this device. Unfinished edits belong to one session. */
+export function syncCorrectionSession({ authenticated, session_revision }: CorrectionSession): void {
+  if (session_revision !== undefined && session_revision < revision) return;
+  const changed = revision >= 0 && session_revision !== undefined && session_revision !== revision;
+  if (!authenticated || changed) dismiss?.();
+  if (session_revision !== undefined) revision = session_revision;
+}
+
 export function correctionButton(text: string): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
@@ -13,7 +25,7 @@ export function correctionButton(text: string): HTMLButtonElement {
 }
 
 function openCorrection(text: string, opener: HTMLButtonElement): void {
-  if (document.querySelector("dialog.correction")) return;
+  if (!opener.isConnected || document.querySelector("dialog.correction")) return;
   const dialog = document.createElement("dialog");
   dialog.className = "correction";
   dialog.setAttribute("aria-labelledby", "correction-title");
@@ -53,7 +65,7 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
   let timer: ReturnType<typeof setTimeout>;
   let reviewed: [string, string] | undefined;
   function refresh(composing = false) {
-    if (heard.disabled) return;
+    if (heard.disabled || !dialog.isConnected) return;
     const current = ++generation;
     clearTimeout(timer);
     reviewed = undefined;
@@ -108,7 +120,7 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
     refresh();
   }
   copy.addEventListener("click", async () => {
-    if (copy.disabled || !reviewedPair()) return;
+    if (!dialog.isConnected || copy.disabled || !reviewedPair()) return;
     const current = generation;
     const ok = await copyText(preview.textContent!);
     if (current !== generation) return;
@@ -123,51 +135,76 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
   // Enter in a text field must not create a global rule or write the clipboard.
   dialog.querySelector("form")!.addEventListener("submit", event => event.preventDefault());
   save.addEventListener("click", async () => {
-    if (save.disabled) return;
+    if (!dialog.isConnected || save.disabled) return;
     const pair = reviewedPair();
     if (!pair) return;
-    ++generation;
+    const current = ++generation;
     heard.disabled = written.disabled = save.disabled = copy.disabled = cancel.disabled = true;
     status("Saving…");
     try {
       const expected = await invoke<Settings>("get_settings");
+      if (current !== generation) return;
       await invoke("set_settings", { expected, new: { ...expected, dictionary: [...expected.dictionary, pair] } });
+      if (current !== generation) return;
       status("Saved to Dictionary. History is unchanged.");
       cancel.textContent = "Done";
     } catch (e) {
+      if (current !== generation) return;
       heard.disabled = written.disabled = save.disabled = false;
       status(String(e).startsWith("Settings conflict:") ? "Settings changed elsewhere. Review your correction and try again."
         : typeof e === "string" ? e : "Could not save your correction. Try again.", true);
     } finally {
-      cancel.disabled = copy.disabled = false;
-      (save.disabled ? cancel : written).focus();
+      if (current === generation) {
+        cancel.disabled = copy.disabled = false;
+        (save.disabled ? cancel : written).focus();
+      }
     }
   });
 
+  showCorrection(dialog, opener, heard, () => {
+    ++generation;
+    clearTimeout(timer);
+    reviewed = undefined;
+    heard.value = written.value = preview.textContent = "";
+  });
+}
+
+function showCorrection(
+  dialog: HTMLDialogElement, opener: HTMLButtonElement,
+  initial: HTMLInputElement | HTMLTextAreaElement, invalidate: () => void,
+): void {
+  const quote = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
+  const cancel = dialog.querySelector<HTMLButtonElement>("#cancel-correction")!;
+  const copy = dialog.querySelector<HTMLButtonElement>("#copy-corrected")!;
+  const save = dialog.querySelector<HTMLButtonElement>("#save-correction");
+  const native = typeof dialog.showModal === "function";
   let backdrop: HTMLDivElement | undefined;
   function keepInside(event: Event) {
     if (event.target instanceof Node && dialog.contains(event.target)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (event.type === "focusin") (heard.disabled ? cancel.disabled ? dialog : cancel : heard).focus();
+    if (event.type === "focusin") (initial.disabled ? cancel.disabled ? dialog : cancel : initial).focus();
   }
   function dispose() {
-    ++generation;
+    if (dismiss !== dispose) return;
+    dismiss = undefined;
+    invalidate();
+    quote.value = "";
+    if (native && dialog.open) dialog.close();
     if (backdrop) {
       document.removeEventListener("focusin", keepInside, true);
       document.removeEventListener("click", keepInside, true);
       backdrop.remove();
     }
-    clearTimeout(timer);
     dialog.remove();
     // A new dictation can replace the entire list while this dialog is open.
     const target = opener.isConnected ? opener : document.querySelector<HTMLElement>("#home-history, #search");
     target?.focus();
   }
+  dismiss = dispose;
   dialog.addEventListener("close", dispose, { once: true });
   dialog.addEventListener("cancel", e => { if (cancel.disabled) e.preventDefault(); });
-  const native = typeof dialog.showModal === "function";
-  cancel.addEventListener("click", () => native ? dialog.close() : dispose());
+  cancel.addEventListener("click", dispose);
   document.body.append(dialog);
   if (native) dialog.showModal();
   else {
@@ -185,10 +222,10 @@ function openCorrection(text: string, opener: HTMLButtonElement): void {
     dialog.addEventListener("keydown", e => {
       if (e.key === "Escape") cancel.click();
       if (e.key !== "Tab") return;
-      const last = save.disabled ? copy.disabled ? cancel : copy : save;
+      const last = save && !save.disabled ? save : copy.disabled ? cancel : copy;
       if (e.shiftKey && e.target === quote) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && e.target === last) { e.preventDefault(); quote.focus(); }
     });
   }
-  heard.focus();
+  initial.focus();
 }
