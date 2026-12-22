@@ -370,6 +370,19 @@ test("pointing at a number or a dictation on Home says what it is, with its live
   expect(command.querySelector("time")!.dataset.hover).toBe(`Spoken command at ${at}`);
 });
 
+test("Factory says where the words go, in which order the keys count and what paste does", async () => {
+  Object.assign(backend, { factory_target: true, factory_destination: "claude", hotkey: "Fn", factory_modifier: "Option" });
+  await boot();
+  expect(el("draft-enabled").dataset.hover).toBe("On. Turning it off stops active tasks and clears drafts.");
+  expect(el("draft-output").dataset.hover).toBe("Where your words go with this shortcut");
+  expect(el("start-shortcut").dataset.hover).toBe("⌥ Option first. The other way round starts a normal dictation.");
+  expect(el("desktop-paste").dataset.hover).toBe("Brings Claude forward and pastes this text. It does not press Send.");
+  Object.assign(backend, { factory_target: false });
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(el("draft-enabled").dataset.hover).toBe("Off. Turn it on to use the second shortcut.");
+  expect(el("draft-output").dataset.hover).toBe("Nothing goes anywhere yet. This shortcut is not active.");
+});
+
 test("the status on Home says why, and its button what it does", async () => {
   const said = () => [el("home-status").dataset.hover, el("home-status-action").dataset.hover];
   await boot();

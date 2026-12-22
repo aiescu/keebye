@@ -203,6 +203,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       if (draft.destination !== "tasks") {
         const retry = button("Retry " + destinations[draft.destination], "primary");
         retry.dataset.retryDraft = draft.destination;
+        retry.dataset.hover = `Tries to paste this draft into ${destinations[draft.destination]} again`;
         retry.onclick = () => void paste(text.value, draft);
         retry.onkeydown = preventHeldActivation;
         choose.textContent = `Choose ${destinations[draft.destination]} above to retry.`;
@@ -212,6 +213,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       copy.onclick = async () => confirmCopied(copy, await copyText(text.value));
       const dismiss = button("Dismiss");
       dismiss.dataset.dismiss = "";
+      dismiss.dataset.hover = "Deletes this draft now instead of after 15 minutes";
       // A double-click must not also dismiss the draft that moves up.
       dismiss.onclick = event => { if (event.detail < 2) void discard(draft.id); };
       dismiss.onkeydown = preventHeldActivation;
@@ -363,7 +365,10 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     const on = next.factory_target;
     const refused = shortcutFailure(next);
     const usable = !refused && next.hotkey !== "Custom" && !conflictingKeys(next);
-    for (const id of switches) input(id).checked = on;
+    for (const id of switches) {
+      input(id).checked = on;
+      input(id).dataset.hover = on ? "On. Turning it off stops active tasks and clears drafts." : "Off. Turn it on to use the second shortcut.";
+    }
     el("draft-enabled-label").textContent = on ? "On" : "Off";
     for (const r of radios()) r.checked = dest === r.value;
     el("coding-setup").hidden = desktop;
@@ -378,12 +383,16 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     const agent = next.task_agent ?? "auto";
     el("coding-agent-name").textContent = agent === "auto" ? "Claude Code or Codex" : agentName(agent);
     el("desktop-paste").textContent = "Paste in " + name;
+    el("desktop-paste").dataset.hover = isWindows() ? `Pastes this text into the open ${name} window. It does not press Send.`
+      : `Brings ${name} forward and pastes this text. It does not press Send.`;
     el("desktop-note").textContent = desktop ? desktopNote(dest) : "";
     el("draft-output").textContent = on && usable ? name : "Preview";
+    el("draft-output").dataset.hover = on && usable ? "Where your words go with this shortcut" : "Nothing goes anywhere yet. This shortcut is not active.";
     const tap = next.dictation_mode === "tap";
     el("start-shortcut-label").textContent = refused ? "Check shortcut" : !usable ? "Choose two keys" : tap ? "Hold, then tap" : "Hold in order";
     const keys = el("start-shortcut");
     keys.hidden = !usable;
+    keys.dataset.hover = usable ? `${factoryKeys(next)[0]} first. The other way round starts a normal dictation.` : "";
     keys.parentElement!.dataset.active = String(on && usable);
     const note = !known ? "Update Keebye before using this shortcut."
       : refused ? "Choose a working dictation shortcut in Settings before drafting by voice."

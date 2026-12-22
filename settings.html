@@ -142,13 +142,13 @@
           </header>
           <fieldset id="draft-modes" class="draft-modes">
             <legend class="visually-hidden">Draft destination</legend>
-            <label><input type="radio" name="destination" value="chatgpt" /><span class="destination-card">
+            <label data-hover="Puts your words into the ChatGPT desktop app. You press Send."><input type="radio" name="destination" value="chatgpt" /><span class="destination-card">
               <img class="app-icon" src="/icons/apps/chatgpt.png" alt="" draggable="false" />
               <span><strong>ChatGPT</strong><small>Desktop draft</small></span></span></label>
-            <label><input type="radio" name="destination" value="claude" /><span class="destination-card">
+            <label data-hover="Puts your words into the Claude desktop app. You press Send."><input type="radio" name="destination" value="claude" /><span class="destination-card">
               <img class="app-icon" src="/icons/apps/claude.png" alt="" draggable="false" />
               <span><strong>Claude</strong><small>Desktop draft</small></span></span></label>
-            <label><input type="radio" name="destination" value="tasks" /><span class="destination-card">
+            <label data-hover="Drafts work for a coding agent. Nothing runs until you press Start."><input type="radio" name="destination" value="tasks" /><span class="destination-card">
               <span id="coding-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /></span>
               <span><strong>Coding task</strong><small id="coding-agent-name">Claude Code or Codex</small></span></span></label>
           </fieldset>
@@ -156,7 +156,7 @@
             <div class="draft-keys">
               <span id="start-shortcut-label">Hold in order</span><span class="key-combo" id="start-shortcut" role="img"></span>
               <span aria-hidden="true" class="draft-path"><svg viewBox="0 0 126 36" preserveAspectRatio="none"><path pathLength="100" d="M0 18h28c18 0 10-22 29-12s-2 34-13 19S61 18 76 18h50" /></svg></span>
-              <strong id="draft-output">Draft</strong>
+              <strong id="draft-output" data-hover="What this shortcut makes from your words">Draft</strong>
             </div>
             <p class="hero-shortcut-note" id="start-shortcut-note"></p>
             <button type="button" class="pill-button" id="draft-quick"></button>
@@ -171,12 +171,12 @@
             <textarea id="desktop-prompt" dir="auto" rows="3" maxlength="16000" aria-describedby="desktop-note" placeholder="Summarize what changed in the last release and list the open questions."></textarea>
             <p id="desktop-note" class="hint"></p>
             <div class="row"><button id="desktop-paste" type="button" class="primary" disabled>Paste draft</button>
-              <button id="desktop-copy" type="button" class="quiet" disabled>Copy</button>
+              <button id="desktop-copy" type="button" class="quiet" disabled data-hover="Copies the draft, so you can paste it anywhere">Copy</button>
               <p id="desktop-status" role="status" class="hint"></p>
             </div>
           </section>
           <div id="coding-setup">
-          <section id="factory-locked" class="locked-note" aria-labelledby="factory-locked-title" hidden><div><h2 id="factory-locked-title">Run a coding agent with Pro</h2><p>Use an installed coding agent with Pro. You can paste drafts into ChatGPT or Claude on the free plan.</p></div><button type="button" id="factory-unlock" class="primary">Unlock with Pro</button></section>
+          <section id="factory-locked" class="locked-note" aria-labelledby="factory-locked-title" hidden><div><h2 id="factory-locked-title">Run a coding agent with Pro</h2><p>Use an installed coding agent with Pro. You can paste drafts into ChatGPT or Claude on the free plan.</p></div><button type="button" id="factory-unlock" class="primary" data-hover="Opens the Keebye price list in your browser">Unlock with Pro</button></section>
           <div class="agent-choice">
             <div><label for="coding-agent">Coding agent</label>
               <p class="hint" id="coding-agent-hint">Choose an installed agent for your next draft.</p></div>
