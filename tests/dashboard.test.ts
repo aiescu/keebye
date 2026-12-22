@@ -259,6 +259,15 @@ test('an unverified plan cannot display active translation, even from a cached r
   expect(document.activeElement?.id).toBe('stt-engine');
 });
 
+test('invalid saved language settings do not ask for a new model', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'error', reason: 'configuration' }));
+  const home = await boot();
+  home.renderHomeSettings({ ...spoken, translate_to_english: false }, false);
+  home.renderHomeAccount(signedIn);
+  expect(el('home-status').textContent).toContain('Check speech settings');
+  expect(el('home-status-action').textContent).toBe('Open speech settings');
+});
+
 test('an effective Free fallback describes Standard only when translation is off', async () => {
   speechReplies(() => ({ model: 'parakeet_int8', status: 'ready' }));
   const home = await boot();

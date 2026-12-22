@@ -20,7 +20,7 @@ let summaryGeneration = 0;
 
 // Home already reads all three. Keep only the language label and booleans
 // needed here, never a copy of the user's settings, account or history.
-interface ModelStatus { model?: string; status: string }
+interface ModelStatus { model?: string; status: string; reason?: string }
 let effectiveSpeech: ModelStatus | undefined;
 let savedSpeech: { engine: string; language?: Language; translate: boolean } | undefined;
 let speechAccess: { signedIn: boolean; canary: boolean; cloud: boolean } | undefined;
@@ -61,8 +61,10 @@ function renderSpeechRoute(): void {
   const instruction = byId("home-instruction");
   instruction.hidden = !ready || !instruction.textContent;
   renderTodayCue();
-  if (effectiveSpeech?.status === "error" && effectiveSpeech.model === "canary") {
-    status.textContent = savedSpeech?.translate ? "Translation unavailable" : "Set up your speech model";
+  if (effectiveSpeech?.status === "error" && effectiveSpeech.model !== "cloud") {
+    if (savedSpeech?.translate) status.textContent = "Translation unavailable";
+    else if (effectiveSpeech.reason === "configuration") status.textContent = "Check speech settings";
+    else status.textContent = "Set up your speech model";
   }
   // Keep the focused control mounted and avoid repeating announcements when
   // an unrelated save or a routine window focus refresh returns the same data.
@@ -197,7 +199,7 @@ async function refreshReadiness(): Promise<void> {
       : model.status === "downloading" ? "Speech model is downloading" : "Set up your speech model";
     status.dataset.ready = String(ready);
     status.dataset.busy = String(!availability.available && availability.reason === "busy");
-    effectiveSpeech = availability.available ? { model: model.model, status: model.status } : undefined;
+    effectiveSpeech = availability.available ? model : undefined;
     action.textContent = ready ? "Change hotkey" : availability.reason === "signed_out" ? "Open account" : availability.reason === "permissions" ? "Review permissions" : availability.reason === "disabled" ? "Open settings" : model.status !== "ready" ? "Open speech settings" : "Open settings";
     action.dataset.navigate = ["signed_out", "permissions"].includes(availability.reason) ? "account" : "settings";
     action.dataset.focus = !ready && model.status !== "ready" && availability.available ? "stt-engine" : ready ? "hotkey-group" : "";

@@ -390,6 +390,22 @@ test('the model is pending rather than failed until the first status query retur
   expect(pill().dataset.rest).toBe('mic');
 });
 
+test('a blocked translation needs configuration, not another model download', async () => {
+  let reason = 'configuration';
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'effective_model_status') return { model: 'canary', status: 'error', reason };
+    if (cmd === 'pipeline_snapshot') return { state: 'idle' };
+    return { available: true, reason: 'ready' };
+  });
+  await boot();
+  expect(label()).toContain('Settings → Speech');
+  expect(label()).not.toContain('download');
+  reason = 'missing';
+  events['auth-state-changed']({ payload: null });
+  await settle();
+  expect(label()).toContain('download');
+});
+
 test('blocked cloud access calls for a local choice and clears on engine change', async () => {
   let speech = { model: 'cloud', status: 'error' };
   ipc.invoke.mockImplementation(async cmd => {

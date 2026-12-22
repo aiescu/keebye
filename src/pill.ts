@@ -89,7 +89,7 @@ let pipeline: PipelineState = "idle";
 let destination: Destination | undefined;
 // Distinguish the initial status check from a failed model load.
 let model: ModelStatus | undefined;
-let cloudBlocked = false;
+let modelAdvice: string | undefined;
 let questionId: number | undefined;
 let availability = { available: false, reason: "Checking dictation…" };
 let recordedAt = 0;
@@ -126,9 +126,7 @@ function renderResting(): void {
     label.textContent = `Downloading speech model…${downloadPct === undefined ? "" : ` ${downloadPct}%`}`;
   } else if (model === "error") {
     pill.dataset.rest = "error";
-    label.textContent = cloudBlocked
-      ? "Cloud unavailable. Choose an on-device engine in Settings → Speech."
-      : "Speech model unavailable — open Settings to download or retry";
+    label.textContent = modelAdvice ?? "Speech model unavailable — open Settings to download or retry";
   } else {
     // Ready: compact, glanceable mic. No text — the glyph is the whole widget.
     pill.dataset.rest = "mic";
@@ -338,11 +336,13 @@ void listenWithRecovery<number>("audio-level", ({ payload }) => {
 async function queryModel(): Promise<void> {
   const generation = ++modelGeneration;
   try {
-    const status = await invoke<{ model?: string; status: ModelStatus; pct?: number }>("effective_model_status");
+    const status = await invoke<{ model?: string; status: ModelStatus; reason?: string; pct?: number }>("effective_model_status");
     if (generation !== modelGeneration) return;
-    cloudBlocked = status.model === "cloud" && status.status === "error";
+    modelAdvice = status.model === "cloud"
+      ? "Cloud unavailable. Choose an on-device engine in Settings → Speech."
+      : status.reason === "configuration" ? "Check your model and language in Settings → Speech." : undefined;
     model = status.status; downloadPct = status.pct; refresh();
-  } catch { if (generation === modelGeneration) { cloudBlocked = false; model = "error"; refresh(); } }
+  } catch { if (generation === modelGeneration) { modelAdvice = undefined; model = "error"; refresh(); } }
 }
 const modelListening = Promise.all([
   "auth-state-changed", "settings-changed", "model-status",
