@@ -815,8 +815,14 @@ function renderDictionary(): void {
       }).then((saved) => {
         row.removed = saved;
         rm.disabled = saved;
-        // Keep an open edit on its own row when one above it goes away.
-        if (saved && editing && at < editing.index) editing.index--;
+        if (!saved || !editing) return;
+        // Keep an open edit on its own row when one above it goes away. When its
+        // own row goes, what was typed can still be added as a new replacement.
+        if (at < editing.index) editing.index--;
+        else if (at === editing.index && editing.copies === 1) {
+          editing = null;
+          dictAdd.textContent = "Add";
+        }
       });
     });
     rmTd.append(edit, rm);

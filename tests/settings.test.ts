@@ -1430,6 +1430,18 @@ test("continuing a draft snapshots the count of its newly saved replacement", as
   expect(backend.dictionary).toEqual([["same", "Further change"], ["same", "First"], ["other", "Other"]]);
 });
 
+test("an edit is saved as a new replacement when its own row is removed", async () => {
+  await showDictionary([["a", "A"], ["b", "B"]]);
+  el("#dict-body [data-edit]").click();
+  el("#dict-to").value = "Alpha";
+  el("#dict-body [data-remove]").click(); await settle();
+  expect(el("#dict-add").textContent).toBe("Add");
+  expect(el("#dict-to").value).toBe("Alpha");
+  el("#dict-add").click(); await settle();
+  expect(backend.dictionary).toEqual([["b", "B"], ["a", "Alpha"]]);
+  expect(el("#dict-from").value).toBe("");
+});
+
 test("removing earlier replacements leaves an open edit on its own row", async () => {
   await showDictionary([["a", "A"], ["b", "B"], ["c", "C"], ["d", "D"]]);
   [...document.querySelectorAll<HTMLButtonElement>("#dict-body [data-edit]")][2].click();
