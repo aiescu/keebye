@@ -300,17 +300,21 @@ impl HotkeyMachine {
         }
     }
 
+    /// First millisecond past the limit, on the same clock as key_down.
+    /// Held keys and toggled recordings share one deadline from the first press.
+    pub fn cap_deadline_ms(&self) -> Option<u64> {
+        self.is_active().then(|| {
+            self.started_at_ms
+                .saturating_add(MAX_UTTERANCE.as_millis() as u64 + 1)
+        })
+    }
+
     pub fn tick(&mut self, now_ms: u64) -> Cmd {
-        match self.mode {
-            Mode::Idle => Cmd::None,
-            _ => {
-                if now_ms.saturating_sub(self.started_at_ms) > MAX_UTTERANCE.as_millis() as u64 {
-                    self.mode = Mode::Idle;
-                    Cmd::StopAndInsert
-                } else {
-                    Cmd::None
-                }
-            }
+        if self.cap_deadline_ms().is_some_and(|at| now_ms >= at) {
+            self.mode = Mode::Idle;
+            Cmd::StopAndInsert
+        } else {
+            Cmd::None
         }
     }
 }
@@ -342,6 +346,29 @@ mod tests {
         m.key_up(200); // toggled
         assert_eq!(m.escape(), Cmd::Cancel);
         assert_eq!(m.escape(), Cmd::None); // idle → no-op
+    }
+
+    #[test]
+    fn deadline_is_only_armed_for_an_active_recording_and_survives_repeat() {
+        for trigger in [Trigger::Hold, Trigger::Tap] {
+            let mut key = HotkeyMachine::new();
+            key.set_trigger(trigger);
+            assert_eq!(key.cap_deadline_ms(), None);
+            assert_eq!(key.preset_down(500, true), Cmd::StartRecording);
+            assert_eq!(key.cap_deadline_ms(), Some(300_501));
+            assert_eq!(key.key_down(550), Cmd::None);
+            assert_eq!(key.key_up(600), Cmd::None);
+            assert_eq!(key.key_down(295_000), Cmd::None);
+            assert_eq!(key.cap_deadline_ms(), Some(300_501));
+            assert_eq!(key.tick(300_500), Cmd::None);
+            assert_eq!(key.tick(300_501), Cmd::StopAndInsert);
+            assert_eq!(key.cap_deadline_ms(), None);
+            assert_eq!(key.key_up(300_550), Cmd::None);
+            assert_eq!(key.key_down(300_600), Cmd::StartRecording);
+            assert_eq!(key.cap_deadline_ms(), Some(600_601));
+            assert_eq!(key.escape(), Cmd::Cancel);
+            assert_eq!(key.cap_deadline_ms(), None);
+        }
     }
 
     #[test]

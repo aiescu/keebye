@@ -226,6 +226,10 @@ impl ChordMachine {
             false
         }
     }
+    /// The physical key can be up while a tap recording is still active.
+    pub fn cap_deadline_ms(&self) -> Option<u64> {
+        self.machine.cap_deadline_ms()
+    }
     pub fn tick(&mut self, now_ms: u64, mut emit: impl FnMut(Cmd) -> bool) {
         let cmd = self.machine.tick(now_ms);
         if cmd != Cmd::None {
@@ -314,6 +318,29 @@ mod tests {
             assert!(m.key_event(event(true, 1200), |_| true, |_| true));
         }
     }
+    #[test]
+    fn custom_shortcut_deadline_covers_missing_release_and_tap_recording() {
+        for trigger in [Trigger::Hold, Trigger::Tap] {
+            let mut key = ChordMachine::new(chord("KeyK", 5), false);
+            key.set_trigger(trigger);
+            assert_eq!(key.cap_deadline_ms(), None);
+            assert!(key.key_event(event(true, 900), |_| true, |_| true));
+            if trigger == Trigger::Tap {
+                assert!(key.key_event(event(false, 950), |_| true, |_| panic!("still recording")));
+            }
+            assert_eq!(key.cap_deadline_ms(), Some(300_901));
+            let mut commands = Vec::new();
+            for now in [300_900, 300_901, 300_902] {
+                key.tick(now, |cmd| {
+                    commands.push(cmd);
+                    true
+                });
+            }
+            assert_eq!(commands, [Cmd::StopAndInsert]);
+            assert_eq!(key.cap_deadline_ms(), None);
+        }
+    }
+
     #[test]
     fn toggle_cap_and_fresh_tap_on_already_held_key_preserve_ownership() {
         let mut m = ChordMachine::new(chord("KeyK", 5), true);
