@@ -154,6 +154,9 @@ pub struct Autonomy {
     /// Seconds watched so far. Unlike the clock it never goes back.
     time: i64,
     last_look: Option<i64>,
+    /// The screen at the last look, and since when it shows that.
+    screen: String,
+    screen_since: i64,
     woke: Option<i64>,
     typed: Option<i64>,
     drafting: bool,
@@ -185,6 +188,8 @@ impl Autonomy {
             repeats: 0,
             time: 0,
             last_look: None,
+            screen: String::new(),
+            screen_since: 0,
             woke: None,
             typed: None,
             drafting: false,
@@ -255,6 +260,10 @@ impl Autonomy {
             return Act::Nothing;
         }
         self.pass_time(seen.now);
+        let seen = &Seen {
+            quiet_ms: seen.quiet_ms.max(self.still_ms(seen.screen)),
+            ..*seen
+        };
         let view = View::read(self.agent, seen);
         self.follow_person(seen);
         self.follow_work(seen, &view);
@@ -312,6 +321,18 @@ impl Autonomy {
                 wait.message.clear();
             }
         }
+    }
+
+    /// How long the screen has shown the same. Codex blinks its window title
+    /// while it waits for the person, so output alone does not mean work.
+    fn still_ms(&mut self, screen: &str) -> u64 {
+        if self.screen != screen {
+            self.screen = screen.to_owned();
+            self.screen_since = self.time;
+        }
+        u64::try_from(self.time - self.screen_since)
+            .unwrap_or(0)
+            .saturating_mul(1000)
     }
 
     /// Seconds since a moment. The time asleep does not count: agents need a
@@ -2235,6 +2256,35 @@ mod tests {
             terminal.pass(1);
         }
         assert_eq!(terminal.next_act().1, say("Check it again."));
+    }
+
+    #[test]
+    fn a_window_title_that_blinks_is_no_work() {
+        // Codex writes "[ ! ] Action Required" into its title every second.
+        let blinking = |screen: &str, seconds: u64| {
+            let mut autonomy = Autonomy::new(Agent::Codex, repeating(3));
+            let mut phases = Vec::new();
+            for second in 0..seconds {
+                let act = autonomy.observe(&Seen {
+                    now: NOW + second as i64,
+                    utc_offset: EET,
+                    screen,
+                    quiet_ms: second * 137 % 1_000,
+                    drafting: false,
+                });
+                assert_eq!(act, Act::Nothing);
+                phases.push(autonomy.phase().clone());
+            }
+            phases
+        };
+        let asks = blinking(QUESTION_SCREENS[4], 600);
+        assert!(asks[2..].iter().all(|phase| *phase == Phase::NeedsYou));
+        let limit = blinking(
+            &codex("You’ve hit your usage limit. Try again at 3:14 PM."),
+            600,
+        );
+        let until = Some(local(2026, 12, 22, 15, 14));
+        assert_eq!(limit.last(), Some(&Phase::Waiting { until }));
     }
 
     #[test]
