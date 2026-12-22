@@ -22,11 +22,11 @@ body { min-height: 100vh; display: grid; background: var(--haze), var(--bg); tex
 @keyframes arrive { from { opacity: 0; transform: translateX(-10px); } }
 @keyframes voice { 25% { transform: scaleY(.38); } 55% { transform: scaleY(1.25); } }
 @media (prefers-reduced-motion: no-preference) {
-  .spoken { animation: arrive .48s var(--ease-out) backwards; }
+  .spoken { animation: arrive var(--t-3) var(--ease-out) backwards; }
   .signal path { transform-box: fill-box; transform-origin: center; animation: voice .64s ease-in-out .18s 2; }
   .signal path:nth-child(3n) { animation-delay: .32s; }
   .signal path:nth-child(3n + 1) { animation-delay: .46s; }
-  .typed { animation: arrive .56s var(--ease-out) .68s backwards; }
+  .typed { animation: arrive var(--t-3) var(--ease-out) backwards; }
 }
 .sign-in { width: min(390px, 100%); margin: auto; padding: 20px 24px; }
 h2 { margin: 0 0 6px; font: 710 27px/1.13 var(--font-display); letter-spacing: -.042em; }

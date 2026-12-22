@@ -374,7 +374,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .canary-source .set-control { flex-basis: min(100%, 252px); min-width: 0; }
 .canary-source select { width: 100%; }
 @media (prefers-reduced-motion: no-preference) {
-  #canary-options:not([hidden]) .canary-route { animation: canary-ready .28s var(--ease-out) backwards; }
+  #canary-options:not([hidden]) .canary-route { animation: canary-ready var(--t-3) var(--ease-out) backwards; }
   [data-mode="translate"] .canary-arrow { animation: canary-flow .52s var(--ease-out); }
 }
 @keyframes canary-ready { from { opacity: 0; transform: translateY(-4px); } }

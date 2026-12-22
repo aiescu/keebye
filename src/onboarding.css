@@ -54,8 +54,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-voice { animation: ob-trace .56s var(--ease-out) backwards; }
   .ob-print { animation: ob-trace .8s var(--ease-out) .38s backwards; }
   .tailored .ob-voice, .tailored .ob-print { animation-name: ob-word-in; }
-  .ob-step:not([hidden]) { animation: ob-step-in .32s var(--ease-out) backwards; }
-  .ob-step h1 .w { animation: ob-word-in .4s var(--ease-out) calc(var(--i) * 34ms) backwards; }
+  .ob-step:not([hidden]) { animation: ob-step-in var(--t-3) var(--ease-out) backwards; }
+  .ob-step h1 .w { animation: ob-word-in var(--t-3) var(--ease-out) backwards; }
 }
 
 /* Auto margins center short steps. A tall step scrolls from the top while
@@ -168,9 +168,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-use-art .glyph { width: 25px; height: 25px; }
 @media (prefers-reduced-motion: no-preference) {
   .ob-use:has(:checked) .ob-use-art { animation: ob-pop .38s var(--ease-spring) backwards; }
-  .ob-use { animation: ob-word-in .45s var(--ease-out) .08s backwards; }
-  .ob-uses li:nth-child(2) .ob-use { animation-delay: .13s; }
-  .ob-uses li:nth-child(3) .ob-use { animation-delay: .18s; }
+  .ob-use { animation: ob-word-in var(--t-2) var(--ease-out) backwards; }
 }
 .ob-use input { position: absolute; top: 16px; right: 16px; width: 16px; height: 16px; }
 .ob-use:has(:checked) { border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
