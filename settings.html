@@ -254,7 +254,20 @@
               <input type="search" id="dict-search" aria-label="Search replacements" placeholder="Search replacements" autocomplete="off" hidden />
             </div>
             <div class="group-list">
-              <div class="dict-add row"><input id="dict-from" placeholder="Heard as…" aria-label="Word as heard" /><span class="dict-arrow" aria-hidden="true">→</span><input id="dict-to" placeholder="Write as…" aria-label="Word as written" /><button id="dict-add" type="button" class="primary">Add</button><button id="dict-cancel" type="button" hidden>Cancel</button></div>
+              <div class="dict-add row">
+                <input id="dict-from" placeholder="Heard as…" aria-label="Word as heard" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+                <span class="dict-arrow" aria-hidden="true">→</span>
+                <input id="dict-to" placeholder="Write as…" aria-label="Word as written" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+                <button id="dict-add" type="button" class="primary">Add</button>
+                <button id="dict-cancel" type="button" hidden>Cancel</button>
+              </div>
+              <details id="dict-try">
+                <summary>Try a sentence</summary>
+                <p id="dict-try-hint" class="hint">Test this replacement on your device. Your example stays out of History.</p>
+                <textarea id="dict-example" rows="2" dir="auto" aria-label="Example sentence" aria-describedby="dict-try-hint" placeholder="Type a sentence with the phrase Keebye heard." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+                <p id="dict-preview-status" role="status" class="hint"></p>
+                <p id="dict-preview" class="correction-preview" role="region" aria-label="Replacement preview" tabindex="0" dir="auto" hidden></p>
+              </details>
               <table id="dict-table"><thead id="dict-head" hidden><tr><th>Heard as</th><th>Written as</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody id="dict-body"></tbody></table>
               <p id="dict-empty" class="empty-note">Try “kube control” → “kubectl”, or correct a recent dictation from Home.</p>
             </div>

@@ -580,12 +580,72 @@ const dictTo = document.getElementById("dict-to") as HTMLInputElement;
 const dictSearch = document.getElementById("dict-search") as HTMLInputElement;
 const dictAdd = document.getElementById("dict-add") as HTMLButtonElement;
 const dictCancel = document.getElementById("dict-cancel") as HTMLButtonElement;
+const dictTry = document.getElementById("dict-try") as HTMLDetailsElement;
+const dictExample = document.getElementById("dict-example") as HTMLTextAreaElement;
+let previewTimer: ReturnType<typeof setTimeout>;
+let previewRevision = 0;
 
-function resetDictionaryDraft(returnFocus = true): void {
+// Test only the draft pair against the user's example. The native matcher
+// supplies untouched fragments between changes, including protected literals.
+function previewDictionaryDraft(composing = false): void {
+  const revision = ++previewRevision;
+  clearTimeout(previewTimer);
+  const result = document.getElementById("dict-preview")!;
+  const status = document.getElementById("dict-preview-status")!;
+  result.replaceChildren();
+  result.hidden = true;
+  status.textContent = "";
+  delete status.dataset.tone;
+  if (!dictTry.open) return;
+  const heard = dictFrom.value.trim(), written = dictTo.value.trim(), text = dictExample.value;
+  if (composing || !text.trim()) return;
+  if (!heard || !written) {
+    status.textContent = "Enter both spellings above to preview this sentence.";
+    return;
+  }
+  const current = () => revision === previewRevision && dictTry.open && text === dictExample.value
+    && heard === dictFrom.value.trim() && written === dictTo.value.trim();
+  previewTimer = setTimeout(async () => {
+    if (!current()) return;
+    status.textContent = "Checking…";
+    try {
+      const parts = await invoke<unknown>("preview_correction", { text, heard, written });
+      if (!current()) return;
+      if (!Array.isArray(parts) || parts.length < 2 || !parts.every(part => typeof part === "string")) {
+        throw new Error();
+      }
+      const content = document.createDocumentFragment();
+      parts.forEach((part, index) => {
+        if (index) {
+          const mark = document.createElement("mark");
+          mark.textContent = written;
+          content.append(mark);
+        }
+        content.append(part);
+      });
+      result.replaceChildren(content);
+      result.hidden = false;
+      const first = result.querySelector("mark")!;
+      result.scrollTop = first.offsetTop - result.clientHeight / 3;
+      status.textContent = parts.length === 2 ? "1 change" : `${parts.length - 1} changes`;
+    } catch (e) {
+      if (!current()) return;
+      status.dataset.tone = "error";
+      status.textContent = typeof e === "string" ? e : "Preview unavailable. Edit the sentence to try again.";
+    }
+  }, 120);
+}
+
+function resetDictionaryDraft(returnFocus = true, sample = dictExample.value): void {
   editing = null;
   dictFrom.value = dictTo.value = "";
   dictAdd.textContent = "Add";
   dictCancel.hidden = true;
+  if (dictExample.value === sample) {
+    dictTry.open = false;
+    dictExample.value = "";
+  }
+  previewDictionaryDraft();
   if (returnFocus) dictFrom.focus();
 }
 
@@ -627,6 +687,7 @@ function renderDictionary(): void {
       dictTo.value = to;
       dictAdd.textContent = "Save";
       dictCancel.hidden = false;
+      previewDictionaryDraft();
       dictTo.focus();
       dictTo.select();
     });
@@ -686,11 +747,28 @@ function wireDictionary(): void {
   window.addEventListener("focus", () => { if (!panel.hidden) refreshDictionary(); });
   dictSearch.addEventListener("input", renderDictionary);
   dictCancel.addEventListener("click", () => { resetDictionaryDraft(); flash(""); });
+  dictTry.addEventListener("toggle", () => {
+    if (!dictTry.open) dictExample.value = "";
+    previewDictionaryDraft();
+  });
+  dictTry.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || !dictTry.open) return;
+    event.preventDefault();
+    dictTry.open = false;
+    dictExample.value = "";
+    previewDictionaryDraft();
+    dictTry.querySelector("summary")!.focus();
+  });
+  for (const field of [dictFrom, dictTo, dictExample]) {
+    field.addEventListener("input", event => previewDictionaryDraft((event as InputEvent).isComposing));
+    field.addEventListener("compositionend", () => previewDictionaryDraft());
+  }
   const submit = (): void => {
     if (submitting) return;
     const rawFrom = dictFrom.value;
     const rawTo = dictTo.value;
     const filter = dictSearch.value;
+    const sample = dictExample.value;
     const from = rawFrom.trim();
     const to = rawTo.trim();
     if (!from || !to) {
@@ -726,7 +804,7 @@ function wireDictionary(): void {
         dictSearch.value = "";
         renderDictionary();
       }
-      if (dictFrom.value === rawFrom && dictTo.value === rawTo) resetDictionaryDraft(inEditor);
+      if (dictFrom.value === rawFrom && dictTo.value === rawTo) resetDictionaryDraft(inEditor, sample);
       else if (edit) editing = { index: edit.index, from, to, copies: copiesOf(pending.dictionary, from, to) };
     });
   };

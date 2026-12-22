@@ -158,6 +158,144 @@ test("remove skips a tuple absent from the fresh baseline", async () => {
   expect(el("#dict-body").textContent).not.toContain("a");
 });
 function draft(from = " a ", to = " A ") { el("#dict-from").value = from; el("#dict-to").value = to; }
+
+async function sentenceEditor() {
+  el("#tab-dictionary").click(); await settle();
+  const native = ipc.invoke.getMockImplementation()!;
+  const preview = vi.fn();
+  ipc.invoke.mockImplementation((cmd, args) => cmd === "preview_correction" ? preview(args) : native(cmd, args));
+  const panel = document.querySelector<HTMLDetailsElement>("#dict-try")!;
+  const example = document.querySelector<HTMLTextAreaElement>("#dict-example")!;
+  const toggle = (open: boolean) => {
+    panel.open = open;
+    panel.dispatchEvent(new Event("toggle"));
+  };
+  const change = (text: string, composing = false) => {
+    example.value = text;
+    example.dispatchEvent(new InputEvent("input", { isComposing: composing }));
+  };
+  const wait = async () => { vi.advanceTimersByTime(180); await settle(); };
+  return { preview, panel, example, toggle, change, wait, output: el("#dict-preview"), status: el("#dict-preview-status") };
+}
+
+test("Dictionary previews only the typed example, preserving markup, protected code, case and accents", async () => {
+  const { preview, example, toggle, change, wait, output, status } = await sentenceEditor();
+  draft(" Ştefan ", " <ȘtefanJS> ");
+  el("#dict-to").dispatchEvent(new Event("input"));
+  await wait();
+  expect(preview).not.toHaveBeenCalled();
+  toggle(true); await wait();
+  expect(preview).not.toHaveBeenCalled();
+  const text = "  Ştefan, `Ştefan` şi <em>S\u0326TEFAN</em>\nhttps://ex.test/Ştefan";
+  preview.mockResolvedValue(["  ", ", `Ştefan` şi <em>", "</em>\nhttps://ex.test/Ştefan"]);
+  ipc.invoke.mockClear();
+  example.focus();
+  change(text, true); await wait();
+  expect(preview).not.toHaveBeenCalled();
+  example.dispatchEvent(new Event("compositionend")); await wait();
+  expect(ipc.invoke.mock.calls).toEqual([["preview_correction", { text, heard: "Ştefan", written: "<ȘtefanJS>" }]]);
+  expect(output.hidden).toBe(false);
+  expect(output.textContent).toBe("  <ȘtefanJS>, `Ştefan` şi <em><ȘtefanJS></em>\nhttps://ex.test/Ştefan");
+  expect([...output.children].map(node => node.tagName)).toEqual(["MARK", "MARK"]);
+  expect(status.textContent).toMatch(/2 changes/);
+  expect(document.activeElement).toBe(example);
+  expect(writes).toEqual([]);
+});
+
+test("Dictionary discards stale, malformed and late sentence results without saving or changing focus", async () => {
+  const { preview, example, panel, toggle, change, wait, output, status } = await sentenceEditor();
+  draft("alpha", "Alpha");
+  toggle(true);
+  example.focus();
+  const old = deferred<string[]>(), closing = deferred<string[]>();
+  preview.mockReturnValueOnce(old.promise).mockResolvedValueOnce(["Try ", "!"])
+    .mockResolvedValueOnce(["", null]).mockReturnValueOnce(closing.promise);
+  change("alpha"); await wait();
+  el("#dict-to").value = "AlphaJS";
+  el("#dict-to").dispatchEvent(new Event("input"));
+  change("Try alpha!"); await wait();
+  old.resolve(["", "."]); await settle();
+  expect(output.textContent).toBe("Try AlphaJS!");
+  change("alpha?");
+  expect(output.textContent).toBe("");
+  await wait();
+  expect(status.textContent).toMatch(/unavailable|could not/i);
+  expect(output.hidden).toBe(true);
+  change("alpha"); await wait();
+  example.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  closing.resolve(["", ""]); await settle();
+  expect(output.textContent).toBe("");
+  expect(panel.open).toBe(false);
+  expect(document.activeElement).toBe(panel.querySelector("summary"));
+  expect(example.value).toBe("");
+  expect(el("#dict-from").value).toBe("alpha");
+  expect(writes).toEqual([]);
+});
+
+test("Dictionary requires both spellings and a nonblank sample, and an unmatched sentence never writes History", async () => {
+  const { preview, toggle, change, wait, output, status } = await sentenceEditor();
+  toggle(true);
+  change("Say `github`."); await wait();
+  expect(status.textContent).toMatch(/both spellings/i);
+  draft("GitHub", "GitHub");
+  change("   "); await wait();
+  expect(preview).not.toHaveBeenCalled();
+  preview.mockRejectedValueOnce("Choose a whole word or phrase and a different spelling.").mockResolvedValueOnce(["", ""]);
+  change("Say `github`."); await wait();
+  expect(status.textContent).toMatch(/whole word|no change/i);
+  expect(output.hidden).toBe(true);
+  change("GITHUB"); await wait();
+  expect(output.textContent).toBe("GitHub");
+  expect(status.textContent).toMatch(/1 change\b/);
+  expect(writes).toEqual([]);
+});
+
+test("Dictionary refreshes a saved spelling on edit, keeps a rejected duplicate, then clears the sample after saving", async () => {
+  await showDictionary([["same", "Same"], ["other", "Other"]]);
+  const { preview, example, panel, toggle, change, wait, output } = await sentenceEditor();
+  preview.mockResolvedValue(["Keep ", "."]);
+  toggle(true);
+  change("Keep same.");
+  el("#dict-body [data-edit]").click(); await wait();
+  expect(output.textContent).toBe("Keep Same.");
+  el("#dict-from").value = "other";
+  el("#dict-from").dispatchEvent(new Event("input"));
+  change("Keep other."); await wait();
+  saveGate = deferred();
+  el("#dict-add").click(); await settle();
+  saveGate.reject("This phrase already has a replacement. Edit it in Dictionary."); await settle();
+  expect(backend.dictionary).toEqual([["same", "Same"], ["other", "Other"]]);
+  expect(el("#status").textContent).toMatch(/already has a replacement/);
+  expect(example.value).toBe("Keep other.");
+  expect(panel.open).toBe(true);
+  saveGate = undefined;
+  draft("same", "SameJS");
+  change("Keep same."); await wait();
+  el("#dict-add").click(); await settle();
+  expect(backend.dictionary).toEqual([["same", "SameJS"], ["other", "Other"]]);
+  expect(JSON.stringify(backend)).not.toContain("Keep same.");
+  expect(example.value).toBe("");
+  expect(output.textContent).toBe("");
+  expect(panel.open).toBe(false);
+});
+
+test("Dictionary keeps a newer sample and focus during a slow save, but never stores that example", async () => {
+  const { preview, example, panel, toggle, change, wait, output } = await sentenceEditor();
+  preview.mockResolvedValue(["", ""]);
+  draft("app", "App");
+  toggle(true); change("app"); await wait();
+  saveGate = deferred(); el("#dict-add").click(); await settle();
+  example.focus(); change("A newer sentence.");
+  saveGate.resolve(); await settle();
+  expect(panel.open).toBe(true);
+  expect(example.value).toBe("A newer sentence.");
+  expect(document.activeElement).toBe(example);
+  expect(el("#dict-from").value).toBe("");
+  expect(output.textContent).toBe("");
+  expect(backend.dictionary).toEqual([["app", "App"]]);
+  expect(JSON.stringify(backend)).not.toContain("A newer sentence.");
+});
+
 test("add keeps draft until persistence succeeds, then clears it", async () => {
   saveGate = deferred(); draft(); el("#dict-add").click(); await settle();
   expect(el("#dict-from").value).toBe(" a ");
