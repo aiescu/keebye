@@ -66,6 +66,22 @@ describe("custom shortcut recorder", () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
+  it("says a shortcut is saved when the one recorded is already in use", async () => {
+    const { apply, settings } = await setup();
+    Object.assign(settings, { hotkey: "Custom", custom_hotkey: { code: "KeyK", ctrl: true, alt: false, shift: true, meta: false } });
+    // The settings queue skips the write and answers false when nothing changed.
+    apply.mockImplementation(async mutate => {
+      const before = JSON.stringify(settings);
+      mutate(settings);
+      return JSON.stringify(settings) !== before;
+    });
+    button("custom-hotkey-record").click(); await settle();
+    button("custom-hotkey-record").dispatchEvent(new KeyboardEvent("keydown", { code: "KeyK", ctrlKey: true, shiftKey: true, cancelable: true })); await settle();
+    button("custom-hotkey-save").click(); await settle();
+    expect(document.getElementById("custom-hotkey-status")!.textContent).not.toContain("Could not save");
+    expect(button("custom-hotkey-save").disabled).toBe(true);
+  });
+
   it("validates, releases capture and saves through the existing mutation queue", async () => {
     const { apply, settings } = await setup();
     button("custom-hotkey-record").click(); await settle();

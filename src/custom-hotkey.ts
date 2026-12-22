@@ -160,8 +160,13 @@ export function wireCustomHotkey(
     const key = { ...candidate };
     busy = true; saving = true; controls();
     try {
-      const ok = await apply(settings => { settings.hotkey = "Custom"; settings.custom_hotkey = key; });
-      if (ok) { candidate = null; status("Shortcut saved."); }
+      let unchanged = false;
+      const ok = await apply(settings => {
+        const before = JSON.stringify(settings);
+        settings.hotkey = "Custom"; settings.custom_hotkey = key;
+        unchanged = JSON.stringify(settings) === before;
+      });
+      if (ok || unchanged) { candidate = null; status("Shortcut saved."); }
       else status("Could not save. Your shortcut is kept; try again.");
     } catch (error) { status(`Could not save: ${uiError(error)}. Your shortcut is kept; try again.`); }
     finally { saving = false; busy = false; controls(); void refreshArmed(); }
