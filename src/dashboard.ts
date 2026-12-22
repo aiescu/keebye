@@ -327,7 +327,7 @@ function renderToday(): void {
   updateTotal("home-saved", counted?.savedMinutes ?? null, formatSaved);
 }
 
-/** The hover copy button of one Today row. A refused clipboard only relabels it. */
+/** The copy button of one Today row. A refused clipboard only relabels it. */
 function copyButton(text: string): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
@@ -356,22 +356,6 @@ function renderTodayCue(): void {
   const text = historyPaused ? "Today’s dictations are not listed or counted while history is paused."
     : "Nothing dictated yet today." + (instruction.hidden ? "" : " " + instruction.textContent);
   if (message.textContent !== text) message.textContent = text;
-}
-
-/** Fit a whole number of rows between the header and privacy note. The
- * available space also changes with the sidebar, banners and text wrapping.
- * Size the list, never the observed viewport or its focusable buttons. */
-function fitHistoryRows(): void {
-  const list = byId("home-recent");
-  if (!list.parentElement || typeof ResizeObserver === "undefined") return;
-  const observer = new ResizeObserver(([entry]) => {
-    const height = entry.contentRect.height;
-    if (!height) return;
-    const rows = Math.max(1, Math.round(height / 80));
-    list.style.setProperty("--visible-rows", String(rows));
-    list.style.setProperty("--preview-lines", height / rows < 72 ? "1" : "2");
-  });
-  observer.observe(list.parentElement);
 }
 
 /** Today's dictations, newest first, from the local history, and today's totals. */
@@ -403,18 +387,25 @@ async function refreshHistory(): Promise<void> {
       row.dataset.id = String(item.id);
       row.toggleAttribute("data-translated", item.translated === true);
       row.className = "recent-card";
-      const head = document.createElement("div"); head.className = "recent-head";
       const time = document.createElement("time");
       const date = new Date(item.created_at);
       time.dateTime = date.toISOString();
       time.textContent = clock.format(date);
-      head.append(time);
-      const app = typeof item.target_bundle === "string" ? appName(item.target_bundle) : "";
-      if (app) { const chip = appLabel(app); chip.className = "recent-app"; head.append(chip); }
-      if (item.translated || !item.text.startsWith("[command] ")) head.append(correctionButton(item.text, item.translated));
-      head.append(copyButton(item.text));
+      row.append(time);
+      const name = typeof item.target_bundle === "string" ? appName(item.target_bundle) : "";
+      if (name) {
+        // Only the icon is drawn, or the first letter. The name is its tooltip.
+        const app = appLabel(name);
+        app.className = "recent-app";
+        app.title = name;
+        if (!app.querySelector("img")) app.dataset.initial = Array.from(name)[0].toLocaleUpperCase();
+        row.append(app);
+      }
       const text = document.createElement("p"); text.className = "recent-text"; text.textContent = item.text;
-      row.append(head, text);
+      const actions = document.createElement("div"); actions.className = "recent-actions";
+      if (item.translated || !item.text.startsWith("[command] ")) actions.append(correctionButton(item.text, item.translated));
+      actions.append(copyButton(item.text));
+      row.append(text, actions);
       return row;
     }));
     today = todayStats(stats, todays, now);
@@ -494,7 +485,6 @@ export const openPage = (page: string, focusId?: string): boolean => navigate(pa
  * shows (the Factory page lives in `tasks.ts`).
  */
 export function wireDashboard(reportError: (message: string) => void, onView?: (tabId: string) => void): void {
-  fitHistoryRows();
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
   const select = (index: number) => {
     tabs.forEach((tab, i) => {

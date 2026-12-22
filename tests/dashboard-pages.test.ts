@@ -283,20 +283,27 @@ test("every search result moves the keyboard to the setting it names", async () 
   expect(checked).toBeGreaterThan(30);
 }, 60_000);
 
-test("Home's Today list shows each dictation as a card with its time, app and text", async () => {
+test("each of today's dictations reads time, app, words, then what you can do with it", async () => {
   const now = Date.now();
   replies.history_list = () => [
     { id: 1, text: "Ship the release notes", created_at: now, target_bundle: "com.tinyspeck.slackmacgap" },
-    { id: 2, text: "No app known", created_at: now, target_bundle: null },
+    { id: 2, text: "An app Keebye has no icon for", created_at: now, target_bundle: "com.example.notebook" },
+    { id: 3, text: "No app known", created_at: now, target_bundle: null },
   ];
   await boot();
   const cards = [...el("home-recent").querySelectorAll<HTMLElement>("li.recent-card")];
-  expect(cards).toHaveLength(2);
+  expect(cards).toHaveLength(3);
+  expect([...cards[0].children].map(part => part.className || part.localName)).toEqual(["time", "recent-app", "recent-text", "recent-actions"]);
   expect(cards[0].querySelector("time")!.dateTime).toBe(new Date(now).toISOString());
-  expect(cards[0].querySelector(".recent-app")!.textContent).toBe("Slack");
   expect(cards[0].querySelector(".recent-text")!.textContent).toBe("Ship the release notes");
+  expect([...cards[0].querySelectorAll(".recent-actions button")].map(button => button.className)).toEqual(["correct", "recent-copy"]);
   expect(cards[0].querySelector(".correct")?.textContent).toBe("Correct");
-  expect(cards[1].querySelector(".recent-app")).toBeNull();
+  // Only the icon is drawn. Its name is the tooltip and what a screen reader says.
+  const app = (card: HTMLElement) => card.querySelector<HTMLElement>(".recent-app");
+  expect([app(cards[0])!.textContent, app(cards[0])!.title, app(cards[0])!.dataset.initial]).toEqual(["Slack", "Slack", undefined]);
+  expect(app(cards[0])!.querySelector("img")).not.toBeNull();
+  expect([app(cards[1])!.textContent, app(cards[1])!.title, app(cards[1])!.dataset.initial]).toEqual(["Notebook", "Notebook", "N"]);
+  expect(app(cards[2])).toBeNull();
 });
 
 const todayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

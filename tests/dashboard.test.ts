@@ -163,33 +163,6 @@ test('later readiness invalidation rejects an older success and failures have re
   ipc.invoke.mockRejectedValue(Error('offline'));el('home-retry').click();await settle();expect(el('home-retry').hidden).toBe(false);
   expect(el('home-status').textContent).toBe('Could not check dictation status');
 });
-test('resizing the history viewport fits whole rows without moving keyboard focus', async () => {
-  let resize!: (height: number) => void;
-  const observe = vi.fn();
-  vi.stubGlobal('ResizeObserver', class {
-    constructor(onSize: (entries: { contentRect: { height: number } }[]) => void) {
-      resize = height => onSize([{ contentRect: { height } }]);
-    }
-    observe = observe;
-  });
-  try {
-    const item = { id: 8, created_at: Date.now(), text: 'Send the project notes' };
-    ipc.invoke.mockImplementation(async cmd => cmd === 'history_list' ? [item] : []);
-    await boot();
-    const list = el('home-recent');
-    expect(observe).toHaveBeenCalledWith(list.closest('.today-scroll'));
-    const copy = list.querySelector<HTMLButtonElement>('.recent-copy')!;
-    copy.focus();
-    const sizes = () => ['--visible-rows', '--preview-lines'].map(key => list.style.getPropertyValue(key));
-    resize(246);
-    expect(sizes()).toEqual(['3', '2']);
-    resize(128);
-    expect(sizes()).toEqual(['2', '1']);
-    resize(0); // A hidden tab keeps the last usable layout.
-    expect(sizes()).toEqual(['2', '1']);
-    expect(document.activeElement).toBe(copy);
-  } finally { vi.unstubAllGlobals(); }
-});
 test('history uses bounded local reads, text content, and truthful error recovery', async()=>{
   ipc.invoke.mockImplementation(async cmd=>cmd==='history_list'?[{id:1,text:'<img src=x onerror=bad()>',created_at:Date.now()}]:cmd==='dictation_availability'?{available:true,reason:'ready'}:{status:'ready'});
   await boot();expect(ipc.invoke).toHaveBeenCalledWith('history_list',{limit:50,offset:0});
