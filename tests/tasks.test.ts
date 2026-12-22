@@ -735,7 +735,7 @@ test("Factory with no agent is explained, and Check again recovers", async () =>
   expect(el("start-notice-action").textContent).toBe("Check again");
   replies.tasks_status = () => ({ available: false, name: "Factory" });
   el("start-notice-action").click(); await settle();
-  expect(el("start-notice-text").textContent).toContain("desktop drafts work without either CLI");
+  expect(el("start-notice-text").textContent).toContain("desktop apps work without them");
   replies.tasks_status = () => ({ available: true, name: "Factory" });
   el("start-notice-action").click(); await settle();
   expect(el("start-workspace").hidden).toBe(false);

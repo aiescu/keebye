@@ -114,6 +114,7 @@ Open Keebye, sign in, allow the microphone and grant Accessibility on Mac. Choos
 | Terminal mode and voice commands (on Windows, in terminals you open in Keebye) | | Yes |
 | Answer questions from coding agents by voice | | Yes |
 | Start coding agents by voice (beta) | | Yes |
+| Up to nine terminals side by side, with autonomous mode (beta) | | Yes |
 
 Sign in to use Free. The desktop app checks your Keebye plan for Pro features. [See plans and pricing](https://keebye.com/#pricing).
 

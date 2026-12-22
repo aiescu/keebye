@@ -269,7 +269,7 @@ export function createTasks(apply: Apply) {
       if (generation !== statusGeneration) return;
       availability = status?.available
         ? { kind: "ok" }
-        : { kind: "down", message: "Install Claude Code or Codex to run a coding task. ChatGPT and Claude desktop drafts work without either CLI." };
+        : { kind: "down", message: "Install Claude Code or Codex to run a coding task. Drafts for the ChatGPT and Claude desktop apps work without them." };
     } catch (e) {
       if (generation !== statusGeneration) return;
       availability = { kind: "down", message: `Tasks are not ready: ${taskError(e)}` };
