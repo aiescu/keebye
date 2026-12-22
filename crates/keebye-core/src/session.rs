@@ -69,8 +69,7 @@ pub const PREROLL_SAMPLES: usize = 8_000;
 /// this only decides whether one that gave nothing shows an error.
 pub const ACCIDENT_SAMPLES: usize = 16_000 * 12 / 10;
 
-/// The same length on the recorder's clock, for a capture that holds no
-/// audio at all to measure.
+/// The same length on the recorder's clock, excluding pre-roll and release tail.
 pub const ACCIDENT_MS: u64 = 1_200;
 
 /// Shown when every part of the capture was below the silence floor
@@ -99,8 +98,7 @@ pub struct CapturedAudio {
     pub complete: bool,
     pub history_enabled_at_start: bool,
     /// How long the recording ran, from its start to the key coming up, by
-    /// the recorder's clock. Only read when `samples` is empty: a stream
-    /// that delivered nothing has no audio to measure the recording by.
+    /// the recorder's clock. Used for empty streams and short pre-rolls.
     pub open_ms: u64,
     /// The hotkey was used as a modifier for another key or a mouse button
     /// while this was recorded (see [`crate::hotkey::Note::Chord`]).
@@ -108,9 +106,7 @@ pub struct CapturedAudio {
 }
 
 /// Whether a capture was meant as a dictation, so that one which gave
-/// nothing deserves an error. Not if the hotkey served as a modifier during
-/// it; otherwise by the audio after the key press ([`ACCIDENT_SAMPLES`]), or
-/// by the clock when there is no audio at all ([`ACCIDENT_MS`]).
+/// nothing deserves an error. A modifier shortcut never qualifies.
 pub fn meant(capture: &CapturedAudio) -> bool {
     if capture.chorded {
         return false;
@@ -118,7 +114,12 @@ pub fn meant(capture: &CapturedAudio) -> bool {
     if capture.samples.is_empty() {
         return capture.open_ms >= ACCIDENT_MS;
     }
-    capture.samples.len().saturating_sub(PREROLL_SAMPLES) >= ACCIDENT_SAMPLES
+    // A cold device, recent cancellation or a resume can leave less than
+    // 500 ms in the pre-roll. A deliberate hold can still qualify when the
+    // clock and the captured audio both cover the full threshold.
+    let len = capture.samples.len();
+    len >= PREROLL_SAMPLES + ACCIDENT_SAMPLES
+        || (len >= ACCIDENT_SAMPLES && capture.open_ms >= ACCIDENT_MS)
 }
 
 impl CapturedAudio {
@@ -2993,8 +2994,26 @@ mod tests {
             0,
             false
         )));
-        // The clock is not consulted while there is audio to go by.
+        // The clock alone cannot turn a tiny fragment into a full recording.
         assert!(!meant(&capture(100, 60_000, false)));
+    }
+
+    #[test]
+    fn deliberate_holds_after_a_cold_start_or_cancel_still_explain_empty_results() {
+        for gap_ms in [0, 100, 500] {
+            for (sample, message) in [(0, NO_SOUND), (900, NO_WORDS)] {
+                let samples = vec![sample; (gap_ms + 1_500) * 16];
+                let mut s = session(samples, FakeStt::ok(""), true, vec![]);
+                s.recorder.open_ms = 1_500;
+                s.handle(Cmd::StartRecording);
+                s.handle(Cmd::StopAndInsert);
+                assert_eq!(s.ui.errors, [message], "gap {gap_ms}");
+                assert!(s.injector.injected.is_empty());
+            }
+        }
+        assert!(!meant(&capture(ACCIDENT_SAMPLES, ACCIDENT_MS - 1, false)));
+        assert!(meant(&capture(ACCIDENT_SAMPLES, ACCIDENT_MS, false)));
+        assert!(!meant(&capture(ACCIDENT_SAMPLES, ACCIDENT_MS, true)));
     }
 
     #[test]
