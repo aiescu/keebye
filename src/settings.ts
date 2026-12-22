@@ -4,7 +4,7 @@ import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
 import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { checkPermissions } from "./permissions";
-import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
+import { openPage, wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
 import { wireDictationCheck } from "./dictation-check";
 import { historyProblem } from "./history-problem";
 import { FormError, createSnippetEditor } from "./voice-snippets";
@@ -198,7 +198,7 @@ const factory = createFactory(apply, tasks.hasWork);
 const openPricing = (): void => {
   void invoke("auth_open_site", { path: "/#pricing" }).catch(e => flash(`Could not open Pro: ${uiError(e)}`, true));
 };
-const integrations = createIntegrations(openPricing);
+const integrations = createIntegrations(openPricing, () => void openPage("account", "account-retry"));
 
 // Terminal mode, voice commands and project names need what runs in the
 // focused terminal, which only the Mac app can read. Drop them from Settings
@@ -293,7 +293,7 @@ function renderAccount(auth: AuthState): void {
   document.getElementById("account-signed-in")!.hidden = !auth.authenticated;
   document.getElementById("account-signed-out")!.hidden = auth.authenticated;
   capabilities = auth.authenticated ? (auth.capabilities ?? { canary: false, localLlm: false }) : { canary: false, localLlm: false };
-  integrations.setCapabilities(auth.authenticated ? auth.capabilities : null);
+  integrations.setCapabilities(auth.authenticated ? auth.capabilities : null, premiumVerificationRequired);
   document.getElementById("account-email")!.textContent = auth.user?.email ?? "Signed in";
   document.getElementById("account-plan")!.textContent = auth.plan_label?.trim() || (premiumVerificationRequired ? "Pro · verification needed" : auth.entitlement?.status === "pro" ? "Pro" : "Free");
   const pro = isPro(auth);

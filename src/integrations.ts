@@ -7,6 +7,8 @@
 // and offers "Unlock with Pro" where its switch would be; a setting that is
 // still on keeps its switch beside the offer, so it can be turned off. A capability the
 // backend does not report at all (an older build) leaves the row unlocked.
+// While the online check of an existing plan is overdue, there is nothing to
+// sell: the same buttons lead to that check in Account.
 
 import { invoke } from "@tauri-apps/api/core";
 import { confirmCopied, copyShortcut, copyText } from "./copy";
@@ -36,8 +38,9 @@ function serverArgs(path: string, windows: boolean): string | null {
   return "-- '" + path.replace(/'/g, "'\\''") + "' mcp";
 }
 
-export function createIntegrations(openPricing: () => void) {
+export function createIntegrations(openPricing: () => void, openCheck: () => void) {
   let capabilities: Capabilities = {};
+  let checkDue = false;
   let agents: InstalledAgents | null = null;
 
   const locked = (key: string | undefined): boolean => !!key && capabilities[key] === false;
@@ -70,11 +73,21 @@ export function createIntegrations(openPricing: () => void) {
       status.dataset.state = state;
       status.hidden = text === "";
     }
+    for (const button of document.querySelectorAll(".int-unlock, #factory-unlock")) button.textContent = checkDue ? "Check Pro access" : "Unlock with Pro";
     const banner = document.getElementById("factory-locked");
-    if (banner) banner.hidden = !locked("aiFactory");
+    if (!banner) return;
+    banner.hidden = !locked("aiFactory");
+    banner.querySelector("h2")!.textContent = checkDue ? "Coding tasks are paused" : "Run a coding agent with Pro";
+    banner.querySelector("p")!.textContent = checkDue
+      ? "Keebye needs to check your Pro access online. You can still paste drafts into ChatGPT or Claude."
+      : "Use an installed coding agent with Pro. You can paste drafts into ChatGPT or Claude on the free plan.";
   }
 
-  function setCapabilities(next: Capabilities | null | undefined): void { capabilities = { ...(next ?? {}) }; render(); }
+  function setCapabilities(next: Capabilities | null | undefined, overdue = false): void {
+    capabilities = { ...(next ?? {}) };
+    checkDue = overdue;
+    render();
+  }
   function setAgents(next: InstalledAgents | null): void { agents = next; render(); }
 
   function targetRow(name: string, kind: "terminal" | "agent"): HTMLLIElement {
@@ -151,7 +164,7 @@ export function createIntegrations(openPricing: () => void) {
       button.addEventListener("click", () => showCategory(button.dataset.cat!));
     }
     for (const button of document.querySelectorAll<HTMLButtonElement>(".int-unlock, #factory-unlock")) {
-      button.addEventListener("click", openPricing);
+      button.addEventListener("click", () => checkDue ? openCheck() : openPricing());
     }
     document.getElementById("mcp-retry")?.addEventListener("click", () => void loadCommands());
     let copyRequest = 0;

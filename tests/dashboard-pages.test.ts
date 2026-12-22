@@ -612,6 +612,28 @@ test("Free users see Pro badges and Unlock with Pro instead of the switches", as
   expect(el("factory-locked").hidden).toBe(false);
 });
 
+test("with an overdue Pro check, Factory and Integrations lead to the check in Account and sell nothing", async () => {
+  Object.assign(backend, { terminal_mode: false, factory_target: true });
+  replies.auth_get_state = () => ({ ...auth("pro", Object.fromEntries(Object.keys(PRO).map(key => [key, false]))), premium_verification_required: true, plan_label: "Pro · verification needed" });
+  await boot(); el("tab-factory").click(); await settle();
+  const note = el("factory-locked");
+  expect(note.hidden).toBe(false);
+  expect(note.textContent).toBe("Coding tasks are pausedKeebye needs to check your Pro access online. You can still paste drafts into ChatGPT or Claude.Check Pro access");
+  const offers = [...document.querySelectorAll<HTMLButtonElement>(".int-unlock")];
+  expect(offers.map(offer => offer.textContent)).toEqual(offers.map(() => "Check Pro access"));
+  for (const offer of [el("factory-unlock"), offers[0]]) {
+    el("tab-factory").click(); offer.click(); await settle();
+    expect(el("panel-account").hidden).toBe(false);
+    expect(document.activeElement).toBe(el("account-retry"));
+  }
+  expect(calls("auth_open_site")).toEqual([]);
+  // Once the check is done or the plan is gone, the usual offer is back.
+  events["auth-state-changed"]({ payload: auth("free", { aiFactory: false, terminalMode: false }) }); await settle();
+  expect(el("factory-locked-title").textContent).toBe("Run a coding agent with Pro");
+  expect(el("factory-unlock").textContent).toBe("Unlock with Pro");
+  expect(offers[0].textContent).toBe("Unlock with Pro");
+});
+
 test("a Free user whose Pro setting is still on keeps its switch to turn it off, beside Unlock with Pro", async () => {
   Object.assign(backend, { terminal_mode: true, factory_target: false });
   await boot(); el("tab-integrations").click(); await settle();
