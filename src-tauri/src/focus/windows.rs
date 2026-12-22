@@ -542,18 +542,22 @@ pub fn secure_input_active() -> bool {
     focus().is_some_and(|target| native_password(target.control))
 }
 
-pub fn secure_field_focused() -> bool {
-    let Some(before) = focus() else {
-        return true;
-    };
+/// Whether the focused control is a password field. `None` if there is no such
+/// control or it changed during the check. The cursor can be in one then.
+pub(super) fn password_field() -> Option<bool> {
+    let before = focus()?;
     // Ordinary dictation retains native detection on inaccessible providers.
     // A changing target during the cross-process probe always blocks insertion.
     if native_password(before.control)
         || matches!(probe(Probe::Password), Some(Metadata::Password(true)))
     {
-        return true;
+        return Some(true);
     }
-    focus() != Some(before) || native_password(before.control)
+    (focus() == Some(before)).then(|| native_password(before.control))
+}
+
+pub fn secure_field_focused() -> bool {
+    password_field() != Some(false)
 }
 
 pub fn secure_input_culprit() -> Option<String> {

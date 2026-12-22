@@ -18,6 +18,9 @@ pub struct FocusInfo {
     pub secure_input_active: bool,
     /// The focused UI element is an `AXSecureTextField` (password field).
     pub secure_field_focused: bool,
+    /// Windows only: no control had the focus, or it moved during the check.
+    /// The cursor can be in a password field.
+    pub focus_unknown: bool,
     /// App holding secure input (from the window-server session dict), when
     /// resolvable. A hint used only to name the culprit in the refusal reason.
     pub culprit: Option<String>,
@@ -267,9 +270,13 @@ pub fn plan_injection(target: &FocusInfo, text: &str) -> InjectPlan {
         return InjectPlan::Skip;
     }
 
-    if target.secure_input_active || target.secure_field_focused {
+    if target.secure_input_active || target.secure_field_focused || target.focus_unknown {
         let reason = match &target.culprit {
             Some(app) => format!("Secure input is active ({app}) — dictation is blocked"),
+            None if target.focus_unknown => {
+                "Keebye couldn't tell which field has the cursor. Click into it and dictate again."
+                    .to_string()
+            }
             None => "A password field is focused — dictation is blocked".to_string(),
         };
         return InjectPlan::Refuse { reason };
@@ -587,6 +594,7 @@ mod tests {
             bundle_id: Some(bundle_id.to_string()),
             secure_input_active: false,
             secure_field_focused: false,
+            focus_unknown: false,
             culprit: None,
         }
     }
@@ -609,6 +617,7 @@ mod tests {
             bundle_id: Some("com.apple.TextEdit".to_string()),
             secure_input_active: true,
             secure_field_focused: false,
+            focus_unknown: false,
             culprit: Some("Terminal".to_string()),
         };
         match plan_injection(&target, "hello") {
@@ -626,6 +635,7 @@ mod tests {
             bundle_id: Some("com.apple.Safari".to_string()),
             secure_input_active: false,
             secure_field_focused: true,
+            focus_unknown: false,
             culprit: None,
         };
         match plan_injection(&target, "hunter2") {
@@ -634,6 +644,21 @@ mod tests {
             }
             other => panic!("expected Refuse, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_unknown_field_refuses_but_is_not_called_a_password_field() {
+        let target = FocusInfo {
+            focus_unknown: true,
+            ..focus("notepad.exe")
+        };
+        let reason =
+            "Keebye couldn't tell which field has the cursor. Click into it and dictate again."
+                .to_string();
+        assert_eq!(
+            plan_injection(&target, "hello"),
+            InjectPlan::Refuse { reason }
+        );
     }
 
     #[test]

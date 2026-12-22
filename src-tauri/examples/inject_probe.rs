@@ -43,6 +43,7 @@ fn main() {
         bundle_id: Some(bundle_id),
         secure_input_active: false,
         secure_field_focused: false,
+        focus_unknown: false,
         culprit: None,
     };
 

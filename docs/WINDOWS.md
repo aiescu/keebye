@@ -67,7 +67,7 @@ When a PC is very busy, Windows can stop passing keys to Keebye, and it does not
 
 ## Text insertion
 
-The default path sends the Ctrl+V shortcut using its Windows virtual key, even when your keyboard layout does not include a Latin V. Windows checks native password controls, queries UI Automation for password fields and refuses insertion if focus changes during the check. Ordinary dictation can continue using native checks if UI Automation is unavailable. Some custom editors expose incomplete information. Keep private input out of dictation.
+The default path sends the Ctrl+V shortcut using its Windows virtual key, even when your keyboard layout does not include a Latin V. Windows checks native password controls, queries UI Automation for password fields and refuses insertion if no field has the cursor or if focus changes during the check. Your words are not saved in History then, because the cursor can be in a password field. Ordinary dictation can continue using native checks if UI Automation is unavailable. Some custom editors expose incomplete information. Keep private input out of dictation.
 
 Windows adds the keys that you hold to the ones Keebye sends. With Alt down, Ctrl+V is another shortcut and pastes nothing. Keebye therefore waits until Shift, Ctrl, Alt and the Windows keys are up before it pastes or types. If one of them stays down for a second, your words are left on the clipboard for you to paste, and Keebye says so. A desktop draft stays in Keebye instead.
 

@@ -11,7 +11,8 @@
 //!   guard ordinary insertion. Directed assistant drafts also require a
 //!   verified desktop process and a stable, writable, non-password control.
 //!
-//! [`focus_info`] is platform-agnostic: it just calls the four probes.
+//! [`focus_info`] just calls the four probes. On Windows the one for password
+//! fields can also say that it does not know.
 
 use keebye_core::inject_plan::FocusInfo;
 
@@ -63,10 +64,17 @@ pub(crate) fn recipient() -> Recipient {
 
 /// Assemble the full [`FocusInfo`] for the app in front.
 pub fn focus_info() -> FocusInfo {
+    let bundle_id = frontmost_bundle_id();
+    let secure_input_active = secure_input_active();
+    #[cfg(target_os = "macos")]
+    let password_field = Some(secure_field_focused());
+    #[cfg(target_os = "windows")]
+    let password_field = windows::password_field();
     FocusInfo {
-        bundle_id: frontmost_bundle_id(),
-        secure_input_active: secure_input_active(),
-        secure_field_focused: secure_field_focused(),
+        bundle_id,
+        secure_input_active,
+        secure_field_focused: password_field == Some(true),
+        focus_unknown: password_field.is_none(),
         culprit: secure_input_culprit(),
     }
 }
