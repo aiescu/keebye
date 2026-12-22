@@ -99,7 +99,9 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
   byId("home-hotkey").textContent = failed ? "—" : refused ? physicalKey(refused.armed) : formatHotkey(settings);
   byId("home-instruction").textContent = failed ? "" : refused ? "Choose a working shortcut in Settings." : settings.dictation_mode === "tap"
     ? "Tap your key in any text field, speak, then tap again." : "Hold your key in any text field and speak.";
+  historyPaused = !failed && settings.history_enabled === false;
   renderSpeechRoute();
+  renderToday();
   byId("home-history-note").textContent = failed ? "Could not check whether history is enabled."
     : settings.history_enabled ? "History saves text on this device and discards the audio."
     : "History is paused. Dictations saved earlier stay here.";
@@ -313,11 +315,16 @@ function updateTotal(id: string, value: number | null, format = (n: number) => n
   countUp(node, change, n => format(n === change ? value : start + n), previous === undefined ? 650 : 300);
 }
 
-function renderToday(today: TodayStats | null): void {
-  updateTotal("home-words", today?.words ?? null);
-  updateTotal("home-dictations", today?.dictations ?? null);
+let today: TodayStats | null = null;
+let historyPaused = false;
+/** Settings and history replies can arrive in any order. */
+function renderToday(): void {
+  // The totals come from History. While it is paused, no rows means unknown, not zero.
+  const counted = historyPaused && today?.dictations === 0 ? null : today;
+  updateTotal("home-words", counted?.words ?? null);
+  updateTotal("home-dictations", counted?.dictations ?? null);
   byId("home-wpm").textContent = today?.wpm?.toLocaleString() ?? "—";
-  updateTotal("home-saved", today?.savedMinutes ?? null, formatSaved);
+  updateTotal("home-saved", counted?.savedMinutes ?? null, formatSaved);
 }
 
 /** The hover copy button of one Today row. A refused clipboard only relabels it. */
@@ -346,7 +353,8 @@ function renderTodayCue(): void {
   const message = byId("home-history-message");
   if (message.hidden || message.dataset.kind !== "empty") return;
   const instruction = byId("home-instruction");
-  const text = "Nothing dictated yet today." + (instruction.hidden ? "" : " " + instruction.textContent);
+  const text = historyPaused ? "Today’s dictations are not listed or counted while history is paused."
+    : "Nothing dictated yet today." + (instruction.hidden ? "" : " " + instruction.textContent);
   if (message.textContent !== text) message.textContent = text;
 }
 
@@ -377,8 +385,8 @@ async function refreshHistory(): Promise<void> {
       Promise.resolve().then(() => invoke<unknown>("insights_stats")).then(readStats, () => null),
     ]);
     if (generation !== historyGeneration) return;
-    const today = new Date();
-    const todays = (Array.isArray(items) ? items : []).filter(item => sameDay(new Date(item.created_at), today));
+    const now = new Date();
+    const todays = (Array.isArray(items) ? items : []).filter(item => sameDay(new Date(item.created_at), now));
     const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
     // A window focus event can fire between pointer-down and click. Keep
     // unchanged buttons mounted so the first click and keyboard focus survive.
@@ -409,7 +417,8 @@ async function refreshHistory(): Promise<void> {
       row.append(head, text);
       return row;
     }));
-    renderToday(todayStats(stats, todays, today));
+    today = todayStats(stats, todays, now);
+    renderToday();
     message.hidden = todays.length > 0;
     message.dataset.kind = "empty";
     renderTodayCue();
@@ -420,7 +429,8 @@ async function refreshHistory(): Promise<void> {
     message.dataset.kind = "error";
     message.textContent = "Could not load recent dictations.";
     byId("home-history-retry").hidden = false;
-    renderToday(null);
+    today = null;
+    renderToday();
   }
 }
 

@@ -244,6 +244,21 @@ test.each([
   expect(el("home-greeting").textContent).toBe("Welcome back, " + first);
 });
 
+test("with history off, Home says today is not counted instead of showing zeros", async () => {
+  backend.history_enabled = false;
+  replies.insights_stats = () => ({ words_total: 0, dictations_total: 0, wpm: 74, streak_current: 0, streak_longest: 0, days: [] });
+  await boot();
+  expect(el("home-history-message").textContent).toBe("Today’s dictations are not listed or counted while history is paused.");
+  expect(el("home-words").textContent).toBe("—");
+  expect(el("home-dictations").textContent).toBe("—");
+  expect(el("home-saved").textContent).toBe("—");
+  expect(el("home-wpm").textContent).toBe("74");
+  backend.history_enabled = true;
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(el("home-history-message").textContent).toContain("Nothing dictated yet today.");
+  await vi.waitFor(() => expect(el("home-words").textContent).toBe("0"));
+});
+
 test("every search result moves the keyboard to the setting it names", async () => {
   // On Free, some rows start with a locked switch.
   replies.auth_get_state = () => auth("free", FREE);
