@@ -320,11 +320,14 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .set-row { display: flex; align-items: center; gap: 16px; min-height: 54px; padding: 11px 16px; }
 .set-row.stack { flex-direction: column; align-items: stretch; gap: 12px; }
 .set-copy { flex: 1; min-width: 0; }
+#panel-account .set-copy { overflow-wrap: anywhere; }
 .set-copy label, .set-label { display: block; font-size: 13.5px; font-weight: 550; color: var(--ink); }
 .set-copy .hint { max-width: 62ch; }
 .set-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .set-row select { width: 230px; min-height: 32px; padding: 4px 10px; font-size: 13px; background: var(--raised); border-radius: var(--radius-sm); }
-.engine-row, .polish-row { flex-wrap: wrap; }
+.engine-row, .polish-row, .set-row:has(#factory-modifier) { flex-wrap: wrap; }
+.set-row:has(#factory-modifier) .set-copy { flex-basis: 210px; }
+.set-row:has(#factory-modifier) .set-control { margin-left: auto; }
 .engine-row .set-copy, .polish-row .set-copy { flex-basis: 210px; overflow-wrap: anywhere; }
 .engine-row .set-control, .polish-row .set-control { width: min(100%, 252px); margin-left: auto; }
 .engine-row select, .polish-row select { width: 100%; }
@@ -739,7 +742,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
   .int-cat { padding-inline: 8px; }
   .set-row { flex-wrap: wrap; }
   /* A long address wraps inside the card, and the plan button moves below it. */
-  #panel-account .set-copy { flex-basis: 150px; overflow-wrap: anywhere; }
+  #panel-account .set-copy { flex-basis: 150px; }
   .set-row select { width: 100%; }
   #hotkey-group.segmented { border-radius: 18px; }
 }
