@@ -745,9 +745,11 @@ export function createTasks(apply: Apply) {
         // A double-click must not also delete the task that moves up.
         if (event.detail > 1) return;
         const target = { index, original: { ...task } };
-        void saveEasy(list => { list.splice(locate(list, target), 1); }).then(saved => {
+        let at = -1;
+        void saveEasy(list => { at = locate(list, target); list.splice(at, 1); }).then(saved => {
           if (!saved) return;
-          if (editing) { editing = null; loadEasyForm(null); }
+          if (editing && at < editing.index) editing.index--;
+          else if (editing?.index === at) { editing = null; loadEasyForm(null); }
           easyStatus("Deleted"); renderEasyControls();
         });
       });

@@ -719,6 +719,20 @@ test("a double-click on Delete removes only the easy task that was clicked", asy
   expect(settings.easy_start_tasks.map(task => task.label)).toEqual(["Explain failing tests", "Tidy"]);
 });
 
+test("deleting another easy task keeps the one being changed", async () => {
+  await boot({ easy_start_tasks: [...structuredClone(easy), { label: "Add tests", task: "Write tests", project: null, autonomy: "edit" }] });
+  el("easy-edit").click();
+  const press = async (label: string) => { document.querySelector<HTMLButtonElement>(`#easy-manage button[aria-label="${label}"]`)!.click(); await settle(); };
+  await press("Change easy task Add tests");
+  el("easy-task").value = "Write tests for the parser";
+  await press("Delete easy task Review my changes");
+  expect(el("easy-task").value).toBe("Write tests for the parser"); expect(el("easy-save").textContent).toBe("Save task");
+  el("easy-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
+  expect(settings.easy_start_tasks.map(task => task.task)).toEqual([easy[1].task, "Write tests for the parser"]);
+  await press("Change easy task Add tests"); await press("Delete easy task Add tests");
+  expect(el("easy-task").value).toBe(""); expect(el("easy-save").textContent).toBe("Add task");
+});
+
 test("with no easy tasks Start says so and offers to add one", async () => {
   await boot({ easy_start_tasks: [] });
   expect(el("easy-empty").hidden).toBe(false); expect(document.querySelectorAll("#easy-list button")).toHaveLength(0);
