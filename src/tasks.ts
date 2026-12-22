@@ -685,7 +685,8 @@ export function createTasks(apply: Apply) {
     if (level && (beyondCap(level) || (revised && level !== "read"))) {
       if (!card.armed) {
         card.armed = true;
-        say("This agent can edit files locally in the selected project. Confirm to proceed.", false, false, "warn");
+        say(card.keepGoing || card.times > 1 ? "This agent can change files in the selected project, and may work for hours without you. Confirm to proceed."
+          : "This agent can edit files locally in the selected project. Confirm to proceed.", false, false, "warn");
         renderCard();
         el("task-status").scrollIntoView?.({ block: "nearest" });
         return;

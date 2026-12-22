@@ -1032,6 +1032,7 @@ test("keep going is off, remembered, sent only when chosen and asks twice for ed
   replies.tasks_list = () => [job("j9", "running")];
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toHaveLength(0); expect(el("task-start").textContent).toBe("Confirm local edits");
+  expect(el("task-status").textContent).toContain("may work for hours without you");
   // Another choice on the card takes the confirmation back.
   el("task-keep-going").click(); expect(el("task-start").textContent).toBe("Start task");
   el("task-keep-going").click(); await settle();
