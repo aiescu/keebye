@@ -2,8 +2,9 @@
 //! can a start that had to wait for its microphone, if the first words are
 //! missing. Keep a draft with its original question until the user approves
 //! the text.
-//! An open review holds its question like a recording does. The existing
-//! timeout, account and disconnect paths own the draft's lifetime.
+//! A review holds its question like a recording does, also after the user
+//! discards the draft to record again. The existing timeout, account and
+//! disconnect paths own the draft's lifetime.
 
 use super::{Desk, Ending, Outcome, QuestionId};
 use crate::app_state::{AppState, Recognition};
@@ -63,7 +64,7 @@ impl Desk {
             return false;
         }
         waiting.review = Some(Review { draft, history });
-        state.slot.review(id, true);
+        state.slot.review(id);
         // Further dictation (including edits in the editor) goes to the cursor.
         state.slot.set_visible(id, false, self.now_ms());
         self.host.review_changed(true);
@@ -101,7 +102,6 @@ impl Desk {
         match action {
             Action::Retry => {
                 waiting.review = None;
-                state.slot.review(question, false);
                 self.host.review_changed(false);
                 Ok(true)
             }

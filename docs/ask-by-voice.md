@@ -77,8 +77,8 @@ A question that is refused for one of the last three reasons is never shown.
   the pill to invite another answer. **Dismiss question** ends the request.
   Escape closes the editor so you can reopen the draft. If the question's time
   runs out during the review, you have up to six more minutes to send the
-  reply, but you can no longer record another. If the caller leaves, access
-  changes or you pause dictation, Keebye discards the draft.
+  reply or record another. If the caller leaves, access changes or you pause
+  dictation, Keebye discards the draft.
 - A [Factory shortcut](voice-tasks.md) still prepares a desktop draft or a
   coding task and leaves the question unanswered. The built-in task runner
   uses its own review and reply controls. You can use those without MCP.

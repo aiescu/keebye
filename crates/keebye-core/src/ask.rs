@@ -143,7 +143,7 @@ pub struct Slot<T> {
     shown_at: Option<u64>,
     /// An answer to the waiting question is being recorded.
     held: bool,
-    /// The user is checking an answer to it before it is sent.
+    /// The user has an answer to it to check before it is sent, or did.
     in_review: bool,
 }
 
@@ -215,11 +215,12 @@ impl<T> Slot<T> {
         }
     }
 
-    /// The user started or stopped checking an answer to `id`. Its timeout
-    /// waits for that as well, also once the recording is over.
-    pub fn review(&mut self, id: QuestionId, open: bool) {
+    /// The user has an answer to `id` to check. Its timeout waits for that as
+    /// well: once the recording is over, and also when they discard the answer
+    /// to record another.
+    pub fn review(&mut self, id: QuestionId) {
         if self.pending() == Some(id) {
-            self.in_review = open;
+            self.in_review = true;
         }
     }
 
@@ -647,18 +648,14 @@ mod tests {
         let mut slot = Slot::default();
         let id = slot.admit("q").unwrap();
         slot.hold(id);
-        slot.review(id, true);
+        slot.review(id);
         slot.release(id);
         assert_eq!(slot.expire(id, HOLD_LIMIT_MS), Expiry::Held);
-        slot.review(id, false);
-        assert_eq!(slot.expire(id, 0), Expiry::Expired("q"));
+        assert_eq!(slot.expire(id, HOLD_LIMIT_MS + 1), Expiry::Expired("q"));
         // Neither a review that ended with its question nor one of an earlier
         // question holds the next.
-        let id = slot.admit("q").unwrap();
-        slot.review(id, true);
-        assert_eq!(slot.expire(id, HOLD_LIMIT_MS + 1), Expiry::Expired("q"));
         let next = slot.admit("next").unwrap();
-        slot.review(id, true);
+        slot.review(id);
         assert_eq!(slot.expire(next, 0), Expiry::Expired("next"));
     }
 

@@ -74,7 +74,8 @@
 //! recorded the session holds the question ([`Desk::hold`]) and the timeout
 //! waits ([`Desk::time_out`]), checking again every [`HOLD_POLL`], for at
 //! most the longest recording and a minute to transcribe it
-//! (`keebye_core::ask::HOLD_LIMIT_MS`). A hold does not stop the user
+//! (`keebye_core::ask::HOLD_LIMIT_MS`). An answer the user has to approve
+//! first holds it as well (`review`). A hold does not stop the user
 //! dismissing the question, or the agent hanging up; the answer then finds
 //! no question, is saved to history if history is on, is not pasted, and the
 //! user is told (`keebye_core::ask::orphaned`, carried out by `AppAnswerer`).
@@ -602,7 +603,7 @@ async fn handle_ask(State(shared): State<Arc<Shared>>, headers: HeaderMap, body:
                     // The answer landed in the same instant: it has already
                     // left the desk and is in the channel, and it wins.
                     ask::Expiry::Gone => break answer.await.ok(),
-                    // The answer is being spoken right now. Wait for it.
+                    // The answer is being spoken or checked right now. Wait for it.
                     ask::Expiry::Held => patience = HOLD_POLL,
                 }
             }

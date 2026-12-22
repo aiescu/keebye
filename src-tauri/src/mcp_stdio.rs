@@ -47,11 +47,11 @@
 //! (no tool name, an unknown tool) is a JSON-RPC error.
 //!
 //! A call waits for a person: up to ten minutes, and up to
-//! [`ask::HOLD_LIMIT_MS`] more while the answer is still being spoken. It runs
-//! on its own thread so the bridge keeps answering `ping`, and so
-//! `notifications/cancelled` (the user stopped the agent) or the end of stdin
-//! (the agent went away) can drop the connection to the app, which takes the
-//! question off the pill.
+//! [`ask::HOLD_LIMIT_MS`] more while the answer is still being spoken or
+//! checked. It runs on its own thread so the bridge keeps answering `ping`,
+//! and so `notifications/cancelled` (the user stopped the agent) or the end of
+//! stdin (the agent went away) can drop the connection to the app, which takes
+//! the question off the pill.
 //!
 //! Before a question is sent, the listener named in the discovery file has
 //! to prove it is the app that wrote the file (`POST /hello`, see

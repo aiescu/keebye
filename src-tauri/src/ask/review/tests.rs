@@ -269,7 +269,7 @@ fn a_draft_can_be_sent_after_the_time_ran_out() {
 }
 
 #[test]
-fn a_discarded_draft_lets_the_timeout_apply_again() {
+fn a_discarded_draft_leaves_time_to_record_again() {
     let (_, desk, id, _reply) = start();
     assert!(desk.stage_review(id, translated("wrong"), None, || true));
     desk.release(id);
@@ -277,7 +277,8 @@ fn a_discarded_draft_lets_the_timeout_apply_again() {
     assert!(desk
         .resolve_review(&draft, Action::Retry, None, reject_save)
         .unwrap());
-    assert_eq!(desk.time_out(id, 0), Expiry::Expired(()));
+    assert_eq!(desk.time_out(id, HOLD_LIMIT_MS), Expiry::Held);
+    assert_eq!(desk.time_out(id, HOLD_LIMIT_MS + 1), Expiry::Expired(()));
 }
 
 #[test]
