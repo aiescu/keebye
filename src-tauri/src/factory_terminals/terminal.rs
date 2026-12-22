@@ -13,7 +13,7 @@ use keebye_core::task_limit::stays_awake;
 use portable_pty::PtySize;
 
 use super::clock::{Clock, Moment};
-use super::first_prompt::{takes_prompt, FirstPrompt, Give, Look};
+use super::first_prompt::{is_empty, takes_prompt, FirstPrompt, Give, Look};
 use super::keys::{self, Typing};
 use super::launch::Ready;
 use super::pty::{Pty, Watch, ENDED};
@@ -23,6 +23,8 @@ use super::{Access, Attached, Event, LogEntry, Terminal};
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// After this long without output nothing new can be found on the screen.
 const SETTLED: Duration = Duration::from_secs(6);
+/// How long an agent may take to draw its input line anew after a key.
+const REDRAWN: Duration = Duration::from_secs(2);
 /// A working agent prints all the time. After this long without a word it does
 /// not work any more.
 const WORKING: Duration = Duration::from_secs(120);
@@ -221,6 +223,22 @@ impl State {
                 let _ = program.write(keys.as_bytes().to_vec());
             }
         }
+    }
+
+    /// After Escape only the screen tells whether something is in the input line.
+    /// Returns whether it is too early to say.
+    fn await_line(&mut self, agent: Agent, now: Instant) -> bool {
+        let Some(last_key) = self.typing.unsure() else {
+            return false;
+        };
+        if agent == Agent::Shell {
+            self.typing.kept();
+        } else if now.duration_since(last_key) < REDRAWN {
+            return true;
+        } else if is_empty(agent, &self.screen.text()) {
+            self.typing.emptied();
+        }
+        false
     }
 
     /// Lets autonomous mode look at the screen, and does what it asks for.
@@ -447,8 +465,10 @@ impl Live {
     pub fn say(&self, text: &str) -> bool {
         let mut state = self.state();
         let agent = self.about.agent;
+        let now = Moment::now();
+        state.await_line(agent, now.instant);
         let open = agent == Agent::Shell
-            || takes_prompt(agent, &state.screen.text()) && !state.asks(agent, &Moment::now());
+            || takes_prompt(agent, &state.screen.text()) && !state.asks(agent, &now);
         if state.unsent.is_some() || state.typing.drafting() {
             return false;
         }
@@ -595,7 +615,10 @@ impl Live {
             return None;
         }
         let before = state.shown();
-        if self.about.agent != Agent::Shell && !paused {
+        // For the core a draft that ends was sent. It must not hear of one that
+        // may not be there.
+        let too_early = state.await_line(self.about.agent, now.instant);
+        if self.about.agent != Agent::Shell && !paused && !too_early {
             state.observe(now);
         }
         state.give_prompt(self.about.agent, now);
@@ -603,7 +626,7 @@ impl Live {
         let settled = now.instant.duration_since(state.last_output) >= SETTLED;
         let stopped = matches!(state.autonomy.phase(), Phase::Stopped { .. });
         let waits = state.unsent.as_ref().is_some_and(FirstPrompt::look_again);
-        let idle = settled && !waits && (!watched || stopped);
+        let idle = settled && !waits && !too_early && (!watched || stopped);
         state.look_at = (!idle).then(|| now.instant + LOOK_EVERY);
         let next = state.look_at;
         drop(state);

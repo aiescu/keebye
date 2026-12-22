@@ -228,6 +228,17 @@ pub(super) fn takes_prompt(agent: Agent, screen: &str) -> bool {
     input_line(agent, screen).is_some()
 }
 
+/// Whether nothing of the person is in the input line. What an agent suggests
+/// there looks like a text of theirs, so only the known ones count.
+pub(super) fn is_empty(agent: Agent, screen: &str) -> bool {
+    let lined = pointed(screen).is_some_and(|row| row.line_above && row.line_below);
+    input_line(agent, screen).is_some_and(|text| {
+        let suggested =
+            text == "Ask Codex to do anything" || text.starts_with("Try \"") && text.ends_with('"');
+        suggested || lined && text.is_empty()
+    })
+}
+
 /// Whether the input line holds `prompt`. Both agents shorten a long one to
 /// "[Pasted …]".
 fn shows(agent: Agent, screen: &str, prompt: &str) -> bool {
@@ -330,6 +341,18 @@ mod tests {
         assert!(!takes_prompt(Agent::Claude, CLAUDE_TRUST));
         // A sent prompt is no input line.
         assert!(!takes_prompt(Agent::Claude, "❯ fix it\n\n● Done."));
+    }
+
+    #[test]
+    fn a_line_with_a_text_of_the_person_is_not_empty() {
+        let shows = |text| CLAUDE.replace("Try \"write a test for <filepath>\"", text);
+        assert!(is_empty(Agent::Codex, CODEX) && is_empty(Agent::Codex, CODEX_OLDER));
+        assert!(is_empty(Agent::Claude, CLAUDE) && is_empty(Agent::Claude, &shows("")));
+        // The last one is a draft of two lines.
+        for text in ["fix it", "Try it again", "\n  two"] {
+            assert!(!is_empty(Agent::Claude, &shows(text)), "{text}");
+        }
+        assert!(!is_empty(Agent::Claude, CLAUDE_TRUST));
     }
 
     #[test]

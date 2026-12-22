@@ -1,6 +1,8 @@
 //! What goes into a terminal: whether the person is in the middle of typing,
 //! and texts that Keebye pastes for them.
 
+use std::time::Instant;
+
 const PASTE: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 /// Presses that send the line or throw it away.
@@ -17,6 +19,9 @@ pub(super) struct Typing {
     /// The first one is a number.
     number: bool,
     pasting: bool,
+    /// The last key since Escape. An agent may keep the draft then, or put the
+    /// last prompt back, so the keys do not tell any more what is in the line.
+    unsure: Option<Instant>,
     /// Something was typed or sent since the last [`Typing::take_news`].
     news: bool,
 }
@@ -24,7 +29,22 @@ pub(super) struct Typing {
 impl Typing {
     /// A number alone is no draft: it answers a question without Return.
     pub fn drafting(&self) -> bool {
-        self.typed > usize::from(self.number)
+        self.unsure.is_some() || self.typed > usize::from(self.number)
+    }
+
+    pub fn unsure(&self) -> Option<Instant> {
+        self.unsure
+    }
+
+    /// Escape changed nothing in the line.
+    pub fn kept(&mut self) {
+        self.unsure = None;
+    }
+
+    /// The line is empty.
+    pub fn emptied(&mut self) {
+        self.unsure = None;
+        self.typed = 0;
     }
 
     pub fn clear(&mut self) {
@@ -56,7 +76,7 @@ impl Typing {
             } else if key == ESCAPE {
                 let length = sequence(rest);
                 if length == 1 {
-                    self.typed = 0;
+                    self.unsure = Some(Instant::now());
                 }
                 rest = &rest[length..];
             } else {
@@ -64,6 +84,7 @@ impl Typing {
                 rest = &rest[key.len_utf8()..];
             }
         }
+        self.unsure = self.unsure.map(|_| Instant::now());
     }
 
     fn key(&mut self, key: char) {
@@ -73,7 +94,7 @@ impl Typing {
             self.typed += 1;
             self.news = true;
         } else if DONE.contains(&key) {
-            self.typed = 0;
+            self.emptied();
         } else if BACKSPACE.contains(&key) {
             self.typed = self.typed.saturating_sub(1);
         } else if !key.is_control() {
@@ -161,7 +182,7 @@ mod tests {
         assert!(!drafting(&[]));
         assert!(drafting(&["h"]));
         assert!(drafting(&["é", " "]));
-        for done in ["\r", "\x1b", "\x03", "\x15"] {
+        for done in ["\r", "\x03", "\x15"] {
             assert!(!drafting(&["h", "i", done]), "{done:?}");
             assert!(drafting(&["h", done, "x"]), "{done:?}");
         }
@@ -174,6 +195,16 @@ mod tests {
         // Typed and deleted again.
         assert!(!drafting(&["h", "i", "\x7f", "\x7f", "\x7f"]));
         assert!(drafting(&["h", "i", "\x7f"]));
+    }
+
+    #[test]
+    fn escape_may_leave_something_in_the_line() {
+        // An agent keeps the draft, or puts the last prompt back.
+        assert!(drafting(&["h", "i", "\x1b"]));
+        assert!(drafting(&["\x1b"]));
+        for done in ["\r", "\x03", "\x15"] {
+            assert!(!drafting(&["h", "i", "\x1b", done]), "{done:?}");
+        }
     }
 
     #[test]

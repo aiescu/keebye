@@ -940,3 +940,93 @@ fn a_first_prompt_waits_behind_a_menu_that_opens_late() {
         assert_eq!(desk.view(&id).phase, Phase::Off);
     }
 }
+
+/// An agent that works for a moment on every prompt. The first Escape keeps
+/// what is in the line or, with RESTORES, puts the last prompt back. The next
+/// one empties it.
+const ESCAPES: &str = r#"stty raw -echo; exec perl -e '$|=1; $text = "";
+sub line { print "\e[?2004h\e[2J\e[H$ENV{SAYS}\r\n\r\n────\r\n❯ $text\r\n────\r\ndrawn", $drawn++, "." }
+line();
+while (sysread(STDIN, $key, 4096)) {
+    $key =~ s/\e\[20[01]~//g;
+    if ($key eq "\e") {
+        $text = $escapes++ ? "" : $text eq "" && $ENV{RESTORES} ? "fix it" : $text;
+        line();
+        next;
+    }
+    $sent = $key =~ s/\r$//;
+    $text .= $key;
+    if ($sent) {
+        print "\e[2J\e[Hsent:$text.\r\n✻ Working (esc to interrupt)";
+        select(undef, undef, undef, 0.3);
+        $text = "";
+    }
+    line();
+}'"#;
+
+#[test]
+fn nothing_is_added_to_what_escape_left_in_the_line() {
+    for (typed, left) in [("half", "half"), ("", "fix it")] {
+        let desk = Desk::new();
+        let says = "● You\\047ve hit your limit · resets 3pm";
+        let code = format!("export RESTORES=1 SAYS=\"$(printf '{says}')\"; {ESCAPES}");
+        let id = desk.open(Agent::Claude, &code, None).unwrap();
+        desk.live(&id).set_plan(Plan {
+            keep_going: true,
+            repeat: None,
+        });
+        desk.until_text(&id, "drawn0.");
+        desk.look_at(MIDNIGHT + 9 * HOUR, 8);
+        let afternoon = MIDNIGHT + 15 * HOUR;
+        let until = Some(afternoon);
+        assert_eq!(desk.view(&id).phase, Phase::Waiting { until });
+
+        // One key after the other, or the stand-in reads them as one.
+        if !typed.is_empty() {
+            desk.live(&id).input(typed.into()).unwrap();
+            desk.until_text(&id, "drawn1.");
+        }
+        let drawn = desk.text(&id).matches("drawn").count();
+        desk.live(&id).input("\x1b".into()).unwrap();
+        desk.until_text(&id, &format!("❯ {left}\r\n────\r\ndrawn{drawn}."));
+        for later in (0..600).step_by(20) {
+            desk.look_at(afternoon + later, 600);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!desk.text(&id).contains("sent:"), "{:?}", desk.text(&id));
+        assert!(!desk.live(&id).say("other"));
+
+        // The second Escape empties the line, and the screen shows it.
+        desk.live(&id).input("\x1b".into()).unwrap();
+        desk.until("empty line", &id, |desk| {
+            desk.text(&id)
+                .rsplit("❯ ")
+                .next()
+                .unwrap()
+                .starts_with("\r\n")
+        });
+        desk.wait_for(&id, afternoon + 600, "sent:Continue");
+    }
+}
+
+#[test]
+fn escape_in_an_empty_line_does_not_end_the_repeat() {
+    let desk = Desk::new();
+    let code = format!("export SAYS='● Done.'; {ESCAPES}");
+    let id = desk.open(Agent::Claude, &code, None).unwrap();
+    desk.live(&id).set_plan(Plan {
+        keep_going: false,
+        repeat: Some(Repeat {
+            prompt: "again".into(),
+            times: 1,
+        }),
+    });
+    desk.until_text(&id, "drawn0.");
+    desk.live(&id).input("start\r".into()).unwrap();
+    desk.until_seen(&id, MIDNIGHT, "drawn1.");
+    desk.live(&id).input("\x1b".into()).unwrap();
+    desk.until_text(&id, "drawn2.");
+    // At first nobody knows what it did.
+    desk.look_at(MIDNIGHT + 1, 1);
+    desk.wait_for(&id, MIDNIGHT + 20, "sent:again.");
+}
