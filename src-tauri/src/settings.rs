@@ -527,6 +527,16 @@ fn settings_path() -> Option<PathBuf> {
 /// the accidental result of the settings window being frontmost when "add
 /// current app" was clicked — so it is stripped on load.
 pub(crate) const OWN_BUNDLE_ID: &str = APP_DIR;
+/// Whether `id` names Keebye itself. macOS reports the app in front by its
+/// bundle id, Windows by the file name of its program.
+pub(crate) fn is_own_app(id: &str) -> bool {
+    id == OWN_BUNDLE_ID
+        || std::env::current_exe().is_ok_and(|exe| {
+            exe.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(id))
+        })
+}
+
 /// Superseded bundle ids (product renames). Any per-app override left keyed on
 /// one of these is stale and is stripped on load — e.g. `com.hushsay.app` from
 /// before the HushSay → Keebye rename.
@@ -538,6 +548,7 @@ const LEGACY_BUNDLE_IDS: &[&str] = &["com.hushsay.app"];
 fn strip_self_overrides(settings: &mut Settings) {
     settings.per_app_enhancement.remove(RELEASE_ID);
     settings.per_app_enhancement.remove(PREVIEW_ID);
+    settings.per_app_enhancement.retain(|id, _| !is_own_app(id));
     for legacy in LEGACY_BUNDLE_IDS {
         settings.per_app_enhancement.remove(*legacy);
     }
@@ -722,6 +733,25 @@ mod tests {
                 "com.keebye.app"
             );
         }
+    }
+
+    #[test]
+    fn keebye_recognizes_itself_by_bundle_id_and_by_program_name() {
+        let program = std::env::current_exe().unwrap();
+        let program = program.file_name().unwrap().to_str().unwrap();
+        for own in [OWN_BUNDLE_ID, program, &program.to_uppercase()] {
+            assert!(is_own_app(own), "{own}");
+        }
+        for other in ["com.apple.TextEdit", "notepad.exe", ""] {
+            assert!(!is_own_app(other), "{other}");
+        }
+        // An override that an earlier build saved for Keebye itself.
+        let mut settings = Settings::default();
+        for id in [program, "notepad.exe"] {
+            settings.per_app_enhancement.insert(id.into(), false);
+        }
+        strip_self_overrides(&mut settings);
+        assert!(settings.per_app_enhancement.keys().eq(["notepad.exe"]));
     }
 
     fn custom_example() -> CustomHotkey {

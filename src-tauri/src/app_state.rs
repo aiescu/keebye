@@ -1632,7 +1632,7 @@ impl AppState {
     /// saw (so the settings window being frontmost doesn't capture our own id).
     fn frontmost_for_override(&self) -> Option<String> {
         match focus::frontmost_bundle_id() {
-            Some(b) if b != settings::OWN_BUNDLE_ID => Some(b),
+            Some(b) if !settings::is_own_app(&b) => Some(b),
             _ => self
                 .last_frontmost
                 .lock()
@@ -3105,7 +3105,7 @@ fn spawn_secure_input_poll(app: AppHandle, last_frontmost: Arc<Mutex<Option<Stri
 
                 // Remember the last app that wasn't us, for "add current app".
                 if let Some(bundle) = focus::frontmost_bundle_id() {
-                    if bundle != settings::OWN_BUNDLE_ID {
+                    if !settings::is_own_app(&bundle) {
                         if let Ok(mut guard) = last_frontmost.lock() {
                             *guard = Some(bundle);
                         }
