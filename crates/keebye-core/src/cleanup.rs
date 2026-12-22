@@ -82,6 +82,8 @@ pub fn strip_fillers(text: &str) -> String {
             .last()
             .is_some_and(|prev| prev.eq_ignore_ascii_case(word))
             && word != "A"
+            // "We chose plan A a week later" needs both.
+            && !(word == "a" && matches!(words[..], [.., before, "A"] if !ends_sentence(before)))
             && (one_of(word, STUTTER_WORDS) || one_of(word, &["you", "it"]) && is_subject(&words));
         if !stutter {
             words.push(word);
@@ -577,6 +579,8 @@ mod tests {
             "Merge foarte foarte bine",
             "Nu nu vreau asta",
             "A A batteries",
+            "Give option A a try.",
+            "We chose plan A a week later.",
             "I told you you were right.",
             "Did I tell you you look great today?",
             "If you hit it it breaks.",
@@ -587,6 +591,7 @@ mod tests {
         assert_eq!(cleanup("I I found the uh the bug"), "I found the bug.");
         for (spoken, clean) in [
             ("It it works.", "It works."),
+            ("A a week later we left.", "A week later we left."),
             ("and it it works", "And it works."),
             ("So, you you need this.", "So, you need this."),
             ("What do you you think?", "What do you think?"),
