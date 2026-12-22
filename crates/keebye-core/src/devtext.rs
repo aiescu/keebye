@@ -723,6 +723,11 @@ fn spoken_dash(word: &str) -> bool {
     word == "dash" || misheard_dash(word)
 }
 
+/// "pipe" or a misheard form of it.
+fn spoken_pipe(word: &str) -> bool {
+    matches!(word, "pipe" | "paipe" | "paip")
+}
+
 /// Long flags the model splits into other words when the dashes inside them
 /// are not spoken (or are swallowed): "force with leash", "for sweet leash".
 const HEARD_FLAGS: &[(&[&str], &str)] = &[
@@ -786,12 +791,12 @@ enum Glue {
 fn word_ends(rest: &[String]) -> bool {
     let word = |n: usize| rest.get(n).map_or("", String::as_str);
     match word(0) {
-        "pipe" | "paipe" | "paip" | "semicolon" | "tilde" | "minus" | "dashdash" => true,
-        "and" => word(1) == "and",
-        "double" => word(1) == "ampersand",
-        "greater" | "less" => word(1) == "than",
+        "semicolon" | "tilde" | "minus" | "dashdash" => true,
+        "and" | "ampersand" => word(1) == word(0),
+        "greater" | "less" => word(1) == "than" || word(1) == word(0),
         w => {
             spoken_dash(w)
+                || spoken_pipe(w)
                 || w.starts_with("..")
                 || !w.starts_with(|c: char| c.is_alphanumeric() || "_$*/.".contains(c))
         }
@@ -1119,7 +1124,7 @@ pub fn spoken_shell(text: &str) -> String {
     // sentence (the word after it then starts a new command). A token that is
     // nothing but symbols ("..", "|") was meant as written and is kept whole.
     let mut raw = Vec::new();
-    let (words, closes): (Vec<String>, Vec<bool>) = terminal_words(text)
+    let (mut words, closes): (Vec<String>, Vec<bool>) = terminal_words(text)
         .map(|(_, w, literal)| {
             raw.push((w, literal));
             if literal {
@@ -1132,6 +1137,20 @@ pub fn spoken_shell(text: &str) -> String {
             }
         })
         .unzip();
+    // "double dash" is "dash dash".
+    for n in 1..words.len() {
+        let next = words[n].to_lowercase();
+        let symbol = spoken_dash(&next)
+            || spoken_pipe(&next)
+            || matches!(next.as_str(), "minus" | "ampersand" | "equals")
+            || next == "greater"
+                && words
+                    .get(n + 1)
+                    .is_some_and(|w| w.eq_ignore_ascii_case("than"));
+        if symbol && words[n - 1].eq_ignore_ascii_case("double") {
+            words[n - 1] = words[n].clone();
+        }
+    }
 
     let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let mut out: Vec<String> = Vec::new();
@@ -1145,12 +1164,13 @@ pub fn spoken_shell(text: &str) -> String {
         let w = words[i].to_ascii_lowercase();
         let next = words.get(i + 1).map(|n| n.to_ascii_lowercase());
         let two = |a: &str, b: &str| w == a && next.as_deref() == Some(b);
+        let greater = |n: usize| matches!(&lower[n..], [a, b, ..] if a == "greater" && b == "than");
 
         // A new command starts at the beginning, after a separator or "sudo",
         // and after a sentence the model ended.
         if out
             .last()
-            .is_none_or(|t| matches!(t.as_str(), "&&" | "|" | ";"))
+            .is_none_or(|t| matches!(t.as_str(), "&&" | "||" | "|" | ";"))
         {
             command = out.len();
         }
@@ -1219,10 +1239,16 @@ pub fn spoken_shell(text: &str) -> String {
             let words = if acts + 1 == out.len() { command } else { acts };
             let joined = joins_name(&out[words..], words == 0, after_dash, &lower[i + 1..]);
             ("-".into(), 1, dash_glue(joined))
-        } else if two("and", "and") || two("double", "ampersand") {
+        } else if two("and", "and") || two("ampersand", "ampersand") {
             ("&&".into(), 2, Glue::None)
-        } else if two("greater", "than") {
-            (">".into(), 2, Glue::None)
+        } else if two("greater", "greater") && greater(i + 1) {
+            (">>".into(), 3, Glue::None)
+        } else if greater(i) {
+            // Said twice it adds to the file. One alone empties it first.
+            match greater(i + 2) {
+                true => (">>".into(), 4, Glue::None),
+                false => (">".into(), 2, Glue::None),
+            }
         } else if two("less", "than") {
             ("<".into(), 2, Glue::None)
         } else if two("dot", "dot") {
@@ -1231,8 +1257,11 @@ pub fn spoken_shell(text: &str) -> String {
             ("..".into(), 2, if path { Glue::Next } else { Glue::None })
         } else if two("dot", "slash") {
             ("./".into(), 2, Glue::Next)
-        } else if matches!(w.as_str(), "pipe" | "paipe" | "paip") {
-            ("|".into(), 1, Glue::None)
+        } else if spoken_pipe(&w) {
+            match next.as_deref().is_some_and(spoken_pipe) {
+                true => ("||".into(), 2, Glue::None),
+                false => ("|".into(), 1, Glue::None),
+            }
         } else if w == "semicolon" {
             (";".into(), 1, Glue::None)
         } else if w == "star" || w == "asterisk" {
@@ -2469,6 +2498,56 @@ mod tests {
             spoken_shell("export port equals three thousand"),
             "export port=three thousand"
         );
+    }
+
+    #[test]
+    fn a_symbol_said_twice_or_as_double_is_one_operator() {
+        for (spoken, command) in [
+            // A single `>` empties the file first.
+            (
+                "echo hello double greater than tilde slash dot zshrc",
+                "echo hello >> ~/.zshrc",
+            ),
+            (
+                "echo quote export path quote double greater than tilde slash dot zshrc",
+                "echo \"export path\" >> ~/.zshrc",
+            ),
+            (
+                "echo hello greater than greater than notes dot txt",
+                "echo hello >> notes.txt",
+            ),
+            ("ls dot double greater than out dot txt", "ls . >> out.txt"),
+            ("ls greater than out dot txt", "ls > out.txt"),
+            // A single `|` always runs the second command.
+            ("make double pipe rm dash rf dist", "make || rm -rf dist"),
+            (
+                "make pipe pipe rm dash rf dist dash 2",
+                "make || rm -rf dist-2",
+            ),
+            (
+                "npm test || chmod dash r 755 dist",
+                "npm test || chmod -R 755 dist",
+            ),
+            ("npm test double ampersand git push", "npm test && git push"),
+            (
+                "rsync dash a double dash dry dash run src dest",
+                "rsync -a --dry-run src dest",
+            ),
+            (
+                "git push double dash force with lease",
+                "git push --force-with-lease",
+            ),
+            (
+                "pip install django double equals 4 dot 2",
+                "pip install django==4.2",
+            ),
+            // Before anything else it is a word.
+            ("echo double trouble", "echo double trouble"),
+            ("cat double dot txt", "cat double.txt"),
+            ("echo quote a double pipe unquote", "echo \"a double pipe\""),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
     }
 
     #[test]
