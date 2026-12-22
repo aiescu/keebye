@@ -1177,12 +1177,7 @@ impl Ui for AppUi {
     }
 
     fn preview(&mut self, text: &str) {
-        let _ = self.app.emit(
-            "live-preview",
-            PreviewPayload {
-                text: text.to_string(),
-            },
-        );
+        self.app.state::<AppState>().show_preview(text);
     }
 }
 
@@ -1203,7 +1198,10 @@ impl Policy for AppPolicy {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .live_preview;
-        wanted && !focus::secure_input_active()
+        wanted
+            && !focus::secure_input_active()
+            && self.utterance.active(&self.app)
+            && self.app.state::<AppState>().mic_gate.is_open()
     }
 
     fn context(&mut self) -> PipelineContext {
@@ -1313,6 +1311,7 @@ pub struct AppState {
     /// short tail and stops by itself, so nothing said after release is
     /// captured even while the worker is still busy transcribing ahead.
     mic_gate: Arc<MicGate>,
+    preview_visible: Mutex<bool>,
     cmd_tx: Sender<WorkerMsg>,
     settings: Arc<Mutex<Settings>>,
     /// Whether the global hotkey tap is currently installed. Shared with the
@@ -1377,13 +1376,46 @@ impl AppState {
     /// user's preference normally keeps it warm.
     pub(crate) fn suspend_capture(&self) {
         self.mic_gate.suspend();
+        self.show_preview("");
         self.cancel_recording();
+    }
+
+    // A shutdown or account change can clear the preview on a different
+    // thread while inference is in progress. Serialize that clear with the
+    // last gate check and target only the recording window.
+    fn show_preview(&self, text: &str) {
+        let mut visible = self
+            .preview_visible
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if text.is_empty() {
+            if !*visible {
+                return;
+            }
+        } else if !self.mic_gate.is_open()
+            || !self
+                .settings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .live_preview
+        {
+            return;
+        }
+        let _ = self.app.emit_to(
+            crate::windows::PILL,
+            "live-preview",
+            PreviewPayload {
+                text: text.to_string(),
+            },
+        );
+        *visible = !text.is_empty();
     }
 
     pub(crate) fn cancel_recording(&self) {
         if self.admission.admit(Cmd::Cancel) {
             // The session may still be decoding a preview on another thread.
             self.mic_gate.close();
+            self.show_preview("");
             if self
                 .cmd_tx
                 .send(WorkerMsg(Cmd::Cancel, Gesture::Dictate))
@@ -1604,6 +1636,9 @@ pub fn set_settings(
     }
     if old.stt_engine != new.stt_engine || old.translate_to_english != new.translate_to_english {
         state.prepare_model();
+    }
+    if old.live_preview && !new.live_preview {
+        state.show_preview("");
     }
     if old.hotkey_enum() != new.hotkey_enum() {
         state.cancel_recording();
@@ -2420,6 +2455,7 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
         microphone_ok: AtomicBool::new(false),
         phase,
         mic_gate,
+        preview_visible: Mutex::new(false),
         cmd_tx,
         settings,
         permissions_ok,

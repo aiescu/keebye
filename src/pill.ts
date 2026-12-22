@@ -92,6 +92,23 @@ let model: ModelStatus | undefined;
 let modelAdvice: string | undefined;
 let questionId: number | undefined;
 let availability = { available: false, reason: "Checking dictation…" };
+// Revocation can arrive before an in-flight recognizer finishes. Do not
+// redisplay that recording if the user signs back in while it winds down.
+let previewBlocked = false;
+function blockPreview(): void {
+  previewBlocked = true;
+  preview.textContent = "";
+}
+
+function accessLost(value: typeof availability): boolean {
+  return !value.available && ["signed_out", "permissions", "disabled"].includes(value.reason);
+}
+
+function applyAvailability(value: typeof availability): void {
+  availability = value;
+  if (accessLost(value)) blockPreview();
+}
+
 let recordedAt = 0;
 let lastLevelAt: number | undefined;
 let recordingTimer: number | undefined;
@@ -254,6 +271,7 @@ function cancelPipelineRetry(): void {
  * The idle event after an error, on the other hand, keeps its explanation. */
 function applyPipeline({ state, destination: target, elapsedMs = 0 }: PipelineSnapshot): void {
   if (state === "recording" && pipeline !== "recording") {
+    previewBlocked = accessLost(availability);
     window.clearTimeout(messageTimer);
     messageTimer = undefined;
     const offset = Number.isFinite(elapsedMs) ? Math.min(RECORDING_LIMIT_SECONDS * 1000, Math.max(0, elapsedMs)) : 0;
@@ -287,7 +305,7 @@ const pipelineListening = listenWithRecovery<PipelinePayload>("pill-state", (eve
 // never markup. Anything arriving outside a recording is dropped, so a late
 // event cannot leave words on an idle pill.
 void listenWithRecovery<{ text: string }>("live-preview", (event) => {
-  preview.textContent = pipeline === "recording" ? event.payload.text : "";
+  preview.textContent = pipeline === "recording" && !previewBlocked ? event.payload.text : "";
 });
 
 // Initialization, updates and the final release of a busy slot may send only
@@ -360,7 +378,7 @@ const modelListening = Promise.all([
   "model-progress", "model-download-done", "model-download-error",
 ].map((name) => listenWithRecovery(name, queryModel, queryModel)));
 const availabilityListening = listenWithRecovery<{ available: boolean; reason: string }>("dictation-availability", event => {
-  ++availabilityGeneration; availability = event.payload; refresh();
+  ++availabilityGeneration; applyAvailability(event.payload); refresh();
   void queryPipeline();
 });
 
@@ -383,6 +401,7 @@ void listenWithRecovery("inject-fallback", () => {
 });
 
 void listenWithRecovery<{ culprit: string | null }>("secure-input-active", (event) => {
+  blockPreview();
   const who = event.payload.culprit ? ` (${event.payload.culprit})` : "";
   showMessage(`Dictation paused: secure input on${who}`, "warn");
 });
@@ -397,7 +416,7 @@ async function queryAvailability(): Promise<void> {
   await availabilityListening;
   try {
     const value = await invoke<typeof availability>("dictation_availability");
-    if (generation === availabilityGeneration) availability = value;
+    if (generation === availabilityGeneration) applyAvailability(value);
   } catch {
     if (generation === availabilityGeneration) availability = { available: false, reason: "Could not check dictation status" };
   }

@@ -52,6 +52,37 @@ test('the words heard so far show while recording and go when it ends', async ()
   expect(preview().textContent).toBe('');
 });
 
+test.each(['signed_out', 'permissions', 'disabled'])(
+  'access loss (%s) clears the preview even while recognition is still running',
+  async (reason) => {
+    await boot();
+    events['pill-state']({ payload: 'recording' });
+    events['live-preview']({ payload: { text: 'Personal words' } });
+    expect(preview().textContent).toBe('Personal words');
+    events['dictation-availability']({ payload: { available: false, reason } });
+    expect(preview().textContent).toBe('');
+    events['live-preview']({ payload: { text: 'Delayed result' } });
+    events['dictation-availability']({ payload: { available: true, reason: 'ready' } });
+    events['live-preview']({ payload: { text: 'Still delayed' } });
+    expect(preview().textContent).toBe('');
+    events['pill-state']({ payload: 'idle' });
+    events['pill-state']({ payload: 'recording' });
+    events['live-preview']({ payload: { text: 'New recording' } });
+    expect(preview().textContent).toBe('New recording');
+  },
+);
+
+test('secure input immediately hides a live preview and busy alone keeps it', async () => {
+  await boot();
+  events['pill-state']({ payload: 'recording' });
+  events['live-preview']({ payload: { text: 'Ordinary speech' } });
+  events['dictation-availability']({ payload: { available: false, reason: 'busy' } });
+  expect(preview().textContent).toBe('Ordinary speech');
+  events['secure-input-active']({ payload: { culprit: null } });
+  events['live-preview']({ payload: { text: 'Late on this recording' } });
+  expect(preview().textContent).toBe('');
+});
+
 test('a preview is plain text, never markup', async () => {
   await boot();
   events['pill-state']({ payload: 'recording' });
