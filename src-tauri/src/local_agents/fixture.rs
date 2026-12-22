@@ -72,6 +72,28 @@ fn main() {
     if claude {
         println!(r#"{{"type":"result","subtype":"success","result":"{text}","is_error":false}}"#);
     } else {
+        if resume && scenario.starts_with("repair-") {
+            let count = fs::read_to_string("visits").unwrap().lines().count();
+            let pass = match scenario.as_str() {
+                "repair-once" => count >= 3,
+                "repair-twice" => count >= 4,
+                _ => false,
+            };
+            let (code, log) = if pass {
+                text = r#"Checked the changes.\nKEEBYE_CHECKS_PASSED"#;
+                (0, "test result: ok. 1 passed; 0 failed")
+            } else {
+                text = if scenario == "repair-ask" {
+                    "Which setting should I use?"
+                } else {
+                    "The local test is still failing."
+                };
+                (1, "test result: FAILED. 0 passed; 1 failed")
+            };
+            println!(
+                r#"{{"type":"item.completed","item":{{"type":"command_execution","command":"cargo test","status":"completed","exit_code":{code},"aggregated_output":"{log}"}}}}"#
+            );
+        }
         if resume
             && matches!(
                 scenario.as_str(),

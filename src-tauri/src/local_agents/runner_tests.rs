@@ -62,6 +62,7 @@ impl Sandbox {
             confirmed: false,
             cap: "edit",
             verify: false,
+            retry_failed_checks: false,
         }
     }
 }
@@ -621,4 +622,114 @@ fn an_expired_budget_and_a_replaced_login_both_stop_a_silent_process() {
     events.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(jobs(sandbox.scope).is_empty());
     assert_eq!(sandbox.read("visits"), "start\n");
+}
+
+#[test]
+fn retry_failed_checks_requires_opt_in_and_stops_after_two_repairs() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for (scenario, retries, visits, passed) in [
+        ("repair-once", false, 2, false),
+        ("repair-once", true, 3, true),
+        ("repair-twice", true, 4, true),
+        ("repair-never", true, 4, false),
+        ("repair-ask", true, 2, false),
+        ("failed-check", true, 2, false), // no actionable diagnostics
+        ("no-check", true, 2, false),
+        ("review", true, 2, true),
+    ] {
+        sandbox.scenario(scenario);
+        let draft = sandbox.compose("Codex, fix this", "auto", false);
+        let mut request = sandbox.request(&draft);
+        request.verify = true;
+        request.retry_failed_checks = retries;
+        let (id, _) = start(sandbox.context(), request).unwrap();
+        let job = sandbox.settled(&id);
+        assert_eq!(sandbox.read("visits").lines().count(), visits, "{scenario}");
+        assert_eq!(
+            job.verification == Some(Verification::ReportedPass),
+            passed,
+            "{scenario}"
+        );
+        assert_eq!(
+            job.state == JobState::NeedsYou,
+            scenario == "repair-ask",
+            "{scenario}"
+        );
+        assert!(sandbox.read("resume-args").contains("workspace-write"));
+        assert!(sandbox
+            .read("resume-args")
+            .contains("019fe8f3-e859-7f6d-90fd-b72a079d5050"));
+        if scenario == "repair-never" || (scenario == "repair-once" && !retries) {
+            assert_eq!(job.verification, Some(Verification::ChecksFailed));
+        }
+        if visits > 2 {
+            assert!(sandbox.read("resume-stdin").contains("failed check"));
+            assert!(!sandbox.read("resume-stdin").contains("test result:"));
+        }
+    }
+}
+
+#[test]
+fn retry_failed_checks_cannot_expand_read_only_or_file_tool_access() {
+    let sandbox = Sandbox::new();
+    for (agent, verify, access) in [
+        ("Claude Code", true, "edit"),
+        ("Codex", false, "edit"),
+        ("Codex", true, "read"),
+    ] {
+        let draft = sandbox.compose(&format!("{agent}, fix this"), "auto", false);
+        let mut req = sandbox.request(&draft);
+        req.autonomy = Some(access);
+        req.verify = verify;
+        req.retry_failed_checks = true;
+        let reason = reserve(sandbox.scope, req).unwrap_err();
+        assert!(reason.contains("Retry"), "{agent} {access} {reason}");
+    }
+    assert!(jobs(sandbox.scope).is_empty());
+}
+
+#[test]
+fn retry_failed_checks_revalidates_access_and_cancellation_before_another_process() {
+    use std::sync::Arc;
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    for stop in [true, false] {
+        let permit = Arc::new(AtomicBool::new(true));
+        let check = Arc::clone(&permit);
+        let scope = sandbox.scope;
+        let mut context = sandbox.context();
+        context.permitted = Box::new(move || check.load(Ordering::Acquire));
+        context.changed = Box::new(move || {
+            let job = &jobs(scope)[0];
+            if job.state == JobState::Running
+                && job
+                    .summary
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("Repairing a failed check"))
+            {
+                if stop {
+                    cancel(scope, &job.id).unwrap();
+                } else {
+                    permit.store(false, Ordering::Release);
+                }
+            }
+        });
+        sandbox.scenario("repair-twice");
+        let draft = sandbox.compose("Codex, fix this", "auto", false);
+        let mut req = sandbox.request(&draft);
+        req.verify = true;
+        req.retry_failed_checks = true;
+        let (id, _) = start(context, req).unwrap();
+        let job = sandbox.settled(&id);
+        assert_eq!(
+            job.state,
+            if stop {
+                JobState::Cancelled
+            } else {
+                JobState::Failed
+            }
+        );
+        assert_eq!(sandbox.read("visits"), "start\nresume\n");
+    }
 }

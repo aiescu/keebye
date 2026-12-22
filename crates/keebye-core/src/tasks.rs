@@ -97,7 +97,7 @@ impl JobState {
     }
 }
 
-/// The single extra review the user can request at start. Even a passing
+/// The optional check and repair stage requested at start. Even a passing
 /// result is the agent's report, never a certification by Keebye.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,6 +105,7 @@ pub enum Verification {
     Pending,
     Running,
     ReportedPass,
+    ChecksFailed,
     Unverified,
     Skipped,
 }
@@ -831,6 +832,7 @@ mod tests {
             (Verification::Pending, "pending"),
             (Verification::Running, "running"),
             (Verification::ReportedPass, "reported_pass"),
+            (Verification::ChecksFailed, "checks_failed"),
             (Verification::Unverified, "unverified"),
             (Verification::Skipped, "skipped"),
         ] {

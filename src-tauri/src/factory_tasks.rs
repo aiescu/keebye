@@ -421,6 +421,7 @@ pub async fn tasks_start(
     confirmed: Option<bool>,
     autonomy: Option<String>,
     verify: Option<bool>,
+    retry_failed_checks: Option<bool>,
 ) -> Result<Started, String> {
     let scope = gate_work(&app, &webview)?;
     let cap = app
@@ -443,6 +444,7 @@ pub async fn tasks_start(
             confirmed: confirmed.unwrap_or(false),
             cap: &cap,
             verify: verify.unwrap_or(false),
+            retry_failed_checks: retry_failed_checks.unwrap_or(false),
         },
     )?;
     let started = Started { job_id, label };

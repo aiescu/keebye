@@ -950,6 +950,7 @@ struct Run {
     scope: Scope,
     autonomy: String,
     session: Option<String>,
+    retry_failed_checks: bool,
     child: Option<process::Cancellation>,
     cancelled: bool,
     /// Bumped on every launch; a follow thread only updates the run it
@@ -1190,6 +1191,7 @@ pub struct Start<'a> {
     pub confirmed: bool,
     pub cap: &'a str,
     pub verify: bool,
+    pub retry_failed_checks: bool,
 }
 
 impl Start<'_> {
@@ -1226,6 +1228,13 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
             return Err("Your coding agent changed. Review a new draft before starting.".into());
         }
         let level = request.level(&prepared.draft)?;
+        if request.retry_failed_checks
+            && (!request.verify || level != "edit" || prepared.agent != Agent::Codex)
+        {
+            return Err(
+                "Retry requires an editable task and a review that can run local checks.".into(),
+            );
+        }
         let prompt = request.task.unwrap_or(&prepared.draft.task).trim();
         if prompt.is_empty() || prompt.contains('\0') {
             return Err("Describe the task before continuing.".into());
@@ -1284,6 +1293,7 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<(String, String, String),
         scope,
         autonomy: level.into(),
         session: None,
+        retry_failed_checks: request.retry_failed_checks,
         child: None,
         cancelled: false,
         generation: 0,
@@ -1396,6 +1406,7 @@ pub fn respond(context: Context, job_id: &str, text: &str) -> Result<Job, String
         }
         run.job.state = JobState::Running;
         run.job.verification = None;
+        run.retry_failed_checks = false;
         run.alive = true;
         run.job.question = None;
         run.job.summary = Some("Continuing with your answer…".to_string());
@@ -1932,6 +1943,7 @@ mod tests {
             scope: scope(0),
             autonomy: "edit".into(),
             session: None,
+            retry_failed_checks: false,
             child: None,
             cancelled: false,
             activity: VecDeque::new(),

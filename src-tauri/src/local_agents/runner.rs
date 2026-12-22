@@ -13,11 +13,42 @@ use serde_json::Value;
 use std::io::{BufReader, Write};
 use std::sync::{atomic::Ordering, Arc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const STOPPED: &str = "The task was stopped before the agent could continue.";
 const IO_FAILED: &str = "Keebye couldn't read the agent's response.";
 const REVIEW_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+const REPAIR_LIMIT: u8 = 2;
+const REVIEW_EXPIRED: &str = "The extra review reached its ten-minute limit.";
+
+enum Turn<'a> {
+    Task(&'a str),
+    Review { deadline: Instant, repair: bool },
+}
+
+impl Turn<'_> {
+    fn remaining(&self) -> Result<Option<Duration>, String> {
+        match self {
+            Self::Task(_) => Ok(None),
+            Self::Review { deadline, .. } => deadline
+                .checked_duration_since(Instant::now())
+                .filter(|t| !t.is_zero())
+                .map(Some)
+                .ok_or_else(|| REVIEW_EXPIRED.to_owned()),
+        }
+    }
+}
+
+impl Outcome {
+    fn can_continue(&self) -> bool {
+        self.session.is_some()
+            && !self.evidence.blocked
+            && !self.evidence.incomplete
+            && !self.text.contains(['?', '？', '؟'])
+            && !asks_for_input(&self.text)
+    }
+}
 
 pub struct Context {
     pub scope: Scope,
@@ -88,40 +119,79 @@ impl Ticket {
         Ok(())
     }
 
-    /// There is exactly one call site for an automatic second turn and no
-    /// retry loop. Replies clear verification before launching.
+    /// One review may follow the user's initial request. Only an explicit
+    /// opt-in and a real failed check from the preceding turn authorize a
+    /// repair. Every follow-up shares a single deadline and the same session.
     fn run(&self, prompt: &str) -> Result<Outcome, String> {
-        let mut first = self.turn(Some(prompt), Evidence::default())?;
-        if first.session.is_none()
-            || first.evidence.blocked
-            || first.evidence.incomplete
-            || first.text.contains(['?', '？', '؟'])
-            || asks_for_input(&first.text)
-            || self.check().is_err()
-        {
-            return Ok(first);
+        let mut outcome = self.turn(Turn::Task(prompt), Evidence::default())?;
+        if !outcome.can_continue() || self.check().is_err() {
+            return Ok(outcome);
         }
-        let review = self.with_run(|run| {
+        let Some(Some(repair)) = self.with_run(|run| {
             if run.cancelled || run.job.verification != Some(Verification::Pending) {
-                return false;
+                return None;
             }
             run.child = None;
-            run.session = first.session.clone();
+            run.session = outcome.session.clone();
             run.job.verification = Some(Verification::Running);
             run.job.summary = Some("Reviewing the completed task…".into());
             run.info("Started one verification pass in the same session");
             touch(&mut run.job);
-            true
-        });
-        if review != Some(true) {
-            return Ok(first);
-        }
+            Some(run.retry_failed_checks)
+        }) else {
+            return Ok(outcome);
+        };
+        let deadline = Instant::now() + REVIEW_LIMIT;
         (self.context.changed)();
-        first.evidence.begin_review();
-        self.turn(None, first.evidence)
+        outcome.evidence.begin_review();
+        outcome = self.turn(
+            Turn::Review {
+                deadline,
+                repair: false,
+            },
+            outcome.evidence,
+        )?;
+        if repair {
+            for attempt in 1..=REPAIR_LIMIT {
+                if !outcome.can_continue()
+                    || !outcome.evidence.retryable_failure()
+                    || self.check().is_err()
+                {
+                    break;
+                }
+                let ready = self.with_run(|run| {
+                    if run.cancelled
+                        || run.session != outcome.session
+                        || !run.retry_failed_checks
+                        || run.job.verification != Some(Verification::Running)
+                    {
+                        return false;
+                    }
+                    run.child = None;
+                    let message = format!("Repairing a failed check · {attempt} of {REPAIR_LIMIT}");
+                    run.job.summary = Some(message.clone());
+                    run.info(message);
+                    touch(&mut run.job);
+                    true
+                });
+                if ready != Some(true) {
+                    break;
+                }
+                (self.context.changed)();
+                outcome.evidence.begin_review();
+                outcome = self.turn(
+                    Turn::Review {
+                        deadline,
+                        repair: true,
+                    },
+                    outcome.evidence,
+                )?;
+            }
+        }
+        Ok(outcome)
     }
 
-    fn turn(&self, prompt: Option<&str>, mut evidence: Evidence) -> Result<Outcome, String> {
+    fn turn(&self, turn: Turn<'_>, mut evidence: Evidence) -> Result<Outcome, String> {
         self.check()?;
         let (agent, project, autonomy, expected, cmd) = self
             .with_run(|r| {
@@ -135,11 +205,12 @@ impl Ticket {
             })
             .ok_or(STOPPED)?;
         let mut cmd = cmd?;
-        if prompt.is_none() && expected.is_none() {
+        if matches!(turn, Turn::Review { .. }) && expected.is_none() {
             return Err("The agent did not provide a session for review.".into());
         }
         project.check()?;
         self.check()?;
+        turn.remaining()?;
         let process = Process::spawn(&mut cmd).map_err(|_| {
             format!(
                 "Couldn't start {}. Check the installation and try again.",
@@ -156,20 +227,26 @@ impl Ticket {
         if registered != Some(true) {
             return Err(STOPPED.into());
         }
-        let budget = if prompt.is_none() {
-            Some(process.limit(REVIEW_LIMIT).map_err(|_| IO_FAILED)?)
-        } else {
-            None
-        };
+        let budget = turn
+            .remaining()?
+            .map(|left| process.limit(left))
+            .transpose()
+            .map_err(|_| IO_FAILED)?;
         let (mut stdin, stdout, stderr) = process.pipes().ok_or(IO_FAILED)?;
         let diagnostics = thread::Builder::new()
             .name("keebye-agent-err".into())
             .spawn(move || command::failure_hint(stderr))
             .map_err(|_| IO_FAILED)?;
         self.check()?;
-        let input = match prompt {
-            Some(text) => command::input(&autonomy, text),
-            None => command::review_input(agent, &autonomy),
+        let input = match turn {
+            Turn::Task(text) => command::input(&autonomy, text),
+            Turn::Review { repair, .. } => {
+                let mut input = command::review_input(agent, &autonomy);
+                if repair {
+                    input.push_str("Address only the failed check from the last review. Rerun that same check after the fix. Stop if a decision, permissions or an external dependency are required.\n");
+                }
+                input
+            }
         };
         // Keep draining both output streams even when the prompt exceeds
         // the OS pipe buffer. The process guard reaps on every early return.
@@ -213,7 +290,7 @@ impl Ticket {
         let written = writer.join().is_ok_and(|written| written.is_ok());
         let failure = diagnostics.join().unwrap_or(IO_FAILED);
         if budget.is_some_and(|budget| budget.expired()) {
-            return Err("The extra review reached its ten-minute limit.".into());
+            return Err(REVIEW_EXPIRED.into());
         }
         if !status.success() || !written {
             return Err(failure.into());
@@ -222,14 +299,15 @@ impl Ticket {
     }
 
     fn finish(&self, result: Result<Outcome, String>) {
-        let (text, session, failed, passed) = match result {
+        let (text, session, failed, passed, checks_failed) = match result {
             Ok(outcome) => (
                 outcome.text,
                 outcome.session,
                 false,
                 outcome.evidence.passed(),
+                outcome.evidence.retryable_failure(),
             ),
-            Err(error) => (error, None, true, false),
+            Err(error) => (error, None, true, false, false),
         };
         let (state, question, summary) = settle(Some(&text), failed);
         let alert = self.with_run(|run| {
@@ -246,6 +324,10 @@ impl Ticket {
                 Some(Verification::Running) if passed && state == JobState::Done => {
                     run.job.verification = Some(Verification::ReportedPass);
                     run.info("Agent reported passing checks");
+                }
+                Some(Verification::Running) if checks_failed && state == JobState::Done => {
+                    run.job.verification = Some(Verification::ChecksFailed);
+                    run.info("A local check still failed");
                 }
                 Some(Verification::Running) => {
                     run.job.verification = Some(Verification::Unverified);
@@ -407,4 +489,26 @@ fn check_edits(
         _ => {}
     }
     Ok(())
+}
+
+#[test]
+fn retry_failed_checks_spends_only_the_time_left_in_the_original_review() {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let review = Turn::Review {
+        deadline,
+        repair: false,
+    };
+    let retry = Turn::Review {
+        deadline,
+        repair: true,
+    };
+    let left = review.remaining().unwrap().unwrap();
+    assert!(left <= Duration::from_secs(3));
+    assert!(retry.remaining().unwrap().unwrap() <= left);
+    let expired = Turn::Review {
+        deadline: Instant::now(),
+        repair: true,
+    };
+    assert_eq!(expired.remaining().unwrap_err(), REVIEW_EXPIRED);
+    assert_eq!(Turn::Task("ordinary").remaining().unwrap(), None);
 }
