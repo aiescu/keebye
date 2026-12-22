@@ -182,6 +182,11 @@ body {
 }
 .pill[data-state="recording"][data-mode="status"] .label {
   flex: none;
+  color: #bfd9ff;
+}
+.recording-caption {
+  color: #fff;
+  font-weight: 670;
 }
 .pill[data-state="recording"][data-mode="status"].near-limit .label {
   color: #ffcd8e;
@@ -203,8 +208,18 @@ body {
   background: #d5e5ff10;
   font: inherit;
 }
-@media (min-width: 400px) {
+@media (min-width: 320px) {
   .pill[data-state="recording"][data-mode="status"] .cancel-hint { display: flex; }
+}
+@media (max-width: 480px) {
+  .pill[data-state="recording"][data-mode="status"] { gap: 6px; padding-inline: 9px; font-size: 12px; }
+  .bars span:nth-child(-n+4) { display: none; }
+}
+@media (max-width: 399px) {
+  /* At high zoom keep the Esc key itself and the newest audio samples. */
+  .cancel-hint { gap: 0; font-size: 0; }
+  .cancel-hint kbd { font-size: 11px; }
+  .bars span:nth-child(-n+6) { display: none; }
 }
 
 /* The last words heard while recording: one line, secondary to the label.
@@ -322,6 +337,7 @@ body {
 @media (prefers-contrast: more) {
   .pill.visible { border-color: #fff; opacity: 1 !important; }
   .cancel-hint, .preview, .ask-hint { color: #fff; }
+  .pill[data-state="recording"][data-mode="status"]:not(.near-limit) .label { color: #fff; }
 }
 @media (forced-colors: active) {
   .pill, .ask { border: 1px solid CanvasText; }
