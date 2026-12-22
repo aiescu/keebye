@@ -223,7 +223,15 @@ fn words(text: &str) -> Vec<Word> {
 struct Rule<'a> {
     rest: Vec<&'a str>,
     write: &'a str,
-    dotted: bool,
+    form: Form,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Exact,
+    Dotted,
+    Spelled,
+    Joined,
 }
 
 fn inline_spaces(s: &str) -> bool {
@@ -243,6 +251,64 @@ fn dotted_name(first: &str, rest: &[&str], write: &str) -> bool {
         && write
             .split_once('.')
             .is_some_and(|(stem, end)| key(stem) == first && end.eq_ignore_ascii_case(suffix))
+}
+
+/// "view dot tsx" and "view dot t s x" are interchangeable only when
+/// the person saved the matching spelling "View.tsx". Without "dot",
+/// the saved spelling must explicitly end in capitals, as in "OpenAI".
+fn initials<'a>(
+    first: &str,
+    mut parts: std::str::SplitWhitespace<'_>,
+    write: &'a str,
+    rest: &mut Vec<&'a str>,
+    lookup: &mut impl FnMut(&str) -> Option<&'a str>,
+) -> Option<Rule<'a>> {
+    let (stem, end) = write.split_at_checked(first.len())?;
+    if stem.len() < 2
+        || !stem.eq_ignore_ascii_case(first)
+        || !stem.bytes().all(|c| c.is_ascii_alphanumeric())
+        || !stem.starts_with(|c: char| c.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let dotted = end.starts_with('.');
+    let suffix = end.strip_prefix('.').unwrap_or(end);
+    if !(2..=4).contains(&suffix.len())
+        || !suffix.bytes().all(|c| c.is_ascii_alphabetic())
+        || (!dotted && !suffix.bytes().all(|c| c.is_ascii_uppercase()))
+    {
+        return None;
+    }
+    // Reuse the phrase buffer until every part is present. Many entries
+    // can start with the same two words, such as "index dot".
+    rest.clear();
+    if dotted {
+        if !parts.next()?.eq_ignore_ascii_case("dot") {
+            return None;
+        }
+        rest.push(lookup("dot")?);
+    }
+    let letters = (0..suffix.len()).map(|i| &suffix[i..i + 1]);
+    let form = if parts.clone().next()?.eq_ignore_ascii_case(suffix) {
+        parts.next();
+        for letter in letters {
+            rest.push(lookup(letter)?);
+        }
+        Form::Spelled
+    } else {
+        for letter in letters {
+            if !parts.next()?.eq_ignore_ascii_case(letter) {
+                return None;
+            }
+        }
+        rest.push(lookup(suffix)?);
+        Form::Joined
+    };
+    parts.next().is_none().then(|| Rule {
+        rest: std::mem::take(rest),
+        write,
+        form,
+    })
 }
 
 pub fn apply(text: &str, entries: &[(String, String)]) -> String {
@@ -319,6 +385,22 @@ fn for_each_match<'a>(
     let ascii_only = tokens.iter().all(|w| w.key.is_ascii());
     let mut scratch = String::new();
     let mut rest = Vec::new();
+    // Alternate spacing can only matter if the transcript contains two
+    // initials, a short capitalized acronym, or a spoken extension.
+    let may_spell = tokens.windows(2).any(|pair| {
+        let next = &pair[1];
+        match next.key.len() {
+            1 => pair[0].key.len() == 1,
+            2..=4 => {
+                pair[0].key == "dot"
+                    || text[next.span.clone()]
+                        .bytes()
+                        .all(|c| c.is_ascii_uppercase())
+            }
+            _ => false,
+        }
+    });
+    let mut variants = Vec::new();
     'entries: for (heard, write) in entries {
         let mut candidate = |word: &str| {
             if word.is_ascii() {
@@ -340,6 +422,12 @@ fn for_each_match<'a>(
         let Some(first) = candidate(head.strip_suffix('.').unwrap_or(head)) else {
             continue;
         };
+        if may_spell && !dotted {
+            if let Some(variant) = initials(first, parts.clone(), write, &mut rest, &mut candidate)
+            {
+                variants.push((first, variant));
+            }
+        }
         rest.clear();
         for word in parts {
             let Some(found) = candidate(word) else {
@@ -353,8 +441,12 @@ fn for_each_match<'a>(
         index.entry(first).or_default().push(Rule {
             rest: std::mem::take(&mut rest),
             write,
-            dotted,
+            form: if dotted { Form::Dotted } else { Form::Exact },
         });
+    }
+    // Stable sort preserves explicit rules on the same span.
+    for (first, variant) in variants {
+        index.entry(first).or_default().push(variant);
     }
     for rules in index.values_mut() {
         rules.sort_by_key(|r| std::cmp::Reverse(r.rest.len()));
@@ -364,6 +456,16 @@ fn for_each_match<'a>(
     while let Some(word) = tokens.get(i) {
         let found = index.get(word.key.as_str()).and_then(|rules| {
             rules.iter().find(|r| {
+                // Never consume the first letters of a longer initialism.
+                if r.form == Form::Spelled {
+                    let end = i + r.rest.len();
+                    if tokens.get(end + 1).is_some_and(|next| {
+                        next.key.len() == 1
+                            && inline_spaces(&text[tokens[end].span.end..next.span.start])
+                    }) {
+                        return false;
+                    }
+                }
                 r.rest.iter().enumerate().all(|(j, expected)| {
                     let Some(next) = tokens.get(i + j + 1) else {
                         return false;
@@ -372,10 +474,17 @@ fn for_each_match<'a>(
                     if next.key != *expected {
                         return false;
                     }
-                    if r.dotted {
-                        gap.strip_prefix('.').is_some_and(inline_spaces)
-                    } else {
-                        gap.chars().all(char::is_whitespace)
+                    match r.form {
+                        Form::Exact => gap.chars().all(char::is_whitespace),
+                        Form::Dotted => gap.strip_prefix('.').is_some_and(inline_spaces),
+                        // "do i t" → "DoIT" must never consume "do it".
+                        Form::Joined if r.rest.len() == 1 => {
+                            inline_spaces(gap)
+                                && text[next.span.clone()]
+                                    .bytes()
+                                    .all(|c| c.is_ascii_uppercase())
+                        }
+                        _ => inline_spaces(gap),
                     }
                 })
             })
@@ -636,6 +745,50 @@ mod tests {
             e("next. js now", "next.js"),
         ] {
             assert!(validate_update(&[], &[entry]).is_err());
+        }
+    }
+
+    #[test]
+    fn technical_spellings_allow_exact_initials_with_or_without_spaces() {
+        for (heard, write, spoken) in [
+            ("next dot js", "Next.js", "next dot J S"),
+            ("view dot t s x", "View.tsx", "view dot tsx"),
+            ("postgre sql", "PostgreSQL", "postgre S Q L"),
+            ("open a i", "OpenAI", "open AI"),
+        ] {
+            let text = format!("Use {spoken} or {heard}.");
+            let expected = format!("Use {write} or {write}.");
+            let row = e(heard, write);
+            assert_eq!(apply(&text, std::slice::from_ref(&row)), expected);
+            assert_eq!(preview(&text, row.0, row.1).unwrap().join(write), expected);
+        }
+    }
+
+    #[test]
+    fn initials_never_join_ordinary_words_or_displace_a_saved_spelling() {
+        let rows = [
+            e("do i t", "DoIT"),
+            e("git hub", "GitHub"),
+            e("next dot js", "Next.js"),
+            e("postgre sql", "Wrong"),
+            e("view dot tsx", "View.tsx"),
+            e("view dot t s x", "Chosen"),
+            e("View.tsx", "Later"),
+        ];
+        let text = "do it, git h u b, postgre s q l. next dot. j s, next\ndot j s. next dot j s x.";
+        assert_eq!(apply(text, &rows), text);
+        assert_eq!(apply("view dot T S X", &rows), "Chosen");
+        assert_eq!(
+            apply("view dot T S X", &[rows[6].clone(), rows[4].clone()]),
+            "View.tsx"
+        );
+        for literal in [
+            "`next dot j s`",
+            "https://org?q=next dot j s",
+            "/next dot j s",
+            "next dot j s.test",
+        ] {
+            assert_eq!(apply(literal, &rows), literal);
         }
     }
 
