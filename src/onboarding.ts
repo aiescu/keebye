@@ -1230,6 +1230,10 @@ function wireSetup(): void {
       const lastSelection = current;
       const lastPolish = current?.polish_mode;
       const canPolish = setup.localLlm;
+      // A transfer observed in Settings can finish before the Downloads
+      // rows exist. A failed transfer leaves no native progress snapshot.
+      const handover = shown.pct === undefined ? null : new Map<string, Partial<Download>>();
+      restoring = handover;
       savingSetup = true;
       renderSetup();
       const saved = await saveChange(s => {
@@ -1244,6 +1248,7 @@ function wireSetup(): void {
         if (changeEngine) selectSpeechEngine(s, shown.engine);
         if (changePolish) s.polish_mode = polish;
       });
+      restoring = null;
       savingSetup = false;
       if (saved) {
         setup.dictModel = shown.engine;
@@ -1265,10 +1270,12 @@ function wireSetup(): void {
       // On Back, load what is currently saved instead of replaying this pick.
       pickedCleanup = false;
       pickedEngine = null;
-      planJustChosen = true;
+      const update = handover?.get(shown.engine);
+      planJustChosen = update ? "live" : handover ? "observed" : "requested";
       planDownloads([
         { id: "dictation", model: shown.engine, title: "Dictation", name: downloadNames[shown.engine] ?? shown.label,
-          size: shown.size_mb * MB, pct: shown.pct, state: shown.pct !== undefined ? "downloading" : need.dictation ? "waiting" : "ready" },
+          size: shown.size_mb * MB, pct: shown.pct, state: shown.pct !== undefined ? "downloading" : need.dictation ? "waiting" : "ready",
+          ...update },
         ...(usePolish
           ? [{ id: "cleanup" as const, model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: (need.cleanup ? "waiting" : "ready") as DownloadState }]
           : []),
@@ -1303,7 +1310,8 @@ interface ProgressPayload { pct?: number; bytes?: number; total?: number; model?
 let downloads: Download[] = [];
 let active: Download | null = null;
 let progressRevision = 0;
-let planJustChosen = false;
+let planRead = 0;
+let planJustChosen: "live" | "observed" | "requested" | undefined;
 // Reuse the last confirmed snapshot on foreground. auth_get_state would
 // trigger another network refresh. Queued premium work checks access again.
 let downloadAuth: SetupAuth | undefined;
@@ -1680,13 +1688,18 @@ function finishActive(state: "ready" | "error", payload: { model?: string; messa
   startNext();
 }
 
-async function catchUp(): Promise<void> {
+async function catchUp(eligible?: ReadonlySet<Download>): Promise<void> {
   if (!active) return;
   // A retry or a live event may overtake one row while the other is
   // still waiting for its initial progress. Only restore those we asked for.
-  const pending = new Map(downloads.filter(item => item.state === "downloading")
+  const pending = new Map(downloads.filter(item => item.state === "downloading" && (!eligible || eligible.has(item)))
     .map(item => [item, item.revision] as const));
+  if (!pending.size) return;
+  const read = planRead;
   const status = await quiet<unknown>("model_download_status", null);
+  // A new plan read owns the next byte snapshot too. An older response
+  // cannot masquerade as a live event and cancel a foreground correction.
+  if (read !== planRead) return;
   const entries = Array.isArray(status) ? status
     : status && typeof status === "object" && Array.isArray((status as { downloads?: unknown }).downloads) ? (status as { downloads: unknown[] }).downloads
     : status ? [status] : [];
@@ -1708,7 +1721,10 @@ function observedState(status: ModelStatus): DownloadState {
 async function planFromStatus(external = false, account?: SetupAuth): Promise<void> {
   // Restoring a saved step or going Back is not a request to download. Read
   // the current engine again in case another window changed the selection.
+  ++planRead;
   const refresh = external && !$("dl-list").hidden;
+  const revision = progressRevision;
+  const starting = new Set(downloads.filter(item => item.accepting));
   const updates = new Map<string, Partial<Download>>(restoring ?? []);
   restoring = updates;
   if (!refresh) {
@@ -1747,13 +1763,28 @@ async function planFromStatus(external = false, account?: SetupAuth): Promise<vo
     // Another window may have started or completed a transfer while setup
     // was asleep. Reconcile cleanup first so finishing speech cannot start
     // a duplicate. Live events received during the read take precedence.
+    const observed = new Set<Download>();
     for (const item of list.reverse()) {
-      if (updates.has(item.model)) continue;
+      const row = downloads.find(entry => entry.model === item.model);
+      if (!row || updates.has(item.model) || starting.has(row) || row.accepting
+          || (row.revision ?? 0) > revision) continue;
+      const status = item.id === "dictation" ? dict : llm;
+      if (status.model && status.model !== row.model) continue;
       if (item.state === "ready") finishActive("ready", { model: item.model });
-      if (item.state === "downloading" && !targetOf(item)) {
-        void observeTransfer({ model: item.model, pct: item.pct });
+      else if (item.state === "downloading") {
+        if (row.state !== "downloading" || (item.pct !== undefined && item.pct !== row.pct)) {
+          // A percentage alone cannot describe the previous byte count.
+          row.bytes = undefined;
+          void observeTransfer({ model: item.model, pct: item.pct });
+        }
+        observed.add(row);
+      } else if (row.state === "downloading" && status.model === row.model
+          && (status.status === "missing" || status.status === "error")) {
+        const message = status.reason !== "missing" && status.message ? status.message : "Download stopped. Try again.";
+        finishActive("error", { model: row.model, message });
       }
     }
+    void catchUp(observed);
     return;
   }
   for (const item of list) {
@@ -1769,7 +1800,7 @@ async function planFromStatus(external = false, account?: SetupAuth): Promise<vo
     }
   }
   planDownloads(list, owner, settings);
-  void catchUp();
+  void catchUp(updates.size ? new Set(downloads.filter(item => !updates.has(item.model))) : undefined);
 }
 
 function wireDownloads(): void {
@@ -1777,9 +1808,11 @@ function wireDownloads(): void {
     label: () => downloads.some(item => item.id === "dictation" && (item.state === "error" || item.state === "missing")) ? "Set up later" : "Continue",
     enter: () => {
       if (!planJustChosen) { void planFromStatus(); return; }
-      planJustChosen = false;
+      const chosen = planJustChosen;
+      planJustChosen = undefined;
       updateDownloadGuide();
-      void catchUp();
+      if (chosen === "observed") void planFromStatus(true, downloadAuth);
+      else if (chosen === "requested") void catchUp();
     },
     leave: () => { restoring = null; downloadAuth = undefined; },
   };

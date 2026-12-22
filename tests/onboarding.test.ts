@@ -1583,6 +1583,101 @@ describe("setup and downloads", () => {
     expect(backend.stt_language).toBe("fr");
   });
 
+  function decemberTransfer(pct?: number) {
+    const model = canaryDecember;
+    overrides.effective_model_status = () => pct === undefined
+      ? { model, status: "error", reason: "missing" } : { model, status: "downloading", pct };
+    overrides.model_download_status = () => pct === undefined ? []
+      : [{ model, pct, bytes: 10_500_000 * pct, total: 1050 * MB, done: false }];
+  }
+
+  it.each(["error", "done", "progress", "missed"])("catches December transfer %s during the handoff from setup", async outcome => {
+    translateWithDecember();
+    decemberTransfer(34);
+    await resume(canaryDecember, 4);
+    let resolve!: (settings: Settings) => void;
+    overrides.get_settings = () => new Promise(finish => { resolve = finish; });
+    await clickNext();
+    const model = canaryDecember;
+    if (outcome === "error" || outcome === "missed") decemberTransfer();
+    if (outcome === "error") {
+      events["model-status"]({ payload: overrides.effective_model_status() });
+      events["model-download-error"]({ payload: { model, message: "Network timed out" } });
+    }
+    if (outcome === "done") events["model-download-done"]({ payload: { model } });
+    if (outcome === "progress") events["model-progress"]({ payload: { model, pct: 75 } });
+    delete overrides.get_settings;
+    resolve(structuredClone(backend)); await settle();
+    expect(visibleStep()).toBe("download");
+    expect(calls).not.toContain("start_effective_model_download");
+    if (outcome === "done") expect($(".dl-row").dataset.state).toBe("ready");
+    else if (outcome === "progress") expect($(".dl-pct").textContent).toBe("75%");
+    else {
+      expect($(".dl-retry").hidden).toBe(false);
+      expect($(".dl-retry").textContent).toBe("Retry");
+      if (outcome === "error") expect($(".dl-eta").textContent).toBe("Network timed out");
+      $(".dl-retry").click(); await settle();
+      expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model });
+    }
+  });
+
+  it.each([4, 5])("recovers missed December progress and failure on focus after step %s", async step => {
+    translateWithDecember();
+    decemberTransfer(34);
+    await resume(canaryDecember, step);
+    if (step === 4) await clickNext();
+    const row = $(".dl-row");
+    expect($(".dl-pct").textContent).toBe("34%");
+    decemberTransfer(81);
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect($(".dl-pct").textContent).toBe("81%");
+    expect($(".dl-bytes").textContent).toBe("851 MB of 1.05 GB");
+    decemberTransfer();
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect(row.dataset.state).toBe("error");
+    expect($(".dl-retry").hidden).toBe(false);
+    expect(next().textContent).toBe("Set up later");
+    expect(calls).not.toContain("start_effective_model_download");
+    expect(calls.filter(c => c === "auth_get_state")).toHaveLength(1);
+  });
+
+  it("a delayed December byte snapshot cannot suppress a newer foreground failure", async () => {
+    translateWithDecember();
+    decemberTransfer(34);
+    let bytes!: (snapshot: unknown) => void;
+    overrides.model_download_status = () => new Promise(resolve => { bytes = resolve; });
+    await resume(canaryDecember);
+    decemberTransfer();
+    let finish!: () => void;
+    overrides.llm_model_status = () => new Promise(resolve => { finish = () => resolve({ status: "error" }); });
+    window.dispatchEvent(new Event("focus")); await settle();
+    bytes([{ model: canaryDecember, pct: 34, bytes: 357 * MB, total: 1050 * MB }]); await settle();
+    finish(); await settle();
+    expect($(".dl-row").dataset.state).toBe("error");
+    expect($(".dl-retry").hidden).toBe(false);
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it.each(["before", "during", "after"])("a December start %s a foreground read wins over stale missing or ready status", async when => {
+    translateWithDecember();
+    decemberTransfer();
+    await resume(canaryDecember);
+    let accept!: () => void;
+    overrides.start_effective_model_download = () => new Promise<void>(resolve => { accept = resolve; });
+    if (when === "before") { $(".dl-retry").click(); await settle(); }
+    let finish!: () => void;
+    overrides.llm_model_status = () => new Promise(resolve => { finish = () => resolve({ status: "error" }); });
+    if (when !== "before") overrides.effective_model_status = () => ({ status: "ready", model: canaryDecember });
+    window.dispatchEvent(new Event("focus")); await settle();
+    if (when !== "before") { $(".dl-retry").click(); await settle(); }
+    if (when === "during") { accept(); await settle(); }
+    finish(); await settle();
+    if (when !== "during") { accept(); await settle(); }
+    expect($(".dl-row").dataset.state).toBe("downloading");
+    expect($(".dl-retry").hidden).toBe(true);
+    expect(calls.filter(c => c === "start_effective_model_download")).toHaveLength(1);
+  });
+
   it("adopts a December Canary download started in Settings while setup was in the background", async () => {
     translateWithDecember();
     overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: canaryDecember });
