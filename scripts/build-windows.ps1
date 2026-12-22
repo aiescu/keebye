@@ -83,6 +83,9 @@ $target = ($metadata | ConvertFrom-Json).target_directory
 $profile = "release"
 $flags = @("--no-sign", "--ci")
 if ($Dev) {
+  # Use the same MSVC runtime as cargo test. The CLI's static runtime
+  # override mixes debug and release heaps with the native dependencies.
+  $env:STATIC_VCRUNTIME = "false"
   $profile = "debug"
   $flags += @("--debug", "--config", "src-tauri/tauri.dev.conf.json")
 }
