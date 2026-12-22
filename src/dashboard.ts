@@ -9,7 +9,7 @@ import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
 import { historyProblem } from "./history-problem";
 import { copyShortcut, copyText, firstWords } from "./copy";
-import { countUp, glide, prefersMotion, TRAVEL } from "./motion";
+import { countChange, glide, prefersMotion, TRAVEL } from "./motion";
 import { wireSpotlight } from "./spotlight";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -344,25 +344,10 @@ export function formatSaved(minutes: number): string {
   return whole < 60 ? `${whole} min` : `${Math.floor(whole / 60)} h${whole % 60 ? ` ${whole % 60} min` : ""}`;
 }
 
-// A focus refresh should leave unchanged totals still. Using countUp even
-// for a missing value cancels frames queued before a failed history read.
-const todayTargets = new WeakMap<HTMLElement, number>();
 function updateTotal(id: string, value: number | null, format = (n: number) => n.toLocaleString()): void {
   const node = byId(id);
   node.closest<HTMLElement>(".today-stat")!.hidden = value === null;
-  if (value === null) {
-    todayTargets.delete(node);
-    countUp(node, 0, () => "—");
-    return;
-  }
-  const previous = todayTargets.get(node);
-  if (previous === value) return;
-  todayTargets.set(node, value);
-  // The first reading appears as it is. Only what a new dictation adds counts up.
-  const start = Math.round(previous ?? value);
-  const change = Math.round(value) - start;
-  // Keep the exact final value so a fraction of a minute stays “<1 min”.
-  countUp(node, change, n => format(n === change ? value : start + n), 300);
+  countChange(node, value, format);
 }
 
 let today: TodayStats | null = null;

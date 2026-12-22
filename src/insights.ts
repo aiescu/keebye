@@ -3,7 +3,7 @@
 // older backend, so any failure empties the page quietly instead of erroring.
 
 import { invoke } from "@tauri-apps/api/core";
-import { countUp } from "./motion";
+import { countChange } from "./motion";
 
 export interface InsightsDay { date: string; words: number; dictations: number }
 export interface InsightsStats {
@@ -103,12 +103,10 @@ export function renderInsights(stats: InsightsStats | null): void {
   byId("insights-body").hidden = empty;
   byId("insights-empty").hidden = !empty;
   if (!stats || empty) { renderHeatmap([]); return; }
-  const plain = (n: number) => n.toLocaleString();
-  countUp(byId("insights-words"), stats.words_total, plain);
-  if (stats.wpm === null) countUp(byId("insights-wpm"), 0, () => "—");
-  else countUp(byId("insights-wpm"), Math.round(stats.wpm), plain);
-  countUp(byId("insights-dictations"), stats.dictations_total, plain);
-  countUp(byId("insights-streak"), stats.streak_current, days);
+  countChange(byId("insights-words"), stats.words_total);
+  countChange(byId("insights-wpm"), stats.wpm === null ? null : Math.round(stats.wpm));
+  countChange(byId("insights-dictations"), stats.dictations_total);
+  countChange(byId("insights-streak"), stats.streak_current, days);
   byId("insights-streak-longest").textContent = `Longest: ${days(stats.streak_longest)}`;
   renderHeatmap(stats.days);
 }

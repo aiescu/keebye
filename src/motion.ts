@@ -62,6 +62,29 @@ export function countUp(node: HTMLElement, value: number, format: (n: number) =>
   requestAnimationFrame(step);
 }
 
+const numbers = new WeakMap<HTMLElement, number>();
+
+/**
+ * Show a number, or a dash without one. The first reading appears as it is and
+ * an unchanged one stays still, so a refresh moves nothing. Only what has been
+ * added since counts up.
+ */
+export function countChange(node: HTMLElement, value: number | null, format: (n: number) => string = n => n.toLocaleString()): void {
+  if (value === null) {
+    numbers.delete(node);
+    // Even without a value this cancels frames that are still to come.
+    countUp(node, 0, () => "—");
+    return;
+  }
+  const previous = numbers.get(node);
+  if (previous === value) return;
+  numbers.set(node, value);
+  const start = Math.round(previous ?? value);
+  const change = Math.round(value) - start;
+  // Keep the exact final value so a fraction of a minute stays “<1 min”.
+  countUp(node, change, n => format(n === change ? value : start + n), 220);
+}
+
 /**
  * Rows that make room or close a gap glide to their new place, and a new row
  * fades in. Call it before the list changes and the returned function after.

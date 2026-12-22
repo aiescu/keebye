@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { countUp, glide, splitWords } from "../src/motion";
+import { countChange, countUp, glide, splitWords } from "../src/motion";
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ""; });
 
@@ -51,6 +51,27 @@ test("countUp climbs to the value over frames, and a newer count wins", () => {
   frames.shift()!(1200);
   while (frames.length) frames.shift()!(5000);
   expect(node.textContent).toBe("50");
+});
+
+test("a number stands still when it is shown again, and counts only what was added", () => {
+  motionAllowed(true);
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  document.body.innerHTML = `<dd id="n">—</dd>`;
+  const node = document.getElementById("n")!;
+  countChange(node, 9000);
+  expect(node.textContent).toBe((9000).toLocaleString());
+  countChange(node, 9000);
+  expect(frames).toHaveLength(0);
+  countChange(node, 9040);
+  expect(node.textContent).toBe((9000).toLocaleString());
+  frames.shift()!(0); frames.shift()!(110);
+  expect(Number(node.textContent!.replace(/\D/g, ""))).toBeGreaterThan(9000);
+  frames.shift()!(220);
+  expect(node.textContent).toBe((9040).toLocaleString());
+  expect(frames).toHaveLength(0);
+  countChange(node, null);
+  expect(node.textContent).toBe("—");
 });
 
 test("rows glide to their new place and a new one fades in, but only where someone can see it", () => {
