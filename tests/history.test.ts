@@ -697,3 +697,61 @@ test('no button of a dictation can be pressed before it is seen, or is covered o
   // The faded label is drawn above the buttons that take its place.
   expect(pointer).toMatch(/\.badge \{[^}]*pointer-events: none/);
 });
+
+test('the keyboard goes on at the next dictation when one is deleted, then the one before, then the search', async () => {
+  const rows = longHistory(4);
+  // On a day of its own, so the next one is under another heading.
+  rows[0].created_at += 86_400_000;
+  await openHistory(rows);
+  const place = () => {
+    const at = document.activeElement!;
+    return [at.className || at.id, at.closest('li')?.querySelector('.text')?.textContent];
+  };
+  const remove = async (index: number) => {
+    const left = newest(rows, 9).filter((_, i) => i !== index);
+    const button = document.querySelectorAll<HTMLButtonElement>('#list .danger')[index];
+    button.focus();
+    button.click();
+    await vi.waitFor(() => expect(texts()).toEqual(left));
+  };
+  await remove(0);
+  expect(place()).toEqual(['danger', 'Note 3']);
+  // A key that is still held down must not go through the list row by row.
+  const held = new KeyboardEvent('keydown', { bubbles: true, repeat: true, key: 'Enter', cancelable: true });
+  expect(document.activeElement!.dispatchEvent(held)).toBe(false);
+  await remove(2);
+  expect(place()).toEqual(['danger', 'Note 2']);
+  await remove(1);
+  expect(place()).toEqual(['danger', 'Note 3']);
+  await remove(0);
+  expect(place()).toEqual(['search', undefined]);
+});
+
+test('a dictation that leaves the list by itself never hands the keyboard to Delete', async () => {
+  const rows = [note(3), { ...note(2), text: '[command] return' }, note(1)];
+  await openHistory(rows);
+  document.querySelector<HTMLButtonElement>('#list .correct')!.focus();
+  rows.shift();
+  send('history-updated');
+  await vi.waitFor(() => expect(texts()).toHaveLength(2));
+  // A command has nothing to correct.
+  expect(document.activeElement).toBe(document.querySelector('#list li .copy'));
+});
+
+test('after a mouse click the next key press cannot reach a button nobody chose', async () => {
+  const rows = longHistory(450);
+  await openHistory(rows);
+  // Some browsers focus a button that was clicked, but do not show it.
+  const click = (button: HTMLButtonElement) => {
+    button.focus();
+    vi.spyOn(button, 'matches').mockImplementation(selector => selector !== ':focus-visible');
+    button.click();
+  };
+  click(document.querySelector<HTMLButtonElement>('#list .danger')!);
+  await vi.waitFor(() => expect(texts()[0]).toBe('Note 449'));
+  // A space would delete that one too, although it is meant to scroll.
+  expect(document.querySelector('#list')!.contains(document.activeElement)).toBe(false);
+  click(older());
+  await vi.waitFor(() => expect(texts()).toHaveLength(400));
+  expect(document.querySelector('#list')!.contains(document.activeElement)).toBe(false);
+});

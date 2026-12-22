@@ -184,6 +184,13 @@ function nameDays(): void {
   }
 }
 
+/**
+ * What the keyboard is on. Chromium also leaves the focus on a button that was
+ * clicked, without showing it. Moving that one on would let the next space,
+ * meant to scroll, delete another dictation.
+ */
+const keyboardAt = () => document.activeElement?.matches(":focus-visible") ? document.activeElement : null;
+
 /** Show `items`. With `inPlace`, what the user is looking at stays where it is. */
 function render(items: Dictation[], canEdit: boolean, inPlace: boolean): void {
   const before = [...rows.values()];
@@ -194,6 +201,8 @@ function render(items: Dictation[], canEdit: boolean, inPlace: boolean): void {
   const scrolled = inPlace && before.length > 0 && before[0].getBoundingClientRect().top < edge;
   const held = scrolled ? before.findIndex(row => row.getBoundingClientRect().bottom > edge) : -1;
   const top = held < 0 ? 0 : before[held].getBoundingClientRect().top;
+  const button = keyboardAt();
+  const focused = before.findIndex(row => row.contains(button));
 
   const nextRows: typeof rows = new Map();
   const nextDays: typeof days = new Map();
@@ -222,6 +231,13 @@ function render(items: Dictation[], canEdit: boolean, inPlace: boolean): void {
   const anchor = held < 0 ? undefined : before.slice(held).find(row => row.isConnected);
   const moved = anchor ? anchor.getBoundingClientRect().top - top : 0;
   if (moved) document.documentElement.scrollTop += moved;
+
+  // The keyboard goes on at the same button of the next row, or of the one
+  // before. Without such a button that is never the one that deletes.
+  if (focused >= 0 && !before[focused].isConnected) {
+    const near = before.slice(focused).find(row => row.isConnected) ?? before.slice(0, focused).reverse().find(row => row.isConnected);
+    (near?.querySelector<HTMLElement>(`.${button!.className}`) ?? near?.querySelector<HTMLElement>(".copy") ?? searchEl).focus();
+  }
 }
 
 /** What follows the last row: the way to older ones, or a sentence. */
@@ -281,7 +297,7 @@ async function refresh(older = false): Promise<void> {
     await released();
     if (request !== generation) return;
     emptyEl.textContent = q ? "No matching dictations. Try a different word or phrase." : emptyHistory;
-    const asked = [olderEl, retryEl].find(button => button === document.activeElement);
+    const asked = [olderEl, retryEl].find(button => button === keyboardAt());
     const loading = olderEl.hasAttribute("aria-disabled");
     const had = shown.length;
     const items = [...found.values()];
