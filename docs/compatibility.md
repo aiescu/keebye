@@ -21,6 +21,10 @@ and the dashboard's "Works with" panel shows them through `supported_targets()`.
 
 On Windows, Keebye recognises the foreground executable for paste handling. It cannot infer the active shell project, process or agent. Choose a project in Factory to start a coding task.
 
+## Keebye's own terminals
+
+In a terminal that you opened in Keebye, on a Mac or on Windows, your words go straight to the program in the pane where you started speaking, without the clipboard and without pressing Return. If that pane no longer has the keyboard when the words are ready, nothing is typed and the words stay in History. On Windows, Keebye knows only what the pane was opened with: an agent you start inside a shell still counts as a shell, and a hidden password prompt cannot be noticed.
+
 ## Coding agents in a Mac terminal
 
 | Agent | Process | Spoken file names become `@paths` | Voice commands | Can start from Factory on Mac or Windows |
