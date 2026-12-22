@@ -111,8 +111,8 @@ Open Keebye, sign in, allow the microphone and grant Accessibility on Mac. Choos
 | Paste reviewed drafts in ChatGPT or Claude | Yes | Yes |
 | Canary engine: 25 European languages, translation to English | | Yes |
 | Local AI cleanup | | Yes |
-| Terminal mode | | Yes |
-| Voice commands and questions from coding agents | | Yes |
+| Terminal mode and voice commands, on Mac | | Yes |
+| Answer questions from coding agents by voice | | Yes |
 | Start coding agents by voice (beta) | | Yes |
 
 Sign in to use Free. The desktop app checks your Keebye plan for Pro features. [See plans and pricing](https://keebye.com/#pricing).
