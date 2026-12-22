@@ -1404,6 +1404,16 @@ test("removing earlier replacements leaves an open edit on its own row", async (
   expect(el("#dict-from").value).toBe("");
 });
 
+test("holding Return after saving a replacement does not report an error", async () => {
+  await showDictionary([]);
+  el("#dict-from").value = "cube control"; el("#dict-to").value = "kubectl";
+  const enter = (repeat: boolean) => el("#dict-to").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true }));
+  enter(false); await settle();
+  expect(backend.dictionary).toEqual([["cube control", "kubectl"]]);
+  enter(true); await settle();
+  expect(el("#status").textContent).toBe("");
+});
+
 test.each([
   ["replacement", "#dict-body [data-remove]", () => backend.dictionary.length],
   ["voice snippet", '#snippet-list button[aria-label^="Delete"]', () => backend.voice_snippets.length],

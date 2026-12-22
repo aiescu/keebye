@@ -18,7 +18,7 @@
 //   * What the user typed is theirs. Re-rendering after a settings save or a
 //     list refresh never rewrites a field with text in it.
 
-import { preventHeldActivation } from "./activation";
+import { deliberateReturn, preventHeldActivation } from "./activation";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
@@ -158,10 +158,6 @@ export function relativeTime(iso: string, now = Date.now()): string {
 
 const sameEasy = (a: EasyTask, b: EasyTask): boolean =>
   a.label === b.label && a.task === b.task && (a.project ?? null) === (b.project ?? null) && a.autonomy === b.autonomy;
-
-// Some WebKit input methods end composition before the accepting Return arrives.
-const deliberateReturn = (event: KeyboardEvent): boolean =>
-  event.key === "Enter" && !event.repeat && !event.isComposing && event.keyCode !== 229;
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);

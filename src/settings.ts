@@ -1,4 +1,4 @@
-import { preventHeldActivation } from "./activation";
+import { deliberateReturn, preventHeldActivation } from "./activation";
 import { createFactory } from "./factory";
 import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
@@ -893,7 +893,7 @@ function wireDictionary(): void {
   for (const field of [dictFrom, dictTo]) {
     field.addEventListener("keydown", (e) => {
       if (e.isComposing) return;
-      if (e.key === "Enter") submit();
+      if (deliberateReturn(e)) submit();
       if (e.key === "Escape" && editing && !submitting) resetDictionaryDraft();
     });
   }
