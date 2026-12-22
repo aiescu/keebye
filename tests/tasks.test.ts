@@ -676,6 +676,27 @@ test("Factory offers one activation switch for coding tasks", async () => {
   expect(el("start-workspace").hidden).toBe(false); expect(el("start-notice").hidden).toBe(true);
 });
 
+// The click that brings the window to the front must still count: WebKit drops it
+// when the pressed button is drawn again between press and release.
+test("coming back to the window leaves the drafted task, the easy tasks and the task list in place", async () => {
+  replies.tasks_list = () => [job("a", "needs_you"), job("b", "running"), job("c", "done")];
+  await boot(); el("tab-factory").click(); await composeFromInput();
+  el("easy-edit").click(); await settle();
+  expect(el("task-start").textContent).toBe("Start task");
+  expect(document.querySelectorAll(".easy-button")).toHaveLength(easy.length);
+  const written = new Set<string>();
+  const watch = new MutationObserver(records => {
+    for (const { target, addedNodes } of records) {
+      const control = (target as Element).closest?.("button, label, summary, select");
+      if (control || [...addedNodes].some(node => node instanceof Element && (node.matches("button") || node.querySelector("button, input, select")))) written.add((control ?? target as Element).id);
+    }
+  });
+  watch.observe(document.body, { childList: true, subtree: true });
+  window.dispatchEvent(new Event("focus")); await settle();
+  watch.disconnect();
+  expect([...written]).toEqual([]);
+});
+
 test("Factory with no agent is explained, and Check again recovers", async () => {
   replies.tasks_status = () => ({ available: false, name: null });
   await boot();

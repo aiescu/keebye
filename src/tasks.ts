@@ -364,7 +364,8 @@ export function createTasks(apply: Apply) {
       const label = duplicate && path ? project.name + " · " + path : project.name || project.id;
       options.push(new Option(label, project.id));
     }
-    select.replaceChildren(...options);
+    // The options stay while they are the same: this also runs when the window gets the focus, under a pressed list.
+    if (options.length !== select.length || options.some((option, i) => !option.isEqualNode(select.options[i]))) select.replaceChildren(...options);
     select.value = list.some(p => p.id === value) ? value : "";
   }
 
@@ -412,7 +413,7 @@ export function createTasks(apply: Apply) {
     el("task-card-body").hidden = phase === "empty";
 
     const label = draft?.label ?? preset?.label ?? "";
-    el("task-text-label").textContent = draft?.translated ? "English translation · Check names and numbers" : "Task";
+    write(el("task-text-label"), draft?.translated ? "English translation · Check names and numbers" : "Task");
     el("task-card-label").textContent = label;
     el("task-card-label").hidden = phase === "empty" || !label;
 
@@ -451,17 +452,17 @@ export function createTasks(apply: Apply) {
     el("task-retry-wrap").hidden = !canRetry;
     retry.checked = card.retryProject !== null;
     retry.disabled = !canRetry || phase !== "ready" || !!picking;
-    el("task-verify-title").textContent = level === "read" ? "Review the findings once more"
-      : retry.checked ? "Review and fix" : "Review and fix once more";
-    el("task-verify-detail").textContent = agent.textContent === "Claude Code"
+    write(el("task-verify-title"), level === "read" ? "Review the findings once more"
+      : retry.checked ? "Review and fix" : "Review and fix once more");
+    write(el("task-verify-detail"), agent.textContent === "Claude Code"
       ? "One extra turn, up to 10 minutes. Claude Code can inspect files but can’t run shell tests."
       : retry.checked ? "Review and retries share 10 minutes total."
-      : "One extra turn, up to 10 minutes. Same project, agent and permissions.";
+      : "One extra turn, up to 10 minutes. Same project, agent and permissions.");
 
     select.disabled = phase === "starting" || !!picking;
     const browse = el<HTMLButtonElement>("task-browse");
     browse.disabled = phase !== "ready" || !drafting() || !!picking;
-    browse.textContent = picking ? "Choosing…" : "Browse…";
+    write(browse, picking ? "Choosing…" : "Browse…");
     const unchosen = phase === "ready" && select.value === "";
     select.dataset.empty = String(unchosen);
     el("task-project-hint").hidden = !unchosen;
@@ -482,9 +483,9 @@ export function createTasks(apply: Apply) {
     // A draft with nobody to do it cannot be started; Factory refuses it.
     start.disabled = busy || !!picking || (phase === "ready" && noSpecialist(draft));
     start.dataset.confirm = String(card.armed);
-    start.textContent = phase === "composing" ? "Composing…" : phase === "starting" ? "Starting…"
+    write(start, phase === "composing" ? "Composing…" : phase === "starting" ? "Starting…"
       : phase === "failed" ? "Try again"
-      : card.armed ? "Confirm local edits" : "Start task";
+      : card.armed ? "Confirm local edits" : "Start task");
     start.dataset.hover = phase !== "ready" ? "" : card.armed ? "Starts it now. The agent may then change files in this project."
       : "Starts the agent with the project and access shown above";
     el<HTMLButtonElement>("task-discard").disabled = phase === "starting";
@@ -813,7 +814,7 @@ export function createTasks(apply: Apply) {
     toggle.setAttribute("aria-expanded", String(editorOpen));
     el("easy-editor").hidden = !editorOpen;
     el("easy-form-heading").textContent = editing ? "Change this easy task" : "Add an easy task";
-    el("easy-save").textContent = editing ? "Save task" : "Add task";
+    write(el("easy-save"), editing ? "Save task" : "Add task");
     el("easy-cancel").hidden = !editing;
     el<HTMLButtonElement>("easy-save").disabled = easyBusy;
     for (const button of el("easy-manage").querySelectorAll<HTMLButtonElement>("button")) button.disabled = easyBusy;
@@ -829,9 +830,14 @@ export function createTasks(apply: Apply) {
     project.value = value;
   }
 
+  let renderedEasy = "";
+
   function renderEasy(): void {
     const tasks = easyTasks();
     el("easy-empty").hidden = tasks.length > 0;
+    const drawn = JSON.stringify([tasks, tasks.map(task => findProject(task.project)?.name)]);
+    if (drawn === renderedEasy) { renderEasyControls(); return; }
+    renderedEasy = drawn;
     el("easy-list").replaceChildren(...tasks.map(task => {
       const button = make("button", "easy-button");
       button.type = "button";
