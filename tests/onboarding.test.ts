@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings } from "../src/settings-types";
 
-const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), emit: vi.fn(), close: vi.fn() }));
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), close: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen, emit: ipc.emit }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ close: ipc.close }) }));
 
 const html = readFileSync("onboarding.html", "utf8");
@@ -33,7 +33,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers();
   vi.setSystemTime(0);
-  ipc.invoke.mockReset(); ipc.listen.mockReset(); ipc.emit.mockReset(); ipc.close.mockReset();
+  ipc.invoke.mockReset(); ipc.listen.mockReset(); ipc.close.mockReset();
   // Node's own (file-less) localStorage global shadows jsdom's; use a memory one.
   const store = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -54,7 +54,6 @@ beforeEach(() => {
   };
   writes = []; events = {}; calls = []; overrides = {};
   perms = { microphone: false, accessibility: false };
-  ipc.emit.mockResolvedValue(undefined);
   ipc.close.mockResolvedValue(undefined);
   ipc.listen.mockImplementation(async (name: string, callback: (event: { payload: unknown }) => void) => {
     events[name] = callback; return () => {};
@@ -63,6 +62,7 @@ beforeEach(() => {
     calls.push(command);
     if (overrides[command]) return overrides[command](args);
     switch (command) {
+      case "open_dashboard": return;
       case "get_settings": return structuredClone(backend);
       case "set_settings": { const value = structuredClone(args!.new!) as typeof backend; writes.push(value); backend = value; return; }
       case "permissions_status": return { ...perms };
@@ -2204,13 +2204,16 @@ describe("done", () => {
   it("locks navigation during handoff and lets the user retry a failed dashboard open", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 7;
     let fail!: (e: string) => void;
-    ipc.emit.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    overrides.open_dashboard = () => new Promise((_resolve, reject) => { fail = reject; });
     await boot();
     await clickNext();
     const back = $<HTMLButtonElement>("#ob-back");
     expect(next().disabled && back.disabled).toBe(true);
     back.click(); await clickNext();
     expect(visibleStep()).toBe("done");
+    expect(calls.filter(c => c === "open_dashboard")).toHaveLength(1);
+    expect(ipc.close).not.toHaveBeenCalled();
+    delete overrides.open_dashboard;
     fail("Window unavailable"); await settle();
     expect(backend.onboarding_done).toBe(true);
     expect(ipc.close).not.toHaveBeenCalled();
@@ -2226,7 +2229,8 @@ describe("done", () => {
     expect(next().textContent).toBe("Open dashboard");
     await clickNext();
     expect(backend.onboarding_done).toBe(true);
-    expect(ipc.emit).toHaveBeenCalledWith("open-settings");
+    expect(ipc.invoke).toHaveBeenCalledWith("open_dashboard");
+    expect(calls.indexOf("open_dashboard")).toBeGreaterThan(calls.lastIndexOf("set_settings"));
     expect(ipc.close).toHaveBeenCalled();
   });
 });

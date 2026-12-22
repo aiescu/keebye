@@ -172,6 +172,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             windows::open_onboarding,
+            windows::open_dashboard,
             app_state::dictation_availability,
             app_state::pipeline_snapshot,
             app_state::start_llm_download,

@@ -12,7 +12,7 @@
 
 import { conflictingKeys, draftGesture, quickPair, isDestination } from "./factory-route";
 import { invoke } from "@tauri-apps/api/core";
-import { emit, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chordFromEvent, factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
 import {
@@ -1545,7 +1545,7 @@ function wireDone(): void {
       backBtn.disabled = finishing = true; renderNav();
       try {
         if (!await saveChange(s => { s.onboarding_done = true; })) return;
-        try { await emit("open-settings"); }
+        try { await invoke("open_dashboard"); }
         catch (e) {
           note(`Setup saved. Could not open the dashboard. ${uiError(e)} Try again.`);
           return;

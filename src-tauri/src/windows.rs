@@ -107,6 +107,29 @@ pub fn open_onboarding(app: AppHandle, webview: tauri::Webview) -> Result<(), St
     Ok(())
 }
 
+/// Finish setup only after the dashboard has actually opened. An emitted
+/// event acknowledges delivery before the window is built, so the wizard
+/// used to tear down its webview even if creation failed.
+#[tauri::command]
+pub async fn open_dashboard(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    only_from(
+        webview.label(),
+        ONBOARDING,
+        "Finish setup from its own window",
+    )?;
+    // The async command runs off the event loop (see show_deferred above).
+    // Await the main-thread result without holding any window manager locks.
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = send.send(show_settings(&handle).map_err(|e| e.to_string()));
+    })
+    .map_err(|e| e.to_string())?;
+    receive
+        .await
+        .map_err(|_| "Dashboard opening was interrupted".to_string())?
+}
+
 /// Show (creating if needed) and focus the onboarding wizard window.
 pub fn show_onboarding(app: &AppHandle) -> tauri::Result<()> {
     show(
@@ -277,6 +300,10 @@ mod tests {
     fn a_command_for_one_window_refuses_every_other_label() {
         assert_eq!(only_from(SETTINGS, SETTINGS, "no"), Ok(()));
         assert_eq!(only_from(PILL, PILL, "no"), Ok(()));
+        assert_eq!(only_from(ONBOARDING, ONBOARDING, "no"), Ok(()));
+        for caller in [PILL, SETTINGS, HISTORY, LOGIN, "onboarding "] {
+            assert!(only_from(caller, ONBOARDING, "no").is_err(), "{caller:?}");
+        }
         for caller in [
             PILL,
             ONBOARDING,
