@@ -1099,15 +1099,16 @@ pub fn spoken_shell(text: &str) -> String {
         let next = words.get(i + 1).map(|n| n.to_ascii_lowercase());
         let two = |a: &str, b: &str| w == a && next.as_deref() == Some(b);
 
-        // A new command starts at the beginning, after a separator, and after
-        // a sentence the model ended.
-        let after_operator = out
+        // A new command starts at the beginning, after a separator or "sudo",
+        // and after a sentence the model ended.
+        if out
             .last()
-            .is_none_or(|t| matches!(t.as_str(), "&&" | "|" | ";"));
-        if after_operator {
+            .is_none_or(|t| matches!(t.as_str(), "&&" | "|" | ";"))
+        {
             command = out.len();
         }
-        let starts_command = after_operator || (i > 0 && closes[i - 1]);
+        let starts_command =
+            command == out.len() && !w.starts_with('-') || (i > 0 && closes[i - 1]);
 
         let dash = |w: &str| w == "minus" || spoken_dash(w);
         let dashes = match dash(&w) && next.as_deref().is_some_and(dash) {
@@ -1923,6 +1924,7 @@ mod tests {
             ("rm dash rf star dash old", "rm -rf *-old"),
             ("rm app dot log dash old", "rm app.log-old"),
             ("Rm dash rf. App dash 2.", "rm -rf app-2"),
+            ("Sudo RM dash RF build dash 2", "sudo rm -rf build-2"),
             (
                 "sudo rm dash rf slash opt slash keebye dash old",
                 "sudo rm -rf /opt/keebye-old",
@@ -2246,6 +2248,7 @@ mod tests {
             ("rm dash rf dot next", "rm -rf .next"),
             ("git add dot env dot example", "git add .env.example"),
             ("sudo nano dot env", "sudo nano .env"),
+            ("Sudo -E Make install", "sudo -E Make install"),
             // What goes on with the word before it still does.
             ("rm dash rf 2024 slash 12", "rm -rf 2024/12"),
             ("mkdir dash p src slash new", "mkdir -p src/new"),
