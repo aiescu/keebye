@@ -354,6 +354,9 @@ type PolishAction = "download" | "load" | "check";
 let polishAction: PolishAction | undefined;
 let polishGeneration = 0;
 let polishStarting = false;
+let polishDownloading = false;
+const polishDownloadText = (pct?: number) =>
+  `Downloading polish model…${pct === undefined ? "" : ` ${pct}%`} You can keep dictating with standard cleanup.`;
 let renderedPolishMode: string | undefined;
 
 function renderPolishSelection(): void {
@@ -372,6 +375,7 @@ function disablePolishAction(): void {
 }
 
 function showPolishStatus(message: string, action?: PolishAction, downloading = false): void {
+  polishDownloading = downloading;
   polishStatus.textContent = message;
   polishAction = action;
   if (!action || downloading) disablePolishAction();
@@ -391,10 +395,7 @@ async function renderPolishModelState(failure?: string): Promise<void> {
   try {
     const model = await invoke<{ status: string; pct?: number }>("llm_model_status");
     if (generation !== polishGeneration) return;
-    if (model.status === "downloading") {
-      const percent = model.pct === undefined ? "" : ` ${model.pct}%`;
-      return showPolishStatus(`Downloading polish model…${percent} You can keep dictating with standard cleanup.`, "download", true);
-    }
+    if (model.status === "downloading") return showPolishStatus(polishDownloadText(model.pct), "download", true);
     if (model.status === "error" || model.status === "missing") {
       return showPolishStatus(failure ?? "Polish model unavailable. Download it to use local AI polish. Standard cleanup remains available.", "download");
     }
@@ -861,11 +862,26 @@ function renderSttEngine(): void {
  * settings write and the model status before offering that action.
  */
 let modelStateGeneration = 0;
+let downloadingEngine: string | undefined;
+let skippedProgress = false;
+let modelEventsUnavailable = false;
+const speechDownloadText = (pct?: number) => `Downloading speech model…${pct === undefined ? "" : ` ${pct}%`}`;
+
+// A minimized webview can miss the completion event. Reconcile only the
+// active transfers or skipped updates when the controls become visible.
+function resumeModelProgress(): void {
+  if (document.hidden || document.getElementById("panel-settings")!.hidden) return;
+  if (skippedProgress || modelEventsUnavailable || downloadingEngine) void renderEngineModelState();
+  if (skippedProgress || modelEventsUnavailable || polishDownloading) void renderPolishModelState();
+  skippedProgress = false;
+}
+
 // Idle status only describes the missing model. Keep the specific reason for
 // the last failed download until that model is retried or becomes available.
 let downloadFailure: { engine: string; message: string } | null = null;
 async function renderEngineModelState(): Promise<void> {
   const generation = ++modelStateGeneration;
+  downloadingEngine = undefined;
   const engine = pending.stt_engine;
   const select = document.getElementById("stt-engine") as HTMLSelectElement;
   const hint = document.getElementById("engine-hint") as HTMLElement;
@@ -905,13 +921,14 @@ async function renderEngineModelState(): Promise<void> {
   }
   const ready = status?.status === "ready";
   const downloading = status?.status === "downloading";
+  if (downloading) downloadingEngine = engine;
   if ((ready || downloading) && downloadFailure?.engine === engine) downloadFailure = null;
   const failure = downloadFailure?.engine === engine ? downloadFailure.message : undefined;
   btn.hidden = ready || (engine === "canary" && !canUseCanary());
   btn.disabled = downloading;
   btn.textContent = `${downloading ? "Downloading" : failure || !status ? "Retry download" : "Download model"} (${ENGINE_SIZES[engine] ?? "size unknown"})`;
   hint.textContent = ready ? "Model ready." : downloading
-    ? `Downloading speech model… ${status?.pct === undefined ? "" : `${status.pct}%`}`
+    ? speechDownloadText(status?.pct)
     : failure ?? (status ? "Download once to dictate on this device." : "Could not check the model. Retry or select another engine.");
 }
 
@@ -1050,11 +1067,32 @@ function wireSttEngine(): void {
     catch (e) { downloadFailure = { engine, message: uiError(e) }; }
     void renderEngineModelState();
   });
-  // Older backends sent untagged events. Always query authoritative state
-  // for those instead of guessing which download succeeded or failed.
+  const panel = document.getElementById("panel-settings")!;
+  const speechHint = document.getElementById("engine-hint")!;
+  document.addEventListener("visibilitychange", () => { if (panel.isConnected) resumeModelProgress(); });
   for (const name of ["model-download-done", "model-download-error", "model-progress", "model-status"]) {
-    void listen<{ model?: string; message?: string }>(name, event => {
+    void listen<{ model?: string; message?: string; pct?: number }>(name, event => {
       const model = event?.payload?.model;
+      // Only a native status snapshot can begin or finish a transfer.
+      // Tagged intermediate progress needs no repeat filesystem checks.
+      if (name === "model-progress" && model) {
+        if (model !== pending.stt_engine && model !== "local_llm") return;
+        if (document.hidden || panel.hidden) { skippedProgress = true; return; }
+        const pct = event.payload.pct;
+        if (pct !== undefined && Number.isInteger(pct) && pct >= 0 && pct < 100) {
+          if (model === downloadingEngine && select.value === model) {
+            const text = speechDownloadText(pct);
+            if (speechHint.textContent !== text) speechHint.textContent = text;
+            return;
+          }
+          if (model === "local_llm" && polishDownloading && localPolishSelected() && !polishStarting) {
+            const text = polishDownloadText(pct);
+            if (polishStatus.textContent !== text) polishStatus.textContent = text;
+            return;
+          }
+        }
+      }
+      // Older backends sent untagged events. Always query those.
       // model-status describes the selection itself, including external changes.
       if (name === "model-status" || !model || model === pending.stt_engine) {
         if (model && name === "model-download-error") {
@@ -1063,6 +1101,9 @@ function wireSttEngine(): void {
         void renderEngineModelState();
       }
       if (!model || model === "local_llm") void renderPolishModelState();
+    }).catch(() => {
+      modelEventsUnavailable = true;
+      flash("Live model updates unavailable. Reopen Settings to check progress.", true);
     });
   }
 
@@ -1436,6 +1477,7 @@ async function boot(): Promise<void> {
       if (id === "tab-factory") factory.viewOpened();
       if (id === "tab-dictionary") refreshDictionary();
       if (id === "tab-account") refreshPermissions?.();
+      if (id === "tab-settings") resumeModelProgress();
     })],
     ["updates", wireUpdates],
     ["voice", wireVoice],

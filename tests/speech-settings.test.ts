@@ -160,6 +160,82 @@ it("rolls back both settings and the output preview after native rejection", asy
   expect(el("status").textContent).toContain("Wait for dictation");
 });
 
+it("downloads behind Home catch up on opening Settings and after a missed completion while minimized", async () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  backend.polish_mode = "local_llm";
+  replies.model_status = () => ({ status: "downloading", model: "canary", pct: 10 });
+  replies.llm_model_status = () => ({ status: "downloading", model: "local_llm" });
+  await boot();
+  const advance = async () => {
+    ipc.invoke.mockClear();
+    for (let pct = 11; pct < 51; pct++) {
+      events["model-progress"]({ payload: { model: "canary", pct } });
+      events["model-progress"]({ payload: { model: "local_llm", pct } });
+      await vi.advanceTimersByTimeAsync(250);
+    }
+    expect(calls("model_status")).toHaveLength(0);
+    expect(calls("llm_model_status")).toHaveLength(0);
+  };
+  await advance();
+  replies.model_status = () => ({ status: "downloading", model: "canary", pct: 55 });
+  el("tab-settings").click(); await settle();
+  expect(el("engine-hint").textContent).toContain("55%");
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await advance();
+  replies.model_status = () => ({ status: "ready", model: "canary" });
+  replies.llm_model_status = () => ({ status: "ready", model: "local_llm" });
+  replies.llm_polish_status = () => "ready";
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event("visibilitychange")); await settle();
+  expect(el("engine-hint").textContent).toBe("Model ready.");
+  expect(el("polish-status").textContent).toBe("AI cleanup ready.");
+  expect(calls("start_model_download")).toHaveLength(0);
+  expect(calls("start_llm_download")).toHaveLength(0);
+});
+
+it("uses the matching progress only during a confirmed download and keeps verification native", async () => {
+  backend.polish_mode = "local_llm";
+  replies.model_status = () => ({ status: "downloading", model: "canary", pct: 10 });
+  replies.llm_model_status = () => ({ status: "downloading", model: "local_llm" });
+  await boot(); el("tab-settings").click(); await settle();
+  ipc.invoke.mockClear();
+  const progress = (model: string, pct: number) => events["model-progress"]({ payload: { model, pct } });
+  progress("canary", 55);
+  progress("parakeet_int8", 78);
+  progress("local_llm", 17);
+  await settle();
+  expect(calls("model_status")).toHaveLength(0);
+  expect(calls("llm_model_status")).toHaveLength(0);
+  expect(el("engine-hint").textContent).toContain("55%");
+  expect(el("polish-status").textContent).toContain("17%");
+  progress("canary", 100); await settle();
+  expect(calls("model_status")).toHaveLength(1);
+  expect(el("engine-download").disabled).toBe(true);
+  events["auth-state-changed"]({ payload: account(false) });
+  progress("canary", 19);
+  progress("local_llm", 18); await settle();
+  expect(el("engine-hint").textContent).toContain("Canary is paused");
+  expect(el("polish-status").textContent).toBe("Standard cleanup · Free");
+});
+
+it("a failed download subscription is visible and returning to Settings checks the disk without a polling timer", async () => {
+  const attach = ipc.listen.getMockImplementation()!;
+  ipc.listen.mockImplementation((name, listener) => name === "model-download-done"
+    ? Promise.reject(new Error("not available")) : attach(name, listener));
+  await boot();
+  expect(el("status").textContent).toContain("Live model updates unavailable");
+  ipc.invoke.mockClear();
+  replies.model_status = () => ({ status: "downloading", model: "canary", pct: 80 });
+  el("tab-settings").click(); await settle();
+  expect(el("engine-hint").textContent).toContain("80%");
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(calls("model_status")).toHaveLength(1);
+  replies.model_status = () => ({ status: "ready", model: "canary" });
+  el("tab-home").click(); el("tab-settings").click(); await settle();
+  expect(el("engine-hint").textContent).toBe("Model ready.");
+});
+
 it("a late account downgrade pauses translation and download controls without dropping the saved preference", async () => {
   backend.translate_to_english = true;
   await boot();
