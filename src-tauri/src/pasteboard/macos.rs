@@ -143,11 +143,18 @@ fn supported(item: &NSPasteboardItem) -> bool {
         return false;
     }
     let (mut text, mut session, mut transient) = (false, false, false);
+    let mut chromium_source = false;
     for i in 0..types.count() {
         match types.objectAtIndex(i).to_string().as_str() {
             UTTI_PLAIN_TEXT => text = true,
             UTTI_SESSION => session = true,
             UTTI_TRANSIENT => transient = true,
+            // Chromium adds these to ordinary browser and Electron selections.
+            // Keep the bytes opaque for restoration. They are never published
+            // with our draft, and custom web payloads are still rejected.
+            "org.chromium.source-url" | "org.chromium.internal.source-rfh-token" => {
+                chromium_source = true;
+            }
             "public.utf16-plain-text"
             | "public.utf16-external-plain-text"
             | "public.rtf"
@@ -162,6 +169,9 @@ fn supported(item: &NSPasteboardItem) -> bool {
             | "public.url-name" => {}
             _ => return false,
         }
+    }
+    if chromium_source && !text {
+        return false;
     }
     // Keebye's explicit Copy fallback is plain tagged text. Do not treat
     // another app's transient clipboard as an ordinary copy.

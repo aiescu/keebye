@@ -129,6 +129,59 @@ fn multiple_items_and_rich_representations_round_trip_byte_for_byte() {
 }
 
 #[test]
+fn chromium_text_round_trips_without_pasting_its_source_metadata() {
+    with_board(|board| {
+        let url = "org.chromium.source-url";
+        let frame = "org.chromium.internal.source-rfh-token";
+        put(
+            board,
+            &[&[
+                (url, b"https://example.test/"),
+                (frame, b"\0\x01\xff"),
+                ("public.html", b"<b>hello</b>"),
+                (UTTI_PLAIN_TEXT, b"hello"),
+            ]],
+        );
+        let original = draft_snapshot().expect("a normal browser text selection");
+        let session = write_draft(TEXT, &original).unwrap();
+        assert!(owns_write(&session));
+        assert_eq!(read_plain_text().as_deref(), Some(TEXT));
+        for ty in [url, frame] {
+            assert!(board.dataForType(&NSString::from_str(ty)).is_none());
+        }
+        assert!(restore_if_owned(&original, &session));
+        assert_eq!(snapshot().items, original.items);
+        let before = draft_snapshot().unwrap();
+        replace_bytes(board, frame, b"updated");
+        assert!(write_draft(TEXT, &before).is_err());
+    });
+}
+
+#[test]
+fn chromium_metadata_does_not_authorize_protected_or_arbitrary_items() {
+    with_board(|board| {
+        let source = ("org.chromium.source-url", b"fixture".as_slice());
+        put(board, &[&[source], &[(UTTI_PLAIN_TEXT, b"separate")]]);
+        assert!(draft_snapshot().is_none());
+        for marker in [
+            UTTI_CONCEALED,
+            UTTI_TRANSIENT,
+            "org.chromium.web-custom-data",
+            "org.chromium.private",
+            "public.file-url",
+        ] {
+            put(
+                board,
+                &[&[source, (UTTI_PLAIN_TEXT, b"hello"), (marker, b"1")]],
+            );
+            let count = board.changeCount();
+            assert!(draft_snapshot().is_none(), "{marker}");
+            assert_eq!(board.changeCount(), count);
+        }
+    });
+}
+
+#[test]
 fn a_new_copy_before_or_after_writing_always_wins() {
     with_board(|_| {
         set_plain_text("Original");
