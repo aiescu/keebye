@@ -36,6 +36,11 @@ misheard text or enter a phrase. Check the highlighted matches and choose
 dictations. Neither action rewrites the saved history entry or text in other
 apps. Use **Dictionary** to find, edit or remove a rule.
 
+In Dictionary, enter a spelling and open **Try a sentence**. The highlights
+show where that replacement would apply. The example stays local and
+leaves History unchanged. Close **Try a sentence** to clear the example.
+Choose **Add** or **Save** to keep the rule.
+
 Rules match whole words or phrases, ignoring case. More specific phrases
 take priority. Replacements do not feed subsequent replacements. A phrase
 can include a product name corrected by the app or words joined after
