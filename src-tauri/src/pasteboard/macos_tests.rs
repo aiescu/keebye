@@ -129,6 +129,27 @@ fn multiple_items_and_rich_representations_round_trip_byte_for_byte() {
 }
 
 #[test]
+fn generic_text_aliases_round_trip_only_with_plain_text_on_the_same_item() {
+    with_board(|board| {
+        let text = (UTTI_PLAIN_TEXT, b"example".as_slice());
+        for alias in ["public.text", "public.plain-text"] {
+            let extra = (alias, b"example".as_slice());
+            put(board, &[&[extra], &[text]]);
+            assert!(draft_snapshot().is_none());
+            put(board, &[&[extra, text, (UTTI_CONCEALED, b"")]]);
+            assert!(draft_snapshot().is_none());
+            put(board, &[&[extra, text]]);
+            let original = draft_snapshot().expect("a plain selection with a generic text alias");
+            let session = write_draft(TEXT, &original).unwrap();
+            assert_eq!(read_plain_text().as_deref(), Some(TEXT));
+            assert!(board.dataForType(&NSString::from_str(alias)).is_none());
+            assert!(restore_if_owned(&original, &session));
+            assert_eq!(snapshot().items, original.items);
+        }
+    });
+}
+
+#[test]
 fn chromium_text_round_trips_without_pasting_its_source_metadata() {
     with_board(|board| {
         let url = "org.chromium.source-url";

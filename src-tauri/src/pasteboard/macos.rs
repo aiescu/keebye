@@ -143,19 +143,20 @@ fn supported(item: &NSPasteboardItem) -> bool {
         return false;
     }
     let (mut text, mut session, mut transient) = (false, false, false);
-    let mut chromium_source = false;
+    let mut requires_plain_text = false;
     let (mut uikit_image, mut image) = (false, false);
     for i in 0..types.count() {
         match types.objectAtIndex(i).to_string().as_str() {
             UTTI_PLAIN_TEXT => text = true,
             UTTI_SESSION => session = true,
             UTTI_TRANSIENT => transient = true,
-            // Chromium adds these to ordinary browser and Electron selections.
-            // Keep the bytes opaque for restoration. They are never published
-            // with our draft, and custom web payloads are still rejected.
-            "org.chromium.source-url" | "org.chromium.internal.source-rfh-token" => {
-                chromium_source = true;
-            }
+            // Some editors include generic text aliases and Chromium adds
+            // source metadata. Preserve them only alongside UTF-8 text on
+            // this item, and never publish them with our draft.
+            "public.text"
+            | "public.plain-text"
+            | "org.chromium.source-url"
+            | "org.chromium.internal.source-rfh-token" => requires_plain_text = true,
             // Copied screenshots can carry a UIKit representation alongside
             // the public image formats. Keep it opaque and restore it only.
             "com.apple.uikit.image" => uikit_image = true,
@@ -171,7 +172,7 @@ fn supported(item: &NSPasteboardItem) -> bool {
             _ => return false,
         }
     }
-    if (chromium_source && !text) || (uikit_image && !image) {
+    if (requires_plain_text && !text) || (uikit_image && !image) {
         return false;
     }
     // Keebye's explicit Copy fallback is plain tagged text. Do not treat
