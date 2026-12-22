@@ -16,7 +16,17 @@ the optional local AI cleanup pass.
 
 **Home** shows the current speech route. Choose it to open the corresponding Speech control. For translation, select **Canary**, choose the language you will speak, then switch on **Translate into English**. Check **You speak** and **Keebye writes**. For example, Romanian → English produces English, while Romanian → Romanian preserves the original language.
 
-Changing direction takes effect on the next recording without reloading Canary. Choose English as the source or switch to another engine to clear translation. If access lapses during translation, Keebye asks you to resolve it before recording. Turning translation off lets you use ordinary dictation again. Check numbers, names and dates before sending a translation. Translated text skips commands, snippets and automatic rewrites.
+Once Canary is selected, open the Keebye menu in the menu bar or Windows tray.
+The submenu shows the spoken language and adds **→ English** when translating.
+Choose **Translate into English** to switch between dictation and translation,
+or choose any of the 25 spoken languages. The next recording uses the new
+choice without reloading Canary. Choosing English or another engine clears
+translation.
+
+If access lapses during translation, the preference stays saved and dictation
+pauses. Restore access or choose Parakeet in **Settings → Speech** for ordinary
+dictation. Check numbers, names and dates before sending a translation.
+Translated text skips commands, snippets and automatic rewrites.
 
 ## Correcting what you heard
 

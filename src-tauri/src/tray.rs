@@ -9,33 +9,86 @@
 use tauri::{
     image::Image,
     menu::{
-        CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItem, MenuItemBuilder, SubmenuBuilder,
+        CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItem, MenuItemBuilder, Submenu,
+        SubmenuBuilder,
     },
     tray::TrayIconBuilder,
     AppHandle, Emitter, Listener, Manager, Wry,
 };
 
-use crate::app_state::AppState;
+use crate::{
+    app_state::{
+        speech_menu::{Change, SpeechMenu},
+        AppState,
+    },
+    stt::canary::CANARY_V2_LANGUAGES,
+};
 
 /// The tray template glyph, embedded at compile time so it resolves regardless
 /// of the process working directory (dev `cargo run`) or bundle layout (`.app`).
 const TRAY_ICON: &[u8] = include_bytes!("../icons/tray-template.png");
 
-/// Curated Canary languages offered in the tray quick-switch (the full 25-language
-/// set lives in Settings). `(code, label)`; the menu-item id is `lang:<code>`.
-const TRAY_LANGUAGES: &[(&str, &str)] = &[
-    ("en", "English"),
-    ("ro", "Romanian"),
-    ("fr", "French"),
-    ("de", "German"),
-    ("es", "Spanish"),
-    ("it", "Italian"),
-    ("pt", "Portuguese"),
-    ("nl", "Dutch"),
-    ("pl", "Polish"),
-    ("ru", "Russian"),
-    ("uk", "Ukrainian"),
-];
+/// A held menu remains a view of saved preferences. A click that loses
+/// access or races a recording must also restore the native checkmarks.
+#[derive(Clone)]
+struct LanguageMenu {
+    submenu: Submenu<Wry>,
+    translate: CheckMenuItem<Wry>,
+    languages: Vec<CheckMenuItem<Wry>>,
+}
+
+impl LanguageMenu {
+    fn build(app: &AppHandle) -> tauri::Result<Self> {
+        let translate =
+            CheckMenuItemBuilder::with_id("translate", "Translate into English").build(app)?;
+        let mut menu = SubmenuBuilder::new(app, "Canary Spoken Language")
+            .item(&translate)
+            .separator();
+        let languages = CANARY_V2_LANGUAGES
+            .iter()
+            .map(|(code, label)| {
+                CheckMenuItemBuilder::with_id(format!("lang:{code}"), *label).build(app)
+            })
+            .collect::<tauri::Result<Vec<_>>>()?;
+        for item in &languages {
+            menu = menu.item(item);
+        }
+        let view = Self {
+            submenu: menu.build()?,
+            translate,
+            languages,
+        };
+        view.refresh(app.state::<AppState>().speech_menu());
+        Ok(view)
+    }
+
+    fn refresh(&self, speech: SpeechMenu) {
+        let _ = self.submenu.set_enabled(speech.enabled);
+        let _ = self.translate.set_enabled(speech.can_translate());
+        let _ = self.translate.set_checked(speech.translating);
+        let mut title = "Canary Spoken Language".to_owned();
+        for (item, &(code, label)) in self.languages.iter().zip(CANARY_V2_LANGUAGES) {
+            let selected = Some(code) == speech.source;
+            if selected {
+                title = if speech.translating {
+                    format!("Canary · {label} → English")
+                } else {
+                    format!("Canary · {label}")
+                };
+            }
+            let _ = item.set_checked(selected);
+        }
+        let _ = self.submenu.set_text(title);
+    }
+
+    fn select(&self, app: &AppHandle, change: Change<'_>) {
+        let state = app.state::<AppState>();
+        if let Err(message) = state.change_speech(change) {
+            self.refresh(state.speech_menu());
+            let _ = app.emit("session-error", serde_json::json!({ "message": message }));
+        }
+    }
+}
 
 /// The pill is deliberately non-activating. Keep the same action available
 /// from the native menu without exposing the question in another window.
@@ -63,24 +116,17 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         MenuItemBuilder::with_id("recover_last", "Copy Last Dictation").build(app)?;
     let history_item = MenuItemBuilder::with_id("history", "Dictation History…").build(app)?;
 
-    // "Dictation Language" submenu (Canary quick-switch). Reflects the current
-    // language with a checkmark; the full list stays in Settings.
-    let current_lang = app.state::<AppState>().stt_language();
-    let can_choose_source = app.state::<AppState>().using_canary();
-    let lang_items: Vec<CheckMenuItem<Wry>> = TRAY_LANGUAGES
-        .iter()
-        .map(|(code, label)| {
-            CheckMenuItemBuilder::with_id(format!("lang:{code}"), *label)
-                .enabled(can_choose_source)
-                .checked(*code == current_lang)
-                .build(app)
-        })
-        .collect::<tauri::Result<_>>()?;
-    let mut lang_menu = SubmenuBuilder::new(app, "Canary Spoken Language");
-    for item in &lang_items {
-        lang_menu = lang_menu.item(item);
+    let language = LanguageMenu::build(app)?;
+    for event in ["settings-changed", "auth-state-changed"] {
+        let view = language.clone();
+        let handle = app.clone();
+        app.listen(event, move |_| {
+            let view = view.clone();
+            let app = handle.clone();
+            let _ = handle
+                .run_on_main_thread(move || view.refresh(app.state::<AppState>().speech_menu()));
+        });
     }
-    let lang_submenu = lang_menu.build()?;
 
     let settings_item = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "Quit Keebye").build(app)?;
@@ -95,7 +141,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .separator()
         .item(&recover_item)
         .item(&history_item)
-        .item(&lang_submenu)
+        .item(&language.submenu)
         .item(&settings_item)
         .separator()
         .item(&quit_item)
@@ -103,20 +149,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 
     // Keep a clone so the menu-event handler can update the checkmark.
     let enable_for_events = enable_item.clone();
-    // Language items are cloned into the handler so the selected one can be
-    // checked and the others unchecked on switch.
-    let lang_for_events = lang_items.clone();
-
-    let source_app = app.clone();
-    app.listen("settings-changed", move |_| {
-        let state = source_app.state::<AppState>();
-        let enabled = state.using_canary();
-        let selected = format!("lang:{}", state.stt_language());
-        for item in &lang_items {
-            let _ = item.set_enabled(enabled);
-            let _ = item.set_checked(item.id().as_ref() == selected);
-        }
-    });
 
     let status_app = app.clone();
     app.listen("dictation-availability", move |event| {
@@ -149,17 +181,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 state.set_dictation_enabled(next);
                 let _ = enable_for_events.set_checked(next);
             }
+            "translate" => language.select(app, Change::ToggleTranslation),
             id if id.starts_with("lang:") => {
-                let code = &id["lang:".len()..];
-                let state = app.state::<AppState>();
-                if let Err(message) = state.set_stt_language(code.to_string()) {
-                    let _ = app.emit("session-error", serde_json::json!({ "message": message }));
-                }
-                // Restore checkmarks even if the native menu toggled before a rejected save.
-                let selected = format!("lang:{}", state.stt_language());
-                for item in &lang_for_events {
-                    let _ = item.set_checked(item.id().as_ref() == selected);
-                }
+                language.select(app, Change::Language(&id["lang:".len()..]))
             }
             "dismiss_question" => {
                 app.state::<AppState>().ask_desk().dismiss();

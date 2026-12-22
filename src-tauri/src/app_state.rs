@@ -46,6 +46,7 @@
 
 use std::path::{Path, PathBuf};
 mod models;
+pub(crate) mod speech_menu;
 mod utterance;
 
 use std::rc::Rc;
@@ -1544,39 +1545,6 @@ impl AppState {
         if let Ok(tx) = self.tap_tx.lock() {
             queue_rekey(&tx, key);
         }
-    }
-
-    /// Set the Canary source language live (persist + update the shared settings
-    /// so the next dictation uses it). Backs the tray "Dictation Language"
-    /// quick-switch; the engine reads the value per-utterance, so no reload.
-    pub fn set_stt_language(&self, lang: String) -> Result<(), String> {
-        let caps = capabilities(&self.app);
-        {
-            let mut guard = self.settings.lock().unwrap_or_else(|p| p.into_inner());
-            let mut updated = guard.clone();
-            updated.stt_language = lang;
-            persist_settings_update(&mut guard, &updated, None, caps, &self.admission, |v| {
-                settings::save(v).map_err(|error| error.to_string())
-            })?;
-        }
-        let _ = self.app.emit("settings-changed", ());
-        Ok(())
-    }
-
-    pub(crate) fn using_canary(&self) -> bool {
-        self.settings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .stt_engine
-            == "canary"
-    }
-
-    pub fn stt_language(&self) -> String {
-        self.settings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .stt_language
-            .clone()
     }
 
     /// Copy the most recent saved dictation back onto the clipboard and return

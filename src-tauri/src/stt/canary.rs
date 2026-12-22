@@ -24,9 +24,32 @@ use crate::settings::Settings;
 
 /// Source languages supported by Canary 1B v2 (BCP-47), mirroring transcribe-rs's
 /// private `V2_LANGUAGES`.
-const CANARY_V2_LANGUAGES: &[&str] = &[
-    "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
-    "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
+pub(crate) const CANARY_V2_LANGUAGES: &[(&str, &str)] = &[
+    ("bg", "Bulgarian"),
+    ("hr", "Croatian"),
+    ("cs", "Czech"),
+    ("da", "Danish"),
+    ("nl", "Dutch"),
+    ("en", "English"),
+    ("et", "Estonian"),
+    ("fi", "Finnish"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("el", "Greek"),
+    ("hu", "Hungarian"),
+    ("it", "Italian"),
+    ("lv", "Latvian"),
+    ("lt", "Lithuanian"),
+    ("mt", "Maltese"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("ro", "Romanian"),
+    ("ru", "Russian"),
+    ("sk", "Slovak"),
+    ("sl", "Slovenian"),
+    ("es", "Spanish"),
+    ("sv", "Swedish"),
+    ("uk", "Ukrainian"),
 ];
 
 /// Canary expects a primary language token, including when a system or
@@ -41,8 +64,7 @@ pub fn source_language(code: &str) -> Option<&'static str> {
     }
     CANARY_V2_LANGUAGES
         .iter()
-        .copied()
-        .find(|lang| lang.eq_ignore_ascii_case(primary))
+        .find_map(|&(code, _)| code.eq_ignore_ascii_case(primary).then_some(code))
 }
 
 fn request_options(code: &str, translate: bool) -> anyhow::Result<TranscribeOptions> {
@@ -389,7 +411,7 @@ mod tests {
                 assert_eq!(options.translate, translate);
             }
         }
-        for &code in CANARY_V2_LANGUAGES {
+        for &(code, _) in CANARY_V2_LANGUAGES {
             assert_eq!(source_language(code), Some(code));
             let options = request_options(code, false).unwrap();
             assert_eq!(options.language.as_deref(), Some(code));
