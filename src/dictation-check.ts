@@ -45,7 +45,7 @@ export function wireDictationCheck(settings: () => Settings): void {
   let injecting = false;
   let inserted = false;
   let copied = false;
-  let blocked: "secure_input" | "insertion" | "shortcut" | undefined;
+  let blocked: string | undefined;
   let help = "";
   let historyNote = "";
 
@@ -110,7 +110,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     ]).then(([key, status, scope]) => {
       if (!panel.open || id !== revision) return;
       if (!status.available) {
-        if (status.reason === "secure_input" || status.reason === "insertion" || status.reason === "shortcut") blocked = status.reason;
+        blocked = status.reason;
         finish(unavailable[status.reason] ?? "Choose a working shortcut in Settings.");
       } else if (!hotkeyActive(s, key)) {
         show("The selected shortcut isn’t active. Choose another key.", "warning");
@@ -178,9 +178,10 @@ export function wireDictationCheck(settings: () => Settings): void {
   // or redirects a user's dictation from another application.
   void listen<{ available: boolean; reason: string }>("dictation-availability", ({ payload }) => {
     if (!panel.open) return;
-    if (payload.reason === "secure_input" || payload.reason === "insertion" || payload.reason === "shortcut") blocked = payload.reason;
-    else if (!blocked || payload.reason === "busy") return;
-    else blocked = undefined;
+    // This test's own dictation makes Keebye busy. Any other reason replaces
+    // the last one, and readiness clears whichever problem is on screen.
+    if (payload.reason === "busy" || (payload.available && !blocked)) return;
+    blocked = payload.available ? undefined : payload.reason;
     // Availability and insertion events can arrive in either order. Keep
     // observing the current dictation until its actual result arrives.
     if ((recording || copied) && blocked === "insertion") { controls(); return; }

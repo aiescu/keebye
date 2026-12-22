@@ -193,3 +193,23 @@ test("a silent listener or a blocked target gets actionable feedback", async () 
   el("check-settings").click();
   expect(ipc.navigate).toHaveBeenCalledWith("settings", "hotkey-group");
 });
+
+test.each(["busy", "permissions", "disabled", "signed_out", "shortcut"])("a %s warning clears when dictation is ready again", async reason => {
+  ipc.invoke.mockResolvedValueOnce({ requested: "Fn", armed: "Fn" }).mockResolvedValueOnce({ available: false, reason });
+  el("home-test").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state()).toBe("warning");
+  events["dictation-availability"]({ payload: { available: true, reason: "ready" } });
+  expect(el("check-result").textContent).toBe("Waiting for your shortcut");
+  expect(state()).toBe("idle");
+});
+
+test("a second problem replaces the first and still clears", async () => {
+  ipc.invoke.mockResolvedValueOnce({ requested: "Fn", armed: "Fn" }).mockResolvedValueOnce({ available: false, reason: "signed_out" });
+  el("home-test").click();
+  await vi.advanceTimersByTimeAsync(0);
+  events["dictation-availability"]({ payload: { available: false, reason: "permissions" } });
+  expect(el("check-result").textContent).toContain("Check microphone");
+  events["dictation-availability"]({ payload: { available: true, reason: "ready" } });
+  expect(el("check-result").textContent).toBe("Waiting for your shortcut");
+});
