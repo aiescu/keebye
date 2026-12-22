@@ -21,7 +21,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
-import { factoryKeys, isWindows } from "./custom-hotkey";
+import { factoryKeys, isWindows, shortcutFailure } from "./custom-hotkey";
 import { conflictingKeys, shortcutOrder, tapStopHint } from "./factory-route";
 import { uiError } from "./ui-error";
 import { AGENT_NAMES as SHARED_AGENT_NAMES, FACTORY_AGENTS, supportedTargets } from "./targets";
@@ -424,7 +424,7 @@ export function createTasks(apply: Apply) {
   function renderShortcut(): void {
     const keys = el("start-shortcut");
     if (!keys || !settings) return;
-    const usable = settings.hotkey !== "Custom" && !conflictingKeys(settings);
+    const usable = !shortcutFailure(settings) && settings.hotkey !== "Custom" && !conflictingKeys(settings);
     keys.hidden = !usable;
     if (usable) {
       const [modifier, hotkey] = factoryKeys(settings);
@@ -449,7 +449,8 @@ export function createTasks(apply: Apply) {
       keys.setAttribute("aria-label", shortcutOrder(settings));
       text.replaceChildren("Hold ", keys, " and say a task.", tapStopHint(settings));
     } else {
-      text.replaceChildren(!settings.factory_target ? "Turn on Factory, then use your shortcut to describe the task."
+      text.replaceChildren(shortcutFailure(settings) ? "Choose a working dictation shortcut in Settings, or type the task above."
+        : !settings.factory_target ? "Turn on Factory, then use your shortcut to describe the task."
         : "Type a task above. Speaking one needs a preset hotkey.");
     }
     el("talk-help-commands").hidden = !(settings.voice_commands ?? false);
@@ -1358,5 +1359,5 @@ export function createTasks(apply: Apply) {
       || !!jobs?.some(active);
   }
 
-  return { wire, render, viewOpened, setAccount, hasWork };
+  return { wire, render, renderShortcut, viewOpened, setAccount, hasWork };
 }

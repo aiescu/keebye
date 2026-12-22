@@ -1,7 +1,7 @@
 import { correctionButton } from "./correction";
 import { appName } from "./app-name";
 import { conflictingKeys, destinations, isDestination, shortcutOrder, tapStopHint } from "./factory-route";
-import { factoryKeys, formatHotkey, isWindows } from "./custom-hotkey";
+import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
 import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
 import { copyShortcut, copyText } from "./copy";
@@ -17,6 +17,7 @@ const COLLAPSE_KEY = "keebye.sidebar.collapsed";
 let readinessGeneration = 0;
 let historyGeneration = 0;
 let summaryGeneration = 0;
+let shortcutWarning = "";
 
 // Home already reads all three. Keep only the language label and booleans
 // needed here, never a copy of the user's settings, account or history.
@@ -59,6 +60,11 @@ function renderSpeechRoute(): void {
   const label = route?.label ?? (showSpeech ? "Speech settings" : "");
   const detail = route?.detail ?? "";
   const instruction = byId("home-instruction");
+  status.toggleAttribute("data-shortcut-warning", ready && !!shortcutWarning);
+  if (ready) {
+    const message = shortcutWarning || "Ready to dictate";
+    if (status.textContent !== message) status.textContent = message;
+  }
   instruction.hidden = !ready || !instruction.textContent;
   renderTodayCue();
   if (effectiveSpeech?.status === "error" && effectiveSpeech.model !== "cloud") {
@@ -85,8 +91,10 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
     language: typeof settings.stt_language === "string" ? speechLanguage(settings.stt_language) : undefined,
     translate: settings.translate_to_english,
   } : undefined;
-  byId("home-hotkey").textContent = failed ? "—" : formatHotkey(settings);
-  byId("home-instruction").textContent = failed ? "" : settings.dictation_mode === "tap"
+  const refused = failed ? undefined : shortcutFailure(settings);
+  shortcutWarning = !refused ? "" : refused.armed ? "Using your previous shortcut" : "Dictation shortcut unavailable";
+  byId("home-hotkey").textContent = failed ? "—" : refused ? physicalKey(refused.armed) : formatHotkey(settings);
+  byId("home-instruction").textContent = failed ? "" : refused ? "Choose a working shortcut in Settings." : settings.dictation_mode === "tap"
     ? "Tap your key in any text field, speak, then tap again." : "Hold your key in any text field and speak.";
   renderSpeechRoute();
   byId("home-history-note").textContent = failed ? "Could not check whether history is enabled."
@@ -103,7 +111,8 @@ function renderTalkHint(settings: Settings | null): void {
   const text = byId("home-talk-text");
   const dest = settings?.factory_destination;
   const target = isDestination(dest) ? destinations[dest] : "Factory";
-  const usable = !!settings && settings.factory_target && settings.hotkey !== "Custom" && !conflictingKeys(settings);
+  const unavailable = settings && shortcutFailure(settings);
+  const usable = !unavailable && !!settings && settings.factory_target && settings.hotkey !== "Custom" && !conflictingKeys(settings);
   byId("home-talk-title").textContent = !usable ? "Draft by voice" : dest === "tasks" ? "Start a coding task" : "Draft in " + target;
   if (usable) {
     const [modifier, hotkey] = factoryKeys(settings);
@@ -115,7 +124,8 @@ function renderTalkHint(settings: Settings | null): void {
       settings.dictation_mode === "tap" ? "Hold the first key and tap the second to speak." : "Hold both keys in order and speak.",
       tapStopHint(settings), dest === "tasks" ? " Review before starting." : " Review before sending.");
   } else {
-    text.replaceChildren(settings && !settings.factory_target
+    text.replaceChildren(unavailable ? "Check your dictation shortcut in Settings before drafting by voice."
+      : settings && !settings.factory_target
       ? "Choose ChatGPT, Claude or a coding task and turn on the Factory shortcut."
       : "Choose two different keys in Factory to dictate a draft.");
   }
@@ -129,6 +139,8 @@ async function refreshSavedSummary(): Promise<void> {
   } catch {
     if (generation !== summaryGeneration) return;
     savedSpeech = undefined;
+    shortcutWarning = "";
+    renderTalkHint(null);
     byId("home-hotkey").textContent = "—";
     byId("home-instruction").textContent = "";
     renderSpeechRoute();

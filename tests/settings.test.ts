@@ -951,7 +951,7 @@ test('shared hotkey status ignores custom identifiers and stale presets', async 
   sharedListener({payload:{requested:'RightCmd', armed:null}});
   expect(el('#status').textContent).toBe(previous);
   sharedListener({payload:{requested:'LeftCmd', armed:null}});
-  expect(el('#status').textContent).toContain('Could not arm LeftCmd');
+  expect(el('#status').textContent).toContain('Couldn’t activate Left ⌘');
 });
 
 

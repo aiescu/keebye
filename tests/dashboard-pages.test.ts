@@ -822,3 +822,44 @@ test("a rejected destination save restores the current recipient and draft", asy
   expect(el("desktop-prompt").value).toBe("Keep my words.");
   expect(el("desktop-paste").textContent).toBe("Paste in Claude");
 });
+
+test("Home and Factory never teach an inactive key, and recover when it installs", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  backend.hotkey = "Fn";
+  backend.factory_modifier = "RightShift";
+  replies.hotkey_status = () => ({ requested: "Fn", armed: "RightCmd" });
+  await boot();
+  expect(el("home-hotkey").textContent).toBe("Right Win");
+  expect(el("home-status").textContent).toMatch(/previous shortcut/i);
+  expect(el("home-talk-text").textContent).not.toContain("Right Ctrl");
+  expect(el("start-shortcut").hidden).toBe(true);
+  for (const id of ["start-shortcut-note", "factory-shortcut", "talk-help-hold-text"]) {
+    expect(el(id).textContent).toContain("Settings");
+  }
+  events["hotkey-armed"]({ payload: { requested: "RightOption", armed: "RightOption" } });
+  expect(el("home-hotkey").textContent).toBe("Right Win");
+  events["hotkey-armed"]({ payload: { requested: "Fn", armed: "Fn" } });
+  expect(el("home-hotkey").textContent).toBe("Right Ctrl");
+  expect(el("home-status").textContent).toBe("Ready to dictate");
+  expect(el("start-shortcut").hidden).toBe(false);
+  expect(el("start-shortcut").textContent).toContain("Right Ctrl");
+  expect(el("home-talk-text").textContent).toContain("Right Shift");
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
+test("an old shortcut query cannot override a newer refusal or mask a permission error", async () => {
+  let finish!: (value: unknown) => void;
+  replies.hotkey_status = () => new Promise(resolve => { finish = resolve; });
+  await boot();
+  events["hotkey-armed"]({ payload: { requested: "RightCmd", armed: null } });
+  finish({ requested: "RightCmd", armed: "RightCmd" });
+  await settle();
+  expect(el("home-hotkey").textContent).toBe("—");
+  expect(el("home-status").textContent).toMatch(/shortcut unavailable/i);
+  expect(el("start-shortcut").hidden).toBe(true);
+  replies.dictation_availability = () => ({ available: false, reason: "permissions" });
+  events["dictation-availability"]({ payload: {} });
+  await settle();
+  expect(el("home-status-action").textContent).toBe("Review permissions");
+  expect(el("home-status").textContent).toContain("Allow access");
+});

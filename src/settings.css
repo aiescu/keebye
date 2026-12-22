@@ -169,6 +169,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .readiness::before { content: ''; width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; }
 .readiness[data-ready="true"] { color: #fff; }
 .readiness[data-ready="true"]::before { background: #8df1c8; }
+.readiness[data-shortcut-warning]::before { background: #ffe2a6; }
 .ready-copy p { margin: 0; color: #ecf4ff; font-size: 13px; }
 .ready-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .ready-actions .pill-button {

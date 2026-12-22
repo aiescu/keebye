@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { copyText, confirmCopied } from "./copy";
-import { factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
+import { factoryKeys, factoryShortcut, formatHotkey, isWindows, shortcutFailure } from "./custom-hotkey";
 import { conflictingKeys, desktopNote, destinations, draftGesture, isDestination, quickPair, shortcutOrder, type Destination } from "./factory-route";
 import type { Settings } from "./settings-types";
 
@@ -327,7 +327,8 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     const desktop = known && dest !== "tasks";
     const name = known ? destinations[dest] : "Choose a destination";
     const on = next.factory_target;
-    const usable = next.hotkey !== "Custom" && !conflictingKeys(next);
+    const refused = shortcutFailure(next);
+    const usable = !refused && next.hotkey !== "Custom" && !conflictingKeys(next);
     for (const id of switches) input(id).checked = on;
     el("draft-enabled-label").textContent = on ? "On" : "Off";
     for (const r of radios()) r.checked = dest === r.value;
@@ -342,11 +343,12 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     el("desktop-note").textContent = desktop ? desktopNote(dest) : "";
     el("draft-output").textContent = on && usable ? name : "Preview";
     const tap = next.dictation_mode === "tap";
-    el("start-shortcut-label").textContent = !usable ? "Choose two keys" : tap ? "Hold, then tap" : "Hold in order";
+    el("start-shortcut-label").textContent = refused ? "Check shortcut" : !usable ? "Choose two keys" : tap ? "Hold, then tap" : "Hold in order";
     const keys = el("start-shortcut");
     keys.hidden = !usable;
     keys.parentElement!.dataset.active = String(on && usable);
     const note = !known ? "Update Keebye before using this shortcut."
+      : refused ? "Choose a working dictation shortcut in Settings before drafting by voice."
       : next.hotkey === "Custom" ? "A custom shortcut always dictates. Pick a single key for Factory."
       : !usable ? "Choose different keys for dictation and the Factory modifier."
       : !on ? `Turn on Factory and hold ${shortcutOrder(next)}. Your regular dictation key stays the same.`

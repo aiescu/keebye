@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { CustomHotkey, Settings } from "./settings-types";
 import { uiError } from "./ui-error";
+import { hotkeyId, type HotkeyStatus } from "./hotkey-status";
 
 export const isWindows = () => typeof navigator !== "undefined" && /Windows|Win32|Win64/.test(navigator.userAgent);
 const macKeys: Record<string, string> = { Fn: "Fn", LeftCmd: "Left ⌘", RightCmd: "Right ⌘", LeftOption: "Left ⌥", RightOption: "Right ⌥" };
@@ -35,6 +36,20 @@ export function chordFromEvent(event: Pick<KeyboardEvent, "code" | "ctrlKey" | "
   return { code: event.code, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, meta: event.metaKey };
 }
 
+let installed: HotkeyStatus | undefined;
+let checkListener: (() => void) | undefined;
+
+/** Native installation can fail after a preference has been saved. A
+ * rejected replacement can leave the previous key in use until repaired. */
+export function shortcutFailure(settings: Pick<Settings, "hotkey" | "custom_hotkey">): HotkeyStatus | undefined {
+  return installed && installed.requested === hotkeyId(settings) && installed.armed !== installed.requested
+    ? installed : undefined;
+}
+
+export function physicalKey(id: string | null): string {
+  return !id ? "—" : id.startsWith("Custom:") ? "Custom shortcut" : formatHotkey({ hotkey: id as Settings["hotkey"] });
+}
+
 let saved: Settings | null = null;
 let savedIdentity = "";
 let candidate: CustomHotkey | null = null;
@@ -61,12 +76,17 @@ function controls(): void {
 export function renderCustomHotkey(settings: Settings): void {
   const identity = JSON.stringify([settings.hotkey, settings.custom_hotkey]);
   if (identity !== savedIdentity && !capturing && !candidate && !busy) status("");
+  const changed = savedIdentity && savedIdentity !== identity;
   savedIdentity = identity;
   saved = settings;
+  if (changed && !saving) checkListener?.();
   controls();
 }
 
-export function wireCustomHotkey(apply: (mutate: (settings: Settings) => void) => Promise<boolean>): void {
+export function wireCustomHotkey(
+  apply: (mutate: (settings: Settings) => void) => Promise<boolean>,
+  onStatus?: (state: HotkeyStatus, fromEvent: boolean) => void,
+): void {
   const root = get("custom-hotkey-controls");
   if (!root) return;
   root.innerHTML = `<div class="custom-shortcut"><h3>Custom shortcut</h3><p id="custom-hotkey-value"></p><div class="row"><button type="button" id="custom-hotkey-record">Record shortcut</button><button type="button" id="custom-hotkey-save" disabled>Use shortcut</button><button type="button" id="custom-hotkey-cancel" hidden>Cancel</button></div><p class="hint">Combine Control, ${isWindows() ? "left Alt or Windows" : "Option/Alt or Command"} with a letter, number, function key or Space.</p><p id="custom-hotkey-status" class="hint" role="status"></p></div>`;
@@ -152,11 +172,12 @@ export function wireCustomHotkey(apply: (mutate: (settings: Settings) => void) =
     if (panel.hasAttribute("hidden") && (capturing || starting)) cancel();
   }).observe(panel, { attributes: true, attributeFilter: ["hidden"] });
   let armedGeneration = 0;
-  const showArmed = (state: { requested: string; armed: string | null }) => {
-    if (capturing || starting || busy || candidate || saved?.hotkey !== "Custom" || !saved.custom_hotkey) return;
-    const key = saved.custom_hotkey;
-    const requested = `Custom:${[key.ctrl && "Ctrl", key.alt && "Alt", key.shift && "Shift", key.meta && "Meta", key.code].filter(Boolean).join("+")}`;
-    if (state.requested !== requested) return;
+  const showArmed = (state: HotkeyStatus, fromEvent: boolean) => {
+    if (!saved || !state?.requested || state.requested !== hotkeyId(saved)) return;
+    const wasInactive = shortcutFailure(saved) !== undefined;
+    installed = state;
+    if (wasInactive || state.requested !== state.armed) onStatus?.(state, fromEvent);
+    if (capturing || starting || busy || candidate || saved.hotkey !== "Custom" || !saved.custom_hotkey) return;
     status(state.requested === state.armed ? "Shortcut active." : isWindows()
       ? "Saved shortcut is not active. Choose another shortcut or restart Keebye."
       : "Saved shortcut is not active. Check Accessibility access and try again.");
@@ -164,12 +185,15 @@ export function wireCustomHotkey(apply: (mutate: (settings: Settings) => void) =
   const refreshArmed = async () => {
     const request = ++armedGeneration;
     try {
-      const state = await invoke<{ requested: string; armed: string | null }>("hotkey_status");
-      if (request === armedGeneration) showArmed(state);
+      const state = await invoke<HotkeyStatus>("hotkey_status");
+      if (request === armedGeneration) showArmed(state, false);
     } catch { /* A save or capture error remains visible; events can recover status. */ }
   };
-  void listen<{ requested: string; armed: string | null }>("hotkey-armed", event => {
-    ++armedGeneration; showArmed(event.payload);
+  checkListener = () => { void refreshArmed(); };
+  window.addEventListener("focus", checkListener);
+  void listen<HotkeyStatus>("hotkey-armed", event => {
+    if (!saved || event.payload?.requested !== hotkeyId(saved)) return;
+    ++armedGeneration; showArmed(event.payload, true);
   }).catch(() => {}).then(() => void refreshArmed());
   controls();
 }

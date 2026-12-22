@@ -1,5 +1,6 @@
 import { createFactory } from "./factory";
-import { formatHotkey, isWindows, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
+import type { HotkeyStatus } from "./hotkey-status";
+import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
 import { createSnippetEditor } from "./voice-snippets";
 import { createTasks } from "./tasks";
@@ -540,33 +541,19 @@ function wireHotkey(): void {
       }
     });
   }
+}
 
-  // Persisting the choice is not the same as arming it: the tap can refuse to
-  // install (Accessibility revoked, tap creation denied). The controller
-  // reports what actually happened so a hopeful "Saved" gets corrected.
-  void listen<{ requested: string; armed: string | null }>(
-    "hotkey-armed",
-    (event) => {
-      const { requested, armed } = event.payload;
-      // Custom identifiers and snapshots belong to the custom shortcut module.
-      // Ignore late preset acknowledgements after another selection.
-      if (requested !== pending.hotkey || requested.startsWith("Custom:") || armed === requested) return;
-      if (isWindows()) {
-        const key = formatHotkey(pending);
-        const previous = armed?.startsWith("Custom:") ? "your custom shortcut"
-          : armed && formatHotkey({ hotkey: armed as Settings["hotkey"] });
-        flash(previous ? `Couldn’t switch to ${key}. Still using ${previous}.`
-          : `Couldn’t activate ${key}. Choose another shortcut and try again.`, true);
-        return;
-      }
-      flash(
-        armed === null
-          ? `Could not arm ${requested} — grant Keebye Accessibility access, then pick it again.`
-          : `Could not switch to ${requested}; still using ${armed}.`,
-        true,
-      );
-    },
-  );
+/** Refresh the shortcut cues only. Keep drafts, focus and edits intact. */
+function showShortcutStatus({ requested, armed }: HotkeyStatus, fromEvent: boolean): void {
+  if (loadFailed) return;
+  renderHomeSettings(pending, false);
+  renderFactory();
+  tasks.renderShortcut();
+  if (!fromEvent || requested !== pending.hotkey || armed === requested) return;
+  const key = formatHotkey(pending);
+  flash(armed ? `Couldn’t switch to ${key}. Still using ${physicalKey(armed)}.`
+    : isWindows() ? `Couldn’t activate ${key}. Choose another shortcut and try again.`
+    : `Couldn’t activate ${key}. Check Accessibility access, then try again.`, true);
 }
 
 // --- Dictionary -----------------------------------------------------------
@@ -1455,7 +1442,7 @@ async function boot(): Promise<void> {
     ["permissions", wirePermissions],
     ["account", wireAccount],
     ["hotkey", wireHotkey],
-    ["custom hotkey", () => wireCustomHotkey(apply)],
+    ["custom hotkey", () => wireCustomHotkey(apply, showShortcutStatus)],
     ["dictionary", wireDictionary],
     ["voice snippets", snippets.wire],
     ["per-app", wirePerApp],
