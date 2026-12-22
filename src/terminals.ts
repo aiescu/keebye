@@ -404,7 +404,7 @@ function openMenu(pane: Pane, anchor: HTMLElement): void {
     remember(READER, reads ? "off" : "on");
     for (const each of panes) each.view.setScreenReader(!reads);
   }, reads), "For all terminals. Makes long output a little slower.");
-  menu.append(items, make("p", "menu-path", terminal.project || "Your home folder"));
+  menu.append(items, make("p", "menu-path", terminal.project || "Your home folder"), make("p", "menu-path", "F6 moves the keyboard out of the terminal."));
   menu.addEventListener("keydown", event => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (!step) return;

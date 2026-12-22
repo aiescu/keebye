@@ -160,6 +160,8 @@ export class TerminalView {
     this.term.attachCustomKeyEventHandler(event => this.passKey(event));
     this.term.onData(data => { if (!this.replaying) options.onInput(data); });
     this.term.open(this.host);
+    // Tab belongs to the program, so the way out has to be said.
+    this.host.querySelector("textarea")?.setAttribute("aria-label", "Terminal. F6 leads out of it.");
     this.watcher = new ResizeObserver(() => {
       clearTimeout(this.settle);
       this.settle = setTimeout(() => requestAnimationFrame(() => this.fit()), SETTLE);

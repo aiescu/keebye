@@ -288,6 +288,7 @@ test("Cmd and Shift with an arrow moves between panes, and F6 leads out of a ter
   expect(document.activeElement).toBe(made[1].area);
   await cmd("ArrowDown", { shiftKey: true });
   expect(document.activeElement).toBe(made[3].area);
+  expect(made[3].area.getAttribute("aria-label")).toBe("Terminal. F6 leads out of it.");
   await press("F6");
   expect(panes()[3].querySelector(".pane-head")!.contains(document.activeElement)).toBe(true);
   await press("F6");

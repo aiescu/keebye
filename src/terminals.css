@@ -253,6 +253,7 @@ button.menu-item { display: flex; align-items: center; justify-content: space-be
 button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 0; background: var(--hover); }
 .menu-item .glyph { width: 16px; height: 16px; color: var(--accent); }
 .menu-path { margin: 5px 0 0; padding: 8px 10px 5px; border-top: 1px solid var(--hairline); color: var(--muted); font-size: 12px; line-height: 1.45; user-select: text; -webkit-user-select: text; }
+.menu-path + .menu-path { margin: 0; padding-top: 0; border: 0; }
 
 .term-notice { position: absolute; bottom: 18px; left: 50%; z-index: 35; display: flex; align-items: center; gap: 10px; width: max-content; max-width: calc(100% - 32px); padding: 8px 8px 8px 16px; border-radius: 12px; background: var(--card); box-shadow: var(--shadow-pop); transform: translateX(-50%); }
 .term-notice p { margin: 0; font-size: 13px; line-height: 1.45; }
