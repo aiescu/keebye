@@ -2037,9 +2037,7 @@ pub async fn verify_speech_model(app: AppHandle, model: String) -> Result<&'stat
         if !state.auth_ok.load(Ordering::Acquire) {
             return Err("Sign in to check model files.".to_owned());
         }
-        if state.admission.state() != "idle" {
-            return Err("Finish dictating before checking model files.".to_owned());
-        }
+        let reservation = maintenance::reserve_verification(&state.admission)?;
         let selected = state.current_settings();
         let caps = capabilities(&app);
         speech_engine(&selected, caps)?;
@@ -2061,10 +2059,11 @@ pub async fn verify_speech_model(app: AppHandle, model: String) -> Result<&'stat
             .map_err(|_| "Could not read the speech model files.")?;
         guard.verified(good);
         if !good {
-            // Prevent new loads first. Wait for any current inference to
-            // finish before releasing the slot for an explicit repair.
+            // A warm-up may still be loading this model. Evict it before
+            // allowing another recording or an explicit repair.
             state.models.discard(kind);
             drop(guard);
+            drop(reservation);
             let _ = app.emit("model-status", model_status());
             return Ok("damaged");
         }

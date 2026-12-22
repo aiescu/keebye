@@ -1,6 +1,7 @@
 //! Explicit speech model checks share the downloader's exclusive slot. File
 //! I/O and engine teardown run off the UI thread, outside the status lock.
 use super::{model_status_for, ModelStatusPayload};
+use keebye_core::admission::{Admission, SettingsReservation};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -44,6 +45,18 @@ impl Drop for Guard<'_> {
     fn drop(&mut self) {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).active = None;
     }
+}
+
+/// Pin the selected speech settings and exclude new recordings until any
+/// suspect resident model has been evicted. Settings changes during initial
+/// loading are allowed for onboarding, but a disk check requires idle.
+pub(super) fn reserve_verification(
+    admission: &Admission,
+) -> Result<SettingsReservation<'_>, &'static str> {
+    admission
+        .reserve_settings()
+        .filter(|_| admission.cycle_idle())
+        .ok_or("Finish dictating before checking model files.")
 }
 
 pub(super) fn claim(
@@ -95,6 +108,33 @@ impl SpeechFiles {
 mod tests {
     use super::*;
     use Operation::{Download, Verify};
+
+    #[test]
+    fn offline_check_excludes_a_new_press_and_releases_after_success_or_damage() {
+        use keebye_core::hotkey::Cmd;
+        let admission = Admission::default();
+        assert!(reserve_verification(&admission).is_err());
+        admission.release();
+        for intact in [true, false] {
+            let files = Mutex::new(SpeechFiles::default());
+            let dir = PathBuf::from("parakeet-v3");
+            let check = reserve_verification(&admission).unwrap();
+            let guard = claim(&files, Verify, dir.clone()).unwrap().unwrap();
+            assert!(!admission.admit(Cmd::StartRecording));
+            assert!(admission.reserve_settings().is_none());
+            guard.verified(intact);
+            assert!(!admission.admit(Cmd::StartRecording));
+            drop(guard);
+            assert_eq!(
+                files.lock().unwrap().status("model", &dir, true).status == "ready",
+                intact
+            );
+            drop(check);
+            assert!(admission.admit(Cmd::StartRecording));
+            assert!(reserve_verification(&admission).is_err());
+            assert!(admission.finished(Cmd::StartRecording, true));
+        }
+    }
 
     #[test]
     fn download_slot_preserves_inflight_destination_and_releases_for_explicit_retry() {
