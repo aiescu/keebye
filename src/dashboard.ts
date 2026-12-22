@@ -9,7 +9,7 @@ import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
 import { historyProblem } from "./history-problem";
 import { copyShortcut, copyText, firstWords } from "./copy";
-import { countUp } from "./motion";
+import { countUp, prefersMotion, TRAVEL } from "./motion";
 import { wireSpotlight } from "./spotlight";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -640,6 +640,8 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     const compact = collapsed || window.innerWidth <= 700;
     // Restore the saved width without first showing the full sidebar.
     document.body.toggleAttribute("data-animate-sidebar", animate);
+    const moving = animate && prefersMotion() ? [...document.querySelectorAll<HTMLElement>('.context-bar, [role="tabpanel"]:not([hidden])')] : [];
+    const before = moving[0]?.getBoundingClientRect().left ?? 0;
     document.body.dataset.collapsed = String(compact);
     toggle.setAttribute("aria-expanded", String(!compact));
     toggle.setAttribute("aria-label", compact ? "Expand sidebar" : "Collapse sidebar");
@@ -648,6 +650,8 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     for (const [button, name, text] of railTexts) button.dataset.hover = compact ? `${name}. ${text}` : text;
     const selected = tabs.find(tab => tab.getAttribute("aria-selected") === "true");
     if (selected) moveIndicator(selected);
+    const way = before - (moving[0]?.getBoundingClientRect().left ?? 0);
+    if (way) for (const part of moving) part.animate([{ transform: `translateX(${way}px)` }, { transform: "none" }], TRAVEL);
   };
   renderCollapse();
   window.addEventListener("resize", () => renderCollapse());

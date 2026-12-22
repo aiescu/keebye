@@ -9,6 +9,11 @@ export function prefersMotion(): boolean {
   catch { return false; }
 }
 
+/** `--t-3` and `--ease-move` of theme.css, for what a script moves. */
+export const TRAVEL: KeyframeAnimationOptions = { duration: 220, easing: "cubic-bezier(.25, .46, .2, 1)" };
+/** `--t-2` and `--ease-out`. */
+export const APPEAR: KeyframeAnimationOptions = { duration: 160, easing: "cubic-bezier(.22, 1, .36, 1)" };
+
 /**
  * Wrap each word of a heading in `<span class="w" style="--i:n">` so CSS can
  * raise them in one after another. Text, `<em>` accents and the accessible

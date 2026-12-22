@@ -19,7 +19,10 @@ body:not([data-maximized="true"]) :is(.correction-backdrop, .modal-backdrop) { b
 #dictation-check { border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); }
 #dictation-check::backdrop { background: #02091e7a; backdrop-filter: none; }
 .page { --toolbar: 56px; --gutter: 24px; flex: 1; min-height: 0; display: grid; grid-template-columns: 210px minmax(0, 1fr); grid-template-rows: var(--toolbar) minmax(0, 1fr); }
-body[data-animate-sidebar] .page { transition: grid-template-columns .24s var(--ease-out); }
+/* The sidebar changes its width once, and the page slides over the rest of the way (dashboard.ts renderCollapse).
+   What it has not covered yet still looks like the sidebar. */
+.page { background: linear-gradient(to right, var(--window) 209px, var(--hairline) 0 210px, transparent 0); }
+.context-bar, [role="tabpanel"] { background: var(--bg); }
 
 /* --- Sidebar ---------------------------------------------------------------- */
 .sidebar { grid-row: 1 / -1; display: flex; flex-direction: column; min-height: 0; padding: 0 10px 10px; background: var(--window); box-shadow: inset -1px 0 var(--edge); overflow-y: auto; overflow-x: hidden; }
