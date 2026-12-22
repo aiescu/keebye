@@ -15,7 +15,8 @@ const unavailable: Record<string, string> = {
   signed_out: "Sign in before trying your shortcut.",
   disabled: "Resume dictation from Home first.",
   permissions: "Check microphone and Accessibility permissions.",
-  insertion: "macOS blocked insertion. Review Accessibility in Account.",
+  shortcut: "The shortcut listener is off. Check permissions or retry in Settings.",
+  insertion: "macOS blocked insertion. Review permissions.",
   busy: "Wait for the current dictation to finish.",
   secure_input: secureHint,
 };
@@ -41,9 +42,17 @@ export function wireDictationCheck(settings: () => Settings): void {
   let timer = 0;
   let testing: "paste" | "type" | null = null;
   let recording = false;
+  let injecting = false;
   let inserted = false;
   let copied = false;
-  let blocked: "secure_input" | "insertion" | undefined;
+  let blocked: "secure_input" | "insertion" | "shortcut" | undefined;
+  let help = "";
+  let historyNote = "";
+
+  function samplesBlocked() {
+    // A listener failure should still let the user test paste separately.
+    return blocked === "secure_input" || blocked === "insertion";
+  }
 
   function show(message: string, state = "idle") {
     result.textContent = message;
@@ -54,12 +63,16 @@ export function wireDictationCheck(settings: () => Settings): void {
     const busy = testing !== null || recording;
     for (const button of buttons) button.disabled = busy;
     clear.disabled = busy || !field.value;
-    paste.disabled = type.disabled = busy || !!blocked || (!!field.value && field.value !== sample);
+    paste.disabled = type.disabled = busy || samplesBlocked() || (!!field.value && field.value !== sample);
+    const hint = blocked === "insertion"
+      ? "Permissions → Request typing access. Until then, paste copied text with ⌘V."
+      : blocked === "secure_input" ? "Dictation and sample tests pause to protect password fields." : help;
+    el("check-help").textContent = hint + historyNote;
   }
   function reset() {
     ++revision;
     clearTimeout(timer);
-    recording = inserted = false;
+    recording = injecting = inserted = false;
     copied = false;
     testing = null;
     field.value = "";
@@ -77,17 +90,17 @@ export function wireDictationCheck(settings: () => Settings): void {
   }
   function open() {
     blocked = undefined;
-    reset();
     const s = settings();
-    const id = revision;
     el("check-key").textContent = formatHotkey(s);
     el("check-guide").textContent = s.dictation_mode === "tap"
       ? "Tap once, say a few words, then tap again."
       : "Hold the key while you speak, then release it.";
-    const help = !windows && s.hotkey === "Fn"
+    help = !windows && s.hotkey === "Fn"
       ? "If Globe opens the emoji picker, try Right ⌘ or change the Globe key action in Mac Keyboard settings."
       : "If the key doesn’t respond, check permissions or choose another shortcut.";
-    el("check-help").textContent = help + (s.history_enabled ? " Voice tests follow your history settings." : "");
+    historyNote = s.history_enabled ? " Voice tests follow your history settings." : "";
+    reset();
+    const id = revision;
     panel.showModal();
     field.focus();
     void Promise.all([
@@ -97,7 +110,7 @@ export function wireDictationCheck(settings: () => Settings): void {
     ]).then(([key, status, scope]) => {
       if (!panel.open || id !== revision) return;
       if (!status.available) {
-        if (status.reason === "secure_input" || status.reason === "insertion") blocked = status.reason;
+        if (status.reason === "secure_input" || status.reason === "insertion" || status.reason === "shortcut") blocked = status.reason;
         finish(unavailable[status.reason] ?? "Choose a working shortcut in Settings.");
       } else if (!hotkeyActive(s, key)) {
         show("The selected shortcut isn’t active. Choose another key.", "warning");
@@ -105,7 +118,8 @@ export function wireDictationCheck(settings: () => Settings): void {
         blocked = "insertion";
         finish(unavailable.insertion);
       } else if (scope === "selected") {
-        el("check-help").textContent = "Keebye can type in selected apps. Check Accessibility for the app you want to use.";
+        help = "Keebye can type in selected apps. Check Accessibility for the app you want to use.";
+        controls();
       }
     }).catch(() => {
       if (panel.open && revision === id) show("Couldn’t check your shortcut. Reopen this test.", "warning");
@@ -124,7 +138,7 @@ export function wireDictationCheck(settings: () => Settings): void {
   });
 
   async function check(typing: boolean) {
-    if (!panel.open || windows || testing || recording || blocked || (field.value && field.value !== sample)) return;
+    if (!panel.open || windows || testing || recording || samplesBlocked() || (field.value && field.value !== sample)) return;
     const id = ++revision;
     testing = typing ? "type" : "paste";
     field.value = "";
@@ -143,13 +157,16 @@ export function wireDictationCheck(settings: () => Settings): void {
   }
   paste.addEventListener("click", () => void check(false));
   type.addEventListener("click", () => void check(true));
-  field.addEventListener("input", () => {
+  field.addEventListener("input", event => {
     if (!panel.open) return;
     if (testing && field.value === sample) {
       finish(testing === "paste" ? "Paste worked in Keebye." : "Typing worked in Keebye.", "success");
       field.select();
-    } else if (recording && field.value.trim()) {
+    } else if (recording && injecting && field.value.trim()) {
       inserted = true;
+    } else if (copied && event instanceof InputEvent && event.inputType === "insertFromPaste" && field.value) {
+      copied = false;
+      show("Manual paste detected. Check permissions for automatic insertion.");
     } else if (!testing && !recording && !blocked) {
       ++revision;
       show(field.value ? "Clear the field to try a sample." : "Waiting for your shortcut");
@@ -161,12 +178,13 @@ export function wireDictationCheck(settings: () => Settings): void {
   // or redirects a user's dictation from another application.
   void listen<{ available: boolean; reason: string }>("dictation-availability", ({ payload }) => {
     if (!panel.open) return;
-    if (payload.reason === "secure_input" || payload.reason === "insertion") blocked = payload.reason;
+    if (payload.reason === "secure_input" || payload.reason === "insertion" || payload.reason === "shortcut") blocked = payload.reason;
     else if (!blocked || payload.reason === "busy") return;
     else blocked = undefined;
-    // The idle status can arrive just after the clipboard fallback. Keep
-    // the manual paste instruction until access changes or the user retries.
-    if (copied && blocked === "insertion") { controls(); return; }
+    // Availability and insertion events can arrive in either order. Keep
+    // observing the current dictation until its actual result arrives.
+    if ((recording || copied) && blocked === "insertion") { controls(); return; }
+    if (testing && !samplesBlocked()) { controls(); return; }
     copied = false;
     if (!payload.available) finish(unavailable[payload.reason] ?? "Check your shortcut in Settings.");
     else finish(field.value ? "Clear the field to try a sample." : "Waiting for your shortcut", "idle");
@@ -179,11 +197,14 @@ export function wireDictationCheck(settings: () => Settings): void {
       ++revision;
       recording = true;
       copied = false;
+      injecting = false;
       inserted = false;
       controls();
     }
     if (!recording) return;
     clearTimeout(timer);
+    // An edit while speaking is not evidence that the transcript arrived.
+    if (phase === "injecting") injecting = true;
     if (phases[phase]) {
       show(phases[phase], "active");
       timer = window.setTimeout(() => finish("The test timed out. Check your shortcut."), phase === "recording" ? 305000 : 30000);

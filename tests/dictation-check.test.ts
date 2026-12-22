@@ -117,6 +117,49 @@ test("the keyboard can be active while macOS blocks insertion", async () => {
   await vi.advanceTimersByTimeAsync(0);
   expect(el("check-result").textContent).toMatch(/insertion.*(permissions|accessibility)/i);
   expect(el("check-result").textContent).not.toContain("Choose");
+  expect(el("check-help").textContent).toContain("Request typing access");
+  expect(el("check-help").textContent).not.toContain("another shortcut");
+  events["dictation-availability"]({ payload: { available: true, reason: "ready" } });
+  expect(el("check-result").textContent).toBe("Waiting for your shortcut");
+  expect(el("check-help").textContent).not.toContain("Request typing access");
+});
+
+test("editing the field before insertion cannot make a failed dictation look successful", async () => {
+  el("home-test").click();
+  phase("recording");
+  insert("I typed this");
+  phase("transcribing");
+  phase("injecting");
+  phase("idle");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(state()).toBe("warning");
+  expect(field.value).toBe("I typed this");
+});
+
+test("the permission update may arrive before the clipboard fallback", async () => {
+  el("home-test").click();
+  await vi.advanceTimersByTimeAsync(0);
+  phase("recording");
+  phase("transcribing");
+  phase("injecting");
+  events["dictation-availability"]({ payload: { available: false, reason: "insertion" } });
+  events["inject-fallback"]({ payload: null });
+  phase("idle");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(el("check-result").textContent).toMatch(/clipboard.*⌘V/i);
+  expect(el("check-paste").hasAttribute("disabled")).toBe(true);
+  field.value = "My copied sentence";
+  field.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste" }));
+  expect(el("check-result").textContent).toMatch(/manual paste/i);
+  expect(state()).not.toBe("success");
+});
+
+test("a shortcut recovery on the open test page replaces the stale warning", async () => {
+  ipc.invoke.mockResolvedValueOnce({ requested: "Fn", armed: null })
+    .mockResolvedValueOnce({ available: false, reason: "shortcut" });
+  el("home-test").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(el("check-result").textContent).toMatch(/shortcut/i);
   events["dictation-availability"]({ payload: { available: true, reason: "ready" } });
   expect(el("check-result").textContent).toBe("Waiting for your shortcut");
 });
