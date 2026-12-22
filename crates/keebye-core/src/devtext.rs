@@ -731,6 +731,35 @@ fn word_ends(rest: &[String]) -> bool {
     }
 }
 
+/// Commands followed by a path. Later in a line any other word before a slash
+/// can be a folder: "and and scripts slash run dot sh".
+const PATH_COMMANDS: &[&str] = &[
+    "bash", "cat", "cd", "cp", "du", "find", "grep", "head", "jq", "less", "ln", "ls", "mkdir",
+    "mv", "nano", "open", "rm", "rmdir", "sh", "source", "tail", "tee", "touch", "vi", "vim",
+];
+
+/// Whether a path said after the words of `command` is an argument of its
+/// own, as in "cat slash etc" and "ls dash la dot git". Otherwise it goes on
+/// with the last word. `first` is a command that starts the line.
+fn starts_argument(command: &[String], first: bool) -> bool {
+    let option = |t: &String| t.starts_with('-') && !t.contains(['=', '/']);
+    match command {
+        [] => true,
+        [name] if name.contains('/') || name.ends_with('~') || name == ".." => false,
+        [name] => first || PATH_COMMANDS.contains(&name.as_str()),
+        [.., last] if option(last) => true,
+        [name, sub] if name == "git" => GIT_SUBCOMMANDS.contains(&sub.as_str()),
+        // A mode or an owner comes before the path, and so does a line count.
+        [name, options @ .., _] if matches!(name.as_str(), "chmod" | "chown") => {
+            options.iter().all(option)
+        }
+        [name, .., lines, count] if matches!(name.as_str(), "head" | "tail") => {
+            option(lines) && number(count).is_some()
+        }
+        _ => false,
+    }
+}
+
 /// Turn a spoken command into the command.
 ///
 /// "git push dash dash force dash with dash lease" becomes
@@ -760,6 +789,8 @@ pub fn spoken_shell(text: &str) -> String {
 
     let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let mut out: Vec<String> = Vec::new();
+    // Where the current command starts in `out`, after "sudo".
+    let mut command = 0;
     // The next word is glued onto the last token instead of starting a new one.
     let mut glue_next = false;
     let mut in_quote = false;
@@ -771,10 +802,13 @@ pub fn spoken_shell(text: &str) -> String {
 
         // A new command starts at the beginning, after a separator, and after
         // a sentence the model ended.
-        let starts_command = out
+        let after_operator = out
             .last()
-            .is_none_or(|t| matches!(t.as_str(), "&&" | "|" | ";"))
-            || (i > 0 && closes[i - 1]);
+            .is_none_or(|t| matches!(t.as_str(), "&&" | "|" | ";"));
+        if after_operator {
+            command = out.len();
+        }
+        let starts_command = after_operator || (i > 0 && closes[i - 1]);
 
         let (original, literal) = raw[i];
         let (symbol, used, glue): (String, usize, Glue) = if literal || (in_quote && w != "unquote")
@@ -827,14 +861,13 @@ pub fn spoken_shell(text: &str) -> String {
         } else if w == "dollar" {
             ("$".into(), 1, Glue::Next)
         } else if w == "slash" {
-            let after_path = out.last().is_some_and(|t| t != "|" && t != "&&");
             (
                 "/".into(),
                 1,
-                if after_path && out.len() > 1 || out.last().is_some_and(|t| t.ends_with('~')) {
-                    Glue::Both
-                } else {
+                if starts_argument(&out[command..], command == 0) {
                     Glue::Next
+                } else {
+                    Glue::Both
                 },
             )
         } else if w == "underscore" || w == "equals" || w == "colon" {
@@ -847,9 +880,14 @@ pub fn spoken_shell(text: &str) -> String {
         } else if w == "dot" {
             // "out dot txt" is one name; "find dot git" is a command and a
             // dotfile; "find dot dash name" and "add dot and and" are the
-            // current directory.
+            // current directory. "tls 1 dot 2" and "sed dash i dot bak" go on
+            // with an option.
             let has_next = !word_ends(&lower[i + 1..]);
-            let in_name = out.len() > 1 || out.last().is_some_and(|t| t.contains('/'));
+            let last = out.last().map_or("", String::as_str);
+            let decimal = last.ends_with(|c: char| c.is_ascii_digit())
+                && next.as_deref().is_some_and(|n| number(n).is_some());
+            let in_name =
+                decimal || last == "-i" || !starts_argument(&out[command..], command == 0);
             (
                 ".".into(),
                 1,
@@ -886,6 +924,10 @@ pub fn spoken_shell(text: &str) -> String {
                     None => words[i].clone(),
                 }
             } else if starts_command && !glue_next {
+                // After an option a full stop is only a pause: "Rm dash rf. App".
+                if !out.last().is_some_and(|t| t.starts_with('-')) {
+                    command = out.len() + usize::from(w == "sudo");
+                }
                 if words[i].contains('/') {
                     words[i].clone()
                 } else {
@@ -1361,6 +1403,57 @@ mod tests {
             // The same words can still be the rest of a name.
             ("cat style dot less", "cat style.less"),
             ("rm star dot log and and ls", "rm *.log && ls"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn a_path_after_an_option_or_a_command_is_its_own_argument() {
+        for (spoken, command) in [
+            ("ls dash la slash etc", "ls -la /etc"),
+            ("rm dash rf slash tmp slash build", "rm -rf /tmp/build"),
+            (
+                "tail dash f slash var slash log slash system dot log",
+                "tail -f /var/log/system.log",
+            ),
+            (
+                "tail dash n 50 slash var slash log slash syslog",
+                "tail -n 50 /var/log/syslog",
+            ),
+            ("sudo cat slash etc slash hosts", "sudo cat /etc/hosts"),
+            (
+                "npm test pipe tee slash tmp slash log",
+                "npm test | tee /tmp/log",
+            ),
+            (
+                "cd app and and cat slash etc slash hosts",
+                "cd app && cat /etc/hosts",
+            ),
+            (
+                "sudo chmod 755 slash usr slash local slash bin",
+                "sudo chmod 755 /usr/local/bin",
+            ),
+            ("ls dash la dot git", "ls -la .git"),
+            ("rm dash rf dot next", "rm -rf .next"),
+            ("git add dot env dot example", "git add .env.example"),
+            ("sudo nano dot env", "sudo nano .env"),
+            // What goes on with the word before it still does.
+            ("rm dash rf 2024 slash 12", "rm -rf 2024/12"),
+            ("mkdir dash p src slash new", "mkdir -p src/new"),
+            (
+                "configure dash dash prefix equals slash usr slash local",
+                "configure --prefix=/usr/local",
+            ),
+            (
+                "npm test and and scripts slash run dot sh",
+                "npm test && scripts/run.sh",
+            ),
+            ("dot slash scripts slash run dot sh", "./scripts/run.sh"),
+            ("echo dash 1 dot 5", "echo -1.5"),
+            ("curl dash dash tlsv1 dot 2 url", "curl --tlsv1.2 url"),
+            ("sed dash i dot bak notes", "sed -i.bak notes"),
+            ("Ls dash l src. Slash app", "ls -l src/app"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
