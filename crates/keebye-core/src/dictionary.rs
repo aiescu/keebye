@@ -221,7 +221,7 @@ fn words(text: &str) -> Vec<Word> {
 }
 
 struct Rule<'a> {
-    rest: Vec<String>,
+    rest: Vec<&'a str>,
     write: &'a str,
 }
 
@@ -283,26 +283,60 @@ fn for_each_match<'a>(
     entries: impl IntoIterator<Item = &'a (String, String)>,
     mut visit: impl FnMut(Range<usize>, &str),
 ) {
-    let mut index: HashMap<String, Vec<Rule>> = HashMap::new();
-    for (heard, write) in entries {
-        let mut parts = heard.split_whitespace().map(key);
-        if let Some(first) = parts.next() {
-            index.entry(first).or_default().push(Rule {
-                rest: parts.collect(),
-                write,
-            });
+    let literals = Protected::literals(text);
+    let mut tokens = words(text);
+    tokens.retain(|word| !literals.contains(word.span.start));
+    if tokens.is_empty() {
+        return;
+    }
+
+    // Index the short utterance. A saved phrase can only match if all
+    // its words occur here. Reuse a single buffer for ASCII lookups.
+    let mut index: HashMap<&str, Vec<Rule>> = tokens
+        .iter()
+        .map(|w| (w.key.as_str(), Vec::new()))
+        .collect();
+    let ascii_only = tokens.iter().all(|w| w.key.is_ascii());
+    let mut scratch = String::new();
+    let mut rest = Vec::new();
+    'entries: for (heard, write) in entries {
+        let mut candidate = |word: &str| {
+            if word.is_ascii() {
+                scratch.clear();
+                scratch.push_str(word);
+                scratch.make_ascii_lowercase();
+            } else if ascii_only && word.chars().any(combining_mark) {
+                // A decomposed accent cannot disappear under NFC. Other
+                // non-ASCII symbols, such as curly apostrophes, can match.
+                return None;
+            } else {
+                scratch = key(word);
+            }
+            index.get_key_value(scratch.as_str()).map(|(&w, _)| w)
+        };
+        let mut parts = heard.split_whitespace();
+        let Some(first) = parts.next().and_then(&mut candidate) else {
+            continue;
+        };
+        rest.clear();
+        for word in parts {
+            let Some(found) = candidate(word) else {
+                continue 'entries;
+            };
+            rest.push(found);
         }
+        index.entry(first).or_default().push(Rule {
+            rest: std::mem::take(&mut rest),
+            write,
+        });
     }
     for rules in index.values_mut() {
         rules.sort_by_key(|r| std::cmp::Reverse(r.rest.len()));
     }
 
-    let literals = Protected::literals(text);
-    let mut tokens = words(text);
-    tokens.retain(|word| !literals.contains(word.span.start));
     let mut i = 0;
     while let Some(word) = tokens.get(i) {
-        let found = index.get(&word.key).and_then(|rules| {
+        let found = index.get(word.key.as_str()).and_then(|rules| {
             rules.iter().find(|r| {
                 r.rest.iter().enumerate().all(|(j, expected)| {
                     let Some(next) = tokens.get(i + j + 1) else {
@@ -413,6 +447,32 @@ mod tests {
     fn no_substring_match() {
         let entries = [e("geek bye", "GeekBye")];
         assert_eq!(apply("geekbyeish vibes", &entries), "geekbyeish vibes");
+    }
+
+    #[test]
+    fn large_dictionaries_keep_order_and_require_contiguous_terms() {
+        let mut entries: Vec<_> = (0..2_000)
+            .map(|i| e(&format!("please build project{i}"), "different"))
+            .collect();
+        entries.extend([
+            e("please build", "short"),
+            e("Please build now", "first"),
+            e("PLEASE BUILD NOW", "second"),
+            e("don’t build", "skip"),
+            e("Cafe\u{301}", "espresso"),
+            e("do not", "never"),
+        ]);
+        assert_eq!(
+            apply(
+                "Please build now, don't build. Please build. Do, not cafe.",
+                &entries
+            ),
+            "first, skip. short. Do, not cafe."
+        );
+        assert_eq!(
+            apply("Please build project1999. Café? `do not`.", &entries),
+            "different. espresso? `do not`."
+        );
     }
 
     #[test]
