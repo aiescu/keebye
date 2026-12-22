@@ -155,6 +155,10 @@ pub struct ModelStatusPayload {
     pct: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    /// Setup can only offer Download when a local model is missing. Account
+    /// or language errors need a different action, regardless of UI copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
 }
 
 impl ModelStatusPayload {
@@ -163,6 +167,7 @@ impl ModelStatusPayload {
             model,
             status: "ready",
             pct: None,
+            reason: None,
             message: None,
         }
     }
@@ -172,6 +177,7 @@ impl ModelStatusPayload {
             model,
             status: "downloading",
             pct: None,
+            reason: None,
             message: None,
         }
     }
@@ -181,6 +187,7 @@ impl ModelStatusPayload {
             model,
             status: "error",
             pct: None,
+            reason: None,
             message: Some(message.to_string()),
         }
     }
@@ -2085,10 +2092,13 @@ fn effective_status_with(
 ) -> ModelStatusPayload {
     match speech_engine(settings, caps) {
         Ok(kind) => query(kind),
-        Err(message) => ModelStatusPayload::error(
-            model_name(SttEngineKind::parse(&settings.stt_engine)),
-            message,
-        ),
+        Err(message) => ModelStatusPayload {
+            reason: Some("configuration"),
+            ..ModelStatusPayload::error(
+                model_name(SttEngineKind::parse(&settings.stt_engine)),
+                message,
+            )
+        },
     }
 }
 
@@ -2135,7 +2145,13 @@ fn model_status_for(model: &'static str, present: bool, downloading: bool) -> Mo
     } else if downloading {
         ModelStatusPayload::downloading(model)
     } else {
-        ModelStatusPayload::error(model, "Selected speech model is not downloaded. Open Settings and click Download to start or retry.")
+        ModelStatusPayload {
+            reason: Some("missing"),
+            ..ModelStatusPayload::error(
+                model,
+                "Selected speech model is not downloaded. Open Settings and click Download to start or retry.",
+            )
+        }
     }
 }
 
@@ -3226,6 +3242,10 @@ mod premerge_state_tests {
         });
         assert_eq!(result.model, "canary");
         assert_eq!(result.status, "error");
+        assert_eq!(
+            serde_json::to_value(&result).unwrap()["reason"],
+            "configuration"
+        );
         assert!(result.message.unwrap().contains("translation"));
         let mut unchanged = selected.clone();
         unchanged.history_enabled = !selected.history_enabled;
@@ -3900,6 +3920,7 @@ mod premerge_state_tests {
     fn absent_idle_model_reports_actionable_error_not_download_progress() {
         let status = model_status_for("parakeet_int8", false, false);
         assert_eq!(status.status, "error");
+        assert_eq!(serde_json::to_value(&status).unwrap()["reason"], "missing");
         assert!(status.message.unwrap().contains("Download"));
         assert_eq!(status.pct, None);
     }
