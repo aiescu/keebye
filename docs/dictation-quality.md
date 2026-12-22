@@ -336,9 +336,13 @@ We also checked the first eight distinct development prompts with an English
 alignment in each of 25 [FLEURS](https://huggingface.co/datasets/google/fleurs)
 languages. The sample overlaps the Romanian set above. All four models
 returned text for each of the 200 dictations. On 192 non-English translation
-attempts, Canary returned 191 texts and Canary December returned 192. The
-blank was the same Romanian recording. Both exports gave the same text on
-each of 49 repeat checks with a regional tag and its primary language code.
+attempts, each version delivered 191 translations. The original model left
+the same Romanian recording blank. The December model started repeating
+a fragment on one Greek recording. The client rejected the unfinished
+translation. Counting both missing answers as empty predictions gave
+25.21 BLEU and 53.53 chrF++ for the original, compared with 25.83 BLEU
+and 53.99 chrF++ for December. Both exports gave the same text on each
+of 49 repeat checks with a regional tag and its primary language code.
 
 | Raw dictation | Word edits over 3,989 reference words |
 | --- | ---: |
