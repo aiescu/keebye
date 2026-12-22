@@ -430,7 +430,7 @@ async function refreshHistory(): Promise<void> {
         if (!app.querySelector("img")) app.dataset.initial = Array.from(name)[0].toLocaleUpperCase();
         row.append(app);
       }
-      const text = document.createElement("p"); text.className = "recent-text"; text.textContent = item.text;
+      const text = document.createElement("p"); text.className = "recent-text"; text.dir = "auto"; text.textContent = item.text;
       const actions = document.createElement("div"); actions.className = "recent-actions";
       if (item.translated || !item.text.startsWith("[command] ")) actions.append(correctionButton(item.text, item.translated));
       actions.append(copyButton(item.text));

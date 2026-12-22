@@ -162,6 +162,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       const text = document.createElement("textarea");
       text.id = title.htmlFor;
       text.rows = 3;
+      text.dir = "auto";
       // Existing elements keep their own edits and caret across refreshes.
       text.value = draft.text;
       const row = document.createElement("div");

@@ -82,3 +82,9 @@ test("a Windows contrast theme keeps the icons, the switches and what is chosen"
     expect(rule(contrast(file), ":focus-visible"), file).toContain("double Highlight");
   }
 });
+test("dictated Arabic and Hebrew start at the right on a Mac too", () => {
+  // WebKit pins the text in a list item to the side its list starts on.
+  for (const [file, name] of [["settings.css", ".recent-text { grid-column"], ["history.css", ".text { grid-area: 1"]]) expect(rule(read(file), name)).toContain("text-align: start");
+  // On Home the buttons lie over the end of the first line, never over its beginning.
+  expect(rule(read("settings.css"), ".recent-text:dir(rtl)")).toContain("right: auto");
+});

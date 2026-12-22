@@ -635,6 +635,8 @@ test('a dictation in History reads like one on Home, with all of its words and i
   expect(Array.from(rows[0].children, part => part.className || part.localName)).toEqual(['time', 'app', 'text', 'badge', 'actions']);
   expect(Array.from(rows[0].querySelectorAll('.actions button'), button => button.className)).toEqual(['correct', 'copy', 'danger']);
   expect(rows[0].querySelector('.text')!.textContent).toBe(long);
+  // Arabic and Hebrew begin at the right, and their punctuation follows them.
+  expect(rows.map(row => row.querySelector<HTMLElement>('.text')!.dir)).toEqual(['auto', 'auto', 'auto']);
   expect(rows[0].querySelector('.danger')!.textContent).toBe('Delete');
   // Only the icon or the first letter is drawn. The name is the tooltip and what a screen reader says.
   const app = (row: HTMLElement) => row.querySelector<HTMLElement>('.app');

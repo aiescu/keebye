@@ -765,6 +765,7 @@ function renderDictionary(): void {
     fromTd.textContent = from;
     const toTd = document.createElement("td");
     toTd.textContent = to;
+    fromTd.dir = toTd.dir = "auto";
     const rmTd = document.createElement("td");
     const edit = document.createElement("button");
     edit.type = "button";

@@ -832,6 +832,16 @@ test("a free account can draft for either desktop app without a coding runtime o
   expect(el("desktop-prompt").value).toBe("");
 });
 
+test("the person's own words run in their own direction on Home, in the dictionary and in an unsent draft", async () => {
+  Object.assign(backend, { factory_destination: "chatgpt", dictionary: [["שלום!", "שלום, עולם!"]] });
+  replies.history_list = () => [{ id: 1, text: "שלום מאיה, אפשר להיפגש מחר?", created_at: Date.now(), target_bundle: null }];
+  replies.factory_drafts = () => [{ id: "draft1", destination: "chatgpt", reason: "ChatGPT was not open.", text: "תסכם את זה." }];
+  await boot();
+  events["factory-draft-ready"]({ payload: null }); await settle();
+  const words = [...document.querySelectorAll<HTMLElement>("#home-recent .recent-text, #dict-body td:not(:last-child), #draft-text-draft1")];
+  expect(words.map(part => [part.localName, part.dir])).toEqual([["p", "auto"], ["textarea", "auto"], ["td", "auto"], ["td", "auto"]]);
+});
+
 test("recovery fetches drafts only from the dashboard command and retries edited text once", async () => {
   Object.assign(backend, {factory_destination:"chatgpt"});
   await boot();

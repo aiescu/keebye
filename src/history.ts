@@ -128,6 +128,7 @@ function createRow(d: Dictation, at: string, canEdit: boolean): HTMLLIElement {
 
   const body = document.createElement("p");
   body.className = "text";
+  body.dir = "auto";
   body.textContent = d.text;
   const badge = document.createElement("span");
   badge.className = "badge";

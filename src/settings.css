@@ -254,10 +254,14 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .recent-app { display: flex; gap: 4px; width: 20px; height: 20px; border-radius: 5px; overflow: hidden; }
 .recent-app > .app-icon, .recent-app[data-initial]::before { flex: none; width: 20px; height: 20px; margin: 0; }
 .recent-app[data-initial]::before { content: attr(data-initial); display: grid; place-items: center; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 650; }
-.recent-text { grid-column: 3; max-width: 78ch; margin: 0; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.recent-text { grid-column: 3; max-width: 78ch; margin: 0; text-align: start; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 /* The actions wait for the pointer or the keyboard and fade out the words under them. */
 .recent-actions { position: absolute; top: 7px; right: 10px; display: flex; align-items: center; gap: 2px; padding-left: 28px; background: linear-gradient(90deg, transparent, var(--row) 26px); opacity: 0; transition: opacity .12s; }
 .recent-card:is(:hover, :has(:focus-visible, [data-copied])) .recent-actions { opacity: 1; }
+/* Arabic and Hebrew begin at the right, so there the actions fade out the other end. */
+@media (hover: hover) {
+  .recent-card:has(.recent-text:dir(rtl)) .recent-actions { grid-column: 3; left: -10px; right: auto; padding: 0 28px 0 0; background: linear-gradient(-90deg, transparent, var(--row) 26px); }
+}
 .recent-actions button { min-height: 28px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); }
 .recent-actions button:hover { background: var(--hover); color: var(--ink); }
 .recent-actions .correct { padding: 2px 10px; font-size: 12.5px; }
@@ -451,7 +455,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 #dict-table:has(#dict-head[hidden]) { display: none; }
 th { text-align: left; color: var(--faint); font-size: 12px; font-weight: 500; padding: 8px 16px 6px; }
-td { padding: 10px 16px; border-top: 1px solid var(--hairline); overflow-wrap: anywhere; font-size: 13.5px; }
+td { padding: 10px 16px; text-align: left; border-top: 1px solid var(--hairline); overflow-wrap: anywhere; font-size: 13.5px; }
 th:last-child, td:last-child { width: 155px; text-align: right; }
 #dict-body button + button { margin-left: 5px; }
 @media (max-width: 580px) {
