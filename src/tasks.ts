@@ -170,6 +170,15 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", tex
   return node;
 }
 
+/** A paragraph by an agent or the user. Hebrew or Arabic starts at the right. */
+function prose(className: string, text: string): HTMLParagraphElement {
+  const node = make("p", className, text);
+  node.dir = "auto";
+  // A browser pins the text in a list item to the side its list starts on.
+  node.style.textAlign = "start";
+  return node;
+}
+
 export function createTasks(apply: Apply) {
   const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const go = (tab: string) => { const button = el<HTMLButtonElement>(`tab-${tab}`); button?.click(); };
@@ -915,8 +924,8 @@ export function createTasks(apply: Apply) {
       }
       case "say": case "plan": case "error": {
         const box = make("div", `act act-${line.kind}`);
-        box.append(make("p", "act-text", line.title));
-        if (detail) box.append(make("p", "act-detail", detail));
+        box.append(prose("act-text", line.title));
+        if (detail) box.append(prose("act-detail", detail));
         feed.lastRun = null;
         return box;
       }
@@ -1075,7 +1084,7 @@ export function createTasks(apply: Apply) {
     const control = <T extends HTMLElement>(node: T, role: string): T => { node.dataset.role = role; node.dataset.job = job.id; return node; };
     // The agent's words, whole. Long ones scroll in a box the keyboard can reach.
     const message = (name: string, text: string, className = ""): HTMLElement => {
-      const node = make("p", className, text);
+      const node = prose(className, text);
       if (isLong(text)) {
         control(node, "message").classList.add("task-row-long");
         node.tabIndex = 0;
@@ -1087,7 +1096,7 @@ export function createTasks(apply: Apply) {
 
     const head = make("div", "task-row-head");
     const copy = make("div", "task-row-copy");
-    copy.append(make("p", "task-row-title", job.task));
+    copy.append(prose("task-row-title", job.task));
     const meta = make("p", "task-row-meta");
     const time = make("time", "", relativeTime(job.updated_at));
     time.dateTime = job.updated_at;
@@ -1120,6 +1129,7 @@ export function createTasks(apply: Apply) {
       if (job.question) box.append(message("Question", job.question));
       const field = control(make("input"), "answer");
       field.value = answers.get(job.id) ?? "";
+      field.dir = "auto";
       field.placeholder = "Type or say your answer";
       field.setAttribute("aria-label", job.question && !isLong(job.question) ? `Answer: ${job.question}` : "Your answer");
       field.disabled = busy;

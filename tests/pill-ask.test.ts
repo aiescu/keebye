@@ -72,6 +72,13 @@ test('the question is shown as plain text, never parsed as markup', async () => 
   expect((window as unknown as { pwned?: number }).pwned).toBeUndefined();
 });
 
+test('a question takes its direction from its own text, as the live preview does', async () => {
+  await boot();
+  await changeQuestion('האם למחוק את הטבלה users?');
+  expect(shown().dir).toBe('auto');
+  expect(document.querySelector<HTMLElement>('.preview')!.dir).toBe('auto');
+});
+
 test('a question longer than 500 characters is cut', async () => {
   await boot();
   await changeQuestion('x'.repeat(900));

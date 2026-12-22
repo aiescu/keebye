@@ -836,6 +836,20 @@ test("task text is shown as text, never as markup", async () => {
   expect(el("tasks-list").querySelector("img, b")).toBeNull(); expect(row("x").textContent).toContain("<img");
 });
 
+test("a task, the agent's words and your answer take their direction from their own text", async () => {
+  replies.tasks_activity = () => ({ lines: [line(0, "say", "בודק את הטבלה"), line(1, "plan", "תוכנית", "למחוק את users")], next: 2, running: true });
+  await openTasks([
+    job("asks", "needs_you", { task: "נקה את הטבלאות", question: "האם למחוק את הטבלה users?" }),
+    job("done", "done", { summary: "הטבלה users נמחקה." }), job("run", "running"),
+  ]);
+  // The direction alone would turn the lines, but leave them at the left of the row.
+  const starts = (id: string, selector: string) => [...row(id).querySelectorAll<HTMLElement>(selector)].map(node => `${node.dir}, ${node.style.textAlign}`);
+  expect(starts("asks", ".task-row-title, .task-row-question > p")).toEqual(["auto, start", "auto, start"]);
+  expect(starts("done", ".task-row-summary")).toEqual(["auto, start"]);
+  expect(starts("run", ".act-text, .act-detail")).toEqual(["auto, start", "auto, start", "auto, start"]);
+  expect(part("asks", "answer").dir).toBe("auto");
+});
+
 test("a long answer is shown whole in a box the keyboard can scroll, and keeps its place", async () => {
   const report = Array.from({ length: 60 }, (_, n) => `${n + 1}. Field ${n + 1} accepts an empty name.`).join("\n");
   const list = (step: string) => [job("busy", "running", { summary: step }), job("long", "done", { summary: report }), job("short", "done")];
