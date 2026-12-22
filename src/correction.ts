@@ -48,8 +48,8 @@ function openCorrection(text: string, opener: HTMLButtonElement, translated: boo
       <p id="correction-message" role="status"></p>
       <div class="correction-actions">
         <button type="button" id="cancel-correction">Cancel</button>
-        <button type="button" id="copy-corrected" disabled>Copy corrected text</button>
-        <button type="button" id="save-correction" class="primary" disabled>Save to Dictionary</button>
+        <button type="button" id="copy-corrected" data-hover="Copies the new text. History keeps the original." disabled>Copy corrected text</button>
+        <button type="button" id="save-correction" class="primary" data-hover="Keebye writes it this way from now on" disabled>Save to Dictionary</button>
       </div>
     </form>`;
   const quote = dialog.querySelector<HTMLTextAreaElement>("#original-words")!;
@@ -187,7 +187,7 @@ function editTranslation(dialog: HTMLDialogElement, opener: HTMLButtonElement, t
       <p id="correction-message" role="status" aria-atomic="true"></p>
       <div class="correction-actions">
         <button type="button" id="cancel-correction">Cancel</button>
-        <button type="button" id="copy-corrected" class="primary" disabled>Copy corrected text</button>
+        <button type="button" id="copy-corrected" class="primary" data-hover="Copies the new text. History keeps the original." disabled>Copy corrected text</button>
       </div>
     </form>`;
   const field = dialog.querySelector("textarea")!;

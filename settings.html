@@ -537,18 +537,18 @@
         </header>
         <div class="check-body">
           <textarea id="check-field" dir="auto" rows="3" aria-label="Dictation test field" placeholder="Your words will appear here" autocomplete="off" spellcheck="false" autofocus></textarea>
-          <div class="check-line"><p id="check-result" role="status" aria-live="polite"></p><button type="button" class="quiet" id="check-clear">Clear</button></div>
+          <div class="check-line"><p id="check-result" role="status" aria-live="polite"></p><button type="button" class="quiet" id="check-clear" data-hover="Empties the box">Clear</button></div>
           <div id="check-insert">
             <p class="hint">Try a sample here without using the microphone.</p>
             <div class="check-buttons">
-              <button type="button" id="check-paste" class="pill-button">Test paste</button>
-              <button type="button" id="check-type" class="pill-button">Test typing</button>
+              <button type="button" id="check-paste" class="pill-button" data-hover="Puts a sample into the box the way Paste does">Test paste</button>
+              <button type="button" id="check-type" class="pill-button" data-hover="Puts a sample into the box key by key">Test typing</button>
             </div>
           </div>
           <p class="hint" id="check-help"></p>
           <footer class="check-buttons">
-            <button type="button" id="check-settings" class="quiet">Change shortcut</button>
-            <button type="button" id="check-access" class="quiet">Permissions</button>
+            <button type="button" id="check-settings" class="quiet" data-hover="Closes the test and opens the shortcut in Settings">Change shortcut</button>
+            <button type="button" id="check-access" class="quiet" data-hover="Closes the test and opens Permissions in Account">Permissions</button>
             <button type="button" id="check-done" class="primary">Done</button>
           </footer>
         </div>
@@ -557,13 +557,13 @@
       <div id="refer-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="refer-title" hidden>
         <div class="modal-backdrop" data-close></div>
         <div class="modal-card">
-          <button type="button" id="refer-close" class="icon-button modal-close" aria-label="Close" data-close><span class="glyph g-close" aria-hidden="true"></span></button>
+          <button type="button" id="refer-close" class="icon-button modal-close" aria-label="Close" data-close data-hover="Closes this window without copying"><span class="glyph g-close" aria-hidden="true"></span></button>
           <span id="refer-preview" class="preview-badge" hidden>Preview</span>
           <h2 id="refer-title" class="display">Invite friends</h2>
           <p id="refer-terms" class="refer-terms" hidden>They get a free month of Pro, you get a free month when they dictate 2,000 words.</p>
           <ol class="refer-steps" aria-label="How it works" hidden><li>Share your link</li><li>They get a month of Pro</li><li>You get a month once they dictate 2,000 words</li></ol>
           <label for="refer-link" class="set-label">Your invite link</label>
-          <div class="copy-field"><input id="refer-link" readonly /><button type="button" id="refer-copy" class="primary">Copy</button></div>
+          <div class="copy-field"><input id="refer-link" readonly /><button type="button" id="refer-copy" class="primary" data-hover="Copies the link. Keebye does not send it to anyone.">Copy</button></div>
           <p id="refer-invited" class="hint"></p>
           <p id="refer-status" class="status" role="status" aria-live="polite"></p>
         </div>

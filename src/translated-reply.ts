@@ -105,7 +105,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
     dialog.innerHTML = `
       <div class="reply-heading">
         <h2 id="translated-reply-title">Review your reply</h2>
-        <button id="translated-reply-close" type="button" aria-label="Close review without sending" title="Close review">×</button>
+        <button id="translated-reply-close" type="button" aria-label="Close review without sending" data-hover="Closes the review. The question stays open.">×</button>
       </div>
       <p id="translated-reply-description">Your agent is waiting. Nothing is sent until you choose <strong>Send reply</strong>.</p>
       <label for="translated-reply-text">${reply.translated ? "English translation" : "Your reply"}</label>
@@ -113,7 +113,7 @@ export function wireTranslatedReply(reportError: (message: string) => void): (ac
       <p id="translated-reply-status" role="status" aria-atomic="true"></p>
       <p class="reply-note"><strong>Record again</strong> clears this draft and keeps the question open.</p>
       <div class="reply-actions">
-        <button id="translated-reply-dismiss" type="button">Dismiss question</button>
+        <button id="translated-reply-dismiss" type="button" data-hover="Ends the question. Your agent learns that you dismissed it.">Dismiss question</button>
         <button id="translated-reply-retry" type="button">Record again</button>
         <button id="translated-reply-send" type="button" class="primary">Send reply</button>
       </div>`;
