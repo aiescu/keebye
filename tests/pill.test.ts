@@ -242,6 +242,27 @@ test('an error survives the return to idle but cannot cover the next dictation',
   expect(label()).toBe('Listening 0:02');
 });
 
+test('an audio sample catches up a delayed clock without creating a second timer', async () => {
+  await boot();
+  state('recording');
+  const start = performance.now();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(start + 2150);
+  try {
+    events['audio-level']({payload: 0.02});
+    expect(label()).toBe('Listening 0:02');
+    expect(vi.getTimerCount()).toBe(1);
+    clock.mockReturnValue(start + 271_100);
+    events['audio-level']({payload: 0.03});
+    expect(label()).toBe('Listening 4:31 / 5:00');
+    expect(vi.getTimerCount()).toBe(1);
+    state('idle');
+    events['audio-level']({payload: 0.04});
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test('recording clock starts with the gesture, ignores duplicate states and stops on release', async () => {
   await boot();
   expect(vi.getTimerCount()).toBe(0);

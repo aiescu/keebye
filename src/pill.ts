@@ -116,6 +116,7 @@ function applyAvailability(value: typeof availability): void {
 let recordedAt = 0;
 let lastLevelAt: number | undefined;
 let recordingTimer: number | undefined;
+let nextClockAt = Infinity;
 let pipelineGeneration = 0;
 let liveDictation = false;
 let availabilityGeneration = 0;
@@ -184,6 +185,7 @@ function updateClock(): void {
   if (lastLevelAt !== undefined && performance.now() - lastLevelAt > 600) clearMeter();
   if (messageTimer !== undefined) return;
   const seconds = Math.min(RECORDING_LIMIT_SECONDS, Math.floor((performance.now() - recordedAt) / 1000));
+  nextClockAt = recordedAt + (seconds + 1) * 1000;
   const nearLimit = seconds >= RECORDING_LIMIT_SECONDS - 30;
   pill.classList.toggle("near-limit", nearLimit);
   const limit = nearLimit ? ` / ${clockText(RECORDING_LIMIT_SECONDS)}` : "";
@@ -356,6 +358,9 @@ function clearMeter(): void {
 void listenWithRecovery<number>("audio-level", ({ payload }) => {
   if (pipeline !== "recording") return;
   lastLevelAt = performance.now();
+  // WebKit can delay a timer when the pill is not the active window. Catch
+  // up on the next meter sample without scheduling another callback.
+  if (lastLevelAt >= nextClockAt) updateClock();
   const db = Number.isFinite(payload) && payload > 0 ? 20 * Math.log10(payload) : -60;
   const level = Math.max(0, Math.min(1, (db + 60) / 46));
   for (let i = 0; i < bars.length - 1; i++) {
