@@ -551,6 +551,14 @@ function wireHotkey(): void {
       // Custom identifiers and snapshots belong to the custom shortcut module.
       // Ignore late preset acknowledgements after another selection.
       if (requested !== pending.hotkey || requested.startsWith("Custom:") || armed === requested) return;
+      if (isWindows()) {
+        const key = formatHotkey(pending);
+        const previous = armed?.startsWith("Custom:") ? "your custom shortcut"
+          : armed && formatHotkey({ hotkey: armed as Settings["hotkey"] });
+        flash(previous ? `Couldn’t switch to ${key}. Still using ${previous}.`
+          : `Couldn’t activate ${key}. Choose another shortcut and try again.`, true);
+        return;
+      }
       flash(
         armed === null
           ? `Could not arm ${requested} — grant Keebye Accessibility access, then pick it again.`

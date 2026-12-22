@@ -274,6 +274,17 @@ it("recovers if Windows cannot open microphone settings", async () => {
   expect(calls("request_microphone")).toHaveLength(2);
 });
 
+it("explains Windows shortcut failures with the physical keys", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  await boot();
+  const report = ipc.listen.mock.calls.find(([name]) => name === "hotkey-armed")![1];
+  report({ payload: { requested: "RightCmd", armed: null } });
+  expect(el("status").textContent).toMatch(/Right Win.*another/i);
+  expect(el("status").textContent).not.toMatch(/Accessibility|RightCmd/);
+  report({ payload: { requested: "RightCmd", armed: "Fn" } });
+  expect(el("status").textContent).toMatch(/Right Win.*Right Ctrl/);
+});
+
 it("shows the physical Windows keys without changing the saved hotkey ids", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   await boot();
