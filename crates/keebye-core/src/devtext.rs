@@ -424,6 +424,48 @@ fn agent_path<'a>(
     Some(SpokenPath { end, mention })
 }
 
+/// Verbs that tell an agent what to do with a file and also begin file names.
+const INSTRUCTIONS: &[&str] = &[
+    "add", "build", "check", "copy", "create", "delete", "edit", "export", "find", "fix", "format",
+    "get", "import", "load", "move", "open", "parse", "read", "remove", "rename", "run", "send",
+    "set", "show", "start", "stop", "test", "update", "use", "write",
+];
+
+/// Words an instruction follows. After any other word, as in "look at delete
+/// user.ts" or "why does test utils.py fail", the verb starts a name.
+const BEFORE_AN_INSTRUCTION: &[&str] = &[
+    "please", "not", "never", "to", "and", "or", "then", "but", "so", "do", "i", "you", "we",
+    "they", "me", "us", "let", "let's", "lets", "help", "go", "can", "could", "should", "would",
+    "will", "must", "might", "may", "better", "rather", "also", "just", "now", "first", "next",
+    "always", "still", "maybe", "instead", "again", "someone", "somebody", "claude", "codex",
+];
+
+/// Whether the first word of `words[run]` can tell an agent what to do with
+/// the file named after it, as in "do not delete user.ts".
+fn instructs(words: &[FileWord], run: std::ops::Range<usize>) -> bool {
+    let is = |word: &FileWord, list: &[&str]| {
+        let word = word.core.to_lowercase().replace('’', "'");
+        list.contains(&word.as_str())
+    };
+    // "Test utils.py is too long" has its own verb after the name.
+    let subject = !words[run.end - 1].trailing
+        && words.get(run.end).is_some_and(|after| {
+            is(
+                after,
+                &["is", "was", "has", "does", "fails", "needs", "should"],
+            )
+        });
+    let follows = run.start.checked_sub(1).is_none_or(|before| {
+        let before = &words[before];
+        before.trailing
+            || before.core.ends_with("ly")
+            || before.core.ends_with("n't")
+            || before.core.ends_with("n’t")
+            || is(before, BEFORE_AN_INSTRUCTION)
+    });
+    is(&words[run.start], INSTRUCTIONS) && follows && !subject
+}
+
 /// Replace spoken file names with the real ones.
 ///
 /// A run of up to six words is a candidate when it names an extension
@@ -454,6 +496,35 @@ pub fn resolve_files(text: &str, files: &[String], prefix: &str) -> String {
             by_key.entry(key(name)).or_default().push(path);
         }
     }
+
+    // The files with the name as spoken, or the same with a misheard name
+    // ("Ridmi" for README) and a misheard extension ("dot ars" for `.rs`) put
+    // right.
+    let named = |run: &[FileWord]| {
+        // Drop spoken separators only inside a name.
+        let spoken = spoken_key(run);
+        let names = std::iter::once(spoken.clone()).chain(HEARD_NAMES.iter().filter_map(
+            |(heard, real)| {
+                spoken
+                    .strip_prefix(heard)
+                    .filter(|rest| !rest.is_empty())
+                    .map(|rest| format!("{real}{rest}"))
+            },
+        ));
+        names
+            .flat_map(|name| {
+                let fixed: Vec<String> = HEARD_EXTENSIONS
+                    .iter()
+                    .filter_map(|(heard, real)| {
+                        name.strip_suffix(heard)
+                            .filter(|stem| !stem.is_empty())
+                            .map(|stem| format!("{stem}{real}"))
+                    })
+                    .collect();
+                std::iter::once(name).chain(fixed)
+            })
+            .find_map(|k| by_key.get(&k))
+    };
 
     let words = file_words(text);
     let slash = |w: &FileWord| w.core.eq_ignore_ascii_case("slash");
@@ -488,35 +559,19 @@ pub fn resolve_files(text: &str, files: &[String], prefix: &str) -> String {
             }) {
                 continue;
             }
-            // Drop spoken separators only inside a name.
-            let spoken = spoken_key(run);
-            // The name as spoken, then the same with a misheard name
-            // ("Ridmi" for README) and a misheard extension ("dot ars" for
-            // `.rs`) put right.
-            let names = std::iter::once(spoken.clone()).chain(HEARD_NAMES.iter().filter_map(
-                |(heard, real)| {
-                    spoken
-                        .strip_prefix(heard)
-                        .filter(|rest| !rest.is_empty())
-                        .map(|rest| format!("{real}{rest}"))
-                },
-            ));
-            let Some(paths) = names
-                .flat_map(|name| {
-                    let fixed: Vec<String> = HEARD_EXTENSIONS
-                        .iter()
-                        .filter_map(|(heard, real)| {
-                            name.strip_suffix(heard)
-                                .filter(|stem| !stem.is_empty())
-                                .map(|stem| format!("{stem}{real}"))
-                        })
-                        .collect();
-                    std::iter::once(name).chain(fixed)
-                })
-                .find_map(|k| by_key.get(&k))
-            else {
+            let Some(paths) = named(run) else {
                 continue;
             };
+            // Both user.ts and deleteUser.ts exist: which of them "delete
+            // user.ts" is about would be a guess.
+            if prefix == "@"
+                && len > 1
+                && instructs(&words, i..i + len)
+                && named(&run[1..]).is_some()
+            {
+                i += len;
+                continue 'words;
+            }
             let real = match paths.as_slice() {
                 // At a prompt the path is an argument: quote what the shell
                 // would otherwise split or expand. A mention has no quoting,
@@ -1239,6 +1294,78 @@ mod tests {
                 "@"
             ),
             "Look at @crates/keebye-core/src/session.rs, then update @package.json."
+        );
+    }
+
+    #[test]
+    fn a_verb_before_a_file_name_is_not_swallowed_into_another_name() {
+        let files: Vec<String> = [
+            "src/user.ts",
+            "src/api/deleteUser.ts",
+            "src/api/createUser.ts",
+            "utils.py",
+            "tests/test_utils.py",
+            "src/hotkey.rs",
+            "src/custom_hotkey.rs",
+        ]
+        .map(String::from)
+        .into();
+        for text in [
+            "Do not delete user.ts yet.",
+            "Delete user dot ts because nobody uses it.",
+            "Create user.ts from the template.",
+            "Please test utils.py and fix the failing case.",
+            "You can now delete user.ts.",
+            "Don’t delete user.ts!",
+            "Read it, delete user.ts, and stop.",
+        ] {
+            assert_eq!(resolve_files(text, &files, "@"), text);
+        }
+        // Where no instruction can stand, the verb is part of the name.
+        for (text, expected) in [
+            (
+                "Look at delete user dot ts.",
+                "Look at @src/api/deleteUser.ts.",
+            ),
+            (
+                "Open test utils dot py, then create user.ts.",
+                "Open @tests/test_utils.py, then create user.ts.",
+            ),
+            (
+                "Why does test utils dot py fail?",
+                "Why does @tests/test_utils.py fail?",
+            ),
+            (
+                "Do not change test utils dot py.",
+                "Do not change @tests/test_utils.py.",
+            ),
+            (
+                "Is it test utils dot py or user dot ts?",
+                "Is it @tests/test_utils.py or @src/user.ts?",
+            ),
+            (
+                "Test utils dot py is too long.",
+                "@tests/test_utils.py is too long.",
+            ),
+            (
+                "Uită-te la test utils dot py.",
+                "Uită-te la @tests/test_utils.py.",
+            ),
+            (
+                "Fix custom hotkey dot rs and hotkey dot rs.",
+                "Fix @src/custom_hotkey.rs and @src/hotkey.rs.",
+            ),
+        ] {
+            assert_eq!(resolve_files(text, &files, "@"), expected);
+        }
+        // Nothing to confuse it with, and no verb at a shell prompt.
+        assert_eq!(
+            resolve_files("Do not delete user dot ts yet.", &files[1..2], "@"),
+            "Do not @src/api/deleteUser.ts yet."
+        );
+        assert_eq!(
+            resolve_files("cat test utils dot py", &files, ""),
+            "cat tests/test_utils.py"
         );
     }
 
