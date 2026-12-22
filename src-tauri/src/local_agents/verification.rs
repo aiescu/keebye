@@ -3,7 +3,7 @@
 //! the agent's explicit report, can produce a "reported pass" badge.
 use super::Agent;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 pub(super) const MARKER: &str = "KEEBYE_CHECKS_PASSED";
 
@@ -66,8 +66,11 @@ fn metadata_notice(event: &Value) -> bool {
 #[derive(Default)]
 pub(super) struct Evidence {
     /// A failed check must be rerun successfully, even when it failed on the
-    /// first turn. Cap memory for arbitrary CLI output.
-    failures: HashSet<String>,
+    /// first turn. Only failures observed in this review can justify a retry.
+    /// Keep a single bounded key per check. Never retain its output.
+    failures: HashMap<String, bool>,
+    reviewing: bool,
+    pending_commands: usize,
     prelude: Prelude,
     passed: bool,
     reported: bool,
@@ -76,7 +79,24 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
+    pub(super) fn retryable_failure(&self) -> bool {
+        self.reviewing
+            && self.pending_commands == 0
+            && !self.blocked
+            && !self.incomplete
+            && self.failures.values().any(|&current| current)
+    }
+
+    fn expire_retries(&mut self) {
+        for current in self.failures.values_mut() {
+            *current = false;
+        }
+    }
+
     pub fn begin_review(&mut self) {
+        self.expire_retries();
+        self.reviewing = true;
+        self.pending_commands = 0;
         self.blocked |= matches!(self.prelude, Prelude::AwaitingTurn);
         self.prelude = Prelude::Start;
         self.passed = false;
@@ -86,6 +106,7 @@ impl Evidence {
     pub fn passed(&self) -> bool {
         self.passed
             && self.reported
+            && self.pending_commands == 0
             && self.failures.is_empty()
             && !self.incomplete
             && !self.blocked
@@ -93,6 +114,7 @@ impl Evidence {
 
     pub fn observe(&mut self, agent: Agent, value: &mut Value) {
         if agent == Agent::Claude {
+            self.expire_retries();
             // The restricted file-only tool set cannot run a test command.
             self.blocked |= value["permission_denials"]
                 .as_array()
@@ -147,18 +169,25 @@ impl Evidence {
             Some("file_change" | "mcp_tool_call") => {
                 self.passed = false;
                 self.reported = false;
+                self.expire_retries();
             }
             Some("request_user_input" | "user_input_request" | "error") => self.blocked = true,
             Some("command_execution") => {
                 // An unrecognized command might itself modify the worktree.
                 self.passed = false;
                 self.reported = false;
+                if value["type"] == "item.started" {
+                    self.pending_commands = self.pending_commands.saturating_add(1);
+                } else if done {
+                    self.pending_commands = self.pending_commands.saturating_sub(1);
+                }
+                let Some(command) = item["command"].as_str().and_then(check_command) else {
+                    self.expire_retries();
+                    return;
+                };
                 if !done {
                     return;
                 }
-                let Some(command) = item["command"].as_str().and_then(check_command) else {
-                    return;
-                };
                 let output = normalized_output(item);
                 let summary = test_summary(&output);
                 if item["status"] == "completed"
@@ -168,8 +197,12 @@ impl Evidence {
                 {
                     self.failures.remove(command);
                     self.passed = true;
-                } else if self.failures.len() < 32 {
-                    self.failures.insert(command.to_string());
+                } else if self.failures.len() < 32 || self.failures.contains_key(command) {
+                    let current = self.reviewing && retryable_result(item, &output, &summary);
+                    if !current {
+                        self.expire_retries();
+                    }
+                    self.failures.insert(command.to_string(), current);
                 } else {
                     self.incomplete = true;
                 }
@@ -177,6 +210,65 @@ impl Evidence {
             _ => {}
         }
     }
+}
+
+/// A shell exit or an agent's assertion alone cannot justify another edit.
+/// Require a failing check with usable diagnostics and no execution blocker.
+fn retryable_result(item: &Value, output: &str, summary: &TestSummary) -> bool {
+    if !matches!(item["status"].as_str(), Some("failed" | "completed"))
+        || !matches!(item["exit_code"].as_i64(), Some(1..=125))
+        || !item["error"].is_null()
+        || (summary.empty && !summary.passed && !summary.failed)
+    {
+        return false;
+    }
+    let mut diagnostic = summary.failed;
+    for line in output.lines().map(str::trim) {
+        // Node includes a cancellation count even for ordinary failures.
+        if matches!(line, "# cancelled 0" | "ℹ cancelled 0") {
+            continue;
+        }
+        if [
+            "permission",
+            "not permitted",
+            "access denied",
+            "access is denied",
+            "not authorized",
+            "not allowed",
+            "eacces",
+            "eperm",
+            "enoent",
+            "not found",
+            "could not find",
+            "not recognized",
+            "no such file",
+            "not installed",
+            "no module named",
+            "unavailable",
+            "not available",
+            "missing script",
+            "interrupt",
+            "cancelled",
+            "canceled",
+            "killed",
+            "terminated",
+            "timed out",
+            "aborted",
+            "sigterm",
+            "sigint",
+            "sigkill",
+        ]
+        .iter()
+        .any(|message| line.contains(message))
+        {
+            return false;
+        }
+        diagnostic |= line.starts_with("assertionerror")
+            || line.starts_with("error[e")
+            || line.starts_with("error: could not compile")
+            || line.contains("error ts");
+    }
+    diagnostic
 }
 
 /// Keep quiet lint/type checks eligible. For test runners a positive count
@@ -235,7 +327,8 @@ fn test_summary(output: &str) -> TestSummary {
             || line
                 .split_once('\t')
                 .is_some_and(|(status, _)| status.trim_end() == "ok");
-        result.failed |= line.starts_with("failed (") || line.starts_with("test result: failed");
+        result.failed |= (line.starts_with("failed (") && unittest.is_some_and(|n| n > 0))
+            || line.starts_with("test result: failed");
         // Node can report a passing file wrapper for each empty TAP plan
         // when --test-name-pattern filters out every test in that file.
         if line == "1..0" {
@@ -318,7 +411,10 @@ fn check_command(raw: &str) -> Option<&str> {
             if !matches!(flags, "-c" | "-lc") {
                 return None;
             }
-            inner.trim_matches(['\'', '"'])
+            inner
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .or_else(|| inner.strip_prefix('"')?.strip_suffix('"'))?
         }
         _ => raw,
     };
@@ -516,6 +612,8 @@ mod tests {
             "pytest --co",
             "cargo test '--no-run'",
             "npx vitest list",
+            "sh -c cargo test",
+            "bash -lc 'npm test' extra",
             "npm test; exit 0",
             "python -c 'print(1)'",
             "git status",
@@ -636,5 +734,122 @@ mod tests {
         );
         evidence.observe(Agent::Codex, &mut report());
         assert!(evidence.passed());
+    }
+
+    #[test]
+    fn only_a_current_unresolved_failure_warrants_a_retry() {
+        let mut evidence = Evidence::default();
+        let failure = || check("cargo test", "test result: FAILED. 0 passed; 1 failed", 101);
+        evidence.observe(Agent::Codex, &mut failure());
+        assert!(!evidence.retryable_failure());
+        evidence.begin_review();
+        assert!(!evidence.retryable_failure());
+        evidence.observe(Agent::Codex, &mut failure());
+        evidence.observe(Agent::Codex, &mut check("cargo check", "", 0));
+        evidence.observe(Agent::Codex, &mut report());
+        assert!(evidence.retryable_failure());
+        assert!(!evidence.passed());
+        evidence.begin_review();
+        assert!(!evidence.retryable_failure());
+        evidence.observe(Agent::Codex, &mut check("cargo check", "", 0));
+        evidence.observe(Agent::Codex, &mut report());
+        assert!(!evidence.passed());
+        let mut failed = failure();
+        failed["item"]["status"] = json!("failed");
+        evidence.observe(Agent::Codex, &mut failed);
+        assert!(evidence.retryable_failure());
+        evidence.observe(Agent::Codex, &mut check("cargo test", "1 passed", 0));
+        assert!(!evidence.retryable_failure());
+        evidence.observe(Agent::Codex, &mut report());
+        assert!(evidence.passed());
+    }
+
+    #[test]
+    fn ambiguous_or_blocked_checks_cannot_trigger_more_work() {
+        let mut evidence = Evidence::default();
+        evidence.begin_review();
+        evidence.observe(Agent::Codex, &mut report());
+        assert!(!evidence.retryable_failure());
+        for (command, output, code) in [
+            ("echo pytest", "1 failed", 1),
+            ("pytest || false", "1 failed", 1),
+            ("pytest", "1 failed", 0),
+            ("pytest", "1 failed", 126),
+            ("pytest", "1 failed", 127),
+            ("pytest", "1 failed", -1),
+            ("pytest", "", 1),
+            ("pytest", "==== no tests ran ====", 5),
+            ("npm test", "Tests  2 skipped (2)", 1),
+            ("python -m unittest", "Ran 0 tests\nFAILED (errors=1)", 1),
+            ("pytest", "Permission denied\n1 failed", 1),
+            ("npm test", "spawn test ENOENT\n1 failed", 1),
+            ("pytest", "KeyboardInterrupt\n1 failed", 2),
+            ("npm test", "command not found\n1 failed", 1),
+            ("node --test", "# fail 1\n# cancelled 1", 1),
+            ("npm test", "No test files found, exiting with code 1", 1),
+        ] {
+            evidence.observe(Agent::Codex, &mut check(command, output, code));
+            assert!(!evidence.retryable_failure(), "{command} {output}");
+        }
+        let failure = || check("pytest", "1 failed", 1);
+        evidence.observe(Agent::Claude, &mut failure());
+        assert!(!evidence.retryable_failure());
+        let mut missing = failure();
+        missing["item"]["command"] = Value::Null;
+        evidence.observe(Agent::Codex, &mut missing);
+        assert!(!evidence.retryable_failure());
+        let mut interrupted = failure();
+        interrupted["item"]["status"] = json!("cancelled");
+        evidence.observe(Agent::Codex, &mut interrupted);
+        assert!(!evidence.retryable_failure());
+        let mut denied = failure();
+        denied["item"]["error"] = json!({"message":"denied"});
+        evidence.observe(Agent::Codex, &mut denied);
+        assert!(!evidence.retryable_failure());
+        evidence.observe(Agent::Codex, &mut failure());
+        assert!(evidence.retryable_failure());
+        evidence.observe(
+            Agent::Codex,
+            &mut check("sh -c 'unrecognized'", "1 failed", 1),
+        );
+        assert!(!evidence.retryable_failure());
+        evidence.observe(Agent::Codex, &mut failure());
+        evidence.incomplete = true;
+        assert!(!evidence.retryable_failure());
+        evidence.incomplete = false;
+        evidence.blocked = true;
+        assert!(!evidence.retryable_failure());
+    }
+
+    #[test]
+    fn a_pending_check_or_late_edit_invalidates_a_retry_decision() {
+        let mut evidence = Evidence::default();
+        evidence.begin_review();
+        evidence.observe(
+            Agent::Codex,
+            &mut check("node --test", "# pass 0\n# fail 1\n# cancelled 0", 1),
+        );
+        assert!(evidence.retryable_failure());
+        let mut pending = check("cargo check", "", 0);
+        pending["type"] = json!("item.started");
+        evidence.observe(Agent::Codex, &mut pending);
+        assert!(!evidence.retryable_failure());
+        evidence.observe(Agent::Codex, &mut check("cargo check", "", 0));
+        assert!(evidence.retryable_failure());
+        evidence.observe(
+            Agent::Codex,
+            &mut json!({"type":"item.completed","item":{"type":"file_change"}}),
+        );
+        assert!(!evidence.retryable_failure());
+        evidence.observe(
+            Agent::Codex,
+            &mut check("cargo check", "error[E0308]: mismatched types", 101),
+        );
+        assert!(evidence.retryable_failure());
+        evidence.observe(
+            Agent::Codex,
+            &mut json!({"type":"item.completed","item":{"type":"mcp_tool_call"}}),
+        );
+        assert!(!evidence.retryable_failure());
     }
 }
