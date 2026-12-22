@@ -18,6 +18,8 @@ use std::time::Duration;
 
 use keebye_core::inject_plan::{plan_injection, safe_to_type, FocusInfo, InjectPlan, Stop};
 
+#[cfg(target_os = "windows")]
+use crate::paste_key::wait_for_held_keys;
 use crate::paste_key::{prepare_paste, type_while, PasteError};
 use crate::pasteboard::{
     draft_snapshot, generation, owns_write, restore_if_owned, snapshot, write_draft, write_piece,
@@ -110,7 +112,25 @@ pub(crate) fn inject_while(
     ready: &impl Fn() -> Result<(), Stop>,
     emit: &impl Fn(InjectEvent),
 ) -> InjectionOutcome {
-    match plan_injection(&focus, text) {
+    let plan = plan_injection(&focus, text);
+    #[cfg(target_os = "windows")]
+    let plan = match plan {
+        // Windows adds the keys that the user holds to the ones Keebye sends.
+        // Wait before the clipboard is saved: what they copy with them counts.
+        InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } if wait_for_held_keys() => {
+            if let Err(stop) = ready() {
+                return InjectionOutcome::Stopped(stop);
+            }
+            // The cursor can be in a password field by now.
+            let focus = FocusInfo {
+                bundle_id: focus.bundle_id,
+                ..crate::focus::focus_info()
+            };
+            plan_injection(&focus, text)
+        }
+        plan => plan,
+    };
+    match plan {
         InjectPlan::Skip => InjectionOutcome::Skipped,
         InjectPlan::Refuse { reason } => {
             emit(InjectEvent::Refused { reason });
@@ -223,6 +243,8 @@ pub(crate) enum Unpasted {
 /// Never synthesize Return, type into an unknown app, or fall back to Copy.
 pub(crate) fn paste_draft(text: &str, ready: impl FnMut() -> bool) -> Result<(), Unpasted> {
     let lease = Lease::acquire().ok_or(Unpasted::Interrupted)?;
+    #[cfg(target_os = "windows")]
+    wait_for_held_keys();
     let snap = draft_snapshot().ok_or(Unpasted::Clipboard)?;
     let paste = prepare_paste(None);
     let (pasted, session) = guarded_paste(
@@ -318,6 +340,8 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
     while let Some(piece) = pieces.next() {
         if last_session.is_some() {
             sleep(CHUNK_GAP);
+            #[cfg(target_os = "windows")]
+            wait_for_held_keys();
         }
         let paste = prepare();
         let (outcome, session) = write_then_paste(
@@ -703,6 +727,27 @@ mod tests {
         let outcome = type_out("words", &|| Ok(()), &quiet, seen);
         assert_eq!(outcome, InjectionOutcome::Stopped(Stop::SecureInput));
         assert_eq!(read_plain_text().as_deref(), Some("Original copy"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keys_that_stay_down_leave_the_words_on_the_clipboard_and_say_so() {
+        use crate::pasteboard::{read_plain_text, set_plain_text};
+        let _turn = lease::turn();
+        let said = Cell::new(None);
+        let emit = |event| said.set(Some(event));
+        let go = || Ok(());
+        let paste = || || Err(PasteError::HeldKeys);
+        let ways: [&dyn Fn() -> InjectionOutcome; 2] = [
+            &|| paste_pieces(std::iter::once("words"), true, &go, &emit, paste),
+            &|| type_out("words", &go, &emit, |_| Err(PasteError::HeldKeys)),
+        ];
+        for insert in ways {
+            set_plain_text("Original copy");
+            assert_eq!(insert(), InjectionOutcome::Fallback);
+            assert_eq!(said.take(), Some(InjectEvent::Fallback));
+            assert_eq!(read_plain_text().as_deref(), Some("words"));
+        }
     }
 
     #[cfg(target_os = "macos")]

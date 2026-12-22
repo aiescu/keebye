@@ -22,6 +22,10 @@ pub enum PasteError {
     /// macOS only: a password field or secure input came up just before the
     /// keys would have gone out.
     SecureInput,
+    /// Windows only: the user holds Shift, Ctrl, Alt or a Windows key, and
+    /// Windows would add it to the keys Keebye sends. A Mac event carries its
+    /// own modifiers instead.
+    HeldKeys,
 }
 
 #[cfg(target_os = "macos")]
@@ -42,7 +46,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{press_cmd_v, press_key, type_text};
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{press_mask_key, OWN_KEYS};
+pub(crate) use windows::{press_mask_key, wait_for_held_keys, OWN_KEYS};
 
 // Windows sends keys to whatever has the focus, so there is no process to name.
 #[cfg(target_os = "windows")]

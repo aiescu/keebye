@@ -6,7 +6,7 @@
 //! returned [`InjectPlan`]. Keeping the decision pure makes every rule
 //! unit-testable and free of platform glue.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Snapshot of the insertion target: what app it is and whether the context is
 /// secure (password field / secure keyboard entry).
@@ -325,9 +325,38 @@ pub fn keystrokes(mut text: &str) -> Vec<Keystroke<'_>> {
     steps
 }
 
+/// How long an insertion on Windows waits for keys that the user still holds.
+const HELD_KEYS_LIMIT: Duration = Duration::from_secs(1);
+/// How often it looks meanwhile.
+const HELD_KEYS_LOOK: Duration = Duration::from_millis(10);
+
+/// Wait while `held` says that Shift, Ctrl, Alt or a Windows key is down, which
+/// is normally not at all. Windows adds such a key to the ones Keebye sends.
+/// With Alt down, Ctrl+V is another shortcut, and the words are lost although
+/// the paste seems to have worked. Returns whether it had to wait. What was
+/// looked at before is out of date then, and a key can still be down.
+pub fn wait_for_release(
+    mut held: impl FnMut() -> bool,
+    now: impl Fn() -> Instant,
+    mut pause: impl FnMut(Duration),
+) -> bool {
+    if !held() {
+        return false;
+    }
+    let start = now();
+    while now().duration_since(start) < HELD_KEYS_LIMIT {
+        pause(HELD_KEYS_LOOK);
+        if !held() {
+            break;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn a_line_break_or_a_tab_is_typed_as_one_key() {
@@ -343,6 +372,39 @@ mod tests {
         );
         assert_eq!(keystrokes("one line."), [Text("one line.")]);
         assert_eq!(keystrokes(""), []);
+    }
+
+    /// Wait for a key that is up again after `looks` looks. Every pause ends
+    /// `late`, as on a busy PC. Returns the answer and the time it took.
+    fn wait(looks: usize, late: Duration) -> (bool, Duration) {
+        let start = Instant::now();
+        let now = Cell::new(start);
+        let mut left = looks;
+        let waited = wait_for_release(
+            || {
+                let held = left > 0;
+                left = left.saturating_sub(1);
+                held
+            },
+            || now.get(),
+            |pause| now.set(now.get() + pause + late),
+        );
+        (waited, now.get() - start)
+    }
+
+    #[test]
+    fn an_insertion_waits_until_the_user_lets_go_of_the_shortcut() {
+        assert_eq!(wait(0, Duration::ZERO), (false, Duration::ZERO));
+        assert_eq!(wait(3, Duration::ZERO), (true, Duration::from_millis(30)));
+    }
+
+    #[test]
+    fn a_key_that_stays_down_delays_an_insertion_by_one_second() {
+        let second = Duration::from_secs(1);
+        assert_eq!(wait(usize::MAX, Duration::ZERO), (true, second));
+        // The clock counts and not the number of looks.
+        let late = Duration::from_millis(90);
+        assert_eq!(wait(usize::MAX, late), (true, second));
     }
 
     #[test]
