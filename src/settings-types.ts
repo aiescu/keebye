@@ -40,9 +40,10 @@ export interface Settings {
   /** STT engine: `"native"` (Apple Speech — free, on-device, no download;
    * single system-locale language only), `"parakeet_int8"` (default, ~671 MB),
    * `"parakeet_int8_202612"` (optional December 2026 build, ~660 MB),
-   * `"parakeet_fp32"` (~2.55 GB), `"cloud"`, or `"canary"` (~1 GB, multilingual
-   * with an explicit language pin + optional translate-to-English). A missing
-   * model requires the explicit Download button; `native` never downloads. */
+   * `"parakeet_fp32"` (~2.55 GB), `"cloud"`, `"canary"` (~1 GB) or
+   * `"canary_202612"` (optional December 2026 build, ~1.05 GB). Both Canary
+   * builds use one spoken language with optional translation to English.
+   * A missing model requires the Download button. `native` never downloads. */
   stt_engine: string;
   /** Final polish stage: `"rule_based"` (default) or `"local_llm"` (on-device
    * Qwen3-1.7B via llama.cpp; opt-in, explicit ~1.28 GB model download). */

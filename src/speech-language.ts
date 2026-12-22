@@ -1,3 +1,4 @@
+import { isCanary } from "./canary";
 import { speechLanguage } from "./onboarding-data";
 import type { Settings } from "./settings-types";
 
@@ -5,7 +6,7 @@ type Speech = Pick<Settings, "stt_engine" | "stt_language" | "translate_to_engli
 
 export function canTranslate(settings: Speech): boolean {
   const source = speechLanguage(settings.stt_language);
-  return settings.stt_engine === "canary" && source !== undefined && source.code !== "en";
+  return isCanary(settings.stt_engine) && source !== undefined && source.code !== "en";
 }
 
 /** One atomic engine/source edit. Preserve translation only when it was
@@ -13,9 +14,9 @@ export function canTranslate(settings: Speech): boolean {
  * are separate, so losing Pro cannot erase a retained preference. */
 export function selectSpeechEngine(settings: Speech, engine: string, language = settings.stt_language): void {
   const source = speechLanguage(language);
-  if (engine === "canary" && !source) throw new Error("Choose a supported spoken language for Canary.");
+  if (isCanary(engine) && !source) throw new Error("Choose a supported spoken language for Canary.");
   const translating = settings.translate_to_english && canTranslate(settings);
-  if (source && (settings.stt_engine === "canary" || engine === "canary")) settings.stt_language = source.code;
+  if (source && (isCanary(settings.stt_engine) || isCanary(engine))) settings.stt_language = source.code;
   settings.stt_engine = engine;
   settings.translate_to_english = translating && canTranslate(settings);
 }

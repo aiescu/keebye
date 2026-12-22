@@ -1,3 +1,4 @@
+import { canaryLabel, isCanary } from "./canary";
 import { correctionButton } from "./correction";
 import { appName } from "./app-name";
 import { conflictingKeys, destinations, isDestination, shortcutOrder, tapStopHint } from "./factory-route";
@@ -32,14 +33,14 @@ function speechRoute() {
   if (!saved || effectiveSpeech?.status !== "ready" || !model || speechAccess?.signedIn === false) return;
   // The only ordinary fallback is an unverified Canary preference without
   // translation. A retained request to translate must never look like dictation.
-  const fallback = saved.engine === "canary" && !saved.translate
+  const fallback = isCanary(saved.engine) && !saved.translate
     && speechAccess?.canary === false && model === "parakeet_int8";
   if (model !== saved.engine && !fallback) return;
-  if (model === "canary") {
+  if (isCanary(model)) {
     if (!speechAccess?.canary || !saved.language) return;
-    if (!saved.translate) return { label: saved.language.name + " dictation", detail: "Canary · On device", focus: "stt-language" };
+    if (!saved.translate) return { label: saved.language.name + " dictation", detail: canaryLabel(model) + " · On device", focus: "stt-language" };
     if (saved.language.code === "en") return;
-    return { label: saved.language.name + " → English", detail: "Translation on · Canary", focus: "translate-english" };
+    return { label: saved.language.name + " → English", detail: "Translation on · " + canaryLabel(model), focus: "translate-english" };
   }
   if (saved.translate) return;
   if (model === "native" && !isWindows()) return { label: "System language", detail: "Apple Speech · On device" };

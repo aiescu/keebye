@@ -40,14 +40,14 @@ test('older reads cannot replace newer search results or their empty state', asy
   expect(list.childElementCount).toBe(0);
 });
 
-test('history distinguishes the December build from Standard and Max', async () => {
+test('history distinguishes the December builds and preserves the translation route', async () => {
   vi.resetModules();
   document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
-  invoke.mockResolvedValueOnce(['parakeet_int8', 'parakeet_int8_202612', 'parakeet_fp32'].map(
-    (engine, id) => ({ id, engine, created_at: 1700000000000, text: 'Recent note' }),
+  invoke.mockResolvedValueOnce(['parakeet_int8', 'parakeet_int8_202612', 'parakeet_fp32', 'canary', 'canary_202612'].map(
+    (engine, id) => ({ id, engine, language: 'ro', translated: engine === 'canary_202612', created_at: 1700000000000, text: 'Recent note' }),
   ));
   await import('../src/history');
-  await vi.waitFor(() => expect(document.querySelectorAll('#list .badge')).toHaveLength(3));
+  await vi.waitFor(() => expect(document.querySelectorAll('#list .badge')).toHaveLength(5));
   expect(Array.from(document.querySelectorAll('#list .badge'), badge => badge.textContent))
-    .toEqual(['Parakeet', 'Parakeet · Dec 2026', 'Parakeet FP32']);
+    .toEqual(['Parakeet', 'Parakeet · Dec 2026', 'Parakeet FP32', 'Canary · ro', 'Canary · Dec 2026 · ro → en']);
 });

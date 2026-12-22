@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { LANGUAGES, practiceExample, speechLanguage } from "../src/onboarding-data";
-import { selectSpeechEngine } from "../src/speech-language";
+import { canTranslate, selectSpeechEngine } from "../src/speech-language";
 import type { Settings } from "../src/settings-types";
 
 describe("speech language preferences", () => {
@@ -22,9 +22,29 @@ describe("speech language preferences", () => {
       expect(speechLanguage(code)).toBeUndefined();
     });
 
-  it("uses a saved Canary locale in practice instead of the first profile language", () => {
+  it.each(["canary", "canary_202612"])("uses a saved %s locale in practice instead of the first profile language", engine => {
     const settings = { languages: ["en"], stt_language: " RO-md " } as Settings;
-    expect(practiceExample(settings, "canary").lang).toBe("ro");
+    expect(practiceExample(settings, engine).lang).toBe("ro");
+  });
+
+  it("preserves the source and translation across Canary builds for all 25 languages", () => {
+    for (const { code } of LANGUAGES) {
+      const s = { stt_engine: "canary", stt_language: code.toUpperCase(), translate_to_english: true };
+      for (const engine of ["canary_202612", "canary"]) {
+        selectSpeechEngine(s, engine);
+        expect(s).toEqual({ stt_engine: engine, stt_language: code, translate_to_english: code !== "en" });
+        expect(canTranslate(s)).toBe(code !== "en");
+      }
+    }
+  });
+
+  it("rejects an invalid December source atomically and never assumes a future build can translate", () => {
+    const s = { stt_engine: "canary", stt_language: "ro", translate_to_english: true };
+    expect(() => selectSpeechEngine(s, "canary_202612", "auto")).toThrow(/spoken language/);
+    expect(s).toEqual({ stt_engine: "canary", stt_language: "ro", translate_to_english: true });
+    selectSpeechEngine(s, "canary_202612_preview");
+    expect(canTranslate(s)).toBe(false);
+    expect(s.translate_to_english).toBe(false);
   });
 
   it("switches engines without reviving an old translation or forgetting the source", () => {

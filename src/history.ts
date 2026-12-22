@@ -3,6 +3,7 @@
 // "Clear all". Refreshes live when the session records a new dictation
 // (`history-updated`). History rows contain text and metadata only.
 
+import { canaryLabel, isCanary } from "./canary";
 import { correctionButton } from "./correction";
 import { appName } from "./app-name";
 import { invoke } from "@tauri-apps/api/core";
@@ -38,9 +39,8 @@ function flash(text: string, error = false): void {
 const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 function engineLabel(engine: string, language: string, translated: boolean): string {
+  if (isCanary(engine)) return `${canaryLabel(engine)} · ${language}${translated ? " → en" : ""}`;
   switch (engine) {
-    case "canary":
-      return `Canary · ${language}${translated ? " → en" : ""}`;
     case "native":
       return "Apple Speech";
     case "cloud":

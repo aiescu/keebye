@@ -1,6 +1,7 @@
 // Static content for onboarding: the languages Keebye's engines speak, the use
 // cases, and how each push-to-talk key is drawn as a keycap.
 
+import { isCanary } from "./canary";
 import { formatCustomHotkey, formatHotkey, isWindows } from "./custom-hotkey";
 import type { Hotkey, Settings } from "./settings-types";
 
@@ -126,7 +127,7 @@ export interface PracticeExample { lang: string; text: string; ribbon: string }
 export function practiceExamples(settings?: Settings, engine?: string): PracticeExample[] {
   // Canary has one configured source. The multilingual engines can offer
   // examples in all chosen languages, in the order the user picked them.
-  const canary = (engine ?? settings?.stt_engine) === "canary";
+  const canary = isCanary(engine ?? settings?.stt_engine);
   const languages = selectedLanguages(canary ? [settings?.stt_language ?? ""] : settings?.languages);
   if (!languages.size) languages.add(LANGUAGES[0]);
   const tasks: PracticeExample[] = [], messages: PracticeExample[] = [], replies: PracticeExample[] = [];
