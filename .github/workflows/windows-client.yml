@@ -108,6 +108,29 @@ jobs:
         run: |
           $env:KEEBYE_WIN32_FIXTURE = 'ephemeral'
           cargo test --locked -p keebye --lib win32_factory_ci -- --ignored --test-threads=1 --nocapture
+      - name: Check speech model integrity, repair and language recovery on Windows
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $log = cargo test --locked -p keebye --test model_fetch repair_fetches_only_the_damaged_file -- --test-threads=1
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0 -or -not ($log -match 'repair_fetches_only_the_damaged_file_and_keeps_good_neighbors \.\.\. ok')) {
+            throw "Expected a successful isolated repair with only the damaged file fetched."
+          }
+          $log = cargo test --locked -p keebye --lib --features preview-profile -- --test-threads=1 previous_language_ offline_check_catches damaged_weights_ checking_never_looks
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($case in @(
+            'offline_check_catches_equal_length_damage_in_every_speech_file',
+            'checking_never_looks_like_a_download_and_failed_repair_stays_retryable',
+            'damaged_weights_evict_only_the_affected_engine_until_a_clean_reload',
+            'previous_language_swaps_source_and_translation_in_one_explicit_action',
+            'previous_language_survives_restart_but_never_turns_translation_on_implicitly'
+          )) {
+            if (-not ($log -match ("::" + $case + " \.\.\. ok"))) {
+              throw "Expected a passing native test for $case"
+            }
+          }
       - name: Check both Parakeet and both Canary models on Windows CPU
         if: ${{ !cancelled() }}
         shell: pwsh
