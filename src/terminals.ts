@@ -166,7 +166,8 @@ function drawStrip(on: boolean): void {
     const name = pane.terminal ? placeName(pane.terminal) : "Starting";
     write(tab.querySelector<HTMLElement>(".term-tab-name")!, name);
     tab.querySelector<HTMLElement>(".term-dot")!.dataset.status = pane.status;
-    describe(tab, pane.root.getAttribute("aria-label")!, `${pane.root.getAttribute("aria-label")} (${keys(String(i + 1))})`);
+    const label = pane.root.getAttribute("aria-label")!, work = pane.work;
+    describe(tab, label, `${label}${work && ". " + work} (${keys(String(i + 1))})`);
     if (pane === current) tab.setAttribute("aria-current", "true");
     else tab.removeAttribute("aria-current");
     tab.toggleAttribute("data-visible", i >= range[0] && i < range[1]);
@@ -235,6 +236,7 @@ function drawBar(): void {
   el("send-open").hidden = panes.filter(pane => pane.agent !== "shell").length < 2;
   const full = panes.length >= MOST;
   el<HTMLButtonElement>("new-open").disabled = full;
+  el("new-open").hidden = !panes.length && !!offered().agents.blocked;
   hover(el("new-open"), full ? `${MOST} terminals are open, which is the most at once` : `Open Claude Code, Codex or a shell (${keys("T")})`);
   // Not into the terminal: a Return meant for the button would send what stands in its prompt.
   if (held && button.hidden) barStart().focus();
@@ -536,7 +538,7 @@ function shortcut(event: KeyboardEvent): (() => void) | null {
     if (event.key === "Enter") return () => { if (current) enlarge(current); };
     return ARROWS[event.key] ? () => move(ARROWS[event.key]) : null;
   }
-  if (event.key.toLowerCase() === "t") return () => { if (panes.length < MOST) sheet.show(); };
+  if (event.key.toLowerCase() === "t") return () => { if (!el<HTMLButtonElement>("new-open").disabled && !el("new-open").hidden) sheet.show(); };
   // The key, not the character: on a French keyboard the digits need Shift.
   const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
   return digit ? () => { const pane = panes[Number(digit) - 1]; if (pane) show(pane); } : null;
@@ -608,6 +610,8 @@ async function start(): Promise<void> {
     listen("terminals-quit", () => void askToQuit()),
   ]).catch(() => notice("Keebye could not connect to the app. Reopen this window to retry."));
   void askToQuit();
+  // The page before this one may have closed with the keyboard in a terminal.
+  tellFocus(null);
   await Promise.all([refreshList(), loadOffer()]);
   // Someone who closed the window with a key was not told that the terminals go on.
   if (panes.some(pane => pane.terminal?.running) && !recall(TOLD)) {

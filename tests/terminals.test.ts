@@ -105,6 +105,10 @@ test("without Pro, the page says what Terminals are and leads to the plans", asy
   expect($("#empty-title").textContent).toBe("Terminals are part of Pro");
   expect($("#empty-text").textContent).toContain("up to nine terminals");
   expect($("#empty-open").textContent).toBe("See plans");
+  // Nothing leads to a sheet that could not open anything.
+  expect($("#new-open").hidden).toBe(true);
+  await cmd("t");
+  expect(document.querySelector("dialog[open]")).toBeNull();
   await click("#empty-open");
   expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
   app.refuse.auth_open_site = "no browser";
@@ -113,6 +117,7 @@ test("without Pro, the page says what Terminals are and leads to the plans", asy
   app.agents.blocked = null;
   await click("#empty-more");
   expect($("#empty-title").textContent).toBe("Put your agents side by side");
+  expect($("#new-open").hidden).toBe(false);
 });
 
 test("signed out, the page says so and leads back to Keebye", async () => {
@@ -372,7 +377,7 @@ test("F6 reaches the bar while nine terminals are open too", async () => {
 });
 
 test("enlarge shows one pane and a strip to the others, and goes back", async () => {
-  for (let i = 0; i < 5; i++) app.add({ projectName: "p" + i });
+  for (let i = 0; i < 5; i++) app.add({ projectName: "p" + i, title: i === 4 ? "✳ Fix the login" : "" });
   await start();
   expect(visible()).toHaveLength(5);
   expect($(".pane-spare")).not.toBeNull();
@@ -380,6 +385,8 @@ test("enlarge shows one pane and a strip to the others, and goes back", async ()
   await cmd("Enter", { shiftKey: true });
   expect(visible()).toEqual([panes()[1]]);
   expect(all(".term-tab")).toHaveLength(5);
+  expect(all(".term-tab")[4].dataset.hover).toMatch(/^Claude Code in p4.*\. Fix the login \(.+5\)$/);
+  expect(all(".term-tab")[0].dataset.hover).toMatch(/^Claude Code in p0[^.]*\(.+1\)$/);
   await click(all(".term-tab")[4]);
   expect(visible()).toEqual([panes()[4]]);
   await cmd("Enter", { shiftKey: true });

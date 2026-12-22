@@ -45,6 +45,8 @@ export class Pane {
   private readonly title = make("span", "pane-title");
   private readonly chip = make("span", "term-chip");
   private readonly closeButton = iconButton("close", "Close terminal", "Ends this terminal. Keebye asks once more while it runs.");
+  /** What the program says it works on, if it says so. */
+  work = "";
   /** From here on nothing that fails for this terminal is worth a sentence. */
   closing = false;
   private asking: HTMLElement | null = null;
@@ -156,7 +158,8 @@ export class Pane {
       const place = placeName(terminal), title = plainTitle(terminal.title);
       write(this.name, place);
       // Codex calls its terminal like the folder. The name of the agent says more than the same word twice.
-      write(this.title, title && title !== place ? title : AGENTS[terminal.agent]);
+      this.work = title === place || title === AGENTS[terminal.agent] ? "" : title;
+      write(this.title, this.work || AGENTS[terminal.agent]);
       hover(this.name, terminal.project || "Your home folder");
       hover(this.title, this.title.textContent!);
       const on = planned(terminal.plan);
