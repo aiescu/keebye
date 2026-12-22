@@ -176,7 +176,8 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       copy.onclick = async () => confirmCopied(copy, await copyText(text.value));
       const dismiss = button("Dismiss");
       dismiss.dataset.dismiss = "";
-      dismiss.onclick = () => void discard(draft.id);
+      // A double-click must not also dismiss the draft that moves up.
+      dismiss.onclick = event => { if (event.detail < 2) void discard(draft.id); };
       const message = document.createElement("p");
       message.className = "hint";
       message.id = "draft-msg-" + draft.id;

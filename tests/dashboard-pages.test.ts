@@ -800,6 +800,21 @@ test("recovery fetches drafts only from the dashboard command and retries edited
   expect(el("draft-recovery").hidden).toBe(true);
 });
 
+test("a double-click on Dismiss leaves the next unsent draft alone", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  let drafts = ["first", "second"].map(id => ({ id, destination:"chatgpt", reason:"Missing field", text:id }));
+  replies.factory_drafts = () => drafts;
+  replies.factory_discard = ({ draftId }) => { drafts = drafts.filter(draft => draft.id !== draftId); };
+  await boot();
+  // The second draft moves up under the pointer between the two clicks.
+  for (const detail of [1, 2]) {
+    document.querySelector("[data-dismiss]")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+    await settle();
+  }
+  expect(calls("factory_discard")).toHaveLength(1);
+  expect(el("draft-text-second").value).toBe("second");
+});
+
 test("the native deadline removes even an edited draft without polling or persisting it", async () => {
   vi.useFakeTimers();
   try {
