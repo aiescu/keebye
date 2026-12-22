@@ -1,8 +1,8 @@
 //! Live check of the shipping downloader, including sizes and a repeat on populated directories.
 //! Use a new, empty scratch path and keep it outside the app support directory.
 use keebye_lib::model_fetch::{
-    canary_manifest, december_manifest, default_llm_manifest, default_manifest,
-    default_manifest_fp32, download_model,
+    canary_december_manifest, canary_manifest, december_manifest, default_llm_manifest,
+    default_manifest, default_manifest_fp32, download_model,
 };
 use std::path::PathBuf;
 
@@ -21,6 +21,7 @@ async fn fetch_and_verify() {
             "parakeet" => default_manifest(),
             "december" => december_manifest(),
             "canary" => canary_manifest(),
+            "canary_202612" => canary_december_manifest(),
             "fp32" => default_manifest_fp32(),
             "qwen" => default_llm_manifest(),
             _ => panic!("Unknown model {key}"),

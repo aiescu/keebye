@@ -212,6 +212,7 @@ fn engine_label(engine: &str) -> &'static str {
         "parakeet_fp32" => "Parakeet — Max (FP32)",
         "parakeet_int8_202612" => "Parakeet — December 2026 (Int8)",
         "canary" => "Canary — Multilingual (Int8)",
+        "canary_202612" => "Canary — December 2026 (Int8)",
         "native" => "Native (Apple Speech)",
         _ => "Parakeet — Standard (Int8)",
     }
@@ -469,6 +470,11 @@ mod tests {
         assert_eq!(int8.label, "Parakeet — Standard (Int8)");
         assert_eq!(int8.size_mb, 671);
         assert_eq!(size_mb("parakeet_int8_202612"), 660);
+        assert_eq!(size_mb("canary_202612"), 1_050);
+        assert_eq!(
+            engine_label("canary_202612"),
+            "Canary — December 2026 (Int8)"
+        );
         assert!(!int8.reason.is_empty());
         let dec = recommended(insights::recommend_engine(&["ro-RO".into()], &[]));
         assert_eq!(dec.engine, "parakeet_int8_202612");

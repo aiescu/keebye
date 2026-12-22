@@ -128,6 +128,7 @@ pub fn model_name(kind: SttEngineKind) -> &'static str {
         SttEngineKind::Parakeet(Precision::Int8Dec2026) => "parakeet_int8_202612",
         SttEngineKind::Parakeet(Precision::Fp32) => "parakeet_fp32",
         SttEngineKind::Canary => "canary",
+        SttEngineKind::CanaryDec2026 => "canary_202612",
         SttEngineKind::Cloud => "cloud",
     }
 }
@@ -271,6 +272,7 @@ mod tests {
             "parakeet_fp32"
         );
         assert_eq!(model_name(SttEngineKind::Canary), "canary");
+        assert_eq!(model_name(SttEngineKind::CanaryDec2026), "canary_202612");
         assert_eq!(model_name(SttEngineKind::Native), "native");
     }
 }

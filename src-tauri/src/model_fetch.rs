@@ -79,16 +79,20 @@ pub enum SttEngineKind {
     Native,
     /// Local Parakeet-TDT v3 ONNX at the given precision.
     Parakeet(Precision),
-    /// Local Canary 1B v2 ONNX (int8) — multilingual (27 languages) with an
-    /// explicit source-language pin and optional translate-to-English. Slower
-    /// and larger than Parakeet, but does not thrash between languages.
+    /// Local fixed-language dictation and optional translation to English.
     Canary,
+    /// Separate December 2026 export, selected explicitly.
+    CanaryDec2026,
     /// Keebye's cloud transcription (Pro, opt-in): the utterance is sent to the
     /// backend. No model to download. See [`crate::stt::cloud`].
     Cloud,
 }
 
 impl SttEngineKind {
+    pub fn is_canary(self) -> bool {
+        matches!(self, Self::Canary | Self::CanaryDec2026)
+    }
+
     /// Map the persisted `stt_engine` string to an engine kind, defaulting to the
     /// shipped `parakeet_int8` for any unrecognized value.
     ///
@@ -97,6 +101,7 @@ impl SttEngineKind {
         match s {
             "native" => SttEngineKind::Native,
             "canary" => SttEngineKind::Canary,
+            "canary_202612" => SttEngineKind::CanaryDec2026,
             "cloud" => SttEngineKind::Cloud,
             "parakeet_fp32" => SttEngineKind::Parakeet(Precision::Fp32),
             "parakeet_int8_202612" => SttEngineKind::Parakeet(Precision::Int8Dec2026),
@@ -112,6 +117,7 @@ impl SttEngineKind {
             SttEngineKind::Native | SttEngineKind::Cloud => None,
             SttEngineKind::Parakeet(precision) => Some(manifest_for(precision)),
             SttEngineKind::Canary => Some(canary_manifest()),
+            SttEngineKind::CanaryDec2026 => Some(canary_december_manifest()),
         }
     }
 }
@@ -439,52 +445,68 @@ pub fn manifest_for(precision: Precision) -> ModelManifest {
     }
 }
 
-/// Manifest for the Canary 1B v2 (int8) multilingual model.
-///
-/// Three files come from `istupakov/canary-1b-v2-onnx`; the fourth — the NeMo
-/// 128-mel preprocessor `nemo128.onnx` — is **not** published in the Canary repo
-/// (both istupakov NeMo models share the identical preprocessor), so it is
-/// fetched from the Parakeet repo and reuses that file's hash. The
-/// transcribe-rs Canary loader (`CanaryModel::load`) expects exactly this
-/// four-file layout: `nemo128.onnx`, `encoder-model.int8.onnx`,
-/// `decoder-model.int8.onnx`, `vocab.txt`.
-///
-/// Sizes/hashes were computed from a fresh download of these exact files on
-/// 2026-07-10 (`shasum -a 256` + byte length).
+/// Keep each pair of encoder and decoder digests pinned to its own revision.
+/// Both exports use the same vocabulary and the same NeMo feature extractor.
 pub fn canary_manifest() -> ModelManifest {
+    canary_bundle(
+        "canary-1b-v2-onnx-int8",
+        CANARY_BASE,
+        (
+            859_078_138,
+            "6d96e9945898e5ace48f4efecd459ca1df81859730be27b8af6b197639403ee1",
+        ),
+        (
+            170_040_374,
+            "52d83aa7aad41fbbe4f9dfcd341d784735a6eb4c6eb0d3290fc27a0d8ac39abf",
+        ),
+    )
+}
+
+/// December 16 INT8 export with a key/value cache. It uses the same filenames
+/// as the previous model but different shapes. Never mix the two directories.
+pub fn canary_december_manifest() -> ModelManifest {
+    canary_bundle(
+        "canary-1b-v2-onnx-int8-2026-12",
+        "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/dde2d9c2f15edb274b8751790c1437e361594838",
+        (859_612_949, "4d3fe1b34237036de8d59f22376a2f769b17db968eb5852b189987fe9e02f436"),
+        (190_306_760, "feb2cf414fd7f791cc54d5921adea8121aa1cf07f1114de604b0ce186891d427"),
+    )
+}
+
+fn canary_bundle(
+    name: &str,
+    base: &str,
+    encoder: (u64, &str),
+    decoder: (u64, &str),
+) -> ModelManifest {
+    let file = |base: &str, path: &str, (size, sha256): (u64, &str)| ModelFile {
+        url: format!("{base}/{path}"),
+        rel_path: path.into(),
+        sha256: sha256.into(),
+        size,
+    };
     ModelManifest {
-        name: "canary-1b-v2-onnx-int8".to_string(),
+        name: name.into(),
         files: vec![
-            ModelFile {
-                url: format!("{CANARY_BASE}/encoder-model.int8.onnx"),
-                sha256: "6d96e9945898e5ace48f4efecd459ca1df81859730be27b8af6b197639403ee1"
-                    .to_string(),
-                size: 859_078_138,
-                rel_path: "encoder-model.int8.onnx".to_string(),
-            },
-            ModelFile {
-                url: format!("{CANARY_BASE}/decoder-model.int8.onnx"),
-                sha256: "52d83aa7aad41fbbe4f9dfcd341d784735a6eb4c6eb0d3290fc27a0d8ac39abf"
-                    .to_string(),
-                size: 170_040_374,
-                rel_path: "decoder-model.int8.onnx".to_string(),
-            },
-            ModelFile {
-                url: format!("{CANARY_BASE}/vocab.txt"),
-                sha256: "2c9efe6104fd29522ea27ce0e3aef5d37c690af4e5a4232e643e23ca403ffea3"
-                    .to_string(),
-                size: 208_022,
-                rel_path: "vocab.txt".to_string(),
-            },
-            // Shared NeMo preprocessor — sourced from the Parakeet repo (the
-            // Canary repo omits it); byte-identical, so the hash is reused.
-            ModelFile {
-                url: format!("{PARAKEET_BASE}/nemo128.onnx"),
-                sha256: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"
-                    .to_string(),
-                size: 139_764,
-                rel_path: "nemo128.onnx".to_string(),
-            },
+            file(base, "encoder-model.int8.onnx", encoder),
+            file(base, "decoder-model.int8.onnx", decoder),
+            file(
+                base,
+                "vocab.txt",
+                (
+                    208_022,
+                    "2c9efe6104fd29522ea27ce0e3aef5d37c690af4e5a4232e643e23ca403ffea3",
+                ),
+            ),
+            // The Canary repository omits the NeMo preprocessor.
+            file(
+                PARAKEET_BASE,
+                "nemo128.onnx",
+                (
+                    139_764,
+                    "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
+                ),
+            ),
         ],
     }
 }
@@ -580,12 +602,33 @@ mod tests {
     }
 
     #[test]
+    fn canary_versions_are_distinct_but_share_the_input_format_and_vocabulary() {
+        let old = SttEngineKind::parse("canary");
+        let new = SttEngineKind::parse("canary_202612");
+        assert_ne!(old, new);
+        assert!(old.is_canary() && new.is_canary());
+        assert!(!SttEngineKind::parse("canary_other").is_canary());
+        let a = old.download_manifest().unwrap();
+        let b = new.download_manifest().unwrap();
+        assert_ne!(a.name, b.name);
+        assert_eq!(b.files.iter().map(|f| f.size).sum::<u64>(), 1_050_267_495);
+        assert_eq!(b.files.len(), 4);
+        for (old, new) in a.files.iter().zip(&b.files) {
+            assert_eq!(old.rel_path, new.rel_path);
+            let shared = matches!(new.rel_path.as_str(), "vocab.txt" | "nemo128.onnx");
+            assert_eq!(old.sha256 == new.sha256, shared);
+            assert_eq!(old.size == new.size, shared);
+        }
+    }
+
+    #[test]
     fn model_urls_pin_the_revision_that_matches_the_checksums() {
         for bundle in [
             default_manifest(),
             december_manifest(),
             default_manifest_fp32(),
             canary_manifest(),
+            canary_december_manifest(),
             default_llm_manifest(),
         ] {
             for file in bundle.files {
