@@ -1225,6 +1225,17 @@ fn auth_destination(dto: &AuthStateDto) -> AuthDestination {
     }
 }
 
+/// The window to bring forward after a background sync, if any. A storage
+/// problem that was there before must not take the keyboard again.
+fn window_after_sync(before: &AuthStateDto, now: &AuthStateDto) -> Option<AuthDestination> {
+    let same_sign_in = before.authenticated == now.authenticated;
+    match auth_destination(now) {
+        AuthDestination::SignedIn if same_sign_in => None,
+        AuthDestination::Settings if same_sign_in && before.storage_error.is_some() => None,
+        destination => Some(destination),
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn reopen_target(dto: &AuthStateDto, setup_done: bool, setup_open: bool) -> &'static str {
     match auth_destination(dto) {
@@ -1546,19 +1557,18 @@ fn persist_session(session: Option<&StoredSession>) -> Result<(), String> {
 }
 
 async fn sync_background(app: &AppHandle) {
-    let was_authenticated = app.state::<AuthState>().is_authenticated();
+    let before = app.state::<AuthState>().dto();
     if app
         .state::<AuthState>()
         .sync_background(&backend_url(), persist_session)
         .await
     {
         emit_auth_state(app);
-        if app.state::<AuthState>().dto().storage_error.is_some() {
-            crate::windows::show_settings_deferred(app);
-        } else if !app.state::<AuthState>().is_authenticated() {
-            show_login(app);
-        } else if !was_authenticated {
-            on_signed_in(app);
+        match window_after_sync(&before, &app.state::<AuthState>().dto()) {
+            Some(AuthDestination::Settings) => crate::windows::show_settings_deferred(app),
+            Some(AuthDestination::Login) => show_login(app),
+            Some(AuthDestination::SignedIn) => on_signed_in(app),
+            None => {}
         }
     }
 }
@@ -3102,6 +3112,54 @@ mod tests {
         assert_eq!(auth_destination(&state.dto()), AuthDestination::SignedIn);
         state.clear(None, || Ok(()));
         assert_eq!(auth_destination(&state.dto()), AuthDestination::Login);
+    }
+
+    #[test]
+    fn a_storage_problem_brings_the_window_forward_only_when_it_is_new() {
+        let state = bare_state();
+        state.install(0, cached_session(), true, |_| Ok(()));
+        // What a background sync does once the server has answered.
+        let sync = |answer: Result<(), AuthError>, stored: Result<(), &str>| {
+            let before = state.dto();
+            let (generation, session) = state.snapshot().unwrap();
+            let answer = answer.map(|()| session);
+            assert!(state.finish_request(generation, answer, |_| stored.map_err(Into::into)));
+            window_after_sync(&before, &state.dto())
+        };
+        assert_eq!(sync(Ok(()), Ok(())), None);
+        assert_eq!(sync(Ok(()), Err("locked")), Some(AuthDestination::Settings));
+        // While it lasts, every plan check fails to save again.
+        for error in ["locked", "locked", "still locked"] {
+            assert_eq!(sync(Ok(()), Err(error)), None, "{error}");
+            assert_eq!(state.dto().storage_error.as_deref(), Some(error));
+        }
+        // It works again without a word, and a later failure is a new problem.
+        assert_eq!(sync(Ok(()), Ok(())), None);
+        assert_eq!(sync(Ok(()), Err("locked")), Some(AuthDestination::Settings));
+        // The end of the session is news even then.
+        assert_eq!(
+            sync(Err(AuthError::Unauthorized), Err("locked")),
+            Some(AuthDestination::Settings)
+        );
+    }
+
+    #[test]
+    fn a_background_sync_opens_login_or_setup_only_when_the_sign_in_changed() {
+        let state = bare_state();
+        let signed_out = state.dto();
+        state.install(0, cached_session(), true, |_| Ok(()));
+        let signed_in = state.dto();
+        assert_eq!(window_after_sync(&signed_in, &signed_in), None);
+        assert_eq!(
+            window_after_sync(&signed_out, &signed_in),
+            Some(AuthDestination::SignedIn)
+        );
+        for before in [&signed_in, &signed_out] {
+            assert_eq!(
+                window_after_sync(before, &signed_out),
+                Some(AuthDestination::Login)
+            );
+        }
     }
 
     #[test]
