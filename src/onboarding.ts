@@ -1015,8 +1015,8 @@ let setupGeneration = 0;
 let checkingSetup = false;
 let savingSetup = false;
 let pickedCleanup = false;
-/** The engine the user picked on this step; null until they pick one. */
-let pickedEngine: string | null = null;
+/** Keep the speech selection the user saw when they picked a replacement. */
+let pickedEngine: { engine: string; from?: Settings } | null = null;
 
 /** The engine already in settings, if it is one this step knows. */
 const knownEngine = (model?: string): string | null => model && Object.prototype.hasOwnProperty.call(ENGINES, model) ? model : null;
@@ -1029,7 +1029,7 @@ const savedEngine = (): string | null => knownEngine(current?.stt_engine);
  */
 function shownEngine(): { engine: string; label: string; size_mb: number; reason: string; ready: boolean; pct?: number; issue?: string } {
   const { recommended } = setup!.profile;
-  const engine = pickedEngine ?? setup!.dictModel ?? recommended.engine;
+  const engine = pickedEngine?.engine ?? setup!.dictModel ?? recommended.engine;
   const issue = engine === setup!.dictModel ? setup!.issue : undefined;
   if (issue) return { engine, label: downloadNames[engine], size_mb: 0, ready: false, issue, reason: issue };
   if (unsupported(engine)) return { engine, label: "Apple Speech needs macOS.", size_mb: 0,
@@ -1083,6 +1083,12 @@ async function loadSetup(event?: typeof setupEvents[number], account?: SetupAuth
   if (setup && setup.account !== owner) {
     // Uncommitted picks from one account do not authorize another account.
     pickedCleanup = false;
+    pickedEngine = null;
+  } else if (pickedEngine?.from && settings
+      && (isCanary(pickedEngine.from.stt_engine) || isCanary(settings.stt_engine))
+      && !sameSpeechSelection(pickedEngine.from, settings)) {
+    // Replaying an older pick could turn off a new translation or put it
+    // on the wrong build, even after a failed save refreshed current.
     pickedEngine = null;
   }
   current = settings;
@@ -1159,6 +1165,7 @@ function renderSetup(): void {
   $("setup-cleanup-size").textContent = llmReady ? "Ready" : formatBytes(LLM_SIZE_MB * MB);
   $("setup-cleanup-note").textContent = localLlm ? "" : "Included with Pro.";
   if (STEPS[step] === "setup") {
+    showRibbon(practiceExample(current, shown.engine));
     backBtn.disabled = savingSetup;
     renderNav();
   }
@@ -1182,13 +1189,13 @@ function wireSetup(): void {
       // the recommendation for this machine.
       const saved = savedEngine();
       const local = saved && !needsChoice(saved) ? saved : setup.profile.recommended.engine;
-      pickedEngine = radio.value === "cloud" ? "cloud" : local;
+      pickedEngine = { engine: radio.value === "cloud" ? "cloud" : local, from: current };
       renderSetup();
     });
   }
   $("setup-use-recommended").addEventListener("click", () => {
     if (!setup || savingSetup || $("setup-use-recommended").hidden) return;
-    pickedEngine = setup.profile.recommended.engine;
+    pickedEngine = { engine: setup.profile.recommended.engine, from: current };
     renderSetup();
     nextBtn.focus();
   });

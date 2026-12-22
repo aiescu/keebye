@@ -1548,6 +1548,28 @@ describe("setup and downloads", () => {
     expect(calls).not.toContain("start_effective_model_download");
   });
 
+  it.each([true, false])("an unsaved recommendation cannot replace a newer December Canary translation (event delivered: %s)", async notified => {
+    overrides.auth_get_state = () => ({ authenticated: true, capabilities: { canary: true } });
+    overrides.effective_model_status = () => ({ status: "ready", model: backend.stt_engine });
+    await resume(december, 4);
+    $("#setup-use-recommended").click();
+    expect($("#setup-dictation-label").textContent).toBe("Parakeet");
+    Object.assign(backend, { stt_engine: canaryDecember, stt_language: "uk", translate_to_english: true });
+    if (notified) {
+      events["settings-changed"]({ payload: null }); await settle();
+    } else {
+      await clickNext();
+      expect(visibleStep()).toBe("setup");
+      expect($("#ob-note").textContent).toContain("changed");
+    }
+    expect($("#setup-dictation-label").textContent).toMatch(/Canary.*Dec.*2026/);
+    expect($("#setup-dictation-reason").textContent).toMatch(/Ukrainian.*English/);
+    expect($("#ob-typed-text").textContent).toBe("До зустрічі!");
+    await clickNext();
+    expect(backend).toMatchObject({ stt_engine: canaryDecember, stt_language: "uk", translate_to_english: true });
+    expect(calls).not.toContain("start_effective_model_download");
+  });
+
   it("rechecks the December Canary source before honoring an older setup selection", async () => {
     translateWithDecember();
     overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: canaryDecember });
