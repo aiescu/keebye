@@ -234,6 +234,16 @@ test("Home greets the signed-in user by first name and lists only today's dictat
   expect(el("panel-home").textContent).toContain("Start a coding task");
 });
 
+test.each([
+  ["christian", "Christian", "Christian"], ["ana-maria pop", "Ana-Maria Pop", "Ana-Maria"],
+  ["Jan de Vries", "Jan de Vries", "Jan"], ["McKenna", "McKenna", "McKenna"],
+])("the sidebar and Home write the account name %s alike", async (stored, shown, first) => {
+  replies.auth_get_state = () => auth("pro", PRO, stored);
+  await boot();
+  expect(el("sidebar-name").textContent).toBe(shown);
+  expect(el("home-greeting").textContent).toBe("Welcome back, " + first);
+});
+
 test("Home's Today list shows each dictation as a card with its time, app and text", async () => {
   const now = Date.now();
   replies.history_list = () => [

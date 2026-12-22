@@ -177,6 +177,10 @@ export const isPro = (auth: HomeAuth): boolean => {
   return label ? /^pro\b/i.test(label) : auth.entitlement?.status === "pro";
 };
 
+/** Many accounts store the name in lower case. Any other spelling is the user's own. */
+const displayName = (name: string): string => name !== name.toLocaleLowerCase() ? name
+  : name.replace(/(^|[\s-])(\p{L})/gu, (_, gap: string, letter: string) => gap + letter.toLocaleUpperCase());
+
 export function renderHomeAccount(auth: HomeAuth): void {
   syncCorrectionSession(auth);
   const verified = auth.authenticated && !auth.premium_verification_required;
@@ -186,8 +190,8 @@ export function renderHomeAccount(auth: HomeAuth): void {
     cloud: verified && auth.capabilities?.cloudStt === true,
   };
   renderSpeechRoute();
-  const name = auth.authenticated ? auth.user?.name?.trim() : null;
-  const first = name ? name.split(/\s+/)[0] : "";
+  const name = auth.authenticated ? displayName(auth.user?.name?.trim() ?? "") : "";
+  const first = name.split(/\s+/)[0];
   byId("sidebar-name").textContent = name || (auth.authenticated ? "Your account" : "Sign in");
   byId("sidebar-avatar").textContent = name ? Array.from(name)[0].toLocaleUpperCase() : "K";
   byId("sidebar-plan").textContent = !auth.authenticated ? "Account"
@@ -197,8 +201,7 @@ export function renderHomeAccount(auth: HomeAuth): void {
   const greeting = byId("home-greeting");
   if (first) {
     const em = document.createElement("em");
-    const [initial, ...rest] = Array.from(first);
-    em.textContent = first === first.toLocaleLowerCase() ? initial.toLocaleUpperCase() + rest.join("") : first;
+    em.textContent = first;
     greeting.replaceChildren("Welcome back, ", em);
   } else greeting.replaceChildren("Welcome back");
   const pro = isPro(auth);
