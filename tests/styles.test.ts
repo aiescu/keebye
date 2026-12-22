@@ -95,5 +95,16 @@ test("the keyboard reaches the header of History without moving the list", () =>
   expect(rule(css, "html {")).toContain("scroll-padding-top: var(--bar)");
   expect(rule(css, "html:has(.bar :focus)")).toContain("scroll-padding: 0 0 var(--bar)");
   // With the wide scroll bar of Windows the header takes its second line from 660 px on.
-  expect(rule(css, "--bar: 132px")).toContain("@media (max-width: 660px)");
+  expect(css).toMatch(/@media \(max-width: 660px\) \{\s*html \{ --bar: 132px; \}/);
+});
+test("Clear all stays under the pointer while it waits for the second click", () => {
+  const css = read("history.css");
+  // Its longer label may narrow the search field. Only the width of the window decides whether the header has two lines.
+  expect(rule(css, ".bar {")).not.toContain("flex-wrap");
+  expect(rule(css, ".bar-actions {")).not.toContain("flex-wrap");
+  expect(rule(css, ".bar-actions {")).toContain("min-width: 0");
+  for (const name of [".bar h1 {", "#clear {"]) expect(rule(css, name)).toContain("flex: none");
+  const narrow = css.slice(css.indexOf("--bar: 132px"));
+  expect(rule(narrow, ".bar {")).toContain("flex-wrap: wrap");
+  expect(rule(narrow, ".bar h1 {")).toContain("width: 100%");
 });

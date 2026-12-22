@@ -4,19 +4,25 @@
    never move, so for them the room waits at the other end: Page Down keeps its step and the list its place. */
 html { --bar: 84px; scroll-padding-top: var(--bar); }
 html:has(.bar :focus) { scroll-padding: 0 0 var(--bar); }
-@media (max-width: 660px) { html { --bar: 132px; } }
 body { min-height: 100vh; background: var(--haze), var(--bg); background-attachment: fixed; }
 .page { max-width: 860px; margin: 0 auto; padding: 0 30px 32px; }
-.bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 26px 0 12px; }
+.bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 26px 0 12px; }
 .bar::before { content: ''; position: absolute; inset: 0 -16px; z-index: -1; background: var(--bg); opacity: .97; border-radius: 0 0 16px 16px; }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   .bar::before { background: transparent; opacity: 1; -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); }
 }
-.bar h1 { margin: 0; display: flex; align-items: center; gap: 12px; font-size: 28px; }
+.bar h1 { flex: none; margin: 0; display: flex; align-items: center; gap: 12px; font-size: 28px; }
 .bar h1::before { content: ''; width: 32px; height: 32px; background: url("../src-tauri/icons/128x128.png") center / contain no-repeat; }
-.bar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.bar-actions { display: flex; gap: 8px; min-width: 0; }
 #search { width: 240px; min-width: 0; min-height: 34px; border-radius: 999px; background: var(--card); font-size: 13px; }
-#clear { min-height: 34px; border-radius: 999px; font-size: 13px; background: transparent; }
+#clear { flex: none; min-height: 34px; border-radius: 999px; font-size: 13px; background: transparent; }
+/* Only the width of the window gives the bar a second line. If a longer label did, "Clear all" would jump away
+   from the pointer just when it asks for the second click. */
+@media (max-width: 660px) {
+  html { --bar: 132px; }
+  .bar { flex-wrap: wrap; }
+  .bar h1 { width: 100%; }
+}
 .page > .hint { margin: 2px 0 22px; max-width: none; }
 /* The full version of Home's list. All days share these columns, so the words line up in any clock format. */
 #list { --row: color-mix(in srgb, var(--card), var(--ink) 4%); display: grid; grid-template-columns: auto 20px minmax(0, 1fr) auto; column-gap: 12px; }
