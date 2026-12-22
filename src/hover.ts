@@ -99,6 +99,17 @@ export function wireHover(): void {
     undescribe();
     delete tip.dataset.on;
   };
+  const stand = (node: HTMLElement) => {
+    tip.style.transform = "none";
+    // Not always 0,0: a dialog that is still opening moves what is fixed inside it.
+    const own = tip.getBoundingClientRect();
+    let others: DOMRect[] | undefined;
+    const covered = (at: Edges) => (others ??= controlsAround(node)).reduce((sum, box) => sum
+      + Math.max(0, Math.min(at.right, box.right) - Math.max(at.left, box.left)) * Math.max(0, Math.min(at.bottom, box.bottom) - Math.max(at.top, box.top)), 0);
+    const at = place(node.getBoundingClientRect(), own, { width: document.documentElement.clientWidth, height: window.innerHeight },
+      byKeyboard ? -1 : pointer.x, node.closest(".sidebar")?.getBoundingClientRect().right, covered);
+    tip.style.transform = `translate(${Math.round(at.x - own.left)}px, ${Math.round(at.y - own.top)}px)`;
+  };
   const show = (node: HTMLElement) => {
     clearTimeout(leaving); leaving = undefined;
     const text = textOf(node);
@@ -122,15 +133,11 @@ export function wireHover(): void {
       }
     }
     if (tip.textContent !== text) tip.textContent = text;
-    tip.style.transform = "none";
-    // Not always 0,0: a dialog that is still opening moves what is fixed inside it.
-    const own = tip.getBoundingClientRect();
-    let others: DOMRect[] | undefined;
-    const covered = (at: Edges) => (others ??= controlsAround(node)).reduce((sum, box) => sum
-      + Math.max(0, Math.min(at.right, box.right) - Math.max(at.left, box.left)) * Math.max(0, Math.min(at.bottom, box.bottom) - Math.max(at.top, box.top)), 0);
-    const at = place(node.getBoundingClientRect(), own, { width: document.documentElement.clientWidth, height: window.innerHeight },
-      byKeyboard ? -1 : pointer.x, node.closest(".sidebar")?.getBoundingClientRect().right, covered);
-    tip.style.transform = `translate(${Math.round(at.x - own.left)}px, ${Math.round(at.y - own.top)}px)`;
+    stand(node);
+    // A page, a dialog or a row that is still moving takes its element along, so look again when it is there.
+    for (const { effect, finished } of document.getAnimations?.() ?? []) {
+      if ((effect as KeyframeEffect | null)?.target?.contains(node)) finished.then(() => { if (shown === node) stand(node); }, () => {});
+    }
     tip.dataset.on = "";
   };
   // Rows are rebuilt, pages change and "Copy" becomes "Copied" under a pointer that stays where it is.
@@ -179,7 +186,7 @@ export function wireHover(): void {
     watcher.observe(muted, { attributes: true, attributeFilter: ["data-hover", "title"] });
   });
   // Tab scrolls to what it reaches, so that text stays with it. Any other scroll takes the text away.
-  on("scroll", () => { if (shown && byKeyboard) show(shown); else { still = true; hide(); } });
+  on("scroll", () => { if (shown && byKeyboard) stand(shown); else { still = true; hide(); } });
   on("wheel", () => { still = true; hide(); });
   on("keydown", event => { if (event.key === "Escape") silence(); else if (event.key === "Tab" || event.key.startsWith("Arrow")) byKeyboard = true; });
   on("focusin", event => {

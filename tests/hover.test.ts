@@ -172,3 +172,19 @@ test("it goes above when a button waits below, but not for one that is not drawn
   point("off"); point("a");
   expect(tip()!.style.transform).toBe("translate(350px, 337px)");
 });
+test("on something that is still moving it stands right once the movement ends", async () => {
+  // A dialog that opens carries what is fixed inside it: until the end, 0,0 is its corner and not the window's.
+  let corner = 200, end = () => {};
+  const finished = new Promise<void>(resolve => { end = resolve; });
+  Object.defineProperty(document, "getAnimations", { value: () => [{ effect: { target: el("dialog") }, finished }], configurable: true });
+  try {
+    point("plain"); point("inside");
+    tip()!.getBoundingClientRect = () => box(corner, corner, 200, 30);
+    el("inside").getBoundingClientRect = () => box(400, 300, 100, 30);
+    point("plain"); vi.advanceTimersByTime(100); point("inside");
+    expect(tip()!.style.transform).toBe("translate(150px, 137px)");
+    corner = 0; end(); await finished; await Promise.resolve(); await Promise.resolve();
+    expect(text()).toBe("In the dialog");
+    expect(tip()!.style.transform).toBe("translate(350px, 337px)");
+  } finally { delete (document as unknown as Record<string, unknown>).getAnimations; }
+});
