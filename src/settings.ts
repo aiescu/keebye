@@ -234,12 +234,22 @@ let premiumVerificationRequired = false;
 let accountGeneration = 0;
 let shownStorageError: string | null = null;
 let accountRevision = -1;
+let accountEmail: string | null | undefined;
 let syncReplyAccount: ReturnType<typeof wireTranslatedReply> | undefined;
 function renderAccount(auth: AuthState): void {
-  if (auth.session_revision !== undefined) {
-    if (auth.session_revision < accountRevision) return;
-    accountRevision = auth.session_revision;
+  const revision = auth.session_revision;
+  if (revision !== undefined && revision < accountRevision) return;
+  const email = auth.user?.email;
+  const changed = revision !== undefined && accountRevision >= 0 && revision !== accountRevision;
+  if (!auth.authenticated || accountEmail === null || changed || (accountEmail && email && accountEmail !== email)) {
+    // The Settings window can outlive a login. Leave saved device rules alone.
+    ++dictionarySession;
+    resetDictionaryDraft(false);
+    dictSearch.value = "";
+    renderDictionary();
   }
+  if (revision !== undefined) accountRevision = revision;
+  accountEmail = auth.authenticated ? email : null;
   renderHomeAccount(auth);
   const owner = !auth.authenticated ? null : auth.session_revision === undefined
     ? auth.user?.email || "active" : String(auth.session_revision);
@@ -588,6 +598,7 @@ const dictTry = document.getElementById("dict-try") as HTMLDetailsElement;
 const dictExample = document.getElementById("dict-example") as HTMLTextAreaElement;
 let previewTimer: ReturnType<typeof setTimeout>;
 let previewRevision = 0;
+let dictionarySession = 0;
 
 // On short windows, reveal the result only when the focused input also
 // fits. At higher zoom keep the cursor visible and let Tab reach the result.
@@ -804,7 +815,9 @@ function wireDictionary(): void {
       return;
     }
     submitting = dictAdd.disabled = dictCancel.disabled = true;
+    const session = dictionarySession;
     void apply((s) => {
+      if (session !== dictionarySession) return;
       if (!edit) {
         s.dictionary.push([from, to]);
         return;
@@ -817,7 +830,7 @@ function wireDictionary(): void {
       s.dictionary[edit.index] = [from, to];
     }).then((saved) => {
       submitting = dictAdd.disabled = dictCancel.disabled = false;
-      if (!saved) return;
+      if (!saved || session !== dictionarySession) return;
       // Disabling the submit button can move focus to the body. If the user
       // started a search or moved on during the write, leave them there.
       const active = document.activeElement;

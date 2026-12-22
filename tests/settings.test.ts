@@ -178,6 +178,66 @@ async function sentenceEditor() {
   return { preview, panel, example, toggle, change, wait, output: el("#dict-preview"), status: el("#dict-preview-status") };
 }
 
+function dictionaryProfile(revision: number | undefined, email: string | null) {
+  (events["auth-state-changed"] as Function)({ payload: {
+    authenticated: !!email, user: email ? { email, name: null } : null,
+    session_revision: revision, entitlement: null,
+  } });
+}
+
+test.each(["logout", "session", "email"])("Dictionary clears only temporary fields and results on %s", async reason => {
+  const rev = reason === "email" ? undefined : 8;
+  dictionaryProfile(rev, "one@example.test");
+  await showDictionary([["nova", "NovaLoom"]]);
+  const { preview, example, panel, toggle, change, wait, output, status } = await sentenceEditor();
+  const search = el("#dict-search");
+  el("#dict-body [data-edit]").click();
+  search.value = "private query";
+  search.dispatchEvent(new Event("input"));
+  toggle(true);
+  preview.mockResolvedValue(["Private ", ""]);
+  change("Private nova"); await wait();
+  expect(output.textContent).toBe("Private NovaLoom");
+  dictionaryProfile(rev, "one@example.test");
+  expect(example.value).toBe("Private nova");
+  if (rev) dictionaryProfile(rev - 1, null);
+  expect(output.textContent).toBe("Private NovaLoom");
+  if (reason === "logout") dictionaryProfile(9, null);
+  else if (reason === "email") dictionaryProfile(undefined, "two@example.test");
+  else dictionaryProfile(9, "one@example.test");
+  expect(panel.open).toBe(false);
+  expect([search, example, el("#dict-from"), el("#dict-to")].map(x => x.value)).toEqual(["", "", "", ""]);
+  expect(output.hidden).toBe(true);
+  expect(output.textContent).toBe("");
+  expect(status.textContent).toBe("");
+  expect(el("#dict-cancel").hidden).toBe(true);
+  expect(el("#dict-body").textContent).toContain("NovaLoom");
+  expect(writes).toEqual([]);
+});
+
+test("Dictionary ignores late previews and pending writes from an older account", async () => {
+  dictionaryProfile(11, "one@example.test");
+  const { preview, toggle, change, wait, output, status } = await sentenceEditor();
+  const late = deferred<string[]>();
+  preview.mockReturnValueOnce(late.promise);
+  draft("nova", "NovaLoom");
+  toggle(true);
+  change("Private nova"); await wait();
+  expect(status.textContent).toMatch(/checking/i);
+  readGate = deferred<Settings>();
+  el("#dict-add").click(); await settle();
+  dictionaryProfile(12, null);
+  dictionaryProfile(13, "two@example.test");
+  late.resolve(["Private ", ""]); await settle();
+  expect(output.textContent).toBe("");
+  expect(status.textContent).toBe("");
+  draft("new", "New");
+  readGate.resolve(structuredClone(backend)); await settle();
+  expect(el("#dict-from").value).toBe("new");
+  expect(el("#dict-add").disabled).toBe(false);
+  expect(writes).toEqual([]);
+});
+
 test("Dictionary previews only the typed example, preserving markup, protected code, case and accents", async () => {
   const { preview, example, toggle, change, wait, output, status } = await sentenceEditor();
   draft(" Ştefan ", " <ȘtefanJS> ");
