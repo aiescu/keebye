@@ -43,6 +43,13 @@ test("a copied row keeps its colour for as long as its buttons stay", () => {
   const css = read("settings.css");
   for (const name of [".recent-card:is(:hover", ".recent-card:is(:hover, :has(:focus-visible, [data-copied])) .recent-actions"]) expect(rule(css, name)).toContain("[data-copied]");
 });
+test("the copy button shows how it went while the pointer is still on it", () => {
+  // The hover rule has two names before ":hover". One name alone would lose against it.
+  const css = read("settings.css");
+  expect(rule(css, ".recent-actions button:hover")).toContain("color: var(--ink)");
+  expect(rule(css, '.recent-actions .recent-copy[data-copied="true"]')).toContain("color: var(--accent)");
+  expect(rule(css, '.recent-actions .recent-copy[data-copied="false"]')).toContain("color: var(--amber)");
+});
 test("a long address wraps on Account at every width", () => {
   const css = read("settings.css");
   const at = css.indexOf("#panel-account .set-copy { overflow-wrap: anywhere; }");
