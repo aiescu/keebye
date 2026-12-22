@@ -1162,7 +1162,20 @@ pub fn spoken_shell(text: &str) -> String {
         } else if w == "semicolon" {
             (";".into(), 1, Glue::None)
         } else if w == "star" || w == "asterisk" {
-            ("*".into(), 1, Glue::None)
+            // "rm build star" is `build*`. On its own the star would take
+            // every file there is.
+            let names = match &out[command..] {
+                [name, .., last] if matches!(name.as_str(), "rm" | "mv") => {
+                    !last.starts_with('-') && last.ends_with(char::is_alphanumeric)
+                }
+                _ => false,
+            };
+            let joined = names && next.as_deref() != Some("dot");
+            (
+                "*".into(),
+                1,
+                if joined { Glue::Previous } else { Glue::None },
+            )
         } else if w == "tilde" {
             ("~".into(), 1, Glue::Next)
         } else if w == "dollar" {
@@ -1926,6 +1939,26 @@ mod tests {
             ),
             ("npm run test dash ci", "npm run test-ci"),
             ("sudo apt dash get install jq", "sudo apt-get install jq"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn a_star_after_a_name_never_deletes_everything() {
+        for (spoken, command) in [
+            ("rm dash rf build star", "rm -rf build*"),
+            (
+                "rm tilde slash downloads slash old star",
+                "rm ~/downloads/old*",
+            ),
+            ("mv log star archive", "mv log* archive"),
+            // Said on its own, or as the start of a name, it still is one.
+            ("rm dash rf star", "rm -rf *"),
+            ("rm dash rf build slash star", "rm -rf build/*"),
+            ("rm star dot log star dot tmp", "rm *.log *.tmp"),
+            ("rm notes dot txt star dot log", "rm notes.txt *.log"),
+            ("ls src star", "ls src *"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
