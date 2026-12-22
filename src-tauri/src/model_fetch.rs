@@ -520,6 +520,24 @@ pub fn manifest_present(dir: &Path, manifest: &ModelManifest) -> bool {
     })
 }
 
+/// Explicit, read-only integrity check. Never do this in the recording path:
+/// an FP32 model alone can take over two gigabytes of reads. Distinguish an
+/// unreadable file from a confirmed mismatch before offering a repair.
+pub fn verify_installed_files(dir: &Path, manifest: &ModelManifest) -> Result<bool> {
+    for file in &manifest.files {
+        let path = dir.join(&file.rel_path);
+        let metadata = match std::fs::metadata(&path) {
+            Ok(info) => info,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        if !metadata.is_file() || metadata.len() != file.size || hash_file(&path)? != file.sha256 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// File name of the local LLM polish model on disk (shared by the manifest and
 /// the loader so they always agree).
 pub const LLM_MODEL_FILE: &str = "Qwen_Qwen3-1.7B-Q4_K_M.gguf";
@@ -643,6 +661,42 @@ mod tests {
                 assert!(revision.bytes().all(|c| c.is_ascii_hexdigit()));
                 assert_eq!(path, file.rel_path);
             }
+        }
+    }
+
+    #[test]
+    fn offline_check_catches_equal_length_damage_in_every_speech_file() {
+        for mut manifest in [
+            default_manifest(),
+            december_manifest(),
+            default_manifest_fp32(),
+            canary_manifest(),
+            canary_december_manifest(),
+        ] {
+            let dir = unique_dir();
+            for entry in &mut manifest.files {
+                entry.size = 1;
+                entry.sha256 = model_hash::bytes(b"x");
+                touch(&dir.join(&entry.rel_path));
+            }
+            assert!(verify_installed_files(&dir, &manifest).unwrap());
+            for entry in &manifest.files {
+                let path = dir.join(&entry.rel_path);
+                std::fs::write(&path, b"y").unwrap();
+                // Routine readiness stays fast. Only an explicit check reads the bytes.
+                assert!(manifest_present(&dir, &manifest));
+                assert!(
+                    !verify_installed_files(&dir, &manifest).unwrap(),
+                    "{}",
+                    entry.rel_path
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), b"y");
+                touch(&path);
+            }
+            assert!(verify_installed_files(&dir, &manifest).unwrap());
+            std::fs::remove_file(dir.join(&manifest.files[0].rel_path)).unwrap();
+            assert!(!verify_installed_files(&dir, &manifest).unwrap());
+            std::fs::remove_dir_all(dir).unwrap();
         }
     }
 

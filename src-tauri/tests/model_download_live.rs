@@ -2,7 +2,7 @@
 //! Use a new, empty scratch path and keep it outside the app support directory.
 use keebye_lib::model_fetch::{
     canary_december_manifest, canary_manifest, december_manifest, default_llm_manifest,
-    default_manifest, default_manifest_fp32, download_model,
+    default_manifest, default_manifest_fp32, download_model, verify_installed_files,
 };
 use std::path::PathBuf;
 
@@ -52,5 +52,8 @@ async fn fetch_and_verify() {
                 time.elapsed().as_secs_f32()
             );
         }
+        // Exercise the same read-only verification as the Speech panel.
+        assert!(verify_installed_files(&dest, &bundle).unwrap(), "{key}");
+        println!("offline check passed for {key}");
     }
 }
