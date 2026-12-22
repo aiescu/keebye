@@ -615,6 +615,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 }
 
 @media (prefers-color-scheme: dark) {
+  .ob-header { background: var(--sky); box-shadow: none; }
+  .ob-header rect { fill: var(--window); }
   .ob-capture { background: var(--card); }
   .ob-mode { border-color: transparent; }
   .ob-mode input:checked + span { box-shadow: none; }

@@ -153,6 +153,10 @@
 }
 
 @media (prefers-color-scheme: dark) {
+  /* The lede can reach the bright horizon in a short window, so the left side stays dark. */
+  .factory-head { background:linear-gradient(90deg, #1a3f69b3 45%, transparent 85%), var(--sky); box-shadow:none; }
+  .factory-head .lede, .factory-eyebrow .glyph { color:var(--sky-text); }
+  .factory-switch { background:var(--sky-fill); border-color:transparent; }
   .destination-card { background:var(--card); }
   .draft-modes input:checked + span { background:color-mix(in srgb, var(--accent) 15%, var(--card)); }
 }

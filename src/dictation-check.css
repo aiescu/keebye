@@ -37,3 +37,7 @@
   .check-line, #check-help { margin: 4px 0; }
   .check-body footer, #check-insert { padding-top: 6px; }
 }
+
+@media (prefers-color-scheme: dark) {
+  .check-key { color: var(--accent-ink); background: var(--sky-key); border-color: transparent; box-shadow: 0 3px var(--sky-key-edge); }
+}
