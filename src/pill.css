@@ -265,13 +265,15 @@ body {
   display: flex;
   animation: reveal-preview 160ms ease-out;
 }
-@keyframes reveal-preview { from { max-width: 0; opacity: 0; } }
+@keyframes reveal-preview { from { opacity: 0; } }
 
 /* Keep the recording dot visible if a warning arrives while listening. */
 .pill[data-mode="message"]:not([data-state="recording"]) .dot,
 .pill[data-mode="message"] .bars {
   display: none;
 }
+.pill.visible[data-mode="message"] { animation: say 120ms ease-out; }
+@keyframes say { from { opacity: .5; scale: .96; } }
 /* Long errors have room for two lines within the native window. */
 .pill[data-mode="message"] .label {
   display: -webkit-box;
