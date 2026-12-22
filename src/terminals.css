@@ -81,7 +81,7 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 .pane[data-current] .pane-head { background: var(--accent-soft); color: var(--ink); }
 .pane-head .app-icon { width: 16px; height: 16px; }
 .pane-names { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 7px; font-size: 12.5px; line-height: 1.4; }
-.pane-names strong { flex: 0 1 auto; min-width: 36px; overflow: hidden; color: var(--ink); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.pane-names strong { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--ink); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .pane-title { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .pane-buttons { flex: none; display: flex; }
 .pane-buttons .icon-button { width: 26px; height: 26px; min-height: 26px; margin: 0; }
@@ -131,19 +131,22 @@ button.pane-spare:hover:not(:disabled) { border-color: var(--faint); background:
 /* --- Nothing open yet ------------------------------------------------------------ */
 .term-empty { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 6px; padding: 0 6px 6px; }
 .empty-start, .empty-notes li { border-radius: 10px; background: var(--term-bg); box-shadow: 0 0 0 1px var(--hairline); }
-.empty-start { display: flex; flex-direction: column; justify-content: flex-end; padding: clamp(20px, 5vw, 56px); overflow: auto; }
+.empty-start { display: flex; flex-direction: column; padding: clamp(20px, 5vw, 64px); overflow: auto; }
 .empty-start h2 { max-width: 13ch; margin: auto 0 12px; font-size: clamp(26px, 3.6vw, 44px); font-weight: 700; line-height: 1.06; letter-spacing: -.035em; text-wrap: balance; }
 .empty-start p { max-width: 46ch; margin: 0 0 24px; color: var(--muted); font-size: 15px; line-height: 1.55; }
-.empty-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.empty-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: auto; }
 .empty-actions .primary { min-height: 40px; max-width: 100%; overflow-wrap: anywhere; }
 .empty-actions .quiet { min-height: 40px; padding-inline: 14px; font-size: 13.5px; }
 .empty-notes { display: grid; grid-template-rows: 1fr 1fr; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.empty-notes li { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: 10px; padding: clamp(16px, 2.4vw, 28px); }
-.empty-notes p { max-width: 34ch; margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+/* Drawn like panes, so one knows where to look later. */
+.empty-notes li { overflow: hidden; }
+.empty-head { display: flex; align-items: center; justify-content: space-between; height: 34px; padding: 0 10px; border-bottom: 1px solid var(--hairline); }
+.empty-head .app-icon { width: 16px; height: 16px; }
+.empty-notes p { max-width: 38ch; margin: 0; padding: 14px 16px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
 @media (max-width: 719px) {
   .term-empty { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
   .empty-notes { grid-template-rows: none; }
-  .empty-notes li { padding: 12px 16px; gap: 6px; }
+  .empty-notes p { padding: 10px 14px; }
 }
 @media (max-height: 520px) { .empty-start h2 { font-size: 26px; } .empty-start p { margin-bottom: 14px; font-size: 14px; } .empty-notes p { font-size: 12.5px; } }
 @media (max-width: 719px) and (max-height: 520px) { .empty-notes li:last-child { display: none; } }
@@ -154,9 +157,9 @@ button.pane-spare:hover:not(:disabled) { border-color: var(--faint); background:
 .term-dialog::backdrop { background: #02091e7a; }
 body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; }
 .term-dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 26px); }
-.term-dialog header { flex: none; display: flex; align-items: center; padding: 16px 14px 10px 22px; }
+.term-dialog header { flex: none; display: flex; align-items: center; padding: 14px 14px 8px 22px; }
 .term-dialog h2 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
-.term-dialog-body { flex: 1; min-height: 0; display: grid; gap: 16px; padding: 4px 22px 18px; overflow-y: auto; }
+.term-dialog-body { flex: 1; min-height: 0; display: grid; gap: 14px; padding: 2px 22px 14px; overflow-y: auto; }
 .term-dialog-body > p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.55; }
 .term-dialog fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .term-dialog :is(legend, .new-field > label, .new-count > label) { padding: 0; margin: 0 0 6px; font-size: 13px; font-weight: 600; line-height: 1.4; }
@@ -168,13 +171,11 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .term-dialog-actions .quiet { min-height: 36px; padding-inline: 14px; }
 .new-field { display: grid; }
 
-.new-agents { display: grid; }
-.new-agents legend { float: left; }
-.new-agents { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.new-agents legend { grid-column: 1 / -1; }
+.new-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 8px; }
+.new-agents legend { float: left; grid-column: 1 / -1; }
 .new-agents label { position: relative; display: block; }
 .new-agents input { position: absolute; opacity: 0; pointer-events: none; }
-.new-agent { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; }
+.new-agent { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; }
 .new-agent > span { min-width: 0; }
 .new-agent .app-icon { width: 24px; height: 24px; }
 .new-agent strong { display: block; font-size: 13.5px; font-weight: 600; line-height: 1.25; }
@@ -191,7 +192,7 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .new-project button { flex: none; min-height: 40px; }
 .new-path { margin: 5px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 
-.new-access { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 20px; }
+.new-access { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
 .new-access legend { float: left; grid-column: 1 / -1; }
 .new-access label { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; }
 .new-access input { margin-top: 2px; }
