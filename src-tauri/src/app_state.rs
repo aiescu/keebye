@@ -45,6 +45,7 @@
 //! at each recording's start and delivers that recording's transcript to it.
 
 use std::path::{Path, PathBuf};
+mod models;
 mod utterance;
 
 use std::rc::Rc;
@@ -454,36 +455,13 @@ impl Recorder for AppRecorder {
     }
 }
 
-/// [`Stt`] port over the local Parakeet engine, with live engine hot-swap.
-///
-/// The desired engine is read from the shared live settings at the start of
-/// every `transcribe`, so a Speech-engine change made in Settings takes effect
-/// on the next dictation with **no app restart**:
-///
-/// - The engine is loaded **lazily**, so a model that appears *after* startup
-///   through onboarding or an explicit Settings download is picked up on the very
-///   next dictation. The currently-loaded engine is eagerly loaded at worker
-///   start when its model is present, so a present-at-startup model has no
-///   first-dictation latency.
-/// - When the selected precision changes and the *new* model is present, the old
-///   engine is dropped and the new one loaded (the hot-swap). If the new model is
-///   not present yet (still downloading), the current engine keeps working and
-///   the swap happens on the first utterance after the download completes.
-/// - Selecting `"native"` (Apple Speech) delegates to a lazily-constructed
-///   on-device [`stt::apple_speech::AppleSpeechEngine`] (system locale) on macOS,
-///   and returns a clear, non-crashing "not available yet" error off macOS. The
-///   Apple engine needs no model download, so switching to `native` never waits
-///   on a fetch; switching back to a Parakeet variant reloads Parakeet as usual.
+/// Routes one utterance through the current speech settings. Downloadable
+/// engines live in the shared slot. Only Apple Speech is thread-bound.
 struct AppStt {
     app: AppHandle,
     utterance: Rc<Utterance>,
     /// Shared live settings, read per-utterance for `auto_gain` + `stt_engine`.
     settings: Arc<Mutex<Settings>>,
-    /// The currently-loaded local engine and the kind it was loaded for, used to
-    /// detect when the selection changes and a hot-swap is needed. Only ever
-    /// holds a downloadable engine (`Parakeet`/`Canary`); `Native` is served by
-    /// `apple` below. `None` until the first successful load.
-    loaded: Option<(SttEngineKind, Box<dyn SttEngine>)>,
     translated: bool,
     /// The lazily-constructed Apple Speech (Native) engine, kept resident across
     /// dictations once built. `None` until `native` is first selected and used.
@@ -493,77 +471,35 @@ struct AppStt {
 }
 
 impl AppStt {
-    /// Build the port, eagerly loading the currently-selected engine when its
-    /// model is already on disk. A miss (model absent, or `native` selected) is
-    /// non-fatal: `loaded` stays `None` and the engine loads lazily on first use.
     fn new(app: AppHandle, settings: Arc<Mutex<Settings>>, utterance: Rc<Utterance>) -> Self {
-        let mut stt = AppStt {
+        Self {
             app,
             utterance,
             settings,
-            loaded: None,
             translated: false,
             #[cfg(target_os = "macos")]
             apple: None,
-        };
-        let caps = capabilities(&stt.app);
-        let kind = {
-            let settings = stt.settings.lock().unwrap_or_else(|e| e.into_inner());
-            speech_engine(&settings, caps)
-        };
-        let Ok(kind) = kind else {
-            return stt;
-        };
-        // Neither Apple Speech nor the cloud engine has a model to load.
-        if !matches!(kind, SttEngineKind::Native | SttEngineKind::Cloud) {
-            let _ =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stt.ensure_engine(kind)));
         }
-        stt
     }
 
-    /// Load (or hot-swap to) the local engine for `kind` when its model is
-    /// present and it is not already the loaded one. Best-effort: if the model is
-    /// not present (still downloading) or the load fails, the currently-loaded
-    /// engine is left in place so an in-flight download never interrupts
-    /// dictation — the swap simply happens on a later utterance. `Native` is a
-    /// no-op here (it is served by [`AppStt::transcribe_native`]).
-    fn ensure_engine(&mut self, kind: SttEngineKind) {
-        if !capabilities(&self.app).canary
-            && matches!(self.loaded, Some((SttEngineKind::Canary, _)))
-        {
-            self.loaded = None;
-        }
-        if kind == SttEngineKind::Canary && !capabilities(&self.app).canary {
-            return;
-        }
-        if matches!(self.loaded, Some((k, _)) if k == kind) {
-            return;
-        }
-        let (Some(dir), Some(manifest)) = (model_dir_for_kind(kind), kind.download_manifest())
-        else {
-            return;
-        };
-        if !model_fetch::manifest_present(&dir, &manifest) {
-            return;
-        }
-        let loaded: anyhow::Result<Box<dyn SttEngine>> = match kind {
-            SttEngineKind::Parakeet(precision) => {
-                stt::default_engine_with_settings(&dir, precision, Arc::clone(&self.settings))
-            }
-            SttEngineKind::Canary => stt::canary::CanaryOrt::load(&dir, Arc::clone(&self.settings))
-                .map(|e| Box::new(e) as Box<dyn SttEngine>),
-            // Filtered out above (no dir/manifest), but keep the match total.
-            SttEngineKind::Native | SttEngineKind::Cloud => return,
-        };
-        match loaded {
-            Ok(engine) => self.loaded = Some((kind, engine)),
-            Err(e) => eprintln!(
-                "keebye: STT model present but failed to load from {} \
-                 (keeping current engine, will retry on next use): {e:#}",
-                dir.display()
-            ),
-        }
+    fn recognize<T>(
+        &self,
+        expected: SttEngineKind,
+        run: impl FnOnce(&mut dyn SttEngine) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        self.app
+            .state::<AppState>()
+            .with_model(|kind, engine| {
+                // Access or the active account could change while a cold model loads.
+                anyhow::ensure!(self.utterance.active(&self.app), utterance::CHANGED);
+                anyhow::ensure!(
+                    kind == expected
+                        && (kind != SttEngineKind::Canary || capabilities(&self.app).canary),
+                    MISSING_SPEECH_MODEL
+                );
+                run(engine)
+            })
+            .unwrap_or_else(|| Err(anyhow::anyhow!(MISSING_SPEECH_MODEL)))
     }
 
     /// Transcribe via the Apple Speech (Native) engine, lazily constructing the
@@ -671,17 +607,11 @@ impl AppStt {
             }
             SttEngineKind::Native => self.transcribe_native(samples)?,
             _ => {
-                self.ensure_engine(kind);
-                let Some((loaded, engine)) = self.loaded.as_mut() else {
-                    anyhow::bail!(MISSING_SPEECH_MODEL);
-                };
-                if *loaded != kind
-                    || (kind == SttEngineKind::Canary && !capabilities(&self.app).canary)
-                {
-                    anyhow::bail!(MISSING_SPEECH_MODEL);
-                }
-                let text = engine.transcribe(samples)?;
-                self.translated = engine.translated();
+                let (text, translated) = self.recognize(kind, |engine| {
+                    let text = engine.transcribe(samples)?;
+                    Ok((text, engine.translated()))
+                })?;
+                self.translated = translated;
                 text
             }
         };
@@ -711,21 +641,17 @@ impl AppStt {
                 Recognition::from_engine(kind, &settings),
             )
         };
-        self.ensure_engine(kind);
-        match self.loaded {
-            Some((loaded_kind, ref mut engine)) if loaded_kind == kind => {
-                let words = if auto_gain {
-                    engine.transcribe_words(&gain::normalize(samples))?
-                } else {
-                    engine.transcribe_words(samples)?
-                };
-                if words.is_some() {
-                    self.utterance.heard(source);
-                }
-                Ok(words)
+        let words = self.recognize(kind, |engine| {
+            if auto_gain {
+                engine.transcribe_words(&gain::normalize(samples))
+            } else {
+                engine.transcribe_words(samples)
             }
-            _ => Ok(None),
+        })?;
+        if words.is_some() {
+            self.utterance.heard(source);
         }
+        Ok(words)
     }
 }
 
@@ -1478,6 +1404,7 @@ pub struct HotkeyArmedPayload {
 
 pub struct AppState {
     app: AppHandle,
+    models: models::LocalModels,
     pub(crate) admission: Arc<Admission>,
     auth_ok: Arc<AtomicBool>,
     microphone_ok: AtomicBool,
@@ -1524,9 +1451,12 @@ impl AppState {
         self.history.clone()
     }
 
-    /// Stop the ask-by-voice listener and remove its discovery file (app quit).
-    pub fn stop_ask(&self) {
+    /// Stop outstanding work before native model libraries leave the process.
+    pub fn shutdown(&self) {
+        self.dictation_enabled.store(false, Ordering::Release);
+        self.cancel_recording();
         self.ask.sync(false);
+        self.models.close();
     }
 
     /// The desk holding the question an agent may have waiting.
@@ -1674,6 +1604,7 @@ impl AppState {
         if !enabled {
             self.cancel_recording();
         }
+        self.prepare_model();
         emit_availability(&self.app);
     }
 }
@@ -1790,6 +1721,9 @@ pub fn set_settings(
     }
     audio::set_idle_release(new.mic_idle_release);
     crate::local_agents::set_voice_alerts(new.task_voice_alerts);
+    if old.stt_engine != new.stt_engine || old.translate_to_english != new.translate_to_english {
+        state.prepare_model();
+    }
     if old.hotkey_enum() != new.hotkey_enum() {
         state.cancel_recording();
     }
@@ -2068,6 +2002,7 @@ fn start_download_for_kind(app: AppHandle, kind: SttEngineKind) -> Result<(), St
         return Err(CLOUD_UNAVAILABLE.into());
     }
     if model_status_for_kind(kind).status == "ready" {
+        app.state::<AppState>().prepare_model();
         let _ = app.emit("model-status", model_status());
         let _ = app.emit(
             "model-download-done",
@@ -2264,6 +2199,9 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
                 Ok(()) => {
                     drop(guard);
                     crate::model_progress::TRACKER.finish(model_name(kind));
+                    if let Some(state) = app.try_state::<AppState>() {
+                        state.prepare_model();
+                    }
                     let _ = app.emit("model-status", model_status());
                     let _ = app.emit(
                         "model-download-done",
@@ -2578,6 +2516,7 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
 
     AppState {
         app: app.clone(),
+        models: models::LocalModels::default(),
         admission,
         auth_ok,
         microphone_ok: AtomicBool::new(false),

@@ -156,7 +156,11 @@ pub fn run() {
             let availability_handle = handle.clone();
             handle.listen("auth-state-changed", move |_| {
                 app_state::emit_availability(&availability_handle);
+                availability_handle
+                    .state::<app_state::AppState>()
+                    .prepare_model();
             });
+            handle.state::<app_state::AppState>().prepare_model();
             if !cfg!(debug_assertions) {
                 let updater_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
@@ -232,7 +236,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 assistant::reset(app);
                 if let Some(state) = app.try_state::<app_state::AppState>() {
-                    state.stop_ask();
+                    state.shutdown();
                 }
             }
         });
