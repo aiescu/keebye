@@ -93,7 +93,9 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     for (const id of switches) input(id).disabled = saving || (!current?.factory_target && !isDestination(destination));
     el<HTMLButtonElement>("draft-quick").disabled = saving || sending;
     for (const b of document.querySelectorAll<HTMLButtonElement>("[data-retry-draft]")) {
-      b.disabled = sending || saving || !owner || !current?.factory_target || b.dataset.retryDraft !== destination;
+      const elsewhere = b.dataset.retryDraft !== destination;
+      b.disabled = sending || saving || !owner || !current?.factory_target || elsewhere;
+      b.parentElement!.querySelector<HTMLElement>("[data-choose]")!.hidden = !elsewhere;
     }
   }
 
@@ -167,10 +169,15 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       text.value = draft.text;
       const row = document.createElement("div");
       row.className = "row";
+      const choose = document.createElement("p");
+      choose.className = "hint";
+      choose.dataset.choose = "";
+      choose.hidden = true;
       if (draft.destination !== "tasks") {
         const retry = button("Retry " + destinations[draft.destination], "primary");
         retry.dataset.retryDraft = draft.destination;
         retry.onclick = () => void paste(text.value, draft);
+        choose.textContent = `Choose ${destinations[draft.destination]} above to retry.`;
         row.append(retry);
       }
       const copy = button("Copy");
@@ -183,7 +190,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       message.className = "hint";
       message.id = "draft-msg-" + draft.id;
       message.setAttribute("role", "status");
-      row.append(copy, dismiss, message);
+      row.append(copy, dismiss, choose, message);
       item.append(title, reason, text, row);
       list.append(item);
     }

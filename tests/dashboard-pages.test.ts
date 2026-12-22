@@ -869,6 +869,19 @@ test("recovery fetches drafts only from the dashboard command and retries edited
   expect(el("draft-recovery").hidden).toBe(true);
 });
 
+test("an unsent draft for another destination says what Retry is waiting for", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  replies.factory_drafts = () => ["chatgpt", "claude"].map(destination => ({ id:destination, destination, reason:"Missing field", text:"Hello" }));
+  await boot();
+  const rows = () => [...document.querySelectorAll("#unsent-list article")].map(draft => [
+    draft.querySelector<HTMLButtonElement>("[data-retry-draft]")!.disabled,
+    [...draft.querySelectorAll<HTMLElement>(".row p:not([hidden])")].map(line => line.textContent).join(""),
+  ]);
+  expect(rows()).toEqual([[false, ""], [true, "Choose Claude above to retry."]]);
+  chooseDestination("claude"); await settle();
+  expect(rows()).toEqual([[true, "Choose ChatGPT above to retry."], [false, ""]]);
+});
+
 test("a double-click on Dismiss leaves the next unsent draft alone", async () => {
   Object.assign(backend, {factory_destination:"chatgpt"});
   let drafts = ["first", "second"].map(id => ({ id, destination:"chatgpt", reason:"Missing field", text:id }));
