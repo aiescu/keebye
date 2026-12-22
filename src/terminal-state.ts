@@ -3,12 +3,12 @@
 
 export type Agent = "claude" | "codex" | "shell";
 export type Access = "ask" | "auto";
-export interface Plan { keepGoing: boolean; repeat: { prompt: string; times: number } | null; switchAccount: boolean }
+export interface Plan { keepGoing: boolean; repeat: { prompt: string; times: number } | null }
 /** Why autonomous mode ended by itself. */
 export type Stop = "repeatsDone" | "tooManyLimits" | "agentClosed" | "accountProblem";
 /** `until` is in Unix seconds, every other time in milliseconds. */
 export type Phase = { state: "off" | "watching" | "needsYou" } | { state: "waiting"; until: number | null } | { state: "stopped"; reason: Stop };
-export interface LogEntry { at: number; what: "limit" | "continued" | "repeated" | "needsYou" | "finished" | "stopped" | "account"; until: number | null }
+export interface LogEntry { at: number; what: "limit" | "continued" | "repeated" | "needsYou" | "finished" | "stopped"; until: number | null }
 
 /** One terminal, as `terminals_list` answers (src-tauri/src/factory_terminals.rs). */
 export interface Terminal {
@@ -21,15 +21,16 @@ export interface Terminal {
   running: boolean;
   exitCode: number | null;
   startedAt: number;
-  account: string | null;
   plan: Plan;
   phase: Phase;
   sent: number;
+  /** The last prompt Keebye was given for this terminal, or sent to it. */
+  prompt: string | null;
   log: LogEntry[];
   bracketed: boolean;
 }
 
-export const NO_PLAN: Plan = { keepGoing: false, repeat: null, switchAccount: false };
+export const NO_PLAN: Plan = { keepGoing: false, repeat: null };
 /** Autonomous mode does something for this terminal. */
 export const planned = (plan: Plan): boolean => plan.keepGoing || plan.repeat !== null;
 
@@ -132,6 +133,10 @@ export function planWords(plan: Plan): string {
   return parts.length ? parts.join(" ") + " A question always waits for you." : "Off. The agent stops when it has finished or reached its limit.";
 }
 
+/** What the other agent is asked when it takes over from one at its limit. The person reads it before it is sent. */
+export const handover = (prompt: string | null): string =>
+  (prompt ? prompt.trim() + "\n\n" : "") + "Another agent worked on this in the same folder until it reached its usage limit. Look at the current state first, then go on from there.";
+
 /** One line of the record of what autonomous mode did. */
 export function logWords(entry: LogEntry, now: number): string {
   switch (entry.what) {
@@ -141,7 +146,6 @@ export function logWords(entry: LogEntry, now: number): string {
     case "needsYou": return "The agent asked a question and waited for you.";
     case "finished": return "The agent finished.";
     case "stopped": return "Autonomous mode stopped.";
-    case "account": return "Went on with another account.";
   }
 }
 

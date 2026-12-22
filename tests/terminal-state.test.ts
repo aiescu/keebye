@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { gridFor, layoutChoices, neighbour, roomFor, visibleRange } from "../src/terminal-layout";
-import { Activity, NO_PLAN, clock, logWords, plainTitle, planWords, refusal, statusLabel, statusOf, stopWords, summary, type Phase, type Terminal } from "../src/terminal-state";
+import { Activity, NO_PLAN, clock, handover, logWords, plainTitle, planWords, refusal, statusLabel, statusOf, stopWords, summary, type Phase, type Terminal } from "../src/terminal-state";
 
 const now = new Date(2026, 11, 22, 23, 30).getTime();
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
 const terminal = (phase: Phase = { state: "off" }, more: Partial<Terminal> = {}): Terminal => ({
   id: "a", agent: "claude", title: "", project: "/work/app", projectName: "app", access: "ask", running: true, exitCode: null,
-  startedAt: now, account: null, plan: NO_PLAN, phase, sent: 0, log: [], bracketed: true, ...more,
+  startedAt: now, plan: NO_PLAN, phase, sent: 0, prompt: null, log: [], bracketed: true, ...more,
 });
 const label = (t: Terminal, activity = new Activity()) => statusLabel(t, statusOf(t, activity, now), now);
 /** An agent that printed every 100 ms for a while, until `quiet` ms ago. */
@@ -120,10 +120,15 @@ test("autonomous mode is described by what it will do", () => {
 });
 
 test("every entry of the record has a sentence", () => {
-  for (const what of ["limit", "continued", "repeated", "needsYou", "finished", "stopped", "account"] as const) {
+  for (const what of ["limit", "continued", "repeated", "needsYou", "finished", "stopped"] as const) {
     expect(logWords({ at: now, what, until: null }, now), what).toMatch(/^[A-Z].*\.$/);
   }
   expect(plain(logWords({ at: now, what: "limit", until: at(23, 3, 45) / 1000 }, now))).toBe("Reached the usage limit. It resets at 3:45 AM.");
+});
+
+test("a hand-over keeps the prompt and says where to look first", () => {
+  expect(handover("Fix the login test. ")).toMatch(/^Fix the login test\.\n\nAnother agent worked on this .*current state first/);
+  expect(handover(null)).toMatch(/^Another agent/);
 });
 
 test("a stop names its reason only when something went wrong", () => {
