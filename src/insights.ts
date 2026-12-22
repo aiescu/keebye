@@ -97,11 +97,12 @@ function renderHeatmap(all: InsightsDay[]): void {
   months.replaceChildren(...labels);
 }
 
-/** Draw the stats, or the quiet empty state for `null`. */
+/** Draw the stats, or the quiet empty state while there is nothing to count. */
 export function renderInsights(stats: InsightsStats | null): void {
-  byId("insights-body").hidden = stats === null;
-  byId("insights-empty").hidden = stats !== null;
-  if (stats === null) { renderHeatmap([]); return; }
+  const empty = !stats?.dictations_total;
+  byId("insights-body").hidden = empty;
+  byId("insights-empty").hidden = !empty;
+  if (!stats || empty) { renderHeatmap([]); return; }
   const plain = (n: number) => n.toLocaleString();
   countUp(byId("insights-words"), stats.words_total, plain);
   if (stats.wpm === null) countUp(byId("insights-wpm"), 0, () => "—");

@@ -367,6 +367,17 @@ test("the day's numbers read as words beside Today and stay away when there is n
   expect(line.hidden).toBe(true);
 });
 
+test("Insights says when its numbers appear until there is something to count", async () => {
+  replies.insights_stats = () => ({ words_total: 0, dictations_total: 0, wpm: null, streak_current: 0, streak_longest: 0, days: [{ date: todayKey(), words: 0, dictations: 0 }] });
+  await boot();
+  el("tab-insights").click(); await settle();
+  const shown = () => [el("insights-empty").hidden, el("insights-body").hidden];
+  expect(shown()).toEqual([false, true]);
+  replies.insights_stats = () => ({ words_total: 12, dictations_total: 1, wpm: null, streak_current: 1, streak_longest: 1, days: [{ date: todayKey(), words: 12, dictations: 1 }] });
+  events["history-updated"]({ payload: null }); await settle();
+  expect(shown()).toEqual([true, false]);
+});
+
 test("a paused history says so above the list, and the privacy note stays below it", async () => {
   replies.history_list = () => [{ id: 1, text: "Said before the pause", created_at: Date.now() }];
   await boot();
