@@ -827,12 +827,19 @@ function wireShortcut(): void {
 
 let practice: PracticeExample[] = [];
 let exampleIndex = 0;
+const practicePanel = document.querySelector('[data-step="try"]')!;
+
+function showPracticeResult(celebrate: boolean): void {
+  practicePanel.classList.toggle("is-celebrating", celebrate);
+  $("try-cheer").textContent = celebrate ? "Your words are here. Try another sentence or continue." : "";
+}
 
 function showExample(): void {
   const item = practice[exampleIndex];
   const example = $("try-example");
   showRibbon(item);
   if (example.lang === item.lang && example.textContent === item.text) return;
+  if (practicePanel.classList.contains("is-celebrating")) showPracticeResult(false);
   $("try-label").textContent = `Try saying · ${speechLanguage(item.lang)?.name}`;
   example.lang = item.lang;
   example.textContent = item.text;
@@ -843,24 +850,19 @@ function wireTry(): void {
   const field = $<HTMLTextAreaElement>("try-field");
   const another = $<HTMLButtonElement>("try-another");
   const status = $("try-cheer");
-  const panel = document.querySelector('[data-step="try"]')!;
   const labels = { recording: "Listening…", transcribing: "Transcribing…", injecting: "Inserting text…" };
   let phase: keyof typeof labels | undefined;
   let received = false;
   let leaving = false;
   let timer: number;
   const hasText = () => Boolean(field.value.trim());
+  const label = () => hasText() ? "Continue" : "Skip for now";
   another.addEventListener("click", () => {
     if (STEPS[step] !== "try" || phase || field.disabled || !practice.length) return;
     exampleIndex = (exampleIndex + 1) % practice.length;
     showExample();
     field.focus();
   });
-  function showResult(celebrate: boolean): void {
-    panel.classList.toggle("is-celebrating", celebrate);
-    status.textContent = celebrate ? "Your words are here. Try another sentence or continue." : "";
-    renderNav();
-  }
   function release(completed = false): void {
     if (!phase) return;
     clearTimeout(timer);
@@ -868,7 +870,8 @@ function wireTry(): void {
     leaving = false;
     delete status.dataset.waiting;
     another.disabled = backBtn.disabled = false;
-    showResult(completed && received && hasText());
+    showPracticeResult(completed && received && hasText());
+    renderNav();
   }
   // Only protect a paste that began in this field. Never redirect a user's
   // focus, and release the controls even if a native completion event is lost.
@@ -886,7 +889,7 @@ function wireTry(): void {
     clearTimeout(timer);
     timer = window.setTimeout(() => release(), 5000);
     another.disabled = backBtn.disabled = true;
-    panel.classList.remove("is-celebrating");
+    practicePanel.classList.remove("is-celebrating");
     status.dataset.waiting = "true";
     if (!leaving) status.textContent = labels[phase] + " Esc to use controls.";
     renderNav();
@@ -905,13 +908,19 @@ function wireTry(): void {
       status.textContent = "Press Tab again to leave before the text arrives.";
     }
   });
-  field.addEventListener("input", () => {
+  field.addEventListener("input", event => {
     if (field.disabled) return;
-    if (phase) { if (phase === "injecting") received = true; return; }
-    if (panel.classList.contains("is-celebrating") !== hasText()) showResult(hasText());
+    if (phase) {
+      if (phase === "injecting" && !(event as InputEvent).inputType?.startsWith("delete")) received = true;
+      return;
+    }
+    // Typing or correcting a phrase is allowed, but only a native insertion
+    // into the focused practice field earns a dictation confirmation.
+    if (practicePanel.classList.contains("is-celebrating")) showPracticeResult(false);
+    if (nextBtn.textContent !== label()) renderNav();
   });
   specs.try = {
-    label: () => hasText() ? "Continue" : "Skip for now",
+    label,
     ready: () => !phase,
     enter: () => { void showSpeechReadiness(true); },
     leave: release,

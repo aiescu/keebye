@@ -1371,15 +1371,28 @@ describe("first dictation", () => {
     expect($<HTMLTextAreaElement>("#try-field").value).toBe("");
   });
 
-  it("celebrates when dictated text arrives", async () => {
+  it("celebrates the actual insertion, then clears its cue when the example changes", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 6;
     overrides.effective_model_status = () => ({ status: "ready" });
     await boot();
     expect(next().textContent).toBe("Skip for now");
     const field = $<HTMLTextAreaElement>("#try-field");
     expect(document.activeElement).toBe(field);
+    field.value = "Typed by hand"; field.dispatchEvent(new InputEvent("input", { inputType: "insertText" }));
+    expect($("#try-cheer").textContent).toBe("");
+    expect($('[data-step="try"]').classList.contains("is-celebrating")).toBe(false);
+    events["pill-state"]({ payload: { state: "recording" } });
+    events["pill-state"]({ payload: { state: "injecting" } });
     field.value = "Hello Keebye"; field.dispatchEvent(new Event("input"));
+    events["pill-state"]({ payload: { state: "idle" } });
     expect($('[data-step="try"]').classList.contains("is-celebrating")).toBe(true);
+    expect(next().textContent).toBe("Continue");
+    field.setSelectionRange(6, 12);
+    $("#try-another").click();
+    expect($("#try-cheer").textContent).toBe("");
+    expect($('[data-step="try"]').classList.contains("is-celebrating")).toBe(false);
+    expect(field.value).toBe("Hello Keebye");
+    expect([field.selectionStart, field.selectionEnd]).toEqual([6, 12]);
     expect(next().textContent).toBe("Continue");
   });
 
