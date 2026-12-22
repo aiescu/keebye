@@ -154,6 +154,28 @@ fn um_is_a_word(words: &[&str], i: usize) -> bool {
         || letter(|c| c.is_alphabetic() && !c.is_ascii() && !"äöüßãõçáâàéêíóôú".contains(c));
     let previous = i.checked_sub(1).map(|p| words[p]);
     let next = words.get(i + 1).map_or("", |w| without_end_mark(w));
+    // Without it, the number would be another one: "vinte e um", "sete, um, dois".
+    const DIGITS: &[&str] = &[
+        "dois", "três", "quatro", "cinco", "seis", "sete", "oito", "nove",
+    ];
+    const TENS: &[&str] = &[
+        "vinte",
+        "trinta",
+        "quarenta",
+        "cinquenta",
+        "sessenta",
+        "setenta",
+        "oitenta",
+        "noventa",
+        "cento",
+    ];
+    let before = |n: usize| i.checked_sub(n).map_or("", |p| without_end_mark(words[p]));
+    let counted = one_of(next, DIGITS)
+        || one_of(before(1), DIGITS)
+        || before(1) == "e" && one_of(before(2), TENS);
+    if counted && one_of(without_end_mark(words[i]), &["um"]) {
+        return true;
+    }
     match words[i] {
         "um" | "Um" => {
             next.starts_with(char::is_numeric)
@@ -168,7 +190,9 @@ fn um_is_a_word(words: &[&str], i: usize) -> bool {
         }
         // "Ich ziehe um, weil…" is part of the verb. A pause has a comma on both sides.
         "um," => {
-            !other && near(GERMAN) && previous.is_some_and(|w| w.ends_with(char::is_alphanumeric))
+            !other
+                && (near(GERMAN) || near(PORTUGUESE))
+                && previous.is_some_and(|w| w.ends_with(char::is_alphanumeric))
         }
         _ => false,
     }
@@ -387,6 +411,13 @@ mod tests {
             "É um prazer.",
             "Ela tem um gato.",
             "Um dos clientes ligou hoje.",
+            "Ela tem vinte e um anos.",
+            "Custa trinta e um reais.",
+            "O código é sete, um, quatro, nove.",
+            "Um, dois, três, testando.",
+            "Três, dois, um, já!",
+            "Quero um, por favor.",
+            "Só tenho um, mas serve.",
         ] {
             assert_eq!(cleanup(line), line);
         }
@@ -395,6 +426,10 @@ mod tests {
             ("Can um we go", "Can we go."),
             ("Test um one two.", "Test one two."),
             ("Eu um cred că da.", "Eu cred că da."),
+            ("Eu acho que, um, não.", "Eu acho que, não."),
+            ("Eu tenho sete, uh, quatro.", "Eu tenho sete, quatro."),
+            ("Zero, um, five.", "Zero, five."),
+            ("We could um, maybe wait.", "We could maybe wait."),
             (
                 "Can you um send it to Jürgen?",
                 "Can you send it to Jürgen?",
