@@ -61,3 +61,24 @@ export function countUp(node: HTMLElement, value: number, format: (n: number) =>
   node.textContent = format(0);
   requestAnimationFrame(step);
 }
+
+/**
+ * Rows that make room or close a gap glide to their new place, and a new row
+ * fades in. Call it before the list changes and the returned function after.
+ * The list itself is final at once: only its picture catches up.
+ */
+export function glide(rows: () => Iterable<Element>, id: (row: HTMLElement) => unknown = row => row.dataset.id ?? row): () => void {
+  if (!prefersMotion()) return () => {};
+  const read = () => new Map([...rows() as Iterable<HTMLElement>].map(row => [id(row), { row, top: row.getBoundingClientRect().top }]));
+  const before = read();
+  // The first rows of all come with their page.
+  if (!before.size) return () => {};
+  return () => {
+    for (const [key, { row, top }] of read()) {
+      const old = before.get(key);
+      if (Math.min(top, old?.top ?? top) > window.innerHeight) continue;
+      if (!old) row.animate([{ opacity: 0 }, { opacity: 1 }], APPEAR);
+      else if (Math.abs(old.top - top) >= 1) row.animate([{ transform: `translateY(${old.top - top}px)` }, { transform: "none" }], TRAVEL);
+    }
+  };
+}

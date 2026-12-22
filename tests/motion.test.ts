@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { countUp, splitWords } from "../src/motion";
+import { countUp, glide, splitWords } from "../src/motion";
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ""; });
 
@@ -51,4 +51,29 @@ test("countUp climbs to the value over frames, and a newer count wins", () => {
   frames.shift()!(1200);
   while (frames.length) frames.shift()!(5000);
   expect(node.textContent).toBe("50");
+});
+
+test("rows glide to their new place and a new one fades in, but only where someone can see it", () => {
+  motionAllowed(true);
+  document.body.innerHTML = `<ul id="list"></ul>`;
+  const list = document.getElementById("list")!, moves: string[] = [];
+  const row = (id: string) => {
+    const li = document.createElement("li"); li.dataset.id = id;
+    li.getBoundingClientRect = () => ({ top: [...list.children].indexOf(li) * 100 }) as DOMRect;
+    li.animate = ((frames: Keyframe[]) => { moves.push(`${id} ${frames[0].transform ?? "opacity " + frames[0].opacity}`); }) as unknown as Element["animate"];
+    return li;
+  };
+  const show = (...ids: string[]) => { const settle = glide(() => list.children); list.replaceChildren(...ids.map(row)); settle(); return moves.splice(0); };
+  // They come with their page, which has its own movement.
+  expect(show("b", "c")).toEqual([]);
+  expect(show("a", "b", "c")).toEqual(["a opacity 0", "b translateY(-100px)", "c translateY(-100px)"]);
+  expect(show("a", "c")).toEqual(["c translateY(100px)"]);
+  expect(show("a", "c")).toEqual([]);
+  // The window is 768 px high here.
+  const long = Array.from({ length: 12 }, (_, i) => `r${i}`);
+  show(...long);
+  expect(show("new", ...long)).toEqual(["new opacity 0", ...long.slice(0, 8).map(id => `${id} translateY(-100px)`)]);
+  motionAllowed(false);
+  expect(show("a")).toEqual([]);
+  expect(show("b", "a")).toEqual([]);
 });

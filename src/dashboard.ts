@@ -9,7 +9,7 @@ import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
 import { historyProblem } from "./history-problem";
 import { copyShortcut, copyText, firstWords } from "./copy";
-import { countUp, prefersMotion, TRAVEL } from "./motion";
+import { countUp, glide, prefersMotion, TRAVEL } from "./motion";
 import { wireSpotlight } from "./spotlight";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -448,6 +448,7 @@ async function refreshHistory(): Promise<void> {
         && row.querySelector(".recent-text")?.textContent === item.text
         && (row.querySelector(".recent-app")?.textContent ?? "") === (item.target_bundle ? appName(item.target_bundle) : "");
     });
+    const settle = glide(() => list.children);
     if (!unchanged) list.replaceChildren(...todays.map(item => {
       const row = document.createElement("li");
       row.dataset.id = String(item.id);
@@ -477,6 +478,7 @@ async function refreshHistory(): Promise<void> {
       row.append(text, actions);
       return row;
     }));
+    settle();
     for (const text of list.querySelectorAll<HTMLElement>(".recent-text")) {
       if (text.scrollHeight > text.clientHeight + 1) text.dataset.hover = `${text.dataset.words} in all. View all shows the whole text.`;
     }

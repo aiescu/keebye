@@ -4,6 +4,7 @@
 // (`history-updated`). History rows contain text and metadata only.
 
 import { wireHover } from "./hover";
+import { glide } from "./motion";
 import { preventHeldActivation } from "./activation";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
@@ -207,6 +208,7 @@ const keyboardAt = () => document.activeElement?.matches(":focus-visible") ? doc
 /** Show `items`. With `inPlace`, what the user is looking at stays where it is. */
 function render(items: Dictation[], canEdit: boolean, inPlace: boolean): void {
   const before = [...rows.values()];
+  const settle = inPlace ? glide(() => rows.values()) : undefined;
   // Once the first row is under the header, rows added above would push the
   // others down. WebKit does not correct that by itself. At the very top
   // nothing is held, so a new dictation comes into view.
@@ -248,6 +250,7 @@ function render(items: Dictation[], canEdit: boolean, inPlace: boolean): void {
   const anchor = held < 0 ? undefined : before.slice(held).find(row => row.isConnected);
   const moved = anchor ? anchor.getBoundingClientRect().top - top : 0;
   if (moved) document.documentElement.scrollTop += moved;
+  settle?.();
 
   // The keyboard goes on at the same button of the next row, or of the one
   // before. Without such a button that is never the one that deletes.
