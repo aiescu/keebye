@@ -110,11 +110,18 @@ button:hover:not(:disabled) { border-color: var(--faint); background: var(--rais
 textarea { padding: 14px; font-size: 15px; line-height: 1.55; min-height: calc(4 * 1.55em + 30px); }
 input:not([type="radio"]):not([type="checkbox"]):focus, select:focus, textarea:focus { border-color: color-mix(in srgb, var(--accent) 70%, transparent); outline: none; box-shadow: 0 0 0 4px var(--accent-soft); }
 input:not([type="radio"]):not([type="checkbox"]):focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* Safari's engine draws its own 20px dropdown and ignores the size above, so draw the arrow here. */
+select:not([multiple]):not([size]) {
+  appearance: none; padding-right: 32px; text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 43%, var(--muted) 43% 60%, transparent 60%),
+                    linear-gradient(-45deg, transparent 43%, var(--muted) 43% 60%, transparent 60%);
+  background-position: right 16px center, right 11px center; background-size: 6px 6px; background-repeat: no-repeat;
+}
 ::placeholder { color: var(--faint); }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; border-radius: 999px; padding-inline: 18px; font-weight: 650; box-shadow: inset 0 1px 0 #ffffff40; }
 button.primary:hover:not(:disabled) { background: var(--accent-strong); border-color: transparent; }
 button.primary:active:not(:disabled) { transform: scale(.98); }
-button:disabled, option:disabled { opacity: .5; cursor: default; }
+button:disabled, select:disabled, option:disabled { opacity: .5; cursor: default; }
 button.primary:disabled { box-shadow: none; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 16px; height: 16px; flex-shrink: 0; margin: 0; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
