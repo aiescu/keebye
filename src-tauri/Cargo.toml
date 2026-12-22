@@ -110,7 +110,8 @@ sha2 = "0.10"
 # Accessibility, the NSPanel pill overlay, and the mic/AX permission plugin.
 # ---------------------------------------------------------------------------
 [target.'cfg(target_os = "macos")'.dependencies]
-core-graphics = "0.25"
+# Deliver a confirmed spoken key to its original terminal process.
+core-graphics = { version = "0.25", features = ["elcapitan"] }
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
 accessibility-sys = "0.1"
