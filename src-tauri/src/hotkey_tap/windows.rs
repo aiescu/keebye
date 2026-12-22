@@ -7,7 +7,8 @@
 //! messages). Key-down / key-up events for the configured hotkey are fed into
 //! [`HotkeyMachine`]; resulting [`Cmd`]s are forwarded to the caller via
 //! `on_cmd` (invoked on the hook thread). A thread timer drives the recording
-//! limit only during a gesture. An idle hook just waits for messages.
+//! limit only during a gesture. A slow one looks whether the hook is still
+//! there, because Windows can remove a hook without telling anyone.
 //!
 //! As on macOS, the machine is told before every hotkey event whether the key
 //! is held or tapped (`trigger`), and it hears about every other non-modifier
@@ -38,7 +39,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use keebye_core::custom_hotkey::{ChordMachine, Held, KeyEvent, Modifiers};
+use keebye_core::custom_hotkey::{ChordMachine, Held, HookWatch, KeyEvent, Modifiers};
 use keebye_core::gesture::Modifiers as HeldModifiers;
 use keebye_core::hotkey::{Cmd, HotkeyMachine, Note, Trigger};
 
@@ -62,6 +63,8 @@ use crate::paste_key::OWN_KEYS;
 
 /// Keep the same maximum-utterance check cadence while recording.
 const TICK_INTERVAL_MS: u32 = 100;
+/// How often to look whether the hook is still there.
+const WATCH_INTERVAL_MS: u32 = 10_000;
 
 fn register_timer() -> usize {
     // SAFETY: null HWND ties the timer and callback to this thread's queue.
@@ -141,6 +144,7 @@ struct HookState {
     mask_alt: bool,
     anchor: Instant,
     hook: HHOOK,
+    watch: HookWatch,
     timer: CapTimer,
 }
 
@@ -175,6 +179,7 @@ impl HookState {
         // points at a `KBDLLHOOKSTRUCT` owned by the OS for the duration of the
         // call. We only read it.
         let kbd = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        self.watch.called();
         self.process_key(wparam.0 as u32, kbd, key_is_down)
     }
 
@@ -339,6 +344,17 @@ impl HookState {
         }
 
         false
+    }
+
+    /// Go on with a fresh hook and give the old one back. That one can have
+    /// missed a release, so do not take the next press for a repeat.
+    fn renew(&mut self, hook: HHOOK) -> HHOOK {
+        self.watch = HookWatch::default();
+        self.held = Held::Up;
+        if let Some(custom) = &mut self.custom {
+            custom.resync(false);
+        }
+        std::mem::replace(&mut self.hook, hook)
     }
 
     /// Drive the max-utterance cap timer.
@@ -571,11 +587,7 @@ unsafe fn install_hook(
     trigger: Box<dyn Fn() -> Trigger>,
     on_note: Box<dyn Fn(Note)>,
 ) -> Result<(), TapError> {
-    let hmodule = GetModuleHandleW(PCWSTR::null()).map_err(|_| TapError::CreateFailed)?;
-    let hinstance = HINSTANCE(hmodule.0);
-
-    let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), Some(hinstance), 0)
-        .map_err(|_| TapError::CreateFailed)?;
+    let hook = set_hook().map_err(|_| TapError::CreateFailed)?;
 
     let (custom, target_scan) = match key {
         HotKey::Custom(chord) => {
@@ -606,10 +618,20 @@ unsafe fn install_hook(
             mask_alt: false,
             anchor: Instant::now(),
             hook,
+            watch: HookWatch::default(),
             timer: CapTimer::new(),
         });
     });
+    // It ends with this thread.
+    SetTimer(None, 0, WATCH_INTERVAL_MS, Some(watch_timer_proc));
     Ok(())
+}
+
+/// # Safety
+/// Must be called on the hook thread.
+unsafe fn set_hook() -> windows::core::Result<HHOOK> {
+    let hinstance = HINSTANCE(GetModuleHandleW(PCWSTR::null())?.0);
+    SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), Some(hinstance), 0)
 }
 
 /// Remove the hook + timer and drop the thread-local state.
@@ -679,6 +701,33 @@ unsafe extern "system" fn tick_timer_proc(_hwnd: HWND, _msg: u32, id: usize, _ti
     });
 }
 
+/// Put in a fresh hook if Windows has removed the old one (see [`HookWatch`]).
+unsafe extern "system" fn watch_timer_proc(_hwnd: HWND, _msg: u32, _id: usize, _time: u32) {
+    // Win, Shift, Ctrl and Alt. Every shortcut has one of them. The low bit says
+    // that the key went down since a program last asked for it. If another
+    // program was faster, the next press tells.
+    let keys = [0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5]
+        .into_iter()
+        .fold(0, |all, vk| all | GetAsyncKeyState(vk) as u16);
+    let renew = HOOK_STATE.with(|cell| {
+        cell.borrow_mut().as_mut().is_some_and(|state| {
+            let recording = state.timer.id != 0;
+            let watch = &mut state.watch;
+            watch.may_renew(keys & 1 != 0, keys & 0x8000 != 0, recording)
+        })
+    });
+    if !renew {
+        return;
+    }
+    // Without a new hook the old one stays. This thread takes no key events in
+    // between, so none of them can reach both.
+    let Ok(new) = set_hook() else { return };
+    let old = HOOK_STATE.with(|cell| cell.borrow_mut().as_mut().map(|state| state.renew(new)));
+    if let Some(old) = old {
+        let _ = UnhookWindowsHookEx(old);
+    }
+}
+
 #[cfg(test)]
 #[path = "windows_speech_route_ci.rs"]
 mod win32_speech_route_ci;
@@ -707,6 +756,7 @@ mod tests {
                 mask_alt: false,
                 anchor: Instant::now(),
                 hook: HHOOK::default(),
+                watch: HookWatch::default(),
                 timer: CapTimer::new(),
             },
             rx,
@@ -1278,25 +1328,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_hotkey_that_windows_saw_go_down_comes_up_for_it_too() {
+    fn ctrl_shift_k() -> HotKey {
         use keebye_core::custom_hotkey::{Chord, KeyCode};
-        use Answer::*;
-        let chord = Chord {
+        HotKey::Custom(Chord {
             code: KeyCode::parse("KeyK").unwrap(),
             modifiers: Modifiers {
                 ctrl: true,
                 shift: true,
                 ..Default::default()
             },
-        };
-        for key in [
+        })
+    }
+
+    /// The hook as in `wired`, and its hotkey.
+    fn wired_key(hotkey: HotKey, trigger: Trigger) -> (HookState, Arc<Admission>, Key) {
+        let (mut hook, admission) = wired(hotkey, trigger);
+        let mut key = Key::default();
+        key.event.vkCode = hook.target_vk;
+        if let HotKey::Custom(chord) = hotkey {
+            hook.custom = Some(ChordMachine::new(chord, false));
+            hook.target_scan = chord.code.windows_scan_code().into();
+            key.event.vkCode = b'K'.into();
+            key.event.scanCode = hook.target_scan;
+            key.modifiers = vec![0xA2, 0xA0];
+        }
+        (hook, admission, key)
+    }
+
+    #[test]
+    fn a_hotkey_that_windows_saw_go_down_comes_up_for_it_too() {
+        use Answer::*;
+        for hotkey in [
             HotKey::RightCmd,
             HotKey::LeftCmd,
             HotKey::Fn,
             HotKey::RightOption,
             HotKey::LeftOption,
-            HotKey::Custom(chord),
+            ctrl_shift_k(),
         ] {
             for (trigger, busy) in [
                 (Trigger::Hold, false),
@@ -1310,17 +1378,8 @@ mod tests {
                     [InTime, JustLate, InTime],
                     [NotCalled, InTime, InTime],
                 ] {
-                    let case = format!("{key:?} {trigger:?}, busy: {busy}, {answers:?}");
-                    let (mut hook, admission) = wired(key, trigger);
-                    let mut key = Key::default();
-                    key.event.vkCode = hook.target_vk;
-                    if hook.target_vk == 0 {
-                        hook.custom = Some(ChordMachine::new(chord, false));
-                        hook.target_scan = chord.code.windows_scan_code().into();
-                        key.event.vkCode = b'K'.into();
-                        key.event.scanCode = hook.target_scan;
-                        key.modifiers = vec![0xA2, 0xA0];
-                    }
+                    let case = format!("{hotkey:?} {trigger:?}, busy: {busy}, {answers:?}");
+                    let (mut hook, admission, mut key) = wired_key(hotkey, trigger);
                     if busy {
                         assert!(admission.admit(Cmd::StartRecording));
                         assert!(admission.admit(Cmd::StopAndInsert));
@@ -1339,6 +1398,25 @@ mod tests {
                     assert_eq!((key.taken, hook.mask_alt), (vec![], false), "{case}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_fresh_hook_does_not_take_the_next_press_for_a_repeat() {
+        for hotkey in [HotKey::RightCmd, ctrl_shift_k()] {
+            let (mut hook, admission, mut key) = wired_key(hotkey, Trigger::Hold);
+            let held = |vk| key.modifiers.contains(&vk);
+            assert!(hook.process_key(WM_KEYDOWN, &key.event, held));
+            // There was no microphone. Then Windows removed the hook, so
+            // nobody saw the key come up.
+            assert!(admission.finished(Cmd::StartRecording, true));
+            hook.tick(hook.timer.id, 100);
+            admission.release();
+            assert_eq!((admission.state(), hook.held), ("idle", Held::Owned));
+            hook.renew(HHOOK::default());
+            key.press(&mut hook, [Answer::InTime; 3]);
+            assert_eq!(admission.state(), "recording", "{hotkey:?}");
+            assert!(key.taken.is_empty(), "{hotkey:?}");
         }
     }
 }

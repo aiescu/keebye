@@ -158,6 +158,30 @@ pub enum Held {
     /// Keebye has it.
     Owned,
 }
+/// Notices that Windows has removed the keyboard hook. Windows does that to a
+/// hook that answers too late, and it tells nobody. A hook that works is left
+/// alone: a fresh one would come before those of other programs, such as a
+/// remote desktop that takes the Windows key for itself.
+#[derive(Default)]
+pub struct HookWatch {
+    /// The hook was not called since the last look.
+    quiet: bool,
+    /// Windows saw a key that the hook was not called for.
+    missed: bool,
+}
+impl HookWatch {
+    pub fn called(&mut self) {
+        self.quiet = false;
+    }
+    /// Look whether to put in a fresh hook now. `pressed` says that Windows saw a
+    /// modifier key go down since the last look. Never during a press or a
+    /// recording, because the fresh hook would not know the release.
+    pub fn may_renew(&mut self, pressed: bool, key_down: bool, recording: bool) -> bool {
+        let quiet = std::mem::replace(&mut self.quiet, true);
+        self.missed = quiet && (self.missed || pressed);
+        self.missed && !key_down && !recording
+    }
+}
 /// Called only for the chord's physical terminal key; adapters pass all other keys through.
 pub struct ChordMachine {
     chord: Chord,
@@ -309,6 +333,25 @@ mod tests {
             |_| false,
             |_| panic!("cancelled release")
         ));
+    }
+    #[test]
+    fn a_hook_is_renewed_only_when_it_missed_a_key_and_nothing_depends_on_it() {
+        let mut watch = HookWatch::default();
+        // The first press can be older than the hook, and nobody typed later.
+        assert!(!watch.may_renew(true, false, false));
+        assert!(!watch.may_renew(false, false, false));
+        // Windows saw a key that the hook was not called for. That is not
+        // forgotten while a key is down or a recording runs.
+        assert!(!watch.may_renew(true, true, false));
+        assert!(!watch.may_renew(false, false, true));
+        assert!(watch.may_renew(false, false, false));
+        // There was no new hook to be had, so try again.
+        assert!(watch.may_renew(false, false, false));
+        // It is called after all.
+        watch.called();
+        assert!(!watch.may_renew(true, false, false));
+        assert!(!watch.may_renew(false, false, false));
+        assert!(watch.may_renew(true, false, false));
     }
     #[test]
     fn a_missed_release_does_not_swallow_the_next_press() {
