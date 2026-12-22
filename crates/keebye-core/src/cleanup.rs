@@ -187,7 +187,8 @@ fn um_is_a_word(words: &[&str], i: usize) -> bool {
                         // Not ä and ö, which Swedish and Finnish have as well.
                         || letter(|c| "üßãõçáêíóú".contains(c))
                         // English or Romanian has these, so they count only right before it.
-                        || previous.is_some_and(|w| one_of(w, &["com", "em", "tem", "foi", "cada"])))
+                        || previous.is_some_and(|w| one_of(w, &["com", "em", "tem", "foi", "cada"]))
+                            && before(2) != "dot")
         }
         // "Ich ziehe um, weil…" is part of the verb. A pause has a comma on both sides.
         "um," => {
@@ -434,6 +435,10 @@ mod tests {
             ("Eu tenho sete, uh, quatro.", "Eu tenho sete, quatro."),
             ("Zero, um, five.", "Zero, five."),
             ("We could um, maybe wait.", "We could maybe wait."),
+            (
+                "Go to keebye dot com um and click download.",
+                "Go to keebye dot com and click download.",
+            ),
             (
                 "Can you um send it to Jürgen?",
                 "Can you send it to Jürgen?",
