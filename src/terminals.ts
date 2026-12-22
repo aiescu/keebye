@@ -418,6 +418,9 @@ function openMenu(pane: Pane, anchor: HTMLElement): void {
 
 // --- What the app says --------------------------------------------------------
 
+/** WebKit can run this file before the style sheet is there. A terminal made then would keep black, grey and the wrong font. */
+const styled = document.readyState === "complete" ? Promise.resolve() : new Promise(done => window.addEventListener("load", done, { once: true }));
+
 let asked = false, reading = false;
 /** Read the list again. Several asks while one is under way become one more. */
 async function refreshList(): Promise<void> {
@@ -425,6 +428,7 @@ async function refreshList(): Promise<void> {
   // A terminal that is being opened would appear twice.
   if (reading || opening) return;
   reading = true;
+  await styled;
   while (asked) {
     asked = false;
     try {

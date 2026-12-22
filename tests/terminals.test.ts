@@ -193,6 +193,16 @@ test("the header never says the project twice", async () => {
   expect(all(".pane-title").map(title => title.textContent)).toEqual(["Fix the login test", "Codex", "Claude Code"]);
 });
 
+test("no terminal is drawn before the styles with its colors are there", async () => {
+  app.add();
+  vi.spyOn(document, "readyState", "get").mockReturnValue("interactive");
+  await start();
+  expect(panes()).toHaveLength(0);
+  window.dispatchEvent(new Event("load"));
+  await settle();
+  expect(panes()).toHaveLength(1);
+});
+
 test("keys go to the terminal they were typed in", async () => {
   app.add();
   app.add();
