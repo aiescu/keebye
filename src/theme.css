@@ -9,6 +9,8 @@
   --window: #0f1722;
   --bg: #16202e;
   --card: #212c3c;
+  --field: #121b27;
+  --field-line: #70829a;
   --raised: #2e3c4f;
   --accent: #8fc7f9;
   --accent-strong: #b6dbfc;
@@ -26,7 +28,9 @@
   --surface: #d0e2f808;
   --hover: #d0e2f812;
   --hairline: #d0e2f816;
-  --track: #54627a;
+  --track: #70829a;
+  --switch-on: var(--accent);
+  --switch-knob: var(--accent-ink);
   --key-shadow: #0a111a;
   --sky: radial-gradient(ellipse 42% 90% at 97% 110%, #ffae83 0%, #ff99b097 30%, transparent 82%),
          radial-gradient(ellipse 48% 125% at 74% 94%, #806bdf 0%, transparent 85%),
@@ -66,6 +70,8 @@
     --window: #e9eef8;
     --bg: #f5f8fe;
     --card: #fff;
+    --field: var(--bg);
+    --field-line: var(--line);
     --raised: #edf2fb;
     --accent: #2257b8;
     --accent-strong: #143f96;
@@ -84,6 +90,8 @@
     --hover: #31559712;
     --hairline: #31497523;
     --track: #8d9cb6;
+    --switch-on: #3478e5;
+    --switch-knob: #fff;
     --key-shadow: #bcc7d9;
     --haze: radial-gradient(ellipse 58% 49% at 96% -14%, #ffd4be80, transparent),
             radial-gradient(ellipse 75% 58% at 16% -8%, #cbdcffb5, transparent);
@@ -105,8 +113,8 @@ time, .tabular { font-variant-numeric: tabular-nums; }
 .brand::before { content: ''; width: 1.24em; height: 1.24em; background: url("/icons/mark.png") center/contain no-repeat; }
 .hint, .lede { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 8px 0 12px; max-width: 72ch; }
 button, input, select, textarea { font: inherit; }
-button, select, textarea, input:not([type="radio"]):not([type="checkbox"]) { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); color: var(--ink); padding: 8px 14px; min-height: 40px; max-width: 100%; }
-button { cursor: pointer; font-weight: 550; background: var(--raised); min-height: 36px; transition: border-color .15s, background-color .15s, color .15s, box-shadow .2s, transform .2s var(--ease-out); }
+button, select, textarea, input:not([type="radio"]):not([type="checkbox"]) { border: 1px solid var(--field-line); border-radius: var(--radius-sm); background: var(--field); color: var(--ink); padding: 8px 14px; min-height: 40px; max-width: 100%; }
+button { cursor: pointer; font-weight: 550; background: var(--raised); border-color: var(--line); min-height: 36px; transition: border-color .15s, background-color .15s, color .15s, box-shadow .2s, transform .2s var(--ease-out); }
 button:hover:not(:disabled) { border-color: var(--faint); background: var(--raised); }
 textarea { padding: 14px; font-size: 15px; line-height: 1.55; min-height: calc(4 * 1.55em + 30px); }
 input:not([type="radio"]):not([type="checkbox"]):focus, select:focus, textarea:focus { border-color: color-mix(in srgb, var(--accent) 70%, transparent); outline: none; box-shadow: 0 0 0 4px var(--accent-soft); }

@@ -14,7 +14,7 @@
 .correction h2::before { content: ''; width: 30px; height: 30px; background: url("../src-tauri/icons/128x128.png") center / contain no-repeat; }
 .correction label { display: block; color: var(--muted); font-size: 13px; font-weight: 550; }
 .correction textarea, .correction input, .correction-preview {
-  display: block; margin: 6px 0 0; width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  display: block; margin: 6px 0 0; width: 100%; padding: 9px 11px; border: 1px solid var(--field-line); border-radius: var(--radius-sm);
   color: var(--ink); font: 14px/1.5 var(--font-text); background: var(--card); user-select: text; -webkit-user-select: text;
 }
 .correction textarea { resize: vertical; min-height: 56px; max-height: 24vh; }

@@ -48,7 +48,7 @@
 .draft-desktop, .draft-recovery { background:var(--card); padding:18px; border:1px solid var(--hairline); border-radius:var(--radius-lg); }
 .draft-recovery { border-color:var(--amber); margin-bottom:18px; }
 .draft-desktop .row, .draft-recovery .row { display:flex; align-items:center; gap:10px; margin-top:12px; flex-wrap:wrap; }
-.draft-desktop textarea, .draft-recovery textarea { width:100%; display:block; min-height:84px; padding:13px; margin:10px 0 8px; font:inherit; font-size:15px; color:var(--ink); border:1px solid var(--line); resize:vertical; }
+.draft-desktop textarea, .draft-recovery textarea { width:100%; display:block; min-height:84px; padding:13px; margin:10px 0 8px; font:inherit; font-size:15px; color:var(--ink); border:1px solid var(--field-line); resize:vertical; }
 .draft-desktop textarea:focus, .draft-recovery textarea:focus { border-color:var(--accent); }
 .draft-desktop .hint, .draft-recovery .hint { margin:0; line-height:1.5; }
 .draft-desktop [role=status], .draft-recovery [role=status] { flex:1 1 130px; }

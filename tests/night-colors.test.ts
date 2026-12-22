@@ -19,3 +19,7 @@ test("text on a filled button or badge can be read at night", () => {
   expect(contrast("accent-ink", "accent-strong")).toBeGreaterThanOrEqual(4.5);
   expect(contrast("amber-ink", "amber")).toBeGreaterThanOrEqual(4.5);
 });
+test("the edge of a field and a switch that is off can be seen at night", () => {
+  for (const surface of ["bg", "card", "field"]) expect(contrast("field-line", surface), surface).toBeGreaterThanOrEqual(3);
+  for (const surface of ["bg", "card"]) expect(contrast("track", surface), surface).toBeGreaterThanOrEqual(3);
+});
