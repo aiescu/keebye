@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { lostClicks } from "./first-click";
 import { hotkeyActive, hotkeyId } from "../src/hotkey-status";
 import type { Settings } from "../src/settings-types";
 
@@ -3402,6 +3403,39 @@ describe("done", () => {
     expect(ipc.invoke).toHaveBeenCalledWith("open_dashboard");
     expect(calls.indexOf("open_dashboard")).toBeGreaterThan(calls.lastIndexOf("set_settings"));
     expect(ipc.close).toHaveBeenCalled();
+  });
+});
+
+// Clicking a window that is not in front focuses it between press and release.
+describe("the click that brings the window to the front", () => {
+  it.each([0, 1, 2, 3, 4, 5, 6, 7])("counts on step %i, and so does one while the app reports news", async step => {
+    perms = { microphone: step > 0, accessibility: step > 0 }; backend.onboarding_step = step;
+    await boot();
+    expect(await lostClicks(async () => { window.dispatchEvent(new Event("focus")); await settle(); })).toEqual([]);
+    expect(await lostClicks(async () => { await vi.advanceTimersByTimeAsync(3200); await settle(); })).toEqual([]);
+    expect(await lostClicks(async () => { events["model-status"]?.({ payload: { status: "error" } }); await settle(); }, next())).toEqual([]);
+  });
+
+  it("goes on from the setup with what the look back has found", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
+    overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
+    await boot();
+    expect(next().textContent).toBe("Continue");
+    let answer!: (status: string) => void;
+    const slowly = () => { overrides.effective_model_status = () => new Promise(resolve => { answer = status => resolve({ status, model: "parakeet_int8" }); }); };
+    // The model has gone meanwhile. Nobody asked for a download with that click.
+    slowly(); window.dispatchEvent(new Event("focus")); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("setup");
+    answer("missing"); await settle();
+    expect(visibleStep()).toBe("setup"); expect(next().textContent).toBe("Download model");
+    expect(calls).not.toContain("start_effective_model_download");
+    slowly(); window.dispatchEvent(new Event("focus")); await settle(); answer("ready"); await settle();
+    slowly(); window.dispatchEvent(new Event("focus")); await settle();
+    next().click(); next().click(); await settle();
+    expect(visibleStep()).toBe("setup");
+    answer("ready"); await settle();
+    expect(visibleStep()).toBe("download");
   });
 });
 

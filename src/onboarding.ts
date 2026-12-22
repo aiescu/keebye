@@ -14,6 +14,8 @@
 import { wireHover } from "./hover";
 import { appIcon, terminalIcon, glyph } from "./app-icons";
 import { altGrHint, conflictingKeys, draftGesture, isDestination, quickPair, reservedForAltGr } from "./factory-route";
+import { write } from "./activation";
+import { afterPress } from "./press";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -114,7 +116,7 @@ const specs: Partial<Record<StepId, StepSpec>> = {};
 
 function renderNav(): void {
   const spec = specs[STEPS[step]] ?? {};
-  nextBtn.textContent = spec.label?.() ?? "Continue";
+  write(nextBtn, spec.label?.() ?? "Continue");
   nextBtn.disabled = spec.ready ? !spec.ready() : false;
   backBtn.hidden = step === 0;
   document.querySelectorAll<HTMLElement>("#ob-dots li").forEach((dot, i) => {
@@ -197,7 +199,7 @@ function wireNav(): void {
     if (!nextBtn.isConnected) return;
     if (STEPS[step] === "permissions") void pollPermissions();
     else if (STEPS[step] === "shortcut") void checkShortcut();
-    else if (STEPS[step] === "setup" && !savingSetup) void loadSetup("model-status");
+    else if (STEPS[step] === "setup" && !savingSetup) setupLook = loadSetup("model-status", undefined, setup !== null && !checkingSetup);
     else if (STEPS[step] === "download" && downloadAuth && !restoring) void planFromStatus(true, downloadAuth);
     else void showSpeechReadiness();
   });
@@ -274,7 +276,7 @@ function renderPermissions(): void {
     const blocked = insertion === "blocked";
     const limited = insertion === "selected";
     $("perm-ax-ok").textContent = limited ? "Selected apps" : "Enabled ✓";
-    $("perm-ax-btn").textContent = blocked ? "Request typing access" : "Enable";
+    write($("perm-ax-btn"), blocked ? "Request typing access" : "Enable");
     $("perm-ax-btn").setAttribute("aria-label", blocked ? "Request typing access" : "Enable Accessibility");
     $("perm-app-name").textContent = permissionApp;
     $("perm-ax-info").textContent = blocked
@@ -1145,10 +1147,12 @@ const setupEvents = ["settings-changed", "auth-state-changed", "model-status"] a
 let setupAuth: Promise<SetupAuth> | undefined;
 let setupProfile: Promise<Partial<SystemProfile> | null> | undefined;
 
-async function loadSetup(event?: typeof setupEvents[number], account?: SetupAuth): Promise<void> {
+/** The look back when the window comes to the front. Continue stays usable meanwhile, for the click that brought it there, and waits. */
+let setupLook: Promise<void> | undefined;
+
+async function loadSetup(event?: typeof setupEvents[number], account?: SetupAuth, quietly = false): Promise<void> {
   const generation = ++setupGeneration;
-  checkingSetup = true;
-  renderNav();
+  if (!quietly) { checkingSetup = true; renderNav(); }
   const fallback = fallbackProfile();
   if (!setupProfile || !event || event === "settings-changed") {
     setupProfile = quiet<Partial<SystemProfile> | null>("system_profile", null);
@@ -1300,7 +1304,10 @@ function wireSetup(): void {
       setupAuth = setupProfile = undefined;
     },
     next: async () => {
-      if (!setup) return;
+      const said = nextBtn.textContent;
+      await setupLook;
+      // What was found may ask for another button than the one that was clicked.
+      if (!setup || savingSetup || checkingSetup || STEPS[step] !== "setup" || nextBtn.textContent !== said) return;
       const shown = shownEngine();
       if (needsChoice(shown.engine, shown.issue) && !shown.ready) {
         go(STEPS.indexOf("done"));
@@ -1934,7 +1941,10 @@ async function listenDownloads(): Promise<void> {
           // even if the same signed-in session later regains Pro.
           if (account && downloads.some(item => item.id === "cleanup")
               && (!canUsePolish(account) || accountOf(account) !== plan.account)) plan = {};
-          if (STEPS[step] === "setup" && (name === "auth-state-changed" || !savingSetup)) void loadSetup(name, account);
+          if (STEPS[step] === "setup" && (name === "auth-state-changed" || !savingSetup)) {
+            // How far a model is changes often, and must not take Continue away under a press.
+            if (name === "model-status") afterPress(() => void loadSetup(name)); else void loadSetup(name, account);
+          }
           if (STEPS[step] === "download" && name !== "model-status") void planFromStatus(true, account);
           void showSpeechReadiness();
         })),
