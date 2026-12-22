@@ -497,8 +497,8 @@ export function createTasks(apply: Apply) {
     write(start, phase === "composing" ? "Composing…" : phase === "starting" ? "Starting…"
       : phase === "failed" ? "Try again"
       : card.armed ? "Confirm local edits" : "Start task");
-    start.dataset.hover = phase !== "ready" ? "" : card.armed ? "Starts it now. The agent may then change files in this project."
-      : "Starts the agent with the project and access shown above";
+    // Armed, the warning stands right below the button. A hover text would cover it.
+    start.dataset.hover = phase !== "ready" || card.armed ? "" : "Starts the agent with the project and access shown above";
     el<HTMLButtonElement>("task-discard").disabled = phase === "starting";
     el<HTMLTextAreaElement>("task-text").disabled = phase === "starting";
     el<HTMLButtonElement>("task-compose").disabled = busy;

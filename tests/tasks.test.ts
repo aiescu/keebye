@@ -1708,7 +1708,8 @@ test("the card says what its access allows and what Start will do", async () => 
   expect(el("task-start").dataset.hover).toBe("Starts the agent with the project and access shown above");
   el("task-start").click(); await settle();
   expect(el("task-start").textContent).toBe("Confirm local edits");
-  expect(el("task-start").dataset.hover).toBe("Starts it now. The agent may then change files in this project.");
+  // The warning is right below the button, where the hover text would be.
+  expect(el("task-start").dataset.hover).toBe("");
   el("task-read-only").click(); await settle();
   expect(el("task-autonomy").dataset.hover).toBe("The agent may read files, but not change them");
 });
