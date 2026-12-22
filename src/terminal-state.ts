@@ -4,7 +4,10 @@
 export type Agent = "claude" | "codex" | "shell";
 export type Access = "ask" | "auto";
 export interface Plan { keepGoing: boolean; repeat: { prompt: string; times: number } | null; switchAccount: boolean }
-export type Phase = { state: "off" | "watching" | "needsYou" } | { state: "waiting"; until: number | null } | { state: "stopped"; reason: string };
+/** Why autonomous mode ended by itself. */
+export type Stop = "repeatsDone" | "tooManyLimits" | "agentClosed" | "accountProblem";
+/** `until` is in Unix seconds, every other time in milliseconds. */
+export type Phase = { state: "off" | "watching" | "needsYou" } | { state: "waiting"; until: number | null } | { state: "stopped"; reason: Stop };
 export interface LogEntry { at: number; what: "limit" | "continued" | "repeated" | "needsYou" | "finished" | "stopped" | "account"; until: number | null }
 
 /** One terminal, as `terminals_list` answers (src-tauri/src/factory_terminals.rs). */
@@ -78,7 +81,15 @@ export function statusOf(terminal: Terminal, activity: Activity, now: number): S
   if (terminal.phase.state === "needsYou") return "needs";
   if (terminal.phase.state === "waiting") return "waiting";
   const doing = activity.at(now);
-  return terminal.phase.state === "stopped" && doing !== "working" ? "stopped" : doing;
+  return doing !== "working" && stopWords(terminal.phase) ? "stopped" : doing;
+}
+
+/** Why autonomous mode gave up, or "" when it did not: a prompt sent as often as asked is no problem. */
+export function stopWords(phase: Phase): string {
+  if (phase.state !== "stopped") return "";
+  if (phase.reason === "tooManyLimits") return "The agent reached its limit several times without finishing anything, so Keebye stopped continuing.";
+  if (phase.reason === "accountProblem") return "The account has reached a spending limit. Waiting does not help. Check the account, then continue.";
+  return "";
 }
 
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
@@ -139,3 +150,9 @@ export function refusal(terminal: Terminal): string {
   if (!terminal.running) return "Ended";
   return terminal.phase.state === "needsYou" ? "Needs an answer first" : "";
 }
+
+/** The pane's name: its project, or the home folder of a shell. */
+export const placeName = (terminal: Pick<Terminal, "projectName">): string => terminal.projectName || "Home folder";
+
+/** The program's title without the marks some agents turn in front of it while they work. */
+export const plainTitle = (title: string): string => title.replace(/^[^\p{L}\p{N}~/\\.]+/u, "").trim();

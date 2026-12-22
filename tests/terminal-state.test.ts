@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { gridFor, layoutChoices, neighbour, visibleRange } from "../src/terminal-layout";
-import { Activity, NO_PLAN, clock, logWords, planWords, refusal, statusLabel, statusOf, summary, type Phase, type Terminal } from "../src/terminal-state";
+import { gridFor, layoutChoices, neighbour, roomFor, visibleRange } from "../src/terminal-layout";
+import { Activity, NO_PLAN, clock, logWords, plainTitle, planWords, refusal, statusLabel, statusOf, stopWords, summary, type Phase, type Terminal } from "../src/terminal-state";
 
 const now = new Date(2026, 11, 22, 23, 30).getTime();
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
@@ -38,6 +38,10 @@ test("the page on screen always holds the focused pane and is full", () => {
     const [start, end] = visibleRange(count, shown, focused);
     expect(focused >= start && focused < end && end - start === Math.min(shown, count), `${count}/${shown}/${focused}`).toBe(true);
   }
+});
+
+test("a small window shows no more panes than one can read", () => {
+  expect([roomFor(1280, 800), roomFor(1280, 520), roomFor(900, 600), roomFor(719, 800), roomFor(460, 420), roomFor(900, 370)]).toEqual([9, 6, 4, 1, 1, 2]);
 });
 
 test("only layouts that hide something are offered", () => {
@@ -81,8 +85,9 @@ test("the chip follows the app first and the output second", () => {
   expect(label(terminal(), worked(100))).toBe("Working");
   expect(label(terminal(), worked(9000))).toBe("Finished");
   expect(label(terminal({ state: "needsYou" }), worked(100))).toBe("Needs you");
-  expect(label(terminal({ state: "stopped", reason: "" }), worked(9000))).toBe("Stopped");
-  expect(label(terminal({ state: "stopped", reason: "" }), worked(100))).toBe("Working");
+  expect(label(terminal({ state: "stopped", reason: "tooManyLimits" }), worked(9000))).toBe("Stopped");
+  expect(label(terminal({ state: "stopped", reason: "tooManyLimits" }), worked(100))).toBe("Working");
+  expect(label(terminal({ state: "stopped", reason: "repeatsDone" }), worked(9000))).toBe("Finished");
   expect(label(terminal({ state: "needsYou" }, { running: false, exitCode: 1 }))).toBe("Ended");
 });
 
@@ -119,6 +124,18 @@ test("every entry of the record has a sentence", () => {
     expect(logWords({ at: now, what, until: null }, now), what).toMatch(/^[A-Z].*\.$/);
   }
   expect(plain(logWords({ at: now, what: "limit", until: at(23, 3, 45) / 1000 }, now))).toBe("Reached the usage limit. It resets at 3:45 AM.");
+});
+
+test("a stop names its reason only when something went wrong", () => {
+  expect(stopWords({ state: "stopped", reason: "accountProblem" })).toContain("spending limit");
+  expect(stopWords({ state: "stopped", reason: "repeatsDone" })).toBe("");
+  expect(stopWords({ state: "watching" })).toBe("");
+});
+
+test("a title loses the mark that turns in front of it", () => {
+  for (const mark of ["✳ ", "⠐ ", "* ", ""]) expect(plainTitle(mark + "Fix the login test")).toBe("Fix the login test");
+  expect(plainTitle("~/work/app")).toBe("~/work/app");
+  expect(plainTitle("Änderungen prüfen")).toBe("Änderungen prüfen");
 });
 
 test("a prompt is refused where Return would answer something else", () => {

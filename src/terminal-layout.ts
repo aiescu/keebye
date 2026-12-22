@@ -28,6 +28,13 @@ export function gridFor(count: number): Grid {
   return count <= 4 ? even(2, 2) : count <= 6 ? even(3, 2) : even(3, 3);
 }
 
+/** Most panes that stay readable in a window of this size. */
+export function roomFor(width: number, height: number): number {
+  const cols = width < NARROW ? 1 : width < 1020 ? 2 : 3;
+  const rows = height < 380 ? 1 : height < 560 ? 2 : 3;
+  return cols === 1 ? 1 : rows === 1 ? 2 : cols === 2 ? 4 : rows * 3;
+}
+
 /** The panes on screen when `shown` fit at once: the page that holds the one with the keyboard. */
 export function visibleRange(count: number, shown: number, focused: number): [start: number, end: number] {
   if (shown >= count) return [0, count];
