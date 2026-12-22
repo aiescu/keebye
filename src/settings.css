@@ -789,7 +789,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
   body[data-collapsed="true"] :is(.tabs button, .refer-open) { height: 36px; min-height: 36px; }
   .tabs { gap: 2px; }
 }
-@media (max-height: 610px) { .upgrade-card { display: none; } }
+@media (max-height: 690px) { .upgrade-card { display: none; } }
 /* A Windows contrast theme paints every background in the page's own color, so
    what only a background shows needs a frame or a system color. The keyboard
    adds a second line to the frame of a chosen item. */
