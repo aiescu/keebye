@@ -81,6 +81,119 @@ it("shows one source and the actual output, preserving the profile and changing 
   expect(calls("start_model_download")).toHaveLength(0);
 });
 
+const december = "canary_202612";
+
+it("switches between Canary builds without downloading or resetting language, translation or hotkey", async () => {
+  backend.translate_to_english = true;
+  await boot();
+  expect(el("stt-engine").value).toBe("canary");
+  const option = document.querySelector<HTMLOptionElement>(`option[value="${december}"]`)!;
+  expect(option.textContent).toMatch(/Canary.*Dec 2026.*Pro.*1\.05 GB/);
+  const old = structuredClone(backend);
+  await change("stt-engine", december);
+  expect(backend).toEqual({ ...old, stt_engine: december, stt_language: "ro" });
+  expect(el("canary-written").textContent).toBe("English");
+  expect(el("engine-build-hint").textContent).toMatch(/separate.*request.*switch.*back/i);
+  expect(el("languages-hint").textContent).toContain("Canary");
+  await change("stt-language", "fr");
+  expect(backend.translate_to_english).toBe(true);
+  await change("translate-english", false);
+  expect(backend.stt_engine).toBe(december);
+  expect(el("canary-written").textContent).toBe("French");
+  await change("translate-english", true);
+  expect(backend.stt_engine).toBe(december);
+  await change("stt-engine", "canary");
+  expect(backend).toEqual({ ...old, stt_language: "fr" });
+  expect(el("engine-build-hint").textContent).toBe("");
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+it.each(["parakeet_int8", "canary"])("chooses a source for the exact December build when leaving unsupported %s preferences", async previous => {
+  Object.assign(backend, { stt_engine: previous, stt_language: "ja", languages: ["ro"] });
+  replies.model_status = () => ({ status: "missing", model: backend.stt_engine });
+  await boot();
+  await change("stt-engine", december);
+  expect(el("stt-engine").value).toBe(previous);
+  expect(el("source-hint").textContent).toMatch(/Dec.*2026/);
+  expect(el("engine-build-hint").textContent).not.toContain("Romanian");
+  expect(el("languages-hint").textContent).toContain("Canary");
+  expect(el("engine-download").hidden).toBe(true);
+  expect(el("canary-cancel").hidden).toBe(false);
+  el("canary-cancel").click(); await settle();
+  expect(el("stt-engine").value).toBe(previous);
+  expect(el("engine-download").hidden).toBe(false);
+  expect(calls("set_settings")).toHaveLength(0);
+  await change("stt-engine", december);
+  events["settings-changed"]({}); await settle();
+  await change("stt-language", "uk");
+  expect(backend).toMatchObject({ stt_engine: december, stt_language: "uk", translate_to_english: false });
+  expect(calls("set_settings")).toHaveLength(1);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+it("discards pending December choices on a tray change or loss of Pro", async () => {
+  Object.assign(backend, { stt_engine: "parakeet_int8", stt_language: "auto" });
+  await boot();
+  await change("stt-engine", december);
+  expect(el("canary-options").hidden).toBe(false);
+  backend.stt_engine = "parakeet_fp32";
+  events["settings-changed"]({}); await settle();
+  expect(el("canary-options").hidden).toBe(true);
+  await change("stt-language", "fr");
+  await change("stt-engine", december);
+  events["auth-state-changed"]({ payload: account(false) });
+  events["auth-state-changed"]({ payload: account(true) }); await settle();
+  expect(el("canary-options").hidden).toBe(true);
+  await change("stt-language", "fr");
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+it("rejects a stale December source save after another window selects the original build", async () => {
+  Object.assign(backend, { stt_engine: "parakeet_int8", stt_language: "auto" });
+  await boot();
+  await change("stt-engine", december);
+  backend.stt_engine = "canary";
+  await change("stt-language", "de");
+  expect(el("status").textContent).toContain("changed");
+  expect(el("stt-engine").value).toBe("canary");
+  expect(el("canary-cancel").hidden).toBe(true);
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
+it("keeps December status and transfer independent of a late original build result and repeated clicks", async () => {
+  await boot();
+  let resolve!: (value: unknown) => void;
+  replies.model_status = () => new Promise(finish => { resolve = finish; });
+  events["model-status"]({});
+  let downloading = false;
+  replies.model_status = () => ({ model: december, status: downloading ? "downloading" : "missing", pct: 15 });
+  await change("stt-engine", december);
+  resolve({ model: "canary", status: "ready" }); await settle();
+  const button = el("engine-download");
+  expect(button.hidden).toBe(false);
+  expect(button.textContent).toMatch(/Download.*1\.05 GB/);
+  let accept!: () => void;
+  replies.start_model_download = () => new Promise<void>(finish => { accept = finish; });
+  button.click(); await settle();
+  events["model-status"]({}); await settle();
+  button.click(); await settle();
+  expect(calls("start_model_download")).toEqual([["start_model_download", { model: december }]]);
+  downloading = true;
+  accept(); await settle();
+  expect(button.disabled).toBe(true);
+  expect(el("engine-hint").textContent).toContain("15%");
+  el("tab-settings").click(); await settle();
+  events["model-progress"]({ payload: { model: december, pct: 45 } });
+  events["model-progress"]({ payload: { model: "canary", pct: 90 } });
+  events["model-download-error"]({ payload: { model: "canary", message: "Other download failed" } });
+  expect(el("engine-hint").textContent).toContain("45%");
+  replies.model_status = () => ({ model: december, status: "ready" });
+  events["model-download-done"]({ payload: { model: december } }); await settle();
+  expect(button.hidden).toBe(true);
+  expect(el("engine-hint").textContent).toBe("Model ready.");
+});
+
 it("choosing English clears translation in the same write and another source stays off until explicitly enabled", async () => {
   backend.translate_to_english = true;
   await boot();
@@ -236,20 +349,27 @@ it("a failed download subscription is visible and returning to Settings checks t
   expect(el("engine-hint").textContent).toBe("Model ready.");
 });
 
-it("a late account downgrade pauses translation and download controls without dropping the saved preference", async () => {
+it.each(["canary", "canary_202612"])("a late downgrade pauses %s translation and download controls without dropping the saved preference", async engine => {
+  backend.stt_engine = engine;
   backend.translate_to_english = true;
   await boot();
   let resolve!: (value: { model: string; status: string }) => void;
   replies.model_status = () => new Promise(finish => { resolve = finish; });
   events["model-status"]({});
   events["auth-state-changed"]({ payload: account(false) });
-  resolve({ model: "canary", status: "missing" }); await settle();
+  resolve({ model: engine, status: "missing" }); await settle();
+  for (const build of ["canary", "canary_202612"]) {
+    expect(document.querySelector<HTMLOptionElement>(`#stt-engine option[value="${build}"]`)?.disabled).toBe(true);
+    await change("stt-engine", build);
+  }
+  expect(el("stt-engine").value).toBe(engine);
   expect(el("engine-download").hidden).toBe(true);
   expect(el("stt-language").disabled).toBe(true);
   expect(el("translate-english").disabled).toBe(true);
   expect(el("translate-english").checked).toBe(false);
   expect(el("canary-mode").textContent).toContain("Paused");
   expect(el("engine-hint").textContent).toContain("Translation is paused");
+  expect(el("languages-hint").textContent).toContain("Canary");
   expect(el("engine-hint").textContent).toContain("choose Parakeet");
   expect(el("engine-hint").textContent).not.toContain("Dictation uses");
   await change("stt-language", "en"); await change("translate-english", false);

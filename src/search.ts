@@ -34,7 +34,7 @@ function entries(): Entry[] {
     if (!row.id) row.id = `search-target-${++counter}`;
     const section = row.closest<HTMLElement>(".int-section");
     const tab = document.querySelector<HTMLElement>(`[aria-controls="${panel.id}"]`);
-    const alias = row.matches(".engine-row") ? "canary" : row.matches(".canary-source") ? "fixed language"
+    const alias = row.matches(".engine-row") ? "canary december 2026 canary dec 2026" : row.matches(".canary-source") ? "fixed language"
       : titleNode?.getAttribute("for") === "translate-english" ? "translation" : "";
     list.push({ title, alias, text: fold(row.querySelector(".hint")?.textContent ?? ""), page, pageLabel: tab?.getAttribute("aria-label") ?? page, target: row, category: section?.id });
   }

@@ -79,7 +79,7 @@ function findSetting(query: string): void {
 test.each(["free", "pro"] as const)("search explains Canary on %s without choosing an engine", async plan => {
   replies.auth_get_state = () => auth(plan, plan === "free" ? FREE : PRO);
   await boot();
-  for (const query of ["translate", "translati", "translation", "spoken language", "language", "fixed language", "Canary"]) {
+  for (const query of ["translate", "translati", "translation", "spoken language", "language", "fixed language", "Canary", "Canary Dec 2026", "Canary December"]) {
     findSetting(query);
     expect(el("panel-settings").hidden, query).toBe(false);
     expect(document.activeElement?.id, query).toBe("stt-engine");
@@ -156,15 +156,17 @@ test("the brand block and the small window title are gone; the traffic lights st
   }
 });
 
-test("Home shows the saved spoken and written languages and focuses the translation switch without changing it", async () => {
-  Object.assign(backend, { stt_engine: "canary", stt_language: "RO_ro", translate_to_english: true, languages: ["en", "de"] });
+test.each([
+  ["canary", "Canary"], ["canary_202612", "Canary · Dec 2026"],
+])("Home shows the saved %s languages and focuses translation without changing it", async (engine, name) => {
+  Object.assign(backend, { stt_engine: engine, stt_language: "RO_ro", translate_to_english: true, languages: ["en", "de"] });
   replies.auth_get_state = () => auth("pro", PRO);
-  replies.effective_model_status = () => ({ status: "ready", model: "canary" });
+  replies.effective_model_status = () => ({ status: "ready", model: engine });
   await boot();
   const speech = el("home-speech");
   expect(speech.hidden).toBe(false);
   expect(speech.textContent).toContain("Romanian → English");
-  expect(speech.textContent).toContain("Translation on");
+  expect(el("home-engine").textContent).toBe("Translation on · " + name);
   expect(speech.getAttribute("aria-label")).toMatch(/Romanian.*to English.*Speech settings/);
   speech.click();
   expect(el("panel-settings").hidden).toBe(false);
@@ -174,6 +176,8 @@ test("Home shows the saved spoken and written languages and focuses the translat
   el("translate-english").click(); await settle();
   el("tab-home").click(); await settle();
   expect(speech.textContent).toContain("Romanian dictation");
+  expect(el("home-engine").textContent).toBe(name + " · On device");
+  expect(backend.stt_engine).toBe(engine);
   expect(speech.textContent).not.toContain("English");
   speech.click();
   expect(document.activeElement?.id).toBe("stt-language");
@@ -531,12 +535,12 @@ test("translation keeps hardware information without suggesting a dictation-only
   expect(calls("start_model_download")).toHaveLength(0);
 });
 
-test("translation ignores a delayed recommendation for the previous engine", async () => {
+test.each(["canary", "canary_202612"])("translation on %s ignores a delayed recommendation for the previous engine", async engine => {
   let finish!: (p: unknown) => void;
   replies.auth_get_state = () => auth("pro", PRO);
   replies.system_profile = () => new Promise(done => { finish = done; });
   await boot();
-  Object.assign(backend, { stt_engine: "canary", stt_language: "ro", translate_to_english: true });
+  Object.assign(backend, { stt_engine: engine, stt_language: "ro", translate_to_english: true });
   events["settings-changed"]({ payload: null }); await settle();
   finish({ chip: "Unknown", memory_gb: 0, recommended: { label: "Standard" } }); await settle();
   expect(el("system-profile").hidden).toBe(true);

@@ -4,6 +4,11 @@ import type { Settings } from "./settings-types";
 
 type Speech = Pick<Settings, "stt_engine" | "stt_language" | "translate_to_english">;
 
+export function sameSpeechSelection(a: Speech, b: Speech): boolean {
+  return a.stt_engine === b.stt_engine && a.stt_language === b.stt_language
+    && a.translate_to_english === b.translate_to_english;
+}
+
 export function canTranslate(settings: Speech): boolean {
   const source = speechLanguage(settings.stt_language);
   return isCanary(settings.stt_engine) && source !== undefined && source.code !== "en";
