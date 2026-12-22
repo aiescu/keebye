@@ -641,6 +641,80 @@ test("a polish status read failure can be rechecked without downloading", async 
   expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
 });
 
+test("unrelated autosaves leave a ready polish model alone", async () => {
+  const { engine, model } = mockPolish("ready");
+  change("#polish-mode", "local_llm"); await settle();
+  change("#auto-gain", false); await settle();
+  change("#history-enabled", false); await settle();
+  expect(engine).toHaveBeenCalledTimes(1);
+  expect(model).toHaveBeenCalledTimes(1);
+  expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
+});
+
+test("a stale readiness answer cannot override a newer failure or standard cleanup selection", async () => {
+  const { engine, start } = mockPolish("failed");
+  const old = deferred<string>();
+  engine.mockReturnValueOnce(old.promise);
+  change("#polish-mode", "local_llm"); await settle();
+  events["llm-polish-changed"](); await settle();
+  old.resolve("ready"); await settle();
+  expect(el("#polish-download").textContent).toBe("Retry loading");
+  const next = deferred<string>();
+  engine.mockReturnValueOnce(next.promise);
+  events["llm-polish-changed"](); await settle();
+  backend.polish_mode = "rule_based";
+  events["settings-changed"](); await settle();
+  next.resolve("failed"); await settle();
+  expect(el("#polish-status").textContent).toBe("Standard cleanup · Free");
+  expect(el("#polish-download").hidden).toBe(true);
+  el("#polish-download").click();
+  expect(start).not.toHaveBeenCalled();
+});
+
+test("a queued polish opt-in rechecks access before saving", async () => {
+  const { model, start } = mockPolish("ready");
+  saveGate = deferred();
+  change("#auto-gain", false); await settle();
+  change("#polish-mode", "local_llm");
+  (events["auth-state-changed"] as Function)({ payload: {
+    authenticated: true, premium_verification_required: true,
+    capabilities: { canary: true, localLlm: true }
+  } });
+  saveGate.resolve(); await settle();
+  expect(backend.polish_mode).toBe("rule_based");
+  expect(writes).toHaveLength(1);
+  expect(el('#polish-mode option[value="local_llm"]').disabled).toBe(true);
+  expect(model).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
+});
+
+test("signing out while retrying polish ignores a late command rejection", async () => {
+  const { start } = mockPolish("failed");
+  change("#polish-mode", "local_llm"); await settle();
+  const gate = deferred();
+  start.mockReturnValueOnce(gate.promise);
+  el("#polish-download").click();
+  (events["auth-state-changed"] as Function)({ payload: { authenticated: false } });
+  expect(el("#polish-download").hidden).toBe(true);
+  gate.reject("Late failure"); await settle();
+  expect(el("#polish-status").textContent).toBe("Standard cleanup · Free");
+  expect(el("#polish-download").hidden).toBe(true);
+  expect(backend.polish_mode).toBe("local_llm");
+});
+
+test("a polish file disappearing during a retry requires separate download consent", async () => {
+  const { start, model } = mockPolish("failed");
+  change("#polish-mode", "local_llm"); await settle();
+  model.mockResolvedValue({ status: "error" });
+  start.mockRejectedValueOnce("Model no longer installed.");
+  el("#polish-download").click(); await settle();
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(start).toHaveBeenCalledWith({ loadOnly: true });
+  expect(el("#polish-download").textContent).toMatch(/^Download polish model/);
+  expect(el("#polish-download").disabled).toBe(false);
+  expect(el("#polish-status").textContent).toContain("no longer installed");
+});
+
 test("polish download is explicit, Pro-only and errors are retryable", async () => {
   change('#polish-mode','local_llm'); await settle();
   expect(ipc.invoke.mock.calls.some(([name])=>name==='start_llm_download')).toBe(false);

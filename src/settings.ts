@@ -206,11 +206,10 @@ function renderAll(): void {
   renderControls();
   tasks.render(pending);
   (document.getElementById("auto-gain") as HTMLInputElement).checked = pending.auto_gain;
-  (document.getElementById("polish-mode") as HTMLSelectElement).value = pending.polish_mode;
+  renderPolishSelection();
   renderLanguages();
   void renderSystemProfile();
   integrations.render();
-  void renderPolishModelState();
 }
 
 // --- Account ----------------------------------------------------------------
@@ -342,6 +341,7 @@ function wireUpdates(): void {
   install.addEventListener("click", () => void run("install_update"));
   void listen<UpdateState>("update-status", event => { ++generation; render(event.payload); }).then(() => run("update_status")).catch(e => { status.textContent = `Update status unavailable: ${uiError(e)}`; });
 }
+
 // Installed weights and a usable in-memory model are separate states.
 const polishMode = document.getElementById("polish-mode") as HTMLSelectElement;
 const polishButton = document.getElementById("polish-download") as HTMLButtonElement;
@@ -353,6 +353,16 @@ type PolishAction = "download" | "load" | "check";
 let polishAction: PolishAction | undefined;
 let polishGeneration = 0;
 let polishStarting = false;
+let renderedPolishMode: string | undefined;
+
+function renderPolishSelection(): void {
+  polishMode.value = pending.polish_mode;
+  // Unrelated autosaves also redraw Settings. Only a mode change, account
+  // refresh or model notification needs to check the model again.
+  if (renderedPolishMode === pending.polish_mode) return;
+  renderedPolishMode = pending.polish_mode;
+  void renderPolishModelState();
+}
 
 function showPolishStatus(message: string, action?: PolishAction, downloading = false): void {
   polishStatus.textContent = message;
@@ -377,9 +387,10 @@ async function renderPolishModelState(failure?: string): Promise<void> {
       const percent = model.pct === undefined ? "" : ` ${model.pct}%`;
       return showPolishStatus(`Downloading polish model…${percent} You can keep dictating with standard cleanup.`, "download", true);
     }
-    if (model.status !== "ready") {
+    if (model.status === "error" || model.status === "missing") {
       return showPolishStatus(failure ?? "Polish model unavailable. Download it to use local AI polish. Standard cleanup remains available.", "download");
     }
+    if (model.status !== "ready") return showPolishStatus("Could not check AI polish.", "check");
     const engine = await invoke<string>("llm_polish_status");
     if (generation !== polishGeneration) return;
     if (engine === "ready") showPolishStatus("AI cleanup ready.");
@@ -418,8 +429,12 @@ function wireVoice(): void {
     const value = polishMode.value;
     if (value === "local_llm" && !canUsePolish()) { renderAll(); return; }
     ++polishGeneration;
+    renderedPolishMode = undefined;
     showPolishStatus("Saving cleanup preference…");
-    void apply(s => { s.polish_mode = value; });
+    void apply(s => {
+      if (value === "local_llm" && !canUsePolish()) throw new Error("Local AI polish requires Pro.");
+      s.polish_mode = value;
+    });
   });
 }
 function wirePermissions(): void {
@@ -927,10 +942,7 @@ function wireSttEngine(): void {
       renderPremium();
       renderSttEngine();
       renderFactory();
-      if (polishChanged) {
-        (document.getElementById("polish-mode") as HTMLSelectElement).value = pending.polish_mode;
-        void renderPolishModelState();
-      }
+      if (polishChanged) renderPolishSelection();
       if (languagesChanged) renderLanguages();
       void renderSystemProfile();
     });
