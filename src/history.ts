@@ -151,7 +151,8 @@ function disarmClear(): void {
 clearEl.addEventListener("keydown", preventHeldActivation);
 clearEl.addEventListener("blur", disarmClear);
 window.addEventListener("blur", disarmClear);
-clearEl.addEventListener("click", async () => {
+clearEl.addEventListener("click", async event => {
+  if (event.detail > 1) return;
   if (!clearArmed) {
     clearArmed = true;
     clearEl.textContent = "Click again to confirm";
@@ -172,7 +173,10 @@ clearEl.addEventListener("click", async () => {
 // between them. A late snapshot loses to a newer session revision.
 async function observeSession(): Promise<boolean> {
   try {
-    await listen<CorrectionSession>("auth-state-changed", event => syncCorrectionSession(event.payload));
+    await listen<CorrectionSession>("auth-state-changed", event => {
+      disarmClear();
+      syncCorrectionSession(event.payload);
+    });
   } catch {
     flash("Reopen History to enable editing.", true);
     return false;
@@ -188,6 +192,9 @@ const sessionReady = observeSession();
 searchEl.addEventListener("input", () => void refresh());
 
 // Live-refresh when a new dictation is recorded while the window is open.
-void listen("history-updated", () => void refresh());
+void listen("history-updated", () => {
+  disarmClear();
+  void refresh();
+});
 
 void refresh();

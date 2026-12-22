@@ -166,3 +166,22 @@ test('holding a key or leaving Clear all cannot count as a second confirmation',
   clear.click();
   expect(invoke).toHaveBeenCalledWith('history_clear');
 });
+
+test('History rejects a pointer double-click and forgets a confirmation across sign-out', async () => {
+  vi.resetModules();
+  document.documentElement.innerHTML = readFileSync('history.html', 'utf8');
+  vi.mocked(listen).mockClear();
+  invoke.mockReset().mockResolvedValue([]);
+  await import('../src/history');
+  const clear = document.querySelector<HTMLButtonElement>('#clear')!;
+  const click = (detail: number) => clear.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
+  click(1);
+  click(2);
+  expect(invoke).not.toHaveBeenCalledWith('history_clear');
+  const onAuth = vi.mocked(listen).mock.calls.find(([name]) => name === 'auth-state-changed')![1];
+  onAuth({ event: 'auth-state-changed', id: 1, payload: { authenticated: false, session_revision: 10 } });
+  click(1);
+  expect(invoke).not.toHaveBeenCalledWith('history_clear');
+  click(1);
+  expect(invoke).toHaveBeenCalledWith('history_clear');
+});

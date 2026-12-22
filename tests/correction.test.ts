@@ -337,3 +337,21 @@ test("the legacy dialog contains focus and shields History until it closes", () 
     HTMLDialogElement.prototype.showModal = old;
   }
 });
+
+test.each([true, false])("a successful translation copy restores focus only if the user stayed on Copy (%s)", async stay => {
+  const field = translation();
+  let resolve!: () => void;
+  write.mockReturnValueOnce(new Promise<void>(finish => { resolve = finish; }));
+  input("#translation-copy", corrected);
+  const copy = el("#copy-corrected");
+  copy.focus();
+  copy.click();
+  if (stay) copy.blur();
+  else field.focus();
+  resolve();
+  await vi.runAllTimersAsync();
+  const done = el("#cancel-correction");
+  expect(done.textContent).toBe("Done");
+  expect(document.activeElement).toBe(stay ? done : field);
+  expect(done.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true, repeat: true }))).toBe(false);
+});

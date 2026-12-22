@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { copyShortcut, copyText } from "./copy";
+import { preventHeldActivation } from "./activation";
 import type { Settings } from "./settings-types";
 
 export interface CorrectionSession { authenticated: boolean; session_revision?: number }
@@ -209,6 +210,7 @@ function editTranslation(dialog: HTMLDialogElement, opener: HTMLButtonElement, t
     message.textContent = empty ? "Enter the text you want to copy." : "";
     message.classList.toggle("failed", empty);
   }
+  cancel.addEventListener("keydown", preventHeldActivation);
   field.addEventListener("compositionstart", () => edit(true));
   field.addEventListener("input", event => edit((event as InputEvent).isComposing ?? composing));
   field.addEventListener("compositionend", () => edit());
@@ -216,6 +218,7 @@ function editTranslation(dialog: HTMLDialogElement, opener: HTMLButtonElement, t
     if (!dialog.isConnected || pending || !canCopy()) return;
     const current = generation;
     const draft = field.value;
+    const hadFocus = document.activeElement === copy;
     pending = copy.disabled = true;
     const ok = await copyText(draft);
     if (!dialog.isConnected) return;
@@ -226,6 +229,9 @@ function editTranslation(dialog: HTMLDialogElement, opener: HTMLButtonElement, t
     if (ok) {
       message.textContent = "Corrected text copied.";
       cancel.textContent = "Done";
+      if (hadFocus && (document.activeElement === document.body || document.activeElement === copy)) {
+        cancel.focus();
+      }
     } else {
       field.focus();
       field.select();
