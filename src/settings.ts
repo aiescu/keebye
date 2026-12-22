@@ -270,6 +270,7 @@ function renderAccount(auth: AuthState): void {
   void renderEngineModelState();
 }
 const canUseCanary = () => capabilities.canary && !premiumVerificationRequired;
+const canUsePolish = () => capabilities.localLlm && !premiumVerificationRequired;
 function renderPremium(): void {
   (document.querySelector('#stt-engine option[value="canary"]') as HTMLOptionElement).disabled = !canUseCanary();
   // The cloud engine is listed only for an account that can use it.
@@ -278,10 +279,9 @@ function renderPremium(): void {
     if (!engines.contains(cloudOption)) engines.append(cloudOption);
   } else cloudOption.remove();
   cloudOption.disabled = !capabilities.cloudStt;
-  (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !capabilities.localLlm;
+  (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !canUsePolish();
   renderCanaryControls();
   document.getElementById("languages-hint")!.textContent = languageProfileHint();
-  document.getElementById("polish-download")!.hidden = !capabilities.localLlm || pending.polish_mode !== "local_llm";
   document.getElementById("speech-upgrade")!.hidden = premiumVerificationRequired || (capabilities.canary && capabilities.localLlm);
   document.getElementById("premium-hint")!.textContent = premiumVerificationRequired
     ? "Check Pro access online in Account. Free dictation remains available." :
@@ -342,51 +342,85 @@ function wireUpdates(): void {
   install.addEventListener("click", () => void run("install_update"));
   void listen<UpdateState>("update-status", event => { ++generation; render(event.payload); }).then(() => run("update_status")).catch(e => { status.textContent = `Update status unavailable: ${uiError(e)}`; });
 }
+// Installed weights and a usable in-memory model are separate states.
+const polishMode = document.getElementById("polish-mode") as HTMLSelectElement;
+const polishButton = document.getElementById("polish-download") as HTMLButtonElement;
+const polishStatus = document.getElementById("polish-status")!;
+const downloadPolishLabel = polishButton.textContent;
+const localPolishSelected = () => !loadFailed && canUsePolish()
+  && pending.polish_mode === "local_llm" && polishMode.value === "local_llm";
+type PolishAction = "download" | "load" | "check";
+let polishAction: PolishAction | undefined;
 let polishGeneration = 0;
-async function renderPolishModelState(): Promise<void> {
+let polishStarting = false;
+
+function showPolishStatus(message: string, action?: PolishAction, downloading = false): void {
+  polishStatus.textContent = message;
+  polishAction = action;
+  polishButton.hidden = !action;
+  polishButton.disabled = !action || downloading;
+  polishButton.textContent = action === "load" ? "Retry loading" : action === "check" ? "Check again" : downloadPolishLabel;
+}
+
+async function renderPolishModelState(failure?: string): Promise<void> {
   const generation = ++polishGeneration;
-  const status = document.getElementById("polish-status")!;
-  const download = document.getElementById("polish-download") as HTMLButtonElement;
-  if (!capabilities.localLlm || pending.polish_mode !== "local_llm") { status.textContent = "Standard cleanup · Free"; download.hidden = true; return; }
+  if (!localPolishSelected()) return showPolishStatus("Standard cleanup · Free");
+  if (polishStarting) return; // A command rechecks both states when it settles.
+  polishButton.disabled = true;
+  // A download can finish and loading begin in the same event burst.
+  await Promise.resolve();
+  if (generation !== polishGeneration) return;
   try {
-    const model = await invoke<{status: string; pct?: number; message?: string}>("llm_model_status");
+    const model = await invoke<{ status: string; pct?: number }>("llm_model_status");
     if (generation !== polishGeneration) return;
-    download.hidden = model.status === "ready";
-    download.disabled = model.status === "downloading";
-    if (model.status === "ready") {
-      // The weights are on disk; say whether they are loaded yet.
-      const engine = await invoke<string>("llm_polish_status").catch(() => "off");
-      if (generation !== polishGeneration) return;
-      status.textContent = engine === "ready" ? "AI cleanup ready."
-        : engine === "loading" ? "AI cleanup warming up… dictations use standard cleanup until it is ready."
-        : engine === "failed" ? "AI cleanup unavailable, using standard cleanup. Restart Keebye to retry."
-        : "AI cleanup loads with your next dictation.";
-      if (engine === "loading") setTimeout(() => { if (generation === polishGeneration) void renderPolishModelState(); }, 3000);
-      return;
+    if (model.status === "downloading") {
+      const percent = model.pct === undefined ? "" : ` ${model.pct}%`;
+      return showPolishStatus(`Downloading polish model…${percent} You can keep dictating with standard cleanup.`, "download", true);
     }
-    status.textContent = model.status === "downloading"
-      ? `Downloading polish model… ${model.pct === undefined ? "" : `${model.pct}%`}`
-      : "Polish model unavailable. Download to start or retry. Standard cleanup remains available.";
-  } catch (e) {
+    if (model.status !== "ready") {
+      return showPolishStatus(failure ?? "Polish model unavailable. Download it to use local AI polish. Standard cleanup remains available.", "download");
+    }
+    const engine = await invoke<string>("llm_polish_status");
     if (generation !== polishGeneration) return;
-    download.disabled = false; status.textContent = `Could not check polish model: ${uiError(e)}. Try downloading again.`;
+    if (engine === "ready") showPolishStatus("AI cleanup ready.");
+    else if (engine === "loading") showPolishStatus("Loading AI polish… You can keep dictating with standard cleanup.");
+    else if (engine === "failed") showPolishStatus(failure ?? "AI polish couldn’t load. Dictation uses standard cleanup.", "load");
+    else if (engine === "off") showPolishStatus("Model installed. Dictation uses standard cleanup.");
+    else showPolishStatus("Could not check AI polish.", "check");
+  } catch (e) {
+    if (generation === polishGeneration) showPolishStatus(`Could not check AI polish. ${uiError(e)}`, "check");
   }
 }
+
 function wireVoice(): void {
-  const download = document.getElementById("polish-download") as HTMLButtonElement;
-  download.addEventListener("click", async () => {
-    download.disabled = true;
-    const status = document.getElementById("polish-status")!;
+  void listen("llm-polish-changed", () => void renderPolishModelState()).catch(() => {
+    // Refocusing Settings also refreshes this status through renderAccount.
+  });
+  polishButton.addEventListener("click", async () => {
+    if (!localPolishSelected() || !polishAction || polishButton.disabled || polishStarting) return;
+    if (polishAction === "check") return renderPolishModelState();
+    const generation = ++polishGeneration;
+    const loadOnly = polishAction === "load";
+    polishStarting = polishButton.disabled = true;
+    polishStatus.textContent = loadOnly ? "Retrying AI polish… Standard cleanup remains available." : "Starting download…";
+    let failure: string | undefined;
     try {
-      await invoke("start_llm_download");
-      await renderPolishModelState();
-    } catch (e) { status.textContent = `Could not download polish model: ${uiError(e)}. Try again.`; }
-    finally { if (status.textContent?.startsWith("Could not")) download.disabled = false; }
+      // A retry never grants download consent if the model file disappeared.
+      await invoke("start_llm_download", loadOnly ? { loadOnly: true } : undefined);
+    } catch (e) {
+      if (generation === polishGeneration) failure = `${uiError(e)} Standard cleanup remains available.`;
+    } finally { polishStarting = false; }
+    void renderPolishModelState(failure);
   });
   const gain = document.getElementById("auto-gain") as HTMLInputElement;
   gain.addEventListener("change", () => { const value = gain.checked; void apply(s => { s.auto_gain = value; }); });
-  const polish = document.getElementById("polish-mode") as HTMLSelectElement;
-  polish.addEventListener("change", () => { const value = polish.value; if (value === "local_llm" && !capabilities.localLlm) { renderAll(); return; } void apply(s => { s.polish_mode = value; }); });
+  polishMode.addEventListener("change", () => {
+    const value = polishMode.value;
+    if (value === "local_llm" && !canUsePolish()) { renderAll(); return; }
+    ++polishGeneration;
+    showPolishStatus("Saving cleanup preference…");
+    void apply(s => { s.polish_mode = value; });
+  });
 }
 function wirePermissions(): void {
   const status = document.getElementById("permissions-status")!;

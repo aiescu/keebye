@@ -550,6 +550,97 @@ test("downgrade preserves premium preferences and explains execution fallback", 
   expect(el('#premium-hint').textContent).toContain('preferences are kept');
   expect(el('#engine-download').hidden).toBe(true);
 });
+function mockPolish(initial: string) {
+  const model = vi.fn(async () => ({ status: "ready" }));
+  const engine = vi.fn(async () => initial);
+  const start = vi.fn(async (_args: unknown) => {});
+  const original = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation((command, args) => {
+    if (command === "llm_model_status") return model();
+    if (command === "llm_polish_status") return engine();
+    if (command === "start_llm_download") return start(args);
+    return original(command, args);
+  });
+  return { model, engine, start };
+}
+
+test("installed polish can retry a failed load once without a new download or restart", async () => {
+  const { engine, start } = mockPolish("failed");
+  change("#polish-mode", "local_llm"); await settle();
+  const button = el("#polish-download");
+  expect(button.hidden).toBe(false);
+  expect(button.textContent).toBe("Retry loading");
+  expect(el("#polish-status").textContent).toMatch(/standard cleanup/i);
+  expect(el("#polish-status").textContent).not.toMatch(/restart|download/i);
+  expect(start).not.toHaveBeenCalled();
+  const gate = deferred();
+  start.mockReturnValueOnce(gate.promise);
+  button.click(); button.click();
+  expect(button.disabled).toBe(true);
+  events["llm-polish-changed"](); await settle();
+  button.click();
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(start).toHaveBeenCalledWith({ loadOnly: true });
+  engine.mockResolvedValue("loading");
+  gate.resolve(); await settle();
+  expect(button.hidden).toBe(true);
+  expect(el("#polish-status").textContent).toMatch(/loading.*standard cleanup/i);
+  const reads = engine.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(engine).toHaveBeenCalledTimes(reads);
+  engine.mockResolvedValue("ready");
+  events["llm-polish-changed"](); await settle();
+  expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
+  expect(writes).toHaveLength(1);
+});
+
+test("installed but inactive polish makes no next-dictation promise, and unrelated settings keep the download hidden", async () => {
+  const { engine, start } = mockPolish("off");
+  change("#polish-mode", "local_llm"); await settle();
+  expect(el("#polish-status").textContent).toMatch(/installed.*standard cleanup/i);
+  expect(el("#polish-status").textContent).not.toMatch(/next dictation|ready/i);
+  backend.history_enabled = false;
+  events["settings-changed"](); await settle();
+  expect(el("#polish-download").hidden).toBe(true);
+  expect(engine).toHaveBeenCalledTimes(1);
+  el("#polish-download").click();
+  expect(start).not.toHaveBeenCalled();
+});
+
+test("a missing polish model restores explicit download after a failed load", async () => {
+  const { model, engine, start } = mockPolish("failed");
+  change("#polish-mode", "local_llm"); await settle();
+  const button = el("#polish-download");
+  expect(button.textContent).toBe("Retry loading");
+  model.mockResolvedValue({ status: "error" });
+  (events["model-status"] as Function)({ payload: { model: "local_llm" } }); await settle();
+  expect(button.textContent).toMatch(/^Download polish model.*1.28 GB/);
+  expect(button.disabled).toBe(false);
+  model.mockResolvedValue({ status: "downloading" });
+  button.click(); await settle();
+  expect(start).toHaveBeenCalledWith(undefined);
+  expect(button.disabled).toBe(true);
+  engine.mockResolvedValue("ready");
+  model.mockResolvedValue({ status: "ready" });
+  (events["model-download-done"] as Function)({ payload: { model: "local_llm" } });
+  events["llm-polish-changed"](); await settle();
+  expect(button.hidden).toBe(true);
+  expect(model).toHaveBeenCalledTimes(4);
+  expect(engine).toHaveBeenCalledTimes(2);
+});
+
+test("a polish status read failure can be rechecked without downloading", async () => {
+  const { engine, start } = mockPolish("ready");
+  engine.mockRejectedValueOnce("Status unavailable");
+  change("#polish-mode", "local_llm"); await settle();
+  const button = el("#polish-download");
+  expect(button.hidden).toBe(false);
+  expect(button.textContent).toBe("Check again");
+  button.click(); await settle();
+  expect(start).not.toHaveBeenCalled();
+  expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
+});
+
 test("polish download is explicit, Pro-only and errors are retryable", async () => {
   change('#polish-mode','local_llm'); await settle();
   expect(ipc.invoke.mock.calls.some(([name])=>name==='start_llm_download')).toBe(false);
