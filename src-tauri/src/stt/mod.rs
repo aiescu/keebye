@@ -21,7 +21,7 @@ pub mod tdt;
 pub mod trim;
 pub mod wer;
 
-/// The encoder and Canary's three networks run sequentially. On Apple
+/// The encoder and Canary's networks run sequentially. On Apple
 /// Silicon, give them a single bounded pool that sleeps between operations.
 /// Install it before *either* recognizer creates the first ONNX session.
 /// The default session configuration still works if another library has

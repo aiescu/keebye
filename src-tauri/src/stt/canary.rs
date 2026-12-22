@@ -82,11 +82,41 @@ fn request_options(code: &str, translate: bool) -> anyhow::Result<TranscribeOpti
     })
 }
 
+#[cfg(not(feature = "accel"))]
+mod cached;
+
+enum Backend {
+    Full(Box<CanaryModel>),
+    #[cfg(not(feature = "accel"))]
+    Cached(Box<cached::Cached>),
+}
+
+impl Backend {
+    fn load(dir: &Path) -> anyhow::Result<Self> {
+        // Keep accelerated builds and other exports on their original path.
+        // Fall back only at load time. Never run inference twice on an error.
+        #[cfg(not(feature = "accel"))]
+        if let Ok(model) = cached::Cached::load(dir) {
+            return Ok(Self::Cached(Box::new(model)));
+        }
+        let model = CanaryModel::load(dir, &Quantization::Int8)?;
+        Ok(Self::Full(Box::new(model)))
+    }
+
+    fn transcribe(&mut self, pcm: &[f32], options: &TranscribeOptions) -> anyhow::Result<String> {
+        match self {
+            Self::Full(model) => Ok(model.transcribe(pcm, options)?.text.trim().to_owned()),
+            #[cfg(not(feature = "accel"))]
+            Self::Cached(model) => model.transcribe(pcm, options),
+        }
+    }
+}
+
 /// Canary 1B v2 model running on ONNX Runtime (CPU, int8). Reads the source
 /// language + translate flag from the shared live settings per utterance.
 pub struct CanaryOrt {
     translated: bool,
-    model: CanaryModel,
+    model: Backend,
     settings: Arc<Mutex<Settings>>,
 }
 
@@ -98,7 +128,7 @@ impl CanaryOrt {
     /// [`crate::model_fetch::canary_manifest`].
     pub fn load(model_dir: &Path, settings: Arc<Mutex<Settings>>) -> anyhow::Result<Self> {
         super::shared_cpu_pool();
-        let model = CanaryModel::load(model_dir, &Quantization::Int8)
+        let model = Backend::load(model_dir)
             .with_context(|| format!("loading Canary v2 model from {}", model_dir.display()))?;
         Ok(Self {
             model,
@@ -128,11 +158,9 @@ impl SttEngine for CanaryOrt {
                 .iter()
                 .map(|&s| f32::from(s) / 32768.0)
                 .collect();
-            let result = self
-                .model
+            self.model
                 .transcribe(&samples, &options)
-                .context("Canary transcription failed")?;
-            Ok(result.text.trim().to_owned())
+                .context("Canary transcription failed")
         })?;
         self.translated = options.translate && !text.is_empty();
         Ok(text)

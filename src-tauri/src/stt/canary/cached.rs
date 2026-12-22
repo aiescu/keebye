@@ -1,0 +1,366 @@
+//! Compute Canary's cross-attention projections once per audio block.
+//!
+//! The pinned decoder used to recompute them for each token. The two
+//! sessions below use the same operations, tensor bytes and greedy decoding.
+//! The recording-specific values live only inside one call to transcribe.
+//! See scripts/canary_plan.py for the dependency analysis.
+
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    path::Path,
+};
+
+use anyhow::{ensure, Context, Result};
+use ort::{
+    session::{builder::GraphOptimizationLevel, Session, SessionInputValue},
+    value::{Tensor, TensorRef},
+};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use transcribe_rs::{
+    decode::{load_vocab, GreedyDecoder},
+    onnx::session::create_session,
+    TranscribeOptions,
+};
+
+// Static dimensions of the exact graph verified below.
+const DECODER: &str = "decoder-model.int8.onnx";
+const HIDDEN: usize = 1024;
+const LAYERS: usize = 10;
+const MAX_TOKENS: usize = 1024;
+const VOCAB_SIZE: usize = 16_384;
+
+#[derive(Deserialize)]
+struct Plan {
+    source: String,
+    size: u64,
+    cross: Graph,
+    step: Graph,
+}
+
+#[derive(Deserialize)]
+struct Graph {
+    length: usize,
+    sha256: String,
+    pieces: Vec<Piece>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Piece {
+    Header(Vec<u8>),
+    Copy(usize, usize),
+}
+
+fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+impl Plan {
+    fn read() -> Result<Self> {
+        Ok(serde_json::from_str(include_str!("plan.json"))?)
+    }
+
+    fn open_decoder(&self, dir: &Path) -> Result<File> {
+        let mut file = File::open(dir.join(DECODER))?;
+        ensure!(
+            file.metadata()?.len() == self.size,
+            "Different decoder version"
+        );
+        let mut digest = Sha256::new();
+        io::copy(&mut file, &mut digest)?;
+        ensure!(
+            format!("{:x}", digest.finalize()) == self.source,
+            "Different decoder content"
+        );
+        Ok(file)
+    }
+}
+
+impl Graph {
+    // Read only the ranges this session needs. Holding the entire source
+    // alongside the assembled graph would cost another 170 MB at startup.
+    fn assemble(&self, source: &mut (impl Read + Seek)) -> Result<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(self.length);
+        for item in &self.pieces {
+            match item {
+                Piece::Header(block) => bytes.extend_from_slice(block),
+                Piece::Copy(from, to) => {
+                    let count = to.checked_sub(*from).context("Invalid decoder range")?;
+                    let start = bytes.len();
+                    ensure!(
+                        count <= self.length.saturating_sub(start),
+                        "Unexpected decoder size"
+                    );
+                    source.seek(SeekFrom::Start(*from as u64))?;
+                    bytes.resize(start + count, 0);
+                    source.read_exact(&mut bytes[start..])?;
+                }
+            }
+        }
+        ensure!(
+            bytes.len() == self.length && hash(&bytes) == self.sha256,
+            "Decoder layout mismatch"
+        );
+        Ok(bytes)
+    }
+
+    fn session(&self, source: &mut File) -> Result<Session> {
+        let bytes = self.assemble(source)?;
+        Ok(Self::open(&bytes)?)
+    }
+
+    fn open(bytes: &[u8]) -> ort::Result<Session> {
+        let builder = Session::builder()?
+            .with_optimization_level(GraphOptimizationLevel::Level3)?
+            .with_parallel_execution(false)?;
+        #[cfg(target_arch = "x86_64")]
+        let builder = builder.with_config_entry("session.x64quantprecision", "1")?;
+        let mut builder = builder;
+        builder.commit_from_memory(bytes)
+    }
+}
+
+pub(super) struct Cached {
+    mel: Session,
+    encoder: Session,
+    cross: Session,
+    step: Session,
+    vocabulary: Vec<String>,
+}
+
+impl Cached {
+    /// Create the encoder before either decoder session so its transient
+    /// model-loading buffers can be released before loading the decoder.
+    pub(super) fn load(dir: &Path) -> Result<Self> {
+        let plan = Plan::read()?;
+        let mut decoder = plan.open_decoder(dir)?;
+        let (vocabulary, _) = load_vocab(&dir.join("vocab.txt"))?;
+        ensure!(
+            vocabulary.len() == VOCAB_SIZE,
+            "Different Canary vocabulary"
+        );
+        let mel = create_session(&dir.join("nemo128.onnx"))?;
+        let encoder = create_session(&dir.join("encoder-model.int8.onnx"))?;
+        let cross = plan.cross.session(&mut decoder)?;
+        let step = plan.step.session(&mut decoder)?;
+        ensure!(
+            cross.outputs().iter().map(|x| x.name()).eq(step
+                .inputs()
+                .iter()
+                .skip(2)
+                .map(|x| x.name())),
+            "Canary graph inputs do not match"
+        );
+        Ok(Self {
+            mel,
+            encoder,
+            cross,
+            step,
+            vocabulary,
+        })
+    }
+
+    fn id(&self, token: &str) -> Result<i64> {
+        self.vocabulary
+            .iter()
+            .position(|v| v == token)
+            .map(|x| x as i64)
+            .context("Missing Canary control token")
+    }
+
+    pub(super) fn transcribe(
+        &mut self,
+        pcm: &[f32],
+        options: &TranscribeOptions,
+    ) -> Result<String> {
+        let language = options
+            .language
+            .as_deref()
+            .context("Missing Canary source")?;
+        let from = self.id(&format!("<|{language}|>"))?;
+        let to = if options.translate {
+            self.id("<|en|>")?
+        } else {
+            from
+        };
+        let prompt = vec![
+            self.id("<|startofcontext|>")?,
+            self.id("<|startoftranscript|>")?,
+            self.id("<|emo:undefined|>")?,
+            from,
+            to,
+            self.id("<|pnc|>")?,
+            self.id("<|itn|>")?,
+            self.id("<|notimestamp|>")?,
+            self.id("<|nodiarize|>")?,
+        ];
+        let stop = self.id("<|endoftext|>")?;
+        let mut greedy = GreedyDecoder::new(stop);
+        let budget = MAX_TOKENS - prompt.len();
+        let features = self.mel.run(ort::inputs![
+            "waveforms" => TensorRef::from_array_view(([1,pcm.len()], pcm))?,
+            "waveforms_lens" => Tensor::from_array(([1],vec![pcm.len() as i64]))?
+        ])?;
+        let encoded = self.encoder.run(ort::inputs![
+            "audio_signal" => features.get("features").context("Missing speech features")?,
+            "length" => features.get("features_lens").context("Missing speech lengths")?
+        ])?;
+        let fixed = self.cross.run(ort::inputs![
+            "encoder_embeddings" => encoded.get("encoder_embeddings").context("Missing speech embeddings")?,
+            "encoder_mask" => encoded.get("encoder_mask").context("Missing speech mask")?
+        ])?;
+        // The per-recording values in `fixed` may be borrowed by each
+        // step. Only the token and causal decoder state change in the loop.
+        let mut ids = Tensor::from_array(([1, prompt.len()], prompt))?;
+        let mut state =
+            Tensor::from_array(ndarray::Array4::<f32>::zeros((LAYERS, 1, 0, HIDDEN)))?.into_dyn();
+        let mut text = String::new();
+        for _ in 0..budget {
+            let mut args = Vec::<SessionInputValue>::with_capacity(2 + fixed.len());
+            args.push(ids.into());
+            args.push(state.into());
+            args.extend(fixed.values().map(SessionInputValue::from));
+            let mut next = self.step.run(args.as_slice())?;
+            let (shape, scores) = next
+                .get("logits")
+                .context("Missing decoder scores")?
+                .try_extract_tensor::<f32>()?;
+            ensure!(
+                shape.last() == Some(&(VOCAB_SIZE as i64)) && scores.len() >= VOCAB_SIZE,
+                "Invalid decoder logits"
+            );
+            let last = &scores[scores.len() - VOCAB_SIZE..];
+            let Some(token) = greedy.next_token(last) else {
+                return Ok(text.trim().to_owned());
+            };
+            let word = &self.vocabulary[token as usize];
+            if !word.starts_with("<|") {
+                text.push_str(word);
+            }
+            ids = Tensor::from_array(([1, 1], vec![token]))?;
+            state = next
+                .remove("decoder_hidden_states")
+                .context("Missing decoder state")?;
+        }
+        anyhow::bail!("Canary reached its output limit. Try a shorter recording.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recipe_targets_only_the_shipped_decoder() {
+        let plan = Plan::read().unwrap();
+        let file = crate::model_fetch::canary_manifest()
+            .files
+            .into_iter()
+            .find(|f| f.rel_path == DECODER)
+            .unwrap();
+        assert_eq!(plan.source, file.sha256);
+        assert_eq!(plan.size, file.size);
+        let mut header_bytes = 0;
+        for graph in [plan.cross, plan.step] {
+            let mut size = 0;
+            for piece in graph.pieces {
+                match piece {
+                    Piece::Header(block) => {
+                        header_bytes += block.len();
+                        size += block.len();
+                    }
+                    Piece::Copy(from, to) => {
+                        assert!(from < to && to <= plan.size as usize);
+                        size += to - from;
+                    }
+                }
+            }
+            assert_eq!(size, graph.length);
+        }
+        // Only protobuf tags and headers belong in the repository.
+        assert!(header_bytes < 512);
+    }
+
+    #[test]
+    fn invalid_ranges_lengths_and_hashes_fail_before_inference() {
+        let mut graph = Graph {
+            length: 5,
+            sha256: hash(b"ab!ef"),
+            pieces: vec![
+                Piece::Copy(0, 2),
+                Piece::Header(vec![b'!']),
+                Piece::Copy(4, 6),
+            ],
+        };
+        assert_eq!(
+            graph.assemble(&mut io::Cursor::new(b"abcdef")).unwrap(),
+            b"ab!ef"
+        );
+        assert!(graph.assemble(&mut io::Cursor::new(b"abcde")).is_err());
+        assert!(graph.assemble(&mut io::Cursor::new(b"abcdeg")).is_err());
+        graph.length = 6;
+        assert!(graph.assemble(&mut io::Cursor::new(b"abcdef")).is_err());
+        graph.length = 5;
+        graph.pieces[0] = Piece::Copy(2, 0);
+        assert!(graph.assemble(&mut io::Cursor::new(b"abcdef")).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Canary int8 model in KEEBYE_CANARY_DIR"]
+    fn cached_decoder_matches_original_after_language_and_direction_changes() -> Result<()> {
+        use super::super::{request_options, Backend};
+        use transcribe_rs::{
+            onnx::{canary::CanaryModel, Quantization},
+            SpeechModel,
+        };
+
+        let dir = std::env::var("KEEBYE_CANARY_DIR")?;
+        let root = Path::new(&dir);
+        let read = |file: &str| -> Result<Vec<f32>> {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(file);
+            let audio = hound::WavReader::open(path)?;
+            ensure!(
+                audio.spec().sample_rate == 16000 && audio.spec().channels == 1,
+                "Expected 16 kHz mono"
+            );
+            Ok(audio
+                .into_samples::<i16>()
+                .map(|s| s.map(|x| f32::from(x) / 32768.0))
+                .collect::<Result<Vec<_>, _>>()?)
+        };
+        let ro = read("fleurs-ro-satellite.wav")?;
+        let en = read("harvard_16k.wav")?;
+        let cases = [
+            (&ro, request_options("ro-RO", false)?, "satelit"),
+            (&en, request_options("en-US", false)?, "fox"),
+            (&ro, request_options("ro", true)?, "satellite"),
+            (&ro, request_options("ro", false)?, "satelit"),
+        ];
+        crate::stt::shared_cpu_pool();
+        let mut original = CanaryModel::load(root, &Quantization::Int8)?;
+        let mut expected = Vec::new();
+        for (samples, options, marker) in &cases {
+            let text = original.transcribe(samples, options)?.text;
+            ensure!(
+                text.to_lowercase().contains(*marker),
+                "Reference output missing {marker}"
+            );
+            expected.push(text.trim().to_owned());
+        }
+        drop(original);
+        // A fallback would be correct but would hide a broken recipe.
+        let mut cached = Backend::load(root)?;
+        ensure!(
+            matches!(&cached, Backend::Cached(_)),
+            "Pinned decoder used the fallback"
+        );
+        for ((samples, options, _), reference) in cases.into_iter().zip(expected) {
+            assert_eq!(cached.transcribe(samples, &options)?, reference);
+        }
+        Ok(())
+    }
+}
