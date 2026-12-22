@@ -173,6 +173,246 @@ it.each(["downgrade", "another login", "same account", "unrelated focus"])(
   },
 );
 
+it.each([
+  ["parakeet_int8", "Parakeet Standard"], ["parakeet_fp32", "Parakeet Max"],
+  ["parakeet_int8_202612", "Parakeet · Dec 2026"], ["canary", "Canary"], [december, "Canary · Dec 2026"],
+])("checks installed speech files for %s only on request, preserving focus and preferences", async (model, label) => {
+  backend.stt_engine = model;
+  let finish!: (value: string) => void;
+  replies.verify_speech_model = () => new Promise(resolve => { finish = resolve; });
+  await boot(); el("tab-settings").click(); await settle();
+  const check = el("engine-verify");
+  expect(check.hidden).toBe(false);
+  expect(check.getAttribute("aria-label")).toContain("Check files for " + label);
+  expect(check.getAttribute("aria-describedby")).toBe("engine-hint");
+  expect(el("engine-hint").getAttribute("role")).toBe("status");
+  expect(calls("verify_speech_model")).toHaveLength(0);
+  let oldStatus!: (status: unknown) => void;
+  replies.model_status = () => new Promise(resolve => { oldStatus = resolve; });
+  events["model-status"]({ payload: { model } });
+  check.focus(); check.click();
+  oldStatus({ model, status: "error", reason: "missing" }); await settle();
+  expect(el("engine-hint").textContent).toContain("Checking");
+  replies.model_status = () => ({ status: "ready", model });
+  events["model-status"]({ payload: { model, status: "ready" } }); await settle();
+  check.click();
+  expect(calls("verify_speech_model")).toEqual([["verify_speech_model", { model }]]);
+  expect(check.getAttribute("aria-busy")).toBe("true");
+  expect(check.getAttribute("aria-disabled")).toBe("true");
+  expect(el("engine-hint").textContent).toContain("Checking");
+  expect(document.activeElement).toBe(check);
+  finish("verified"); await settle();
+  expect(check.getAttribute("aria-disabled")).not.toBe("true");
+  expect(el("engine-hint").textContent).toContain("File check passed");
+  expect(el("engine-hint").textContent).toContain(label);
+  expect(document.activeElement).toBe(check);
+  expect(el("engine-download").hidden).toBe(true);
+  expect(calls("start_model_download")).toHaveLength(0);
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
+it.each(["before reply", "after reply", "already damaged", "focus elsewhere"])(
+  "offers explicit repair for damaged speech files with native status %s", async order => {
+    backend.stt_engine = december;
+    let finish!: (value: string) => void;
+    replies.verify_speech_model = () => new Promise(resolve => { finish = resolve; });
+    const damage = { model: december, status: "error", reason: "damaged", message: "/private/path" };
+    if (order === "already damaged") replies.model_status = () => damage;
+    await boot(); el("tab-settings").click(); await settle();
+    const check = el("engine-verify"), repair = el("engine-download");
+    if (order !== "already damaged") {
+      check.focus(); check.click();
+      if (order === "focus elsewhere") el("polish-mode").focus();
+      if (order === "before reply") {
+        replies.model_status = () => damage;
+        events["model-status"]({ payload: damage }); await settle();
+        repair.click();
+        expect(calls("start_model_download")).toHaveLength(0);
+      }
+      finish("damaged"); await settle();
+      expect(repair.textContent).toBe("Repair Canary · Dec 2026");
+      expect(document.activeElement).toBe(order === "focus elsewhere" ? el("polish-mode") : repair);
+      replies.model_status = () => damage;
+      events["model-status"]({ payload: damage }); await settle();
+    }
+    expect(repair.hidden).toBe(false);
+    expect(repair.disabled).toBe(false);
+    expect(repair.textContent).toBe("Repair Canary · Dec 2026");
+    expect(check.hidden).toBe(true);
+    expect(el("engine-hint").textContent).toMatch(/damaged.*~1\.05 GB/i);
+    expect(el("engine-hint").textContent).not.toContain("/private/path");
+    expect(calls("start_model_download")).toHaveLength(0);
+    replies.start_model_download = () => {
+      replies.model_status = () => ({ status: "downloading", model: december, pct: 32 });
+    };
+    repair.focus(); repair.click(); repair.click(); await settle();
+    expect(calls("start_model_download")).toEqual([["start_model_download", { model: december }]]);
+    expect(document.activeElement).toBe(el("stt-engine"));
+    expect(el("engine-hint").textContent).toContain("32%");
+    expect(check.hidden).toBe(true);
+    replies.model_status = () => ({ status: "ready", model: december });
+    events["model-download-done"]({ payload: { model: december } }); await settle();
+    expect(check.hidden).toBe(false);
+    expect(el("engine-hint").textContent).not.toContain("passed");
+    expect(calls("verify_speech_model")).toHaveLength(order === "already damaged" ? 0 : 1);
+  },
+);
+
+it("checks and repairs only the Free fallback speech files without switching the saved model", async () => {
+  backend.stt_engine = december;
+  replies.auth_get_state = () => account(false);
+  const model = "parakeet_int8";
+  replies.effective_model_status = () => ({ model, status: "ready" });
+  replies.verify_speech_model = () => "verified";
+  await boot();
+  const check = el("engine-verify");
+  expect(check.getAttribute("aria-label")).toBe("Check files for Parakeet Standard");
+  check.click(); await settle();
+  expect(calls("verify_speech_model")).toEqual([["verify_speech_model", { model }]]);
+  expect(el("engine-hint").textContent).toMatch(/File check passed.*Parakeet Standard/);
+  replies.verify_speech_model = () => {
+    replies.effective_model_status = () => ({ model, status: "error", reason: "damaged" });
+    return "damaged";
+  };
+  check.click(); await settle();
+  const repair = el("engine-download");
+  expect(repair.textContent).toBe("Repair Parakeet Standard");
+  expect(el("engine-hint").textContent).toMatch(/damaged.*~671 MB.*Canary/i);
+  expect(calls("start_effective_model_download")).toHaveLength(0);
+  replies.start_effective_model_download = () => { throw new Error("/private/path"); };
+  repair.click(); await settle();
+  expect(el("engine-hint").textContent).toMatch(/repair.*try again/i);
+  expect(el("engine-hint").textContent).not.toContain("/private/path");
+  expect(repair.disabled).toBe(false);
+  expect(calls("start_effective_model_download")).toEqual([["start_effective_model_download", { model }]]);
+  expect(calls("start_model_download")).toHaveLength(0);
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(backend.stt_engine).toBe(december);
+});
+
+it("recovers a failed speech file check on demand and offers Download if the files disappeared", async () => {
+  replies.verify_speech_model = () => { throw new Error("/private/path"); };
+  await boot();
+  const check = el("engine-verify");
+  check.focus(); check.click(); await settle();
+  expect(el("engine-hint").textContent).toMatch(/try again/i);
+  expect(el("engine-hint").textContent).not.toContain("/private/path");
+  expect(document.activeElement).toBe(check);
+  expect(el("engine-download").hidden).toBe(true);
+  replies.verify_speech_model = () => "verified";
+  check.click(); await settle();
+  expect(el("engine-hint").textContent).toContain("File check passed");
+  replies.verify_speech_model = () => {
+    replies.model_status = () => ({ status: "error", reason: "missing", model: "canary" });
+    throw new Error("gone");
+  };
+  check.click(); await settle();
+  expect(check.hidden).toBe(true);
+  expect(el("engine-download").textContent).toContain("Download model");
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+it("recovers an unavailable speech file status through Reload without offering a speculative download", async () => {
+  replies.verify_speech_model = () => {
+    replies.model_status = () => { throw new Error("/private/path"); };
+    throw new Error("/private/path");
+  };
+  await boot();
+  el("engine-verify").click(); await settle();
+  expect(el("engine-verify").hidden).toBe(true);
+  expect(el("engine-download").hidden).toBe(true);
+  expect(el("engine-hint").textContent).toMatch(/Reload settings/);
+  expect(el("engine-hint").textContent).not.toContain("/private/path");
+  expect(el("settings-retry").hidden).toBe(false);
+  replies.model_status = () => ({ status: "ready", model: "canary" });
+  el("settings-retry").click(); await settle();
+  expect(el("engine-verify").hidden).toBe(false);
+  expect(calls("verify_speech_model")).toHaveLength(1);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+it.each(["switch model", "switch account"])("never overlaps a speech file repair or replays its failure on %s", async action => {
+  replies.auth_get_state = () => ({ ...account(true), session_revision: 10 });
+  replies.model_status = () => backend.stt_engine === "canary"
+    ? { status: "error", reason: "damaged", model: "canary" }
+    : { status: "ready", model: backend.stt_engine };
+  let fail!: (e: Error) => void;
+  replies.start_model_download = () => new Promise((_, reject) => { fail = reject; });
+  await boot();
+  el("engine-download").click();
+  if (action === "switch account") {
+    events["auth-state-changed"]({ payload: { ...account(true), session_revision: 11 } });
+    await settle();
+  } else await change("stt-engine", december);
+  el("engine-verify").click(); el("engine-download").click(); await settle();
+  expect(calls("verify_speech_model")).toHaveLength(0);
+  expect(calls("start_model_download")).toHaveLength(1);
+  fail(new Error("stale failure")); await settle();
+  expect(el("engine-hint").textContent).not.toMatch(/failed|failure/);
+  if (action === "switch account") expect(el("engine-download").disabled).toBe(false);
+  else expect(el("engine-verify").hidden).toBe(false);
+});
+
+it.each(["engine", "owner", "downgrade", "transfer", "removed access"])(
+  "discards a late speech file check on %s change", async changeKind => {
+    replies.auth_get_state = () => ({ ...account(true), session_revision: 20 });
+    replies.effective_model_status = () => ({ model: "parakeet_int8", status: "ready" });
+    let finish!: (value: string) => void;
+    replies.verify_speech_model = () => new Promise(resolve => { finish = resolve; });
+    await boot(); el("tab-settings").click(); await settle();
+    const check = el("engine-verify");
+    check.focus(); check.click();
+    if (changeKind === "engine") {
+      await change("stt-engine", december);
+      await change("stt-engine", "canary");
+    } else if (changeKind === "transfer") {
+      replies.model_status = () => ({ model: "canary", status: "downloading", pct: 32 });
+      events["model-status"]({ payload: { model: "canary" } });
+    } else {
+      events["auth-state-changed"]({ payload: {
+        ...account(changeKind === "owner"), authenticated: changeKind !== "removed access",
+        session_revision: changeKind === "owner" ? 21 : 20,
+      } });
+    }
+    await settle();
+    expect(document.activeElement).not.toBe(check);
+    check.click(); await settle();
+    expect(calls("verify_speech_model")).toHaveLength(1);
+    finish("damaged"); await settle();
+    expect(el("engine-hint").textContent).not.toMatch(/damaged|passed|checking/i);
+    if (changeKind === "transfer") expect(el("engine-hint").textContent).toContain("32%");
+    else expect(el("engine-download").hidden).toBe(true);
+    if (changeKind === "downgrade") expect(check.getAttribute("aria-label")).toContain("Parakeet Standard");
+    if (changeKind !== "removed access" && changeKind !== "transfer") {
+      expect(check.hidden).toBe(false);
+      expect(check.getAttribute("aria-disabled")).not.toBe("true");
+    }
+    expect(calls("start_model_download")).toHaveLength(0);
+  },
+);
+
+it.each(["native", "cloud", "signed out", "paused", "wrong model", "missing tag", "unsupported", "invalid translation"])(
+  "never offers a speech file check or repair for %s", async state => {
+    if (["native", "cloud", "signed out"].includes(state)) {
+      backend.stt_engine = state === "signed out" ? "parakeet_int8" : state;
+    }
+    if (state === "paused" || state === "invalid translation") backend.translate_to_english = true;
+    if (state === "invalid translation") backend.stt_language = "en";
+    if (state === "unsupported") backend.stt_language = "ja";
+    replies.auth_get_state = () => ({ ...account(state !== "paused"), authenticated: state !== "signed out" });
+    const model = state === "wrong model" ? "parakeet_int8" : state === "missing tag" ? undefined : backend.stt_engine;
+    replies.model_status = () => ({ status: "ready", model });
+    await boot();
+    expect(el("engine-verify").hidden).toBe(true);
+    el("engine-verify").click(); await settle();
+    replies.model_status = () => ({ status: "error", reason: "damaged", model });
+    events["model-status"]({ payload: { model } }); await settle();
+    expect(el("engine-download").hidden).toBe(true);
+    expect(calls("verify_speech_model")).toHaveLength(0);
+    expect(calls("start_model_download")).toHaveLength(0);
+  },
+);
+
 it.each(["canary", december])("recovers a missing Free fallback without changing the saved %s model", async engine => {
   backend.stt_engine = engine;
   replies.auth_get_state = () => account(false);
