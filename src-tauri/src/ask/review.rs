@@ -111,6 +111,21 @@ impl Desk {
         }
     }
 
+    /// Keebye is about to quit. The user did not decide against the reply, so
+    /// its words are kept as after any question that ends first.
+    pub(crate) fn keep_review(&self) {
+        let mut state = self.current();
+        let Some(id) = state.slot.pending() else {
+            return;
+        };
+        let Some(review) = state.slot.get_mut(id).and_then(|q| q.review.take()) else {
+            return;
+        };
+        self.finish_locked(&mut state, Some(Outcome::TurnedOff), Ending::Withdrawn);
+        drop(state);
+        self.host.unsent(review);
+    }
+
     fn resolve_review(
         &self,
         id: &str,

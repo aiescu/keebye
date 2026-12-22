@@ -358,6 +358,39 @@ fn stale_capture_expiry_access_loss_pause_and_disconnect_drop_unapproved_drafts(
 }
 
 #[test]
+fn quitting_keeps_the_words_of_a_draft_but_not_those_of_a_lost_account() {
+    for signed_out in [false, true] {
+        let (host, desk, id, mut reply) = start();
+        assert!(desk
+            .stage_review(id, in_doubt("Do not approve."), Some(spoken()), || true)
+            .is_ok());
+        desk.release(id);
+        host.epoch
+            .fetch_add(u64::from(signed_out), Ordering::SeqCst);
+
+        // As the app shuts down.
+        desk.keep_review();
+        desk.cancel_review();
+        desk.close();
+
+        assert_eq!(reply.try_recv().unwrap(), Outcome::TurnedOff);
+        assert!(desk.pending().is_none());
+        let unsent = host.unsent.lock().unwrap();
+        let words = ("Do not approve.".to_string(), false, SAVED);
+        assert_eq!(*unsent, Vec::from_iter((!signed_out).then_some(words)));
+    }
+}
+
+#[test]
+fn quitting_without_a_draft_leaves_the_question_to_the_shutdown() {
+    let (host, desk, id, mut reply) = start();
+    desk.keep_review();
+    assert_eq!(desk.pending(), Some(id));
+    assert_eq!(reply.try_recv(), Err(TryRecvError::Empty));
+    assert!(host.unsent.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_draft_in_the_users_own_words_is_not_kept_as_a_translation() {
     let (host, desk, id, _reply) = start();
     assert!(desk

@@ -1542,6 +1542,7 @@ impl AppState {
     /// Stop outstanding work before native model libraries leave the process.
     pub fn shutdown(&self) {
         self.dictation_enabled.store(false, Ordering::Release);
+        self.ask_desk().keep_review();
         self.suspend_capture();
         self.ask.sync(false);
         self.models.close();

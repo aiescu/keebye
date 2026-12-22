@@ -165,7 +165,10 @@ pub async fn install_update(app: AppHandle) -> Result<UpdateDto, String> {
         spare_tasks(cfg!(windows))?;
         // It also skips what Keebye does when it quits.
         #[cfg(windows)]
-        crate::injector::finish_restore();
+        {
+            app.state::<AppState>().ask_desk().keep_review();
+            crate::injector::finish_restore();
+        }
         update.install(installer).map_err(|error| error.to_string())
     }
     .await;
