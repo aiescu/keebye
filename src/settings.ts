@@ -927,6 +927,7 @@ function wireSttEngine(): void {
       }
       const languagesChanged = JSON.stringify(fresh.languages) !== JSON.stringify(pending.languages);
       const polishChanged = fresh.polish_mode !== pending.polish_mode;
+      const dictionaryChanged = JSON.stringify(fresh.dictionary) !== JSON.stringify(pending.dictionary);
       // Setup and the tray can change the active shortcut and destination.
       // Factory needs the previous object intact to park text with its owner.
       // Avoid reconstructing editable rows while the user is typing in one.
@@ -952,6 +953,7 @@ function wireSttEngine(): void {
       renderFactory();
       if (polishChanged) renderPolishSelection();
       if (languagesChanged) renderLanguages();
+      if (dictionaryChanged) renderDictionary();
       void renderSystemProfile();
     });
   }

@@ -1175,6 +1175,30 @@ test("filtering dictionary rows preserves their identities and the add draft", a
   expect(el("#dict-from").value).toBe("input");
 });
 
+test("a settings event updates the first correction before the Dictionary tab is opened", async () => {
+  await showDictionary([]);
+  expect(el("#dict-search").hidden).toBe(true);
+  draft("nova", "New");
+  backend.dictionary = [["nova loom", "NovaLoom"]];
+  events["settings-changed"](); await settle();
+  el("#tab-dictionary").click(); await settle();
+  expect(el("#dict-body").textContent).toContain("NovaLoom");
+  expect(el("#dict-search").hidden).toBe(false);
+  expect(el("#dict-empty").hidden).toBe(true);
+  expect(el("#dict-from").value).toBe("nova");
+  expect(el("#dict-to").value).toBe("New");
+
+  filterDictionary("nova");
+  el("#dict-search").focus();
+  backend.dictionary = [["other", "Other"], ["nova two", "NovaTwo"]];
+  events["settings-changed"](); await settle();
+  expect(el("#dict-search").value).toBe("nova");
+  expect(document.activeElement).toBe(el("#dict-search"));
+  expect(el("#dict-body").textContent).toContain("NovaTwo");
+  expect(el("#dict-body").textContent).not.toMatch(/Other|NovaLoom/);
+  expect(writes).toHaveLength(0);
+});
+
 test("reopening Dictionary shows corrections from another window and preserves the add draft", async () => {
   await showDictionary([["open", "Open"]]);
   draft("input", "Output");
