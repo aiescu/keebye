@@ -1615,6 +1615,8 @@ describe("setup and downloads", () => {
     else {
       expect($(".dl-retry").hidden).toBe(false);
       expect($(".dl-retry").textContent).toBe("Retry");
+      expect($(".dl-pct").textContent).toBe("34%");
+      expect($(".dl-bytes").textContent).toBe("1.05 GB total");
       if (outcome === "error") expect($(".dl-eta").textContent).toBe("Network timed out");
       $(".dl-retry").click(); await settle();
       expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model });

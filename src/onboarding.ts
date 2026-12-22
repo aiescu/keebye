@@ -1536,7 +1536,7 @@ function renderDownload(item: Download): void {
   const size = formatBytes(total, precision);
   el.querySelector(".dl-bytes")!.textContent = missing ? size
     : item.state === "waiting" ? `Waiting, ${size}`
-    : item.state === "downloading" && item.pct && item.bytes === undefined ? `${size} total` : formatBytesPair(now, total, precision);
+    : item.state !== "ready" && item.pct && item.bytes === undefined ? `${size} total` : formatBytesPair(now, total, precision);
   const downloading = item.state === "downloading";
   el.querySelector(".dl-speed")!.textContent = downloading ? formatSpeed(item.meter?.speed() ?? null) : "";
   const eta = el.querySelector(".dl-eta")!;
