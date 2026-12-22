@@ -27,6 +27,9 @@ const UNICODE: u32 = CF_UNICODETEXT.0 as u32;
 // Avoid materializing an arbitrarily large untrusted clipboard in memory.
 // A draft needs a restorable backup, so an oversized entry is declined.
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
+// Clipboard managers, remote desktop and others open the clipboard after every
+// change to look at it. Wait this long for them.
+const BUSY_LIMIT: Duration = Duration::from_secs(1);
 
 /// A format on the clipboard and a copy of its memory.
 type Saved = (u32, Vec<u8>);
@@ -69,10 +72,16 @@ pub struct WriteSession {
 }
 
 impl WriteSession {
-    fn matches(&self, sequence: impl Fn() -> u32, read: impl FnOnce() -> Option<String>) -> bool {
+    /// `read` fails while another program keeps the clipboard open. Looking at
+    /// a copy does not change it, so the sequence number decides then.
+    fn matches(
+        &self,
+        sequence: impl Fn() -> u32,
+        read: impl FnOnce() -> Result<Option<String>>,
+    ) -> bool {
         self.sequence != 0
             && sequence() == self.sequence
-            && read().as_deref() == Some(&self.written)
+            && read().map_or(true, |text| text.as_deref() == Some(&self.written))
             && sequence() == self.sequence
     }
 }
@@ -159,7 +168,8 @@ impl Clipboard {
         } else {
             None
         };
-        for attempt in 0..5 {
+        let started = Instant::now();
+        loop {
             // SAFETY: the owner remains live until after CloseClipboard.
             if unsafe { OpenClipboard(owner.as_ref().map(|w| w.0)) }.is_ok() {
                 return Ok(Self {
@@ -168,11 +178,11 @@ impl Clipboard {
                     _lock: lock,
                 });
             }
-            if attempt < 4 {
-                std::thread::sleep(Duration::from_millis(5));
+            if started.elapsed() > BUSY_LIMIT {
+                return Err(anyhow!("Clipboard is busy"));
             }
+            std::thread::sleep(Duration::from_millis(5));
         }
-        Err(anyhow!("Clipboard is busy"))
     }
 
     fn text(&self) -> Option<String> {
@@ -272,7 +282,7 @@ impl Clipboard {
     }
 
     fn owns(&self, session: &WriteSession) -> bool {
-        session.matches(sequence, || self.text())
+        session.matches(sequence, || Ok(self.text()))
     }
 
     fn replace(&self, items: impl IntoIterator<Item = (u32, Block)>) -> Result<()> {
@@ -454,7 +464,7 @@ fn write_draft_with(
 }
 
 pub fn owns_write(session: &WriteSession) -> bool {
-    Clipboard::open(false).is_ok_and(|clipboard| clipboard.owns(session))
+    session.matches(sequence, || Ok(Clipboard::open(false)?.text()))
 }
 
 pub fn restore_if_owned(snap: &PasteboardSnapshot, session: &WriteSession) -> bool {
@@ -517,17 +527,35 @@ mod tests {
             sequence: 42,
             written: "A".into(),
         };
-        assert!(session.matches(|| 42, || Some("A".into())));
+        assert!(session.matches(|| 42, || Ok(Some("A".into()))));
         assert!(!session.matches(|| 43, || panic!("skip a newer clipboard")));
         assert!(!session.matches(|| 0, || panic!("skip inaccessible clipboard")));
-        assert!(!session.matches(|| 42, || Some("B".into())));
-        assert!(!session.matches(|| 42, || None));
+        assert!(!session.matches(|| 42, || Ok(Some("B".into()))));
+        assert!(!session.matches(|| 42, || Ok(None)));
         let sequence = std::cell::Cell::new(42);
         assert!(!session.matches(
             || sequence.get(),
             || {
                 sequence.set(43);
-                Some("A".into())
+                Ok(Some("A".into()))
+            }
+        ));
+    }
+
+    #[test]
+    fn a_program_that_only_looks_at_the_copy_does_not_take_it_over() {
+        let session = WriteSession {
+            sequence: 42,
+            written: "A".into(),
+        };
+        assert!(session.matches(|| 42, || Err(anyhow!("busy"))));
+        // It copied something before it let go.
+        let sequence = std::cell::Cell::new(42);
+        assert!(!session.matches(
+            || sequence.get(),
+            || {
+                sequence.set(43);
+                Err(anyhow!("busy"))
             }
         ));
     }
