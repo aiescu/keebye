@@ -1383,6 +1383,10 @@ test("a running task opens a live feed that polls with since and renders each ki
   expect(fresh.classList.contains("is-new")).toBe(false);
   expect(log.querySelector("script, img")).toBeNull();
 
+  // Closed, the button stands on one line with the task's other buttons.
+  expect([...part("done", "activity-toggle").parentElement!.children].map(node => node.textContent)).toEqual(["Show what it did", "Run again"]);
+  expect(toggle.nextElementSibling!.className).toBe("activity");
+
   // Collapsing stops the polling.
   part("run", "activity-toggle").click();
   expect(feedOf("run")).toBeNull();

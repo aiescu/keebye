@@ -1113,8 +1113,9 @@ export function createTasks(apply: Apply) {
   }
 
   /** The toggle and, when open, the feed of one card. */
-  function activityPart(job: Job, row: HTMLElement, control: <T extends HTMLElement>(node: T, role: string) => T): void {
-    if (!feedShown(job) || job.state === "queued" && !feeds.has(job.id)) return;
+  /** Adds the open activity to the row. While it is closed, its button is returned for the line with the other buttons. */
+  function activityPart(job: Job, row: HTMLElement, control: <T extends HTMLElement>(node: T, role: string) => T): HTMLElement | null {
+    if (!feedShown(job) || job.state === "queued" && !feeds.has(job.id)) return null;
     const open = isOpen(job);
     const now = live(job);
     const toggle = control(make("button", "activity-toggle", open ? (now ? "Hide live activity" : "Hide what it did") : now ? "Show live activity" : "Show what it did"), "activity-toggle");
@@ -1124,14 +1125,14 @@ export function createTasks(apply: Apply) {
     toggle.setAttribute("aria-controls", `activity-${job.id}`);
     // renderJobs keeps keyboard focus on the rebuilt toggle by its role.
     toggle.addEventListener("click", () => { opened.set(job.id, !open); renderJobs(true); });
-    row.append(toggle);
-    if (!open) return;
+    if (!open) return toggle;
     const feed = feedFor(job.id);
     feed.node.dataset.live = String(now);
     feed.title.textContent = now ? "Live activity" : "What it did";
     feed.empty.textContent = now ? "Waiting for the first step…" : "Nothing was recorded for this task.";
     feed.log.setAttribute("aria-label", `${now ? "Live activity" : "What it did"}: ${job.task}`);
-    row.append(feed.node);
+    row.append(toggle, feed.node);
+    return null;
   }
 
   const newestFirst = (list: Job[]): Job[] => list
@@ -1280,7 +1281,7 @@ export function createTasks(apply: Apply) {
     if (waiting) row.append(make("p", "task-row-summary", waitNote(job.limit!)));
     const problem = rowErrors.get(job.id);
     if (problem) { const alert = make("p", "task-row-error", problem); alert.setAttribute("role", "alert"); row.append(alert); }
-    activityPart(job, row, control);
+    const folded = activityPart(job, row, control);
 
     const actions = make("div", "row task-row-actions");
     if (waiting || (state === "failed" && job.limit)) {
@@ -1330,6 +1331,7 @@ export function createTasks(apply: Apply) {
         (waiting ? actions : side).append(cancel);
       }
     }
+    if (folded) actions.prepend(folded);
     if (actions.childElementCount) row.append(actions);
     return row;
   }
