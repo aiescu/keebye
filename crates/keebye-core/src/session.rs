@@ -157,6 +157,13 @@ pub fn spaced_for_paste(text: &str) -> String {
 pub trait Recorder {
     fn start(&mut self) -> anyhow::Result<()>;
     fn stop_and_take(&mut self) -> CapturedAudio;
+
+    /// Called once after start. Hosts can opt out when the selected engine
+    /// only recognizes a complete recording. Preview visibility is separate.
+    fn supports_live_parts(&self) -> bool {
+        true
+    }
+
     /// The audio of the recording in flight from sample `from` onward, without
     /// ending it. `None` when that audio can no longer be addressed by position
     /// (the buffer overflowed) or the recorder cannot look ahead at all.
@@ -545,6 +552,12 @@ where
         }
     }
 
+    /// Hosts can sleep until the next command unless a recording can still
+    /// yield timed words or an existing preview may need to be hidden.
+    pub fn needs_tick(&self) -> bool {
+        self.state == PillState::Recording && (!self.live.stopped || self.live.previewed)
+    }
+
     /// Look at the recording in flight if a pause has made it worth it. The
     /// host calls this while it waits for the next command; it does nothing
     /// outside a recording.
@@ -638,6 +651,7 @@ where
         self.live = LiveParts::default();
         match self.recorder.start() {
             Ok(()) => {
+                self.live.stopped = !self.recorder.supports_live_parts();
                 if let Destination::Answer(question) = self.destination {
                     self.answerer.hold(question);
                 }
@@ -993,11 +1007,17 @@ mod tests {
         incomplete: bool,
         history_off: bool,
         peekable: bool,
+        release_only: bool,
+        peek_calls: usize,
         open_ms: u64,
         chorded: bool,
     }
     impl Recorder for FakeRecorder {
+        fn supports_live_parts(&self) -> bool {
+            !self.release_only
+        }
         fn peek(&mut self, from: usize) -> Option<Vec<i16>> {
+            self.peek_calls += 1;
             self.peekable.then(|| self.samples[from..].to_vec())
         }
         fn start(&mut self) -> anyhow::Result<()> {
@@ -1691,8 +1711,10 @@ mod tests {
         s.handle(Cmd::StartRecording);
         s.tick();
         s.live.stopped = true;
+        assert!(s.needs_tick(), "a visible preview may need to be redacted");
         s.policy.no_preview = true;
         s.tick();
+        assert!(!s.needs_tick());
         assert_eq!(s.ui.previews.last().map(String::as_str), Some(""));
     }
 
@@ -1796,11 +1818,41 @@ mod tests {
     }
 
     #[test]
+    fn release_only_recordings_skip_all_audio_peeks_without_disabling_the_next_preview() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.recorder.release_only = true;
+        assert!(!s.needs_tick());
+        s.handle(Cmd::StartRecording);
+        assert!(!s.needs_tick());
+        // Even a host that unconditionally ticks cannot spend time copying
+        // samples or running a recognizer that cannot emit word timestamps.
+        for _ in 0..1200 {
+            s.tick();
+        }
+        assert_eq!(s.recorder.peek_calls, 0);
+        assert!(s.stt.seen_lens.is_empty());
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, vec![LOOK]);
+        assert_eq!(s.stt.transcribe_calls, 1);
+        assert_eq!(s.injector.injected, vec!["hello"]);
+        s.recorder.release_only = false;
+        s.recorder.samples = at_the_look();
+        s.handle(Cmd::StartRecording);
+        assert!(s.needs_tick());
+        s.tick();
+        assert_eq!(s.recorder.peek_calls, 1);
+        assert_eq!(s.stt.seen_lens, vec![LOOK, LOOK]);
+        s.handle(Cmd::Cancel);
+    }
+
+    #[test]
     fn a_recorder_that_cannot_look_ahead_keeps_the_single_pass() {
         let mut s = live_session(FakeStt::ok("hello"));
         s.recorder.peekable = false;
         s.handle(Cmd::StartRecording);
+        assert!(s.needs_tick());
         s.tick();
+        assert!(!s.needs_tick());
         s.handle(Cmd::StopAndInsert);
         assert_eq!(s.stt.seen_lens, vec![LOOK]);
         assert_eq!(s.stt.transcribe_calls, 1);
