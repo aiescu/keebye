@@ -13,7 +13,7 @@ use crate::local_agents::process::job::Job;
 #[cfg(target_os = "macos")]
 use crate::local_agents::process::{children, kill_trees, signal};
 #[cfg(target_os = "macos")]
-use crate::terminal::started;
+use crate::terminal::{in_session, started};
 
 /// How long programs get to save their work and end by themselves. Quitting
 /// Keebye waits for this.
@@ -105,7 +105,7 @@ impl Tree {
         }
         // Remember them now. When the program ends first, what it leaves behind
         // has no living parent and cannot be found any more.
-        let started = descendants(self.pid);
+        let started = started_by(self.pid);
         for pid in started.iter().map(|(pid, _)| *pid).chain([self.pid]) {
             signal(pid, libc::SIGHUP);
             // A paused job reads the signal only once it runs again.
@@ -148,18 +148,20 @@ fn lives((pid, since): &Known) -> bool {
     started(*pid) == Some(*since)
 }
 
+/// The children of the program and theirs, and what is left in its session by
+/// a parent that has ended, as after `(command &)`.
 #[cfg(target_os = "macos")]
-fn descendants(program: i32) -> Vec<Known> {
+fn started_by(program: i32) -> Vec<Known> {
     let mut found: Vec<Known> = Vec::new();
-    let mut parents = vec![program];
-    while let Some(parent) = parents.pop() {
-        for child in children(parent) {
-            if let Some(since) =
-                started(child).filter(|_| found.iter().all(|(pid, _)| *pid != child))
-            {
-                found.push((child, since));
-                parents.push(child);
-            }
+    let mut next = children(program);
+    next.extend(in_session(program));
+    while let Some(pid) = next.pop() {
+        if pid == program || found.iter().any(|(known, _)| *known == pid) {
+            continue;
+        }
+        if let Some(since) = started(pid) {
+            found.push((pid, since));
+            next.extend(children(pid));
         }
     }
     found

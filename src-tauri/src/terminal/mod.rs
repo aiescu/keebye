@@ -51,7 +51,7 @@ use macos::foreground;
 #[cfg(target_os = "macos")]
 pub use macos::foreground_of;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{foreground_in, front_pid, started, CommandGuard, Pending};
+pub(crate) use macos::{foreground_in, front_pid, in_session, started, CommandGuard, Pending};
 
 #[cfg(not(target_os = "macos"))]
 mod windows;

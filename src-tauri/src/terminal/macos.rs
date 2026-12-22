@@ -161,9 +161,22 @@ fn tty_read_times() -> HashMap<u32, (i64, i64)> {
 }
 
 fn all_procs() -> Vec<Proc> {
+    all_pids().into_iter().filter_map(proc_info).collect()
+}
+
+/// Every process in the session that `leader` started, also one whose parent
+/// has ended.
+pub(crate) fn in_session(leader: i32) -> Vec<i32> {
+    let mut pids = all_pids();
+    // SAFETY: a plain call that only reads. An ended process gives -1.
+    pids.retain(|pid| *pid > 1 && unsafe { libc::getsid(*pid) } == leader);
+    pids
+}
+
+fn all_pids() -> Vec<i32> {
     // SAFETY: `proc_listallpids` fills at most `buffersize` bytes of pids and
     // returns how many it wrote; a null buffer asks for the count.
-    let pids = unsafe {
+    unsafe {
         let count = libc::proc_listallpids(std::ptr::null_mut(), 0);
         if count <= 0 {
             return Vec::new();
@@ -174,8 +187,7 @@ fn all_procs() -> Vec<Proc> {
         let written = libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes);
         pids.truncate(written.max(0) as usize);
         pids
-    };
-    pids.into_iter().filter_map(proc_info).collect()
+    }
 }
 
 fn proc_info(pid: i32) -> Option<Proc> {

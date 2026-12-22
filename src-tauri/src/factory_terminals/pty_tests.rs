@@ -304,6 +304,16 @@ fn helpers_in_a_session_of_their_own_end_with_the_terminal() {
 }
 
 #[test]
+fn a_command_whose_own_shell_has_ended_ends_with_the_terminal() {
+    let (pty, notes) = run("set -m; (sleep 600 & echo \"left:$!.\"); echo ready; sleep 600");
+    let left = number(&notes.until_text("ready"), "left:");
+    assert!(started(left).is_some());
+    pty.stop();
+    assert!(gone_soon(left));
+    notes.until_end();
+}
+
+#[test]
 fn closing_never_runs_a_half_typed_command() {
     let file = std::env::temp_dir().join(format!("keebye-half-{}", uuid::Uuid::new_v4()));
     let notes = Arc::new(Notes::default());
