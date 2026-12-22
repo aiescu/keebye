@@ -214,3 +214,42 @@ test('permanent listener failure cannot acknowledge an unseen question', async (
   expect(card().hidden).toBe(true);
   expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', expect.anything());
 });
+
+test('a translated reply suspends voice routing until a freshly painted retry', async () => {
+  await boot();
+  card().getBoundingClientRect = () => new DOMRect(10, 5, 400, 60);
+  await changeQuestion('Private question', 34);
+  await vi.advanceTimersByTimeAsync(60);
+  const acknowledgements = () => ipc.invoke.mock.calls.filter(([cmd, arg]) =>
+    cmd === 'ask_visibility' && arg.id === 34 && arg.visible).length;
+  const before = acknowledgements();
+  const status = document.getElementById('pill-status')!;
+  const hint = card().querySelector('.ask-hint')!;
+  pendingNow = { id: 34, question: 'Private question', review: true };
+  events['ask-question']({ payload: null });
+  await settle();
+  window.dispatchEvent(new Event('resize'));
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(hint.textContent).toContain('Review');
+  expect(hint.textContent).toContain('cursor');
+  expect(status.textContent).toContain('Review');
+  expect(status.textContent).not.toContain('Private');
+  expect(acknowledgements()).toBe(before);
+  events['pill-state']({ payload: 'recording' });
+  expect(status.textContent).not.toContain('Agent question open');
+  events['pill-state']({ payload: 'idle' });
+  await changeQuestion('Private question', 34);
+  expect(hint.textContent).toContain('Wait');
+  await vi.advanceTimersByTimeAsync(1700);
+  expect(hint.textContent).toContain('answers this agent');
+  expect(acknowledgements()).toBe(before + 1);
+});
+
+test('a late launch with a staged translation never arms the question', async () => {
+  await boot({ id: 9, question: 'Where?', review: true });
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(card().querySelector('.ask-hint')?.textContent).toContain('Review');
+  expect(ipc.invoke).not.toHaveBeenCalledWith('ask_visibility', { id: 9, visible: true });
+  await changeQuestion(null);
+  expect(document.getElementById('pill-status')!.textContent).not.toContain('Review');
+});

@@ -93,6 +93,8 @@ let modelName: string | undefined;
 let progressGeneration = -1;
 let modelAdvice: string | undefined;
 let questionId: number | undefined;
+let reviewingReply = false;
+const REVIEW_REPLY = "Review your reply in Keebye. Dictation types at the cursor.";
 let availability = { available: false, reason: "Checking dictation…" };
 // Revocation can arrive before an in-flight recognizer finishes. Do not
 // redisplay that recording if the user signs back in while it winds down.
@@ -190,7 +192,7 @@ function updateClock(): void {
   const title = route?.title ?? "Listening";
   if (caption.textContent !== title) caption.textContent = title;
   elapsed.data = ` ${clockText(seconds)}${limit}`;
-  const question = questionId !== undefined && destination !== "answer" ? "Agent question open. " : "";
+  const question = questionId !== undefined && !reviewingReply && destination !== "answer" ? "Agent question open. " : "";
   const warning = nearLimit ? " Recording stops at five minutes." : "";
   announce(question + (route?.announcement ?? PIPELINE_LABEL.recording) + warning + " Press Escape to cancel.");
 }
@@ -207,7 +209,7 @@ function render(): void {
   if (pipeline !== "recording") {
     const resting = pill.dataset.rest === "downloading" ? "Downloading speech model." : label.textContent || "Ready to dictate";
     announce(questionId !== undefined && pipeline === "idle"
-      ? "An agent is waiting for a voice answer. Dismiss the question before dictating elsewhere."
+      ? reviewingReply ? REVIEW_REPLY : "An agent is waiting for a voice answer. Dismiss the question before dictating elsewhere."
       : resting);
   }
 }
@@ -465,7 +467,7 @@ void boot();
 
 // The event is only an invalidation. The native command returns the ID and
 // question together, only to the pill. An agent's text is never markup.
-interface QuestionCard { id: number; question: string }
+interface QuestionCard { id: number; question: string; review?: boolean }
 const ask = document.getElementById("ask");
 const askText = ask?.querySelector(".ask-text");
 const askHint = ask?.querySelector(".ask-hint");
@@ -484,6 +486,10 @@ function reportCard(): void {
   const generation = ++paintGeneration;
   clearTimeout(graceTimer);
   if (!askHint || id === undefined) return;
+  if (reviewingReply) {
+    askHint.textContent = REVIEW_REPLY;
+    return;
+  }
   const hint = askHint;
   const current = () => generation === paintGeneration && questionId === id;
   hint.textContent = "Wait a moment before answering. Dismiss to dictate elsewhere.";
@@ -517,8 +523,10 @@ async function queryQuestion(): Promise<void> {
     const text = card && Number.isSafeInteger(card.id) && card.id > 0 && typeof card.question === "string"
       ? card.question.slice(0, 500) : "";
     const id = text ? card!.id : undefined;
-    if (questionId === id) return;
+    const review = id !== undefined && card?.review === true;
+    if (questionId === id && reviewingReply === review) return;
     questionId = id;
+    reviewingReply = review;
     askText.textContent = text;
     ask.hidden = id === undefined;
     reportCard();
