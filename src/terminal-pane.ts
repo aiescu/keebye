@@ -39,12 +39,12 @@ export class Pane {
   readonly order: OutputOrder;
   readonly planButton = iconButton("loop", "Autonomous mode");
   readonly enlargeButton = iconButton("open-in-full", "Enlarge");
-  readonly moreButton = iconButton("more", "More");
+  readonly moreButton = iconButton("more", "More", "Open another like this, or have the output read to a screen reader");
   private activity = new Activity();
   private readonly name = make("strong");
   private readonly title = make("span", "pane-title");
   private readonly chip = make("span", "term-chip");
-  private readonly closeButton = iconButton("close", "Close terminal");
+  private readonly closeButton = iconButton("close", "Close terminal", "Ends this terminal. Keebye asks once more while it runs.");
   private asking: HTMLElement | null = null;
   private ended: HTMLElement | null = null;
   private readonly input = inTurn<string>(data => this.call(id => calls.input(id, data)).catch(error => { if (this.terminal?.running) this.owner.failed(error); }), (a, b) => a + b);
