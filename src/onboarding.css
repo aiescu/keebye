@@ -553,3 +553,46 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-mac-specs span + span:not(:empty)::before { content: "· "; }
   .ob-mac-specs span:empty + span::before { content: none; }
 }
+
+/* Keep the keyboard, gesture and optional routing on one setup screen. */
+#hk-access { margin: 4px auto 0; font-size: 13px; }
+@media (min-width: 700px) {
+  .ob:has([data-step="shortcut"]:not([hidden])) {
+    --content: 728px;
+    .ob-header { height: clamp(72px, 16vh, 142px); }
+    #ob-sky { width: min(91%, 105vh); }
+    .ob-stage { padding-block: 10px; }
+    .ob-nav { padding-block: 8px 14px; }
+  }
+  [data-step="shortcut"]:not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 12px 18px;
+    align-items: center;
+    h1, .ob-lede, .ob-factory { grid-column: 1 / -1; margin: 0; }
+    .ob-lede { margin: -5px auto 4px; }
+    #hk-capture { grid-area: 3 / 1 / 6 / 2; height: 100%; align-content: center; padding: 14px 8px 8px; }
+    #hk-access { grid-area: 6 / 1 / 7 / -1; margin: -6px auto; }
+    #hk-chips { grid-area: 3 / 2; gap: 6px; margin: 0; }
+    .ob-chip { padding-inline: 9px; }
+    .ob-mode { grid-area: 4 / 2; margin: 0; }
+    .ob-mode span { padding-inline: 5px; font-size: 13px; }
+    #hk-mode-hint { grid-area: 5 / 2; margin: 0; }
+    #hk-routing { grid-row: 7; }
+  }
+  [data-step="shortcut"]:not([hidden]):not(:has(#hk-access:not([hidden]))) #hk-routing { grid-row: 6; }
+  [data-step="shortcut"]:has(#hk-keys .ob-plus) #hk-keys { gap: 4px; }
+  #hk-keys:has(.ob-plus) .ob-keycap { min-width: 36px; padding-inline: 5px; height: 48px; }
+  #hk-keys:has(.ob-plus) .ob-glyph { font-size: 17px; }
+}
+@media (min-width: 700px) and (max-height: 650px) {
+  .ob:has([data-step="shortcut"]:not([hidden]) #hk-routing[open]) {
+    .ob-header { height: 46px; }
+    .ob-wordmark { padding-top: 9px; }
+    #ob-sky { display: none; }
+    .ob-step[data-step="shortcut"] { row-gap: 8px; }
+    .ob-factory summary { padding-block: 7px; }
+    .ob-nav { padding-block: 5px 8px; }
+    .ob-stage { padding-block: 6px; }
+  }
+}
