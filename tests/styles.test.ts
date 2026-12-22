@@ -1,0 +1,10 @@
+import { readFileSync } from "node:fs";
+import { expect, test } from "vitest";
+
+const read = (file: string) => readFileSync(`src/${file}`, "utf8");
+const rule = (css: string, selector: string) => css.split("\n").find(line => line.includes(selector) && line.includes("{")) ?? "";
+
+test("a focused field has one frame", () => {
+  const offset = Number(/outline-offset:\s*(-?[\d.]+)px/.exec(rule(read("theme.css"), "textarea:focus-visible"))![1]);
+  expect(offset).toBeLessThanOrEqual(0);
+});
