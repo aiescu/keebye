@@ -18,6 +18,7 @@ import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 import { preventHeldActivation } from "./activation";
 import { wireHover } from "./hover";
+import { wireThemeChange } from "./motion";
 
 const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* Asked again next time. */ } };
@@ -569,6 +570,7 @@ el("term-notice-close").onclick = () => { el("term-notice").hidden = true; };
 write(el("empty-waiting"), "Waiting until " + clock(new Date(2026, 0, 1, 3, 45).getTime(), new Date(2026, 0, 1).getTime()));
 wireWindow();
 wireHover();
+wireThemeChange();
 
 async function start(): Promise<void> {
   // Listen before the first list, so nothing falls between them.
