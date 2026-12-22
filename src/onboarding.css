@@ -32,6 +32,13 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   width: clamp(656px, 100%, 1120px); height: auto;
   pointer-events: none; user-select: none;
 }
+@media (min-width: 1121px) {
+  #ob-sky {
+    --ends: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent);
+    -webkit-mask-image: var(--ends);
+    mask-image: var(--ends);
+  }
+}
 .ob-voice { fill: #c9e6ff; font-size: 17px; font-weight: 500; }
 .ob-print { fill: #0c2142; font-size: 17px; font-weight: 675; }
 .ob-sound path { transform-box: fill-box; transform-origin: center; }
