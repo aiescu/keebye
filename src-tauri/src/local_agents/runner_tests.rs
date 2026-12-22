@@ -370,6 +370,7 @@ impl Sandbox {
             alert: |_| {},
             now: Box::new(unix_now),
             pause: Box::new(std::thread::park_timeout),
+            keep_awake: Box::new(|_| {}),
         }
     }
 
@@ -650,6 +651,37 @@ fn a_computer_that_slept_past_the_reset_goes_on_at_once() {
     // The next look at the clock would come within seconds. Do not wait.
     store().runs[0].child.as_ref().unwrap().wake();
     assert_eq!(sandbox.settled(&id).state, JobState::Done);
+}
+
+#[test]
+fn a_long_wait_lets_the_computer_sleep_until_twelve_hours_before_it_ends() {
+    const HOUR: i64 = 3600;
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    let awake = Arc::new(AtomicBool::new(false));
+    let held = || awake.load(Ordering::SeqCst);
+    let (mut context, clock) = sandbox.clock(RESET - 5 * HOUR, 0);
+    let set = awake.clone();
+    context.keep_awake = Box::new(move |on| set.store(on, Ordering::SeqCst));
+    let id = sandbox.keep_going("Codex", "limit-once", context);
+    sandbox.waiting(&id);
+    let look_at = |time: i64| {
+        clock.store(time, Ordering::SeqCst);
+        store().runs[0].child.as_ref().unwrap().wake();
+    };
+    assert!(held());
+    look_at(RESET - 100 * HOUR);
+    until(|| !held());
+    assert!(job(sandbox.scope, &id).unwrap().limit.is_some());
+    look_at(RESET - 11 * HOUR);
+    until(held);
+    look_at(RESET - 100 * HOUR);
+    until(|| !held());
+    look_at(RESET + 60);
+    assert_eq!(sandbox.settled(&id).state, JobState::Done);
+    // Awake for the rest of the work, until the supervisor is gone.
+    assert!(held());
+    until(|| Arc::strong_count(&awake) == 1);
 }
 
 #[test]

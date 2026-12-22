@@ -78,6 +78,7 @@ pub fn ai_factory_pro(app: &AppHandle) -> bool {
 fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::Context {
     let access = app.clone();
     let events = app.clone();
+    let awake = Mutex::new(None);
     local_agents::Context {
         scope,
         permitted: Box::new(move || feature_on(&access) && work_scope(&access) == Some(scope)),
@@ -87,6 +88,14 @@ fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::
         alert: crate::speak::say,
         now: Box::new(local_agents::unix_now),
         pause: Box::new(std::thread::park_timeout),
+        keep_awake: Box::new(move |on| {
+            let mut held = awake.lock().unwrap_or_else(|p| p.into_inner());
+            if !on {
+                *held = None;
+            } else if held.is_none() {
+                *held = Some(crate::keep_awake::hold());
+            }
+        }),
     }
 }
 

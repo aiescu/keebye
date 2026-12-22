@@ -146,6 +146,15 @@ const MOST: u32 = 20;
 const STUCK: u32 = 3;
 /// The same without a known reset. That outlasts a five-hour window.
 const STUCK_UNKNOWN: u32 = 12;
+/// A five-hour window or a night fits in, the rest of a week does not.
+const LONGEST_AWAKE: i64 = 12 * HOUR;
+
+/// Whether the computer stays awake at `now` for work that goes on by itself
+/// at `next`, in a task or in a terminal. Both are Unix seconds. Before a
+/// longer wait it may sleep, and the work goes on once somebody wakes it.
+pub fn stays_awake(now: i64, next: i64) -> bool {
+    next.saturating_sub(now) <= LONGEST_AWAKE
+}
 
 /// How often a task was continued since the person last had a hand in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -472,6 +481,21 @@ mod tests {
         assert_eq!(next(NOW + 7 * DAY), Next::WaitUntil(NOW + 7 * DAY + 60));
         assert_eq!(next(NOW + 9 * DAY), Next::GiveUp(Reason::TooFar));
         assert_eq!(next(i64::MAX), Next::GiveUp(Reason::TooFar));
+    }
+
+    #[test]
+    fn the_computer_stays_awake_for_twelve_hours_at_most() {
+        for (wait, awake) in [
+            (-DAY, true),
+            (0, true),
+            (5 * HOUR + MINUTE, true),
+            (12 * HOUR, true),
+            (12 * HOUR + 1, false),
+            (7 * DAY, false),
+        ] {
+            assert_eq!(stays_awake(NOW, NOW + wait), awake, "{wait}");
+        }
+        assert!(!stays_awake(i64::MIN, i64::MAX));
     }
 
     #[test]

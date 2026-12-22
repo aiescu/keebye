@@ -9,7 +9,9 @@ use super::{
     Activity, Agent, Event, JobState, Repository, Run, Scope, Verification, MAX_SHOWN,
     VOICE_ALERTS,
 };
-use keebye_core::task_limit::{explain, next_round, resume_prompt, Limit, Next, Watch};
+use keebye_core::task_limit::{
+    explain, next_round, resume_prompt, stays_awake, Limit, Next, Watch,
+};
 use serde_json::Value;
 use std::io::{BufReader, Write};
 use std::sync::{atomic::Ordering, mpsc, Arc};
@@ -94,6 +96,9 @@ pub struct Context {
     pub now: Box<dyn Fn() -> i64 + Send + Sync>,
     /// Sleep for this long, or until the thread is unparked.
     pub pause: Box<dyn Fn(Duration) + Send + Sync>,
+    /// Keep the computer awake, or let it sleep. It may sleep again once the
+    /// context is dropped.
+    pub keep_awake: Box<dyn Fn(bool) + Send + Sync>,
 }
 
 struct Ticket {
@@ -126,7 +131,9 @@ pub(super) fn launch(context: Context, id: &str, prompt: String) -> Result<(), S
         .name("keebye-agent-run".into())
         .spawn(move || {
             // Nobody may be there to touch a key for hours.
-            let _awake = unattended.then(crate::keep_awake::hold);
+            if unattended {
+                (worker.context.keep_awake)(true);
+            }
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(&prompt)));
             worker.finish(result.unwrap_or_else(|_| Err(IO_FAILED.into())));
@@ -292,7 +299,8 @@ impl Ticket {
         (self.context.changed)();
         loop {
             self.check()?;
-            let time = (self.context.now)() >= until;
+            let now = (self.context.now)();
+            let time = now >= until;
             let ready = self.with_run(|run| {
                 if time && run.job.limit.is_some() {
                     run.go_on();
@@ -301,7 +309,9 @@ impl Ticket {
                 let ready = run.job.limit.is_none();
                 ready.then(|| resume_prompt(&run.job.task, run.session.is_some()))
             });
-            if let Some(prompt) = ready.flatten() {
+            let ready = ready.flatten();
+            (self.context.keep_awake)(ready.is_some() || stays_awake(now, until));
+            if let Some(prompt) = ready {
                 (self.context.changed)();
                 return Ok(prompt);
             }
