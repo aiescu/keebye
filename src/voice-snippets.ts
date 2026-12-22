@@ -20,6 +20,9 @@ export function validateSnippet(entries: Snippet[], draft: Snippet, replacing = 
   return null;
 }
 
+/** Already explained beside the form, so the page adds no message of its own. */
+export class FormError extends Error {}
+
 /** Draft fields live outside the saved list so unrelated saves and CAS failures
  * cannot discard them. Every mutation validates against the queue's fresh read. */
 export function createSnippetEditor(apply: (mutate: (settings: Settings) => void) => Promise<boolean>) {
@@ -56,7 +59,7 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
           const before = JSON.stringify(settings);
           mutate(settings);
           unchanged = JSON.stringify(settings) === before;
-        } catch (error) { detail = String(error instanceof Error ? error.message : error); throw error; }
+        } catch (error) { detail = String(error instanceof Error ? error.message : error); throw new FormError(detail); }
       });
       status(saved || unchanged ? "Saved" : detail, !(saved || unchanged));
       return saved || unchanged;

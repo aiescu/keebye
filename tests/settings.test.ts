@@ -1578,3 +1578,9 @@ test("reopening Dictionary shows corrections from another window and preserves t
   expect(el("#dict-to").value).toBe("Output");
   expect(writes).toHaveLength(0);
 });
+
+test("a refused snippet is explained once, beside the form", async () => {
+  await showSnippets([]); snippetDraft("", "text"); submitSnippet(); await settle();
+  expect(el("#snippet-status").textContent).toContain("spoken phrase");
+  expect(document.querySelector(".statusbar")!.textContent).not.toContain("spoken phrase");
+});

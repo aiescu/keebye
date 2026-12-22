@@ -6,7 +6,7 @@ import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHot
 import { checkPermissions } from "./permissions";
 import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
 import { wireDictationCheck } from "./dictation-check";
-import { createSnippetEditor } from "./voice-snippets";
+import { FormError, createSnippetEditor } from "./voice-snippets";
 import { createTasks } from "./tasks";
 import { createIntegrations } from "./integrations";
 import { wireRefer } from "./refer";
@@ -155,7 +155,7 @@ function apply(mutate: (s: Settings) => void): Promise<boolean> {
     }
     const before = JSON.stringify(next);
     try { mutate(next); } catch (e) {
-      flash(`Could not save: ${uiError(e)}`, true);
+      if (!(e instanceof FormError)) flash(`Could not save: ${uiError(e)}`, true);
       renderAll();
       return false;
     }
