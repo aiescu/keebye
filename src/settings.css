@@ -288,10 +288,10 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .set-copy .hint { max-width: 62ch; }
 .set-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .set-row select { width: 230px; min-height: 32px; padding: 4px 10px; font-size: 13px; background: var(--raised); border-radius: var(--radius-sm); }
-.engine-row { flex-wrap: wrap; }
-.engine-row .set-copy { flex-basis: 210px; overflow-wrap: anywhere; }
-.engine-row .set-control { width: min(100%, 252px); margin-left: auto; }
-.engine-row select { width: 100%; }
+.engine-row, .polish-row { flex-wrap: wrap; }
+.engine-row .set-copy, .polish-row .set-copy { flex-basis: 210px; overflow-wrap: anywhere; }
+.engine-row .set-control, .polish-row .set-control { width: min(100%, 252px); margin-left: auto; }
+.engine-row select, .polish-row select { width: 100%; }
 #engine-language-hint { margin: 0; }
 .engine-row:has(+ #canary-options:not([hidden])) #engine-language-hint { display: none; }
 .set-row > p { margin: 0; flex: 1; }

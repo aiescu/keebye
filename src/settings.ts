@@ -364,11 +364,18 @@ function renderPolishSelection(): void {
   void renderPolishModelState();
 }
 
+function disablePolishAction(): void {
+  // The button disappears as loading starts. Keep keyboard users on the row.
+  if (document.activeElement === polishButton) polishMode.focus({ preventScroll: true });
+  polishButton.disabled = true;
+}
+
 function showPolishStatus(message: string, action?: PolishAction, downloading = false): void {
   polishStatus.textContent = message;
   polishAction = action;
+  if (!action || downloading) disablePolishAction();
+  else polishButton.disabled = false;
   polishButton.hidden = !action;
-  polishButton.disabled = !action || downloading;
   polishButton.textContent = action === "load" ? "Retry loading" : action === "check" ? "Check again" : downloadPolishLabel;
 }
 
@@ -376,7 +383,7 @@ async function renderPolishModelState(failure?: string): Promise<void> {
   const generation = ++polishGeneration;
   if (!localPolishSelected()) return showPolishStatus("Standard cleanup · Free");
   if (polishStarting) return; // A command rechecks both states when it settles.
-  polishButton.disabled = true;
+  disablePolishAction();
   // A download can finish and loading begin in the same event burst.
   await Promise.resolve();
   if (generation !== polishGeneration) return;
@@ -412,7 +419,8 @@ function wireVoice(): void {
     if (polishAction === "check") return renderPolishModelState();
     const generation = ++polishGeneration;
     const loadOnly = polishAction === "load";
-    polishStarting = polishButton.disabled = true;
+    polishStarting = true;
+    disablePolishAction();
     polishStatus.textContent = loadOnly ? "Retrying AI polish… Standard cleanup remains available." : "Starting download…";
     let failure: string | undefined;
     try {

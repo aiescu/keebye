@@ -641,6 +641,21 @@ test("a polish status read failure can be rechecked without downloading", async 
   expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
 });
 
+test("starting a polish retry keeps keyboard focus on a visible control", async () => {
+  const { engine } = mockPolish("failed");
+  change("#polish-mode", "local_llm"); await settle();
+  const retry = el("#polish-download");
+  engine.mockResolvedValue("loading");
+  retry.focus();
+  retry.click(); await settle();
+  expect(retry.hidden).toBe(true);
+  expect(document.activeElement).toBe(el("#polish-mode"));
+  el("#auto-gain").focus();
+  engine.mockResolvedValue("ready");
+  events["llm-polish-changed"](); await settle();
+  expect(document.activeElement).toBe(el("#auto-gain"));
+});
+
 test("unrelated autosaves leave a ready polish model alone", async () => {
   const { engine, model } = mockPolish("ready");
   change("#polish-mode", "local_llm"); await settle();
