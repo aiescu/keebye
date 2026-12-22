@@ -38,12 +38,15 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    cleanup when the model did not end its turn (truncated), the deadline
    passed, the output is empty after stripping, it equals the input unchanged,
    it is the transcript twice, or the fidelity guard rejects it. The guard
-   rejects outputs that drop more than half the spoken words, drop more than
-   `6 + words / 10` words other than fillers and stutters, grow past
-   2 × input + 4 words, loop, or add more than `1 + words / 6` words the
-   speaker never said (so "what's the capital of france" → "The capital of
-   France is Paris." is rejected). Joined forms (`parse_config`,
-   `src/config.rs`) and figures for spoken numbers are not counted as new.
+   rejects outputs that drop more than half the spoken words, lose the end of
+   the dictation, drop more than one word in five (at most `3 + words / 10`),
+   grow past 2 × input + 4 words, loop, or add more than `1 + words / 6` words
+   the speaker never said (so "what's the capital of france" → "The capital of
+   France is Paris." is rejected). Stutters and spoken punctuation do not count
+   as dropped. Fillers and what the speaker took back ("thursday no wait
+   friday") may come on top, up to `6 + words / 10` words in all. Joined forms
+   (`parse_config`, `src/config.rs`) and figures for spoken numbers are not
+   counted as new.
    Additional checks reject changes to recognized negation, command flags and
    quantities, including signs, scales, AM/PM markers, units, rates and
    direction words close to a number. For example, "5 ms" becoming "5 s"

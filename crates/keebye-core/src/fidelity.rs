@@ -39,12 +39,35 @@ const NGRAM: usize = 4;
 /// it through; the words it adds ("is", "paris") are what give it away.
 const NOVEL_BASE: usize = 1;
 const NOVEL_PER_INPUT_WORDS: usize = 6;
-/// Dropped-content guard: apart from fillers and stutters, a cleanup may drop
-/// at most `6 + words / 10` spoken words (a self-correction, "slash", "dot").
-/// The 50% overlap floor alone let Qwen3-1.7B silently drop a whole clause of
-/// a 70-word dictation.
-const DROP_BASE: usize = 6;
+/// Dropped-content guard: a cleanup may drop one spoken word in five, at most
+/// `3 + words / 10`, and never the end. Stutters and spoken punctuation do not
+/// count. Fillers and what the speaker took back may come on top, up to
+/// `6 + words / 10` in all. The 50% overlap floor alone let Qwen3-1.7B silently
+/// drop a whole clause of a 70-word dictation, and allows half of a short one.
+const DROP_ONE_IN: usize = 5;
+const DROP_BASE: usize = 3;
+const DROP_BASE_WITH_FILLERS: usize = 6;
 const DROP_PER_INPUT_WORDS: usize = 10;
+/// Words that open a dictation and may go: "okay so the meeting is at noon".
+const OPENERS: &str = "
+    ok okay so well yeah hey alright anyway basically actually
+    deci păi bun practic also naja alors bon ben bah donc bueno pues entonces
+    allora quindi beh então bom więc dus nou alltså
+";
+/// What people say between a mistake and its correction.
+const CORRECTIONS: &str = "no wait, wait no, scratch that, sorry, scuze, pardon, perdón";
+/// The same, but also said just to fill.
+const CORRECTIONS_OR_FILLERS: &str = "i mean, i meant, actually, adică, ich meine, je veux dire, \
+    quiero decir, voglio dire, cioè, quer dizer";
+const FILLERS: &str = "like, er, you know";
+/// Where a false start breaks off: "can we can you", "i want to i need to".
+const UNFINISHED: &str = "
+    i we he she they to the a an can could should would will is are was were have had
+    ich wir er zu der die das ein eine kann könnte will wollte möchte würde habe war
+    je on il elle de le la un une veux voudrais peux ai
+    eu să vreau voiam pot aș am o yo quiero quería puedo el
+    io voglio volevo posso quero queria um uma
+";
 
 /// Negations in the languages the app offers. A sentence with one keeps every
 /// word in its place: a rejected cleanup costs little, a reversed instruction
@@ -110,28 +133,33 @@ pub fn passes(input: &str, output: &str) -> bool {
     let in_tokens = tokenize(&written(input));
     let out_tokens = tokenize(&written(output));
 
-    // Nothing was spoken to support an invented answer.
-    if in_tokens.is_empty() {
-        return out_tokens.is_empty();
+    // Nothing was spoken to support an invented answer, or no word is left.
+    if in_tokens.is_empty() || out_tokens.is_empty() {
+        return in_tokens.len() == out_tokens.len();
     }
 
     // Word for word the same, apart from punctuation, contractions, asides
     // and what the speaker said twice in a row.
     let words = |text: &str| tokenize(&written(&crate::cleanup::strip_fillers(text)));
     let content = words(input);
-    let same = in_tokens == out_tokens || content == words(output) || {
-        let said = spelled_out(words(&without_asides(input)));
-        let kept = spelled_out(words(&without_asides(output)));
-        kept == said || kept == without_repeats(said)
-    };
+    let spelled = spelled_out(words(&without_asides(input)));
+    let said = without_repeats(spelled.clone());
+    let kept = spelled_out(words(&without_asides(output)));
+    let same =
+        in_tokens == out_tokens || content == words(output) || kept == spelled || kept == said;
 
     // Two actions can start with the same words but refer to different
     // objects. Preserve word order across the whole negative instruction.
-    let taken_back = correction(&content, &out_tokens).unwrap_or(0..0);
+    // The "no" of "thursday no wait friday" negates nothing.
+    let taken_back = taken_back(
+        &content,
+        &out_tokens,
+        &mut lost_words(&content, &out_tokens),
+    );
     let negated = content
         .iter()
         .enumerate()
-        .any(|(i, w)| !taken_back.contains(&i) && is_negation(w))
+        .any(|(i, w)| is_negation(w) && !(w == "no" && taken_back.contains(&i)))
         || out_tokens.iter().any(|w| is_negation(w));
     if !same && (negated || reverses_a_word(&content, &out_tokens)) {
         return false;
@@ -152,14 +180,17 @@ pub fn passes(input: &str, output: &str) -> bool {
 
     // Overlap guard: at least MIN_INPUT_RETAINED of the input's word
     // occurrences must be matchable against the output's token multiset.
-    if input_overlap(&in_tokens, &out_tokens) < MIN_INPUT_RETAINED {
+    let mut lost = lost_words(&in_tokens, &out_tokens);
+    lost.retain(|&i| !is_symbol_now(&in_tokens[i], output));
+    let retained = 1.0 - lost.len() as f64 / in_tokens.len() as f64;
+    if retained < MIN_INPUT_RETAINED {
         return false;
     }
 
     // Dropped-content guard, on the input without its fillers and stutters.
-    let retained = input_overlap(&content, &out_tokens) * content.len() as f64;
-    let dropped = content.len() - retained.round() as usize;
-    if dropped > DROP_BASE + content.len() / DROP_PER_INPUT_WORDS {
+    let mut gained = lost_words(&kept, &said);
+    gained.retain(|&i| !in_tokens.contains(&kept[i]));
+    if drops_content(&said, &kept, &gained, output) {
         return false;
     }
 
@@ -232,24 +263,136 @@ fn reverses_a_word(content: &[String], out_tokens: &[String]) -> bool {
     })
 }
 
-/// Where the speaker took something back ("thursday no wait friday"), if the
-/// output followed: the cue and the word before it are gone. "There is no wait
-/// time" takes nothing back.
-fn correction(content: &[String], out_tokens: &[String]) -> Option<std::ops::Range<usize>> {
-    const CUES: [&[&str]; 2] = [&["no", "wait"], &["wait", "no"]];
-    // "ts" is also said in "session.ts".
-    let count = |tokens: &[String], word: &str| {
-        let says =
-            |t: &&String| *t == word || t.split(|c: char| !c.is_alphanumeric()).any(|p| p == word);
-        tokens.iter().filter(says).count()
+/// Positions of what the speaker took back ("thursday no wait friday") or only
+/// said to fill ("it was you know great"), if the output followed. "There is no
+/// wait time" takes nothing back.
+fn taken_back(said: &[String], kept: &[String], lost: &mut [usize]) -> Vec<usize> {
+    let mut back: Vec<usize> = Vec::new();
+    for i in 1..said.len() {
+        for (asides, corrects, fills) in [
+            (CORRECTIONS, true, false),
+            (CORRECTIONS_OR_FILLERS, true, true),
+            (FILLERS, false, true),
+        ] {
+            let Some(len) = asides.split(", ").find_map(|aside| {
+                let len = aside.split(' ').count();
+                let found = said[i..].iter().take(len).eq(aside.split(' '));
+                found.then_some(len)
+            }) else {
+                continue;
+            };
+            let end = i + len;
+            // Which "you" is gone can be open. Prefer the one in "you know".
+            for w in i..end {
+                let same = |l: &&mut usize| !back.contains(l) && said[**l] == said[w];
+                if !lost.contains(&w) {
+                    if let Some(other) = lost.iter_mut().find(same) {
+                        *other = w;
+                    }
+                }
+            }
+            let is_lost = |w: &usize| lost.contains(w) && !back.contains(w);
+            if !(i..end).all(|w| is_lost(&w)) {
+                continue;
+            }
+            // The mistake is what is gone right before the aside. "Tell him to
+            // wait, no calls" has none, and "I am so sorry" corrects nothing.
+            let start = (0..i).rev().take_while(is_lost).last().unwrap_or(i);
+            let nearby = &said[i.saturating_sub(3)..i];
+            let apology = said[i] == "sorry" && nearby.windows(2).any(|w| w == ["i", "am"]);
+            let corrected = corrects
+                && !apology
+                && said[start..i].iter().any(|w| !listed(UNFINISHED, w))
+                && said[..i - 1].iter().any(|w| kept.contains(w))
+                && (end..said.len()).any(|w| !is_lost(&w));
+            // "The shapes like the shapes" is said again after the filler.
+            let filled = fills && said[end..].starts_with(&said[start..i]);
+            if corrected || filled {
+                back.extend(start..end);
+            }
+        }
+    }
+    lost.sort_unstable();
+    back
+}
+
+fn listed(words: &str, word: &str) -> bool {
+    words.split_whitespace().any(|w| w == word)
+}
+
+/// Whether the output lost more than a cleanup may drop. `gained` are the
+/// positions of the words in `kept` that were never spoken.
+fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &str) -> bool {
+    let end = said.iter().rposition(|w| !is_symbol_now(w, output));
+    let said = &said[..end.map_or(0, |end| end + 1)];
+    let openers = said.iter().take_while(|w| listed(OPENERS, w)).count();
+    let spoken = said.len() - openers;
+    let mut lost = lost_words(said, kept);
+    let back = taken_back(said, kept, &mut lost);
+    lost.retain(|&i| i >= openers && !is_symbol_now(&said[i], output));
+    if lost.len() > DROP_BASE_WITH_FILLERS + spoken / DROP_PER_INPUT_WORDS {
+        return true;
+    }
+    lost.retain(|i| !back.contains(i));
+    // A model that stops early loses the end. The last word may be a fixed one,
+    // or the day of "5 May".
+    let end = (0..said.len()).rev().find(|i| !back.contains(i));
+    let last = kept.len().checked_sub(1);
+    let same_end = kept.last() == end.map(|i| &said[i])
+        || kept.last().is_some_and(|w| numeric(w))
+        || gained.last().copied() == last;
+    if !same_end {
+        return true;
+    }
+    // "Buy milk buy eggs" may say "buy" once.
+    if lost.iter().all(|&i| kept.contains(&said[i])) && lost.len() * 2 < spoken {
+        return false;
+    }
+    let mut dropped = 0;
+    for run in lost.chunk_by(|a, b| a + 1 == *b) {
+        let (before, after) = neighbours(said, run);
+        // A misheard word that was fixed has a new one in its place.
+        let fixed = gained
+            .chunk_by(|a, b| a + 1 == *b)
+            .find(|new| neighbours(kept, new) == (before, after))
+            .map_or(0, |new| new.len());
+        if after.is_none() && fixed < run.len() {
+            return true;
+        }
+        let last = &said[run[run.len() - 1]];
+        let false_start =
+            run.len() <= 3 && after == Some(&said[run[0]]) && listed(UNFINISHED, last);
+        if !false_start {
+            dropped += run.len().saturating_sub(fixed);
+        }
+    }
+    dropped > (spoken / DROP_ONE_IN).min(DROP_BASE + spoken / DROP_PER_INPUT_WORDS)
+}
+
+/// The words around a run of positions.
+fn neighbours<'a>(words: &'a [String], run: &[usize]) -> (Option<&'a String>, Option<&'a String>) {
+    let before = run[0].checked_sub(1).map(|i| &words[i]);
+    (before, words.get(run[run.len() - 1] + 1))
+}
+
+/// Spoken punctuation or the number of a list item that is now a symbol or a
+/// line of the output.
+fn is_symbol_now(word: &str, output: &str) -> bool {
+    let symbols: &[char] = match word {
+        "comma" | "virgulă" | "komma" | "virgule" | "coma" | "virgola" | "vírgula" => &[','],
+        "period" | "dot" | "punct" | "punkt" | "point" | "punto" | "ponto" => &['.'],
+        "colon" => &[':'],
+        "slash" => &['/'],
+        "dash" | "hyphen" => &['-'],
+        "underscore" => &['_'],
+        "question" => &['?'],
+        "exclamation" => &['!'],
+        "mark" => &['?', '!'],
+        "new" | "line" | "paragraph" => &['\n'],
+        _ if ordinal(&[word.to_owned()]).is_some() => &['\n'],
+        _ => return false,
     };
-    let gone = |word: &str| count(out_tokens, word) < count(content, word);
-    (1..content.len()).find_map(|i| {
-        let cue = CUES.iter().find(|cue| {
-            content.len() > i + cue.len() && content[i..].iter().zip(**cue).all(|(a, b)| a == b)
-        })?;
-        (cue.iter().all(|w| gone(w)) && gone(&content[i - 1])).then_some(i..i + cue.len())
-    })
+    output.contains(symbols)
 }
 
 /// `text` without the hesitations a cleanup drops from a negative sentence:
@@ -263,7 +406,7 @@ fn without_asides(text: &str) -> String {
         let set_off = opens || kept.last().is_some_and(|w| w.ends_with(','));
         let pair = words.peek().map(|next| format!("{word} {next}"));
         let aside = |phrase: &str| match phrase.to_lowercase().as_str() {
-            "like," | "er," | "gen," | "genre," | "tipo," | "you know," => set_off,
+            "like," | "gen," | "genre," | "tipo," | "you know," => set_off,
             "so," | "well," | "i mean," => opens,
             phrase => matches!(
                 phrase.trim_end_matches([',', '.', '…']),
@@ -279,6 +422,7 @@ fn without_asides(text: &str) -> String {
                     | "hm"
                     | "hmm"
                     | "uhm"
+                    | "ăă"
                     | "ээ"
                     | "эм"
             ),
@@ -330,7 +474,7 @@ fn without_repeats(tokens: Vec<String>) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for token in tokens {
         words.push(token);
-        for n in 1..=4.min(words.len() / 2) {
+        for n in 1..=12.min(words.len() / 2) {
             let (before, last) = words.split_at(words.len() - n);
             if before.ends_with(last)
                 && (n > 1 || last[0].chars().count() <= 3)
@@ -466,11 +610,12 @@ fn novel_words(in_tokens: &[String], out_tokens: &[String]) -> usize {
         .count()
 }
 
-/// Fraction of input token occurrences that can be matched (consuming) against
+/// Positions of the input tokens that cannot be matched (consuming) against
 /// the output token multiset. Duplicates in the input are matched only as many
 /// times as they appear in the output, so a collapsed stutter ("the the" ->
-/// "the") only costs the surplus copy.
-fn input_overlap(in_tokens: &[String], out_tokens: &[String]) -> f64 {
+/// "the") only costs the surplus copy. The last ones match first: a speaker who
+/// starts over means the second version.
+fn lost_words(in_tokens: &[String], out_tokens: &[String]) -> Vec<usize> {
     let mut available: HashMap<&str, usize> = HashMap::new();
     for t in out_tokens {
         *available.entry(t.as_str()).or_insert(0) += 1;
@@ -486,16 +631,21 @@ fn input_overlap(in_tokens: &[String], out_tokens: &[String]) -> f64 {
             }
         }
     }
-    let mut matched = 0usize;
-    for t in in_tokens {
-        if let Some(count) = available.get_mut(t.as_str()) {
-            if *count > 0 {
-                *count -= 1;
-                matched += 1;
-            }
+    let mut lost = Vec::new();
+    for (i, t) in in_tokens.iter().enumerate().rev() {
+        match available.get_mut(t.as_str()) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => lost.push(i),
         }
     }
-    matched as f64 / in_tokens.len() as f64
+    lost.reverse();
+    // "Web site" may become "website".
+    let joined = |i: usize| match in_tokens.get(i..i + 2) {
+        Some([a, b]) => available.contains_key(format!("{a}{b}").as_str()),
+        _ => false,
+    };
+    lost.retain(|&i| !joined(i) && !(i > 0 && joined(i - 1)));
+    lost
 }
 
 const HYPHENS: [char; 3] = ['-', '‐', '‑'];
@@ -1424,6 +1574,8 @@ mod tests {
                 "Log into the app and check it.",
             ),
             ("melk en eieren en brood", "Melk, eieren en brood."),
+            // German "er" is not the English hesitation.
+            ("Er, äh, kann nicht kommen.", "Er kann nicht kommen."),
             (
                 "klick auf neu um es ohne fehler zu laden",
                 "Klick auf „Neu“, um es ohne Fehler zu laden.",
@@ -1463,6 +1615,7 @@ mod tests {
                 "please wait no longer than that",
                 "Please wait longer than that.",
             ),
+            ("tell him to wait no calls today", "Tell him calls today."),
         ] {
             assert!(!passes(spoken, edited), "{spoken} -> {edited}");
         }
@@ -1487,6 +1640,8 @@ mod tests {
 
     #[test]
     fn punctuation_alone_does_not_authorize_an_invented_sentence() {
+        assert!(!passes("comma", ","));
+        assert!(!passes("question mark", "?"));
         assert!(!passes("...", "I can help with that."));
     }
 
@@ -1629,6 +1784,205 @@ mod tests {
         assert!(!passes(input, dropped));
         let kept = "Please review the release checklist and confirm that the download resumes correctly after a network interruption. Then check the account settings and verify that the selected model remains available after restarting the application. Also make sure the onboarding screen shows the right shortcut for the push-to-talk key. Finally, send the complete report to the team tomorrow morning before the stand-up.";
         assert!(passes(input, kept));
+    }
+
+    #[test]
+    fn a_short_dictation_cannot_lose_a_clause() {
+        for (spoken, edited) in [
+            (
+                "i sent the invoice to the client yesterday and copied the accountant on it",
+                "I sent the invoice to the client yesterday.",
+            ),
+            (
+                "send the invoice to the client and copy the accountant on it",
+                "Send the invoice to the client.",
+            ),
+            (
+                "i'm going to anna's place tonight and then to the airport",
+                "I'm going to Anna's place tonight.",
+            ),
+            (
+                "send the report to anna and bob",
+                "Send the report to Anna.",
+            ),
+            ("book the room and tell anna", "Book the room."),
+            ("call mom tomorrow", "Call mom."),
+            ("call mom", "Call."),
+            (
+                "buy milk eggs bread and butter",
+                "Buy milk, eggs, and bread.",
+            ),
+            (
+                "please send the invoice to the big client tomorrow",
+                "Please send the invoice to the big client.",
+            ),
+            (
+                "tell anna i said hi and tell bob i said hi",
+                "Tell Anna I said hi.",
+            ),
+            (
+                "the tests pass on linux but fail on windows",
+                "The tests pass on Linux.",
+            ),
+            (
+                "sorry i sent the invoice to the client and copied the accountant",
+                "I sent the invoice to the client.",
+            ),
+            (
+                "send it to anna i mean maria and call the plumber",
+                "Send it to Maria.",
+            ),
+            (
+                "send the invoice to anna and call the plumber on monday no wait tuesday",
+                "Send the invoice to Anna on Tuesday.",
+            ),
+            ("send it to anna tomorrow period", "Send it to Anna."),
+            ("call anna and tell her what i mean", "Call Anna."),
+            ("tell me if you know the answer", "Tell me the answer."),
+            (
+                "i'm so sorry i forgot to call you back yesterday",
+                "I forgot to call you back yesterday.",
+            ),
+            // An item and a clause that look like a false start.
+            (
+                "please send the report the invoice and the contract",
+                "Please send the invoice and the contract.",
+            ),
+            ("i called mom i called dad", "I called dad."),
+            ("should we cancel the order", "Cancel the order."),
+            ("maria pays daniel daniel pays maria", "Maria pays Daniel."),
+            (
+                "trimite factura clientului și sună contabilul",
+                "Trimite factura clientului.",
+            ),
+            (
+                "ruf den kunden an und schick die rechnung",
+                "Ruf den Kunden an.",
+            ),
+            (
+                "envoie la facture au client et appelle le comptable",
+                "Envoie la facture au client.",
+            ),
+            (
+                "manda la factura al cliente y llama al contador",
+                "Manda la factura al cliente.",
+            ),
+            (
+                "manda la fattura al cliente e chiama il contabile",
+                "Manda la fattura al cliente.",
+            ),
+            (
+                "liga para o cliente e envia a fatura",
+                "Liga para o cliente.",
+            ),
+            // The end is gone even if its last word is also said before.
+            (
+                "do you know when the next train to the city starts thank you",
+                "Do you know when the next train to the city starts?",
+            ),
+            // "Um" is a word here, not what replaced the end.
+            (
+                "coloca o texto dentro de um quadrado",
+                "Coloca o texto dentro de um.",
+            ),
+            (
+                "drück den knopf um das licht einzuschalten",
+                "Drück den Knopf, um.",
+            ),
+        ] {
+            assert!(!passes(spoken, edited), "{spoken} -> {edited}");
+        }
+    }
+
+    #[test]
+    fn shortening_that_the_speaker_asked_for_passes() {
+        for (spoken, edited) in [
+            // Lists and repeated sentences.
+            ("buy milk buy eggs buy bread", "Buy milk, eggs, and bread."),
+            (
+                "please send it to anna and to bob and to carol",
+                "Please send it to Anna, Bob, and Carol.",
+            ),
+            (
+                "please send me the report please send me the report",
+                "Please send me the report.",
+            ),
+            (
+                "send the report send the report today",
+                "Send the report today.",
+            ),
+            (
+                "first open it second sign it third scan it fourth send it fifth file it sixth close it",
+                "1. Open it\n2. Sign it\n3. Scan it\n4. Send it\n5. File it\n6. Close it",
+            ),
+            // Openers and single words.
+            ("okay so the meeting is at noon", "The meeting is at noon."),
+            ("okay thanks", "Thanks."),
+            ("i think that the report is ready", "I think the report is ready."),
+            ("deci trimite raportul", "Trimite raportul."),
+            ("also ruf mich an", "Ruf mich an."),
+            ("check the web site", "Check the website."),
+            // Spoken punctuation.
+            ("send it today period", "Send it today."),
+            ("trimite raportul azi punct", "Trimite raportul azi."),
+            (
+                "hi anna comma new line thanks for the report period new line best comma new line dan",
+                "Hi Anna,\nThanks for the report.\nBest,\nDan",
+            ),
+            // Corrections.
+            ("send it to anna i mean maria", "Send it to Maria."),
+            (
+                "i will send it to anna i mean maria",
+                "I will send it to Maria.",
+            ),
+            ("tomorrow i am busy i mean free", "Tomorrow I am free."),
+            (
+                "email john scratch that email peter about the contract",
+                "Email Peter about the contract.",
+            ),
+            (
+                "trimite-i lui ion adică lui dan raportul",
+                "Trimite-i lui Dan raportul.",
+            ),
+            (
+                "schick es an anna ich meine an maria",
+                "Schick es an Maria.",
+            ),
+            (
+                "wir treffen uns am montag ich meine am dienstag im büro",
+                "Wir treffen uns am Dienstag im Büro.",
+            ),
+            (
+                "send it to anna i mean maria by thursday no wait friday",
+                "Send it to Maria by Friday.",
+            ),
+            // Fillers and false starts.
+            (
+                "can you send me you know the file",
+                "Can you send me the file?",
+            ),
+            (
+                "the demo was like you know pretty solid",
+                "The demo was pretty solid.",
+            ),
+            (
+                "show all the shapes like the shapes you've created",
+                "Show all the shapes you've created.",
+            ),
+            (
+                "can we can you send me the file",
+                "Can you send me the file?",
+            ),
+            (
+                "je veux je voudrais réserver une table",
+                "Je voudrais réserver une table.",
+            ),
+            // The last word may be fixed, not lost.
+            ("did you get the adress", "Did you get the address?"),
+            ("their going home", "They're going home."),
+        ] {
+            assert!(passes(spoken, edited), "{spoken} -> {edited}");
+        }
     }
 
     #[test]
