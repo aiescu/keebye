@@ -1617,7 +1617,9 @@ test("reopening Dictionary shows corrections from another window and preserves t
 });
 
 test("a refused snippet is explained once, beside the form", async () => {
-  await showSnippets([]); snippetDraft("", "text"); submitSnippet(); await settle();
+  const shown = vi.fn();
+  await showSnippets([]); el("#snippet-status").scrollIntoView = shown;
+  snippetDraft("", "text"); submitSnippet(); await settle();
   expect(el("#snippet-status").textContent).toContain("spoken phrase");
   expect(document.querySelector(".statusbar")!.textContent).not.toContain("spoken phrase");
   expect(shown).toHaveBeenCalledWith({ block: "nearest" });

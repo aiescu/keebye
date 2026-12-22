@@ -35,6 +35,7 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
   const status = (message: string, error = false) => {
     el("snippet-status").textContent = message;
     el("snippet-status").dataset.tone = error ? "error" : "ok";
+    if (error) el("snippet-status").scrollIntoView?.({ block: "nearest" });
   };
   const controls = () => {
     (el("snippet-save") as HTMLButtonElement).disabled = busy;
