@@ -16,6 +16,7 @@ pub mod focus;
 pub mod hotkey_tap;
 pub mod injector;
 pub mod insights;
+pub mod keep_awake;
 pub mod local_agents;
 pub mod local_ipc;
 pub mod mcp_stdio;
