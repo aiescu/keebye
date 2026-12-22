@@ -1276,7 +1276,14 @@ pub fn spoken_shell(text: &str) -> String {
             // a spoken letter is lowercase; after a dollar it is a variable.
             let prev = out.last().map(String::as_str).unwrap_or("");
             let word = if glue_next && prev == "-" {
-                number(&w).map(|n| n.to_string()).unwrap_or(w.clone())
+                // `chmod -r 755 docs` would take away the right to read docs.
+                let inside =
+                    w == "r" && out[command] == "chmod" && next.as_deref().is_some_and(mode);
+                match number(&w) {
+                    Some(n) => n.to_string(),
+                    None if inside => "R".into(),
+                    None => w.clone(),
+                }
             } else if glue_next && prev.ends_with('-') && !prev.starts_with('-') {
                 // "app dash two" is `app-2`; "2024 dash 01" keeps its zero.
                 match number(&w) {
@@ -2017,6 +2024,23 @@ mod tests {
             ("rm app- star .log", "rm app-*.log"),
             ("cp star ../backup", "cp * ../backup"),
             ("ls / star", "ls / *"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn dash_r_before_a_mode_changes_everything_inside() {
+        for (spoken, command) in [
+            (
+                "chmod dash R 755 slash usr slash local slash bin",
+                "chmod -R 755 /usr/local/bin",
+            ),
+            ("sudo chmod dash r 644 docs", "sudo chmod -R 644 docs"),
+            ("chmod dash r u+w docs", "chmod -R u+w docs"),
+            // Without a mode after it, it is the mode.
+            ("chmod dash r notes dot txt", "chmod -r notes.txt"),
+            ("cp dash r 2024 old", "cp -r 2024 old"),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
