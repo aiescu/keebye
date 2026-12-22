@@ -747,6 +747,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
   .int-cats { flex-direction: row; overflow-x: auto; position: static; }
   .set-row { flex-wrap: wrap; }
   .set-row select { width: 100%; }
+  #hotkey-group.segmented { border-radius: 18px; }
 }
 @media (max-width: 420px) {
   .home-head { padding: 12px; }
