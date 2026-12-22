@@ -42,6 +42,15 @@ fn source() -> Recognition {
     }
 }
 
+fn translated(text: &str) -> Draft {
+    Draft::needed(text, true, false).unwrap()
+}
+
+/// Said in the user's own words, after a start that waited for its microphone.
+fn in_doubt(text: &str) -> Draft {
+    Draft::needed(text, false, true).unwrap()
+}
+
 fn reject_save(_: Recognition, _: &str) {
     panic!("no unapproved history");
 }
@@ -49,21 +58,26 @@ fn reject_save(_: Recognition, _: &str) {
 #[test]
 fn translated_answer_waits_for_the_edited_reply_and_records_only_that_reply() {
     let (_, desk, id, mut reply) = start();
-    assert!(desk.stage_review(id, "100", Some(source()), || true));
+    assert!(desk.stage_review(id, translated("100"), Some(source()), || true));
     desk.release(id);
     assert_eq!(reply.try_recv(), Err(TryRecvError::Empty));
     let draft = desk.review().unwrap();
     assert_eq!(draft.text, "100");
     assert_eq!(
         serde_json::to_value(&draft).unwrap(),
-        serde_json::json!({"id":draft.id,"text":"100"})
+        serde_json::json!({
+            "id": draft.id,
+            "text": "100",
+            "translated": true,
+            "start_in_doubt": false,
+        })
     );
     assert!(desk.card().unwrap().review);
     assert!(!desk.set_visible(id, true));
     assert!(desk.waiting().is_none());
     assert!(!desk.hold(id));
     assert!(!desk.answer(id, "unreviewed"));
-    assert!(!desk.stage_review(id, "200", None, || true));
+    assert!(!desk.stage_review(id, translated("200"), None, || true));
     assert_eq!(desk.review().unwrap().id, draft.id);
     let mut saved = None;
     assert!(desk
@@ -83,9 +97,90 @@ fn translated_answer_waits_for_the_edited_reply_and_records_only_that_reply() {
 }
 
 #[test]
+fn only_a_whole_reply_in_the_users_own_words_goes_out_without_approval() {
+    assert!(Draft::needed("yes", false, false).is_none());
+    for (translated, start_in_doubt) in [(true, false), (false, true), (true, true)] {
+        let draft = Draft::needed("yes", translated, start_in_doubt).unwrap();
+        assert_eq!(draft.text, "yes");
+        assert_eq!(draft.translated, translated);
+        assert_eq!(draft.start_in_doubt, start_in_doubt);
+    }
+}
+
+#[test]
+fn a_reply_that_may_lack_its_first_words_is_sent_only_after_approval() {
+    let (_, desk, id, mut reply) = start();
+    let spoken = Recognition {
+        translated: false,
+        ..source()
+    };
+    assert!(desk.stage_review(id, in_doubt("Approve."), Some(spoken), || true));
+    desk.release(id);
+    // The question stays open. A second recording goes to the cursor.
+    assert_eq!(reply.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(desk.pending(), Some(id));
+    assert!(desk.card().unwrap().review);
+    assert!(!desk.set_visible(id, true));
+    assert!(desk.waiting().is_none());
+    assert!(!desk.hold(id));
+    assert!(!desk.answer(id, "Approve."));
+    assert!(!desk.stage_review(id, in_doubt("Approve."), None, || true));
+    let draft = desk.review().unwrap();
+    assert_eq!(
+        serde_json::to_value(&draft).unwrap(),
+        serde_json::json!({
+            "id": draft.id,
+            "text": "Approve.",
+            "translated": false,
+            "start_in_doubt": true,
+        })
+    );
+    assert_eq!(reply.try_recv(), Err(TryRecvError::Empty));
+
+    let mut saved = None;
+    assert!(desk
+        .resolve_review(
+            &draft.id,
+            Action::Send,
+            Some("Do not approve."),
+            |origin, text| {
+                assert!(!origin.translated, "history must not call it a translation");
+                saved = Some(text.to_owned());
+            }
+        )
+        .unwrap());
+    assert_eq!(
+        reply.try_recv().unwrap(),
+        Outcome::Answered("Do not approve.".into())
+    );
+    assert_eq!(saved.as_deref(), Some("Do not approve."));
+}
+
+#[test]
+fn a_draft_never_reaches_the_question_that_comes_after_its_own() {
+    let (_, desk, id, _reply) = start();
+    assert!(desk.stage_review(id, in_doubt("Approve."), Some(source()), || true));
+    desk.release(id);
+    let old = desk.review().unwrap();
+    // The agent hangs up and asks something else at once.
+    assert!(desk.expire(id));
+    let (next, mut reply) = desk.ask("Delete everything?".into()).unwrap();
+    assert!(desk.review().is_none());
+    assert!(!desk.card().unwrap().review);
+    assert!(!desk
+        .resolve_review(&old.id, Action::Send, Some("Approve."), reject_save)
+        .unwrap());
+    // Nor does a recording that was still being transcribed.
+    assert!(!desk.stage_review(id, in_doubt("Approve."), Some(source()), || true));
+    assert!(desk.review().is_none());
+    assert_eq!(reply.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(desk.pending(), Some(next));
+}
+
+#[test]
 fn retry_keeps_question_but_requires_a_fresh_card_and_review_id() {
     let (_, desk, id, mut reply) = start();
-    assert!(desk.stage_review(id, "first", None, || true));
+    assert!(desk.stage_review(id, translated("first"), None, || true));
     desk.release(id);
     let first = desk.review().unwrap().id;
     assert!(desk
@@ -97,7 +192,7 @@ fn retry_keeps_question_but_requires_a_fresh_card_and_review_id() {
     assert!(desk.set_visible(id, true));
     assert_eq!(desk.waiting().unwrap().id, id);
     assert!(desk.hold(id));
-    assert!(desk.stage_review(id, "second", None, || true));
+    assert!(desk.stage_review(id, translated("second"), None, || true));
     let second = desk.review().unwrap().id;
     assert_ne!(first, second);
     for action in [Action::Send, Action::Retry, Action::Dismiss] {
@@ -116,12 +211,14 @@ fn retry_keeps_question_but_requires_a_fresh_card_and_review_id() {
 }
 
 #[test]
-fn stale_capture_expiry_access_loss_pause_and_disconnect_drop_translated_drafts() {
-    for case in 0..6 {
+fn stale_capture_expiry_access_loss_pause_and_disconnect_drop_unapproved_drafts() {
+    for (case, kind) in
+        (0..6).flat_map(|case| [(case, translated as fn(&str) -> Draft), (case, in_doubt)])
+    {
         let (host, desk, id, mut reply) = start();
-        assert!(!desk.stage_review(id, "stale", Some(source()), || false));
+        assert!(!desk.stage_review(id, kind("stale"), Some(source()), || false));
         assert!(desk.review().is_none());
-        assert!(desk.stage_review(id, "unapproved", Some(source()), || true));
+        assert!(desk.stage_review(id, kind("unapproved"), Some(source()), || true));
         let draft = desk.review().unwrap();
         desk.release(id);
         match case {
@@ -159,7 +256,7 @@ fn stale_capture_expiry_access_loss_pause_and_disconnect_drop_translated_drafts(
 #[test]
 fn a_draft_can_be_sent_after_the_time_ran_out() {
     let (_, desk, id, mut reply) = start();
-    assert!(desk.stage_review(id, "late", None, || true));
+    assert!(desk.stage_review(id, in_doubt("late"), None, || true));
     // The recording is over. The question now waits for the review.
     desk.release(id);
     assert_eq!(desk.time_out(id, 0), Expiry::Held);
@@ -174,7 +271,7 @@ fn a_draft_can_be_sent_after_the_time_ran_out() {
 #[test]
 fn a_discarded_draft_lets_the_timeout_apply_again() {
     let (_, desk, id, _reply) = start();
-    assert!(desk.stage_review(id, "wrong", None, || true));
+    assert!(desk.stage_review(id, translated("wrong"), None, || true));
     desk.release(id);
     let draft = desk.review().unwrap().id;
     assert!(desk
@@ -186,7 +283,7 @@ fn a_discarded_draft_lets_the_timeout_apply_again() {
 #[test]
 fn invalid_edits_do_not_consume_a_live_review() {
     let (_, desk, id, mut reply) = start();
-    assert!(desk.stage_review(id, "first", None, || true));
+    assert!(desk.stage_review(id, translated("first"), None, || true));
     desk.release(id);
     let draft = desk.review().unwrap().id;
     let text = "ă".repeat(8192);

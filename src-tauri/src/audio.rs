@@ -65,9 +65,9 @@
 //! ends the wait too ([`StreamCheck::Ended`]), and the device stays open for
 //! the next one.
 //!
-//! What was said during the wait is lost. A recording that then begins in the
-//! middle of speech is not complete (`CapturedAudio::check_start`), so an
-//! answer to an agent is not sent without its first words.
+//! What was said during the wait is lost. The start of a recording that then
+//! begins in the middle of speech is in doubt (`CapturedAudio::check_start`),
+//! so an answer to an agent waits for the user's approval.
 //!
 //! What is still not handled, on purpose rather than by a risky rewrite:
 //!

@@ -60,8 +60,9 @@
 //! at most one, with the channel back to the request that asked it, so an
 //! answer can only ever reach its own caller. The session worker asks the desk
 //! whether a card had been displayed long enough at key-down and, if so,
-//! returns ordinary transcripts with [`Desk::answer`]. Translated replies
-//! remain drafts until approved in the dashboard
+//! returns ordinary transcripts with [`Desk::answer`]. Translated replies,
+//! and those whose first words may be missing, remain drafts until approved
+//! in the dashboard
 //! (see `Answerer` in `keebye_core::session`). A question ends when it is
 //! answered, dismissed from the pill or tray, timed out, or when its caller hangs up;
 //! cancelling a recording does not end it.

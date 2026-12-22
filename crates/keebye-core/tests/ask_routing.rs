@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use keebye_core::ask::{self, QuestionId};
 use keebye_core::devtext;
@@ -27,6 +28,8 @@ struct Seen {
     /// Makes the next delivery fail with this reason.
     refuse: Option<String>,
     answers: Vec<(QuestionId, String, bool)>,
+    /// Replies kept until the user approves them.
+    reviews: Vec<(QuestionId, String, bool)>,
     pasted: Vec<String>,
     sent_to_factory: Vec<String>,
     factory_history: Vec<bool>,
@@ -35,6 +38,10 @@ struct Seen {
     states: Vec<PillState>,
     history_off: bool,
     incomplete: bool,
+    /// How long the start waited for the microphone. Every recording here
+    /// begins in the middle of a voice.
+    waited_ms: u64,
+    translated: bool,
     terminal: Option<devtext::Context>,
 }
 
@@ -47,20 +54,26 @@ impl Recorder for Mic {
         Ok(())
     }
     fn stop_and_take(&mut self) -> CapturedAudio {
-        CapturedAudio {
+        let mut capture = CapturedAudio {
             samples: vec![900; 16_000], // loud enough to count as speech
             complete: !self.0.borrow().incomplete,
+            start_in_doubt: false,
             history_enabled_at_start: self.1,
             open_ms: 1_000,
             chorded: false,
-        }
+        };
+        capture.check_start(Duration::from_millis(self.0.borrow().waited_ms));
+        capture
     }
 }
 
-struct Engine(&'static str);
+struct Engine(&'static str, Shared);
 impl Stt for Engine {
     fn transcribe(&mut self, _samples: &[i16]) -> anyhow::Result<String> {
         Ok(self.0.to_string())
+    }
+    fn translated(&self) -> bool {
+        self.1.borrow().translated
     }
 }
 
@@ -110,7 +123,8 @@ impl Dispatcher for Factory {
     }
 }
 
-/// Like the app's answerer: a delivered answer ends the question.
+/// Like the app's answerer: a delivered answer ends the question. One that
+/// may lack its first words is kept for review, and the question stays.
 struct Desk(Shared);
 impl Answerer for Desk {
     fn pending(&mut self) -> Option<ask::Pending> {
@@ -134,6 +148,7 @@ impl Answerer for Desk {
         question: QuestionId,
         text: &str,
         history_enabled_at_start: bool,
+        start_in_doubt: bool,
     ) -> Result<String, String> {
         let mut seen = self.0.borrow_mut();
         if let Some(reason) = seen.refuse.take() {
@@ -141,6 +156,11 @@ impl Answerer for Desk {
         }
         if seen.pending != Some(question) {
             return Err("That question is no longer waiting".to_string());
+        }
+        if start_in_doubt {
+            seen.reviews
+                .push((question, text.to_string(), history_enabled_at_start));
+            return Ok("Review your reply in Keebye".to_string());
         }
         seen.pending = None;
         seen.answers
@@ -157,7 +177,7 @@ fn session(heard: &'static str) -> (TestSession, Shared) {
     seen.borrow_mut().now_ms = 60_000;
     let session = Session::new(
         Mic(Rc::clone(&seen), false),
-        Engine(heard),
+        Engine(heard, Rc::clone(&seen)),
         Paste(Rc::clone(&seen)),
         Pill(Rc::clone(&seen)),
         Plain(Rc::clone(&seen)),
@@ -496,4 +516,78 @@ fn a_damaged_answer_or_task_is_never_delivered_or_redirected() {
         dictate(&mut s);
         assert_eq!(seen.borrow().answers.len(), 1);
     }
+}
+
+#[test]
+fn a_reply_that_may_lack_its_first_words_is_kept_for_review_and_never_sent() {
+    // "Do not approve" can have become "approve".
+    for translated in [false, true] {
+        let (mut s, seen) = session("approve");
+        let question = QuestionId(20);
+        seen.borrow_mut().pending = Some(question);
+        seen.borrow_mut().translated = translated;
+        seen.borrow_mut().waited_ms = 600;
+        dictate(&mut s);
+
+        {
+            let seen = seen.borrow();
+            assert!(seen.errors.is_empty(), "{:?}", seen.errors);
+            assert!(seen.answers.is_empty(), "{:?}", seen.answers);
+            assert_eq!(seen.reviews, [(question, "approve".to_string(), true)]);
+            assert_eq!(seen.pending, Some(question), "the question stays open");
+            assert_eq!(
+                seen.notices,
+                ["Review your reply in Keebye. The first words may be missing."]
+            );
+            assert!(seen.pasted.is_empty());
+            assert_eq!(seen.holds, [("hold", question), ("release", question)]);
+        }
+
+        // The microphone is running by now, so the next reply is whole.
+        seen.borrow_mut().waited_ms = 0;
+        dictate(&mut s);
+        assert_eq!(
+            seen.borrow().answers,
+            [(question, "approve".to_string(), true)]
+        );
+        assert_eq!(seen.borrow().notices[1..], ["Answer sent"]);
+    }
+}
+
+#[test]
+fn a_dropped_chunk_is_refused_even_if_the_start_is_in_doubt_as_well() {
+    let (mut s, seen) = session("approve");
+    let question = QuestionId(21);
+    seen.borrow_mut().pending = Some(question);
+    seen.borrow_mut().incomplete = true;
+    seen.borrow_mut().waited_ms = 600;
+    dictate(&mut s);
+
+    let seen = seen.borrow();
+    assert!(seen.answers.is_empty());
+    assert!(seen.reviews.is_empty());
+    assert!(seen.notices.is_empty());
+    assert_eq!(seen.errors, ["Audio cut out. Nothing was sent. Try again."]);
+    assert_eq!(seen.pending, Some(question));
+}
+
+#[test]
+fn a_doubt_about_the_start_ends_with_its_recording() {
+    let (mut s, seen) = session("approve");
+    let question = QuestionId(22);
+    seen.borrow_mut().pending = Some(question);
+    seen.borrow_mut().waited_ms = 600;
+    dictate(&mut s);
+    assert_eq!(seen.borrow().reviews.len(), 1);
+    s.handle(Cmd::StartRecording);
+    s.handle(Cmd::Cancel);
+    s.handle(Cmd::StartRecording);
+    s.reset();
+    seen.borrow_mut().waited_ms = 0;
+    dictate(&mut s);
+
+    let seen = seen.borrow();
+    assert_eq!(seen.reviews.len(), 1);
+    assert_eq!(seen.answers.len(), 1);
+    assert_eq!(seen.notices[1..], ["Answer sent"]);
 }

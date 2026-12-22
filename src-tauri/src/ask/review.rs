@@ -1,5 +1,7 @@
-//! Translation can change a number, a name or even the intent of a reply.
-//! Keep a draft with its original question until the user approves the text.
+//! Translation can change a number, a name or even the intent of a reply. So
+//! can a start that had to wait for its microphone, if the first words are
+//! missing. Keep a draft with its original question until the user approves
+//! the text.
 //! An open review holds its question like a recording does. The existing
 //! timeout, account and disconnect paths own the draft's lifetime.
 
@@ -8,7 +10,7 @@ use crate::app_state::{AppState, Recognition};
 use serde::{Deserialize, Serialize};
 
 pub(super) const EVENT: &str = "ask-review-changed";
-const SETTINGS_ONLY: &str = "Only the Keebye dashboard can review a translated reply";
+const SETTINGS_ONLY: &str = "Only the Keebye dashboard can review a reply";
 
 pub(super) struct Review {
     draft: Draft,
@@ -19,6 +21,22 @@ pub(super) struct Review {
 pub(crate) struct Draft {
     id: String,
     text: String,
+    /// Why it waits, so the editor can say what to check.
+    translated: bool,
+    start_in_doubt: bool,
+}
+
+impl Draft {
+    /// The draft of a reply the user has to approve first, or `None` if the
+    /// reply is whole and in their own words and can go out as it is.
+    pub(crate) fn needed(text: &str, translated: bool, start_in_doubt: bool) -> Option<Self> {
+        (translated || start_in_doubt).then(|| Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            text: text.to_owned(),
+            translated,
+            start_in_doubt,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -33,7 +51,7 @@ impl Desk {
     pub(crate) fn stage_review(
         &self,
         id: QuestionId,
-        text: &str,
+        draft: Draft,
         history: Option<Recognition>,
         active: impl FnOnce() -> bool,
     ) -> bool {
@@ -44,13 +62,7 @@ impl Desk {
         if waiting.review.is_some() || waiting.reply.is_closed() || !active() {
             return false;
         }
-        waiting.review = Some(Review {
-            draft: Draft {
-                id: uuid::Uuid::new_v4().to_string(),
-                text: text.to_owned(),
-            },
-            history,
-        });
+        waiting.review = Some(Review { draft, history });
         state.slot.review(id, true);
         // Further dictation (including edits in the editor) goes to the cursor.
         state.slot.set_visible(id, false, self.now_ms());

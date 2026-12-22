@@ -94,6 +94,7 @@ fn main() -> anyhow::Result<()> {
             CapturedAudio {
                 samples: self.audio[..have].to_vec(),
                 complete: true,
+                start_in_doubt: false,
                 history_enabled_at_start: false,
                 open_ms: (have / 16) as u64,
                 chorded: false,
