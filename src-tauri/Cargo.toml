@@ -15,6 +15,8 @@ name = "keebye_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
+# Pair with tauri.preview.conf.json for separate settings and manual updates.
+preview-profile = []
 # Apple-Neural-Engine / CoreML-accelerated STT (build-time opt-in; macOS only).
 # Adds the CoreML ONNX Runtime execution provider via transcribe-rs. NOT a
 # default feature — the shipped build stays on the pure-CPU engine.

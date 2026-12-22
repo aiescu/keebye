@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use crate::hotkey_tap::HotKey;
 
 /// Application-support subdirectory for this product.
-const APP_DIR: &str = "com.keebye.app";
+const RELEASE_ID: &str = "com.keebye.app";
+pub(crate) const PREVIEW_ID: &str = "com.keebye.app.preview";
+pub(crate) const PREVIEW: bool = cfg!(feature = "preview-profile");
+const APP_DIR: &str = if PREVIEW { PREVIEW_ID } else { RELEASE_ID };
 
 /// Environment variable that gives a debug build its own settings, history
 /// and sign-in, so developing does not touch an installed Keebye. Models stay
@@ -498,7 +501,7 @@ fn settings_path() -> Option<PathBuf> {
 /// bundle is meaningless (you never dictate *into* Keebye) and is almost always
 /// the accidental result of the settings window being frontmost when "add
 /// current app" was clicked — so it is stripped on load.
-pub(crate) const OWN_BUNDLE_ID: &str = "com.keebye.app";
+pub(crate) const OWN_BUNDLE_ID: &str = APP_DIR;
 /// Superseded bundle ids (product renames). Any per-app override left keyed on
 /// one of these is stale and is stripped on load — e.g. `com.hushsay.app` from
 /// before the HushSay → Keebye rename.
@@ -508,7 +511,8 @@ const LEGACY_BUNDLE_IDS: &[&str] = &["com.hushsay.app"];
 /// id. These can never fire usefully at dictation time (the frontmost app is the
 /// paste target, never Keebye), so dropping them only cleans up dead entries.
 fn strip_self_overrides(settings: &mut Settings) {
-    settings.per_app_enhancement.remove(OWN_BUNDLE_ID);
+    settings.per_app_enhancement.remove(RELEASE_ID);
+    settings.per_app_enhancement.remove(PREVIEW_ID);
     for legacy in LEGACY_BUNDLE_IDS {
         settings.per_app_enhancement.remove(*legacy);
     }
@@ -632,6 +636,41 @@ pub fn save(settings: &Settings) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_profile_uses_a_separate_data_directory_and_keychain() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.preview.conf.json")).unwrap();
+        assert_eq!(config["identifier"], PREVIEW_ID);
+        assert_ne!(RELEASE_ID, PREVIEW_ID);
+        let id = if cfg!(feature = "preview-profile") {
+            PREVIEW_ID
+        } else {
+            RELEASE_ID
+        };
+        assert_eq!(OWN_BUNDLE_ID, id);
+        assert_eq!(data_dir_name(), profiled_from_env(id));
+        assert_eq!(keychain_service(), profiled_from_env(id));
+        assert_eq!(profiled(id, Some("dev"), false), id);
+        let default_path =
+            crate::ask::discovery_path_from(None, Some(std::path::PathBuf::from("base"))).unwrap();
+        assert_eq!(
+            default_path,
+            std::path::Path::new("base")
+                .join(data_dir_name())
+                .join("integrations")
+                .join("ask.json")
+        );
+        let status = crate::updater::UpdateDto::default().status;
+        assert_eq!(
+            status,
+            if cfg!(feature = "preview-profile") {
+                "preview"
+            } else {
+                "idle"
+            }
+        );
+    }
 
     #[test]
     fn a_dev_profile_separates_data_only_in_a_debug_build() {

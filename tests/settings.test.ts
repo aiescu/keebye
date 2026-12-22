@@ -1048,6 +1048,15 @@ test("settings CAS sends fresh baseline and preserves draft after concurrent con
   expect(ipc.invoke.mock.calls.filter(([command])=>command==='set_settings')).toHaveLength(1);
 });
 
+test("a local preview cannot check for or install a production update", () => {
+  (events['update-status'] as Function)({payload: {status:'preview', version:null, body:null, error:null}});
+  expect(el('#update-state').textContent).toContain('Preview build');
+  expect(el('#update-check').hidden).toBe(true);
+  expect(el('#update-check').disabled).toBe(true);
+  expect(el('#update-install').hidden).toBe(true);
+  expect(el('#update-install').disabled).toBe(true);
+});
+
 test("update status failures show recovery without native diagnostic paths", async () => {
   (events['update-status'] as Function)({payload: {status:'error', version:null, body:null, error:'StartingBinary current_exe contains symlink /private/test/app'}});
   expect(el('#update-state').textContent).toBe('Could not update Keebye. Check again to retry.');

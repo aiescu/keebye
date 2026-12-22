@@ -342,11 +342,13 @@ function wireUpdates(): void {
   let generation = 0;
   const render = (value: UpdateState) => {
     if (value.status === "error") console.error("Keebye update failed", value.error);
-    const labels: Record<string, string> = { idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. Install when you have finished dictating.`, up_to_date: "You're up to date.", installing: "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", error: "Could not update Keebye. Check again to retry." };
+    const labels: Record<string, string> = { preview: "Preview build. Install updates manually.", idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. Install when you have finished dictating.`, up_to_date: "You're up to date.", installing: "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", error: "Could not update Keebye. Check again to retry." };
     status.textContent = labels[value.status] ?? "Update status unavailable.";
     document.getElementById("update-notes")!.textContent = value.body ?? "";
-    check.disabled = value.status === "checking" || value.status === "installing";
-    install.hidden = value.status !== "available"; install.disabled = false;
+    const preview = value.status === "preview";
+    check.hidden = preview;
+    check.disabled = preview || value.status === "checking" || value.status === "installing";
+    install.hidden = value.status !== "available"; install.disabled = preview;
   };
   const run = async (command: string) => {
     const request = ++generation; check.disabled = true; install.disabled = true;

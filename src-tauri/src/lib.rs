@@ -74,6 +74,11 @@ pub fn run() {
 
     builder
         .setup(|app| {
+            if (app.config().identifier == settings::PREVIEW_ID) != settings::PREVIEW {
+                return Err(
+                    "The preview profile and bundle identifier must be used together.".into(),
+                );
+            }
             let handle = app.handle().clone();
 
             // Sign-in is required for core dictation. Premium capabilities are
@@ -163,7 +168,7 @@ pub fn run() {
             });
             handle.state::<app_state::AppState>().prepare_model();
             handle.state::<app_state::AppState>().prepare_cleanup(false);
-            if !cfg!(debug_assertions) {
+            if !cfg!(debug_assertions) && !settings::PREVIEW {
                 let updater_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = updater::check_for_updates(updater_handle).await;

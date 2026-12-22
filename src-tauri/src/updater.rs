@@ -15,7 +15,11 @@ pub struct UpdateDto {
 impl Default for UpdateDto {
     fn default() -> Self {
         Self {
-            status: "idle",
+            status: if crate::settings::PREVIEW {
+                "preview"
+            } else {
+                "idle"
+            },
             version: None,
             body: None,
             error: None,
@@ -66,6 +70,9 @@ pub fn update_status(app: AppHandle) -> UpdateDto {
 
 #[tauri::command]
 pub async fn check_for_updates(app: AppHandle) -> Result<UpdateDto, String> {
+    if crate::settings::PREVIEW {
+        return Ok(update_status(app));
+    }
     {
         let state = app.state::<UpdateState>();
         let mut inner = state.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -110,6 +117,9 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateDto, String> {
 
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<UpdateDto, String> {
+    if crate::settings::PREVIEW {
+        return Ok(update_status(app));
+    }
     let pipeline = app.state::<AppState>();
     let reservation = pipeline.admission.reserve_update().ok_or(
         "Dictation is busy. Stop recording and wait for processing to finish before installing.",

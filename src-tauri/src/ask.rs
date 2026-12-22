@@ -123,9 +123,7 @@ use crate::local_ipc;
 
 pub(crate) mod review;
 
-/// Application-support subdirectory for this product (mirrors `settings.rs`).
-const APP_DIR: &str = "com.keebye.app";
-/// Discovery file name inside `<app support>/com.keebye.app/integrations/`.
+/// Discovery file inside the current profile’s integrations folder.
 pub const DISCOVERY_FILE: &str = "ask.json";
 /// Overrides the discovery file's path, for tests and probes.
 pub const DISCOVERY_ENV: &str = "KEEBYE_ASK_FILE";
@@ -724,7 +722,7 @@ pub fn start(token: String, desk: Arc<Desk>) -> io::Result<Server> {
     })
 }
 
-/// `<base>/com.keebye.app/integrations/ask.json`, unless `overridden`.
+/// The bridge and listener must resolve the same profile.
 pub fn discovery_path_from(
     overridden: Option<std::ffi::OsString>,
     base: Option<PathBuf>,
@@ -733,7 +731,7 @@ pub fn discovery_path_from(
         Some(path) => Some(path.into()),
         None => Some(
             base?
-                .join(APP_DIR)
+                .join(crate::settings::data_dir_name())
                 .join("integrations")
                 .join(DISCOVERY_FILE),
         ),
@@ -1226,9 +1224,11 @@ mod tests {
                 None,
                 Some(PathBuf::from("/Users/me/Library/Application Support"))
             ),
-            Some(PathBuf::from(
-                "/Users/me/Library/Application Support/com.keebye.app/integrations/ask.json"
-            ))
+            Some(
+                PathBuf::from("/Users/me/Library/Application Support")
+                    .join(crate::settings::data_dir_name())
+                    .join("integrations/ask.json")
+            )
         );
         assert_eq!(
             discovery_path_from(Some("/tmp/probe/ask.json".into()), None),
@@ -1236,7 +1236,11 @@ mod tests {
         );
         assert_eq!(
             discovery_path_from(Some("".into()), Some(PathBuf::from("/base"))),
-            Some(PathBuf::from("/base/com.keebye.app/integrations/ask.json"))
+            Some(
+                PathBuf::from("/base")
+                    .join(crate::settings::data_dir_name())
+                    .join("integrations/ask.json")
+            )
         );
         assert_eq!(discovery_path_from(None, None), None);
     }
