@@ -15,6 +15,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chordFromEvent, factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
+import { hotkeyActive, hotkeyId, type HotkeyStatus } from "./hotkey-status";
 import {
   LANGUAGES, MODIFIER_CODES, OTHER_PREFIX, PRESETS, USE_CASES,
   keycapsFor, matchesLanguage, practiceExample, practiceExamples, selectedLanguages, speechLanguage,
@@ -182,6 +183,7 @@ function wireNav(): void {
   window.addEventListener("focus", () => {
     if (!nextBtn.isConnected) return;
     if (STEPS[step] === "permissions") void pollPermissions();
+    else if (STEPS[step] === "shortcut") void checkShortcut();
     else if (STEPS[step] === "setup" && !savingSetup) void loadSetup("model-status");
     else if (STEPS[step] === "download" && downloadAuth && !restoring) void planFromStatus(true, downloadAuth);
     else void showSpeechReadiness();
@@ -639,6 +641,28 @@ function setCaptureStatus(text: string, saved = false): void {
   if ($("hk-status").textContent !== text) $("hk-status").textContent = text;
 }
 
+function shortcutIssue(status: HotkeyStatus | null): string {
+  if (!status) return "Couldn’t verify this shortcut. Check it in Settings.";
+  if (!status.armed) return "This shortcut isn’t active. Choose another key.";
+  const preset = PRESETS.find(item => item.id === status.armed);
+  const active = preset ? formatHotkey({ hotkey: preset.id }) : "Your previous shortcut";
+  return `${active} is still active. Try another key.`;
+}
+
+// Saving a preference queues a separate listener change. A refused switch
+// can leave the old key active. Re-read after events, even superseded ones.
+let keyCheck = 0;
+let savedKey: string | null = null;
+async function checkShortcut(): Promise<void> {
+  if (capture || hotkeySaving || STEPS[step] !== "shortcut") return;
+  const check = ++keyCheck;
+  const status = await quiet<HotkeyStatus | null>("hotkey_status", null);
+  if (check !== keyCheck) return;
+  if (!hotkeyActive(hotkeyOf(), status)) setCaptureStatus(shortcutIssue(status));
+  else if (savedKey === status?.requested) setCaptureStatus("Saved. Press to change.", true);
+  else setCaptureStatus("Record a shortcut");
+}
+
 async function releaseLease(lease: number): Promise<void> {
   try { await invoke("set_hotkey_capture", { active: false, lease }); }
   catch { note("Shortcut recording ended. Dictation will resume shortly."); }
@@ -656,6 +680,7 @@ async function endCapture(status = "Record a shortcut"): Promise<void> {
 }
 
 async function startCapture(): Promise<void> {
+  ++keyCheck;
   const request: ShortcutCapture = {};
   capture = request;
   // End before the native 30-second admission lease expires, even when
@@ -679,6 +704,7 @@ async function startCapture(): Promise<void> {
 }
 
 async function saveHotkey(mutate: (s: Settings) => void): Promise<void> {
+  ++keyCheck;
   const previous = current;
   const focused = document.activeElement;
   const recorded = Boolean(capture);
@@ -698,9 +724,10 @@ async function saveHotkey(mutate: (s: Settings) => void): Promise<void> {
     mutate(s);
   });
   --hotkeySaving;
-  const confirmed = saved && (recorded || previous?.hotkey !== current?.hotkey);
-  setCaptureStatus(confirmed ? "Saved. Press to change." : "Record a shortcut", confirmed);
+  savedKey = saved && (recorded || previous?.hotkey !== current?.hotkey) ? hotkeyId(hotkeyOf()) : null;
+  setCaptureStatus(savedKey ? "Checking shortcut…" : "Record a shortcut");
   renderShortcut();
+  void checkShortcut();
   if (focused instanceof HTMLElement && document.activeElement === document.body && STEPS[step] === "shortcut") {
     (focused.hidden ? $("hk-destination") : focused).focus({ preventScroll: true });
   }
@@ -775,7 +802,11 @@ function wireShortcut(): void {
   box.addEventListener("blur", () => endCapture());
   window.addEventListener("blur", () => endCapture());
   window.addEventListener("pagehide", () => void endCapture());
-  specs.shortcut = { ready: () => !capture && hotkeySaving === 0, enter: renderShortcut, leave: () => void endCapture() };
+  specs.shortcut = {
+    ready: () => !capture && hotkeySaving === 0,
+    enter: () => { renderShortcut(); void checkShortcut(); },
+    leave: () => { ++keyCheck; void endCapture(); },
+  };
 }
 
 // --- First dictation -----------------------------------------------------
@@ -1622,6 +1653,7 @@ function wireDownloads(): void {
 async function listenDownloads(): Promise<void> {
   try {
     await Promise.all([
+      listen<HotkeyStatus>("hotkey-armed", () => checkShortcut()),
       listen<Availability>("dictation-availability", ({ payload }) => showSpeechReadiness(false, payload)),
       listen<ProgressPayload>("model-progress", event => observeTransfer(event.payload ?? {})),
       listen<{ model?: string }>("model-download-done", event => finishActive("ready", event.payload ?? {})),

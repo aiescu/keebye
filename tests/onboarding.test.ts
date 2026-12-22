@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hotkeyActive, hotkeyId } from "../src/hotkey-status";
 import type { Settings } from "../src/settings-types";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), close: vi.fn() }));
@@ -66,6 +67,7 @@ beforeEach(() => {
       case "get_settings": return structuredClone(backend);
       case "set_settings": { const value = structuredClone(args!.new!) as typeof backend; writes.push(value); backend = value; return; }
       case "permissions_status": return { ...perms };
+      case "hotkey_status": return { requested: hotkeyId(backend), armed: hotkeyId(backend) };
       case "dictation_availability": return perms.microphone && perms.accessibility
         ? { available: true, reason: "ready" } : { available: false, reason: "permissions" };
       case "request_microphone": perms.microphone = true; return;
@@ -802,8 +804,7 @@ describe("shortcut", () => {
 });
 
 describe("shortcut admission", () => {
-  it("only trusts the exact saved key after the OS listener confirms it", async () => {
-    const { hotkeyId, hotkeyActive } = await import("../src/hotkey-status");
+  it("only trusts the exact saved key after the OS listener confirms it", () => {
     const requested = "Custom:Ctrl+Shift+KeyK";
     const status = { requested, armed: requested };
     expect(hotkeyActive(backend, status)).toBe(false);
@@ -855,6 +856,40 @@ describe("shortcut admission", () => {
     expect(document.activeElement).toBe(box);
     box.click(); await settle();
     expect(box.classList.contains("is-saved")).toBe(false);
+  });
+
+  it("does not confirm a saved preset until the OS installs it and discards late checks", async () => {
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
+    await boot();
+    let reply!: (result: unknown) => void;
+    overrides.hotkey_status = () => new Promise(resolve => { reply = resolve; });
+    $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    expect(backend.hotkey).toBe("Fn");
+    expect($("#hk-capture").classList.contains("is-saved")).toBe(false);
+    expect($("#hk-status").textContent).not.toContain("Saved");
+    const refused = { requested: "Fn", armed: "RightCmd" };
+    overrides.hotkey_status = () => refused;
+    events["hotkey-armed"]({ payload: refused }); await settle();
+    expect($("#hk-status").textContent).toMatch(/Right ⌘/);
+    reply({ requested: "Fn", armed: "Fn" }); await settle();
+    expect($("#hk-capture").classList.contains("is-saved")).toBe(false);
+    overrides.hotkey_status = () => ({ requested: "LeftOption", armed: "LeftOption" });
+    $('#hk-chips [data-hotkey="LeftOption"]').click(); await settle();
+    expect($("#hk-capture").classList.contains("is-saved")).toBe(true);
+    events["hotkey-armed"]({ payload: refused }); await settle();
+    expect($("#hk-status").textContent).toContain("Saved");
+    expect($("#hk-keys").textContent).toContain("left option");
+  });
+
+  it("withholds shortcut confirmation when the listener cannot be checked", async () => {
+    overrides.hotkey_status = () => { throw "Bridge offline"; };
+    const box = await picker();
+    press(box, "AltLeft");
+    box.dispatchEvent(new KeyboardEvent("keyup", { code: "AltLeft", bubbles: true })); await settle();
+    expect(backend.hotkey).toBe("LeftOption");
+    expect(box.classList.contains("is-saved")).toBe(false);
+    expect($("#hk-status").textContent).toMatch(/check|verify/i);
+    expect(next().disabled).toBe(false);
   });
 
   it("holds the chosen mode during save and restores the original on failure without replaying the key", async () => {
