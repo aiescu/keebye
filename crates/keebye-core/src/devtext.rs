@@ -799,7 +799,7 @@ fn word_ends(rest: &[String]) -> bool {
 const OPTION_LETTERS: &[&str] = &[
     "it", "ti", "rf", "la", "am", "lah", "alh", "lha", "lat", "ltr", "lrt", "lart", "avz", "avzh",
     "avzp", "avzn", "avp", "xzf", "xvf", "czf", "cvf", "xzvf", "czvf", "rni", "rin", "fssl", "itd",
-    "dit", "vvv", "tulpn", "fdx",
+    "dit", "vvv", "xvs", "tulpn", "fdx",
 ];
 
 fn option_letters(word: &str) -> bool {
@@ -810,6 +810,7 @@ fn option_letters(word: &str) -> bool {
 /// "find src dash name", "go test dash run".
 fn word_option(command: &str, word: &str) -> bool {
     match command {
+        "curl" => word == "ssl",
         "find" => matches!(
             word,
             "name"
@@ -839,22 +840,78 @@ fn word_option(command: &str, word: &str) -> bool {
     }
 }
 
+/// First parts that are never an option on their own: "--no-o", "--top-p",
+/// "-only-testing".
+const OPTION_STARTS: &[&str] = &[
+    "--max",
+    "--min",
+    "--no",
+    "--quit-if",
+    "--top",
+    "--unidiff",
+    "--with",
+    "--without",
+    "-enable",
+    "-fno",
+    "-no",
+    "-only",
+    "-skip",
+];
+
 /// Whether a dash said right after `option` is a hyphen inside it, as in
 /// "dash dash no dash verify". Otherwise `next` starts another option, as in
 /// "dash a dash m".
 fn joins_option(option: &str, next: &str) -> bool {
-    if option.contains('=') {
-        return !option_letters(next);
+    if let Some((key, _)) = option.split_once('=') {
+        // "us-central1-a" and "it-it" end in letters that are no option.
+        return !option_letters(next) || ["zone", "locale", "lang"].iter().any(|k| key.contains(k));
     }
-    // "-only-testing" is a long option with one dash.
-    let long = option.len() > 2 && option.starts_with("--") || matches!(option, "-only" | "-skip");
-    long && !option_letters(next) && number(next).is_none()
+    let word = !option_letters(next) && number(next).is_none();
+    let long = option.len() > 2 && option.starts_with("--");
+    long && word
+        || OPTION_STARTS
+            .iter()
+            .any(|start| match option.strip_prefix(start) {
+                Some("") => true,
+                Some(more) => word && more.starts_with('-') && !more.contains(':'),
+                None => false,
+            })
 }
 
 /// Commands that act on the names after them. macOS reads their options only
 /// before the first name, and `rm -rf app -old` deletes `app`.
 const FILE_COMMANDS: &[&str] = &[
     "cd", "chmod", "chown", "cp", "ln", "mkdir", "mv", "rm", "rmdir", "touch", "trash",
+];
+
+/// Commands whose options are whole words after one dash, as in "openssl
+/// s_client -connect" and "java -version".
+const WORD_OPTION_COMMANDS: &[&str] = &[
+    "cc",
+    "clang",
+    "convert",
+    "ffmpeg",
+    "ffplay",
+    "ffprobe",
+    "gcc",
+    "hdiutil",
+    "ifconfig",
+    "java",
+    "javac",
+    "keytool",
+    "ld",
+    "lipo",
+    "magick",
+    "mysql",
+    "mysqldump",
+    "openssl",
+    "plutil",
+    "route",
+    "sqlite3",
+    "swiftc",
+    "terraform",
+    "textutil",
+    "xcodebuild",
 ];
 
 /// Two-letter words that end a name. Any other two letters are options.
@@ -907,18 +964,27 @@ fn joins_name(command: &[String], first: bool, next: &str, rest: &[String]) -> b
         }),
         _ => false,
     };
-    // After a file a word is an option: "in dot mp4 dash vcodec". A version
-    // ("3 dot 11 dash slim") is not a file.
+    // After a file or an address a word is an option: "in dot mp4 dash
+    // vcodec", "localhost colon 443 dash servername". A version ("3 dot 11
+    // dash slim") and an image ("node colon 20 dash alpine") are neither.
     let file = segment.rsplit_once('.').is_some_and(|(stem, extension)| {
         !stem.is_empty() && extension.starts_with(char::is_alphabetic)
     });
+    let port = segment
+        .rsplit_once(':')
+        .is_some_and(|(_, n)| number(n).is_some());
+    let address = segment.matches('.').count() == 3
+        && segment.split('.').all(|n| number(n).is_some())
+        || port && !matches!(name, "docker" | "podman");
+    let plain = last.chars().all(char::is_alphanumeric);
+    let complete = !plain && (file || address || WORD_OPTION_COMMANDS.contains(&name));
     let version = next.strip_prefix('v').is_some_and(|n| number(n).is_some());
     extended
         || version
         || match next.len() {
             _ if number(next).is_some() => named,
             2 => NAME_ENDINGS.contains(&next),
-            _ => named || !file,
+            _ => named || !complete,
         }
 }
 
@@ -933,7 +999,7 @@ const PATH_COMMANDS: &[&str] = &[
 /// own, as in "cat slash etc" and "ls dash la dot git". Otherwise it goes on
 /// with the last word. `first` is a command that starts the line.
 fn starts_argument(command: &[String], first: bool) -> bool {
-    let option = |t: &String| t.starts_with('-') && !t.contains(['=', '/']);
+    let option = |t: &String| t.starts_with('-') && !t.contains(['=', '/', ':']);
     match command {
         [] => true,
         [name] if name.contains('/') || name.ends_with('~') || name == ".." => false,
@@ -951,21 +1017,36 @@ fn starts_argument(command: &[String], first: bool) -> bool {
     }
 }
 
+/// Whether what was said after an option and a dot goes on with its name, as in
+/// "dash dash server dot port equals 8080", and is not a file (".env").
+fn names_setting(rest: &[String]) -> bool {
+    rest.chunks(2)
+        .find_map(|part| match part {
+            [word, ..] if word.contains('=') => Some(true),
+            [_, joint] if matches!(joint.as_str(), "dot" | "dash" | "underscore") => None,
+            [_, joint] => Some(joint == "equals"),
+            _ => Some(false),
+        })
+        .unwrap_or(false)
+}
+
 /// How many words at the start of `rest` close a spoken quotation: "unquote",
 /// "end quote", "close quote" or a second "quote". The clearest one still to
 /// come decides, so "quote add quote marks unquote" is one message.
 fn closing_quote(rest: &[String]) -> usize {
     let ends = |w: &[String]| matches!(w, [a, b] if matches!(a.as_str(), "end" | "close") && b.as_str() == "quote");
-    if rest[0] == "unquote" {
-        return 1;
+    let used = match rest[0].as_str() {
+        "unquote" => return 1,
+        "quote" => 1,
+        _ if rest.len() > 1 && ends(&rest[..2]) => 2,
+        _ => return 0,
+    };
+    let clearer = rest.iter().any(|w| w == "unquote") || used == 1 && rest.windows(2).any(ends);
+    if clearer {
+        0
+    } else {
+        used
     }
-    if rest.iter().any(|w| w == "unquote") {
-        return 0;
-    }
-    if rest.len() > 1 && ends(&rest[..2]) {
-        return 2;
-    }
-    usize::from(rest[0] == "quote" && !rest.windows(2).any(ends))
 }
 
 /// Turn a spoken command into the command.
@@ -1112,8 +1193,10 @@ pub fn spoken_shell(text: &str) -> String {
             let last = out.last().map_or("", String::as_str);
             let decimal = last.ends_with(|c: char| c.is_ascii_digit())
                 && next.as_deref().is_some_and(|n| number(n).is_some());
-            let in_name =
-                decimal || last == "-i" || !starts_argument(&out[command..], command == 0);
+            let in_name = decimal
+                || last == "-i"
+                || last.starts_with('-') && names_setting(&lower[i + 1..])
+                || !starts_argument(&out[command..], command == 0);
             (
                 ".".into(),
                 1,
@@ -1137,7 +1220,7 @@ pub fn spoken_shell(text: &str) -> String {
             let prev = out.last().map(String::as_str).unwrap_or("");
             let word = if glue_next && prev == "-" {
                 number(&w).map(|n| n.to_string()).unwrap_or(w.clone())
-            } else if glue_next && prev.ends_with('-') && prev != "--" {
+            } else if glue_next && prev.ends_with('-') && !prev.starts_with('-') {
                 // "app dash two" is `app-2`; "2024 dash 01" keeps its zero.
                 match number(&w) {
                     Some(n) if w.starts_with(char::is_alphabetic) => n.to_string(),
@@ -1843,6 +1926,59 @@ mod tests {
             ),
             ("npm run test dash ci", "npm run test-ci"),
             ("sudo apt dash get install jq", "sudo apt-get install jq"),
+        ] {
+            assert_eq!(spoken_shell(spoken), command, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn long_and_whole_word_options_are_said_as_they_are_written() {
+        for (spoken, command) in [
+            (
+                "rsync dash a dash dash no dash o dash dash no dash g src tilde slash backup",
+                "rsync -a --no-o --no-g src ~/backup",
+            ),
+            (
+                "gcloud list dash dash zone equals us dash central1 dash a",
+                "gcloud list --zone=us-central1-a",
+            ),
+            (
+                "less dash dash quit dash if dash one dash screen notes dot txt",
+                "less --quit-if-one-screen notes.txt",
+            ),
+            (
+                "clang dash fno dash exceptions dash o app main dot cpp",
+                "clang -fno-exceptions -o app main.cpp",
+            ),
+            (
+                "java dash jar app dot jar dash dash server dot port equals 8081",
+                "java -jar app.jar --server.port=8081",
+            ),
+            (
+                "node dash dash env dash file dot env server dot js",
+                "node --env-file .env server.js",
+            ),
+            (
+                "openssl s underscore client dash connect localhost colon 443 dash servername app",
+                "openssl s_client -connect localhost:443 -servername app",
+            ),
+            (
+                "lipo dash create build slash a build slash b dash output app",
+                "lipo -create build/a build/b -output app",
+            ),
+            (
+                "ifconfig en0 inet 192 dot 0 dot 2 dot 45 dash alias",
+                "ifconfig en0 inet 192.0.2.45 -alias",
+            ),
+            (
+                "curl localhost colon 3000 slash users dash ssl",
+                "curl localhost:3000/users -ssl",
+            ),
+            ("pytest tests slash unit dash xvs", "pytest tests/unit -xvs"),
+            (
+                "docker run node colon 20 dash alpine",
+                "docker run node:20-alpine",
+            ),
         ] {
             assert_eq!(spoken_shell(spoken), command, "{spoken}");
         }
