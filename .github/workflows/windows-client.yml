@@ -13,7 +13,7 @@ jobs:
   native:
     name: Windows x64 client
     runs-on: windows-2022
-    timeout-minutes: 65
+    timeout-minutes: 90
     env:
       # ort-sys rc.12 finds the DLL output by walking three parents of OUT_DIR.
       # Cargo 1.100 added a level, making it copy to debug/build, not debug.
@@ -108,4 +108,11 @@ jobs:
           else { Write-Host 'No machine-wide WebView2 directory found.' }
           ./scripts/build-windows.ps1 -Dev
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/check-windows-package.ps1
+          ./scripts/check-windows-package.ps1 -BuildProfile debug
+      - name: Check optimized x64 installers and speech dependencies
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          ./scripts/build-windows.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/check-windows-package.ps1 -BuildProfile release

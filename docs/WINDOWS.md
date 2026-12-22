@@ -68,6 +68,6 @@ The [native Windows workflow](../.github/workflows/windows-client.yml) exercises
 - Build the web UI, run its tests, and compile and test Rust code for x86-64 MSVC.
 - Open hidden native controls to check editor and password properties, paste text and verify clipboard ownership. The clipboard test is opt-in and reserved for the disposable runner.
 - Download and verify both Parakeet exports and Canary, including a cached second fetch. Replay speech, switch a Romanian phrase to English translation and back, and check the results on the CPU.
-- Build local debug installers, inspect the NSIS archive and extract the MSI. Start the extracted application away from the build directory and check for the first sign-in window.
+- Build unsigned debug and optimized installers. Inspect the NSIS archive and extract the MSI without registering the client. A separate speech test executable runs beside the extracted DLLs, with Cargo output removed from PATH. The extracted app itself must reach the sign-in window without importing a debug runtime.
 
 A native test runner cannot establish how a microphone, overlay or a signed-in third-party editor will behave on a particular PC. On a test desktop, check permissions, physical hotkeys and AltGr, focus during the overlay, the installer and uninstaller, and a draft in each intended chat app. Check that the selected chat receives text once and that the message stays unsent.

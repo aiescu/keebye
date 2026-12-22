@@ -1,11 +1,14 @@
 # Run in a disposable Windows job. Do not register an app on a developer's desktop.
+param([ValidateSet("debug", "release")][string]$BuildProfile = "debug")
+
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
   throw "This smoke test requires an isolated Windows runner."
 }
 
 Set-Location (Split-Path -Parent $PSScriptRoot)
-$build = (Resolve-Path 'target\debug').Path
+$target = (Resolve-Path 'target').Path
+$build = Join-Path $target $BuildProfile
 $msi = @(Get-ChildItem "$build\bundle\msi\*.msi" -File)
 $nsis = @(Get-ChildItem "$build\bundle\nsis\*.exe" -File)
 if ($msi.Count -ne 1 -or $nsis.Count -ne 1) { throw 'Expected one installer of each type.' }
@@ -41,7 +44,29 @@ $dependencies | Where-Object { $_ -match '\.dll\s*$' } | ForEach-Object { Write-
 $debugRuntime = $dependencies -match '(?i)\b(?:ucrtbased|vcruntime\d+(?:_\d+)?d|msvcp\d+d)\.dll\b'
 
 # The test step adds debug/ to PATH for Cargo tests. A user won't have it.
-$env:PATH = ($env:PATH.Split(';') | Where-Object { $_ -notlike "$build*" }) -join ';'
+$env:PATH = ($env:PATH.Split(';') | Where-Object { $_ -notlike "$target\*" }) -join ';'
+
+# Exercise the extracted runtime with the public recordings. The debug test
+# harness is a separate process, copied next to the installed DLLs. Never add
+# test code, speech weights, a login bypass or an extra flag to the client.
+$tests = @(Get-ChildItem "$target\debug\deps\stt_fixture-*.exe" -File)
+if ($tests.Count -ne 1) { throw "Expected one speech harness, found $($tests.Count)." }
+$weights = Join-Path $env:RUNNER_TEMP "keebye-speech-$env:GITHUB_RUN_ATTEMPT"
+$env:KEEBYE_MODEL_DIR = Join-Path $weights 'parakeet'
+$env:KEEBYE_DECEMBER_DIR = Join-Path $weights 'december'
+$env:KEEBYE_CANARY_DIR = Join-Path $weights 'canary'
+$probe = Join-Path $binary.DirectoryName 'speech-fixture.exe'
+Copy-Item -LiteralPath $tests[0].FullName -Destination $probe -ErrorAction Stop
+Push-Location -LiteralPath $binary.DirectoryName
+try {
+  & $probe --ignored --test-threads=1
+  if ($LASTEXITCODE -ne 0) { throw "Speech test failed with the extracted $BuildProfile runtime." }
+} finally {
+  Pop-Location
+  Remove-Item -LiteralPath $probe
+}
+Write-Host "Both Parakeet models and Canary passed beside the $BuildProfile MSI payload."
+
 # A visible pill and the sign-in form can coexist. MainWindowTitle may pick
 # either. Enumerate only windows owned by our child. Keep native diagnostics
 # from a clean first launch, without touching sign-in or anyone's profile.
