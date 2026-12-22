@@ -48,6 +48,8 @@ mod macos;
 use macos::foreground;
 #[cfg(target_os = "macos")]
 pub use macos::foreground_of;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::front_pid;
 
 #[cfg(not(target_os = "macos"))]
 mod windows;

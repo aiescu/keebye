@@ -32,9 +32,25 @@ const KVK_RETURN: core_graphics::event::CGKeyCode = 36;
 /// Physical keycode of Escape (`kVK_Escape`).
 const KVK_ESCAPE: core_graphics::event::CGKeyCode = 53;
 
-/// Press and release one bare key (no modifiers) for a spoken command.
-/// Gated on Accessibility trust like [`press_cmd_v`].
+/// Direct terminal key for the standalone developer probe. The client
+/// uses [`press_key_checked`] with the original recording's recipient.
 pub fn press_key(key: keebye_core::voice_command::Key) -> Result<(), PasteError> {
+    let pid = crate::terminal::front_pid();
+    let sent = press_key_checked(key, || {
+        let pid = pid?;
+        let _area = crate::focus::terminal_area(pid)?;
+        (crate::terminal::front_pid() == Some(pid) && !crate::focus::secure_input_active())
+            .then_some(pid)
+    })?;
+    sent.then_some(()).ok_or(PasteError::EventCreateFailed)
+}
+
+/// Prepare both events before the last recipient check. A refusal never
+/// falls back to the global event stream, even if an app changes mid-key.
+pub(crate) fn press_key_checked(
+    key: keebye_core::voice_command::Key,
+    recipient: impl FnOnce() -> Option<i32>,
+) -> Result<bool, PasteError> {
     // SAFETY: FFI to a pure predicate with no arguments; always sound.
     if !unsafe { accessibility_sys::AXIsProcessTrusted() } {
         return Err(PasteError::NotTrusted);
@@ -45,16 +61,33 @@ pub fn press_key(key: keebye_core::voice_command::Key) -> Result<(), PasteError>
     };
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|()| PasteError::EventCreateFailed)?;
-    for down in [true, false] {
+    let make_event = |down| {
         let event = CGEvent::new_keyboard_event(source.clone(), code, down)
             .map_err(|()| PasteError::EventCreateFailed)?;
         // A modifier the user still holds (the hotkey) must not turn Return
         // into Option-Return.
         event.set_flags(CGEventFlags::CGEventFlagNull);
-        event.post(CGEventTapLocation::HID);
+        Ok(event)
+    };
+    let pair = [make_event(true)?, make_event(false)?];
+    Ok(post_pair(pair, recipient, |pid, event| {
+        event.post_to_pid(pid);
         sleep(KEY_EVENT_GAP);
+    }))
+}
+
+fn post_pair<T>(
+    pair: [T; 2],
+    recipient: impl FnOnce() -> Option<i32>,
+    mut post: impl FnMut(i32, T),
+) -> bool {
+    let Some(pid) = recipient().filter(|pid| *pid > 0) else {
+        return false;
+    };
+    for event in pair {
+        post(pid, event);
     }
-    Ok(())
+    true
 }
 
 /// Synthesize a Command-V keystroke to the HID event stream.
@@ -115,4 +148,32 @@ pub fn type_text(text: &str) -> Result<(), PasteError> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_edges_stay_with_the_authorized_process() {
+        use std::cell::Cell;
+        let front = Cell::new(73);
+        let mut events = Vec::new();
+        assert!(post_pair(
+            [true, false],
+            || Some(front.get()),
+            |pid, down| {
+                events.push((pid, down));
+                front.set(91);
+            }
+        ));
+        assert_eq!(events, [(73, true), (73, false)]);
+        for pid in [None, Some(0), Some(-1)] {
+            assert!(!post_pair(
+                [true, false],
+                || pid,
+                |_, _| panic!("unapproved key")
+            ));
+        }
+    }
 }

@@ -23,9 +23,11 @@
 pub(crate) mod assistant;
 
 use accessibility_sys::{
-    kAXErrorSuccess, kAXFocusedUIElementAttribute, kAXSecureTextFieldSubrole, kAXSubroleAttribute,
-    AXUIElementCopyAttributeValue, AXUIElementCreateSystemWide, AXUIElementGetTypeID,
-    AXUIElementRef,
+    kAXErrorAttributeUnsupported, kAXErrorNoValue, kAXErrorSuccess, kAXFocusedUIElementAttribute,
+    kAXRoleAttribute, kAXSearchFieldSubrole, kAXSecureTextFieldSubrole, kAXSubroleAttribute,
+    kAXTextAreaRole, AXUIElementCopyAttributeValue, AXUIElementCreateApplication,
+    AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementGetTypeID, AXUIElementRef,
+    AXUIElementSetMessagingTimeout,
 };
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::CFDictionary;
@@ -41,6 +43,66 @@ pub fn frontmost_bundle_id() -> Option<String> {
     let app = workspace.frontmostApplication()?;
     let bundle = app.bundleIdentifier()?;
     Some(bundle.to_string())
+}
+
+/// Pin only a terminal's focused text area for an opt-in spoken key. Never
+/// request the value, selection or title. Limit AX waits on these local
+/// references without changing the app-wide timeout.
+pub(crate) fn terminal_area(pid: i32) -> Option<CFType> {
+    if pid <= 0 || secure_input_active() {
+        return None;
+    }
+    // SAFETY: the application and checked AX element are each +1 and held
+    // throughout the metadata queries. No API here requests permission.
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return None;
+        }
+        let _owned = CFType::wrap_under_create_rule(app.cast());
+        if AXUIElementSetMessagingTimeout(app, 0.025) != kAXErrorSuccess {
+            return None;
+        }
+        let field = copy_ax_element(app, kAXFocusedUIElementAttribute)?;
+        let area = CFType::wrap_under_create_rule(field.cast());
+        let mut owner = 0;
+        if AXUIElementSetMessagingTimeout(field, 0.025) != kAXErrorSuccess
+            || AXUIElementGetPid(field, &mut owner) != kAXErrorSuccess
+            || owner != pid
+        {
+            return None;
+        }
+        let metadata = |key| {
+            let attr = CFString::from_static_string(key);
+            let mut raw = std::ptr::null();
+            let status = AXUIElementCopyAttributeValue(field, attr.as_concrete_TypeRef(), &mut raw);
+            if key == kAXSubroleAttribute
+                && [kAXErrorAttributeUnsupported, kAXErrorNoValue].contains(&status)
+            {
+                return Some(String::new());
+            }
+            if status != kAXErrorSuccess || raw.is_null() {
+                return None;
+            }
+            CFType::wrap_under_create_rule(raw)
+                .downcast_into::<CFString>()
+                .map(|s| s.to_string())
+        };
+        let role = metadata(kAXRoleAttribute)?;
+        let subrole = metadata(kAXSubroleAttribute)?;
+        if !terminal_role(&role, &subrole) {
+            return None;
+        }
+        // A tab or search box can take focus during the metadata reads.
+        let current = copy_ax_element(app, kAXFocusedUIElementAttribute)?;
+        let current = CFType::wrap_under_create_rule(current.cast());
+        (current == area).then_some(area)
+    }
+}
+
+fn terminal_role(role: &str, subrole: &str) -> bool {
+    role == kAXTextAreaRole
+        && ![kAXSecureTextFieldSubrole, kAXSearchFieldSubrole].contains(&subrole)
 }
 
 /// Whether some app has enabled secure keyboard entry (fail-closed guard).
@@ -183,6 +245,16 @@ extern "C" {
 #[cfg(test)]
 mod metadata_tests {
     use super::*;
+
+    #[test]
+    fn spoken_keys_require_a_terminal_text_area() {
+        assert!(terminal_role(kAXTextAreaRole, ""));
+        assert!(!terminal_role(kAXTextAreaRole, kAXSecureTextFieldSubrole));
+        assert!(!terminal_role(kAXTextAreaRole, kAXSearchFieldSubrole));
+        for role in ["AXTextField", "AXGroup", "AXWindow", ""] {
+            assert!(!terminal_role(role, ""));
+        }
+    }
 
     #[test]
     fn secure_subroles_and_unexpected_native_types_are_distinguished() {

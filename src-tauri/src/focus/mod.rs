@@ -31,6 +31,8 @@ pub use windows::{
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::assistant::{activate_assistant, assistant_input_ready, finish_assistant};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::terminal_area;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{activate_assistant, assistant_input_ready, finish_assistant};
 

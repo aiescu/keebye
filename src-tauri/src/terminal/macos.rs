@@ -38,12 +38,19 @@ struct Proc {
     name: String,
 }
 
-pub fn foreground() -> Option<Foreground> {
+pub(crate) fn front_pid() -> Option<i32> {
     let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    if !is_terminal(&app.bundleIdentifier()?.to_string()) {
+    if app.isTerminated() || !is_terminal(&app.bundleIdentifier()?.to_string()) {
         return None;
     }
-    foreground_of(app.processIdentifier())
+    let pid = app.processIdentifier();
+    (pid > 0).then_some(pid)
+}
+
+pub fn foreground() -> Option<Foreground> {
+    let app = front_pid()?;
+    let fg = foreground_of(app)?;
+    (front_pid() == Some(app)).then_some(fg)
 }
 
 /// The foreground process of the terminal app with process id `app`. Split
