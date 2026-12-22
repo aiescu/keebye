@@ -226,24 +226,24 @@ function wireNav(): void {
 
 let micOk = false;
 let axOk = false;
-let micRequested = false;
+let micHint = "";
 let permissionCheckFailed = false;
 let permissionGeneration = 0;
 let permissionReturn: number | undefined;
 
 function renderPermissions(): void {
-  let advanceFocus = false;
+  let advanceFocus = document.activeElement === nextBtn && !(micOk && axOk);
   for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
     const button = $<HTMLButtonElement>(`perm-${name}-btn`);
     if (ok && document.activeElement === button) advanceFocus = true;
-    button.hidden = ok || isWindows();
+    button.hidden = ok || (name === "ax" && isWindows());
     $(`perm-${name}-ok`).hidden = !ok;
   }
   $("perm-help").hidden = isWindows() || axOk;
+  $("perm-windows").hidden = !isWindows() || micOk || permissionCheckFailed;
   if (STEPS[step] !== "permissions") return;
   const hint = permissionCheckFailed ? "Couldn’t check permissions. Keebye will try again automatically."
-    : micRequested && !micOk ? "Allow Keebye in System Settings → Privacy & Security → Microphone."
-    : "";
+    : micHint;
   if ($("ob-note").textContent !== hint) note(hint);
   renderNav();
   if (advanceFocus) {
@@ -259,9 +259,9 @@ async function pollPermissions(): Promise<boolean> {
   try {
     const status = await invoke<PermissionsStatus>("permissions_status");
     if (generation !== permissionGeneration) return true;
-    micOk = status.microphone; axOk = status.accessibility;
+    micOk = status.microphone; axOk = isWindows() || status.accessibility;
     permissionCheckFailed = false;
-    if (micOk) micRequested = false;
+    if (micOk) micHint = "";
   } catch (e) {
     if (generation !== permissionGeneration) return false;
     console.warn("keebye onboarding: permissions check failed", e);
@@ -290,13 +290,16 @@ function wirePermissions(): void {
   mic.addEventListener("click", async () => {
     if (mic.hidden || mic.hasAttribute("aria-busy")) return;
     mic.setAttribute("aria-busy", "true");
-    await quiet("request_microphone", undefined);
-    mic.removeAttribute("aria-busy");
-    if (STEPS[step] !== "permissions") return;
     // macOS may resolve without granting access after an earlier denial.
-    micRequested = true;
+    let hint = isWindows() ? "" : "Allow Keebye in System Settings → Privacy & Security → Microphone.";
+    try { await invoke("request_microphone"); }
+    catch { if (isWindows()) hint = "Search Windows Settings for microphone privacy."; }
+    finally { mic.removeAttribute("aria-busy"); }
+    if (STEPS[step] !== "permissions") return;
+    micHint = hint;
     await pollPermissions();
   });
+  if (isWindows()) return;
   $("perm-ax-btn").addEventListener("click", async () => {
     // Granting Accessibility can restart Keebye: remember where we are first.
     await saveStep(permissionReturn ?? 0);
@@ -1208,7 +1211,9 @@ interface Availability { available: boolean; reason: string }
 
 function accessHint(reason: string): string {
   switch (reason) {
-    case "permissions": return "Check microphone and typing permissions before dictating.";
+    case "permissions": return isWindows() ? "Allow desktop apps to use your microphone in Windows Settings."
+      : "Check microphone and typing permissions before dictating.";
+    case "shortcut": return "Choose another key in the Shortcut step, then try dictating again.";
     case "disabled": return "Dictation is paused. Choose Enable Dictation in the Keebye menu.";
     case "signed_out": return "Sign in from Account on the dashboard to start dictating.";
     case "busy": return "Finish the current dictation first.";
@@ -1221,7 +1226,7 @@ async function checkAvailability(): Promise<Availability> {
   if (typeof live?.available === "boolean") return live;
   const permissions = await quiet<PermissionsStatus | null>("permissions_status", null);
   if (!permissions) return { available: false, reason: "unknown" };
-  const granted = permissions.microphone && permissions.accessibility;
+  const granted = permissions.microphone && (isWindows() || permissions.accessibility);
   return { available: granted, reason: granted ? "ready" : "permissions" };
 }
 async function showSpeechReadiness(entering = false, change?: Availability): Promise<void> {
@@ -1690,6 +1695,9 @@ async function boot(): Promise<void> {
     $("t-permissions").textContent = "Dictate on Windows";
     $("perm-ax").hidden = $("perm-help").hidden = true;
     $("perm-mic-ok").textContent = "On first use";
+    $("perm-mic-btn").textContent = "Open settings";
+    $("perm-mic-btn").setAttribute("aria-label", "Open settings for microphone access");
+    $("perm-mic-btn").setAttribute("aria-describedby", "perm-windows");
   }
   document.querySelectorAll<HTMLElement>(".ob-step h1").forEach(splitWords);
   wireNav();

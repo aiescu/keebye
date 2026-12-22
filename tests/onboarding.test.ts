@@ -1066,10 +1066,10 @@ describe("optional Factory drafts", () => {
 });
 
 describe("platform shortcuts and setup", () => {
-  async function windows(step: number) {
+  async function windows(step: number, microphone = true) {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
     backend.onboarding_step = step;
-    perms = { microphone: true, accessibility: true };
+    perms = { microphone, accessibility: true };
     await boot();
   }
   afterEach(() => vi.restoreAllMocks());
@@ -1082,6 +1082,55 @@ describe("platform shortcuts and setup", () => {
     expect($("#perm-mic-ok").textContent).toMatch(/first use/i);
     expect($("#t-permissions").textContent).not.toContain("Two");
     expect(next().disabled).toBe(false);
+  });
+
+  it("opens settings for blocked Windows microphones and resumes practice on return", async () => {
+    overrides.request_microphone = () => undefined;
+    overrides.effective_model_status = () => ({ status: "ready" });
+    await windows(6, false);
+    const action = $("#perm-mic-btn");
+    expect(visibleStep()).toBe("permissions");
+    expect(next().disabled).toBe(true);
+    expect(action.hidden).toBe(false);
+    expect(action.textContent).toBe("Open settings");
+    expect(action.getAttribute("aria-label")).toMatch(/open settings.*microphone/i);
+    expect($("#perm-windows").hidden).toBe(false);
+    expect($("#perm-windows").textContent).toMatch(/desktop apps/i);
+    action.focus(); action.click(); await settle();
+    expect(calls).toContain("request_microphone");
+    expect($("#ob-note").textContent).not.toContain("System Settings");
+    expect(next().disabled).toBe(true);
+    perms = { microphone: true, accessibility: false };
+    overrides.dictation_availability = () => null;
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect($("#perm-windows").hidden).toBe(true);
+    expect(action.hidden).toBe(true);
+    expect(next().disabled).toBe(false);
+    expect(document.activeElement).toBe(next());
+    await clickNext();
+    expect(visibleStep()).toBe("try");
+    expect($("#try-model").hidden).toBe(true);
+    expect(calls).not.toContain("request_accessibility");
+  });
+
+  it("gives a manual Windows route when opening microphone settings fails", async () => {
+    overrides.request_microphone = () => { throw "Unavailable"; };
+    await windows(0, false);
+    $("#perm-mic-btn").click(); await settle();
+    expect($("#ob-note").textContent).toMatch(/Windows Settings.*microphone/i);
+    expect($("#perm-mic-btn").hidden).toBe(false);
+    expect(next().disabled).toBe(true);
+  });
+
+  it("distinguishes a missing shortcut from a blocked Windows microphone during practice", async () => {
+    overrides.effective_model_status = () => ({ status: "ready" });
+    await windows(6);
+    events["dictation-availability"]({ payload: { available: false, reason: "permissions" } }); await settle();
+    expect($("#try-model").textContent).toMatch(/desktop apps.*microphone/i);
+    expect($("#try-recover").hidden).toBe(false);
+    events["dictation-availability"]({ payload: { available: false, reason: "shortcut" } }); await settle();
+    expect($("#try-model").textContent).toMatch(/shortcut step/i);
+    expect($("#try-recover").hidden).toBe(true);
   });
 
   it("labels the Windows keys and offers a deliberate pair without enabling Factory", async () => {
