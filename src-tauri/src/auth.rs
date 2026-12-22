@@ -387,6 +387,10 @@ impl AuthState {
         self.authorized_epoch(|caps| caps.agent_tools)
     }
 
+    pub(crate) fn translation_epoch(&self) -> Option<u64> {
+        self.authorized_epoch(|caps| caps.canary)
+    }
+
     pub(crate) fn cleanup_epoch(&self) -> Option<u64> {
         self.authorized_epoch(|caps| caps.local_llm)
     }
@@ -2525,17 +2529,21 @@ mod tests {
         assert!(state.install(0, session.clone(), true, |_| Ok(())));
         let first = state.question_epoch().unwrap();
         assert_eq!(state.cleanup_epoch(), Some(first));
+        assert_eq!(state.translation_epoch(), Some(first));
         assert!(state.finish_request(first, Ok(session.clone()), |_| Ok(())));
         assert_eq!(state.question_epoch(), Some(first));
         assert_eq!(state.cleanup_epoch(), Some(first));
+        assert_eq!(state.translation_epoch(), Some(first));
 
         let nonce = state.issue_state_nonce();
         let login = state.begin_login(&nonce).unwrap();
         assert_eq!(state.question_epoch(), None);
         assert_eq!(state.cleanup_epoch(), None);
+        assert_eq!(state.translation_epoch(), None);
         assert!(state.install(login, session.clone(), true, |_| Ok(())));
         let second = state.question_epoch().unwrap();
         assert_eq!(state.cleanup_epoch(), Some(second));
+        assert_eq!(state.translation_epoch(), Some(second));
         assert_ne!(first, second);
 
         let mut free = session;
@@ -2543,6 +2551,7 @@ mod tests {
         assert!(state.finish_request(second, Ok(free), |_| Ok(())));
         assert_eq!(state.question_epoch(), None);
         assert_eq!(state.cleanup_epoch(), None);
+        assert_eq!(state.translation_epoch(), None);
         assert!(state.is_authenticated());
     }
 

@@ -44,6 +44,9 @@ impl Recognition {
 pub(crate) struct CapturePermit {
     pub(crate) account: u64,
     generation: u64,
+    // Set on the final result only. A handoff can outlive the access check
+    // made at the end of inference, even under the same signed-in account.
+    requires_translation: bool,
 }
 
 impl CapturePermit {
@@ -54,6 +57,7 @@ impl CapturePermit {
         let permit = Self {
             account,
             generation,
+            requires_translation: false,
         };
         permit.permitted(&state, Some(account)).then_some(permit)
     }
@@ -72,7 +76,12 @@ impl CapturePermit {
     }
 
     pub(crate) fn active(self, app: &AppHandle) -> bool {
-        let account = app.state::<crate::auth::AuthState>().session_epoch();
+        let auth = app.state::<crate::auth::AuthState>();
+        let account = if self.requires_translation {
+            auth.translation_epoch()
+        } else {
+            auth.session_epoch()
+        };
         app.try_state::<AppState>()
             .is_some_and(|s| self.permitted(&s, account))
     }
@@ -150,23 +159,24 @@ impl Utterance {
     // Only the recognizer knows which model actually ran. A saved Canary
     // preference may have fallen back to Parakeet on a Free account.
     pub fn finish(&self, app: &AppHandle) -> Result<(CapturePermit, Recognition), &'static str> {
-        self.take(self.active(app), || super::capabilities(app).canary)
+        self.take(self.active(app), |permit| permit.active(app))
     }
 
     fn take(
         &self,
         active: bool,
-        can_translate: impl FnOnce() -> bool,
+        can_translate: impl FnOnce(CapturePermit) -> bool,
     ) -> Result<(CapturePermit, Recognition), &'static str> {
         self.clear_terminal();
-        let (true, Some(permit), Some(result)) =
+        let (true, Some(mut permit), Some(result)) =
             (active, self.permit.take(), self.recognition.take())
         else {
             return Err(CHANGED);
         };
         // Pro can expire during inference without changing the account epoch.
         // Consume a blocked result before any history, paste or assistant handoff.
-        if result.translated && !can_translate() {
+        permit.requires_translation = result.translated;
+        if result.translated && !can_translate(permit) {
             return Err(TRANSLATION_PAUSED);
         }
         Ok((permit, result))
@@ -190,7 +200,7 @@ mod tests {
         u.begin(Some(permit(12)));
         assert!(u.take_command().is_none());
         u.command.set(Some(terminal::CommandGuard::unverified()));
-        assert!(u.take(false, || true).is_err());
+        assert!(u.take(false, |_| true).is_err());
         assert!(u.take_command().is_none());
     }
 
@@ -198,6 +208,7 @@ mod tests {
         CapturePermit {
             account,
             generation: 1,
+            requires_translation: false,
         }
     }
 
@@ -223,13 +234,13 @@ mod tests {
                         .get()
                         .unwrap()
                         .matches(now, generation, enabled, gate),
-                    || true,
+                    |_| true,
                 )
                 .is_err());
-            assert!(u.take(true, || true).is_err());
+            assert!(u.take(true, |_| true).is_err());
         }
         u.begin(None);
-        assert!(u.take(true, || true).is_err());
+        assert!(u.take(true, |_| true).is_err());
     }
 
     #[test]
@@ -251,9 +262,9 @@ mod tests {
             u.heard(result);
             // An account refresh can keep the same identity and Free dictation gate.
             let active = capture.matches(Some(11), 1, true, true);
-            assert_eq!(u.take(active, || false).err(), Some(TRANSLATION_PAUSED));
+            assert_eq!(u.take(active, |_| false).err(), Some(TRANSLATION_PAUSED));
             // Restoring access later cannot make the old recording usable.
-            assert_eq!(u.take(active, || true).err(), Some(CHANGED));
+            assert_eq!(u.take(active, |_| true).err(), Some(CHANGED));
         }
     }
 
@@ -269,14 +280,15 @@ mod tests {
         let effective = super::super::effective_engine(&s.stt_engine, false);
         u.heard(Recognition::from_engine(effective, &s));
         let (id, used) = u
-            .take(true, || panic!("ordinary dictation needs no plan check"))
+            .take(true, |_| panic!("ordinary dictation needs no plan check"))
             .unwrap();
         assert_eq!(id.account, 71);
+        assert!(!id.requires_translation);
         assert_eq!(
             (used.engine, used.language.as_str(), used.translated),
             ("parakeet_int8", "auto", false)
         );
-        assert!(u.take(true, || true).is_err());
+        assert!(u.take(true, |_| true).is_err());
         for (engine, name) in [
             (SttEngineKind::Canary, "canary"),
             (SttEngineKind::CanaryDec2026, "canary_202612"),
@@ -289,7 +301,10 @@ mod tests {
             let mut final_pass = Recognition::from_engine(engine, &s);
             final_pass.translated = true;
             u.heard(final_pass);
-            let (_, used) = u.take(true, || true).unwrap();
+            let (output, used) = u.take(true, |p| p.requires_translation).unwrap();
+            assert!(output.requires_translation);
+            assert!(output.matches(Some(71), 1, true, true));
+            assert!(!output.matches(None, 1, true, true));
             assert_eq!(
                 (used.engine, used.language.as_str(), used.translated),
                 (name, "ro", true)
@@ -306,6 +321,6 @@ mod tests {
             &Settings::default(),
         ));
         u.begin(Some(permit(2)));
-        assert!(u.take(true, || true).is_err());
+        assert!(u.take(true, |_| true).is_err());
     }
 }
