@@ -112,3 +112,38 @@ it("can recover with the keyboard if the native path is unavailable at first", a
   expect(document.activeElement).toBe(copy("claude"));
   expect(code("claude").textContent).toContain(devPath);
 });
+
+it("announces which command was copied without speaking the install path", async () => {
+  showDeveloper(); await settle();
+  copy("claude").focus();
+  copy("claude").click(); await settle();
+  expect(document.activeElement).toBe(copy("claude"));
+  const status = document.querySelector('#mcp-copy-status[role="status"]')!;
+  expect(status.textContent).toMatch(/Copied Claude Code/);
+  expect(status.textContent).not.toContain(devPath);
+});
+
+it("selects just the command for manual copying when clipboard access fails", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+  path = () => "C:\\Program Files\\Keebye\\keebye.exe";
+  clipboard.mockRejectedValueOnce("denied");
+  showDeveloper(); await settle();
+  copy("codex").focus();
+  copy("codex").click(); await settle();
+  expect(window.getSelection()?.toString()).toBe(code("codex").textContent);
+  expect(document.getElementById("mcp-copy-status")?.textContent).toMatch(/Codex.*Ctrl\+C/);
+  expect(copy("codex").textContent).toBe("Press Ctrl+C");
+});
+
+it("leaves a new selection alone if the copy failure was delayed", async () => {
+  let fail!: (reason: unknown) => void;
+  clipboard.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  showDeveloper(); await settle();
+  copy("claude").focus();
+  copy("claude").click();
+  copy("codex").focus();
+  window.getSelection()!.selectAllChildren(code("codex"));
+  fail("unavailable"); await settle();
+  expect(window.getSelection()?.toString()).toBe(code("codex").textContent);
+  expect(document.activeElement).toBe(copy("codex"));
+});

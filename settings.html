@@ -323,6 +323,7 @@
                   <p class="hint">Keebye’s local MCP server lets your agent ask a question with <code>ask_user_by_voice</code>.</p>
                   <p class="hint" id="mcp-guide" role="status">Finding this copy of Keebye…</p>
                   <button type="button" class="quiet" id="mcp-retry" hidden>Try again</button>
+                  <span class="visually-hidden" id="mcp-copy-status" role="status" aria-atomic="true"></span>
                   <div class="command"><span class="command-label">Claude Code</span><code id="mcp-command-claude" style="white-space: pre-wrap"></code><button type="button" class="quiet copy-button" data-copy="mcp-command-claude" aria-label="Copy Claude Code setup command" disabled>Copy</button></div>
                   <div class="command"><span class="command-label">Codex</span><code id="mcp-command-codex" style="white-space: pre-wrap"></code><button type="button" class="quiet copy-button" data-copy="mcp-command-codex" aria-label="Copy Codex setup command" disabled>Copy</button></div>
                   <p class="hint">Codex stops a tool call after 60 seconds by default. Set <code>tool_timeout_sec = 620</code> for <code>[mcp_servers.keebye]</code> in <code>~/.codex/config.toml</code> so you have time to answer.</p>

@@ -9,7 +9,7 @@
 // backend does not report at all (an older build) leaves the row unlocked.
 
 import { invoke } from "@tauri-apps/api/core";
-import { confirmCopied, copyText } from "./copy";
+import { confirmCopied, copyShortcut, copyText } from "./copy";
 import { isWindows } from "./custom-hotkey";
 import { agentName, supportedTargets } from "./targets";
 
@@ -155,11 +155,23 @@ export function createIntegrations(openPricing: () => void) {
       button.addEventListener("click", openPricing);
     }
     document.getElementById("mcp-retry")?.addEventListener("click", () => void loadCommands());
+    let copyRequest = 0;
+    const feedback = document.getElementById("mcp-copy-status")!;
     for (const button of document.querySelectorAll<HTMLButtonElement>("#int-developer [data-copy]")) {
       button.addEventListener("click", async () => {
         if (commandState !== "ready") return;
-        const text = document.getElementById(button.dataset.copy!)?.textContent ?? "";
-        confirmCopied(button, await copyText(text));
+        const code = document.getElementById(button.dataset.copy!)!;
+        const request = ++copyRequest;
+        const focus = document.activeElement;
+        feedback.textContent = "";
+        const copied = await copyText(code.textContent!);
+        if (request !== copyRequest || !button.isConnected || button.closest("[hidden]")) return;
+        const name = button.closest(".command")!.querySelector(".command-label")!.textContent;
+        // A permission prompt can finish after the user has moved on.
+        if (!copied && focus !== document.activeElement) return;
+        if (!copied) window.getSelection()?.selectAllChildren(code);
+        confirmCopied(button, copied);
+        feedback.textContent = copied ? `Copied ${name} setup command.` : `${name} command selected. Press ${copyShortcut()} to copy.`;
       });
     }
     for (const toggle of document.querySelectorAll<HTMLInputElement>(".int-row input.switch")) {
