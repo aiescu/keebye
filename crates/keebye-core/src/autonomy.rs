@@ -90,7 +90,7 @@ pub enum Act {
 }
 
 /// What Keebye tells the agent when its limit has reset.
-const CONTINUE: &str = "Continue exactly where you left off. Do not redo finished steps.";
+pub const CONTINUE: &str = "Continue exactly where you left off. Do not redo finished steps.";
 const ESCAPE: &str = "\x1b";
 const MOST_REPEATS: u32 = 50;
 

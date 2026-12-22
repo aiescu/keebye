@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop};
+use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop, CONTINUE};
 use keebye_core::screen::Screen;
 use keebye_core::task_limit::stays_awake;
 use portable_pty::PtySize;
@@ -458,7 +458,10 @@ impl Live {
             .program()
             .is_ok_and(|program| program.write_and_return(pasted).is_ok());
         if sent {
-            state.prompt = Some(prompt);
+            // "Continue now" is nothing another agent could go on with.
+            if prompt != CONTINUE {
+                state.prompt = Some(prompt);
+            }
             state.typing.sent();
         }
         sent

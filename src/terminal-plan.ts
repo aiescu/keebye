@@ -6,8 +6,8 @@ import { hover, make, popover, textButton, write } from "./terminal-dom";
 import type { Pane } from "./terminal-pane";
 import { AGENTS, clock, logWords, placeName, planWords, stopWords, type Agent, type Plan, type Terminal } from "./terminal-state";
 
-/** What the app tells an agent after its limit has reset. "Continue now" sends the same. */
-export const CONTINUE = "Continue the task from exactly where you left off. Do not redo finished steps.";
+/** What the app tells an agent after its limit has reset (autonomy.rs). "Continue now" sends the same, and the app knows it by these words. */
+export const CONTINUE = "Continue exactly where you left off. Do not redo finished steps.";
 export const MOST_REPEATS = 50;
 const REPEATS = 3;
 

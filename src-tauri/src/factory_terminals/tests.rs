@@ -1,7 +1,7 @@
 //! The list of terminals with real programs in it: small shell scripts that
 //! stand in for shells and agents.
 use super::*;
-use keebye_core::autonomy::Repeat;
+use keebye_core::autonomy::{Repeat, CONTINUE};
 use portable_pty::CommandBuilder;
 use std::sync::Condvar;
 use std::time::Duration;
@@ -329,6 +329,21 @@ fn a_prompt_goes_to_every_terminal_that_can_take_it() {
     desk.live(&typing).input("\r".into()).unwrap();
     assert_eq!(desk.terminals.send(&ids[2..3], "now").sent.len(), 1);
     desk.until_text(&typing, "half^Mnow^M");
+}
+
+#[test]
+fn continue_now_keeps_the_prompt_for_a_hand_over() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Codex, INPUT_LINE, None).unwrap();
+    desk.until_text(&id, LINE_READY);
+    assert!(desk.live(&id).say("Fix the parser"));
+    desk.until_text(&id, "sent:Fix the parser.");
+    assert!(desk.live(&id).say(CONTINUE));
+    desk.until_text(&id, "sent:Continue");
+    assert_eq!(desk.view(&id).prompt.as_deref(), Some("Fix the parser"));
+    // The page sends the same words.
+    let page = include_str!("../../../src/terminal-plan.ts");
+    assert!(page.contains(&format!("CONTINUE = \"{CONTINUE}\"")));
 }
 
 #[test]
