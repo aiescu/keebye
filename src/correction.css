@@ -27,7 +27,7 @@
 #translation-copy + #correction-note { margin: 8px 0 0; }
 #translation-copy ~ #correction-message { min-height: 1.5em; margin: 4px 0 12px; }
 .correction-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.correction-actions button { padding: 7px 12px; font-size: 13px; }
+.correction-actions button { padding: 7px 12px; font-size: 13px; border-radius: 999px; }
 #cancel-correction { margin-right: auto; }
 @media (max-width: 430px) {
   .correction-fields { grid-template-columns: 1fr; }
