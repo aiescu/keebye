@@ -349,6 +349,29 @@ struct AppRecorder {
     opened_at: Option<Instant>,
 }
 
+/// The synchronous recorder lives on the dedicated keebye-session OS thread.
+/// The injected read can enter the async runtime only from outside it. Read
+/// fresh grants on every press, even if the availability watcher says ready.
+#[cfg(any(target_os = "macos", test))]
+fn check_mac_capture_grants(
+    gate: &MicGate,
+    read: impl FnOnce() -> PermissionsStatus,
+) -> anyhow::Result<()> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        gate.suspend();
+        anyhow::bail!("Couldn’t check microphone access. Try again.");
+    }
+    let grants = read();
+    if grants.all_granted() {
+        return Ok(());
+    }
+    gate.suspend();
+    if !grants.accessibility {
+        anyhow::bail!("Accessibility permission was revoked — reopen System Settings");
+    }
+    anyhow::bail!("Allow microphone access for Keebye in System Settings.");
+}
+
 impl AppRecorder {
     fn prepare_ring(&self) {
         self.ring
@@ -376,9 +399,14 @@ impl AppRecorder {
                 "Dictation is disabled or signed out"
             );
         }
-        // Runtime guard: the tap may still be installed from a prior grant, but
-        // Accessibility can be revoked mid-session. If it is gone, injection
-        // would silently fail later — surface it now and don't start capturing.
+        // The tap may outlive either grant. Read the same non-prompting
+        // AVFoundation and Accessibility status as onboarding before opening
+        // a device, asking a warm stream to resume, or reading terminal context.
+        #[cfg(target_os = "macos")]
+        check_mac_capture_grants(&self.gate, || {
+            tauri::async_runtime::block_on(permissions_status())
+        })?;
+        #[cfg(not(target_os = "macos"))]
         anyhow::ensure!(
             ax_trusted(),
             "Accessibility permission was revoked — reopen System Settings"
@@ -3178,6 +3206,52 @@ fn try_spawn_tap(
 mod premerge_state_tests {
     use super::*;
     use crate::entitlements::Capabilities;
+
+    #[test]
+    fn mac_presses_recheck_grants_and_leave_an_approved_gate_armed() {
+        let gate = MicGate::new();
+        let mut reads = 0;
+        for (microphone, accessibility) in [
+            (false, true),
+            (true, true),
+            (true, false),
+            (false, false),
+            (true, true),
+        ] {
+            gate.begin();
+            let result = check_mac_capture_grants(&gate, || {
+                reads += 1;
+                PermissionsStatus {
+                    microphone,
+                    accessibility,
+                }
+            });
+            let allowed = microphone && accessibility;
+            assert_eq!(result.is_ok(), allowed);
+            assert_eq!(gate.is_suspended(), !allowed);
+            assert_eq!(gate.is_armed(), allowed);
+            assert!(!gate.is_open());
+            if let Err(error) = result {
+                assert!(error.to_string().contains(if accessibility {
+                    "microphone"
+                } else {
+                    "Accessibility"
+                }));
+            }
+        }
+        assert_eq!(reads, 5);
+    }
+
+    #[test]
+    fn mac_grant_read_never_enters_a_nested_runtime() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let gate = MicGate::new();
+        assert!(check_mac_capture_grants(&gate, || panic!("unexpected grant read")).is_err());
+        assert!(gate.is_suspended());
+    }
 
     #[test]
     fn queued_cleanup_requires_the_original_login_and_settings() {
