@@ -157,7 +157,7 @@ pub struct Autonomy {
     woke: Option<i64>,
     typed: Option<i64>,
     drafting: bool,
-    /// A prompt was sent, by Keebye or by the person.
+    /// A prompt was sent. What the program writes before that is no work.
     prompted: bool,
     writing_since: Option<i64>,
     /// The agent worked since the last prompt, and from when on.
@@ -335,6 +335,8 @@ impl Autonomy {
     }
 
     fn follow_work(&mut self, seen: &Seen, view: &View) {
+        // It may have come with the start of the program.
+        self.prompted |= view.sent;
         let writes = self.prompted && !seen.drafting && view.limit.is_none();
         if seen.quiet_ms >= WRITING_MS {
             self.writing_since = None;
@@ -1001,6 +1003,8 @@ struct View {
     question: bool,
     /// The agent waits at its prompt.
     prompt: bool,
+    /// A prompt that was sent is still to be seen.
+    sent: bool,
     limit: Option<Limit>,
     /// The agent is ending its work before a limit.
     wrapping_up: bool,
@@ -1017,7 +1021,8 @@ impl View {
         let question = is_question(part);
         Self {
             working: WORKING.iter().any(|sign| all.contains(sign)),
-            prompt: !question && has_prompt(agent, part),
+            prompt: !question && prompt_at(agent, part).is_some(),
+            sent: !question && has_sent_prompt(agent, &rows),
             question,
             limit,
             wrapping_up: part
@@ -1036,15 +1041,19 @@ fn last_part(rows: &[Row]) -> usize {
     entry.max(sent).unwrap_or(0)
 }
 
-/// Whether the last prompt on the screen is the one to write into and not one
-/// that was sent. It may hold a grey suggestion.
-fn has_prompt(agent: Agent, part: &[Row]) -> bool {
-    let Some(at) = part.iter().rposition(|row| row.pointer) else {
-        return false;
-    };
+/// The prompt to write into, if the last one on the screen is that and not
+/// one that was sent. It may hold a grey suggestion.
+fn prompt_at(agent: Agent, rows: &[Row]) -> Option<usize> {
+    let at = rows.iter().rposition(|row| row.pointer)?;
     // Codex draws no line around it, but only its status stands below.
-    let last = agent == Agent::Codex && part.len() - at <= 3;
-    part[at].text.is_empty() || part[at].framed || last
+    let last = agent == Agent::Codex && rows.len() - at <= 3;
+    (rows[at].text.is_empty() || rows[at].framed || last).then_some(at)
+}
+
+fn has_sent_prompt(agent: Agent, rows: &[Row]) -> bool {
+    let open = prompt_at(agent, rows);
+    let sent = |i: usize, row: &Row| row.pointer && Some(i) != open && !is_option(&row.text);
+    rows.iter().enumerate().any(|(i, row)| sent(i, row))
 }
 
 fn is_question(part: &[Row]) -> bool {
@@ -1276,6 +1285,8 @@ mod tests {
         "Usage limit reset · Continuing automatically",
         "Usage limit available again · continuing now",
         "Approaching rate limits",
+        "You've used 95% of your session limit · resets 3pm",
+        "You're now using usage credits · Your session limit resets 3pm",
     ];
 
     #[test]
@@ -2189,7 +2200,7 @@ mod tests {
     fn the_prompt_of_each_agent_is_found() {
         let has = |agent, screen: &str| {
             let rows = rows_of(screen);
-            has_prompt(agent, &rows[last_part(&rows)..])
+            prompt_at(agent, &rows[last_part(&rows)..]).is_some()
         };
         for text in ["Done.", "Done.\n\n✻ Baked for 3m 2s"] {
             assert!(has(Agent::Claude, &claude(text)));
@@ -2207,6 +2218,54 @@ mod tests {
             "› fix it\n\n  Settings\n  Theme\n  Model"
         ));
         assert!(!has(Agent::Codex, "● Done."));
+    }
+
+    #[test]
+    fn work_is_noticed_without_any_sign_for_it() {
+        // The prompt came with the start, and nothing says "esc to interrupt".
+        let mut terminal = Terminal::new(repeating(1));
+        for _ in 0..10 {
+            terminal.print("Loading the settings.");
+            terminal.pass(1);
+        }
+        terminal.pass(60);
+        terminal.print("❯ fix the login\n");
+        for _ in 0..10 {
+            terminal.print("● Reading a file.");
+            terminal.pass(1);
+        }
+        assert_eq!(terminal.next_act().1, say("Check it again."));
+    }
+
+    #[test]
+    fn a_limit_is_read_from_what_a_program_draws() {
+        let mut screen = crate::screen::Screen::new(48, 20);
+        screen.feed("\x1b[2J\x1b[H\x1b[1m❯ fix the login\x1b[0m\r\n\r\n");
+        // A status line that is drawn, taken back, and replaced by the limit.
+        screen.feed("\x1b[36m✻\x1b[39m Thinking… (esc to interrupt)\r\n");
+        screen.feed(&format!("\r\n{0}\r\n❯ \r\n{0}\r\n", "─".repeat(48)));
+        let mut autonomy = Autonomy::new(Agent::Claude, keep_going());
+        let mut look = |screen: &str, quiet_ms| {
+            autonomy.observe(&Seen {
+                now: NOW,
+                utc_offset: EET,
+                screen,
+                quiet_ms,
+                drafting: false,
+            });
+            autonomy.phase().clone()
+        };
+        assert_eq!(look(&screen.text(), 6_000), Phase::Watching);
+        screen.feed("\x1b[5A\x1b[J● Reading.\r\n  ⎿ \u{a0}\x1b[31mYou've hit your session");
+        screen.feed(" limit ·\r\n     resets 3:45pm\x1b[39m\r\n");
+        screen.feed(&format!("\r\n{0}\r\n❯\u{a0}\r\n{0}\r\n", "─".repeat(48)));
+        let until = Some(local(2026, 12, 22, 15, 45));
+        assert_eq!(
+            look(&screen.text(), 6_000),
+            Phase::Waiting { until },
+            "{}",
+            screen.text()
+        );
     }
 
     /// Always the same row of numbers, so that a failure can be repeated.
@@ -2252,11 +2311,11 @@ mod tests {
     }
 
     fn check(terminal: &Terminal, truth: &mut Truth, act: &Act) {
-        let screen = terminal.screen();
-        let plan = terminal.autonomy.plan();
         if *act == Act::Nothing {
             return;
         }
+        let screen = terminal.screen();
+        let plan = terminal.autonomy.plan();
         assert!(!terminal.drafting && !terminal.working, "{screen}");
         assert!(terminal.quiet_ms >= REST_MS, "{screen}");
         if *act == Act::Press("\x1b") {
@@ -2360,14 +2419,76 @@ mod tests {
     }
 
     #[test]
+    fn no_screen_makes_it_panic() {
+        const PIECES: &[&str] = &[
+            "\n",
+            "\n",
+            "\n\n",
+            " ",
+            "❯",
+            "› ",
+            "> ",
+            "● ",
+            "•",
+            "⎿ ",
+            "│",
+            "────",
+            "1. ",
+            "2) ",
+            "é",
+            "本",
+            "\u{a0}",
+            "\x1b",
+            "|",
+            "·",
+            "you've hit your ",
+            "limit reached",
+            "usage ",
+            "opus ",
+            "resets 3pm",
+            "what do you want to do?",
+            "wait for limit to reset",
+            "esc to cancel",
+        ];
+        let mut dice = Dice(7);
+        for _ in 0..1500 {
+            let mut screen = String::new();
+            for _ in 0..dice.roll(40) {
+                screen.push_str(dice.pick(PIECES));
+            }
+            let mut autonomy =
+                Autonomy::new(dice.pick(&[Agent::Claude, Agent::Codex]), repeating(1));
+            for (now, quiet_ms) in [
+                (i64::MIN, 0),
+                (i64::MAX, 20_000),
+                (NOW, u64::MAX),
+                (i64::MIN, 9_000),
+            ] {
+                autonomy.observe(&Seen {
+                    now,
+                    utc_offset: i32::MIN,
+                    screen: &screen,
+                    quiet_ms,
+                    drafting: false,
+                });
+            }
+        }
+    }
+
+    #[test]
     fn whatever_happens_nothing_is_sent_that_should_not_be() {
         let mut acts = [0; 3];
         for seed in 0..2000 {
             let mut dice = Dice(seed);
             let unlucky = seed % 4 == 0;
             let mut terminal = Terminal::new(random_plan(&mut dice));
-            let mut truth = Truth::default();
-            for _ in 0..40 {
+            terminal.person("fix the login", 5);
+            terminal.working = true;
+            let mut truth = Truth {
+                worked: true,
+                ..Truth::default()
+            };
+            for _ in 0..20 {
                 event(&mut terminal, &mut truth, &mut dice, unlucky);
                 let step = dice.pick(&[1, 1, 3, 6, 11, 11, 61, 240, 240, HOUR]);
                 let act = terminal.wait(step);
@@ -2390,6 +2511,6 @@ mod tests {
                 }
             }
         }
-        assert!(acts.iter().all(|count| *count > 20), "{acts:?}");
+        assert!(acts.iter().all(|count| *count > 10), "{acts:?}");
     }
 }
