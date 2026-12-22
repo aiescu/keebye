@@ -10,7 +10,7 @@
 // `onboarding_step` (and mirrored locally) because granting Accessibility can
 // restart the app; on load the wizard resumes where the user left off.
 
-import { conflictingKeys, draftGesture, quickPair, isDestination } from "./factory-route";
+import { altGrHint, conflictingKeys, draftGesture, isDestination, quickPair, reservedForAltGr } from "./factory-route";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -256,6 +256,9 @@ function returnLabel(target?: number): string {
 }
 
 function renderPermissions(): void {
+  // Don't advertise an unavailable service or refresh the account just for
+  // this step. If cloud was selected previously, explain the transfer here.
+  $("perm-cloud").hidden = current?.stt_engine !== "cloud";
   let advanceFocus = document.activeElement === nextBtn && !(micOk && axOk);
   for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
     const button = $<HTMLButtonElement>(`perm-${name}-btn`);
@@ -612,6 +615,8 @@ function renderDrafts(settings: ReturnType<typeof hotkeyOf>): void {
   hint.dataset.tone = !usable || altGr ? "warn" : "";
   if (settings.hotkey === "Custom") {
     hint.textContent = "Pick a single key to add a second shortcut for Factory drafts.";
+  } else if (reservedForAltGr(settings)) {
+    hint.textContent = altGrHint;
   } else if (altGr) {
     hint.textContent = "Right Alt can interfere with typing on AltGr keyboards. Try Right Ctrl instead.";
   } else if (conflict) {
@@ -1898,7 +1903,7 @@ async function boot(): Promise<void> {
     $("perm-mic-ok").textContent = "On first use";
     $("perm-mic-btn").textContent = "Open settings";
     $("perm-mic-btn").setAttribute("aria-label", "Open settings for microphone access");
-    $("perm-mic-btn").setAttribute("aria-describedby", "perm-windows");
+    $("perm-mic-btn").setAttribute("aria-describedby", "perm-mic-info perm-windows");
   }
   document.querySelectorAll<HTMLElement>(".ob-step h1").forEach(splitWords);
   wireNav();

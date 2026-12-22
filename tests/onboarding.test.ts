@@ -96,6 +96,11 @@ describe("step navigation", () => {
     expect(visibleStep()).toBe("permissions");
     expect(document.querySelectorAll("#ob-dots li")).toHaveLength(8);
     expect($("#ob-dots li:nth-child(1)").getAttribute("aria-current")).toBe("step");
+    expect($("#perm-cloud").hidden).toBe(true);
+    expect($("#perm-mic-btn").getAttribute("aria-describedby")).toBe("perm-mic-info");
+    expect($("#perm-mic-info").textContent).toContain("before you press the key");
+    expect($("#perm-ax-btn").getAttribute("aria-describedby")).toBe("perm-ax-info");
+    expect($("#perm-ax-info").textContent).toMatch(/type where your cursor is/);
     expect($("#ob-back").hidden).toBe(true);
   });
 
@@ -1054,7 +1059,8 @@ describe("optional Factory drafts", () => {
     await boot();
     expect($("#done-draft").textContent).toMatch(/ChatGPT.*Right Shift.*tap Right Ctrl.*Tap Right Ctrl again/);
     for (const change of [{ factory_target: false }, { use_cases: [] }, { hotkey: "Custom" },
-      { factory_destination: undefined }, { factory_modifier: "Control" }]) {
+      { factory_destination: undefined }, { factory_modifier: "Control" }, { factory_modifier: "RightOption" },
+      { hotkey: "RightOption", factory_modifier: "Control" }]) {
       const saved = structuredClone(backend);
       Object.assign(backend, change);
       events["settings-changed"]({ payload: null }); await settle();
@@ -1182,6 +1188,8 @@ describe("platform shortcuts and setup", () => {
     expect(action.hidden).toBe(false);
     expect(action.textContent).toBe("Open settings");
     expect(action.getAttribute("aria-label")).toMatch(/open settings.*microphone/i);
+    expect(action.getAttribute("aria-describedby")).toBe("perm-mic-info perm-windows");
+    expect($("#perm-mic-info").textContent).toContain("half a second");
     expect($("#perm-windows").hidden).toBe(false);
     expect($("#perm-windows").textContent).toMatch(/desktop apps/i);
     action.focus(); action.click(); await settle();
@@ -1227,8 +1235,23 @@ describe("platform shortcuts and setup", () => {
     expect(writes).toHaveLength(0);
   });
 
+  it.each([["Fn", "RightOption"], ["RightOption", "Control"]])("explains a saved Windows AltGr conflict for %s and %s", async (hotkey, factory_modifier) => {
+    Object.assign(backend, { hotkey, factory_modifier, factory_target: true, factory_destination: "claude" });
+    await windows(3);
+    expect($("#hk-draft-status").textContent).toContain("Choose keys");
+    expect($("#hk-factory").textContent).toMatch(/AltGr/);
+    expect($("#hk-quick").textContent).toMatch(/Right Shift.*Right Ctrl/);
+    expect($("#hk-quick").hidden).toBe(false);
+    expect(writes).toHaveLength(0);
+    $("#hk-quick").click(); await settle();
+    expect($("#hk-draft-status").textContent).toMatch(/Claude.*Right Shift.*Right Ctrl/);
+    expect($("#hk-factory").textContent).not.toContain("AltGr");
+  });
+
   it("labels the Windows keys and offers a deliberate pair without enabling Factory", async () => {
     await windows(3);
+    expect($(".ob-mode").getAttribute("aria-describedby")).toBe("hk-mode-hint");
+    expect($("#hk-mode-hint").textContent).toMatch(/quick tap.*recording.*Hold.*Tap again.*Escape.*cancel/i);
     expect($("#hk-chips").textContent).toContain("Right Ctrl");
     expect($("#hk-chips").textContent).toContain("Right Win");
     expect($("#hk-chips").textContent).not.toMatch(/⌘|⌥|Globe/);
@@ -2388,7 +2411,8 @@ describe("setup and downloads", () => {
     overrides.auth_get_state = () => ({ authenticated: true, capabilities: { cloudStt: true } });
     overrides.effective_model_status = () => ({ model: "cloud", status: "ready" });
     await boot();
-    expect($('[data-step="permissions"] .ob-lede').textContent).toContain("unless you choose cloud dictation");
+    expect($("#perm-cloud").hidden).toBe(false);
+    expect($("#perm-cloud").textContent).toContain("sends audio online");
     expect($("#setup-where").hidden).toBe(false);
     expect($("#setup-dictation-label").textContent).toContain("Keebye's servers and a speech provider");
     await clickNext(); await clickNext();
