@@ -146,6 +146,28 @@ pub(super) fn shows(agent: Agent, screen: &str, prompt: &str) -> bool {
             let pasted = text.to_lowercase().starts_with("[pasted");
             pasted || text.starts_with(start.trim_end())
         })
+        || holds(agent, screen, prompt)
+}
+
+/// Whether the last input line shows nothing but `prompt`. A list in there
+/// looks like a menu, so every row counts, and every option further down.
+pub(super) fn holds(agent: Agent, screen: &str, prompt: &str) -> bool {
+    let rows = split(screen);
+    let Some(at) = last_pointer(agent, &rows) else {
+        return false;
+    };
+    let whole = |text: &str| text.split_whitespace().collect::<String>();
+    let (prompt, first) = (whole(prompt), after_pointer(rows[at]).unwrap_or_default());
+    let below = &rows[at + 1..];
+    let ends = |row: &&str| content(row).is_empty() || is_line(row);
+    let (text, rest) = below.split_at(below.iter().position(ends).unwrap_or(below.len()));
+    let options = rest.iter().filter(|row| is_option(content(row)));
+    !first.is_empty()
+        && prompt.starts_with(&whole(first))
+        && text
+            .iter()
+            .chain(options)
+            .all(|row| prompt.contains(&whole(content(row))))
 }
 
 fn split(screen: &str) -> Vec<&str> {

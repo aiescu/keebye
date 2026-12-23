@@ -20,7 +20,7 @@ use portable_pty::PtySize;
 
 use super::clock::{Clock, Moment};
 use super::first_prompt::{End, FirstPrompt, Give, Look};
-use super::input_line::{first_row, has_line, line, Line};
+use super::input_line::{first_row, has_line, holds, line, Line};
 use super::keys::{self, Typing};
 use super::launch::Ready;
 use super::pty::{Message, Pty, Watch, ENDED};
@@ -806,13 +806,19 @@ impl State {
         *look.phase() == Phase::NeedsYou
     }
 
+    /// The same, while `text` may stand in the input line. A list looks like a
+    /// menu there.
+    fn asks_beside(&self, text: &str, agent: Agent, now: &Moment) -> bool {
+        self.asks(agent, now) && !holds(agent, &self.screen.text(), text)
+    }
+
     /// Gives a waiting first prompt to a program that is ready for it.
     fn give_prompt(&mut self, live: &Arc<Live>, now: &Moment) {
-        if self.first.is_none() || self.sending.is_some() {
-            return;
-        }
         let agent = live.about.agent;
-        let asks = self.asks(agent, now);
+        let asks = match &self.first {
+            Some(first) if self.sending.is_none() => self.asks_beside(&first.text, agent, now),
+            _ => return,
+        };
         let Some(first) = &mut self.first else {
             return;
         };

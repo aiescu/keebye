@@ -1078,6 +1078,63 @@ fn the_account_is_asked_again_between_a_prompt_and_its_return() {
     }
 }
 
+/// Draws like Codex without lines, and a menu as soon as the file `$MENU` is there.
+const ASKING: &str = r#"stty raw -echo; exec perl -e '$|=1;
+sub line { print "\e[?2004h\e[2J\e[H› " . join("\r\n  ", split(/\r/, $text)) . "\r\n\r\n  ? for shortcuts" }
+line();
+while (1) {
+    $in = ""; vec($in, 0, 1) = 1;
+    if (!select($in, undef, undef, 0.02)) {
+        next if $asks || !-e $ENV{MENU};
+        $asks = 1;
+        print "\e[2J\e[H  Run npm test?\r\n\r\n› 1. Yes, proceed\r\n  2. No\r\n\r\n  enter confirm · esc skip";
+        next;
+    }
+    sysread(STDIN, $key, 4096) or last;
+    if ($asks) { print "PRESSED" if $key =~ /\r/; next }
+    $key =~ s/\e\[20[01]~//g;
+    $sent = $key =~ s/\r$//;
+    $text .= $key;
+    line();
+    if ($sent) { print "\e[9;1HSENT[" . join("|", split(/\r/, $text)) . "]"; $text = "" }
+}'"#;
+
+impl Notes {
+    fn until_told(&self, needle: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        let told = || {
+            self.told
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|one| one.2.contains(needle))
+        };
+        while !told() {
+            assert!(Instant::now() < deadline, "no {needle}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn a_prompt_that_is_a_list_is_no_question() {
+    const LIST: &str = "1. Fix the parser\n2. Fix the tests";
+    let sent = "SENT[1. Fix the parser|2. Fix the tests]";
+    let desk = Desk::new();
+    let id = desk.open(Agent::Codex, ASKING, None).unwrap();
+    desk.until_text(&id, "for shortcuts");
+    let notes = Arc::downgrade(&desk.notes);
+    desk.login.when_writing(1, move || {
+        notes.upgrade().unwrap().until_told("2. Fix the tests");
+    });
+    assert!(desk.live(&id).say(LIST, Some(&ana())));
+    desk.until_text(&id, sent);
+
+    let id = desk.open(Agent::Codex, ASKING, Some(LIST)).unwrap();
+    desk.until_text(&id, "for shortcuts");
+    desk.look_until("prompt", &id, |desk| desk.text(&id).contains(sent));
+}
+
 #[test]
 fn autonomous_mode_types_nothing_for_another_account() {
     for at_limit in [true, false] {
