@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use keebye_core::account::{account_plan, read_billing, AccountPlan, Billing, Facts};
+use keebye_core::account::{account_plan, read_billing, refusal, AccountPlan, Billing, Facts};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Url};
 
@@ -497,6 +497,11 @@ impl AuthState {
     fn dto(&self) -> AuthStateDto {
         let generation = lock(&self.generation);
         self.dto_locked(*generation)
+    }
+
+    /// Why a Pro feature does not run for this account, see [`refusal`].
+    pub fn pro_refusal(&self, needs: &'static str) -> &'static str {
+        refusal(needs, self.dto().premium_verification_required)
     }
 
     /// Call under generation so an expiry notification cannot race a fresh login.
@@ -1717,6 +1722,12 @@ pub async fn account_plan_refresh(app: AppHandle) -> Result<AccountPlanDto, Stri
     Ok(state.account_plan(Some(answered)))
 }
 
+/// [`AuthState::pro_refusal`] for code that holds the app only.
+pub(crate) fn pro_refusal(app: &AppHandle, needs: &'static str) -> &'static str {
+    app.try_state::<AuthState>()
+        .map_or(needs, |auth| auth.pro_refusal(needs))
+}
+
 /// Open a page on the hosted site (terms, privacy, pricing) in the system
 /// browser. Lives here so the `KEEBYE_FRONTEND_URL` dev override applies to
 /// every outbound link, not just the login page.
@@ -2267,7 +2278,15 @@ mod tests {
             assert!(state.dto().authenticated);
             assert!(state.gate().load(Ordering::Relaxed));
             assert!(state.dto().premium_verification_required);
+            // Paid, so no sentence may ask to buy it.
+            assert_eq!(
+                state.pro_refusal("Needs Pro."),
+                keebye_core::account::PRO_PAUSED
+            );
         }
+        let free = state_with_entitlement(Some(free_entitlement()));
+        assert_eq!(free.pro_refusal("Needs Pro."), "Needs Pro.");
+        assert_eq!(bare_state().pro_refusal("Needs Pro."), "Needs Pro.");
     }
 
     #[test]

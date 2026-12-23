@@ -507,7 +507,7 @@ fn admit(webview: &tauri::Webview) -> Result<(), String> {
 /// has no say here.
 fn admit_work(app: &AppHandle, webview: &tauri::Webview) -> Result<Scope, String> {
     admit(webview)?;
-    work_scope(app).ok_or_else(|| blocked(signed_in(app).is_some()).into())
+    work_scope(app).ok_or_else(|| blocked(app).into())
 }
 
 /// The same, and whose work it will be. Asked first, so that a change in
@@ -519,9 +519,9 @@ fn admit_owner(app: &AppHandle, webview: &tauri::Webview) -> Result<(Account, Sc
     Ok((owner.ok_or(SIGNED_OUT)?, scope))
 }
 
-fn blocked(signed_in: bool) -> &'static str {
-    if signed_in {
-        NEED_PRO
+fn blocked(app: &AppHandle) -> &'static str {
+    if signed_in(app).is_some() {
+        crate::auth::pro_refusal(app, NEED_PRO)
     } else {
         SIGNED_OUT
     }
@@ -767,9 +767,7 @@ pub async fn terminals_agents(
     Ok(AgentsHere {
         claude: here.claude,
         codex: here.codex,
-        blocked: work_scope(&app)
-            .is_none()
-            .then(|| blocked(signed_in(&app).is_some()).into()),
+        blocked: work_scope(&app).is_none().then(|| blocked(&app).into()),
     })
 }
 

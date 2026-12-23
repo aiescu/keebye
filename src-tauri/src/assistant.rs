@@ -253,7 +253,7 @@ pub(crate) fn dispatch(
                 },
             )
         } else {
-            Err(factory_tasks::TASKS_NEED_PRO.into())
+            Err(factory_tasks::need_pro(app).into())
         }
     } else {
         paste(app, account, destination, text, None, Some(recording))

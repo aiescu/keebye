@@ -54,8 +54,19 @@ fn gate(app: &AppHandle, webview: &tauri::Webview, needs_tasks_on: bool) -> Resu
 /// [`admit_work`] for a command invoked through `webview`.
 fn gate_work(app: &AppHandle, webview: &tauri::Webview) -> Result<local_agents::Scope, String> {
     let scope = work_scope(app);
-    admit_work(webview.label(), feature_on(app), scope.is_some())?;
-    scope.ok_or_else(|| TASKS_NEED_PRO.into())
+    admit_work(webview.label(), feature_on(app), scope.is_some()).map_err(|said| {
+        if said == TASKS_NEED_PRO {
+            need_pro(app).into()
+        } else {
+            said
+        }
+    })?;
+    scope.ok_or_else(|| need_pro(app).into())
+}
+
+/// [`TASKS_NEED_PRO`], or that Pro is only paused.
+pub(crate) fn need_pro(app: &AppHandle) -> &'static str {
+    crate::auth::pro_refusal(app, TASKS_NEED_PRO)
 }
 
 /// Snapshot only a generation. Never hand a credential to an agent or webview.
@@ -238,7 +249,7 @@ pub fn draft_from_gesture(
     text: &str,
     voice: local_agents::VoiceDraft<'_>,
 ) -> Result<String, String> {
-    let scope = work_scope(app).ok_or(TASKS_NEED_PRO)?;
+    let scope = work_scope(app).ok_or_else(|| need_pro(app))?;
     if !feature_on(app) {
         return Err(TURNED_OFF.into());
     }

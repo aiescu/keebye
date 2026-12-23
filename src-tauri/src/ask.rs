@@ -144,6 +144,10 @@ pub trait Host: Send + Sync + 'static {
     fn enabled(&self) -> bool;
     /// Current session generation, only while this account may use agent tools.
     fn question_epoch(&self) -> Option<u64>;
+    /// What the agent is told while there is no such session.
+    fn needs_pro(&self) -> &'static str {
+        NEEDS_PRO
+    }
     /// Whether secure input is active (the hotkey cannot be heard).
     fn secure_input(&self) -> bool;
     /// The waiting question changed: `Some` to show it, `None` when it ended.
@@ -272,7 +276,7 @@ impl Desk {
         let owner = self
             .host
             .question_epoch()
-            .ok_or_else(|| Outcome::Failed(NEEDS_PRO.to_string()))?;
+            .ok_or_else(|| Outcome::Failed(self.host.needs_pro().to_string()))?;
         if !self.host.enabled() {
             return Err(Outcome::TurnedOff);
         }
@@ -1020,6 +1024,10 @@ impl Host for AppHost {
         self.app
             .try_state::<crate::auth::AuthState>()?
             .question_epoch()
+    }
+
+    fn needs_pro(&self) -> &'static str {
+        crate::auth::pro_refusal(&self.app, NEEDS_PRO)
     }
 
     fn secure_input(&self) -> bool {

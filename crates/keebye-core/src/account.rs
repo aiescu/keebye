@@ -295,6 +295,20 @@ fn time_ms(value: &Value) -> Option<i64> {
     Some((days * 86_400 + i64::from(hour * 3600 + minute * 60 + second)) * 1000)
 }
 
+/// What someone with Pro reads while its proof is out of date.
+pub const PRO_PAUSED: &str =
+    "Pro is paused until Keebye has checked your plan. Connect to the internet and open Account.";
+
+/// Why a Pro feature does not run: `needs` for an account without Pro. Someone
+/// who has it needs a check and is not sent to the price list.
+pub fn refusal(needs: &'static str, check_due: bool) -> &'static str {
+    if check_due {
+        PRO_PAUSED
+    } else {
+        needs
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,5 +803,14 @@ mod tests {
             ..pro(None)
         });
         assert_eq!((said.check, said.pro_until_ms), (Check::Fine, None));
+    }
+
+    #[test]
+    fn someone_who_has_pro_is_sent_to_the_check_and_not_to_the_price() {
+        let needs = "Terminals need Keebye Pro.";
+        assert_eq!(refusal(needs, false), needs);
+        let paused = refusal(needs, true);
+        assert!(paused.contains("paused") && paused.contains("open Account"));
+        assert!(!paused.contains("need"), "{paused}");
     }
 }
