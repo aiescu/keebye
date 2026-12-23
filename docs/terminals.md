@@ -18,7 +18,7 @@ With nothing open, one click on Claude Code, Codex or a shell starts it in the p
 
 An agent can also start as a member of the crew, such as the Second Reader. Press its figure below the list, or choose it under **New**. Keebye then gives it a short set of working instructions and your own notes for that member. **How it works** shows both before you start it, and lets you give it a name of your own. They count for this start alone: Keebye writes nothing into your project or into the agent's own settings. Claude Code reads them from a private file that is deleted when it ends. Codex gets them as it starts, in place of any `developer_instructions` in your own settings, and other programs on this computer can see them in the list of running programs. The Second Reader and the Planner **only read**: Claude Code gets no tools that edit files and asks before it runs a command that could change something, unless your own settings allow that command, and Codex cannot write at all.
 
-Click a terminal and dictate with your ordinary key: the words go into that terminal. The line at the top says which key to hold and where your words go, or why you cannot dictate right now. You press Enter yourself, or say so when **Voice commands** are on. To give several agents the same prompt, choose **Send to several** and pick who receives it.
+Click a terminal and dictate with your ordinary key: the words go into that terminal. The line at the top says which key to hold and where your words go, or why you cannot dictate right now. You press Enter yourself, or say so when **Voice commands** are on. To give several agents the same prompt, choose **Send to several** and pick who receives it. An agent that needs you starts without a tick, so that a prompt for all does not go to one that asked you something.
 
 ## A prompt that did not arrive
 
@@ -74,7 +74,7 @@ A small card beside the pill says when an agent in a terminal, or a coding task,
 
 If you set a check under **Work until**, the agent counts as ready only once the check has passed. The card also says when the agent has stopped because the check failed three times or could not run.
 
-Agents that need you at the same time share one card. After **Later**, Keebye shows no other card for 30 seconds, and it shows at most six in ten minutes. When you put away two in a row, it stays quiet until you open the terminals of the Factory.
+Agents that need you at the same time share one card. After **Later**, Keebye shows no other card for 30 seconds, and it shows at most six in ten minutes. When you put away two in a row, it stays quiet until you open the Factory.
 
 Choose under **Settings → Notices** whether you want **Everything**, **Only when something needs me** or **Off**. Without **Show figures** the card has only names and buttons. **Show the question on the card** adds the agent's question. It is off at first, because anyone who sees your screen can read it. **Play a soft tone** adds one short tone when an agent needs you, at most every 30 seconds. It is off at first.
 
