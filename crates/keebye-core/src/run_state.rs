@@ -111,6 +111,8 @@ pub struct Look<'a> {
     pub phase: &'a Phase,
     /// `Screen::text`.
     pub screen: &'a str,
+    /// A prompt that the person gave to Keebye did not arrive, or perhaps not.
+    pub unsent: bool,
     pub now: u64,
     /// When the program last printed something.
     pub last_output: u64,
@@ -126,7 +128,8 @@ pub enum Why {
     Question,
     /// It stopped at a usage or spending limit.
     Limit,
-    /// Something else, like a text that was not sent.
+    /// They have to decide about a prompt that Keebye could not send.
+    Unsent,
     Other,
     /// A task broke off.
     Unfinished,
@@ -209,6 +212,9 @@ impl Watch {
         }
         let standing = self.standing(look);
         self.pausing = standing.state == RunState::Working;
+        if look.unsent && standing.state != RunState::NeedsYou {
+            return Standing::needs(Why::Unsent);
+        }
         standing
     }
 
@@ -330,6 +336,7 @@ pub fn line(standing: &Standing, look: &Look, title: &str) -> Option<String> {
         (RunState::NeedsYou, _) => match standing.why {
             Some(Why::Question) => open_question(look.agent, look.screen),
             Some(Why::Limit) => Some(LIMIT.into()),
+            Some(Why::Unsent) => Some("A prompt may not have arrived".into()),
             _ => None,
         },
         (RunState::Waiting, _) => Some(continues(standing.until, look.unix, look.utc_offset)),
@@ -517,6 +524,7 @@ mod tests {
         agent: Agent,
         running: bool,
         screen: String,
+        unsent: bool,
         now: u64,
         last_output: u64,
     }
@@ -529,6 +537,7 @@ mod tests {
                 agent: Agent::Claude,
                 running: true,
                 screen: String::new(),
+                unsent: false,
                 now: 0,
                 last_output: 0,
             }
@@ -540,6 +549,7 @@ mod tests {
                 running: self.running,
                 phase: &self.phase,
                 screen: &self.screen,
+                unsent: self.unsent,
                 now: self.now,
                 last_output: self.last_output,
                 unix: 1_797_940_800 + (self.now / 1_000) as i64,
@@ -576,6 +586,23 @@ mod tests {
             terminal.draws(&claude(said));
             terminal
         }
+    }
+
+    #[test]
+    fn a_prompt_that_did_not_arrive_needs_the_person_and_hides_no_question() {
+        let mut terminal = Terminal::after_work("● Done.");
+        terminal.unsent = true;
+        assert_eq!(terminal.rests(1), Standing::needs(Why::Unsent));
+        let line = terminal.line();
+        assert_eq!(line.as_deref(), Some("A prompt may not have arrived"));
+        terminal.running = false;
+        assert_eq!(terminal.rests(1), Standing::needs(Why::Unsent));
+        terminal.running = true;
+        terminal.draws(&claude("● Two files changed. Should I run the tests?"));
+        assert_eq!(terminal.rests(10), Standing::needs(Why::Question));
+        // The rule goes on underneath.
+        terminal.unsent = false;
+        assert_eq!(terminal.works(5), RunState::Working.into());
     }
 
     #[test]
@@ -759,6 +786,7 @@ mod tests {
                 running: self.running,
                 phase: &self.phase,
                 screen: &self.screen,
+                unsent: self.unsent,
                 now: self.now,
                 last_output: self.last_output,
                 unix: TUESDAY,
