@@ -157,7 +157,7 @@ fn take(app: &AppHandle, step: Step) -> tauri::Result<()> {
 /// The terminals window over the dashboard, or in the middle of the first
 /// display. Hidden: its page has to draw the place it opens from first.
 fn build_terminals(app: &AppHandle, dashboard: Option<WebviewWindow>) -> tauri::Result<()> {
-    if is_instead() {
+    if shared().stage.is_instead() {
         content(app, false);
     }
     let from = dashboard
@@ -322,9 +322,10 @@ pub(super) fn ask(app: &AppHandle) -> tauri::Result<()> {
     go(app, Stage::ask)
 }
 
-/// Whether the terminals are there instead of the dashboard.
-pub(super) fn is_instead() -> bool {
-    shared().stage.is_instead()
+/// Whether Keebye, opened again, shows the terminals and not the dashboard.
+pub(super) fn terminals_come_forward(app: &AppHandle) -> bool {
+    let dashboard = app.get_webview_window(SETTINGS).is_some();
+    shared().stage.comes_forward(dashboard)
 }
 
 /// Something else is about to show the dashboard. It comes with its content.

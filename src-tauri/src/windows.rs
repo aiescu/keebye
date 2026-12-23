@@ -136,9 +136,9 @@ pub fn show_settings(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Keebye was opened again, from the Dock or by a second start: the dashboard,
-/// or the terminals if they stand in its place.
+/// or the terminals if they stand in its place or alone.
 pub fn show_again_deferred(app: &AppHandle) {
-    if stage::is_instead() {
+    if stage::terminals_come_forward(app) {
         show_terminals_deferred(app);
     } else {
         show_settings_deferred(app);

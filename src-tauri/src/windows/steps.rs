@@ -83,6 +83,12 @@ impl Stage {
         self.instead && matches!(self.phase, Phase::Entering { .. } | Phase::Open)
     }
 
+    /// Keebye was opened again, from the Dock for example: whether that brings
+    /// the terminals and not the dashboard. `dashboard`: there is one.
+    pub fn comes_forward(&self, dashboard: bool) -> bool {
+        (self.instead || !dashboard) && matches!(self.phase, Phase::Entering { .. } | Phase::Open)
+    }
+
     /// For [`Stage::late`].
     pub fn turn(&self) -> u32 {
         self.turn
@@ -428,6 +434,27 @@ mod tests {
         stage.dashboard_unsent(true);
         stage.dashboard_shown();
         assert_eq!(stage.terminals_gone(), NOTHING);
+    }
+
+    #[test]
+    fn keebye_opened_again_brings_the_terminals_if_they_are_all_there_is() {
+        let mut stage = open();
+        assert!(stage.comes_forward(true));
+        stage.dashboard_shown();
+        assert!(!stage.comes_forward(true));
+        // The dashboard was closed. Another one would lie over the terminals.
+        assert!(stage.comes_forward(false));
+        // From the tray, still opening.
+        let mut stage = Stage::default();
+        assert!(!stage.comes_forward(false));
+        stage.open(false);
+        assert!(stage.comes_forward(false));
+        // On the way back the dashboard comes anyway.
+        let mut stage = open();
+        stage.leave(false);
+        assert!(!stage.comes_forward(false));
+        stage.left();
+        assert!(!stage.comes_forward(false));
     }
 
     #[test]
