@@ -129,7 +129,9 @@ impl Utterance {
     /// Whether the pinned pane is at a password prompt.
     pub fn at_password(&self, terminals: &impl Terminals) -> bool {
         let pinned = self.pane.borrow();
-        pinned.as_ref().is_some_and(|p| terminals.secret(&p.pane))
+        pinned
+            .as_ref()
+            .is_some_and(|p| terminals.secret(&p.pane.id))
     }
 
     /// The app that gets the words, or `None` for a Keebye terminal.

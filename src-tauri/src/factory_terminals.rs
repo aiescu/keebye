@@ -664,16 +664,19 @@ pub(crate) enum PaneKey {
     Escape,
 }
 
-/// The pane with the keyboard, while the terminals window is in front and the
-/// pane's program runs.
-pub(crate) fn focused_pane(app: &AppHandle) -> Option<Pane> {
+/// The ID of the pane with the keyboard, while the terminals window is in front.
+pub(crate) fn focused_id(app: &AppHandle) -> Option<String> {
     let window = app.get_webview_window(WINDOW)?;
     if !window.is_focused().unwrap_or(false) {
         return None;
     }
-    let terminals = TERMINALS.get()?;
-    let id = terminals.focused().clone()?;
-    let (process, cwd) = terminals.find(&id).ok()?.in_front()?;
+    TERMINALS.get()?.focused().clone()
+}
+
+/// The same pane, while its program runs.
+pub(crate) fn focused_pane(app: &AppHandle) -> Option<Pane> {
+    let id = focused_id(app)?;
+    let (process, cwd) = TERMINALS.get()?.find(&id).ok()?.in_front()?;
     Some(Pane { id, process, cwd })
 }
 

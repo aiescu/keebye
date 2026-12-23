@@ -32,23 +32,26 @@ const NO_KEY: &str = "This terminal, its program or your access changed. No key 
 pub(super) trait Terminals {
     /// The pane that has the keyboard, while its program runs.
     fn focused(&self) -> Option<Pane>;
-    /// Whether what is typed into `pane` now can be a password.
-    fn secret(&self, pane: &Pane) -> bool;
+    /// Only its ID. That takes no search through the programs of the computer.
+    fn focused_id(&self) -> Option<String>;
+    /// Whether what is typed into the pane `id` now can be a password.
+    fn secret(&self, id: &str) -> bool;
     fn type_words(&self, pane: &Pane, text: &str) -> bool;
     fn press(&self, pane: &Pane, key: PaneKey) -> bool;
 }
 
 impl Terminals for AppHandle {
+    // Without a terminal, dictation has nothing to ask the window for.
     fn focused(&self) -> Option<Pane> {
-        // Without a terminal, dictation has nothing to ask the window for.
-        if !factory_terminals::any_running() {
-            return None;
-        }
-        factory_terminals::focused_pane(self)
+        factory_terminals::any_running().then(|| factory_terminals::focused_pane(self))?
     }
 
-    fn secret(&self, pane: &Pane) -> bool {
-        focus::secure_input_active() || factory_terminals::hides_input(&pane.id)
+    fn focused_id(&self) -> Option<String> {
+        factory_terminals::any_running().then(|| factory_terminals::focused_id(self))?
+    }
+
+    fn secret(&self, id: &str) -> bool {
+        focus::secure_input_active() || factory_terminals::hides_input(id)
     }
 
     fn type_words(&self, pane: &Pane, text: &str) -> bool {
@@ -61,10 +64,10 @@ impl Terminals for AppHandle {
 }
 
 /// Whether the pane with the keyboard is at a password prompt, where a press
-/// is refused.
+/// is refused. The app asks this four times a second.
 pub(super) fn at_password(terminals: &impl Terminals) -> bool {
-    let pane = terminals.focused();
-    pane.is_some_and(|pane| terminals.secret(&pane))
+    let id = terminals.focused_id();
+    id.is_some_and(|id| terminals.secret(&id))
 }
 
 /// The pane one recording belongs to.
@@ -122,7 +125,7 @@ pub(super) fn focus_info(to: &impl Terminals, pane: &Pane) -> FocusInfo {
     FocusInfo {
         bundle_id: Some(HISTORY_TARGET.into()),
         secure_input_active: false,
-        secure_field_focused: to.secret(pane),
+        secure_field_focused: to.secret(&pane.id),
         focus_unknown: false,
         culprit: None,
     }
@@ -144,7 +147,7 @@ pub(super) fn insert(
     // A password prompt decides, whatever else has changed.
     let involved = || pinned.iter().chain(&now);
     let place = involved()
-        .find(|pane| to.secret(pane))
+        .find(|pane| to.secret(&pane.id))
         .or_else(|| involved().next())?;
     match plan_injection(&focus_info(to, place), text) {
         InjectPlan::Skip => return Some(InjectionOutcome::Skipped),
@@ -179,7 +182,7 @@ pub(super) fn press(
         && to
             .focused()
             .is_some_and(|now| now.id == pinned.id && now.process == pinned.process)
-        && !to.secret(pinned)
+        && !to.secret(&pinned.id)
         && to.press(pinned, key)
 }
 
@@ -243,14 +246,20 @@ pub(super) mod tests {
         pub(crate) got: RefCell<Vec<String>>,
         /// The program ended, or does not take anything any more.
         pub(crate) deaf: Cell<bool>,
+        /// Somebody asked for the program in front, which takes a while.
+        pub(crate) searched: Cell<bool>,
     }
 
     impl Terminals for Fake {
         fn focused(&self) -> Option<Pane> {
+            self.searched.set(true);
             self.focused.borrow().clone()
         }
-        fn secret(&self, pane: &Pane) -> bool {
-            self.secret.borrow().contains(&pane.id.as_str())
+        fn focused_id(&self) -> Option<String> {
+            self.focused.borrow().as_ref().map(|pane| pane.id.clone())
+        }
+        fn secret(&self, id: &str) -> bool {
+            self.secret.borrow().contains(&id)
         }
         fn type_words(&self, pane: &Pane, text: &str) -> bool {
             self.note(format!("{}: {text}", pane.id))
@@ -297,6 +306,17 @@ pub(super) mod tests {
 
     const CHANGED: (Option<InjectionOutcome>, Option<String>) =
         (Some(InjectionOutcome::Stopped(Stop::Changed)), None);
+
+    #[test]
+    fn a_look_for_a_password_prompt_needs_no_search_for_the_program() {
+        let to = Fake::at(pane("a", "sudo"));
+        assert!(!at_password(&to));
+        to.secret.replace(vec!["a"]);
+        assert!(at_password(&to));
+        to.focused.take();
+        assert!(!at_password(&to));
+        assert!(!to.searched.get());
+    }
 
     #[test]
     fn words_go_once_and_unchanged_to_the_pane_the_recording_started_in() {
