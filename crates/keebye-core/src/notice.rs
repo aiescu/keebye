@@ -1,0 +1,296 @@
+//! Which notice stands beside the pill, and when.
+//!
+//! One small card speaks for all terminals and tasks together. What needs the
+//! person comes before what is ready, and several of a kind share the card.
+//! The card names who and which project. What an agent wrote stays off it
+//! altogether.
+//!
+//! Nothing here has a clock. Every time is in milliseconds on one steady clock.
+
+use serde::Serialize;
+
+use crate::run_state::{Report, RunState, Why};
+
+/// Most terminals and tasks that a card names. The others are a number.
+const NAMED: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    NeedsYou,
+    Ready,
+}
+
+/// A terminal or task on the card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Named {
+    pub id: String,
+    pub name: String,
+    pub project: String,
+    pub crew: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Card {
+    /// A press counts only for the card it was meant for.
+    pub id: u64,
+    pub kind: Kind,
+    /// "Claude Code needs an answer"
+    pub title: String,
+    pub runs: Vec<Named>,
+    /// How many there are besides `runs`.
+    pub more: usize,
+}
+
+/// The card that is open.
+#[derive(Clone, Copy, Debug)]
+struct Open {
+    id: u64,
+    kind: Kind,
+}
+
+#[derive(Debug, Default)]
+pub struct Queue {
+    /// What the person has not been told yet, the oldest first.
+    news: Vec<Report>,
+    open: Option<Open>,
+    cards: u64,
+}
+
+fn kind(state: RunState) -> Option<Kind> {
+    match state {
+        RunState::NeedsYou => Some(Kind::NeedsYou),
+        RunState::Ready => Some(Kind::Ready),
+        RunState::Working | RunState::Waiting | RunState::Resting => None,
+    }
+}
+
+/// What the card says after the name.
+fn says(report: &Report) -> &'static str {
+    match (report.state, report.why) {
+        (_, Some(Why::Question)) => "needs an answer",
+        (_, Some(Why::Limit)) => "stopped at its usage limit",
+        (_, Some(Why::Unfinished)) => "did not finish",
+        (_, Some(Why::CheckFailed)) => "is done, but a check failed",
+        (RunState::NeedsYou, _) => "needs you",
+        _ => "is ready",
+    }
+}
+
+impl Queue {
+    /// Something stands differently now.
+    pub fn news(&mut self, report: Report) {
+        let known = self.news.iter().position(|news| news.id == report.id);
+        let kept = known.is_some_and(|at| self.news[at].state == report.state);
+        match (known, kind(report.state)) {
+            // A card about it stays and says what is new.
+            (Some(at), _) if kept => self.news[at] = report,
+            (known, wanted) => {
+                if let Some(at) = known {
+                    self.news.remove(at);
+                }
+                if wanted.is_some() {
+                    self.news.push(report);
+                }
+            }
+        }
+        self.settle();
+    }
+
+    /// It was closed.
+    pub fn remove(&mut self, id: &str) {
+        self.news.retain(|news| news.id != id);
+        self.settle();
+    }
+
+    fn count(&self, of: Kind) -> usize {
+        let same = |news: &&Report| kind(news.state) == Some(of);
+        self.news.iter().filter(same).count()
+    }
+
+    /// A card with nothing left on it closes.
+    fn settle(&mut self) {
+        self.open = self.open.filter(|open| self.count(open.kind) > 0);
+    }
+
+    /// Opens the next card, if there is one to open.
+    pub fn look(&mut self) {
+        let next = [Kind::NeedsYou, Kind::Ready]
+            .into_iter()
+            .find(|kind| self.count(*kind) > 0);
+        let urgent = next == Some(Kind::NeedsYou);
+        let same = self.open.is_some_and(|open| Some(open.kind) == next);
+        if let Some(kind) = next.filter(|_| !same && (urgent || self.open.is_none())) {
+            self.cards += 1;
+            self.open = Some(Open {
+                id: self.cards,
+                kind,
+            });
+        }
+    }
+
+    /// The card to show right now.
+    pub fn card(&self) -> Option<Card> {
+        let open = self.open?;
+        let news = self.news.iter();
+        let all: Vec<&Report> = news
+            .filter(|news| kind(news.state) == Some(open.kind))
+            .collect();
+        let title = match (&all[..], open.kind) {
+            ([one], _) => format!("{} {}", one.name, says(one)),
+            (_, Kind::Ready) => format!("{} agents are ready", all.len()),
+            (_, Kind::NeedsYou) => format!("{} agents need you", all.len()),
+        };
+        let named = |news: &&Report| Named {
+            id: news.id.clone(),
+            name: news.name.clone(),
+            project: news.project.clone(),
+            crew: news.crew.clone(),
+        };
+        Some(Card {
+            id: open.id,
+            kind: open.kind,
+            title,
+            runs: all.iter().take(NAMED).map(named).collect(),
+            more: all.len().saturating_sub(NAMED),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run_state::RunKind;
+
+    /// `id` is also the project.
+    fn report(id: &str, state: RunState, why: Option<Why>) -> Report {
+        Report {
+            id: id.into(),
+            kind: RunKind::Terminal,
+            name: "Claude Code".into(),
+            project: format!("project-{id}"),
+            crew: None,
+            state,
+            line: Some("Drop the table old_users?".into()),
+            since_ms: 0,
+            why,
+        }
+    }
+
+    fn asks(id: &str) -> Report {
+        report(id, RunState::NeedsYou, Some(Why::Question))
+    }
+
+    fn ready(id: &str) -> Report {
+        report(id, RunState::Ready, None)
+    }
+
+    fn working(id: &str) -> Report {
+        report(id, RunState::Working, None)
+    }
+
+    /// The queue with a clock that a test sets.
+    #[derive(Default)]
+    struct Desk {
+        queue: Queue,
+        now: u64,
+    }
+
+    impl Desk {
+        fn news(&mut self, report: Report) {
+            self.queue.news(report);
+        }
+
+        /// Looks at once, and then whenever the queue asks for it, for so long.
+        fn after(&mut self, seconds: u64) -> Option<Card> {
+            let end = self.now + seconds * 1_000;
+            self.queue.look();
+            self.now = end;
+            self.queue.card()
+        }
+
+        fn shown(&mut self) -> Option<(Kind, Vec<String>)> {
+            let card = self.after(0)?;
+            Some((card.kind, card.runs.into_iter().map(|run| run.id).collect()))
+        }
+    }
+
+    fn card(kind: Kind, ids: &[&str]) -> Option<(Kind, Vec<String>)> {
+        Some((kind, ids.iter().map(|id| id.to_string()).collect()))
+    }
+
+    #[test]
+    fn what_needs_the_person_comes_before_what_is_ready() {
+        let mut desk = Desk::default();
+        assert_eq!(desk.shown(), None);
+        desk.news(ready("a"));
+        assert_eq!(desk.shown(), card(Kind::Ready, &["a"]));
+        desk.news(asks("b"));
+        assert_eq!(desk.shown(), card(Kind::NeedsYou, &["b"]));
+        // It got its answer.
+        desk.news(working("b"));
+        assert_eq!(desk.shown(), card(Kind::Ready, &["a"]));
+        desk.queue.remove("a");
+        assert_eq!(desk.shown(), None);
+    }
+
+    #[test]
+    fn several_share_one_card_and_the_oldest_comes_first() {
+        let mut desk = Desk::default();
+        desk.news(asks("a"));
+        let first = desk.after(0).unwrap();
+        assert_eq!(
+            (first.title.as_str(), first.more),
+            ("Claude Code needs an answer", 0)
+        );
+        for id in ["b", "c", "d", "e"] {
+            desk.news(asks(id));
+        }
+        let joined = desk.after(0).unwrap();
+        assert_eq!((joined.id, joined.more), (first.id, 2));
+        assert_eq!(joined.title, "5 agents need you");
+        assert_eq!(desk.shown(), card(Kind::NeedsYou, &["a", "b", "c"]));
+        desk.news(ready("a"));
+        assert_eq!(desk.shown(), card(Kind::NeedsYou, &["b", "c", "d"]));
+    }
+
+    #[test]
+    fn the_card_says_who_and_what_and_nothing_of_the_agents_words() {
+        for (state, why, title) in [
+            (
+                RunState::NeedsYou,
+                Some(Why::Question),
+                "Claude Code needs an answer",
+            ),
+            (
+                RunState::NeedsYou,
+                Some(Why::Limit),
+                "Claude Code stopped at its usage limit",
+            ),
+            (
+                RunState::NeedsYou,
+                Some(Why::Other),
+                "Claude Code needs you",
+            ),
+            (RunState::Ready, None, "Claude Code is ready"),
+            (
+                RunState::Ready,
+                Some(Why::Unfinished),
+                "Claude Code did not finish",
+            ),
+            (
+                RunState::Ready,
+                Some(Why::CheckFailed),
+                "Claude Code is done, but a check failed",
+            ),
+        ] {
+            let mut desk = Desk::default();
+            desk.news(report("a", state, why));
+            let card = desk.after(0).unwrap();
+            assert_eq!(card.title, title);
+            assert_eq!(card.runs[0].project, "project-a");
+            let sent = serde_json::to_string(&card).unwrap();
+            assert!(!sent.contains("old_users"), "{sent}");
+        }
+    }
+}
