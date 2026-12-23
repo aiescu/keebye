@@ -17,6 +17,7 @@ interface Card {
   title: string;
   runs: Run[];
   more: number;
+  question: string | null;
 }
 interface View { card: Card | null }
 
@@ -60,6 +61,7 @@ function single(card: Card): Node[] {
   words.append(text("p", "title", card.title));
   if (!run) return [words];
   words.append(text("p", "project", run.project));
+  if (card.question) words.append(text("p", "question", card.question));
   const open = button("open", "Open", "Go to it in the Factory.", "notice_open", { run: run.id });
   return [words, later(), open];
 }

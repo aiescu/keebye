@@ -53,6 +53,13 @@ test('the card says who, what and where, and goes when the app takes it away', a
   expect(root().textContent).toBe('');
 });
 
+test('a question stands there as plain text, never as markup', async () => {
+  const hostile = '<img src=x onerror="window.pwned=1"><b>Ship it?</b>';
+  await show(card({ question: hostile }));
+  expect(root().querySelector('.question')!.textContent).toBe(hostile);
+  expect(root().querySelector('.question')!.children.length).toBe(0);
+});
+
 test('Open and Later name the card they were pressed on, once', async () => {
   await show(card({ id: 7 }));
   expect(buttons().map(button => button.textContent)).toEqual(['Later', 'Open']);
