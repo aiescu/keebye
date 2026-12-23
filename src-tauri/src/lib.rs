@@ -258,6 +258,7 @@ pub fn run() {
             factory_terminals::terminals_input,
             factory_terminals::terminals_resize,
             factory_terminals::terminals_send,
+            factory_terminals::terminals_draft,
             factory_terminals::terminals_plan,
             factory_terminals::terminals_restart,
             factory_terminals::terminals_close,

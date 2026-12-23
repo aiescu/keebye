@@ -37,6 +37,9 @@ const LOG_ENTRIES: usize = 50;
 /// A question that is drawn again is still the same one.
 const SAME_NEWS_MS: i64 = 60_000;
 const STILL_RUNNING: &str = "This terminal is still running.";
+const NO_DRAFT: &str = "This prompt is not waiting any more.";
+const START_FIRST: &str = "This terminal has ended. Start it again first.";
+const LINE_TAKEN: &str = "The terminal cannot take a prompt right now. Answer its question, or send or delete what is in its input line.";
 const CHANGED: &str = "Your account or its plan has changed meanwhile, so nothing was started.";
 
 /// Where terminals tell the page about themselves.
@@ -793,6 +796,38 @@ impl Live {
         let sending = state.sending.as_ref();
         let wanted = sending.is_some_and(|sending| sending.id == id && !sending.cancelled);
         allowed && wanted && state.running && !state.closed
+    }
+
+    /// Lets go of a prompt that did not arrive. With `text`, which the person
+    /// may have changed, only once that is on its way. It comes back if it does
+    /// not arrive either.
+    pub fn settle_draft(
+        self: &Arc<Self>,
+        draft: u64,
+        text: Option<&str>,
+        viewer: Option<&Account>,
+    ) -> Result<(), &'static str> {
+        // Taken out first, so that nobody can send it a second time meanwhile.
+        let (at, kept) = {
+            let mut state = self.state();
+            let own = state.drafts_of(viewer).any(|one| one.id == draft);
+            let at = state.drafts.iter().position(|(one, _)| one.id == draft);
+            let at = at.filter(|_| own).ok_or(NO_DRAFT)?;
+            (at, state.drafts.remove(at))
+        };
+        let done = match text {
+            None => Ok(()),
+            Some(_) if !self.running() => Err(START_FIRST),
+            Some(text) if self.say(text, viewer) => Ok(()),
+            Some(_) => Err(LINE_TAKEN),
+        };
+        if done.is_err() {
+            let mut state = self.state();
+            let at = at.min(state.drafts.len());
+            state.drafts.insert(at, kept);
+        }
+        self.page.changed();
+        done
     }
 
     /// Hears what became of something it sent, from the thread that writes.

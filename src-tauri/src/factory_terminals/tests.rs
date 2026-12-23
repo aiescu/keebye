@@ -604,6 +604,94 @@ fn a_prompt_left_by_an_ended_program_is_sent_only_by_the_person() {
 }
 
 #[test]
+fn a_draft_leaves_only_once_it_is_on_its_way_or_discarded() {
+    let desk = Desk::new();
+    let refuses = |text: &str| text.contains("fix it");
+    let tried = spoil(refuses);
+    let id = desk.open(Agent::Shell, ECHO, None).unwrap();
+    desk.until_text(&id, "ready>");
+    assert!(desk.live(&id).say("fix it", Some(&ana())));
+    desk.until("draft", &id, |desk| desk.draft(&id).is_some());
+    let draft = desk.view(&id).draft.unwrap().id;
+    let (live, me) = (desk.live(&id), ana());
+
+    // Nobody else can send or discard it.
+    assert!(live.settle_draft(draft, None, Some(&ben())).is_err());
+    assert!(live.settle_draft(draft, Some("x"), None).is_err());
+    // This terminal has lost its input, so it stays. The thread that wrote
+    // needs a moment to end.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(live.settle_draft(draft, Some("other"), Some(&me)).is_err());
+    assert_eq!(desk.view(&id).draft.unwrap().id, draft);
+    assert_eq!(tried.lock().unwrap().len(), 1);
+
+    live.settle_draft(draft, None, Some(&me)).unwrap();
+    assert_eq!(desk.view(&id).draft, None);
+    // A second click on the same button does nothing more.
+    assert!(live.settle_draft(draft, Some("other"), Some(&me)).is_err());
+}
+
+#[test]
+fn a_draft_is_sent_once_and_not_into_a_line_that_is_taken() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready>");
+    desk.sign_in(None);
+    desk.look(Duration::from_secs(1));
+    desk.sign_in(Some(ana()));
+    desk.look(Duration::from_secs(2));
+    let draft = desk.view(&id).draft.unwrap();
+    assert_eq!(draft.state, Delivery::Unsent);
+    let (live, me) = (desk.live(&id), ana());
+
+    live.input("half".into()).unwrap();
+    assert!(live.settle_draft(draft.id, Some("x"), Some(&me)).is_err());
+    assert_eq!(desk.view(&id).draft.as_ref(), Some(&draft));
+    live.input("\r".into()).unwrap();
+    // The person has changed the words.
+    let words = Some("fix all of it");
+    live.settle_draft(draft.id, words, Some(&me)).unwrap();
+    assert!(live.settle_draft(draft.id, words, Some(&me)).is_err());
+    desk.until_text(&id, "half^Mfix all of it^M");
+    for later in 3..20 {
+        desk.look(Duration::from_secs(later));
+        desk.settle();
+    }
+    assert_eq!(desk.text(&id).matches("fix").count(), 1);
+    assert_eq!(desk.view(&id).draft, None);
+    assert_eq!(desk.view(&id).prompt.as_deref(), words);
+}
+
+#[test]
+fn a_draft_sent_from_many_sides_at_once_goes_in_once() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready>");
+    desk.sign_in(None);
+    desk.look(Duration::from_secs(1));
+    desk.sign_in(Some(ana()));
+    desk.look(Duration::from_secs(2));
+    let draft = desk.view(&id).draft.unwrap().id;
+    let accepted: usize = std::thread::scope(|scope| {
+        let send = || {
+            let live = desk.live(&id);
+            // Again and again, also after the first one has gone in.
+            let tries = (0..50).filter(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                live.settle_draft(draft, Some("fix it"), Some(&ana()))
+                    .is_ok()
+            });
+            tries.count()
+        };
+        let sides: Vec<_> = (0..4).map(|_| scope.spawn(send)).collect();
+        sides.into_iter().map(|side| side.join().unwrap()).sum()
+    });
+    assert_eq!(accepted, 1);
+    desk.until_text(&id, "fix it^M");
+    assert_eq!(desk.text(&id).matches("fix it").count(), 1);
+}
+
+#[test]
 fn a_prompt_that_breaks_off_after_it_was_taken_is_never_called_sent() {
     for (refuses, state) in [
         (

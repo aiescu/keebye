@@ -661,6 +661,31 @@ pub fn terminals_send(
     Ok(terminals(&app).send(&ids, &text))
 }
 
+/// Sends a prompt that did not arrive, as the person has it now, or discards
+/// it without `text`.
+#[tauri::command]
+pub fn terminals_draft(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    draft: u64,
+    text: Option<String>,
+) -> Result<Terminal, String> {
+    admit(&webview)?;
+    if text.as_ref().is_some_and(|text| text.len() > MAX_INPUT) {
+        return Err(TOO_LONG.into());
+    }
+    let empty = |text: &String| keys::prompt(text).is_empty();
+    if text.as_ref().is_some_and(empty) {
+        return Err(EMPTY_PROMPT.into());
+    }
+    let terminals = terminals(&app);
+    let live = terminals.find(&id)?;
+    let viewer = terminals.viewer();
+    live.settle_draft(draft, text.as_deref(), viewer.as_ref())?;
+    Ok(live.view(viewer.as_ref()))
+}
+
 #[tauri::command]
 pub fn terminals_plan(
     app: AppHandle,
