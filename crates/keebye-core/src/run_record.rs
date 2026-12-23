@@ -32,6 +32,8 @@ pub enum Event {
     Finished,
     CheckPassed,
     CheckFailed,
+    /// The agent was told that the check failed.
+    Repair,
     TimeUp,
     Stopped,
 }

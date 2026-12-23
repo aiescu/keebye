@@ -409,3 +409,231 @@ fn a_new_start_and_a_new_keebye_keep_the_limits() {
     desk.live(&id).restart(pty::size(80, 24), ana()).unwrap();
     assert_eq!(desk.view(&id).limits, Some(rounds(3)));
 }
+
+/// A project folder with a check in it.
+struct Project(PathBuf);
+
+impl Project {
+    fn new(name: &str, check: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("keebye-run-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = Self(dir.canonicalize().unwrap());
+        project.write("check.sh", &format!("#!/bin/sh\necho x >> runs\n{check}\n"));
+        let script = project.0.join("check.sh");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(script, mode).unwrap();
+        project
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.0.join(name), text).unwrap();
+    }
+
+    /// How often the check has run.
+    fn runs(&self) -> usize {
+        let runs = std::fs::read_to_string(self.0.join("runs"));
+        runs.map_or(0, |runs| runs.lines().count())
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn checks(command: &str, tell_agent: bool) -> Limits {
+    Limits {
+        check: Some(command.into()),
+        tell_agent,
+        ..Limits::default()
+    }
+}
+
+impl Desk {
+    /// An agent in that project that has finished its first round.
+    fn finished_in(&self, project: &Project, plan: Plan, limits: Limits) -> String {
+        let about = About {
+            project: project.0.to_string_lossy().into_owned(),
+            ..about(Agent::Codex)
+        };
+        let size = pty::size(80, 24);
+        let prepare = script(&rounds_of_work());
+        let opened = self.terminals.open(about, prepare, None, size, ana());
+        let id = opened.unwrap().id;
+        self.until_text(&id, "❯");
+        self.live(&id).set_plan(plan, Some(&ana()));
+        self.limit(&id, limits);
+        self.look_at(MIDNIGHT, 2);
+        self.live(&id).input("first\r".into()).unwrap();
+        self.rest_after(&id, 1);
+        id
+    }
+
+    fn until_log(&self, id: &str, what: Event) {
+        self.until("entry", id, |desk| desk.log(id).last() == Some(&what));
+    }
+}
+
+#[test]
+fn a_check_that_passes_makes_finished_work_checked() {
+    let desk = Desk::new();
+    let project = Project::new("passes", "exit 0");
+    let id = desk.finished_in(&project, Plan::default(), checks("./check.sh", true));
+    desk.until_log(&id, Event::CheckPassed);
+    let view = desk.view(&id);
+    assert_eq!(view.result, Some(Verdict::Checked));
+    assert_eq!((view.phase, view.checking), (Phase::Watching, false));
+    assert_eq!(desk.kept(&id).unwrap().state, State::Checked);
+    // It rests, and nothing is checked twice.
+    for later in 0..5 {
+        desk.look_at(MIDNIGHT + HOUR + later, 60);
+    }
+    assert_eq!(project.runs(), 1);
+    assert_eq!(desk.text(&id).matches("took:").count(), 1);
+}
+
+#[test]
+fn a_check_that_fails_goes_back_to_the_agent_three_times_at_most() {
+    let desk = Desk::new();
+    let project = Project::new("fails", "echo hunter2; exit 4");
+    let id = desk.finished_in(&project, repeating("one more"), checks("./check.sh", false));
+    for round in 2..=3 {
+        desk.until_log(&id, Event::CheckFailed);
+        desk.look_at(MIDNIGHT + 60 * round - 20, 12);
+        desk.rest_after(&id, round);
+    }
+    desk.until_log(&id, Event::Stopped);
+    let view = desk.view(&id);
+    let reason = Stop::CheckFailed;
+    assert_eq!(view.phase, Phase::Stopped { reason });
+    assert_eq!(view.result, Some(Verdict::Finished));
+    assert_eq!(project.runs(), 3);
+    let text = desk.text(&id);
+    let told =
+        "took:Keebye ran the check `./check.sh` after your last round. It failed with exit code 4.";
+    assert_eq!(text.matches(told).count(), 2, "{text}");
+    // The person has not chosen that the agent sees what the check printed.
+    assert!(!text.contains("hunter2"));
+    // The prompt of the plan waits for a check that passes.
+    assert_eq!((view.repeats, view.prompt), (0, None));
+    use Event::{CheckFailed, Repair, Stopped};
+    assert_eq!(
+        desk.log(&id),
+        [
+            CheckFailed,
+            Repair,
+            CheckFailed,
+            Repair,
+            CheckFailed,
+            Stopped
+        ]
+    );
+    let kept = serde_json::to_string(&desk.kept(&id).unwrap()).unwrap();
+    assert!(!kept.contains("hunter2") && !kept.contains("Find the cause"));
+}
+
+#[test]
+fn a_check_that_cannot_run_says_why_and_stops() {
+    let desk = Desk::new();
+    let project = Project::new("missing", "exit 0");
+    let id = desk.finished_in(&project, keep_going(), checks("./gone.sh", true));
+    desk.until_log(&id, Event::Stopped);
+    let view = desk.view(&id);
+    let reason = Stop::CheckFailed;
+    assert_eq!(view.phase, Phase::Stopped { reason });
+    assert!(view
+        .problem
+        .unwrap()
+        .starts_with("Keebye cannot find ./gone.sh."));
+    assert_eq!(desk.live(&id).view(Some(&ben())).problem, None);
+    // Another try begins without the old problem.
+    desk.limit(&id, checks("./check.sh", true));
+    assert_eq!(desk.view(&id).problem, None);
+}
+
+/// Whether a program with this in its command line runs.
+fn runs(project: &Project) -> bool {
+    let script = project.0.join("child");
+    let Ok(child) = std::fs::read_to_string(script) else {
+        return false;
+    };
+    // SAFETY: signal 0 only asks whether the process exists.
+    child
+        .trim()
+        .parse()
+        .is_ok_and(|child| unsafe { libc::kill(child, 0) } == 0)
+}
+
+const HANGS: &str = "sleep 600 & echo $! > child; wait";
+
+#[test]
+fn a_check_ends_when_nobody_waits_for_it_any_more() {
+    type Way = fn(&Desk, &str);
+    let ways: [(&str, Way); 6] = [
+        ("off", |desk, id| {
+            desk.live(id).set_plan(Plan::default(), None)
+        }),
+        ("limits", |desk, id| desk.live(id).set_limits(None, None)),
+        ("person", |desk, id| {
+            desk.live(id).input("wait\r".into()).unwrap();
+        }),
+        ("other", |desk, _| desk.sign_in(Some(ben()))),
+        ("away", |desk, _| desk.sign_in(None)),
+        ("close", |desk, id| desk.terminals.close(id).unwrap()),
+    ];
+    for (name, way) in ways {
+        let desk = Desk::new();
+        let project = Project::new(name, HANGS);
+        let id = desk.finished_in(&project, keep_going(), checks("./check.sh", true));
+        desk.until("check", &id, |_| runs(&project));
+        let live = desk.live(&id);
+        assert!(live.view(Some(&ana())).checking);
+        assert!(live.needs_computer(&Moment::now()));
+        way(&desk, &id);
+        desk.until(name, &id, |desk| {
+            desk.look_at(MIDNIGHT + 200, 0);
+            !runs(&project)
+        });
+        let view = live.view(Some(&ana()));
+        assert!(!view.checking, "{name}");
+        assert!(
+            view.log
+                .iter()
+                .all(|entry| entry.what != Event::CheckFailed),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_check_that_was_cut_short_runs_again_once_its_person_is_back() {
+    let desk = Desk::new();
+    let project = Project::new("back", "test -f ready || { sleep 600; exit 1; }");
+    let id = desk.finished_in(&project, keep_going(), checks("./check.sh", true));
+    desk.until("check", &id, |_| project.runs() == 1);
+    desk.sign_in(None);
+    desk.until("end", &id, |desk| {
+        desk.look_at(MIDNIGHT + 200, 0);
+        !desk.view(&id).checking
+    });
+    project.write("ready", "");
+    desk.look_at(MIDNIGHT + 201, 1);
+    assert_eq!(project.runs(), 1);
+    desk.sign_in(Some(ana()));
+    desk.look_at(MIDNIGHT + 202, 1);
+    desk.until_log(&id, Event::CheckPassed);
+    assert_eq!(project.runs(), 2);
+}
+
+#[test]
+fn quitting_ends_a_check_as_well() {
+    let desk = Desk::new();
+    let project = Project::new("quit", HANGS);
+    let id = desk.finished_in(&project, keep_going(), checks("./check.sh", true));
+    desk.until("check", &id, |_| runs(&project));
+    desk.terminals.quit();
+    assert!(!runs(&project));
+    assert_eq!(desk.kept(&id).unwrap().state, State::Finished);
+}

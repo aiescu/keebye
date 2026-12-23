@@ -11,7 +11,7 @@ use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop, Verdi
 use keebye_core::crew::CrewId;
 use keebye_core::delivery::{Delivery, Outcome};
 use keebye_core::owner::{may_read, Account, Standing};
-use keebye_core::run_limits::Work;
+use keebye_core::run_limits::{self, Work};
 use keebye_core::run_record::{codex_farewell, Record};
 use keebye_core::screen::Screen;
 use keebye_core::task_limit::stays_awake;
@@ -25,6 +25,7 @@ use super::launch::Ready;
 use super::pty::{Message, Pty, Watch, ENDED};
 use super::run::{self, Run};
 use super::{Access, Attached, Draft, Event, LogEntry, Terminal};
+use crate::factory_runs::check::{self, Ticket};
 use crate::factory_runs::instructions::Paper;
 
 /// Between two looks at a screen.
@@ -137,6 +138,10 @@ struct State {
     /// Who switched autonomous mode on.
     planner: Option<Account>,
     autonomy: Autonomy,
+    /// The check that runs for it.
+    check: Option<Arc<Ticket>>,
+    /// Why the check could not run.
+    problem: Option<String>,
     log: VecDeque<LogEntry>,
     /// What is kept of it for the time after Keebye was closed.
     kept: Run,
@@ -201,6 +206,8 @@ impl State {
             prompt: None,
             planner: None,
             autonomy: Autonomy::new(agent, Plan::default()),
+            check: None,
+            problem: None,
             log: VecDeque::new(),
             kept: Run::new(unix_ms()),
             last_output: Instant::now(),
@@ -300,6 +307,7 @@ impl State {
 
     fn carry_out(&mut self, live: &Arc<Live>, act: Act, now: &Moment) {
         let (bytes, then_return) = match &act {
+            // The look that asked for the check starts it.
             Act::Nothing | Act::Check => return,
             Act::Say(text) => (keys::paste(text, self.bracketed), true),
             Act::Press(keys) => (keys.as_bytes().to_vec(), false),
@@ -339,8 +347,10 @@ impl State {
                 if again {
                     self.note(Event::Repeated, None);
                     self.prompt = Some((text, owner));
-                } else {
+                } else if text == CONTINUE {
                     self.note(Event::Continued, None);
+                } else {
+                    self.note(Event::Repair, None);
                 }
             }
             (Outcome::Written, _) => {}
@@ -508,12 +518,78 @@ impl State {
 
     /// Takes limits of `planner`, or none, which anybody may ask for.
     fn set_limits(&mut self, work: Option<Work>, planner: Option<Account>) {
+        self.stop_check();
+        self.problem = None;
         if work.is_some() {
             self.leave_to(planner.as_ref());
             self.planner = planner;
         }
         self.autonomy.set_limits(work);
         self.planner.take_if(|_| !self.autonomy.is_on());
+    }
+
+    /// Starts the check that autonomous mode waits for, and ends one that nobody
+    /// waits for any more.
+    fn follow_check(&mut self, live: &Arc<Live>, may: bool) {
+        if !may || !self.autonomy.checking() {
+            self.stop_check();
+            return;
+        }
+        let command = self
+            .autonomy
+            .work()
+            .and_then(|work| work.limits().check.clone());
+        let (Some(command), None) = (command, &self.check) else {
+            return;
+        };
+        self.problem = None;
+        let weak = Arc::downgrade(live);
+        let ended = move |ticket: &Arc<Ticket>, outcome| {
+            if let Some(live) = weak.upgrade() {
+                live.check_ended(ticket, outcome);
+            }
+        };
+        match check::start(command, PathBuf::from(&live.about.project), ended) {
+            Ok(ticket) => self.check = Some(ticket),
+            Err(error) => self.checked(check::Outcome::NotRun(format!(
+                "The check did not start: {error}"
+            ))),
+        }
+    }
+
+    /// Whatever it would have said does not count any more.
+    fn stop_check(&mut self) {
+        if let Some(check) = self.check.take() {
+            // Ending a program takes up to a second.
+            std::thread::spawn(move || check.stop());
+        }
+    }
+
+    fn checked(&mut self, outcome: check::Outcome) {
+        let before = self.autonomy.phase().clone();
+        let limits = self.autonomy.work().map(|work| work.limits().clone());
+        let limits = limits.unwrap_or_default();
+        let now = Moment::now().unix;
+        match outcome {
+            check::Outcome::Passed => {
+                self.note(Event::CheckPassed, None);
+                self.autonomy.checked(true, String::new(), now);
+            }
+            check::Outcome::Failed { how, output } => {
+                self.note(Event::CheckFailed, None);
+                let command = limits.check.unwrap_or_default();
+                let output = limits.tell_agent.then_some(output.as_str());
+                let repair = run_limits::repair(&command, &how, output);
+                self.autonomy.checked(false, repair, now);
+            }
+            check::Outcome::NotRun(why) => {
+                self.problem = Some(why);
+                self.autonomy.cannot_check();
+            }
+            // Something else ended it. The next look asks for it again.
+            check::Outcome::Stopped => {}
+        }
+        self.note_phase(&before);
     }
 
     /// Nobody goes on with the plan or the limits of somebody else.
@@ -762,12 +838,15 @@ impl State {
         Option<LogEntry>,
         Option<Delivery>,
         Option<Verdict>,
+        bool,
     ) {
         let news = self.log.back().cloned();
         let owner = self.owner.as_ref();
         let draft = self.draft(owner).map(|draft| draft.state);
         let sent = self.autonomy.sent();
-        (self.phase(), sent, news, draft, self.autonomy.verdict())
+        let result = self.autonomy.verdict();
+        let checking = self.check.is_some();
+        (self.phase(), sent, news, draft, result, checking)
     }
 }
 
@@ -1005,6 +1084,25 @@ impl Live {
         self.page.changed();
     }
 
+    /// Hears how the check went, from the thread that waited for it.
+    fn check_ended(&self, ticket: &Arc<Ticket>, outcome: check::Outcome) {
+        let mut state = self.state();
+        if !state
+            .check
+            .as_ref()
+            .is_some_and(|own| Arc::ptr_eq(own, ticket))
+        {
+            return;
+        }
+        state.check = None;
+        state.checked(outcome);
+        state.look_at = state.running.then(Instant::now);
+        self.remember(&mut state);
+        drop(state);
+        self.clock.wake();
+        self.page.changed();
+    }
+
     /// Everything the running program printed, or the last one that ran.
     pub fn attach(&self) -> Attached {
         let state = self.state();
@@ -1036,6 +1134,8 @@ impl Live {
             rounds: work.map_or(0, Work::rounds),
             ends_at: work.and_then(Work::ends_at).map(|at| at * 1000),
             result: state.autonomy.verdict(),
+            checking: state.check.is_some(),
+            problem: state.problem.clone().filter(|_| own),
             prompt: state
                 .prompt
                 .as_ref()
@@ -1147,12 +1247,15 @@ impl Live {
 
     /// Ends the program and everything it started. Blocks for up to a second.
     pub fn stop(&self) {
-        let pty = {
+        let (pty, check) = {
             let mut state = self.state();
             state.closed = true;
             state.look_at = None;
-            state.pty.clone()
+            (state.pty.clone(), state.check.take())
         };
+        if let Some(check) = check {
+            check.stop();
+        }
         if let Some(pty) = pty {
             pty.stop();
         }
@@ -1264,6 +1367,7 @@ impl Live {
             let State { kept, autonomy, .. } = &mut *state;
             kept.follow(autonomy);
         }
+        state.follow_check(self, !paused);
         match of_first {
             Some(Standing::Go) => state.give_prompt(self, now),
             Some(Standing::Away | Standing::Other) => state.withdraw_first(),
@@ -1300,6 +1404,9 @@ impl Live {
         let state = self.state();
         if !state.running {
             return false;
+        }
+        if state.check.is_some() {
+            return true;
         }
         match state.autonomy.phase() {
             Phase::Watching => {
@@ -1346,6 +1453,7 @@ impl Live {
         state.paper = None;
         state.exit_code = code;
         state.give_up();
+        state.stop_check();
         state.look_at = None;
         let before = state.autonomy.phase().clone();
         state.autonomy.closed();

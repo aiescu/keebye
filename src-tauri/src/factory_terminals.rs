@@ -102,6 +102,10 @@ pub struct Terminal {
     /// How the latest work ended: the agent says that it has finished, or the
     /// check of the person passed as well.
     pub result: Option<Verdict>,
+    /// Keebye runs the person's check right now.
+    pub checking: bool,
+    /// Why the check could not run.
+    pub problem: Option<String>,
     /// The person's latest prompt that went through Keebye, so that the page can
     /// offer to go on with it in another agent.
     pub prompt: Option<String>,

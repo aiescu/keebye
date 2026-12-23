@@ -1442,6 +1442,8 @@ fn the_page_reads_the_names_of_the_contract() {
         "rounds",
         "endsAt",
         "result",
+        "checking",
+        "problem",
         "prompt",
         "draft",
         "log",
