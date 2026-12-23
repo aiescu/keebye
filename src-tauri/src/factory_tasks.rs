@@ -278,7 +278,7 @@ pub fn draft_from_gesture(
     if work_scope(app) != Some(scope) {
         return Err("The session changed. Dictate a new task.".into());
     }
-    crate::windows::show_settings_deferred(app);
+    crate::windows::show_terminals_deferred(app);
     let _ = app.emit("task-draft-ready", ());
     Ok("Review your task in Keebye".into())
 }

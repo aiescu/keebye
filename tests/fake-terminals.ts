@@ -2,6 +2,7 @@
 // answers it, without a single program. For tests and for pictures of the page.
 
 import type { Agents, AtWork, OpenRequest, Project } from "../src/terminal-calls";
+import type { Draft, Job } from "../src/tasks";
 import { NO_PLAN, type LogEntry, type Phase, type Plan, type Terminal } from "../src/terminal-state";
 
 const KEPT = 256 * 1024;
@@ -22,8 +23,16 @@ export class FakeTerminals {
   /** Where the page opens from and closes down to. Without one it is simply there. */
   entrance: { from: { left: number; top: number; width: number; height: number }; nova: boolean } | null = null;
   wayBack: { to: { left: number; top: number; width: number; height: number } } | null = { to: { left: 140, top: 30, width: 1000, height: 740 } };
-  /** The terminal that "Open" on a notice leads to, until the page has taken it. */
+  /** The terminal or task that "Open" on a notice leads to, until the page has taken it. */
   target: string | null = null;
+  /** Who is signed in. Coding tasks need Pro. */
+  auth: Record<string, unknown> = { authenticated: true, session_revision: 1, capabilities: { aiFactory: true } };
+  settings: Record<string, unknown> = { factory_target: false, factory_destination: "tasks", task_autonomy_cap: "edit", easy_start_tasks: [], hotkey: "RightCmd", factory_modifier: "RightOption" };
+  jobs: Job[] = [];
+  /** Tasks that were spoken and wait to be checked. */
+  spoken: Draft[] = [];
+  /** What the page told the app to keep of the open draft. */
+  review: string | null = null;
   /** Commands that fail, with the sentence the app would answer. */
   refuse: Record<string, string> = {};
   called: Array<{ command: string; args: any }> = [];
@@ -77,8 +86,44 @@ export class FakeTerminals {
       case "terminals_quit_question": return answer(this.quitQuestion);
       case "terminals_quit": this.quitQuestion = null; return;
     }
+    if (command.startsWith("tasks_")) return this.task(command, args);
+    switch (command) {
+      case "auth_get_state": return answer(this.auth);
+      case "get_settings": return answer(this.settings);
+      case "set_settings": this.settings = args.new; return this.emit("settings-changed");
+    }
     throw new Error("Unknown command " + command);
   }
+
+  private task(command: string, args: any): unknown {
+    const answer = structuredClone;
+    switch (command) {
+      case "tasks_status": return { available: true, name: "Claude Code" };
+      case "tasks_projects": return answer(this.projects.map(({ id, name }) => ({ id, name })));
+      case "tasks_list": return answer(this.jobs);
+      case "tasks_activity": return { lines: [], next: 0, running: true };
+      case "tasks_pending_draft": return answer(this.spoken.shift() ?? null);
+      case "tasks_kept_review": return this.review;
+      case "tasks_keep_review": this.review = args.review; return;
+      case "tasks_compose": return this.taskDraft(args.text);
+      case "tasks_start": {
+        this.jobs.unshift(this.job({ id: "j" + (this.jobs.length + 1), state: "running" }));
+        return { job_id: this.jobs[0].id, label: "keebye" };
+      }
+    }
+    throw new Error("Unknown command " + command);
+  }
+
+  taskDraft(task: string): Draft {
+    return { draft_id: "d1", project: { id: "p1", name: "keebye" }, task, label: "keebye", autonomy: "read", question: null, hint: null, specialist: "Claude Code" };
+  }
+
+  job(more: Partial<Job> = {}): Job {
+    return { id: "j1", label: "keebye", project: "keebye", task: "Explain the failing test", state: "running", agent: "claude", question: null, summary: null, updated_at: new Date(this.now()).toISOString(), ...more };
+  }
+
+  /** What the agents did, told to the page. */
+  tasksAre(...jobs: Job[]): void { this.jobs = jobs; this.emit("tasks-changed"); }
 
   private open(request: OpenRequest): Terminal {
     if (this.agents.blocked) throw this.agents.blocked;

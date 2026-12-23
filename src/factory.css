@@ -1,6 +1,6 @@
 /* Keebye's short gesture, from a held key to a reviewable draft. */
 #panel-factory { container: factory / inline-size; }
-/* The way to the terminals, which have a window of their own. */
+/* The way to the agents, which have a window of their own. */
 #open-factory { flex:none; margin-top:4px; }
 body[data-collapsed="true"] #open-factory { align-self:center; }
 .factory-head {
@@ -16,7 +16,7 @@ body[data-collapsed="true"] #open-factory { align-self:center; }
 #factory-off-note { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px 14px; margin-block:8px; border-radius:var(--radius-sm); border:1px solid var(--hairline); background:var(--surface); }
 #factory-off-explain { margin:0; flex:1 1 270px; font-size:13px; line-height:1.45; }
 #factory-off-confirm { border:1px solid var(--line); color:var(--error); }
-.draft-modes { border:0; padding:0; margin:14px 0 8px; display:grid; gap:10px; grid-template-columns:repeat(3,minmax(0,1fr)); min-width:0; }
+.draft-modes { border:0; padding:0; margin:14px 0 8px; display:grid; gap:10px; grid-template-columns:repeat(2,minmax(0,1fr)); min-width:0; }
 .draft-modes label { position:relative; cursor:pointer; display:flex; }
 .draft-modes input { position:absolute; width:1px; height:1px; opacity:0; }
 .destination-card {
@@ -25,8 +25,6 @@ body[data-collapsed="true"] #open-factory { align-self:center; }
   transition:background var(--t-2) var(--ease-out), border-color var(--t-2) var(--ease-out), transform var(--t-2) var(--ease-out);
 }
 .destination-card .app-icon { width:40px; height:40px; }
-#coding-icon { display:flex; flex:none; }
-.destination-card #coding-icon img[src$="/claude-code.png"], .destination-card #coding-icon img[src$="/codex.png"] { padding:4px; }
 .destination-card strong, .destination-card small { display:block; line-height:1.4; }
 .destination-card strong { font-weight:680; font-size:15px; color:var(--ink); }
 .destination-card small { font-size:12px; font-weight:500; color:var(--muted); }
@@ -55,55 +53,11 @@ body[data-collapsed="true"] #open-factory { align-self:center; }
 #unsent-list article { border-top:1px solid var(--hairline); padding-top:14px; margin-top:14px; }
 #unsent-list label { color:var(--ink); font-size:14px; font-weight:650; display:block; margin-bottom:4px; }
 #draft-desktop[data-sending=true] textarea { opacity:.75; }
-.task-card { scroll-margin-block:8px; }
-/* This block follows the review card visually. Anchoring it while a
-   draft grows scrolls the focused card's title under the window bar. */
-.easy-block { overflow-anchor:none; }
-.task-card .task-facts { grid-template-columns:minmax(0,1.7fr) repeat(2,minmax(0,1fr)); gap:8px; margin-top:10px; }
-.task-facts .fact { display:flex; flex-direction:column; padding:8px 10px; }
-.fact-project dt { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px; }
-#task-browse { color:var(--accent); min-height:22px; margin-block:-2px; padding:0 4px; font-size:12px; font-weight:650; }
-#task-browse:disabled { color:var(--muted); }
-.task-facts dd { flex:1; display:flex; flex-direction:column; justify-content:center; }
-.task-facts select { min-width:0; text-overflow:ellipsis; }
-.task-actions { margin-top:10px; }
-.task-status-row:has(.status:empty + [hidden]) { display:none; }
-#task-status { scroll-margin-block:12px; }
-#task-project-path { margin:0; overflow-wrap:anywhere; }
-.task-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr)); gap:8px; margin:12px 0 10px; }
-.review-setting { display:flex; gap:11px; align-items:flex-start; font-size:14px; cursor:pointer; padding:9px 10px; border:1px solid var(--hairline); border-radius:var(--radius-sm); }
-.task-follow-up { display:grid; align-content:start; gap:5px; cursor:default; }
-.review-choice { display:flex; gap:11px; align-items:flex-start; cursor:pointer; }
-.retry-choice { font-size:12px; line-height:1.45; padding-block:2px; }
-.retry-choice[hidden] { display:none; }
-.review-setting input { margin-top:3px; }
-.review-setting .hint { display:block; font-size:12px; font-weight:400; margin:3px 0 0; }
-.repeat-setting { justify-content:space-between; cursor:default; }
-.repeat-setting select { flex:none; width:auto; }
-.review-setting:has(input:checked), .repeat-setting[data-on="true"] { border-color:var(--accent); background:var(--accent-soft); }
-.review-setting:has(:focus-visible) { outline:2px solid var(--focus); outline-offset:2px; }
-#task-privacy { margin:10px 0; font-size:12px; }
-/* The hollow amber ring of a terminal that waits. */
-.state-pill[data-state="waiting"] { --tone:var(--state-needs); }
-.state-pill[data-state="waiting"] .state-icon { width:9px; height:9px; margin:0 3px; border-width:2px; font-size:0; }
-.review-state { font-size:12px; color:var(--accent); margin:4px 0 0; }
-.review-state[data-state="checks_failed"], .review-state[data-state="unverified"], .review-state[data-state="unfinished"], .review-state[data-state="skipped"] { color:var(--amber); }
-@container factory (max-width:485px) {
-  .task-card .task-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .fact-project { grid-column:1 / -1; }
-}
-@container factory (max-width:350px) { .task-card .task-facts { grid-template-columns:1fr; } }
-.queued-draft { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; background:var(--accent-soft); padding:10px 12px; border-radius:var(--radius-sm); font-size:13px; margin-bottom:12px; }
-.queued-draft span { flex:1 1 190px; text-wrap:pretty; }
-#factory-jobs { margin-top:22px; }
 @media (max-height:730px) {
   .factory-head { padding:14px 18px; }
   .factory-head h1.display { font-size:clamp(22px,3.8cqi,27px); }
   .draft-shortcut { padding:4px 0 12px; }
   .draft-modes { margin-top:12px; }
-  .composer, .task-card { padding:13px 15px; }
-  .composer .block-title { margin-bottom:9px; }
-  .composer textarea, .task-card textarea { line-height:1.4; }
 }
 @container factory (max-width:625px) {
   .factory-head { padding:14px 16px; }
@@ -133,7 +87,7 @@ body[data-collapsed="true"] #open-factory { align-self:center; }
 }
 @media (prefers-reduced-motion:no-preference) {
   .draft-keys[data-active=true] .draft-path path { animation:draft-link var(--t-3) var(--ease-out) both; }
-  .draft-desktop:not([hidden]), .draft-recovery:not([hidden]), #coding-setup:not([hidden]), #task-card-body:not([hidden]) { animation:rise var(--t-2) var(--ease-out) backwards; }
+  .draft-desktop:not([hidden]), .draft-recovery:not([hidden]) { animation:rise var(--t-2) var(--ease-out) backwards; }
   #draft-desktop[data-sending=true] .primary { animation:draft-breathe .8s ease-in-out alternate infinite; }
 }
 @keyframes draft-link { from { stroke-dashoffset:100; } to { stroke-dashoffset:0; } }

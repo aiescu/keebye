@@ -1,4 +1,5 @@
 @import './settings.css';
+@import './tasks.css';
 @import '@xterm/xterm/css/xterm.css';
 /* The Factory. Colors, buttons and the window frame come from
    theme.css and settings.css. The terminals themselves are the loudest thing
@@ -84,9 +85,12 @@ button.run:focus-visible { outline-offset: -2px; }
 .run-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; height: 18px; overflow: hidden; font-size: 13px; line-height: 18px; }
 .run-name { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .run-project { flex: 1 1 56px; min-width: 0; overflow: hidden; text-align: end; color: var(--faint); font-size: 12px; font-weight: 450; text-overflow: ellipsis; white-space: nowrap; }
-.run-line { display: -webkit-box; overflow: hidden; color: var(--muted); font-size: 12.5px; font-weight: 450; line-height: 17px; -webkit-box-orient: vertical; -webkit-line-clamp: 1; white-space: normal; }
+.run-line { display: block; overflow: hidden; color: var(--muted); font-size: 12.5px; font-weight: 450; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 .run-line[hidden] { display: none; }
-[data-state="needs_you"] .run-line { color: var(--ink); -webkit-line-clamp: 2; }
+button.run:has(.run-line[hidden]) { align-items: center; }
+.runs-message { padding: 10px 10px 12px; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.runs-message p { margin: 0 0 8px; text-wrap: pretty; }
+[data-state="needs_you"] .run-line:not([hidden]) { display: -webkit-box; color: var(--ink); -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
 
 /* --- Panes -------------------------------------------------------------------- */
 .term-grid { flex: 1; min-height: 0; display: grid; gap: 6px; padding: 0 6px 6px; }
@@ -103,6 +107,7 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 .pane[data-current] .pane-head { background: var(--accent-soft); color: var(--ink); }
 .pane-head .app-icon { width: 16px; height: 16px; }
 /* One line high. A title with no room for a few words wraps out of sight instead of showing one letter. */
+.pane-head .pane-mark .glyph { width: 15px; height: 15px; }
 .pane-names { flex: 1; min-width: 0; height: 18px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px; overflow: hidden; font-size: 12.5px; line-height: 18px; }
 .pane-names strong { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; color: var(--ink); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .pane-title { flex: 1 1 56px; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
@@ -377,6 +382,9 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .runs h2 { justify-content: center; padding: 10px 0 3px; font-size: 0; }
   button.run { grid-template-columns: 1fr; justify-items: center; padding: 6px 0; }
   .run-text { display: none; }
+  .runs-message { padding: 8px 0; text-align: center; }
+  .runs-message p { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+  .runs-message button { padding: 5px 4px; font-size: 11.5px; line-height: 1.25; white-space: normal; }
 }
 @media (max-width: 639px) {
   .room { grid-template-columns: minmax(0, 1fr); }

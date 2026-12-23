@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+// Tasks in the background as panes of the Factory, beside the terminals.
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { FakeTerminals } from "./fake-terminals";
+import { made } from "./fake-xterm";
+
+const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: [] as Array<[name: string, hear: (e: { payload: unknown }) => void]> }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: (command: string, args: unknown) => new Promise((done, fail) => { try { done(bridge.invoke(command, args)); } catch (e) { fail(e); } }) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, fn: (e: { payload: unknown }) => void) => { bridge.listeners.push([name, fn]); return () => {}; }, emit: async () => {} }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ close: async () => {}, isMaximized: async () => false, onResized: async () => () => {} }) }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
+vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("./fake-xterm")).FakeTerm }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { term?: object; fit() { Object.assign(this.term!, { cols: 80, rows: 24 }); } } }));
+vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+
+let app: FakeTerminals, store: Map<string, string>, dispose: Array<() => void> = [];
+const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const pane = (key: string) => document.querySelector<HTMLElement>(`.pane[data-task="task:${key}"]`);
+const row = (key: string) => document.querySelector<HTMLButtonElement>(`button.run[data-run="${key}"]`);
+const labels = () => [...document.querySelectorAll(".pane")].map(one => one.getAttribute("aria-label"));
+const calls = (command: string) => app.called.filter(call => call.command === command).map(call => call.args);
+const settle = async (ms = 50) => { await vi.advanceTimersByTimeAsync(ms); await vi.advanceTimersByTimeAsync(0); };
+const click = async (target: string | HTMLElement) => { (typeof target === "string" ? $(target) : target).click(); await settle(); };
+const button = (within: ParentNode, name: string) => [...within.querySelectorAll<HTMLElement>("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent) === name || b.textContent === name)!;
+const type = async (selector: string, words: string) => { const field = $<HTMLTextAreaElement>(selector); field.focus(); field.value = words; field.dispatchEvent(new Event("input", { bubbles: true })); await settle(400); };
+const digit = async (n: number) => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: String(n), code: "Digit" + n, metaKey: true, bubbles: true, cancelable: true })); await settle(); };
+
+/** An event of the app, for everyone on the page who listens. */
+const tell = (name: string, payload: unknown = null) => { for (const [listens, hear] of bridge.listeners) if (listens === name) hear({ payload }); };
+const speak = async (task: string, id = "d1") => { app.spoken.push({ ...app.taskDraft(task), draft_id: id }); tell("task-draft-ready"); await settle(); };
+
+/** Loads the page as the app does when the window opens. The app itself goes on. */
+async function start() {
+  [window.innerWidth, window.innerHeight] = [1280, 800];
+  document.documentElement.innerHTML = readFileSync("terminals.html", "utf8").replace(/^[\s\S]*?<html[^>]*>/, "");
+  vi.resetModules();
+  for (const undo of dispose) undo();
+  const added: typeof dispose = [];
+  for (const target of [window, document]) {
+    const add = target.addEventListener.bind(target);
+    vi.spyOn(target, "addEventListener").mockImplementation(((name: string, fn: EventListener, options?: boolean) => { add(name, fn, options); added.push(() => target.removeEventListener(name, fn, options)); }) as never);
+  }
+  dispose = added;
+  bridge.listeners.length = 0;
+  await import("../src/terminals");
+  await settle();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date(2026, 11, 22, 23, 0) });
+  made.length = 0; store = new Map();
+  app = new FakeTerminals(tell);
+  bridge.invoke = (command: string, args: unknown) => app.invoke(command, args);
+  vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event("close")); };
+});
+afterEach(() => { for (const undo of dispose) undo(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+test("a task stands in the list beside the terminals, and opens as a pane beside them", async () => {
+  app.add();
+  app.jobs = [app.job()];
+  await start();
+  expect(row("terminal:t1")).not.toBeNull();
+  expect(pane("j1")).toBeNull();
+  await click(row("task:j1")!);
+  expect(labels()).toEqual(["Claude Code in keebye, Ready", "Task in the background: Explain the failing test in keebye, Working"]);
+  expect(pane("j1")!.textContent).toContain("Explain the failing test");
+  expect(pane("j1")!.contains(document.activeElement)).toBe(true);
+  expect(row("task:j1")!.getAttribute("aria-current")).toBe("true");
+  // The digits go by the order on the screen, for both kinds.
+  await digit(1);
+  expect(document.activeElement).toBe(made[0].area);
+  await digit(2);
+  expect(pane("j1")!.contains(document.activeElement)).toBe(true);
+});
+
+test("closing the pane of a task stops nothing, and the keyboard goes to its neighbour", async () => {
+  app.add();
+  app.jobs = [app.job()];
+  await start();
+  await click(row("task:j1")!);
+  button(pane("j1")!, "Close").focus();
+  await click(button(pane("j1")!, "Close"));
+  expect(pane("j1")).toBeNull();
+  expect(calls("tasks_cancel")).toEqual([]);
+  expect(row("task:j1")).not.toBeNull();
+  expect(document.activeElement).toBe(made[0].area);
+});
+
+test("the answer an agent waits for is given in its pane", async () => {
+  app.jobs = [app.job({ state: "needs_you", question: "Keep the old name?" })];
+  await start();
+  expect($("#term-needs").textContent).toBe("1 needs you");
+  await click("#term-needs");
+  const answer = pane("j1")!.querySelector<HTMLTextAreaElement>('[data-role="answer"]')!;
+  expect(document.activeElement).toBe(answer);
+  expect(pane("j1")!.textContent).toContain("Keep the old name?");
+});
+
+test("a finished task rests once its pane was closed, and is ready again when it has something new", async () => {
+  app.jobs = [app.job({ state: "done", summary: "Fixed in two files." })];
+  await start();
+  const section = () => row("task:j1")!.closest("section")!.dataset.state;
+  expect(section()).toBe("ready");
+  await click(row("task:j1")!);
+  expect(section()).toBe("ready");
+  await click(button(pane("j1")!, "Close"));
+  expect(section()).toBe("resting");
+  await vi.advanceTimersByTimeAsync(60_000);
+  app.tasksAre(app.job({ state: "done", summary: "Fixed in three files." })); await settle();
+  expect(section()).toBe("ready");
+});
+
+test("a spoken task opens its review and starts nothing", async () => {
+  app.add();
+  await start();
+  await speak("Add a test for the pill");
+  expect(labels()).toEqual(["Claude Code in keebye, Ready", expect.stringContaining("Add a test for the pill")]);
+  expect(pane("draft")!.contains($("#task-text"))).toBe(true);
+  expect($<HTMLTextAreaElement>("#task-text").value).toBe("Add a test for the pill");
+  expect(row("task:draft")!.closest("section")!.dataset.state).toBe("needs_you");
+  expect(calls("tasks_start")).toEqual([]);
+});
+
+test("a second spoken task waits, and never replaces the one that is being checked", async () => {
+  await start();
+  await speak("First task");
+  await type("#task-text", "First task, with a change");
+  await speak("Second task", "d2");
+  expect($<HTMLTextAreaElement>("#task-text").value).toBe("First task, with a change");
+});
+
+test("after Start the running task takes the place of its draft", async () => {
+  await start();
+  await speak("Explain the failing test");
+  $("#task-start").focus();
+  await click("#task-start");
+  expect(calls("tasks_start")).toHaveLength(1);
+  expect(pane("draft")).toBeNull();
+  expect(labels()).toEqual(["Task in the background: Explain the failing test in keebye, Working"]);
+  expect(pane("j1")!.contains(document.activeElement)).toBe(true);
+  expect(row("task:draft")).toBeNull();
+});
+
+test("a draft outlives its pane and its window, with every change made to it", async () => {
+  await start();
+  await speak("Explain the failing test");
+  await type("#task-text", "Explain the failing test and fix it");
+  await click(button(pane("draft")!, "Close"));
+  expect(pane("draft")).toBeNull();
+  expect(row("task:draft")!.textContent).toContain("Explain the failing test and fix it");
+  await click(row("task:draft")!);
+  expect($<HTMLTextAreaElement>("#task-text").value).toBe("Explain the failing test and fix it");
+  // The page goes away with its window. The app has kept the draft.
+  await start();
+  expect($<HTMLTextAreaElement>("#task-text").value).toBe("Explain the failing test and fix it");
+  expect(pane("draft")).not.toBeNull();
+  expect(calls("tasks_start")).toEqual([]);
+});
+
+test("the panes of a page are there again when the window opens the next time", async () => {
+  app.add();
+  app.jobs = [app.job(), app.job({ id: "j2", task: "Read the release notes" })];
+  await start();
+  await click(row("task:j2")!);
+  await start();
+  expect(pane("j2")).not.toBeNull();
+  expect(pane("j1")).toBeNull();
+  expect(pane("j2")!.contains(document.activeElement)).toBe(true);
+});
+
+test("signing out takes every task and draft off the screen at once", async () => {
+  app.jobs = [app.job()];
+  await start();
+  await click(row("task:j1")!);
+  await speak("Something private");
+  app.auth = { authenticated: false, session_revision: 2 };
+  tell("auth-state-changed", app.auth); await settle();
+  expect(document.querySelectorAll(".pane")).toHaveLength(0);
+  expect(row("task:j1")).toBeNull(); expect(row("task:draft")).toBeNull();
+  expect(document.body.textContent).not.toContain("Something private");
+  expect($<HTMLTextAreaElement>("#task-text").value).toBe("");
+});
+
+test("a list that could not be loaded says so where the list is", async () => {
+  app.refuse = { tasks_list: "The app is busy." };
+  await start();
+  expect($("#runs").hidden).toBe(false);
+  expect($("#tasks-message").hidden).toBe(false);
+  expect($("#tasks-message-text").textContent).toBe("Could not load your tasks: The app is busy.");
+  app.refuse = {};
+  app.jobs = [app.job()];
+  await click("#tasks-message-action");
+  expect($("#tasks-message").hidden).toBe(true);
+  expect(row("task:j1")).not.toBeNull();
+});
+
+test("Open on a notice leads to its task, whether the window was open or not", async () => {
+  app.add();
+  app.jobs = [app.job(), app.job({ id: "j2", state: "needs_you", question: "Which one?" })];
+  app.target = "j2";
+  await start();
+  expect(pane("j2")!.contains(document.activeElement)).toBe(true);
+  expect(pane("j1")).toBeNull();
+  app.target = "j1";
+  tell("notice-open"); await settle();
+  expect(pane("j1")!.contains(document.activeElement)).toBe(true);
+  // A task that is no longer there is not waited for.
+  app.target = "j9";
+  tell("notice-open"); await settle();
+  app.jobs.push(app.job({ id: "j9" }));
+  tell("tasks-changed"); await settle();
+  expect(pane("j9")).toBeNull();
+});

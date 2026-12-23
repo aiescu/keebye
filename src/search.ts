@@ -19,13 +19,15 @@ function entries(): Entry[] {
     const name = label.querySelector("strong")?.textContent;
     if (!radio || !name || label.hidden) continue;
     label.id ||= `search-destination-${radio.value}`;
-    const title = radio.value === "tasks" ? "Review a coding task" : name + " desktop draft";
+    const title = name + " desktop draft";
     list.push({ title, text: fold(title + " assistant"), page: "factory", pageLabel: "Drafts", target: label });
   }
   const keys = isWindows() ? "right shift right ctrl" : "right option right command";
   list.push({ title: "Draft shortcut", alias: "factory shortcut", text: keys, page: "factory", pageLabel: "Drafts", target: document.getElementById("draft-quick")! });
   list.push({ title: "Your plan", text: "account billing payment price upgrade pro free", page: "account", pageLabel: "Account", target: document.getElementById("account-pass")! });
   list.push({ title: "Invite friends", text: "share recommend link message mail", page: "invite", pageLabel: "Invite friends", target: document.getElementById("invite-text")! });
+  // The Factory has a window of its own. Its entry stands in the sidebar of this one.
+  list.push({ title: "Factory", alias: "coding tasks agents review", text: "terminals claude code codex crew", page: "", pageLabel: "Own window", target: document.getElementById("open-factory")! });
   let counter = 0;
   for (const row of document.querySelectorAll<HTMLElement>(".set-row, .int-row, .group")) {
     const panel = row.closest<HTMLElement>("[role='tabpanel']");
@@ -62,12 +64,14 @@ export function wireSearch(): void {
 
   const close = () => { results.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
   const go = (entry: Entry) => {
+    input.value = "";
+    close();
+    if (!entry.page) return entry.target.click();
     if (entry.category) document.querySelector<HTMLButtonElement>(`.int-cat[aria-controls="${entry.category}"]`)?.click();
     const target = destination(entry.target);
     openPage(entry.page, target.id);
     target.dataset.found = "true";
     setTimeout(() => { delete target.dataset.found; }, 1600);
-    input.value = ""; close();
   };
   const render = () => {
     results.replaceChildren(...matches.map((entry, index) => {

@@ -2,7 +2,7 @@ import { preventHeldActivation, write } from "./activation";
 import { afterPress, released } from "./press";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession } from "./correction";
-import { appIcon, appLabel, destinationIcon, glyph, terminalIcon } from "./app-icons";
+import { appIcon, appLabel, destinationIcon, glyph } from "./app-icons";
 import { isPro } from "./pro";
 import { appName } from "./app-name";
 import { altGrHint, conflictingKeys, destinations, isDestination, reservedForAltGr, shortcutOrder, tapStopHint } from "./factory-route";
@@ -182,7 +182,6 @@ function renderTalkHint(settings: Settings | null): void {
     logos.replaceChildren(destinationIcon(dest, settings.task_agent));
   } else {
     logos.replaceChildren(appIcon("chatgpt"), appIcon("claude"));
-    if (!codingNeedsPro) logos.append(terminalIcon());
   }
   byId("home-talk-title").textContent = !usable ? "Draft by voice" : dest === "tasks" ? "Start a coding task" : "Draft in " + target;
   if (usable) {
@@ -190,12 +189,10 @@ function renderTalkHint(settings: Settings | null): void {
       settings.dictation_mode === "tap" ? "Hold the first key and tap the second to speak." : "Hold both keys in order and speak.",
       tapStopHint(settings), dest === "tasks" ? " Review before starting." : " Review before sending.");
   } else {
-    const apps = codingNeedsPro ? "ChatGPT or Claude" : "ChatGPT, Claude, Claude Code or Codex";
-    text.replaceChildren(!settings ? `Draft for ${apps}.`
+    text.replaceChildren(!settings ? "Draft for ChatGPT or Claude."
       : unavailable ? "Check your dictation shortcut in Settings before drafting by voice."
-      : !settings.factory_target ? `The draft shortcut is off. Turn it on to draft for ${apps}.`
-      : locked && proCheckDue ? "Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude."
-      : locked ? "Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Drafts to draft by voice."
+      : locked && proCheckDue && settings.factory_target ? "Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude."
+      : locked || !settings.factory_target ? "The draft shortcut is off. Turn it on to draft for ChatGPT or Claude."
       : settings.hotkey !== "Custom" && reservedForAltGr(settings) ? altGrHint
       : "Choose two different keys in Drafts to dictate a draft.");
   }
@@ -566,7 +563,7 @@ export const openPage = (page: string, focusId?: string): boolean => navigate(pa
 /**
  * Wire the window chrome, the sidebar views and the dictation summaries.
  * `onView` is told which view was just opened so its owner can re-read what it
- * shows (drafts live in `factory.ts`, coding tasks in `tasks.ts`).
+ * shows (drafts live in `factory.ts`).
  */
 export function wireDashboard(reportError: (message: string) => void, onView?: (tabId: string) => void): void {
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];

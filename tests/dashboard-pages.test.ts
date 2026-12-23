@@ -119,12 +119,18 @@ test("search separates desktop drafts from CLI integrations and only focuses a d
   backend.factory_target = false;
   replies.auth_get_state = () => auth("pro", PRO);
   await boot();
-  for (const [query, value] of [["ChatGPT", "chatgpt"], ["Claude", "claude"], ["coding task", "tasks"]]) {
+  for (const [query, value] of [["ChatGPT", "chatgpt"], ["Claude", "claude"]]) {
     findSetting(query);
     expect(el("panel-factory").hidden, query).toBe(false);
     expect(document.activeElement).toBe(document.querySelector(`#draft-modes input[value="${value}"]`));
-    expect(document.querySelector<HTMLInputElement>("#draft-modes input:checked")?.value).toBe("tasks");
+    expect(document.querySelector("#draft-modes input:checked")).toBeNull();
     el("tab-home").click();
+  }
+  // Coding tasks are in a window of their own, which is where the search leads.
+  for (const query of ["coding task", "terminals"]) {
+    const shown = calls("open_terminals").length;
+    findSetting(query); await settle();
+    expect(calls("open_terminals"), query).toHaveLength(shown + 1);
   }
   findSetting("Claude Code");
   expect(el("panel-integrations").hidden).toBe(false);
@@ -284,6 +290,8 @@ test("every search result moves the keyboard to the setting it names", async () 
   }
   for (const node of document.querySelectorAll(".set-row label, .set-row .set-label, .int-row .int-title, .group-title")) titles.add(node.textContent!.trim());
   let checked = 0;
+  // Its result opens a window of its own.
+  expect(titles.delete("Factory")).toBe(true);
   for (const title of titles) {
     findSetting(title);
     if (!el("search-results").hidden) continue;
@@ -376,7 +384,7 @@ test("pointing at a number or a dictation on Home says what it is, with its live
 test("Drafts says where the words go, in which order the keys count and what paste does", async () => {
   Object.assign(backend, { factory_target: true, factory_destination: "claude", hotkey: "Fn", factory_modifier: "Option" });
   await boot();
-  expect(el("draft-enabled").dataset.hover).toBe("On. Turning it off clears unsent drafts. Tasks go on.");
+  expect(el("draft-enabled").dataset.hover).toBe("On. Turning it off clears unsent drafts.");
   expect(el("draft-output").dataset.hover).toBe("Where your words go with this shortcut");
   expect(el("start-shortcut").dataset.hover).toBe("⌥ Option first. The other way round starts a normal dictation.");
   expect(el("desktop-paste").dataset.hover).toBe("Brings Claude forward and pastes this text. It does not press Send.");
@@ -452,29 +460,18 @@ test("on Free, Home offers drafts only for the apps a Free account can use", asy
   const logos = () => row.querySelectorAll(".talk-apps > *").length;
   expect(el("home-talk-text").textContent).toBe("The draft shortcut is off. Turn it on to draft for ChatGPT or Claude.");
   expect(logos()).toBe(2);
-  // Coding task is the destination until another one is chosen.
+  // The keys were left with coding tasks, which this account cannot start. That is no reason to name Pro here.
   backend.factory_target = true;
   events["settings-changed"]({ payload: null }); await settle();
   expect(el("home-talk-title").textContent).toBe("Draft by voice");
-  expect(el("home-talk-text").textContent).toBe("Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Drafts to draft by voice.");
+  expect(el("home-talk-text").textContent).toBe("The draft shortcut is off. Turn it on to draft for ChatGPT or Claude.");
   expect(logos()).toBe(2);
   chooseDestination("claude"); await settle();
   expect(el("home-talk-title").textContent).toBe("Draft in Claude");
-  chooseDestination("tasks"); await settle();
+  backend.factory_destination = "tasks";
+  events["settings-changed"]({ payload: null });
   events["auth-state-changed"]({ payload: { ...auth("pro", PRO), session_revision: 2 } }); await settle();
   expect(el("home-talk-title").textContent).toBe("Start a coding task");
-});
-
-test("the coding card on Drafts names the agent that will do the work", async () => {
-  await boot();
-  const agent = () => document.querySelector('input[name="destination"][value="tasks"] + .destination-card small')!.textContent;
-  expect(agent()).toBe("Claude Code or Codex");
-  backend.task_agent = "codex";
-  events["settings-changed"]({ payload: undefined }); await settle();
-  expect(agent()).toBe("Codex");
-  backend.task_agent = "claude";
-  events["settings-changed"]({ payload: undefined }); await settle();
-  expect(agent()).toBe("Claude Code");
 });
 
 test("Home counts today from the recent list when the insights command is missing", async () => {
@@ -583,7 +580,6 @@ test.each(["free", "pro"] as const)("Windows offers the terminal switches for Ke
   for (const id of ["panel-integrations", "upgrade-card", "panel-account", "panel-settings"]) {
     expect(el(id).textContent, id).not.toMatch(/project names|Where it works|\bReturn\b/i);
   }
-  expect(el("talk-help-commands").hidden).toBe(false);
   const cats = [...document.querySelectorAll<HTMLButtonElement>(".int-cat")];
   expect(cats.map(cat => cat.textContent!.trim())).toEqual(["Factory", "Terminal mode", "Agent tools", "Developer"]);
   const has = (id: string) => [...el(id).nextElementSibling!.children].map(item => item.textContent);
@@ -870,7 +866,6 @@ test("a free account can draft for either desktop app without a coding runtime o
   chooseDestination("claude"); await settle();
   expect(backend.factory_destination).toBe("claude");
   expect(el("draft-desktop").hidden).toBe(false);
-  expect(el("coding-setup").hidden).toBe(true);
   expect(el("draft-enabled").checked).toBe(true);
   expect(el("desktop-note").textContent).toContain("Claude");
   writeDraft("Check this patch.\nKeep tabs.");
@@ -956,11 +951,6 @@ test("the dashboard says whether it holds unsent work each time it goes for the 
   expect(await goes()).toEqual({ unsent: true });
   chooseDestination("chatgpt"); await settle();
   writeDraft("");
-  expect(await goes()).toEqual({ unsent: false });
-  chooseDestination("tasks"); await settle();
-  el("task-input").value = "Fix the login test.";
-  expect(await goes()).toEqual({ unsent: true });
-  el("task-input").value = "";
   expect(await goes()).toEqual({ unsent: false });
   replies.factory_drafts = () => [{ id: "draft1", destination: "chatgpt", reason: "ChatGPT was not open.", text: "Hello" }];
   events["factory-draft-ready"]({ payload: null }); await settle();
@@ -1155,20 +1145,12 @@ test("switching drafts off removes voice recovery and a new sign-in forgets type
   expect(el("desktop-prompt").value).toBe("Current login");
 });
 
-test("a running task has no say when the shortcut is turned off, and an unsent draft asks first", async () => {
-  replies.auth_get_state = () => auth("pro", PRO);
-  replies.tasks_list = () => [{ id:"job", label:"Fix parser", project:"parser", task:"Add tests",
-    state:"running", updated_at:new Date().toISOString(), summary:null, question:null }];
+test("an unsent draft asks first when the shortcut is turned off", async () => {
+  Object.assign(backend, { factory_target: true, factory_destination: "chatgpt" });
   await boot();
-  el("draft-enabled").click(); await settle();
-  expect(el("factory-off-note")).toBeNull();
-  expect(backend.factory_target).toBe(false);
-  expect(calls("tasks_cancel")).toHaveLength(0);
-  el("draft-enabled").click(); await settle();
-  document.querySelector<HTMLInputElement>('#draft-modes input[value="chatgpt"]')!.click(); await settle();
   writeDraft("Not sent yet");
   el("draft-enabled").click(); await settle();
-  expect(el("factory-off-note").textContent).toContain("clears your unsent drafts. Tasks go on.");
+  expect(el("factory-off-note").textContent).toBe("Turning off this shortcut clears your unsent drafts.Keep onTurn it off");
   expect(el("draft-enabled").checked).toBe(true);
   expect(document.activeElement?.id).toBe("factory-off-keep");
   el("factory-off-keep").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -1225,10 +1207,6 @@ test.each(["claude", "chatgpt", "tasks"] as const)("the %s shortcut follows Tap 
     expect(el(id).textContent).not.toContain("Release");
     expect(el(id).textContent).toMatch(destination === "tasks" ? /review.*task/i : /draft/i);
   }
-  if (destination === "tasks") {
-    expect(el("talk-help-hold-text").textContent).toContain(stop);
-    expect(el("talk-help-keys").getAttribute("aria-label")).toMatch(tap);
-  }
   expect(calls("set_settings")).toHaveLength(0);
   const mode = el("dictation-mode");
   mode.value = "hold";
@@ -1238,7 +1216,7 @@ test.each(["claude", "chatgpt", "tasks"] as const)("the %s shortcut follows Tap 
   expect(backend.factory_destination).toBe(destination);
   expect(el("start-shortcut-label").textContent).toMatch(/hold/i);
   expect(el("start-shortcut-note").textContent).toMatch(destination === "tasks" ? /Release to review/ : /Release to paste/);
-  for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut", "talk-help-hold-text"]) {
+  for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut"]) {
     expect(el(id).textContent).not.toContain(stop);
   }
   expect(calls("tasks_start")).toHaveLength(0);
@@ -1255,7 +1233,6 @@ test.each([["Fn", "RightOption"], ["RightOption", "Control"]])("reserves AltGr o
   expect(select.value).toBe(factory_modifier);
   expect(select.selectedOptions[0].disabled).toBe(true);
   expect(el("start-shortcut").hidden).toBe(true);
-  expect(el("talk-help-hold-text").querySelector("kbd")).toBeNull();
   for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut"]) {
     expect(el(id).textContent).toMatch(/AltGr/);
   }
@@ -1304,7 +1281,6 @@ test("the pending Windows shortcut describes its actual tap key before activatio
   await boot();
   expect(el("draft-quick").getAttribute("aria-label")).toMatch(/Right Shift.*then tap Right Ctrl/);
   expect(el("start-shortcut-note").textContent).toContain("Turn this on");
-  expect(el("talk-help-hold-text").textContent).not.toContain("hold your keys");
   expect(calls("set_settings")).toHaveLength(0);
 });
 
@@ -1382,7 +1358,7 @@ test("Home and Drafts never teach an inactive key, and recover when it installs"
   expect(el("home-status").textContent).toMatch(/previous shortcut/i);
   expect(el("home-talk-text").textContent).not.toContain("Right Ctrl");
   expect(el("start-shortcut").hidden).toBe(true);
-  for (const id of ["start-shortcut-note", "factory-shortcut", "talk-help-hold-text"]) {
+  for (const id of ["start-shortcut-note", "factory-shortcut"]) {
     expect(el(id).textContent).toContain("Settings");
   }
   events["hotkey-armed"]({ payload: { requested: "RightOption", armed: "RightOption" } });

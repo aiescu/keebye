@@ -4,8 +4,6 @@ import { preventHeldActivation, write } from "./activation";
 import { copyText, confirmCopied } from "./copy";
 import { factoryKeys, factoryShortcut, formatHotkey, isWindows, shortcutFailure } from "./custom-hotkey";
 import { altGrHint, conflictingKeys, desktopNote, destinations, draftGesture, isDestination, quickPair, reservedForAltGr, shortcutOrder, type Destination } from "./factory-route";
-import { destinationIcon } from "./app-icons";
-import { agentName } from "./targets";
 import type { Settings } from "./settings-types";
 
 type Apply = (mutate: (s: Settings) => void) => Promise<boolean>;
@@ -24,6 +22,12 @@ const button = (label: string, style = "quiet") => {
   b.textContent = label;
   return b;
 };
+const make = (tag: string, text: string, style = "") => {
+  const node = document.createElement(tag);
+  node.className = style;
+  node.textContent = text;
+  return node;
+};
 const input = (id: string) => el<HTMLInputElement>(id);
 const radios = () => document.querySelectorAll<HTMLInputElement>('#draft-modes input[type="radio"]');
 const valid = (draft: Draft) => draft && typeof draft.id === "string" && isDestination(draft.destination)
@@ -31,11 +35,11 @@ const valid = (draft: Draft) => draft && typeof draft.id === "string" && isDesti
 
 /** An explicit desktop handoff always rechecks the persisted target natively.
  * No global Enter key or transcript-bearing event is needed. */
-export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
+export function createFactory(apply: Apply) {
   let current: Settings | undefined;
   let offNote: HTMLElement | null = null;
   let owner: string | null = null;
-  /** Whether this account can start coding tasks. Without that, the page is only about drafts. */
+  /** Whether this account can start tasks. Then the shortcut can give them to the Factory instead. */
   let coding = false;
   let generation = 0;
   let deadline: ReturnType<typeof setTimeout> | null = null;
@@ -45,6 +49,8 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
   let drafts: Array<Draft & { expiresAt: number }> = [];
   const prompt = () => el<HTMLTextAreaElement>("desktop-prompt");
   const mode = () => current?.factory_destination;
+  /** The shortcut makes drafts. It can also be on for tasks, which the Factory takes. */
+  const drafting = (s = current): boolean => !!s?.factory_target && s.factory_destination !== "tasks";
 
   function setAccount(account: string | null, canCode: boolean): void {
     if (coding !== canCode) {
@@ -119,7 +125,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
     const same = held.hasAttribute("data-dismiss") ? "[data-dismiss]" : "[data-retry-draft]";
     return () => {
       if (document.activeElement !== held && document.activeElement !== document.body) return;
-      const choice = current?.factory_target ? document.querySelector<HTMLElement>("#draft-modes input:checked") : el("draft-enabled");
+      const choice = drafting() ? document.querySelector<HTMLElement>("#draft-modes input:checked") : el("draft-enabled");
       [held, beside?.querySelector<HTMLElement>(same), choice].some(next => {
         if (!next || next.closest("[hidden]")) return false;
         next.focus({ preventScroll: next === held });
@@ -296,7 +302,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
     note.setAttribute("aria-labelledby", "factory-off-explain");
     const explain = document.createElement("p");
     explain.id = "factory-off-explain";
-    explain.textContent = "Turning off this shortcut clears your unsent drafts. Tasks go on.";
+    explain.textContent = "Turning off this shortcut clears your unsent drafts.";
     const keep = button("Keep on");
     keep.id = "factory-off-keep";
     const stop = button("Turn it off");
@@ -329,8 +335,16 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
       dismissOffNote();
       void change(s => {
         s.factory_target = on;
-        // Coding tasks stand in every new settings file. Drafting needs an app.
-        if (on && !coding && s.factory_destination === "tasks") s.factory_destination = "chatgpt";
+        // Tasks stand in every new settings file. A draft needs an app.
+        if (on && s.factory_destination === "tasks") s.factory_destination = "chatgpt";
+      });
+    });
+    const speak = input("task-speak");
+    speak.addEventListener("change", () => {
+      const on = speak.checked;
+      void change(s => {
+        s.factory_target = on;
+        if (on) s.factory_destination = "tasks";
       });
     });
     for (const radio of radios()) radio.addEventListener("change", () => {
@@ -356,7 +370,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
     // The terminals take the place of this window. When theirs is closed, the app brings this one back if it holds work.
     // A task that runs does so without it.
     void listen<boolean>("dashboard-content", ({ payload }) => {
-      if (!payload) void invoke("dashboard_unsent", { unsent: unsent() || tasks.hasDraft() }).catch(() => {});
+      if (!payload) void invoke("dashboard_unsent", { unsent: unsent() }).catch(() => {});
     }).catch(() => {});
     void listen("factory-draft-ready", () => void recover(true)).then(() => {
       if (owner) void recover(true);
@@ -378,49 +392,45 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
     const dest = next.factory_destination;
     const known = isDestination(dest);
     const desktop = known && dest !== "tasks";
-    const chosen = desktop || (known && coding);
-    const name = chosen ? destinations[dest!] : "Choose a destination";
-    const on = next.factory_target;
+    const name = desktop ? destinations[dest] : "Choose a destination";
+    const on = drafting(next);
+    /** The pair does one thing at a time. */
+    const taken = next.factory_target && dest === "tasks" && coding;
     const refused = shortcutFailure(next);
     const usable = !refused && next.hotkey !== "Custom" && !conflictingKeys(next);
     input("draft-enabled").checked = on;
-    input("draft-enabled").dataset.hover = on ? "On. Turning it off clears unsent drafts. Tasks go on." : "Off. Turn it on to use the second shortcut.";
+    input("draft-enabled").dataset.hover = on ? "On. Turning it off clears unsent drafts." : "Off. Turn it on to use the second shortcut.";
     write(el("draft-enabled-label"), on ? "On" : "Off");
     for (const r of radios()) r.checked = dest === r.value;
-    el("coding-mode").hidden = !coding;
-    el("coding-setup").hidden = desktop || !coding;
-    el("factory-guide").hidden = desktop || !coding;
     el("draft-desktop").hidden = !desktop;
     el("factory-lede").textContent = !known ? "Update Keebye to select a trusted destination."
-      : !chosen ? "Choose ChatGPT or Claude for your second shortcut."
       : desktop ? "Paste into " + name + ". You press Send."
-      : "Review your task before the agent starts.";
-    const codingIcon = destinationIcon("tasks", next.task_agent);
-    if (!el("coding-icon").firstChild?.isEqualNode(codingIcon)) el("coding-icon").replaceChildren(codingIcon);
-    const agent = next.task_agent ?? "auto";
-    write(el("coding-agent-name"), agent === "auto" ? "Claude Code or Codex" : agentName(agent));
+      : taken ? "Your second shortcut gives tasks to the Factory now. Choose an app to draft there instead."
+      : "Choose ChatGPT or Claude for your second shortcut.";
     write(el("desktop-paste"), "Paste in " + name);
     el("desktop-paste").dataset.hover = isWindows() ? `Pastes this text into the open ${name} window. It does not press Send.`
       : `Brings ${name} forward and pastes this text. It does not press Send.`;
     el("desktop-note").textContent = desktop ? desktopNote(dest) : "";
-    el("draft-output").textContent = on && usable && chosen ? name : "Preview";
-    el("draft-output").dataset.hover = on && usable && chosen ? "Where your words go with this shortcut" : "Nothing goes anywhere yet. This shortcut is not active.";
+    el("draft-output").textContent = !usable ? "Preview" : on ? name : taken ? "Factory" : "Preview";
+    el("draft-output").dataset.hover = (on || taken) && usable ? "Where your words go with this shortcut" : "Nothing goes anywhere yet. This shortcut is not active.";
     const tap = next.dictation_mode === "tap";
     el("start-shortcut-label").textContent = refused ? "Check shortcut" : !usable ? "Choose two keys" : tap ? "Hold, then tap" : "Hold in order";
     const keys = el("start-shortcut");
     keys.hidden = !usable;
+    const [first, second] = factoryKeys(next);
+    keys.replaceChildren(...usable ? [make("kbd", first), make("span", "+", "plus"), make("kbd", second)] : []);
+    keys.setAttribute("aria-label", usable ? shortcutOrder(next) : "");
     keys.dataset.hover = usable ? `${factoryKeys(next)[0]} first. The other way round starts a normal dictation.` : "";
-    keys.parentElement!.dataset.active = String(on && usable && chosen);
+    keys.parentElement!.dataset.active = String((on || taken) && usable);
     const note = !known ? "Update Keebye before using this shortcut."
       : refused ? "Choose a working dictation shortcut in Settings before drafting by voice."
       : next.hotkey === "Custom" ? "A custom shortcut always dictates. Pick a single key to draft with it."
       : reservedForAltGr(next) ? altGrHint
       : !usable ? "Choose two different keys for this shortcut."
+      : taken ? draftGesture(next) + (tap ? " Review the task in the Factory before it starts." : " Release to review the task in the Factory.")
       : !on ? `Turn this on and hold ${shortcutOrder(next)}. Your regular dictation key stays the same.`
-      : !chosen ? "Choose an app above, then draft with this shortcut."
       : (isWindows() && next.hotkey === "RightOption") ? "Right Alt can conflict with AltGr. Right Ctrl works on more keyboards."
-      : tap ? draftGesture(next) + (desktop ? " Review the draft before sending." : " Review the task before starting.")
-      : draftGesture(next) + (desktop ? " Release to paste your draft." : " Release to review the task.");
+      : draftGesture(next) + (tap ? " Review the draft before sending." : " Release to paste your draft.");
     const warning = next.stt_engine === "cloud" ? " Cloud dictation sends audio online." : "";
     el("start-shortcut-note").textContent = note + warning;
     const quick = el<HTMLButtonElement>("draft-quick");
@@ -434,8 +444,14 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
       option.disabled = reservedForAltGr({ hotkey: next.hotkey, factory_modifier: option.value as Settings["factory_modifier"] });
     }
     modifier.value = next.factory_modifier;
-    modifier.disabled = !on;
-    el("factory-shortcut").textContent = (usable && chosen ? factoryShortcut(next) + " · " + name + ". " : "") + note + warning;
+    modifier.disabled = !next.factory_target;
+    el("factory-shortcut").textContent = (usable && desktop ? factoryShortcut(next) + " · " + name + ". " : "") + note + warning;
+    const speak = input("task-speak");
+    speak.checked = taken;
+    speak.disabled = saving || (!coding && !taken);
+    el("task-speak-hint").textContent = !coding ? "Part of Keebye Pro."
+      : !usable ? "Choose two different keys for this shortcut."
+      : `Hold ${shortcutOrder(next)} and say what should get done. You check it in the Factory before anything runs.${desktop && next.factory_target ? ` Now these keys draft in ${name}.` : ""}`;
     refreshControls();
   }
 

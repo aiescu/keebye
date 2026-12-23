@@ -86,3 +86,17 @@ test("a member of the crew stands in its row as its figure", () => {
   expect(box.querySelector(".figure")).toBe(figure);
   expect(figure.dataset.state).toBe("ready");
 });
+
+test.each([true, false])("rows make room when one is added, with motion allowed: %s", allowed => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("no-preference") === allowed, addEventListener: () => {} }));
+  const moves: string[] = [];
+  const measure = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return { top: rows().indexOf(this as HTMLButtonElement) * 100 } as DOMRect; });
+  Element.prototype.animate = function (this: HTMLElement, frames: Keyframe[]) { moves.push(`${this.dataset.run} ${frames[0].transform ?? "opacity"}`); } as unknown as Element["animate"];
+  try {
+    list.draw([run("a", "ready"), run("b", "ready")], null);
+    moves.length = 0;
+    list.draw([run("a", "ready"), run("b", "ready"), run("new", "needs_you")], null);
+    expect(names()).toEqual(["new", "a", "b"]);
+    expect(moves).toEqual(allowed ? ["new opacity", "a translateY(-100px)", "b translateY(-100px)"] : []);
+  } finally { measure.mockRestore(); delete (Element.prototype as { animate?: unknown }).animate; vi.unstubAllGlobals(); }
+});

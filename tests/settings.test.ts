@@ -691,16 +691,6 @@ test("Capability switches render what the backend holds, not what was clicked", 
   expect(el("#live-preview").checked).toBe(false);
   expect(el("#agents-can-ask").checked).toBe(true);
 });
-test("typing a task does not wait for the second shortcut", async () => {
-  const original = ipc.invoke.getMockImplementation()!;
-  ipc.invoke.mockImplementation(async (command, args) => command === "tasks_status" ? { available: true, name: "Factory" }
-    : command === "tasks_projects" || command === "tasks_list" ? [] : original(command, args));
-  el("#start-notice-action").click(); await settle();
-  expect(backend.factory_target).toBe(false);
-  expect(el("#start-notice").hidden).toBe(true);
-  expect(el("#start-workspace").hidden).toBe(false);
-});
-
 // Clicking a window that is not in front focuses it between press and release.
 // WebKit drops the click when the pressed label is written again in that moment.
 const account = (more: object) => ({ authenticated: true, user: null, entitlement: { status: "pro" }, capabilities: { canary: true, localLlm: true, aiFactory: true, terminalMode: true, agentTools: true }, ...more });

@@ -1,6 +1,6 @@
-// The Factory: a list of every run and up to nine terminals side by side. The
-// programs run in the app and outlive this window. This page shows them and
-// passes on keys.
+// The Factory: a list of every run and its panes side by side, up to nine
+// terminals and the tasks in the background. The programs run in the app and
+// outlive this window. This page shows them and passes on keys.
 
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -14,7 +14,7 @@ import { Pane, type PaneOwner } from "./terminal-pane";
 import { openPlanPanel, type PlanPanel } from "./terminal-plan";
 import { wireQuitDialog } from "./terminal-quit";
 import { wireSendSheet } from "./terminal-send";
-import { AGENTS, handover, NO_PLAN, placeName, planned, summary, type Agent, type Status, type Terminal } from "./terminal-state";
+import { AGENTS, handover, NO_PLAN, placeName, planned, type Agent, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
@@ -23,19 +23,31 @@ import { afterPress, released } from "./press";
 import { wireHover } from "./hover";
 import { wireThemeChange } from "./motion";
 import { wireList } from "./room-list";
-import { terminalRun } from "./room-state";
+import { needing, overview, terminalRun, type News, type Run, type RunState } from "./room-state";
+import { wireAccount } from "./room-account";
+import { TaskPane } from "./task-pane";
+import { createTasks, DRAFT, type Job } from "./tasks";
 import { enter, leave as goBack, stay } from "./stage";
 import { wireVoiceLine } from "./voice-line";
 
 const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
-/** The terminal in use, `shown` and `before`, for the next page. Ids are never used twice, so an old one matches nothing. */
+/** The pane in use, `shown` and `before`, for the next page. Ids are never used twice, so an old one matches nothing. */
 const VIEW = "keebye.terminals.view";
+/** The tasks that have a pane, and the finished ones whose pane was closed. */
+const OPEN = "keebye.factory.tasks", SEEN = "keebye.factory.seen";
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* Asked again next time. */ } };
 const recall = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 
-const panes: Pane[] = [];
+type Tile = Pane | TaskPane;
+const panes: Pane[] = [], taskPanes: TaskPane[] = [];
+/** Everything in the grid, in its order. */
+const tiles = (): Tile[] => [...panes, ...taskPanes];
+/** The key of its row in the list. */
+const keyOf = (tile: Tile | null): string | null => tile instanceof TaskPane ? tile.key : tile?.terminal ? "terminal:" + tile.terminal.id : null;
+/** What the list shows now. */
+let runs: Run[] = [];
 /** The pane that has, or last had, the keyboard. */
-let current: Pane | null = null;
+let current: Tile | null = null;
 /** The pane whose terminal has the keyboard now. Dictated words go there. */
 let typing: Pane | null = null;
 /** How many panes the person wants to see at once. 0 means all. */
@@ -89,15 +101,19 @@ function addPane(agent: Agent, name: string): Pane {
 }
 
 function removePane(pane: Pane): void {
-  const index = panes.indexOf(pane);
-  if (index < 0) return;
+  if (!panes.includes(pane)) return;
   if (plan?.pane === pane) plan.panel.close();
   closeMenu?.();
-  const held = pane.root.contains(document.activeElement);
-  panes.splice(index, 1);
-  pane.dispose();
-  if (current === pane) current = panes[Math.min(index, panes.length - 1)] ?? null;
-  if (shown >= panes.length) shown = 0;
+  removeTile(pane, () => { panes.splice(panes.indexOf(pane), 1); });
+}
+
+function removeTile(tile: Tile, take: () => void): void {
+  const index = tiles().indexOf(tile), held = tile.root.contains(document.activeElement);
+  take();
+  tile.dispose();
+  const left = tiles();
+  if (current === tile) current = left[Math.min(index, left.length - 1)] ?? null;
+  if (shown >= left.length) shown = 0;
   layout();
   if (held) (current ?? (el("term-empty").hidden ? el("new-open") : empty)).focus();
 }
@@ -105,22 +121,24 @@ function removePane(pane: Pane): void {
 // --- The grid ----------------------------------------------------------------
 
 function layout(): void {
-  const limit = atOnce(), index = current ? panes.indexOf(current) : 0;
-  range = visibleRange(panes.length, limit, index);
+  const all = tiles(), limit = atOnce(), index = current ? all.indexOf(current) : 0;
+  range = visibleRange(all.length, limit, index);
   const grid = gridFor(range[1] - range[0]), box = el("term-grid");
   places = grid.places;
   box.style.gridTemplateColumns = `repeat(${grid.cols}, minmax(0, 1fr))`;
   box.style.gridTemplateRows = `repeat(${grid.rows}, minmax(0, 1fr))`;
   const visible = range[1] - range[0];
-  panes.forEach((pane, i) => {
+  all.forEach((tile, i) => {
     const on = i >= range[0] && i < range[1];
-    pane.place(on ? places[i - range[0]] : null);
-    pane.setCurrent(pane === current && visible > 1);
-    pane.setEnlarged(shown === 1);
-    pane.enlargeButton.hidden = panes.length < 2 || room() === 1;
-    if (on) pane.view.setFontSize(visible > 4 ? 12 : 13);
+    tile.place(on ? places[i - range[0]] : null);
+    tile.setCurrent(tile === current && visible > 1);
+    tile.setEnlarged(shown === 1);
+    tile.enlargeButton.hidden = all.length < 2 || room() === 1;
+    if (on && tile instanceof Pane) tile.view.setFontSize(visible > 4 ? 12 : 13);
   });
-  if (current?.terminal) remember(VIEW, [current.terminal.id, shown, before].join(" "));
+  const used = current instanceof TaskPane ? current.key : current?.terminal?.id;
+  if (used) remember(VIEW, [used, shown, before].join(" "));
+  remember(OPEN, [...taskPanes.map(pane => pane.key), ...expected].join(" "));
   spareCell(grid.cols, visible);
   drawList();
   drawChoices();
@@ -143,8 +161,8 @@ function spareCell(cols: number, visible: number): void {
 }
 
 /** Show one pane alone, or all as before. */
-function enlarge(pane: Pane): void {
-  if (panes.length < 2) return;
+function enlarge(pane: Tile): void {
+  if (tiles().length < 2) return;
   if (shown === 1) shown = before;
   else { before = shown; shown = 1; }
   current = pane;
@@ -152,20 +170,26 @@ function enlarge(pane: Pane): void {
   pane.focus();
 }
 
-function show(pane: Pane): void {
+function show(pane: Tile): void {
   current = pane;
   layout();
   pane.focus();
 }
 
 /** The keyboard was on the last row, and nothing is left in the list. */
-const list = wireList(el("runs-list"), { open: run => { showList(false); const pane = panes.find(one => keyOf(one) === run.key); if (pane) show(pane); }, lost: () => barStart().focus() });
-const keyOf = (pane: Pane | null): string | null => pane?.terminal ? "terminal:" + pane.terminal.id : null;
+const list = wireList(el("runs-list"), { open: run => { showList(false); openRun(run); }, lost: () => barStart().focus() });
+
+/** What the app says about runs, by the key of their row. Newer than what the page can guess. */
+const news = new Map<string, News>();
 
 function drawList(): void {
-  const now = Date.now(), runs = panes.flatMap((pane, i) => pane.terminal
-    ? [{ ...terminalRun(pane.terminal, pane.status as Status, now), keys: keys(String(i + 1)) }] : []);
-  el("runs").hidden = el("list-open").hidden = !runs.length;
+  const now = Date.now(), order = tiles().map(keyOf), draft = tasks.draftRun();
+  runs = [
+    ...panes.flatMap(pane => pane.terminal && pane.status !== "starting" ? [terminalRun(pane.terminal, pane.status, now, news.get(keyOf(pane)!))] : []),
+    ...(draft ? [draft] : []),
+    ...tasks.runs(now, news, seenBefore),
+  ].map(run => { const at = order.indexOf(run.key); return at < 0 || at >= 9 ? run : { ...run, keys: keys(String(at + 1)) }; });
+  el("runs").hidden = el("list-open").hidden = !runs.length && el("tasks-message").hidden;
   list.draw(runs, keyOf(current));
 }
 
@@ -179,7 +203,7 @@ function showList(on: boolean): void {
 
 /** Small pictures of the layouts that would change something. */
 function drawChoices(): void {
-  const box = el("term-layout"), most = Math.min(panes.length, room());
+  const box = el("term-layout"), most = Math.min(tiles().length, room());
   const choices = most > 1 ? [...layoutChoices(most), 0] : [];
   box.hidden = choices.length < 2;
   const drawn = choices.join() + "/" + most;
@@ -200,7 +224,7 @@ function choice(n: number, room: number): HTMLButtonElement {
   button.type = "button";
   button.dataset.shown = String(n);
   button.setAttribute("role", "radio");
-  describe(button, n ? `Show ${n} at once` : room === panes.length ? "Show all" : "Show as many as fit");
+  describe(button, n ? `Show ${n} at once` : room === tiles().length ? "Show all" : "Show as many as fit");
   picture.style.gridTemplateColumns = `repeat(${grid.cols}, 1fr)`;
   for (const place of grid.places.slice(0, n || room)) {
     const cell = make("i");
@@ -224,21 +248,17 @@ el("term-layout").addEventListener("keydown", event => {
 
 // --- The bar -----------------------------------------------------------------
 
-const statuses = (): Status[] => panes.filter(p => p.agent !== "shell" || p.status === "ended").map(p => p.status).filter((s): s is Status => s !== "starting");
-const needy = () => panes.filter(pane => pane.status === "needs" || pane.draft);
-
 function drawBar(): void {
-  const waiting = needy(), button = el<HTMLButtonElement>("term-needs");
-  const now = summary(statuses(), panes.length);
-  describe(el("list-open"), "Show the list", now);
+  const waiting = needing(runs), button = el<HTMLButtonElement>("term-needs");
+  describe(el("list-open"), "Show the list", overview(runs) || "Everything that goes on");
   const held = document.activeElement === button;
-  button.hidden = !waiting.length;
-  write(button, waiting.length === 1 ? "1 needs you" : waiting.length + " need you");
+  button.hidden = !waiting;
+  write(button, waiting === 1 ? "1 needs you" : waiting + " need you");
   voice.refresh();
   el("send-open").hidden = panes.filter(pane => pane.agent !== "shell").length < 2;
   const full = panes.length >= MOST;
   el<HTMLButtonElement>("new-open").disabled = full;
-  el("new-open").hidden = !panes.length && !!offered().agents.blocked;
+  el("new-open").hidden = !tiles().length && !!offered().agents.blocked;
   hover(el("new-open"), full ? `${MOST} terminals are open, which is the most at once` : `Open Claude Code, Codex or a shell (${keys("T")})`);
   // Not into the terminal: a Return meant for the button would send what stands in its prompt.
   if (held && button.hidden) barStart().focus();
@@ -248,17 +268,17 @@ function drawBar(): void {
 /** Where the keyboard enters the bar. With nine terminals open there is no new one to open. */
 const barStart = () => ["new-open", "send-open", "window-close"].map(id => el<HTMLButtonElement>(id)).find(button => !button.disabled && !button.hidden)!;
 
-/** From one pane that waits for an answer to the next. */
+/** From one run that waits for the person to the next. */
 function nextNeedy(): void {
-  const waiting = needy();
-  const next = waiting.find(pane => panes.indexOf(pane) > (current ? panes.indexOf(current) : -1)) ?? waiting[0];
-  if (next) show(next);
+  const waiting = runs.filter(run => run.state === "needs_you"), at = waiting.findIndex(run => run.key === keyOf(current));
+  const next = waiting[(at + 1) % waiting.length];
+  if (next) openRun(next);
 }
 
 function drawEmpty(): void {
-  const on = listed && offer !== null && !panes.length;
+  const none = !tiles().length, on = listed && offer !== null && none;
   el("term-empty").hidden = !on;
-  el("term-grid").hidden = !panes.length;
+  el("term-grid").hidden = none;
   if (on) empty.draw();
 }
 
@@ -274,6 +294,86 @@ function notice(text: string, brief = false): void {
   write(el("term-notice-text"), text);
   el("term-notice").hidden = false;
   if (brief) noticeTimer = setTimeout(() => { el("term-notice").hidden = true; }, 4000);
+}
+
+// --- Tasks in the background --------------------------------------------------
+
+/** Panes of the page before this one, until their tasks are known. */
+const expected = new Set((recall(OPEN) ?? "").split(" ").filter(Boolean));
+const [lastUsed = "", ...lastLooks] = (recall(VIEW) ?? "").split(" ");
+/** Nobody is moved to a pane that comes late once they have started to work. */
+let touched = false;
+for (const event of ["pointerdown", "keydown"]) window.addEventListener(event, () => { touched = true; }, { once: true, capture: true });
+
+const seen = new Set((recall(SEEN) ?? "").split(" ").filter(Boolean));
+const stamp = (job: Job) => job.id + "@" + job.updated_at;
+const DAY = 24 * 60 * 60_000;
+/** Whether a finished task has nothing new to say: its pane was closed since, or it is a day old. */
+const seenBefore = (job: Job): boolean => seen.has(stamp(job)) || Date.now() - Date.parse(job.updated_at) > DAY;
+
+const taskOwner = {
+  entered(pane: TaskPane) { if (current !== pane) { current = pane; layout(); } },
+  enlarge: (pane: TaskPane) => enlarge(pane),
+  close(pane: TaskPane) {
+    const job = tasks.job(pane.key.slice("task:".length));
+    if (job && (job.state === "done" || job.state === "failed")) {
+      seen.add(stamp(job));
+      remember(SEEN, [...seen].slice(-100).join(" "));
+    }
+    removeTask(pane);
+  },
+};
+
+function addTask(key: string, at = taskPanes.length): TaskPane {
+  const known = taskPanes.find(pane => pane.key === key);
+  if (known) return known;
+  const pane = new TaskPane(key, taskOwner);
+  expected.delete(key);
+  taskPanes.splice(at, 0, pane);
+  el("term-grid").append(pane.root);
+  if (key === DRAFT) { pane.body.replaceChildren(el("start-tasks")); pane.update(tasks.draftRun()); }
+  else tasks.draw();
+  return pane;
+}
+
+function removeTask(pane: TaskPane): void {
+  if (!taskPanes.includes(pane)) return;
+  removeTile(pane, () => {
+    taskPanes.splice(taskPanes.indexOf(pane), 1);
+    // The page has one draft. Out of sight it keeps every word.
+    if (pane.key === DRAFT) { el("task-desk").append(el("start-tasks")); tasks.keepNow(); }
+  });
+}
+
+function openRun(run: Pick<Run, "key">): void {
+  show(tiles().find(tile => keyOf(tile) === run.key) ?? addTask(run.key));
+}
+
+/** The tasks or the draft are not what they were. */
+function tasksChanged(): void {
+  drawList();
+  for (const run of runs) if (expected.has(run.key)) {
+    const pane = addTask(run.key);
+    if (run.key === lastUsed && !touched) { restoreLooks(); show(pane); }
+    else layout();
+  }
+  for (const pane of [...taskPanes]) {
+    const run = runs.find(one => one.key === pane.key);
+    if (run || pane.key === DRAFT && tasks.allowed()) pane.update(run ?? null);
+    else if (pane.known || !tasks.allowed()) removeTask(pane);
+  }
+  drawBar();
+}
+
+const heard = new Map<string, RunState>();
+/** Say it when a task wants something or is done. A terminal says so itself. */
+function announceTasks(): void {
+  for (const { key, id, kind, name, project, state } of runs) {
+    if (kind !== "task" || id === "draft") continue;
+    const last = heard.get(key);
+    heard.set(key, state);
+    if (last && last !== state && (state === "needs_you" || state === "ready")) write(el("term-announce"), `${name}${project && " in " + project} ${state === "ready" ? "is ready" : "needs you"}`);
+  }
 }
 
 // --- Opening, starting again, closing ----------------------------------------
@@ -294,7 +394,7 @@ async function open(wish: Wish, count: number): Promise<string> {
       const gone = () => !panes.includes(pane);
       if (gone()) { done++; continue; }
       // A pane on another page has no size yet. It takes the one beside it.
-      const size = pane.root.hidden ? current!.view.size : pane.view.size;
+      const size = (pane.root.hidden && made.find(one => !one.root.hidden) || pane).view.size;
       const terminal = await calls.open({ agent: wish.agent, project: wish.project, access: wish.access, ...(wish.prompt ? { prompt: wish.prompt } : {}), ...size });
       // Someone closed it while it was starting.
       if (gone()) { await calls.close(terminal.id); done++; continue; }
@@ -448,9 +548,8 @@ function take(list: Terminal[]): void {
     added.push(pane);
   }
   if (!current && added.length) {
-    const [id, ...looks] = (recall(VIEW) ?? "").split(" ");
-    const last = added.find(pane => pane.terminal!.id === id);
-    if (last) [shown, before] = looks.map(n => Number(n) < panes.length ? Number(n) : 0);
+    const last = added.find(pane => pane.terminal!.id === lastUsed);
+    if (last) restoreLooks();
     current = last ?? panes[0];
   }
   if (added.length) layout();
@@ -461,6 +560,8 @@ function take(list: Terminal[]): void {
   }
   tick();
 }
+
+function restoreLooks(): void { [shown = 0, before = 0] = lastLooks.map(n => Number(n) < tiles().length ? Number(n) : 0); }
 
 async function loadOffer(): Promise<void> {
   const [agents, projects] = await Promise.all([
@@ -484,8 +585,8 @@ function tick(): void {
     if (last && (last.status !== status && ["needs", "ended", "finished"].includes(status) || draft && last.draft !== draft)) write(el("term-announce"), pane.root.getAttribute("aria-label")!);
   }
   for (const pane of said.keys()) if (!panes.includes(pane)) said.delete(pane);
-  drawList();
-  drawBar();
+  tasksChanged();
+  announceTasks();
   plan?.panel.update();
   sender.refresh();
 }
@@ -496,16 +597,16 @@ const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "righ
 
 function move(direction: Direction): void {
   if (!current) return;
-  const index = panes.indexOf(current), next = range[0] + neighbour(places.slice(0, range[1] - range[0]), index - range[0], direction);
+  const all = tiles(), index = all.indexOf(current), next = range[0] + neighbour(places.slice(0, range[1] - range[0]), index - range[0], direction);
   // At the edge of a page the neighbour is on the next one.
-  const target = next !== index ? next : range[1] - range[0] < panes.length ? index + (direction === "left" || direction === "up" ? -1 : 1) : index;
-  if (panes[target]) show(panes[target]);
+  const target = next !== index ? next : range[1] - range[0] < all.length ? index + (direction === "left" || direction === "up" ? -1 : 1) : index;
+  if (all[target]) show(all[target]);
 }
 
-/** Terminal, its header, the bar, and back: the way out for someone without a mouse, since Tab belongs to the program. */
+/** Pane, its header, the bar, and back: the way out for someone without a mouse, since Tab belongs to the program. */
 function cycle(back: boolean): void {
   const stops = [() => current?.focus(), () => current?.focusHeader(), () => barStart().focus()];
-  const at = el("term-bar").contains(document.activeElement) ? 2 : current?.view.focused ? 0 : current?.root.contains(document.activeElement) ? 1 : 2;
+  const at = el("term-bar").contains(document.activeElement) ? 2 : current?.body.contains(document.activeElement) ? 0 : current?.root.contains(document.activeElement) ? 1 : 2;
   stops[(at + (back ? 2 : 1)) % 3]();
 }
 
@@ -520,12 +621,14 @@ function shortcut(event: KeyboardEvent): (() => void) | null {
   if (isWindows() ? event.shiftKey && isKey(event, "b", "KeyB") : !event.shiftKey && isKey(event, "[", "BracketLeft")) return back;
   if (event.shiftKey) {
     if (event.key === "Enter") return () => { if (current) enlarge(current); };
-    return ARROWS[event.key] ? () => move(ARROWS[event.key]) : null;
+    // In a text field these keys select. A terminal has no use for them.
+    const writes = event.target instanceof Element && event.target.closest("textarea, input") && !event.target.closest(".term-host");
+    return ARROWS[event.key] && !writes ? () => move(ARROWS[event.key]) : null;
   }
   if (event.key.toLowerCase() === "t") return () => { if (!el<HTMLButtonElement>("new-open").disabled && !el("new-open").hidden) sheet.show(); };
   // The key, not the character: on a French keyboard the digits need Shift.
   const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
-  return digit ? () => { const pane = panes[Number(digit) - 1]; if (pane) show(pane); } : null;
+  return digit ? () => { const tile = tiles()[Number(digit) - 1]; if (tile) show(tile); } : null;
 }
 
 window.addEventListener("keydown", event => {
@@ -577,6 +680,22 @@ let resizing = 0;
 window.addEventListener("resize", () => { cancelAnimationFrame(resizing); list.follow(); resizing = requestAnimationFrame(layout); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => requestAnimationFrame(() => { for (const pane of panes) pane.view.restyle(); }));
 
+const tasks = createTasks(mutate => save(mutate), {
+  host: id => taskPanes.find(pane => pane.key === "task:" + id)?.body ?? null,
+  review: () => { const pane = addTask(DRAFT); current = pane; layout(); },
+  started(id) {
+    const draft = taskPanes.find(pane => pane.key === DRAFT), held = document.activeElement;
+    const pane = addTask("task:" + id, draft ? taskPanes.indexOf(draft) : undefined);
+    if (current === draft) current = pane;
+    // Another draft that waits is checked next, in the same place.
+    if (draft && !tasks.draftRun()) removeTask(draft); else layout();
+    if (held === document.body || !held?.isConnected || held.closest("[hidden]")) pane.focus();
+  },
+  show: id => openRun({ key: "task:" + id }),
+  changed: tasksChanged,
+});
+tasks.wire();
+const save = wireAccount({ render: tasks.render, setAccount: tasks.setAccount, notice: text => notice(text) });
 const sheet = wireNewSheet(offered, () => MOST - panes.length, open);
 const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), back, notice: text => notice(text) });
 const sender = wireSendSheet(() => panes, text => notice(text, true));
@@ -601,11 +720,12 @@ wireWindow();
 wireHover();
 wireThemeChange();
 
-/** "Open" on a notice leads to one terminal. */
+/** "Open" on a notice leads to one terminal or task. */
 async function goToTarget(): Promise<void> {
   const id = await calls.target().catch(() => null);
-  const pane = panes.find(pane => pane.terminal && pane.terminal.id === id);
-  if (pane) show(pane);
+  if (!id) return;
+  const pane = panes.find(pane => pane.terminal?.id === id);
+  if (pane) show(pane); else tasks.find(id);
 }
 
 async function start(): Promise<void> {

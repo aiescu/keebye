@@ -100,7 +100,7 @@
             <span id="home-talk-icons" class="talk-apps" aria-hidden="true"></span>
             <div class="talk-copy">
               <h2 id="home-talk-title">Draft by voice</h2>
-              <p id="home-talk-text">Draft for ChatGPT, Claude, Claude Code or Codex.</p>
+              <p id="home-talk-text">Draft for ChatGPT or Claude.</p>
             </div>
             <button type="button" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go and which keys start one">Open Drafts</button>
           </aside>
@@ -163,9 +163,6 @@
             <label data-hover="Puts your words into the Claude desktop app. You press Send."><input type="radio" name="destination" value="claude" /><span class="destination-card">
               <img class="app-icon" src="/icons/apps/claude.png" alt="" draggable="false" />
               <span><strong>Claude</strong><small>Desktop draft</small></span></span></label>
-            <label id="coding-mode" data-hover="Drafts work for a coding agent. Nothing runs until you press Start." hidden><input type="radio" name="destination" value="tasks" /><span class="destination-card">
-              <span id="coding-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /></span>
-              <span><strong>Coding task</strong><small id="coding-agent-name">Claude Code or Codex</small></span></span></label>
           </fieldset>
           <div class="draft-shortcut">
             <div class="draft-keys">
@@ -190,95 +187,6 @@
               <p id="desktop-status" role="status" class="hint"></p>
             </div>
           </section>
-          <div id="coding-setup">
-          <div id="start-tasks" class="start-tasks" data-state="loading">
-            <div id="start-loading" class="start-skeleton" role="status"><span class="visually-hidden">Checking tasks…</span><span class="skeleton"></span><span class="skeleton"></span></div>
-            <section id="start-notice" class="start-notice" aria-labelledby="start-notice-title" hidden><h2 id="start-notice-title">Hand off a task by voice</h2><p id="start-notice-text"></p><button type="button" id="start-notice-action" class="primary">Check again</button></section>
-            <div id="start-workspace" class="start-workspace" hidden>
-              <div class="start-column">
-                <section class="start-block composer"><label class="block-title" for="task-input"><span class="step-number" aria-hidden="true">1</span>What should get done?</label><textarea id="task-input" dir="auto" rows="3" maxlength="4000" aria-describedby="task-input-hint" placeholder="Fix the failing login test in the web app and tell me what was wrong."></textarea><div class="row composer-foot"><span class="hint" id="task-input-hint"><kbd>⌘</kbd><kbd>↩</kbd> drafts it. Nothing runs until you press Start.</span><button type="button" id="task-compose" class="primary" data-hover="Turns your words into a task you can check before it runs">Draft task</button></div></section>
-                <section class="start-block easy-block" aria-labelledby="easy-heading"><div class="block-heading"><h2 id="easy-heading" class="block-title">Easy start</h2><button type="button" id="easy-edit" class="quiet" aria-expanded="false" aria-controls="easy-editor" data-hover="Add, change or delete the tasks you ask for often">Edit</button></div>
-                  <div id="easy-list" class="easy-list"></div><p id="easy-empty" class="hint" hidden>No easy tasks yet. Add one for something you ask for often.</p>
-                  <div id="easy-editor" class="easy-editor" hidden><ul id="easy-manage" class="easy-manage"></ul>
-                    <form id="easy-form" class="easy-form" novalidate><h3 id="easy-form-heading">Add an easy task</h3>
-                      <label for="easy-label">Button name</label><input id="easy-label" dir="auto" maxlength="40" placeholder="Review my changes" />
-                      <label for="easy-task">What it asks for</label><textarea id="easy-task" dir="auto" rows="2" maxlength="4000" placeholder="Review my uncommitted changes and list real problems"></textarea>
-                      <label for="easy-project">Project</label><select id="easy-project"><option value="">Suggest a project</option></select>
-                      <label for="easy-autonomy">It may</label><select id="easy-autonomy"><option value="read">Read only</option><option value="edit">Edit files</option></select>
-                      <div class="row"><button id="easy-save" type="submit">Add task</button><button id="easy-cancel" type="button" hidden>Cancel edit</button></div>
-                    </form><p id="easy-status" class="status" role="status" aria-live="polite"></p></div>
-                </section>
-              </div>
-              <section id="task-card" class="task-card" data-state="empty" aria-labelledby="task-card-title"><div class="block-heading"><h2 id="task-card-title" class="block-title"><span class="step-number" aria-hidden="true">2</span>Check and start</h2><span id="task-card-label" class="chip" hidden data-hover="The short name of this draft"></span></div>
-                <div id="task-queued" class="queued-draft" hidden>
-                  <span id="task-queued-note" role="status"></span>
-                  <button type="button" class="quiet" id="task-next" data-hover="Puts the waiting voice draft into this card">Review next</button>
-                </div>
-                <div id="task-card-empty" class="task-card-empty"><p>Review the project, agent and permissions here before starting.</p></div>
-                <div id="task-card-body" class="task-card-body" hidden>
-                  <label id="task-text-label" for="task-text">Task</label><textarea id="task-text" dir="auto" rows="3" maxlength="4000"></textarea>
-                  <dl class="task-facts">
-                    <div class="fact fact-project"><dt><label for="task-project">Project</label>
-                    <button id="task-browse" type="button" class="quiet" aria-label="Browse for a local Git project" data-hover="Choose a folder on this computer that holds a Git project">Browse…</button></dt><dd><select id="task-project" aria-describedby="task-project-path task-project-hint" data-hover="The folder the agent works in"><option value="">Choose a project…</option></select></dd></div>
-                    <div class="fact"><dt>Agent</dt><dd id="task-card-agent" data-hover="The coding agent that will do this task"></dd></div>
-                    <div class="fact"><dt>Access</dt><dd id="task-autonomy"></dd></div>
-                  </dl>
-                  <p id="task-project-path" class="hint" dir="auto" hidden></p>
-                  <p id="task-project-hint" class="hint" hidden>Check the project before starting.</p>
-                  <div id="task-question" class="task-question" hidden><p id="task-question-text" dir="auto"></p><label for="task-answer">Your answer</label><div class="row"><input id="task-answer" dir="auto" /><button type="button" id="task-answer-send">Answer</button></div></div>
-                  <div class="task-options">
-                    <label class="review-setting" id="task-read-wrap" hidden>
-                      <input type="checkbox" id="task-read-only" />
-                      <span>Limit to reading<span class="hint">Inspect this project without editing files.</span></span>
-                    </label>
-                    <div class="review-setting task-follow-up">
-                      <label class="review-choice">
-                        <input type="checkbox" id="task-verify" aria-describedby="task-verify-detail" />
-                        <span><span id="task-verify-title">Add a review</span><span class="hint" id="task-verify-detail"></span></span>
-                      </label>
-                      <label class="review-choice retry-choice" id="task-retry-wrap" hidden>
-                        <input type="checkbox" id="task-retry" aria-describedby="task-verify-detail task-privacy" />
-                        <span>If checks fail, allow up to two more fixes and retest</span>
-                      </label>
-                    </div>
-                    <label class="review-setting" data-hover="Remembers your last choice. You can continue or stop the task at any time.">
-                      <input type="checkbox" id="task-keep-going" />
-                      <span>Keep going at the usage limit<span class="hint">Keebye waits for the reset, continues the same conversation and keeps this computer awake for waits of up to 12 hours.</span></span>
-                    </label>
-                    <div class="review-setting repeat-setting" id="task-repeat">
-                      <span><label for="task-times">Send this prompt</label><span class="hint" id="task-times-hint">Every round continues the same conversation, and a question or a failure ends them early.</span></span>
-                      <select id="task-times" aria-describedby="task-times-hint" data-hover="Every round uses your provider’s limits. The next draft starts with Once again."><option value="1">Once</option><option value="2">2 times</option><option value="3">3 times</option><option value="5">5 times</option><option value="10">10 times</option></select>
-                    </div>
-                  </div>
-                  <p class="hint" id="task-privacy">Your agent may share the task and project context with its provider. Usage limits apply.</p>
-                  <div class="row task-actions"><button type="button" id="task-start" class="primary" aria-describedby="task-privacy">Start task</button><button type="button" id="task-discard" data-hover="Throws this draft away. Nothing has run yet.">Discard</button></div>
-                </div>
-                <div class="row task-status-row"><p id="task-status" class="status" role="status" aria-live="polite"></p><button type="button" id="task-view-tasks" class="quiet" hidden data-hover="Jumps to the task list below">See tasks</button></div>
-              </section>
-            </div>
-          </div>
-          </div>
-
-          <section class="jobs" id="factory-jobs" aria-labelledby="jobs-title">
-            <div class="section-head"><h2 id="jobs-title" class="section-title">Tasks</h2><button type="button" id="tasks-refresh" class="quiet" data-hover="Reads the state of all tasks again">Refresh</button></div>
-            <ul id="tasks-list" class="tasks-list" aria-busy="true"><li class="task-row skeleton-row" aria-hidden="true"><span class="skeleton"></span><span class="skeleton short"></span></li><li class="task-row skeleton-row" aria-hidden="true"><span class="skeleton"></span><span class="skeleton short"></span></li></ul>
-            <div id="tasks-message" class="empty-note tasks-message" hidden><p id="tasks-message-text" role="status"></p><button type="button" id="tasks-message-action" class="pill-button"></button></div>
-          </section>
-
-          <div class="factory-guide" id="factory-guide">
-            <section id="talk-help" class="guide-card" aria-labelledby="talk-help-title"><h2 id="talk-help-title" class="block-title">From speech to a task</h2>
-              <ul class="talk-list">
-                <li id="talk-help-hold"><span aria-hidden="true">1</span><span id="talk-help-hold-text">Hold <span id="talk-help-keys" class="key-combo compact" role="img"></span> and say a task.</span></li>
-                <li><span aria-hidden="true">2</span><span>Check the wording, agent and project. Choose what the agent may change.</span></li>
-                <li><span aria-hidden="true">3</span><span>Press <strong>Start task</strong>. Follow progress here, answer a question or stop the run.</span></li>
-                <li id="talk-help-commands" hidden><span aria-hidden="true">↵</span><span>Voice commands apply only during regular dictation. A Factory draft never presses Return.</span></li>
-              </ul>
-            </section>
-            <section id="works-with" class="guide-card works-with" aria-labelledby="works-with-title" hidden><h2 id="works-with-title" class="block-title">Works with</h2>
-              <div id="works-with-agents-group" class="works-group"><h3>Coding agents</h3><ul id="works-with-agents" class="chip-list"></ul></div>
-              <div id="works-with-terminals-group" class="works-group"><h3>Terminal apps</h3><ul id="works-with-terminals" class="chip-list"></ul></div>
-            </section>
-          </div>
         </div>
 
         <!-- Dictionary -->
@@ -485,6 +393,7 @@
             <h2 id="settings-factory" class="group-title">Factory</h2>
             <div class="group-list">
               <div class="set-row"><div class="set-copy"><label for="factory-modifier">Hold this key first</label><p class="hint" id="factory-shortcut"></p></div><div class="set-control"><select id="factory-modifier" aria-describedby="factory-shortcut"><option value="Option">Option ⌥</option><option value="Control">Control ⌃</option><option value="Shift">Shift ⇧</option><option value="RightOption">Right Option ⌥</option><option value="RightShift">Right Shift ⇧</option></select><button type="button" id="factory-open-controls" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go">Open Drafts</button></div></div>
+              <div class="set-row"><div class="set-copy"><label for="task-speak">Speak a task</label><p class="hint" id="task-speak-hint"></p></div><input type="checkbox" class="switch" role="switch" id="task-speak" aria-describedby="task-speak-hint" /></div>
               <div class="set-row"><div class="set-copy"><label for="task-agent">Run tasks on</label><p class="hint" id="task-agent-hint">Automatic picks the agent you name when you speak, else Claude Code, else Codex.</p></div><select id="task-agent" aria-describedby="task-agent-hint"><option value="auto">Automatic</option><option value="claude">Claude Code</option><option value="codex">Codex</option></select></div>
               <div class="set-row"><div class="set-copy"><label for="task-autonomy-cap">One-click permission</label><p class="hint" id="task-autonomy-cap-hint">Choose Read only to require a second confirmation before an agent can edit local files.</p></div><select id="task-autonomy-cap" aria-describedby="task-autonomy-cap-hint"><option value="read">Read only</option><option value="edit">Edit files</option></select></div>
               <div class="set-row"><div class="set-copy"><label for="task-review-default">Review each coding task</label><p class="hint" id="task-review-default-hint">Preselect one extra agent turn of up to 10 minutes on new drafts, with the same permissions and provider usage limits.</p></div><input type="checkbox" class="switch" role="switch" id="task-review-default" aria-describedby="task-review-default-hint" /></div>

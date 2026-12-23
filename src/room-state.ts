@@ -108,6 +108,9 @@ export const sections = (runs: Run[]): Section[] =>
   TITLES.map(([state, title]) => ({ state, title, runs: runs.filter(run => run.state === state) })).filter(part => part.runs.length);
 
 export const needing = (runs: Run[]): number => runs.filter(run => run.state === "needs_you").length;
+/** "1 needs you, 2 working, 1 resting". */
+export const overview = (runs: Run[]): string => sections(runs)
+  .map(({ state, title, runs: { length } }) => `${length} ${state === "needs_you" && length > 1 ? "need you" : title.charAt(0).toLowerCase() + title.slice(1)}`).join(", ");
 
 const CALM = 15_000;
 export type Shown = Run & { at: number };

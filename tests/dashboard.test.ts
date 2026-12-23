@@ -732,7 +732,7 @@ test('the draft guide distinguishes setup from a working shortcut and explains t
   const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: false };
   home.renderHomeSettings(prefs, false);
   // Words spoken now stay in the current app, so say first that the shortcut is off.
-  expect(el('home-talk-text').textContent).toBe('The draft shortcut is off. Turn it on to draft for ChatGPT, Claude, Claude Code or Codex.');
+  expect(el('home-talk-text').textContent).toBe('The draft shortcut is off. Turn it on to draft for ChatGPT or Claude.');
   expect(el('home-talk-title').textContent).not.toContain('Draft in Claude');
   home.renderHomeSettings({ ...prefs, factory_target: true }, false);
   expect(el('home-talk-title').textContent).toBe('Draft in Claude');
@@ -742,13 +742,13 @@ test('the draft guide distinguishes setup from a working shortcut and explains t
 
 test('the row for drafts reads as a finished sentence before the settings arrive', () => {
   expect(el('home-talk-title').textContent).toBe('Draft by voice');
-  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT, Claude, Claude Code or Codex.');
+  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT or Claude.');
 });
 
 test('settings that cannot be read are no reason to ask for different keys', async () => {
   const home = await boot();
   home.renderHomeSettings(spoken, true);
-  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT, Claude, Claude Code or Codex.');
+  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT or Claude.');
 });
 
 test('the row for drafts comes before the list, which can be long', async () => {
@@ -780,7 +780,7 @@ test('the draft card shows available apps and follows the selected destination',
     .map(icon => icon.getAttribute('src')?.split('/').pop());
   const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: true };
   home.renderHomeSettings({ ...prefs, factory_target: false }, false);
-  expect(logos()).toEqual(['chatgpt.png', 'claude.png', 'terminal.png']);
+  expect(logos()).toEqual(['chatgpt.png', 'claude.png']);
   home.renderHomeSettings(prefs, false);
   expect(logos()).toEqual(['claude.png']);
   home.renderHomeSettings({ ...prefs, factory_destination: 'chatgpt' }, false);
@@ -790,5 +790,5 @@ test('the draft card shows available apps and follows the selected destination',
   home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', task_agent: 'claude' }, false);
   expect(logos()).toEqual(['claude-code.png']);
   home.renderHomeSettings({ ...prefs, factory_target: false }, false);
-  expect(logos()).toEqual(['chatgpt.png', 'claude.png', 'terminal.png']);
+  expect(logos()).toEqual(['chatgpt.png', 'claude.png']);
 });

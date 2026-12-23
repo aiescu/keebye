@@ -1,0 +1,160 @@
+/* A task in the background as a pane of the Factory, and the draft of a new
+   one. The pane is the frame, so nothing inside it is a card of its own. */
+.pane.task { background: var(--card); }
+.pane-mark { display: grid; place-items: center; flex: none; color: var(--muted); }
+.task-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px 20px; container: task / inline-size; }
+.task-body:focus-visible { outline-offset: -3px; }
+.task-body > * { max-width: 660px; margin-inline: auto; }
+
+/* --- What was asked, and what came of it ----------------------------------------- */
+.task-row { position: relative; }
+.task-row:focus-visible { outline-offset: 6px; border-radius: 4px; }
+.task-row-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.45; letter-spacing: -.005em; overflow-wrap: anywhere; }
+.task-row-meta { display: flex; flex-wrap: wrap; gap: 0 12px; margin: 4px 0 0; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.review-state { margin: 4px 0 0; color: var(--accent); font-size: 12.5px; }
+.review-state:is([data-state="checks_failed"], [data-state="unverified"], [data-state="unfinished"], [data-state="skipped"]) { color: var(--amber); }
+.task-row-summary { margin: 16px 0 0; color: var(--ink); font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A long message scrolls inside its pane. A question opens at its end, where it asks. */
+.task-row-long { max-height: 46vh; overflow: auto; }
+.task-row-question .task-row-long { display: flex; flex-direction: column-reverse; }
+.task-question, .task-row-question { margin-top: 16px; padding: 14px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--amber) 10%, transparent); }
+.task-question p, .task-row-question p { margin: 0 0 10px; font-size: 14px; line-height: 1.55; }
+.task-row-question > p { white-space: pre-wrap; }
+.task-question .row, .task-row-question .row { flex-wrap: nowrap; }
+.task-question input, .task-row-question input { flex: 1; min-width: 0; width: auto; }
+.task-question label { color: var(--muted); font-size: 12.5px; }
+.task-row-error { margin: 10px 0 0; color: var(--error); font-size: 13px; }
+.task-row-actions { margin-top: 14px; justify-content: flex-end; color: var(--muted); font-size: 13px; }
+.task-row-actions .activity-toggle { margin: 0 auto 0 -8px; }
+@container task (max-width: 380px) { .task-question .row, .task-row-question .row { flex-wrap: wrap; } .task-row-question input { flex-basis: 100%; } }
+
+/* --- What the agent does --------------------------------------------------------------- */
+.activity-toggle { display: inline-flex; align-items: center; gap: 8px; margin: 14px 0 0 -8px; min-height: 28px; padding: 2px 10px 2px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 550; }
+.activity-toggle:hover:not(:disabled) { border: 0; background: var(--hover); color: var(--ink); }
+.activity-toggle::before { content: ''; width: 5px; height: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--t-1) var(--ease-out); }
+.activity-toggle[aria-expanded="true"]::before { transform: rotate(45deg); }
+.activity { margin-top: 6px; border-radius: var(--radius-sm); background: var(--term-bg); overflow: hidden; }
+.activity-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 34px; padding: 0 10px 0 14px; }
+.activity-title { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+.activity-title::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+.activity[data-live="true"] .activity-title { color: var(--teal); }
+.activity[data-live="true"] .activity-title::before { background: var(--teal); animation: blink 1.6s ease-in-out infinite; }
+@keyframes blink { 50% { opacity: .35; } }
+.activity-latest { min-height: 22px; padding: 1px 9px; border-color: transparent; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11.5px; }
+.activity-log { max-height: 46vh; overflow: auto; overscroll-behavior: contain; padding: 2px 14px 12px; color: var(--muted); font: 400 12.5px/1.65 var(--font-mono); }
+.activity-log:focus-visible { outline-offset: -2px; }
+.activity-empty { margin: 0; font: 13px/1.5 var(--font-text); }
+.act { min-width: 0; margin: 0 0 9px; }
+.act:last-child { margin-bottom: 0; }
+.act p { margin: 0; }
+.act-say .act-text { color: var(--ink); font: 400 14px/1.55 var(--font-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.act-detail { color: var(--muted); font: 12px/1.5 var(--font-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.act-plan { padding-left: 10px; border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+.act-plan .act-text { color: var(--ink); font-family: var(--font-text); font-weight: 600; }
+.act-error { padding: 6px 10px; border-radius: 7px; background: color-mix(in srgb, var(--error) 8%, transparent); color: var(--error); }
+.act-run summary { display: flex; align-items: baseline; gap: 8px; color: var(--ink); list-style: none; cursor: pointer; overflow-wrap: anywhere; }
+.act-run summary::-webkit-details-marker { display: none; }
+.act-run summary::after { content: 'output'; flex: none; margin-left: auto; color: var(--faint); font-size: 11px; }
+.act-run[open] summary::after { content: 'hide'; }
+.act-run[data-empty="true"] summary { cursor: default; }
+.act-run[data-empty="true"] summary::after { content: none; }
+.act-prompt { flex: none; color: var(--accent); font-weight: 700; }
+.act-run code { font-size: inherit; }
+.act-output { max-height: 200px; margin: 4px 0 6px 14px; padding: 7px 10px; overflow: auto; border-left: 2px solid var(--line); background: var(--bg); color: var(--muted); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.act-output:empty { display: none; }
+.act-output.loose { margin-left: 0; }
+.act-edit { border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.act-file { padding: 4px 10px; background: var(--raised); color: var(--ink); overflow-wrap: anywhere; }
+.act-diff { margin: 0; padding: 4px 0; overflow-x: auto; }
+.act-diff span { display: block; min-height: 1.6em; padding: 0 10px; white-space: pre; }
+.diff-del { background: #f8514922; color: var(--error); }
+.diff-add { background: color-mix(in srgb, var(--success) 6%, transparent); color: var(--success); }
+.diff-hunk { color: var(--faint); }
+.diff-ctx { color: var(--muted); }
+.act-step { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.act-verb { flex: none; min-width: 48px; color: var(--faint); font-size: 11px; font-weight: 600; }
+.act-info { color: var(--faint); }
+
+/* --- A new task ---------------------------------------------------------------------------- */
+.start-skeleton { display: grid; gap: 12px; }
+.skeleton { display: block; height: 96px; border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--hover) 25%, var(--hairline) 50%, var(--hover) 75%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+.start-notice { padding: 8vh 0 0; text-align: center; }
+.start-notice h2 { margin: 0 0 6px; font-size: 17px; font-weight: 650; letter-spacing: 0; }
+.start-notice p { max-width: 46ch; margin: 0 auto 16px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.start-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.start-column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; }
+.start-block .block-title, .task-card .block-title { font-size: 16px; }
+.block-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; margin-bottom: 8px; }
+.block-heading .block-title { margin: 0; }
+.composer textarea, .task-card textarea { width: 100%; min-height: calc(3 * 1.5em + 24px); padding: 11px 13px; font-size: 15px; line-height: 1.5; resize: vertical; }
+.composer-foot { flex-wrap: wrap; justify-content: space-between; gap: 10px 14px; margin-top: 10px; }
+.composer-foot .hint { margin: 0; }
+#task-speak-note { margin: 8px 0 0; }
+#task-speak-note:empty { display: none; }
+.easy-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 4px 8px; margin-inline: -10px; }
+.easy-button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-radius: 9px; background: transparent; text-align: left; white-space: normal; }
+.easy-button:hover:not(:disabled) { border: 0; background: var(--hover); }
+.easy-button strong { font-size: 13.5px; font-weight: 600; }
+.easy-button span { color: var(--muted); font-size: 12.5px; font-weight: 450; }
+.easy-editor { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--hairline); }
+.easy-manage { margin: 0 0 10px; padding: 0; list-style: none; }
+.easy-manage li { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.easy-manage-copy { flex: 1; min-width: 0; }
+.easy-manage-copy strong { font-size: 13px; }
+.easy-manage-copy p { margin: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.easy-form { display: grid; gap: 6px; }
+.easy-form h3 { margin: 0 0 4px; font-size: 13px; }
+.easy-form label { margin-top: 6px; color: var(--muted); font-size: 13px; }
+.easy-form .row { margin-top: 8px; }
+
+/* --- The draft to check ------------------------------------------------------------------ */
+#task-card { scroll-margin-top: 16px; }
+.chip { max-width: 60%; overflow: hidden; color: var(--muted); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.task-card-body > label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; font-weight: 550; }
+.task-facts { display: grid; grid-template-columns: minmax(0, 1.7fr) repeat(2, minmax(0, 1fr)); gap: 6px 18px; margin: 14px 0 6px; }
+.fact { display: flex; flex-direction: column; min-width: 0; }
+.fact dt { min-height: 22px; margin-bottom: 4px; color: var(--muted); font-size: 12.5px; font-weight: 550; }
+.fact dt label { color: inherit; font-size: inherit; }
+.fact-project dt { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.fact dd { flex: 1; display: flex; flex-direction: column; justify-content: center; margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.fact select { width: 100%; min-width: 0; min-height: 38px; padding: 6px 10px; font-size: 14px; text-overflow: ellipsis; }
+#task-browse { min-height: 22px; margin-block: -2px; padding: 0 4px; color: var(--accent); font-size: 12.5px; font-weight: 600; }
+#task-browse:disabled { color: var(--muted); }
+#task-autonomy[data-beyond="true"], #task-card-agent[data-missing="true"] { color: var(--amber); }
+.beyond-note { display: block; color: var(--amber); font-size: 12px; font-weight: 400; }
+#task-card-agent .app-icon { margin-right: 5px; vertical-align: -4px; }
+#task-project-path { margin: 0; overflow-wrap: anywhere; }
+/* The choices are lines of one list. */
+.task-options { display: grid; margin: 14px 0 0; border-block: 1px solid var(--hairline); }
+.review-setting { display: flex; align-items: flex-start; gap: 11px; padding: 11px 0; font-size: 14px; cursor: pointer; }
+.review-setting + .review-setting { border-top: 1px solid var(--hairline); }
+.task-follow-up { display: grid; gap: 5px; cursor: default; }
+.review-choice { display: flex; align-items: flex-start; gap: 11px; cursor: pointer; }
+.retry-choice { padding: 2px 0 2px 28px; font-size: 13px; line-height: 1.45; }
+.retry-choice[hidden], .review-setting[hidden] { display: none; }
+.review-setting input { flex: none; margin-top: 3px; }
+.review-setting .hint { display: block; margin: 2px 0 0; font-size: 12.5px; font-weight: 400; line-height: 1.45; }
+.repeat-setting { justify-content: space-between; cursor: default; }
+.repeat-setting select { flex: none; width: auto; }
+#task-privacy { margin: 10px 0 12px; font-size: 12.5px; }
+/* Start stays in sight however short the pane is. The bar covers the space below the text as well. */
+.task-actions { position: sticky; bottom: -20px; z-index: 1; margin-top: 0; padding: 12px 0; background: var(--card); box-shadow: 0 -1px var(--hairline); }
+.task-actions button { border-radius: 999px; }
+#task-status { margin: 0; scroll-margin-block: 12px; }
+.queued-draft { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--accent-soft); font-size: 13px; }
+.queued-draft span { flex: 1 1 190px; text-wrap: pretty; }
+@container task (max-width: 460px) {
+  .task-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fact-project { grid-column: 1 / -1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .act.is-new { animation: act-in var(--t-2) var(--ease-out) both; }
+  @keyframes act-in { from { opacity: 0; transform: translate3d(-8px, 0, 0); } }
+}
+/* Windows contrast themes: see the end of settings.css. */
+@media (forced-colors: active) {
+  .activity-title::before { background-color: CanvasText; }
+  .task-question, .task-row-question, .activity { border: 1px solid; }
+}

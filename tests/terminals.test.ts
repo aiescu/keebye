@@ -199,6 +199,7 @@ test("the start screen says how to talk to a terminal, with the key from the set
   expect($("#empty-text").textContent).toBe("Open up to nine terminals, each in its own project. Click one, tap Right ⌥ and speak, then tap again.");
   // Without an answer it still says what to do.
   bridge.invoke = invoke;
+  app.refuse.get_settings = "busy";
   window.dispatchEvent(new Event("focus"));
   await settle(50);
   expect($("#empty-text").textContent).toContain("hold your dictation key and speak");
@@ -558,7 +559,7 @@ test("the bar counts shells among the open terminals", async () => {
   app.add({ agent: "shell" });
   app.add({ agent: "shell" });
   await start();
-  expect($("#list-open").dataset.hover).toBe("3 terminals");
+  expect($("#list-open").dataset.hover).toBe("3 resting");
 });
 
 test("the app hears which terminal has the keyboard", async () => {

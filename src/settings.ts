@@ -12,7 +12,6 @@ import { isPro, mayRunTasks } from "./pro";
 import { wireDictationCheck } from "./dictation-check";
 import { historyProblem } from "./history-problem";
 import { FormError, createSnippetEditor } from "./voice-snippets";
-import { createTasks } from "./tasks";
 import { createIntegrations } from "./integrations";
 import { createAccount } from "./account";
 import { createInvite } from "./refer";
@@ -203,8 +202,7 @@ function apply(mutate: (s: Settings) => void): Promise<boolean> {
 }
 
 const snippets = createSnippetEditor(apply);
-const tasks = createTasks(apply);
-const factory = createFactory(apply, tasks);
+const factory = createFactory(apply);
 const openPricing = (): void => {
   void invoke("auth_open_site", { path: "/#pricing" }).catch(e => flash(`Could not open Pro: ${uiError(e)}`, true));
 };
@@ -232,7 +230,6 @@ function renderAll(): void {
   renderBehavior();
   renderFactory();
   renderControls();
-  tasks.render(pending);
   (document.getElementById("auto-gain") as HTMLInputElement).checked = pending.auto_gain;
   renderPolishSelection();
   renderLanguages();
@@ -288,10 +285,8 @@ function renderAccount(auth: AuthState): void {
   renderHomeAccount(auth, account.paymentDue(auth));
   const owner = !auth.authenticated ? null : auth.session_revision === undefined
     ? auth.user?.email || "active" : String(auth.session_revision);
-  const coding = mayRunTasks(auth);
-  factory.setAccount(owner, coding);
+  factory.setAccount(owner, mayRunTasks(auth));
   invite.setAccount(owner);
-  tasks.setAccount(owner, coding);
   premiumVerificationRequired = auth.authenticated && auth.premium_verification_required === true;
   account.render(auth, isPro(auth));
   document.getElementById("account-storage-error")!.hidden = !auth.storage_error;
@@ -617,7 +612,6 @@ function showShortcutStatus({ requested, armed }: HotkeyStatus, fromEvent: boole
   if (loadFailed) return;
   renderHomeSettings(pending, false);
   renderFactory();
-  tasks.renderShortcut();
   if (requested !== pending.hotkey) return;
   if (armed === requested) {
     // The shortcut works again. Clear its own warning and no other message.
@@ -1344,7 +1338,6 @@ function wireSttEngine(): void {
         renderCustomHotkey(pending);
         renderHomeSettings(pending, false);
         renderControls();
-        tasks.render(pending);
       }
       renderPremium();
       renderSttEngine();
@@ -1914,7 +1907,6 @@ async function boot(): Promise<void> {
   // window inert with nothing on screen to say why.
   const sections: [string, () => void][] = [
     ["dashboard", () => wireDashboard(message => flash(message, true), id => {
-      tasks.viewOpened(id);
       if (id === "tab-factory") factory.viewOpened();
       if (id === "tab-dictionary") refreshDictionary();
       if (id === "tab-settings") { refreshPermissions?.(); resumeModelProgress(); }
@@ -1937,7 +1929,6 @@ async function boot(): Promise<void> {
     ["behavior", wireBehavior],
     ["Factory", factory.wire],
     ["controls", wireControls],
-    ["tasks", tasks.wire],
     ["integrations", integrations.wire],
     ["languages", wireLanguages],
     ["setup", wireSetup],

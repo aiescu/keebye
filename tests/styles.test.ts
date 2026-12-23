@@ -9,10 +9,10 @@ test("a focused field has one frame", () => {
   expect(offset).toBeLessThanOrEqual(0);
 });
 test("a task's field and its card do not both get a frame", () => {
-  expect(read("settings.css")).not.toContain(".composer:focus-within");
+  expect(read("tasks.css")).not.toContain(".composer:focus-within");
 });
 test("the text fields of all three Factory cards look the same", () => {
-  expect(rule(read("settings.css"), ".composer textarea, .task-card textarea {")).not.toContain("background");
+  expect(rule(read("tasks.css"), ".composer textarea, .task-card textarea {")).not.toContain("background");
   expect(rule(read("factory.css"), ".draft-desktop textarea, .draft-recovery textarea {")).not.toMatch(/background|border-radius/);
 });
 test("setup has the same switches as the app", () => {
@@ -151,7 +151,7 @@ test("every dialog of the dashboard has the same corners, shadow and backdrop", 
 test("small texts on a coloured ground stay readable", () => {
   const css = read("settings.css");
   expect(rule(css, ".search-where {")).toContain("color: var(--muted)");
-  expect(Number(/var\(--success\) (\d+)%/.exec(rule(css, ".diff-add {"))![1])).toBeLessThanOrEqual(6);
+  expect(Number(/var\(--success\) (\d+)%/.exec(rule(read("tasks.css"), ".diff-add {"))![1])).toBeLessThanOrEqual(6);
 });
 test("the buttons in a card have one height and round ends", () => {
   const css = read("settings.css");
@@ -159,7 +159,7 @@ test("the buttons in a card have one height and round ends", () => {
   for (const name of ["button.pill-button,", "#easy-save", "#easy-cancel"]) expect(rule(css, name)).toContain("border-radius: 999px");
 });
 test("Keebye draws every checkbox itself, and a switch says that it is one", () => {
-  const files = ["theme.css", "settings.css", "factory.css", "onboarding.css", "terminals.css", "history.css"];
+  const files = ["theme.css", "settings.css", "factory.css", "onboarding.css", "terminals.css", "tasks.css", "history.css"];
   for (const file of files) expect(read(file), file).not.toContain("accent-color");
   expect(rule(read("theme.css"), 'input[type="checkbox"]:not([role="switch"]) {')).toContain("appearance: none");
   const boxes = ["settings", "onboarding", "terminals"].flatMap(page => readFileSync(`${page}.html`, "utf8").match(/(<span class="ob-switch">|<label class="ob-switch">)?<input[^>]*type="checkbox"[^>]*>/g) ?? []);
@@ -182,9 +182,6 @@ test("Replacements stands over its card like every other heading", () => {
   // Further down .section-head sets its own margin, so this one needs more weight than a single class.
   expect(rule(css, ".section-head.dict-heading {")).toContain(`margin-bottom: ${below}`);
   expect(rule(css, ".dict-heading .group-title")).toContain(`margin: 0 0 0 ${left}`);
-});
-test("the text of every step in Factory begins at the same place", () => {
-  expect(rule(read("settings.css"), ".talk-list li > :first-child")).toMatch(/flex: none; width: \d+px/);
 });
 test("the buttons at the top of Home have the round ends of every other button", () => {
   expect(/\.ready-actions \.pill-button \{[^}]*\}/.exec(read("settings.css"))![0]).not.toContain("border-radius");
