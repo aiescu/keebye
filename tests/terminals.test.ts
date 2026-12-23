@@ -91,13 +91,10 @@ test("with nothing open, one click opens the usual agent in the usual project", 
   expect(document.activeElement).toBe(made[0].area);
 });
 
-test("the start screen has the keyboard when it opens, and its first stop is the folder", async () => {
+test("the start screen has the keyboard when it opens, and no control is chosen yet", async () => {
   await start();
   expect(document.activeElement).toBe($("#term-empty"));
   expect($("#term-empty").tabIndex).toBe(-1);
-  // The two pictures say nothing to a screen reader, so they are no entries of the list either.
-  expect(all(".empty-notes > li:not([aria-hidden])").every(note => note.textContent!.trim())).toBe(true);
-  expect(all(".empty-notes > li:not([aria-hidden])").length).toBe(2);
 });
 
 test("another agent and another project are one click each, and are offered first the next time", async () => {
@@ -170,7 +167,7 @@ test("two projects with one name are told apart on the start screen too", async 
 test("the keyboard meets the start screen in the order one reads it", async () => {
   await start();
   const stops = () => all("#term-empty :is(select, button)").filter(node => !node.closest("[hidden]") && !(node as HTMLButtonElement).disabled).map(node => node.textContent!.trim());
-  expect(stops().slice(1)).toEqual(["Browse…", "Claude Code", "Codex", "Shell", "More options"]);
+  expect(stops()).toEqual(["LookoutSays what happened and who needs you", "keebyewebsite", "Browse…", "Claude Code", "Codex", "Shell", "Give a task in the background", "More options"]);
   await click("#empty-more");
   expect($<HTMLDialogElement>("#new-dialog").open).toBe(true);
 });
@@ -205,11 +202,11 @@ test("the start screen says how to talk to a terminal, with the key from the set
   expect($("#empty-text").textContent).toContain("hold your dictation key and speak");
 });
 
-test("without Pro, the page says what Terminals are and leads to the plans", async () => {
+test("without Pro, the page says what the Factory is and leads to the plans", async () => {
   const [, blocked] = readFileSync("src-tauri/src/factory_terminals.rs", "utf8").match(/NEED_PRO: &str = "(.+)"/)!;
   app.agents = { claude: true, codex: true, blocked };
   await start();
-  expect($("#empty-title").textContent).toBe("Terminals are part of Pro");
+  expect($("#empty-title").textContent).toBe("The Factory is part of Pro");
   expect($("#empty-text").textContent).toContain("up to nine terminals");
   expect($("#empty-solve").textContent).toBe("See plans");
   // Nothing leads to a sheet that could not open anything.
@@ -232,7 +229,7 @@ test("without Pro, the page says what Terminals are and leads to the plans", asy
 test("signed out, the page says so and leads back to Keebye", async () => {
   app.agents = { claude: true, codex: true, blocked: "Sign in to open a terminal." };
   await start();
-  expect($("#empty-title").textContent).toBe("Terminals are not ready yet");
+  expect($("#empty-title").textContent).toBe("The Factory is not ready yet");
   expect($("#empty-text").textContent).toBe("Sign in to open a terminal.");
   await click("#empty-solve");
   expect(calls("terminals_leave")).toHaveLength(1);

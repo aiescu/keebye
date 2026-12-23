@@ -33,38 +33,15 @@
         <div id="term-grid" class="term-grid"></div>
         <section id="term-empty" class="term-empty" aria-labelledby="empty-title" tabindex="-1" hidden>
           <div class="empty-stage">
-            <div class="empty-start">
-              <div class="empty-main">
-                <h2 id="empty-title" class="display">Put your agents side by side</h2>
-                <p id="empty-text" class="empty-text"></p>
-                <div id="empty-choose" class="empty-go">
-                  <div class="empty-project"><label for="empty-project">Open in</label><select id="empty-project" data-hover="The folder the terminal starts in"></select><button type="button" id="empty-browse" class="quiet" data-hover="Choose another project folder">Browse…</button></div>
-                  <div id="empty-agents" class="empty-agents" role="group" aria-label="Open a terminal"></div>
-                </div>
-                <button type="button" id="empty-solve" class="empty-go empty-solve" hidden></button>
-              </div>
-              <button type="button" id="empty-more" class="quiet empty-more"></button>
+            <h2 id="empty-title" class="display">Who should help you?</h2>
+            <p id="empty-text" class="empty-text"></p>
+            <div id="empty-crew" class="big-shelf" role="group" aria-label="The crew"></div>
+            <div id="empty-choose" class="empty-choose">
+              <div class="empty-project"><label for="empty-project">Open a terminal in</label><select id="empty-project" data-hover="The folder the terminal starts in"></select><button type="button" id="empty-browse" class="quiet" data-hover="Choose another project folder">Browse…</button></div>
+              <div id="empty-agents" class="empty-agents" role="group" aria-label="Open a terminal"></div>
+              <button type="button" id="empty-task" class="empty-task" data-hover="An agent works without a screen. You check the task before it starts."><span class="glyph g-notes" aria-hidden="true"></span>Give a task in the background</button>
             </div>
-            <ul class="empty-notes" aria-label="What a terminal tells you">
-              <li class="empty-extra" aria-hidden="true"><div class="still" data-status="working" aria-hidden="true"><div class="still-head"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /><strong>app</strong><span class="term-chip" data-status="working">Working</span></div><p class="still-text">⏺ <b>Update</b>(login.ts)
-  <i class="red">- const until = now;</i>
-  <i class="green">+ const until = now + HOUR;</i>
-
-<i class="dim">✻ Running the tests…</i></p></div></li>
-              <li class="empty-extra" aria-hidden="true"><div class="still" data-status="finished" aria-hidden="true"><div class="still-head"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /><strong>docs</strong><span class="term-chip" data-status="finished">Finished</span></div><p class="still-text">• Every link in the guide works.
-  I replaced the dead ones and
-  changed nothing else.
-
-<i class="dim">› Ask Codex to do anything</i></p></div></li>
-              <li><div class="still" data-status="needs" aria-hidden="true"><div class="still-head"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /><strong>website</strong><span class="term-chip" data-status="needs">Needs you</span></div><p class="still-text">Do you want to edit <b>checkout.tsx</b>?
-<i class="blue">❯ 1. Yes</i>
-  2. Yes, allow all edits
-  3. No, tell Claude what to do</p></div><p>When an agent asks for permission, it waits. Keebye never answers for you.</p></li>
-              <li><div class="still" data-status="waiting" aria-hidden="true"><div class="still-head"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /><strong>api</strong><span class="term-chip" data-status="waiting" id="empty-waiting"></span></div><p class="still-text"><i class="red">■ You’ve hit your usage limit.</i>
-<i class="red">  Try again at <span id="empty-reset"></span>.</i>
-
-<i class="dim">› Ask Codex to do anything</i></p></div><p>In autonomous mode, an agent at its limit waits for the reset and then continues.</p></li>
-            </ul>
+            <div class="empty-foot"><button type="button" id="empty-solve" class="empty-solve" hidden></button><button type="button" id="empty-more" class="quiet empty-more"></button></div>
           </div>
         </section>
           </div>

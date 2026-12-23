@@ -193,3 +193,46 @@ test("with nine terminals open there is still room for a task in the background,
   expect($("#new-blocked").textContent).toContain("9 terminals are open");
   expect($<HTMLButtonElement>("#new-submit").disabled).toBe(true);
 });
+
+test("an empty Factory asks who should help, and offers a terminal and a task below", async () => {
+  app.crew = CREW;
+  await start();
+  expect($("#empty-title").textContent).toBe("Who should help you?");
+  expect($("#runs").hidden).toBe(true);
+  expect(crewOn("#empty-crew").map(one => one.textContent)).toEqual(CREW.map(one => one.name + one.line));
+  await click(figure("planner", "#empty-crew"));
+  expect(open()).toBe(true);
+  await click(button($("#new-dialog"), "Cancel"));
+  expect(calls("terminals_open")).toEqual([]);
+  await click("#empty-task");
+  expect($("#term-empty").hidden).toBe(true);
+  expect(document.activeElement).toBe($("#task-input"));
+  expect(calls("tasks_start")).toEqual([]);
+});
+
+test("while runs wait in the list and no pane is open, the crew stands large and only once", async () => {
+  app.crew = CREW;
+  app.jobs = [app.job()];
+  await start();
+  expect($("#runs").hidden).toBe(false);
+  expect($("#shelf").hidden).toBe(true);
+  expect($("#term-empty").hidden).toBe(false);
+  await click(figure("lookout", "#empty-crew"));
+  expect($(".report").textContent).toContain("Explain the failing test is still working");
+  await press("Escape");
+  await click(row("task:j1")!);
+  expect($("#shelf").hidden).toBe(false);
+  expect($("#term-empty").hidden).toBe(true);
+});
+
+test("a free account sees the crew and why it cannot start here, and what stays free", async () => {
+  app.crew = CREW;
+  app.auth = { authenticated: true, session_revision: 1, capabilities: { aiFactory: false } };
+  app.agents.blocked = "Terminals need Keebye Pro.";
+  await start();
+  expect($("#empty-title").textContent).toBe("The Factory is part of Pro");
+  expect($("#empty-text").textContent).toContain("Drafts for ChatGPT and Claude stay free.");
+  expect(crewOn("#empty-crew").map(one => one.disabled)).toEqual([true, true, true, true, true]);
+  expect(shown("empty-choose")).toBe(false);
+  expect(button($("#term-empty"), "See plans")).toBeDefined();
+});

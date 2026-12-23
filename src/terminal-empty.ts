@@ -1,15 +1,16 @@
-// The start screen of the Terminals window, while nothing is open: which
-// agent, in which project. One click opens it.
+// The Factory while nothing is open: the crew on a large shelf, and below it,
+// plainly, a terminal or a task in the background. One click starts either.
 
 import { invoke } from "@tauri-apps/api/core";
 import { preventHeldActivation } from "./activation";
 import { formatHotkey } from "./custom-hotkey";
 import type { Settings } from "./settings-types";
+import { doers } from "./crew";
 import { calls, type Project } from "./terminal-calls";
 import { describe, el, hover, make, write } from "./terminal-dom";
 import { installed, projectOptions, remember, usual, type Offer, type Wish } from "./terminal-new";
 import { agentIcon } from "./terminal-pane";
-import { AGENTS, clock, NO_PLAN, type Agent } from "./terminal-state";
+import { AGENTS, NO_PLAN, type Agent } from "./terminal-state";
 import { uiError } from "./ui-error";
 
 /** What `factory_terminals.rs` answers a free account. */
@@ -24,6 +25,10 @@ export interface EmptyOwner {
   open(wish: Wish): Promise<string>;
   /** The sheet, with every choice there is. */
   more(): void;
+  /** The draft of a task that runs in the background. */
+  task(): void;
+  /** Whether one may be given. */
+  tasks(): boolean;
   /** The main window, where Keebye is set up. */
   back(): void;
   notice(text: string): void;
@@ -55,10 +60,6 @@ export function wireEmpty(owner: EmptyOwner): Empty {
     return { agent, button, why };
   });
   el("empty-agents").append(...starters.map(({ button }) => button));
-
-  const reset = clock(new Date(2026, 0, 1, 3, 45).getTime(), new Date(2026, 0, 1).getTime());
-  write(el("empty-waiting"), "Waiting until " + reset);
-  write(el("empty-reset"), reset);
 
   const chosen = (): Project | undefined => owner.offer().projects.find(p => p.id === project.value);
 
@@ -123,6 +124,8 @@ export function wireEmpty(owner: EmptyOwner): Empty {
   solve.onclick = () => void (owner.offer().agents.blocked === NEEDS_PRO
     ? calls.plans().catch(error => owner.notice(`Could not open Pro: ${uiError(error)}`))
     : owner.back());
+  el("empty-task").onclick = () => owner.task();
+  el("empty-task").addEventListener("keydown", preventHeldActivation);
   more.onclick = () => {
     const { blocked, claude, codex } = owner.offer().agents;
     if (blocked || (!claude && !codex)) void owner.load();
@@ -131,13 +134,17 @@ export function wireEmpty(owner: EmptyOwner): Empty {
 
   return {
     draw() {
-      const { blocked, claude, codex } = owner.offer().agents, none = !claude && !codex, pro = blocked === NEEDS_PRO;
-      write(el("empty-title"), pro ? "Terminals are part of Pro" : blocked ? "Terminals are not ready yet" : none ? "No coding agent found" : "Put your agents side by side");
-      if (pro) write(text, ABOUT + " They keep running when you close this window.");
+      const { agents, crew } = owner.offer(), { blocked, claude, codex } = agents, none = !claude && !codex, pro = blocked === NEEDS_PRO;
+      const helps = crew.some(member => doers(member, agents).length);
+      el("term-empty").dataset.state = blocked ? "blocked" : none ? "none" : "ready";
+      write(el("empty-title"), pro ? "The Factory is part of Pro" : blocked ? "The Factory is not ready yet" : none ? "No coding agent found"
+        : helps ? "Who should help you?" : "Put your agents side by side");
+      if (pro) write(text, `Coding agents work for you here, in up to nine terminals and in the background. They keep running when you close this window. Drafts for ChatGPT and Claude stay free.`);
       else if (blocked) write(text, blocked);
       else if (none) write(text, "Keebye found neither Claude Code nor Codex on this computer. Install one and check again, or open a plain shell.");
       else drawAbout();
       el("empty-choose").hidden = !!blocked;
+      el("empty-task").hidden = none || !owner.tasks();
       solve.hidden = !blocked;
       write(solve, pro ? "See plans" : "Open Keebye");
       write(more, blocked || none ? "Check again" : "More options");

@@ -223,11 +223,13 @@ const crewOwner = {
     closeReport = openReport(button, member.name, report(runs), key => { showList(false); openRun({ key }); }, () => { closeReport = null; });
   },
 };
-const shelves = [wireShelf(el("shelf-row"), crewOwner)];
+const shelves = [wireShelf(el("shelf-row"), crewOwner), wireShelf(el("empty-crew"), crewOwner)];
 
 function drawShelf(): void {
   const { crew } = offered(), states = crewStates(runs);
   for (const shelf of shelves) shelf.draw(crew, states);
+  // While nothing is open, the crew stands large in the middle.
+  el("shelf").hidden = !tiles().length;
   write(el("shelf-line"), crew.some(member => member.id !== "lookout" && !refuses(member)) ? "Who should help you?" : "Ask the Lookout what happened");
 }
 
@@ -745,7 +747,7 @@ const sheet = wireNewSheet({
     return problem;
   },
 });
-const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), back, notice: text => notice(text) });
+const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), task: newTask, tasks: tasks.allowed, back, notice: text => notice(text) });
 const sender = wireSendSheet(() => panes, text => notice(text, true));
 const voice = wireVoiceLine(el("voice-line"), () => typing?.terminal && panes.includes(typing) ? typing.terminal.running && AGENTS[typing.agent] : null, back);
 const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));
