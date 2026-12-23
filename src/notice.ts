@@ -16,6 +16,7 @@ interface Card {
   kind: "needs_you" | "ready" | "quiet";
   title: string;
   runs: Run[];
+  more: number;
 }
 interface View { card: Card | null }
 
@@ -63,6 +64,22 @@ function single(card: Card): Node[] {
   return [words, later(), open];
 }
 
+function several(card: Card): Node[] {
+  const head = document.createElement("div");
+  head.className = "head";
+  head.append(text("p", "title", card.title), later());
+  const list = document.createElement("ul");
+  for (const run of card.runs) {
+    const row = button("run", "", "Go to it in the Factory.", "notice_open", { run: run.id });
+    row.setAttribute("aria-label", `Open ${run.name}, ${run.project}`);
+    row.append(text("span", "name", run.name), text("span", "project", run.project), text("span", "go", "Open"));
+    const item = document.createElement("li");
+    item.append(row);
+    list.append(item);
+  }
+  return [head, list, ...(card.more > 0 ? [text("p", "more", `and ${card.more} more in the Factory`)] : [])];
+}
+
 function draw({ card }: View): void {
   pressed = false;
   root.hidden = !card;
@@ -72,8 +89,10 @@ function draw({ card }: View): void {
     status.textContent = "";
     return;
   }
+  const many = card.runs.length > 1;
   root.dataset.kind = card.kind;
-  root.replaceChildren(...single(card));
+  root.classList.toggle("several", many);
+  root.replaceChildren(...(many ? several : single)(card));
   if (shown !== card.id) {
     // Another card arrives. One that only changed stays where it is.
     root.classList.remove("arrives");

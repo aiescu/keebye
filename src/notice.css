@@ -81,6 +81,17 @@ button { border: 0; background: none; color: inherit; font: inherit; cursor: poi
 .open:hover { background: var(--accent-strong); }
 .later + .open { margin-left: -6px; }
 
+/* Several: a line for each, and the whole line leads to it. */
+#notice.several { flex-direction: column; align-items: stretch; gap: 2px; min-width: 300px; padding: 7px; }
+.head { display: flex; align-items: center; justify-content: space-between; padding-left: 8px; }
+.run { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; height: 34px; padding: 0 12px 0 8px; border-radius: 8px; text-align: start; }
+.run:hover { background: var(--hover); }
+.run .name { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run .project { flex: 1; min-width: 60px; }
+.run .go { color: var(--accent); font-weight: 600; }
+.run:hover .go { color: var(--accent-strong); }
+.more { padding: 4px 8px 6px; color: var(--muted); font-size: 12px; }
+
 #notice[data-kind="quiet"] { padding-right: 14px; }
 #notice[data-kind="quiet"] .title { font-weight: 500; }
 #notice[data-kind="quiet"] .words { margin: 0; }
@@ -88,7 +99,7 @@ button { border: 0; background: none; color: inherit; font: inherit; cursor: poi
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-contrast: more) {
   #notice { border-color: #fff; }
-  .project, .later { color: #fff; }
+  .project, .later, .more { color: #fff; }
 }
 @media (forced-colors: active) {
   #notice, .open, .later { border: 1px solid CanvasText; }

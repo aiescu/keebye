@@ -76,6 +76,15 @@ test('a press that did not arrive can be repeated', async () => {
   expect(calls('notice_later')).toHaveLength(2);
 });
 
+test('several share the card, each opens its own, and the others are a number', async () => {
+  await show(card({ title: '5 agents need you', runs: [run('a'), run('b', 'Codex', 'calc'), run('c', 'Planner', 'notes')], more: 2 }));
+  const rows = [...root().querySelectorAll<HTMLButtonElement>('.run')];
+  expect(rows.map(row => row.getAttribute('aria-label'))).toEqual(['Open Claude Code, harbor-web', 'Open Codex, calc', 'Open Planner, notes']);
+  expect(root().querySelector('.more')!.textContent).toBe('and 2 more in the Factory');
+  rows[1].click();
+  expect(calls('notice_open')).toEqual([{ card: 1, run: 'b' }]);
+});
+
 test('a screen reader hears each notice once', async () => {
   const heard: string[] = [];
   new MutationObserver(() => { if (said()) heard.push(said()!); }).observe(document.getElementById('notice-status')!, { childList: true });
