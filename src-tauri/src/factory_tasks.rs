@@ -14,15 +14,19 @@ use crate::local_agents::{self, picker, ActivityPage, AgentsInfo};
 const MAX_TEXT_CHARS: usize = 4000;
 const JOBS_LIMIT: usize = 20;
 const POLL_EVERY: Duration = Duration::from_secs(2);
-const DASHBOARD: &str = "settings";
-const WRONG_WINDOW: &str = "Tasks can only be worked from the Keebye dashboard";
+/// The dashboard counts tasks, the Factory window works them.
+const WINDOWS: [&str; 2] = [crate::windows::SETTINGS, crate::windows::TERMINALS];
+const WRONG_WINDOW: &str = "Tasks can only be worked from Keebye's own Factory";
 
-/// Whether a `tasks_*` command may run: only for the dashboard window
+/// Whether a `tasks_*` command may run: only for the two [`WINDOWS`]
 /// (`caller` is the invoking webview's label). `Err` is the sentence the
 /// command rejects with. The switch for the second shortcut has no say here:
 /// it decides what a key pair does, never whether a task may run.
 pub fn admit(caller: &str) -> Result<(), String> {
-    crate::windows::only_from(caller, DASHBOARD, WRONG_WINDOW)
+    WINDOWS
+        .contains(&caller)
+        .then_some(())
+        .ok_or_else(|| WRONG_WINDOW.to_string())
 }
 
 /// What a Free account is told when it tries to start or answer work.
@@ -239,7 +243,7 @@ pub fn draft_from_gesture(
         return Err("The session changed. Dictate a new task.".into());
     }
     crate::windows::show_settings_deferred(app);
-    let _ = app.emit_to(DASHBOARD, "task-draft-ready", ());
+    let _ = app.emit("task-draft-ready", ());
     Ok("Review your task in Keebye".into())
 }
 
@@ -282,7 +286,7 @@ fn poll(app: &AppHandle) {
             Vec::new()
         };
         if seen.as_ref().is_none_or(|before| *before != jobs) {
-            let _ = app.emit_to(DASHBOARD, "tasks-changed", ());
+            let _ = app.emit("tasks-changed", ());
         }
         let keep_going = tasks::should_poll(&jobs);
         seen = Some(jobs);
@@ -567,7 +571,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_dashboard_may_work_tasks() {
+    fn only_the_dashboard_and_the_factory_may_work_tasks() {
         assert_eq!(admit("settings"), Ok(()));
         // Every other window the app has, and one it does not.
         for caller in [
@@ -575,6 +579,7 @@ mod tests {
             "onboarding",
             "history",
             "login",
+        assert_eq!(admit("terminals"), Ok(()));
             "",
             "Settings",
             "settings2",
@@ -584,13 +589,13 @@ mod tests {
     }
 
     #[test]
+            "terminals2",
     fn starting_or_answering_work_needs_pro_and_nothing_else() {
         // compose / start / respond. No shortcut has to be on for them.
-        assert_eq!(admit_work("settings", true), Ok(()));
-        assert_eq!(
-            admit_work("settings", false),
-            Err(TASKS_NEED_PRO.to_string())
-        );
+        for window in WINDOWS {
+            assert_eq!(admit_work(window, true), Ok(()));
+            assert_eq!(admit_work(window, false), Err(TASKS_NEED_PRO.to_string()));
+        }
         // The wrong window is told that, not how to get Pro.
         assert_eq!(admit_work("pill", true), Err(WRONG_WINDOW.to_string()));
         assert_eq!(admit_work("pill", false), Err(WRONG_WINDOW.to_string()));

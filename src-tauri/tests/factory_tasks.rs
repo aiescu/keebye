@@ -12,12 +12,20 @@ fn task_payloads_are_bounded_in_characters_and_cannot_be_empty() {
 }
 
 #[test]
-fn only_the_dashboard_on_an_eligible_plan_may_start_a_job() {
-    for caller in ["settings", "onboarding", "history", "pill", "Settings", ""] {
+fn only_the_dashboard_and_the_factory_on_an_eligible_plan_may_start_a_job() {
+    for caller in [
+        "settings",
+        "terminals",
+        "onboarding",
+        "history",
+        "pill",
+        "Settings",
+        "",
+    ] {
         for eligible in [true, false] {
             assert_eq!(
                 admit_work(caller, eligible).is_ok(),
-                caller == "settings" && eligible
+                ["settings", "terminals"].contains(&caller) && eligible
             );
         }
     }
