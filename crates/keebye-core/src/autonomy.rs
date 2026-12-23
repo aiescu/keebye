@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::delivery::Outcome;
 use crate::questions::{asks_for_input, marks_list};
+use crate::run_limits::{After, End, Work};
 
 /// The program in the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +52,10 @@ pub enum Stop {
     AccountProblem,
     /// The terminal did not take a prompt, or perhaps only a part of it.
     NotSent,
+    /// The hours that the person gave are over.
+    TimeUp,
+    /// So are the prompts.
+    RoundsDone,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -155,6 +160,8 @@ enum Acting {
     Key,
     Continue,
     Repeat,
+    /// Repeats what is no longer in the plan.
+    Prompt,
 }
 
 /// Autonomous mode for one terminal.
@@ -218,6 +225,8 @@ pub struct Autonomy {
     continues: u32,
     /// Limits in a row without work in between.
     limits: u32,
+    /// How far the person lets it go.
+    work: Option<Work>,
 }
 
 impl Autonomy {
@@ -254,6 +263,7 @@ impl Autonomy {
             answered: None,
             continues: 0,
             limits: 0,
+            work: None,
         };
         autonomy.set_plan(plan);
         autonomy
@@ -261,28 +271,22 @@ impl Autonomy {
 
     /// Takes a new plan. Counting starts again when the mode was off or
     /// stopped, and for a new prompt. An agent that has already finished gets
-    /// that prompt at once.
+    /// that prompt at once. Without anything in the plan the limits go as well:
+    /// then the mode is off.
     pub fn set_plan(&mut self, mut plan: Plan) {
         plan.repeat = plan
             .repeat
             .filter(|repeat| repeat.times > 0 && !repeat.prompt.trim().is_empty());
-        if !self.is_on() || matches!(self.phase, Phase::Stopped { .. }) {
-            self.attempts = 0;
-            self.sent = 0;
-            self.repeats = 0;
-            self.unsure = 0;
-            self.last_look = None;
-            self.asked = None;
-            self.wait = None;
-            self.answered = None;
-            self.forget_limits();
+        self.begin_again();
+        if plan == Plan::default() {
+            self.set_limits(None);
         }
         if plan.repeat != self.plan.repeat {
             self.repeats = 0;
             self.unsure = 0;
             // What is on its way still belongs to the old plan.
             if self.acting == Some(Acting::Repeat) {
-                self.acting = Some(Acting::Continue);
+                self.acting = Some(Acting::Prompt);
             }
             if self.finished && plan.repeat.is_some() {
                 // That was the first of the times it has finished.
@@ -294,8 +298,37 @@ impl Autonomy {
         self.phase = self.phase_at_rest();
     }
 
+    /// Takes new limits, or none.
+    pub fn set_limits(&mut self, work: Option<Work>) {
+        if let Some(before) = &mut self.before {
+            before.set_limits(work.clone());
+        }
+        self.begin_again();
+        self.work = work;
+        self.phase = self.phase_at_rest();
+    }
+
+    /// Counting starts again when the mode was off or stopped.
+    fn begin_again(&mut self) {
+        if !self.is_on() || matches!(self.phase, Phase::Stopped { .. }) {
+            self.attempts = 0;
+            self.sent = 0;
+            self.repeats = 0;
+            self.unsure = 0;
+            self.last_look = None;
+            self.asked = None;
+            self.wait = None;
+            self.answered = None;
+            self.forget_limits();
+        }
+    }
+
     pub fn plan(&self) -> &Plan {
         &self.plan
+    }
+
+    pub fn work(&self) -> Option<&Work> {
+        self.work.as_ref()
     }
 
     pub fn phase(&self) -> &Phase {
@@ -350,6 +383,14 @@ impl Autonomy {
                 self.set_plan(plan);
             }
             return;
+        }
+        let counts = matches!(act, Acting::Repeat | Acting::Prompt);
+        if let Some(work) = self
+            .work
+            .as_mut()
+            .filter(|_| counts && outcome != Outcome::Unsent)
+        {
+            work.sent();
         }
         if outcome == Outcome::Written {
             self.sent += u32::from(act != Acting::Key);
@@ -457,8 +498,10 @@ impl Autonomy {
         Act::Nothing
     }
 
-    fn is_on(&self) -> bool {
-        self.agent != Agent::Shell && (self.plan.keep_going || self.plan.repeat.is_some())
+    /// Whether autonomous mode is on.
+    pub fn is_on(&self) -> bool {
+        let wanted = self.plan.keep_going || self.plan.repeat.is_some() || self.work.is_some();
+        self.agent != Agent::Shell && wanted
     }
 
     fn phase_at_rest(&self) -> Phase {
@@ -589,10 +632,10 @@ impl Autonomy {
         let new = new.or(above).cloned();
         match &new {
             Some(limit) if limit.kind == LimitKind::Pay => {
-                return self.stop_at(limit, Stop::AccountProblem);
+                return self.stop_at(Some(limit.place.clone()), Stop::AccountProblem);
             }
             Some(limit) if limit.kind == LimitKind::Account && !self.start_waiting(limit, seen) => {
-                return self.stop_at(limit, Stop::TooManyLimits);
+                return self.stop_at(Some(limit.place.clone()), Stop::TooManyLimits);
             }
             // Something like the answer to `/usage` may stand below the limit
             // now. Only work ends the wait.
@@ -617,7 +660,7 @@ impl Autonomy {
                 // panel that was left open.
                 self.phase = Phase::NeedsYou;
             } else if view.prompt {
-                return self.finish();
+                return self.finish(seen.now);
             }
         }
         Act::Nothing
@@ -668,6 +711,10 @@ impl Autonomy {
 
     /// Continues when the limit has reset.
     fn go_on(&mut self, seen: &Seen, view: &View) -> Act {
+        if self.is_time_up(seen.now) {
+            self.end(End::TimeUp);
+            return Act::Nothing;
+        }
         let due = self
             .wait
             .as_ref()
@@ -737,10 +784,27 @@ impl Autonomy {
         repeat.is_some_and(|repeat| gone < repeat.times.min(MOST_REPEATS))
     }
 
-    fn finish(&mut self) -> Act {
+    fn is_time_up(&self, now: i64) -> bool {
+        self.work.as_ref().is_some_and(|work| work.time_up(now))
+    }
+
+    fn finish(&mut self, now: i64) -> Act {
         self.forget_limits();
         self.worked = None;
         self.finished = true;
+        let more = self.repeats_left();
+        let after = self.work.as_mut().map(|work| work.round(now, more));
+        match after {
+            Some(After::Stop(end)) => {
+                self.end(end);
+                Act::Nothing
+            }
+            _ => self.repeat(),
+        }
+    }
+
+    /// The next prompt of the plan, if there is one.
+    fn repeat(&mut self) -> Act {
         let Some(repeat) = &self.plan.repeat else {
             return Act::Nothing;
         };
@@ -753,6 +817,19 @@ impl Autonomy {
         }
         let prompt = repeat.prompt.clone();
         self.say(Acting::Repeat, prompt)
+    }
+
+    /// Nothing more is sent, until the person gets the agent to work again.
+    fn end(&mut self, end: End) {
+        let reason = match end {
+            End::TimeUp => Stop::TimeUp,
+            End::RoundsDone => Stop::RoundsDone,
+            End::Checked | End::CheckFailed => return,
+        };
+        let finished = self.finished;
+        let place = self.wait.take().map(|wait| wait.place);
+        self.stop_at(place, reason);
+        self.finished = finished;
     }
 
     fn say(&mut self, act: Acting, text: String) -> Act {
@@ -777,14 +854,14 @@ impl Autonomy {
     }
 
     /// Until the person gets the agent to work again.
-    fn stop_at(&mut self, limit: &Limit, reason: Stop) -> Act {
+    fn stop_at(&mut self, limit: Option<String>, reason: Stop) -> Act {
         self.wait = None;
         self.worked = None;
         self.finished = false;
         self.sent_after_work = None;
         self.left_open = None;
         // The message may stay on the screen, above what comes next.
-        self.answered = Some(limit.place.clone());
+        self.answered = limit.or(self.answered.take());
         self.phase = Phase::Stopped { reason };
         Act::Nothing
     }
@@ -1666,6 +1743,7 @@ fn is_limit_message(sentence: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_limits::Limits;
 
     /// 22 December 2026, a Tuesday, 14:00 in Bucharest.
     const EET: i32 = 2 * 3600;
@@ -4486,5 +4564,99 @@ mod tests {
             }
         }
         assert!(acts.iter().all(|count| *count > 10), "{acts:?}");
+    }
+
+    fn limits(hours: Option<u32>, rounds: Option<u32>, check: bool) -> Limits {
+        Limits {
+            hours,
+            rounds,
+            check: check.then(|| "npm test".into()),
+            tell_agent: false,
+        }
+    }
+
+    impl Terminal {
+        fn within(plan: Plan, limits: Limits) -> Self {
+            let mut terminal = Self::new(plan);
+            let work = Work::new(limits, terminal.now);
+            terminal.autonomy.set_limits(Some(work));
+            terminal
+        }
+    }
+
+    #[test]
+    fn nothing_is_sent_after_the_hours_are_over() {
+        // Between two repeats.
+        let mut terminal = Terminal::new(repeating(9));
+        let used = HOUR - 30;
+        let work = Work::resume(limits(Some(1), None, false), NOW, used, 0);
+        terminal.autonomy.set_limits(Some(work));
+        terminal.person("fix the login", 60);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        terminal.answer();
+        terminal.pass(60);
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::TimeUp));
+        terminal.pass(DAY);
+        // At a limit that resets later than that.
+        let mut terminal = Terminal::within(keep_going(), limits(Some(1), None, false));
+        terminal.now = at_three() - 2 * HOUR;
+        let work = Work::new(limits(Some(1), None, false), terminal.now);
+        terminal.autonomy.set_limits(Some(work));
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(HOUR - 120);
+        assert!(matches!(terminal.autonomy.phase(), Phase::Waiting { .. }));
+        terminal.pass(300);
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::TimeUp));
+        terminal.pass(DAY);
+        // The person can go on all the same.
+        terminal.person("go on", 60);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+    }
+
+    #[test]
+    fn the_rounds_end_the_repeats() {
+        let mut terminal = Terminal::within(repeating(9), limits(None, Some(2), false));
+        terminal.person("fix the login", 60);
+        for _ in 0..2 {
+            terminal.answer();
+            assert_eq!(terminal.next_act().1, say("Check it again."));
+            terminal.work("Check it again.", 60);
+        }
+        terminal.answer();
+        terminal.pass(60);
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::RoundsDone));
+        assert_eq!(terminal.autonomy.work().unwrap().rounds(), 3);
+    }
+
+    #[test]
+    fn limits_that_change_while_an_act_is_on_its_way_are_kept() {
+        for outcome in [Outcome::HeldBack, Outcome::Unsent, Outcome::Written] {
+            let mut terminal = Terminal::within(repeating(3), limits(Some(1), None, false));
+            terminal.person("fix the login", 60);
+            terminal.answer();
+            let screen = terminal.screen();
+            while !terminal.autonomy.is_acting() {
+                terminal.now += 1;
+                terminal.quiet_ms += 1000;
+                terminal.autonomy.observe(&Seen {
+                    now: terminal.now,
+                    utc_offset: EET,
+                    screen: &screen,
+                    quiet_ms: terminal.quiet_ms,
+                    drafting: false,
+                    sent: false,
+                });
+            }
+            let mut off = terminal.autonomy.clone();
+            off.set_plan(Plan::default());
+            off.told(outcome);
+            assert!(off.work().is_none() && !off.is_on(), "{outcome:?}");
+            let other = limits(Some(5), Some(7), true);
+            let work = Work::new(other.clone(), terminal.now);
+            terminal.autonomy.set_limits(Some(work));
+            terminal.autonomy.told(outcome);
+            assert_eq!(terminal.autonomy.work().unwrap().limits(), &other);
+        }
     }
 }
