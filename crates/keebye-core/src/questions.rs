@@ -234,7 +234,7 @@ fn signs_off(words: &[Word], i: usize) -> bool {
     let opinion = ["what you think", "your thoughts"]
         .iter()
         .any(|start| what.starts_with(start));
-    let more = [" anything else", " change anything"];
+    let more = [" also", " anything else", " change anything"];
     let more = what.starts_with("if i should") && more.iter().any(|more| what.contains(more));
     more || SIGN_OFFS.iter().any(|start| what.starts_with(start)) || opinion && !offers(words)
 }
@@ -502,6 +502,7 @@ mod tests {
             "Orders waiting for approval now show a badge.",
             "An order now has one of three states:\n\n- New\n- Waiting for approval\n- Paid",
             "All tests pass. PR 45: waiting for approval from the team.",
+            "All tests pass. Let me know if I should also update the docs.",
             "With your go-ahead I dropped the old table. All tests pass.",
         ] {
             assert!(!asks_for_input(text), "{text}");
