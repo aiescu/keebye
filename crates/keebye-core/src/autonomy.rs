@@ -167,6 +167,8 @@ pub struct Autonomy {
     writing_since: Option<i64>,
     /// The agent worked since the last prompt, and from when on.
     worked: Option<i64>,
+    /// It finished that work, and nothing was sent since.
+    finished: bool,
     /// It did more than run into the next limit.
     progress: bool,
     /// When Keebye sent a prompt that has not started anything yet.
@@ -198,6 +200,7 @@ impl Autonomy {
             prompted: false,
             writing_since: None,
             worked: None,
+            finished: false,
             progress: false,
             asked: None,
             wait: None,
@@ -210,7 +213,8 @@ impl Autonomy {
     }
 
     /// Takes a new plan. Counting starts again when the mode was off or
-    /// stopped, and for a new prompt.
+    /// stopped, and for a new prompt. An agent that has already finished gets
+    /// that prompt at once.
     pub fn set_plan(&mut self, mut plan: Plan) {
         plan.repeat = plan
             .repeat
@@ -226,6 +230,10 @@ impl Autonomy {
         }
         if plan.repeat != self.plan.repeat {
             self.repeats = 0;
+            if self.finished && plan.repeat.is_some() {
+                // That was the first of the times it has finished.
+                self.worked = Some(self.time);
+            }
         }
         self.plan = plan;
         self.phase = self.phase_at_rest();
@@ -403,6 +411,7 @@ impl Autonomy {
             // be interrupted.
             if self.prompted {
                 let began = *self.worked.get_or_insert(self.time);
+                self.finished = false;
                 self.progress |= self.time - began >= REAL_WORK;
             }
             self.asked = None;
@@ -562,6 +571,7 @@ impl Autonomy {
     fn finish(&mut self) -> Act {
         self.forget_limits();
         self.worked = None;
+        self.finished = true;
         let Some(repeat) = &self.plan.repeat else {
             return Act::Nothing;
         };
@@ -589,6 +599,7 @@ impl Autonomy {
         self.prompted = true;
         self.writing_since = None;
         self.worked = None;
+        self.finished = false;
         self.progress = false;
     }
 
@@ -596,6 +607,7 @@ impl Autonomy {
     fn stop_at(&mut self, limit: &Limit, reason: Stop) -> Act {
         self.wait = None;
         self.worked = None;
+        self.finished = false;
         // The message may stay on the screen, above what comes next.
         self.answered = Some(limit.place.clone());
         self.phase = Phase::Stopped { reason };
@@ -2425,6 +2437,55 @@ mod tests {
             };
             assert_eq!(Autonomy::new(Agent::Codex, plan).phase(), &Phase::Off);
         }
+    }
+
+    #[test]
+    fn a_repeat_added_after_the_agent_has_finished_starts_at_once() {
+        // Whatever ended the turn: the work alone, a limit in between, or the
+        // last repeat of an earlier plan.
+        let finished = |plan: Plan, limit: bool, ends: usize| {
+            let mut terminal = Terminal::new(plan);
+            terminal.person("fix the login", 60);
+            if limit {
+                terminal.limit(THREE);
+                assert_eq!(terminal.next_act().1, say(CONTINUE));
+                terminal.work(CONTINUE, 60);
+            }
+            for _ in 0..ends {
+                terminal.answer();
+                assert_eq!(terminal.next_act().1, say("Check it again."));
+                terminal.work("Check it again.", 60);
+            }
+            terminal.answer();
+            terminal.pass(HOUR);
+            terminal
+        };
+        for mut terminal in [
+            finished(keep_going(), false, 0),
+            finished(keep_going(), true, 0),
+            finished(repeating(1), false, 1),
+        ] {
+            terminal.autonomy.set_plan(repeating(2));
+            let before = terminal.now;
+            assert_eq!(terminal.next_act().1, say("Check it again."));
+            assert!(terminal.now - before < 60);
+            assert_eq!(terminal.autonomy.repeats(), 1);
+        }
+
+        // Switching the other half off and on sends nothing.
+        let mut terminal = finished(keep_going(), false, 0);
+        terminal.autonomy.set_plan(Plan::default());
+        terminal.autonomy.set_plan(keep_going());
+        terminal.pass(HOUR);
+        // A question that is open stays with the person.
+        let mut terminal = finished(keep_going(), false, 0);
+        terminal.person("and the logout", 60);
+        terminal.menu = Some(PROCEED);
+        terminal.quiet_ms = 0;
+        terminal.pass(60);
+        terminal.autonomy.set_plan(repeating(2));
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.repeats(), 0);
     }
 
     #[test]
