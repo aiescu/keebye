@@ -1405,12 +1405,16 @@ impl Live {
             utc_offset: now.utc_offset,
         };
         let standing = state.watch.look(&look);
+        let about = &self.about;
         let report = Report {
             id: self.id.clone(),
             kind: RunKind::Terminal,
-            name: name(self.about.agent).into(),
-            project: self.about.project_name.clone(),
-            crew: None,
+            name: about
+                .name
+                .clone()
+                .unwrap_or_else(|| name(about.agent).into()),
+            project: about.project_name.clone(),
+            crew: about.crew,
             state: standing.state,
             line: run_state::line(&standing, &look, &state.title),
             since_ms: unix_ms(),

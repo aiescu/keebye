@@ -2610,6 +2610,25 @@ fn a_terminal_tells_its_own_person_how_the_agent_stands() {
 }
 
 #[test]
+fn a_crew_member_stands_there_under_its_own_name() {
+    let desk = Desk::new();
+    let about = About {
+        crew: Some(CrewId::Reader),
+        name: Some("Checks my work".into()),
+        ..about(Agent::Claude)
+    };
+    let size = pty::size(80, 24);
+    let opened = desk.terminals.open(about, script(ECHO), None, size, ana());
+    opened.unwrap();
+    desk.look(Duration::ZERO);
+    let stood = desk.notes.stood.lock().unwrap();
+    let report = serde_json::to_value(stood.last().unwrap()).unwrap();
+    assert_eq!(report["name"], "Checks my work");
+    // The page has a figure under this word.
+    assert_eq!(report["crew"], "reader");
+}
+
+#[test]
 fn a_program_that_ended_rests() {
     let desk = Desk::new();
     let id = desk.open(Agent::Claude, "echo bye", None).unwrap();

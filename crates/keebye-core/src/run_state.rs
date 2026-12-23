@@ -11,6 +11,7 @@
 use serde::Serialize;
 
 use crate::autonomy::{open_question, Agent, Phase, Seen, Signs, Stop};
+use crate::crew::CrewId;
 use crate::insights::days_from_civil;
 use crate::questions::last_question;
 use crate::tasks::{Job, JobState, Verification};
@@ -429,7 +430,7 @@ pub struct Report {
     pub name: String,
     pub project: String,
     /// The figure of the crew that works there.
-    pub crew: Option<String>,
+    pub crew: Option<CrewId>,
     pub state: RunState,
     pub line: Option<String>,
     /// Since when, in Unix milliseconds.
