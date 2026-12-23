@@ -19,6 +19,7 @@ pub mod insights;
 pub mod invite;
 pub mod lexicon;
 pub mod metrics;
+pub mod mic_check;
 pub mod mic_idle;
 pub mod owner;
 pub mod polish_prompt;
