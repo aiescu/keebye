@@ -374,7 +374,8 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .report:focus { outline: none; }
 .report h2 { margin: 0 0 6px; padding: 0 8px; font-size: 14px; font-weight: 650; }
 .report-line { display: flex; align-items: baseline; gap: 9px; width: 100%; min-height: 0; margin: 0; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 450; line-height: 1.4; text-align: left; white-space: normal; overflow-wrap: anywhere; }
-button.report-line { color: var(--ink); font-weight: 550; }
+button.report-line { color: var(--ink); }
+.report-line strong { font-weight: 650; }
 button.report-line:hover:not(:disabled) { border: 0; background: var(--hover); }
 .report-line::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, var(--track)); translate: 0 -1px; }
 .report-line[data-state="needs_you"] { --dot: var(--amber); }

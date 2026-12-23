@@ -51,14 +51,17 @@ const asked = (text: string): string => sentences(text).filter(one => one.endsWi
 const told = (run: Run, news: News | undefined): Run =>
   !news || news.state === run.state ? run : { ...run, state: news.state, line: news.line ?? "" };
 
+/** What a row says when there is nothing but the state itself. */
+const NO_MORE = { asks: "Waits for your answer", done: "Finished. Waits for your next prompt.", ended: "Finished" };
+
 export function terminalRun(terminal: Terminal, now: number, news?: News): Run {
   const { agent, phase, plan } = terminal, name = terminal.name || plainTitle(terminal.title) || AGENTS[agent], project = placeName(terminal);
   const state = news?.state ?? "resting";
   // The app may call the work by the title of the terminal, and the row says that already.
   const line = news?.line && ![name, project, AGENTS[agent]].includes(plainTitle(news.line)) ? news.line : "";
   const words: Record<RunState, () => string> = {
-    needs_you: () => terminal.problem || line || "Waits for your answer",
-    ready: () => stopWords(phase) || line || "Finished. Waits for your next prompt.",
+    needs_you: () => terminal.problem || line || NO_MORE.asks,
+    ready: () => stopWords(phase) || line || NO_MORE.done,
     working: () => line || (plan.repeat && terminal.repeats ? `Sent the prompt again, ${terminal.repeats} of ${plan.repeat.times}` : first(terminal.prompt ?? "")),
     waiting: () => phase.state === "waiting" && phase.until !== null ? "Continues at " + clock(phase.until * 1000, now) : line || "Continues after the reset",
     resting: () => !terminal.running ? terminal.exitCode ? "Ended with an error" : "Ended" : agent === "shell" ? "Shell" : news ? "Waits for a prompt" : "",
@@ -91,7 +94,7 @@ export interface JobView {
 export const askedFor = (job: Pick<Job, "task">): string => job.task.split("\n\nAnother coding agent worked on this task")[0];
 
 const ended = ({ state, summary }: Job): string =>
-  state === "done" ? first(summary ?? "") || "Finished" : ("Did not finish. " + first(summary ?? "")).trim();
+  state === "done" ? first(summary ?? "") || NO_MORE.ended : ("Did not finish. " + first(summary ?? "")).trim();
 
 export function jobRun(job: Job, { now, away = false, step = "", news }: JobView): Run {
   const say = (state: RunState, line: string): Run =>
@@ -142,17 +145,22 @@ export function crewStates(runs: Run[]): Record<FigureId, RunState> {
   return { lookout: of(runs), reader: own("reader"), planner: own("planner"), designer: own("designer"), writer: own("writer") };
 }
 
-export interface Line { state: RunState; text: string; /** The run it leads to. */ key: string | null }
-/** The Lookout's report: who needs you, what is ready, what still works. */
+/** `says` goes on where `who` stops. Without a run it is a sentence of its own. */
+export interface Line { state: RunState; who: string; says: string; /** The run it leads to. */ key: string | null }
+const LINES = 3;
+
+const tells = ({ state, line }: Run): string =>
+  ({ needs_you: "needs you", ready: "is ready", working: "is still working", waiting: "waits for a limit", resting: "rests" })[state]
+  + (line && !Object.values(NO_MORE).includes(line) ? ": " + line : "");
+
+/** The Lookout's report: what came of each run, what needs the person first. */
 export function report(runs: Run[]): Line[] {
-  const line = (state: RunState, found: Run[], none: string, one: string, many: string): Line => ({
-    state, key: found[0]?.key ?? null,
-    text: !found.length ? none : found.length === 1 ? `${found[0].name} ${one}` : `${found[0].name} and ${found.length - 1} more ${many}`,
-  });
-  const of = (...states: RunState[]) => states.flatMap(state => runs.filter(run => run.state === state));
-  return [
-    line("needs_you", of("needs_you"), "Nothing needs you", "needs you", "need you"),
-    line("ready", of("ready"), "Nothing new to look at", "is ready for you to look at", "are ready for you to look at"),
-    line("working", of("working", "waiting"), "Nothing is working", "is still working", "are still working"),
-  ];
+  const plain = (says: string): Line => ({ state: "resting", who: "", says, key: null });
+  const all = sections(runs).filter(({ state }) => state !== "resting").flatMap(part => part.runs), rest = all.slice(LINES);
+  if (!all.length) return [plain("Nothing needs you, and nothing is working.")];
+  const lines = all.slice(0, LINES).map((run): Line => ({ state: run.state, who: run.name.replace(/\.$/, ""), says: tells(run), key: run.key }));
+  if (!rest.length) return lines;
+  const count = (one: string, many: string, ...states: RunState[]) => { const n = rest.filter(run => states.includes(run.state)).length; return n ? `${n} ${n === 1 ? one : many}` : ""; };
+  const more = [count("needs you", "need you", "needs_you"), count("is ready", "are ready", "ready"), count("has not finished yet", "have not finished yet", "working", "waiting")];
+  return [...lines, plain(more.filter(Boolean).join(", ").replace(" ", " more ") + ".")];
 }

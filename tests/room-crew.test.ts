@@ -220,7 +220,7 @@ test("pressing a figure asks what it should do, and starts nothing yet", async (
   expect(figure("designer").dataset.hover).toContain("Needs Claude Code on this computer.");
 });
 
-test("the Lookout answers in three lines at once, each leads to its pane, and nothing is started for it", async () => {
+test("the Lookout answers at once, each line leads to its pane, and nothing is started for it", async () => {
   app.add({ title: "Search in the notes" });
   app.add({ title: "Empty cart total" });
   app.phase("t2", { state: "needsYou" });
@@ -229,8 +229,8 @@ test("the Lookout answers in three lines at once, each leads to its pane, and no
   const before = app.called.length;
   await click(figure("lookout"));
   const lines = () => [...document.querySelectorAll<HTMLElement>(".report .report-line")];
-  expect(lines().map(line => line.textContent)).toEqual(["Empty cart total needs you", "Nothing new to look at", "Explain the failing test is still working"]);
-  expect(lines().map(line => line.tagName)).toEqual(["BUTTON", "P", "BUTTON"]);
+  expect(lines().map(line => line.textContent)).toEqual(["Empty cart total needs you", "Explain the failing test is still working"]);
+  expect(lines().map(line => line.tagName)).toEqual(["BUTTON", "BUTTON"]);
   expect(document.activeElement).toBe(lines()[0]);
   expect(app.called.slice(before).filter(({ command }) => !["terminals_list", "tasks_list", "tasks_activity", "terminals_focus"].includes(command))).toEqual([]);
   await press("Escape");
@@ -240,6 +240,15 @@ test("the Lookout answers in three lines at once, each leads to its pane, and no
   await click(lines()[0]);
   expect($(".report")).toBeNull();
   expect(document.activeElement).toBe(made[1].area);
+});
+
+test("with nothing open that has news, the Lookout says so in one line that leads nowhere", async () => {
+  app.add();
+  await start();
+  await click(figure("lookout"));
+  const lines = [...document.querySelectorAll<HTMLElement>(".report .report-line")];
+  expect(lines.map(line => [line.tagName, line.textContent])).toEqual([["P", "Nothing needs you, and nothing is working."]]);
+  expect(document.activeElement).toBe($(".report"));
 });
 
 test("one of the crew starts from the dialog, with no more access than it needs", async () => {

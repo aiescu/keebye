@@ -51,14 +51,19 @@ export function wireShelf(box: HTMLElement, owner: ShelfOwner): Shelf {
   };
 }
 
-/** The Lookout's three lines. One with a run leads to it. */
+/** What the Lookout has to say. A line about a run leads to it. */
 export function openReport(anchor: HTMLElement, name: string, lines: Line[], open: (key: string) => void, closed: () => void): () => void {
   const panel = make("div", "term-popover report");
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-label", name);
-  panel.append(make("h2", "", name), ...lines.map(({ state, text, key }) => {
-    const line = make(key ? "button" : "p", "report-line", text);
-    line.dataset.state = key ? state : "";
+  panel.append(make("h2", "", name), ...lines.map(({ state, who, says, key }) => {
+    const line = make(key ? "button" : "p", "report-line"), words = make("span");
+    // A name or an answer may be in any language.
+    words.dir = "auto";
+    if (who) words.append(make("strong", "", who), " ");
+    words.append(says);
+    line.append(words);
+    line.dataset.state = state;
     if (key) {
       (line as HTMLButtonElement).type = "button";
       line.dataset.hover = "Shows it in the panes";

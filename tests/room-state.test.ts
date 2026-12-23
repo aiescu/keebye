@@ -134,20 +134,37 @@ test("a terminal a member of the crew works in carries its name, and why a check
   expect(terminalRun({ ...stuck, problem: null }, NOW, news("needs_you", "Stopped at your check")).line).toBe("Stopped at your check");
 });
 
-test("the Lookout says in three lines who needs you, what is ready and what still works", () => {
-  expect(report([run("Search in the notes", "needs_you"), run("Import", "needs_you"), run("Writer", "ready"), run("Tests", "working")]))
-    .toEqual([
-      { state: "needs_you", text: "Search in the notes and 1 more need you", key: "Search in the notes" },
-      { state: "ready", text: "Writer is ready for you to look at", key: "Writer" },
-      { state: "working", text: "Tests is still working", key: "Tests" },
-    ]);
-  expect(report([])).toEqual([
-    { state: "needs_you", text: "Nothing needs you", key: null },
-    { state: "ready", text: "Nothing new to look at", key: null },
-    { state: "working", text: "Nothing is working", key: null },
+const lookout = (...runs: Run[]) => report(runs).map(line => `${line.who} ${line.says}`.trim());
+
+test("the Lookout says of each run what came of it, what needs you first", () => {
+  const runs = [
+    run("Tests", "working", { line: "Run npm test" }), run("Writer", "ready", { line: "Three drafts of the post." }),
+    run("Docs", "resting", { line: "Ended" }), run("Search in the notes", "needs_you", { line: "Rebuild the index?" }),
+  ];
+  expect(report(runs)).toEqual([
+    { state: "needs_you", who: "Search in the notes", says: "needs you: Rebuild the index?", key: "Search in the notes" },
+    { state: "ready", who: "Writer", says: "is ready: Three drafts of the post.", key: "Writer" },
+    { state: "working", who: "Tests", says: "is still working: Run npm test", key: "Tests" },
   ]);
-  // A run that waits for its limit still has work to do.
-  expect(report([run("Import", "waiting"), run("Tests", "working"), run("Docs", "working")])[2].text).toBe("Tests and 2 more are still working");
+  // Without a sentence of its own, the state is all there is to say.
+  expect(lookout(run("Import", "needs_you", { line: "Waits for your answer" }), run("Writer", "ready", { line: "Finished. Waits for your next prompt." }), run("Tests", "working")))
+    .toEqual(["Import needs you", "Writer is ready", "Tests is still working"]);
+  expect(lookout(run("Explain the test.", "ready", { line: "Finished" }))).toEqual(["Explain the test is ready"]);
+});
+
+test("the Lookout has three lines and says how many more there are", () => {
+  const [ask, done, busy] = (["needs_you", "ready", "working"] as const).map(state => (name: string) => run(name, state));
+  expect(lookout(busy("a"), ask("b"), done("c"), ask("d"), busy("e"), done("f"), run("g", "waiting"), run("h", "resting")))
+    .toEqual(["b needs you", "d needs you", "c is ready", "1 more is ready, 3 have not finished yet."]);
+  expect(lookout(ask("a"), ask("b"), ask("c"), ask("d"), ask("e"), done("f"), done("g"), busy("h")).pop()).toBe("2 more need you, 2 are ready, 1 has not finished yet.");
+  expect(lookout(done("a"), done("b"), done("c"))).toHaveLength(3);
+  expect(report([ask("a"), ask("b"), ask("c"), ask("d")]).pop()).toEqual({ state: "resting", who: "", says: "1 more needs you.", key: null });
+});
+
+test("with nothing to tell, the Lookout says that in one line", () => {
+  const nothing = [{ state: "resting", who: "", says: "Nothing needs you, and nothing is working.", key: null }];
+  expect(report([])).toEqual(nothing);
+  expect(report([run("Docs", "resting", { line: "Waits for a prompt" })])).toEqual(nothing);
 });
 
 test("the limits of a run are said in plain words", () => {
