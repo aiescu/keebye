@@ -168,7 +168,7 @@ function tells(run: Run): string {
 export function report(runs: Run[]): Line[] {
   const plain = (says: string): Line => ({ state: "resting", who: "", says, key: null });
   const all = sections(runs).filter(({ state }) => state !== "resting").flatMap(part => part.runs), rest = all.slice(LINES);
-  if (!all.length) return [plain("Nothing needs you, and nothing is working.")];
+  if (!all.length) return [plain("Nothing needs you right now.")];
   const called = ({ name, project }: Run) => name.replace(/\.$/, "") + (project && all.filter(run => run.name === name).length > 1 ? ` in ${project}` : "");
   const lines = all.slice(0, LINES).map((run): Line => ({ state: silence(run) || failure(run) ? "resting" : run.state, who: called(run), says: tells(run), key: run.key }));
   if (!rest.length) return lines;

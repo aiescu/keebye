@@ -181,7 +181,7 @@ test("the Lookout has three lines and says how many more there are", () => {
 });
 
 test("with nothing to tell, the Lookout says that in one line", () => {
-  const nothing = [{ state: "resting", who: "", says: "Nothing needs you, and nothing is working.", key: null }];
+  const nothing = [{ state: "resting", who: "", says: "Nothing needs you right now.", key: null }];
   expect(report([])).toEqual(nothing);
   expect(report([run("Docs", "resting", { line: "Waits for a prompt" })])).toEqual(nothing);
 });

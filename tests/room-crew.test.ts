@@ -247,7 +247,7 @@ test("with nothing open that has news, the Lookout says so in one line that lead
   await start();
   await click(figure("lookout"));
   const lines = [...document.querySelectorAll<HTMLElement>(".report .report-line")];
-  expect(lines.map(line => [line.tagName, line.textContent])).toEqual([["P", "Nothing needs you, and nothing is working."]]);
+  expect(lines.map(line => [line.tagName, line.textContent])).toEqual([["P", "Nothing needs you right now."]]);
   expect(document.activeElement).toBe($(".report"));
 });
 
