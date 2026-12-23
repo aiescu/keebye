@@ -4,15 +4,19 @@
 use std::path::{Path, PathBuf};
 
 use keebye_core::autonomy::Agent;
+use keebye_core::crew::toml_string;
 use portable_pty::CommandBuilder;
 
 use super::keys;
 use super::Access;
+use crate::factory_runs::instructions::Paper;
 use crate::local_agents::{self, command::INHERITED_GIT, picker::Folder};
 
 /// A longer first prompt is pasted. Windows allows 32,767 characters for a
 /// whole command line.
 const PROMPT_ARGUMENT_BYTES: usize = 16 * 1024;
+const NO_PAPER: &str =
+    "Keebye could not write down the instructions for this agent. Check that your disk has space.";
 
 /// A Claude Code session that started Keebye leaves these behind, and a new one
 /// would take itself for its child.
@@ -74,17 +78,21 @@ impl Place {
 }
 
 /// Everything needed to start a terminal, and to start it again.
-#[derive(Clone)]
 pub(super) struct Launch {
     pub agent: Agent,
     pub access: Access,
     pub place: Place,
+    /// What the agent is told besides its own instructions.
+    pub instructions: Option<String>,
 }
 
-/// A command, and the prompt it did not take as an argument.
+/// A command, and what else belongs to its start.
 pub(super) struct Ready {
     pub command: CommandBuilder,
+    /// The prompt it did not take as an argument.
     pub paste: Option<String>,
+    /// Has to stay where it is until the program has ended.
+    pub paper: Option<Paper>,
 }
 
 impl Launch {
@@ -96,9 +104,10 @@ impl Launch {
             Agent::Shell => Ready {
                 command: shell()?,
                 paste: prompt,
+                paper: None,
             },
-            Agent::Claude => agent(local_agents::Agent::Claude, self.access, prompt)?,
-            Agent::Codex => agent(local_agents::Agent::Codex, self.access, prompt)?,
+            Agent::Claude => agent(local_agents::Agent::Claude, self, prompt)?,
+            Agent::Codex => agent(local_agents::Agent::Codex, self, prompt)?,
         };
         surroundings(&mut ready.command);
         ready.command.cwd(self.place.dir());
@@ -108,7 +117,7 @@ impl Launch {
 
 fn agent(
     agent: local_agents::Agent,
-    access: Access,
+    launch: &Launch,
     prompt: Option<String>,
 ) -> Result<Ready, String> {
     let found = local_agents::program(agent).ok_or_else(|| {
@@ -117,9 +126,11 @@ fn agent(
             agent.label()
         )
     })?;
+    let instructions = launch.instructions.as_deref();
+    let options = options(agent, launch.access, instructions).map_err(|_| NO_PAPER)?;
     let mut command = CommandBuilder::new(&found.program);
     command.args(&found.args);
-    command.args(options(agent, access));
+    command.args(options.list);
     if let Some(path) = found.path {
         command.env("PATH", path);
     }
@@ -131,7 +142,10 @@ fn agent(
     if let Some(dir) = std::env::var_os(own) {
         command.env(theirs, dir);
     }
-    Ok(with_prompt(command, prompt))
+    Ok(Ready {
+        paper: options.paper,
+        ..with_prompt(command, prompt)
+    })
 }
 
 /// An agent starts on a prompt in its command line at once. Any other prompt is
@@ -144,12 +158,26 @@ pub(super) fn with_prompt(mut command: CommandBuilder, prompt: Option<String>) -
         }
         prompt => prompt,
     };
-    Ready { command, paste }
+    Ready {
+        command,
+        paste,
+        paper: None,
+    }
+}
+
+/// What an agent is started with, up to the first prompt.
+struct Options {
+    list: Vec<String>,
+    paper: Option<Paper>,
 }
 
 /// Always says what the agent may do. Its own settings could have switched the
 /// questions off.
-fn options(agent: local_agents::Agent, access: Access) -> Vec<String> {
+fn options(
+    agent: local_agents::Agent,
+    access: Access,
+    instructions: Option<&str>,
+) -> std::io::Result<Options> {
     let fixed: &[&str] = match (agent, access) {
         // Without the tools that edit files. It can still read what Git knows,
         // and asks before every other command.
@@ -175,11 +203,30 @@ fn options(agent: local_agents::Agent, access: Access) -> Vec<String> {
             "never",
         ],
     };
-    let mut options: Vec<String> = fixed.iter().map(|option| option.to_string()).collect();
-    if agent == local_agents::Agent::Claude {
-        options.extend(["--session-id".into(), uuid::Uuid::new_v4().to_string()]);
+    let mut list: Vec<String> = fixed.iter().map(|option| option.to_string()).collect();
+    let mut paper = None;
+    match agent {
+        local_agents::Agent::Claude => {
+            // It adds the text to its own instructions, for this start alone.
+            if let Some(text) = instructions {
+                let file = Paper::write(text)?;
+                let path = file.path().to_string_lossy().into_owned();
+                list.extend(["--append-system-prompt-file".into(), path]);
+                paper = Some(file);
+            }
+            list.extend(["--session-id".into(), uuid::Uuid::new_v4().to_string()]);
+        }
+        local_agents::Agent::Codex => {
+            // It has no option for a file that adds to its own instructions.
+            // This setting does, for this start alone, and takes the place of
+            // the person's own `developer_instructions` meanwhile.
+            if let Some(text) = instructions {
+                let setting = format!("developer_instructions={}", toml_string(text));
+                list.extend(["-c".into(), setting]);
+            }
+        }
     }
-    options
+    Ok(Options { list, paper })
 }
 
 /// Claude Code looks for its own subcommands even after `--`, so a prompt that
@@ -248,7 +295,7 @@ mod tests {
     fn an_agent_gets_only_reviewed_options() {
         for agent in [local_agents::Agent::Claude, local_agents::Agent::Codex] {
             for access in [Access::Read, Access::Ask, Access::Auto] {
-                let options = options(agent, access).join(" ");
+                let options = options(agent, access, None).unwrap().list.join(" ");
                 for off in ["bypass", "dangerously", "danger-full-access", "dontAsk"] {
                     assert!(!options.contains(off), "{options}");
                 }
@@ -258,8 +305,9 @@ mod tests {
                 }
             }
         }
-        let claude = |access| options(local_agents::Agent::Claude, access).join(" ");
-        let codex = |access| options(local_agents::Agent::Codex, access).join(" ");
+        let list = |agent, access| options(agent, access, None).unwrap().list.join(" ");
+        let claude = |access| list(local_agents::Agent::Claude, access);
+        let codex = |access| list(local_agents::Agent::Codex, access);
         // The option after the list of tools ends it.
         assert!(claude(Access::Read).starts_with(
             "--permission-mode default --disallowedTools Edit,Write,NotebookEdit --session-id "
@@ -279,6 +327,24 @@ mod tests {
             codex(Access::Auto),
             "--sandbox workspace-write --ask-for-approval never"
         );
+    }
+
+    #[test]
+    fn instructions_reach_each_agent_as_one_argument() {
+        let text = "# Reader\n\nSay \"no\" to $(this), `that` and C:\\new.\n";
+        let claude = options(local_agents::Agent::Claude, Access::Read, Some(text)).unwrap();
+        // An option that takes several values must not swallow them.
+        assert_eq!(claude.list[3], "Edit,Write,NotebookEdit");
+        assert_eq!(claude.list[4], "--append-system-prompt-file");
+        assert_eq!(claude.list[6], "--session-id");
+        let path = PathBuf::from(&claude.list[5]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        drop(claude);
+        assert!(!path.exists());
+        let codex = options(local_agents::Agent::Codex, Access::Read, Some(text)).unwrap();
+        let setting = r##"developer_instructions="# Reader\n\nSay \"no\" to $(this), `that` and C:\\new.\n""##;
+        assert_eq!(codex.list[4..], ["-c", setting]);
+        assert!(codex.paper.is_none());
     }
 
     #[test]
@@ -328,6 +394,7 @@ mod tests {
             agent: Agent::Shell,
             access: Access::Ask,
             place: Place::home().unwrap(),
+            instructions: None,
         };
         let ready = launch.prepare(Some("ls\x1b[201~\n")).unwrap();
         assert_eq!(ready.paste.as_deref(), Some("ls"));
@@ -342,6 +409,7 @@ mod tests {
             agent: Agent::Shell,
             access: Access::Ask,
             place: Place::Home("/nowhere/at/all".into()),
+            instructions: None,
         };
         assert!(launch.prepare(None).is_err());
     }

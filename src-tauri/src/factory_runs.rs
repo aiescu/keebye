@@ -5,6 +5,8 @@
 //! and how far, never what the terminal showed. It belongs to the account that
 //! opened it, and nothing here starts without a press of the person.
 
+pub(crate) mod instructions;
+
 use std::path::Path;
 use std::sync::Arc;
 

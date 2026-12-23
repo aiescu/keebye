@@ -21,6 +21,7 @@ use super::keys::{self, Typing};
 use super::launch::Ready;
 use super::pty::{Message, Pty, Watch, ENDED};
 use super::{Access, Attached, Draft, Event, LogEntry, Terminal};
+use crate::factory_runs::instructions::Paper;
 
 /// Between two looks at a screen.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -97,6 +98,8 @@ struct State {
     pty: Option<Arc<Pty>>,
     /// The last output event before the latest start.
     seq_before: u64,
+    /// The instructions that the program reads.
+    paper: Option<Paper>,
     /// Counts the starts, so that late news of an earlier program is ignored.
     run: u32,
     running: bool,
@@ -174,6 +177,7 @@ impl State {
         Self {
             pty: None,
             seq_before: 0,
+            paper: None,
             run: 0,
             running: false,
             closed: false,
@@ -721,6 +725,7 @@ impl Live {
                 return Err(STILL_RUNNING.into());
             }
             let old = state.begin(self.about.agent, size, ready.paste, owner.clone());
+            state.paper = ready.paper;
             if let Some(prompt) = prompt.map(keys::prompt).filter(|text| !text.is_empty()) {
                 state.prompt = Some((prompt, Some(owner.clone())));
             }
@@ -743,6 +748,7 @@ impl Live {
             Ok(pty) => pty,
             Err(problem) => {
                 state.running = false;
+                state.paper = None;
                 state.give_up();
                 state.autonomy.closed();
                 return Err(problem);
@@ -1153,6 +1159,7 @@ impl Live {
             return;
         }
         state.running = false;
+        state.paper = None;
         state.exit_code = code;
         state.give_up();
         state.look_at = None;

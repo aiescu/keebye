@@ -554,6 +554,7 @@ pub async fn terminals_open(
             agent: request.agent,
             access: request.access,
             place: place(scope, request.agent, &request.project)?,
+            instructions: None,
         };
         let about = About {
             agent: request.agent,

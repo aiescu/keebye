@@ -1,6 +1,7 @@
 //! The list of terminals with real programs in it: small shell scripts that
 //! stand in for shells and agents.
 use super::*;
+use crate::factory_runs::instructions::Paper;
 use keebye_core::autonomy::{Repeat, Stop, CONTINUE};
 use keebye_core::delivery::Delivery;
 use keebye_core::owner::Account;
@@ -99,6 +100,7 @@ fn script(code: &str) -> Prepare {
         Ok(launch::Ready {
             command,
             paste: prompt.map(keys::prompt),
+            paper: None,
         })
     })
 }
@@ -376,6 +378,37 @@ fn a_restart_keeps_the_terminal_and_goes_on_counting() {
 }
 
 #[cfg(target_os = "macos")]
+#[test]
+fn instructions_lie_on_the_disk_only_while_the_agent_runs() {
+    let desk = Desk::new();
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let given = paths.clone();
+    let prepare: Prepare = Box::new(move |_| {
+        let paper = Paper::write("Look closely.").unwrap();
+        given.lock().unwrap().push(paper.path().to_owned());
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", "cat \"$0\"; read line"]);
+        command.arg(paper.path());
+        Ok(launch::Ready {
+            command,
+            paste: None,
+            paper: Some(paper),
+        })
+    });
+    let id = desk.open_with(Agent::Claude, prepare, None).unwrap();
+    let path = |start: usize| paths.lock().unwrap()[start].clone();
+    desk.until_text(&id, "Look closely.");
+    assert!(path(0).exists());
+    desk.live(&id).input("\r".into()).unwrap();
+    desk.until_ended(&id);
+    assert!(!path(0).exists());
+    // A new start gets its own.
+    desk.live(&id).restart(pty::size(80, 24), ana()).unwrap();
+    assert!(path(1).exists());
+    desk.terminals.close(&id).unwrap();
+    desk.until("removal", &id, |_| !path(1).exists());
+}
+
 #[test]
 fn a_restart_ends_what_the_program_before_left_running() {
     let desk = Desk::new();
