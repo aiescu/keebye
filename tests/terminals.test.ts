@@ -1080,6 +1080,24 @@ test("Cmd+[ goes back too, and Ctrl+Shift+B on Windows, where the usual keys bel
   expect(calls("terminals_leave")).toHaveLength(2);
 });
 
+test("the key to go back is found on every keyboard", async () => {
+  await start();
+  // German and French: [ needs Option, so the key in its place counts.
+  expect(await cmd("ü", { code: "BracketLeft" })).toBe(true);
+  expect(await cmd("Dead", { code: "BracketLeft" })).toBe(true);
+  // Dvorak: [ is beside the zero.
+  expect(await cmd("[", { code: "Minus" })).toBe(true);
+  // French Bépo: that is undo.
+  expect(await cmd("z", { code: "BracketLeft" })).toBe(false);
+  vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+  const both = (key: string, code: string) => press(key, { ctrlKey: true, shiftKey: true, code });
+  await start();
+  // Dvorak has B on another key and X in its place. Russian has no B at all.
+  expect(await both("B", "KeyN")).toBe(true);
+  expect(await both("X", "KeyB")).toBe(false);
+  expect(await both("И", "KeyB")).toBe(true);
+});
+
 test("a prompt being written for autonomous mode is saved when Cmd+[ goes back", async () => {
   app.add({ plan: { keepGoing: true, repeat: null } });
   await start();

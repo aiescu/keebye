@@ -519,11 +519,15 @@ function cycle(back: boolean): void {
   stops[(at + (back ? 2 : 1)) % 3]();
 }
 
+/** The key that types this, or the one in its place where no key does so. A key that types another letter is left alone. */
+const isKey = (event: KeyboardEvent, typed: string, place: string) =>
+  event.key.toLowerCase() === typed || event.code === place && !/^[a-z]$/i.test(event.key);
+
 function shortcut(event: KeyboardEvent): (() => void) | null {
   if (event.key === "F6" && !event.ctrlKey && !event.metaKey && !event.altKey) return () => cycle(event.shiftKey);
   if (!(isWindows() ? event.ctrlKey && !event.metaKey : event.metaKey && !event.ctrlKey) || event.altKey) return null;
   // The usual key, or the one without a use in a terminal: on Windows Alt+Left and Ctrl+[ belong to the programs.
-  if (isWindows() ? event.shiftKey && event.code === "KeyB" : !event.shiftKey && event.key === "[") return back;
+  if (isWindows() ? event.shiftKey && isKey(event, "b", "KeyB") : !event.shiftKey && isKey(event, "[", "BracketLeft")) return back;
   if (event.shiftKey) {
     if (event.key === "Enter") return () => { if (current) enlarge(current); };
     return ARROWS[event.key] ? () => move(ARROWS[event.key]) : null;
