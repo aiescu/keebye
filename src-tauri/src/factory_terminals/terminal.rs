@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop, CONTINUE};
+use keebye_core::crew::CrewId;
 use keebye_core::delivery::{Delivery, Outcome};
 use keebye_core::owner::{may_read, Account, Standing};
 use keebye_core::screen::Screen;
@@ -78,6 +79,8 @@ pub(super) type Prepare = Box<dyn Fn(Option<&str>) -> Result<Ready, String> + Se
 pub(super) struct About {
     pub agent: Agent,
     pub access: Access,
+    pub crew: Option<CrewId>,
+    pub name: Option<String>,
     pub project: String,
     pub project_name: String,
 }
@@ -857,6 +860,8 @@ impl Live {
         Terminal {
             id: self.id.clone(),
             agent: self.about.agent,
+            crew: self.about.crew,
+            name: self.about.name.clone(),
             title: state.title.clone(),
             project: self.about.project.clone(),
             project_name: self.about.project_name.clone(),

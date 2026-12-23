@@ -144,6 +144,29 @@ pub(crate) fn name(app: &AppHandle, id: CrewId) -> String {
     }
 }
 
+/// Everything a member's agent is told, with the person's notes.
+pub(crate) fn text(app: &AppHandle, id: CrewId) -> String {
+    crew::member(id).text(&own(app, id).note)
+}
+
+/// What a member's agent may do, or why this one cannot do its work.
+pub(crate) fn access(id: CrewId, agent: Agent, wanted: Access) -> Result<Access, String> {
+    let member = crew::member(id);
+    if member.agents.is_empty() {
+        return Err(format!(
+            "The {} is a part of Keebye. It needs no terminal.",
+            member.name
+        ));
+    }
+    if !member.agents.contains(&agent) {
+        return Err(format!(
+            "The {} does not work with this agent.",
+            member.name
+        ));
+    }
+    Ok(member.access(wanted))
+}
+
 /// The person's words as they are kept, or what is wrong with them.
 fn own_words(name: &str, note: &str, original: &str) -> Result<OwnCrew, String> {
     let line = |c: char| if c.is_control() { ' ' } else { c };
@@ -294,6 +317,23 @@ mod tests {
         assert!(own_words(&long(40), &long(2000), "Reader").is_ok());
         assert_eq!(own_words(&long(41), "", "Reader"), Err(LONG_NAME.into()));
         assert_eq!(own_words("", &long(2001), "Reader"), Err(LONG_NOTE.into()));
+    }
+
+    #[test]
+    fn whoever_only_reads_never_gets_more_access() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let reads = access(CrewId::Reader, agent, Access::Auto);
+            assert_eq!(reads, Ok(Access::Read));
+            for wanted in [Access::Ask, Access::Auto] {
+                assert_eq!(access(CrewId::Writer, agent, wanted), Ok(wanted));
+            }
+        }
+        assert!(access(CrewId::Reader, Agent::Shell, Access::Ask).is_err());
+        let lookout = access(CrewId::Lookout, Agent::Claude, Access::Ask);
+        assert_eq!(
+            lookout,
+            Err("The Lookout is a part of Keebye. It needs no terminal.".into())
+        );
     }
 
     #[test]

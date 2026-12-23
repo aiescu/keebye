@@ -12,6 +12,8 @@ With nothing open, one click on Claude Code, Codex or a shell starts it in the p
 2. Choose the access. **Asks first** makes the agent ask before it changes a file or runs a command, also when your own settings for that agent say otherwise. **Works on its own** lets it continue without asking, inside the agent's own safety rules. Keebye has no switch that turns those rules off.
 3. Add a first prompt if you like, and open it.
 
+An agent can also start as a member of the crew, such as the Second Reader. Keebye then gives it a short set of working instructions and your own notes for that member. You can read both before you start it. They count for this start alone: Keebye writes nothing into your project or into the agent's own settings. Claude Code reads them from a private file that is deleted when it ends. Codex gets them as it starts, in place of any `developer_instructions` in your own settings, and other programs on this computer can see them in the list of running programs. The Second Reader **only reads**: Claude Code gets no tools that edit files and asks before it runs a command that could change something, unless your own settings allow that command, and Codex cannot write at all.
+
 Click a terminal and dictate with your ordinary key: the words go into that terminal. The line at the top says which key to hold and where your words go, or why you cannot dictate right now. You press Enter yourself, or say so when **Voice commands** are on. To give several agents the same prompt, choose **Send to several** and pick who receives it.
 
 ## A prompt that did not arrive

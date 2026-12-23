@@ -105,6 +105,17 @@ fn script(code: &str) -> Prepare {
     })
 }
 
+fn about(agent: Agent) -> About {
+    About {
+        agent,
+        access: Access::Ask,
+        crew: None,
+        name: None,
+        project: "/somewhere".into(),
+        project_name: "somewhere".into(),
+    }
+}
+
 impl Desk {
     fn new() -> Self {
         let notes = Arc::new(Notes::default());
@@ -143,12 +154,7 @@ impl Desk {
         prepare: Prepare,
         prompt: Option<&str>,
     ) -> Result<String, String> {
-        let about = About {
-            agent,
-            access: Access::Ask,
-            project: "/somewhere".into(),
-            project_name: "somewhere".into(),
-        };
+        let about = about(agent);
         let size = pty::size(80, 24);
         let opened = self.terminals.open(about, prepare, prompt, size, ana())?;
         Ok(opened.id)
@@ -289,12 +295,7 @@ fn a_program_that_starts_while_keebye_quits_ends_too() {
 #[test]
 fn closing_during_the_start_ends_the_program() {
     let desk = Desk::new();
-    let about = About {
-        agent: Agent::Shell,
-        access: Access::Ask,
-        project: String::new(),
-        project_name: String::new(),
-    };
+    let about = about(Agent::Shell);
     let page = desk.notes.clone();
     let live = Arc::new(Live::new(
         about,
@@ -312,12 +313,7 @@ fn closing_during_the_start_ends_the_program() {
 fn a_failed_start_leaves_no_terminal_and_no_taken_seat() {
     let desk = Desk::new();
     for _ in 0..MAX_TERMINALS + 1 {
-        let about = About {
-            agent: Agent::Shell,
-            access: Access::Ask,
-            project: String::new(),
-            project_name: String::new(),
-        };
+        let about = about(Agent::Shell);
         let gone: Prepare = Box::new(|_| Err("The folder is gone.".into()));
         let opened = desk
             .terminals
@@ -1414,6 +1410,8 @@ fn the_page_reads_the_names_of_the_contract() {
     let mut expected = [
         "id",
         "agent",
+        "crew",
+        "name",
         "title",
         "project",
         "projectName",

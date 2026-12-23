@@ -12,11 +12,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use keebye_core::autonomy::{Agent, Phase, Plan};
+use keebye_core::crew::CrewId;
 use keebye_core::delivery;
 use keebye_core::owner::Account;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Listener, Manager};
 
+use crate::factory_runs;
 use crate::factory_tasks::{signed_in, work_scope};
 use crate::local_agents::{self, picker, picker::ProjectOption, Scope};
 use crate::windows::TERMINALS as WINDOW;
@@ -72,6 +74,9 @@ pub struct Draft {
 pub struct Terminal {
     pub id: String,
     pub agent: Agent,
+    /// Whose part of the crew the agent plays, and what the person calls it.
+    pub crew: Option<CrewId>,
+    pub name: Option<String>,
     /// The program's own title, or "".
     pub title: String,
     /// The folder's path.
@@ -112,6 +117,7 @@ pub struct OpenRequest {
     /// only a shell may open.
     pub project: String,
     pub access: Access,
+    pub crew: Option<CrewId>,
     pub prompt: Option<String>,
     pub cols: u16,
     pub rows: u16,
@@ -548,17 +554,23 @@ pub async fn terminals_open(
     if request.prompt.as_ref().is_some_and(|p| p.len() > MAX_INPUT) {
         return Err(TOO_LONG.into());
     }
+    let access = match request.crew {
+        Some(id) => factory_runs::access(id, request.agent, request.access)?,
+        None => request.access,
+    };
     let terminals = terminals(&app).clone();
     away(move || {
         let launch = Launch {
             agent: request.agent,
-            access: request.access,
+            access,
             place: place(scope, request.agent, &request.project)?,
-            instructions: None,
+            instructions: request.crew.map(|id| factory_runs::text(&app, id)),
         };
         let about = About {
             agent: request.agent,
-            access: request.access,
+            access,
+            crew: request.crew,
+            name: request.crew.map(|id| factory_runs::name(&app, id)),
             project: launch.place.dir().to_string_lossy().into_owned(),
             project_name: launch.place.name(),
         };
