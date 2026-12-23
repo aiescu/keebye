@@ -220,18 +220,19 @@ fn signs_off(words: &[Word], i: usize) -> bool {
     let Some(what) = here.strip_prefix("let me know ") else {
         return false;
     };
+    // The agent goes on only after the answer.
+    let rest = words[i..].iter().take(40).map(|word| word.plain.as_str());
+    let rest = rest.collect::<Vec<_>>().join(" ") + " ";
+    let next = ["i'll", "i will", "and i can", "so i can", "before i"];
+    if next.iter().any(|next| rest.contains(&format!(" {next} "))) {
+        return false;
+    }
     let opinion = ["what you think", "your thoughts"]
         .iter()
-        .find_map(|start| what.strip_prefix(start));
-    let goes_on = |more: &str| {
-        [" and i'll ", " and i can ", " so i can ", " before i "]
-            .iter()
-            .any(|start| more.starts_with(start))
-    };
+        .any(|start| what.starts_with(start));
     let more = [" anything else", " change anything"];
     let more = what.starts_with("if i should") && more.iter().any(|more| what.contains(more));
-    more || SIGN_OFFS.iter().any(|start| what.starts_with(start))
-        || opinion.is_some_and(|more| !goes_on(more) && !offers(words))
+    more || SIGN_OFFS.iter().any(|start| what.starts_with(start)) || opinion && !offers(words)
 }
 
 /// Whether the message offers a plan or a choice. Only what is sure counts.
@@ -259,7 +260,6 @@ const SIGN_OFFS: &[&str] = &[
     "when you'd like the next",
     "when you're ready for the next",
     "when you are ready for the next",
-    "when you want to continue",
     "whether you'd like anything",
     "whether you want anything",
     "whether you need anything",
@@ -493,6 +493,22 @@ mod tests {
             "With your go-ahead I dropped the old table. All tests pass.",
         ] {
             assert!(!asks_for_input(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sign_off_that_something_waits_for_is_a_question() {
+        for text in [
+            "I've deployed to staging. Let me know how it looks and I'll push it to production.",
+            "The migration is written but not run. Let me know how it looks before I run it.",
+            "The PR is ready. Let me know whether you want anything changed before I merge it.",
+            "Phase 1 is complete. Let me know when you're ready for the next phase and I'll drop the old table.",
+            "Let me know if I should change anything before I push.",
+            "Let me know your thoughts, then I'll start.",
+            "Let me know what you think. Once you're happy, I will push.",
+            "I've paused before deleting the production table. Let me know when you want to continue.",
+        ] {
+            assert!(asks_for_input(text), "{text}");
         }
     }
 
