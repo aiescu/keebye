@@ -127,6 +127,8 @@ test("pressing a figure asks what it should do, and starts nothing yet", async (
   await click(figure("reader"));
   expect(open()).toBe(true);
   expect($<HTMLInputElement>("#new-form input[name=agent]:checked").value).toBe("reader");
+  // What one says now is what it should do.
+  expect(document.activeElement).toBe($("#new-prompt"));
   expect(calls("terminals_open")).toEqual([]);
   expect(figure("designer").disabled).toBe(true);
   expect(figure("designer").dataset.hover).toContain("Needs Claude Code on this computer.");

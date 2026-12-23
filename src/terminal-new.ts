@@ -292,7 +292,8 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
       el<HTMLDetailsElement>("new-about").open = false;
       showDialog(dialog);
       refresh();
-      inputs("agent").find(input => input.checked)?.focus();
+      // Who does it is settled, so the words that come next, typed or spoken, are the job.
+      (crew ? prompt : inputs("agent").find(input => input.checked))?.focus();
     },
   };
 }
