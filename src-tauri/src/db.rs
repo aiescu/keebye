@@ -18,6 +18,7 @@ use keebye_core::search::folded;
 use rusqlite::Connection;
 
 mod runs;
+pub use runs::OwnCrew;
 
 /// Retention window: rows older than this are pruned (30 days).
 const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
