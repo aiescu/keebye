@@ -332,7 +332,7 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .send-row { display: flex; align-items: center; gap: 10px; min-height: 36px; margin-inline: -8px; padding: 0 8px; border-radius: 8px; cursor: pointer; }
 .send-row:hover { background: var(--hover); }
 .send-row:has(:disabled) { cursor: default; background: none; }
-.send-row .figure { flex: none; width: 24px; height: 24px; }
+.send-row .figure { flex: none; width: 24px; height: 24px; margin: -3px; }
 .send-row > .send-name { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .send-row strong { color: var(--ink); font-weight: 600; }
 .send-row small { flex: none; color: var(--muted); font-size: 12px; }
