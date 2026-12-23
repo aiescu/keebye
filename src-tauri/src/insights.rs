@@ -1,7 +1,7 @@
-//! Dashboard and onboarding reads: `insights_stats`, `system_profile` and
-//! `referral_info`. The decisions (bucketing, streaks, wpm, the engine rule,
-//! the referral code) live in `keebye_core::insights`; this module reads the
-//! history database, the local clock and the hardware.
+//! Dashboard and onboarding reads: `insights_stats` and `system_profile`. The
+//! decisions (bucketing, streaks, wpm, the engine rule) live in
+//! `keebye_core::insights`; this module reads the history database, the local
+//! clock and the hardware.
 
 use keebye_core::insights::{self, DayBucket};
 use serde::Serialize;
@@ -341,43 +341,6 @@ pub async fn system_profile(
         .map_err(|e| e.to_string())
 }
 
-/// Payload of `referral_info`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ReferralInfo {
-    pub link: String,
-    pub invited: u32,
-    pub poc: bool,
-}
-
-fn referral_for(account_key: &str) -> ReferralInfo {
-    ReferralInfo {
-        link: format!(
-            "https://keebye.com/ref/{}",
-            insights::referral_code(account_key)
-        ),
-        invited: 0,
-        poc: true,
-    }
-}
-
-/// The signed-in account's referral link.
-///
-/// Proof of concept: there is no backend endpoint yet. The code is derived
-/// locally (8 digits, a salted hash of the account id, never the id itself),
-/// nothing is registered with the server, and `invited` is always 0.
-#[tauri::command]
-pub fn referral_info(
-    app: tauri::AppHandle,
-    webview: tauri::Webview,
-) -> Result<ReferralInfo, String> {
-    admit_dashboard(webview.label())?;
-    let key = app
-        .try_state::<crate::auth::AuthState>()
-        .and_then(|auth| auth.account_key())
-        .ok_or_else(|| "Sign in to get your referral link.".to_string())?;
-    Ok(referral_for(&key))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,16 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn referral_link_is_derived_from_the_account_and_never_shows_it() {
-        let info = referral_for("user-123");
-        assert_eq!(info.link, "https://keebye.com/ref/21546574");
-        assert_eq!(info.invited, 0);
-        assert!(info.poc);
-        assert!(!info.link.contains("user-123"));
-    }
-
-    #[test]
-    fn insights_and_referral_answer_only_the_dashboard() {
+    fn insights_answer_only_the_dashboard() {
         assert_eq!(admit_dashboard("settings"), Ok(()));
         for caller in ["onboarding", "pill", "history", "login", ""] {
             assert!(admit_dashboard(caller).is_err(), "{caller:?}");

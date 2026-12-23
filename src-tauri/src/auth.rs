@@ -74,14 +74,6 @@ fn dev_bypass() -> bool {
 /// capabilities; only the app entitlement does.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserProfile {
-    /// Backend account id. Kept for the referral code ([`AuthState::account_key`])
-    /// and stored with the session; never sent to the UI ([`AuthStateDto`]).
-    #[serde(
-        default,
-        deserialize_with = "account_id",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub id: Option<String>,
     pub email: String,
     #[serde(default)]
     pub name: Option<String>,
@@ -91,16 +83,6 @@ pub struct UserProfile {
 
 fn default_plan() -> String {
     "free".into()
-}
-
-/// The backend's user id as text, whether it arrives as a string or a number.
-/// Anything else is no id rather than a failed sign-in.
-fn account_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(match serde_json::Value::deserialize(d)? {
-        serde_json::Value::String(id) if !id.is_empty() => Some(id),
-        serde_json::Value::Number(id) => Some(id.to_string()),
-        _ => None,
-    })
 }
 
 /// Server-computed entitlement for Keebye. Legacy trial fields remain readable.
@@ -371,7 +353,6 @@ impl AuthState {
         if dev_bypass() {
             eprintln!("keebye: KEEBYE_DEV_AUTH_BYPASS active — signed in as dev@keebye.local");
             *lock(&state.user) = Some(UserProfile {
-                id: None,
                 email: "dev@keebye.local".into(),
                 name: Some("Dev Bypass".into()),
                 plan: "pro".into(),
@@ -502,17 +483,6 @@ impl AuthState {
         self.dev_pro.load(Ordering::Relaxed) && self.is_authenticated()
     }
 
-    /// A stable identifier of the signed-in account for derived, non-reversible
-    /// codes (the referral link): the backend id, else the email.
-    pub fn account_key(&self) -> Option<String> {
-        if !self.is_authenticated() {
-            return None;
-        }
-        lock(&self.user)
-            .as_ref()
-            .map(|user| user.id.clone().unwrap_or_else(|| user.email.clone()))
-    }
-
     fn current_capabilities(&self) -> Capabilities {
         let entitlement = lock(&self.entitlement);
         let verified =
@@ -549,10 +519,7 @@ impl AuthState {
         // `std::sync::Mutex` is not reentrant, so the second read blocks this
         // thread forever and strands the mutex for the upkeep loop and every
         // later `auth_get_state`.
-        // The account id stays in the main process.
-        let user = lock(&self.user)
-            .clone()
-            .map(|user| UserProfile { id: None, ..user });
+        let user = lock(&self.user).clone();
         let mut entitlement = lock(&self.entitlement).clone();
         let authenticated = self.is_authenticated();
         let capabilities = self.current_capabilities();
@@ -1804,7 +1771,6 @@ mod tests {
             dictation_gate: Arc::new(AtomicBool::new(true)),
             session: Mutex::new(None),
             user: Mutex::new(Some(UserProfile {
-                id: None,
                 email: "a@b.c".into(),
                 name: None,
                 plan: "pro".into(),
@@ -1920,34 +1886,19 @@ mod tests {
         assert!(!state.capabilities().ai_factory);
     }
 
+    /// No sentence of the app needs the account id, so it is not kept.
     #[test]
-    fn account_id_is_kept_for_referral_but_never_sent_to_the_ui() {
-        let (user, _, _) = parse_verify(serde_json::json!({
-            "user": { "id": "u-42", "email": "a@b.c" },
-            "expiresAt": 1i64
-        }))
-        .unwrap();
-        assert_eq!(user.id.as_deref(), Some("u-42"));
-        let (numeric, _, _) = parse_verify(serde_json::json!({
-            "user": { "id": 42, "email": "a@b.c" },
-            "expiresAt": 1i64
-        }))
-        .unwrap();
-        assert_eq!(numeric.id.as_deref(), Some("42"));
-        let state = state_with_entitlement(None);
-        *lock(&state.user) = Some(user);
-        assert_eq!(state.account_key().as_deref(), Some("u-42"));
-        let json = serde_json::to_value(state.dto()).unwrap();
-        assert!(json["user"].get("id").is_none(), "{json}");
-        assert_eq!(json["user"]["email"], "a@b.c");
-    }
-
-    #[test]
-    fn account_key_falls_back_to_email_and_is_none_when_signed_out() {
-        let state = state_with_entitlement(None);
-        assert_eq!(state.account_key().as_deref(), Some("a@b.c"));
-        state.authenticated.store(false, Ordering::Relaxed);
-        assert_eq!(state.account_key(), None);
+    fn the_account_id_of_an_answer_or_an_older_session_is_dropped() {
+        for id in [serde_json::json!("u-42"), serde_json::json!(42)] {
+            let (user, _, _) = parse_verify(serde_json::json!({
+                "user": { "id": id, "email": "a@b.c" },
+                "expiresAt": 1i64
+            }))
+            .unwrap();
+            let json = serde_json::to_value(&user).unwrap();
+            assert!(json.get("id").is_none(), "{json}");
+            assert_eq!(json["email"], "a@b.c");
+        }
     }
 
     /// No entitlement at all (older backend / offline first run) fails OPEN.
@@ -2413,7 +2364,6 @@ mod tests {
             received_at_ms: None,
             billing: None,
             user: Some(UserProfile {
-                id: None,
                 email: "old@example.test".into(),
                 name: Some("Old".into()),
                 plan: "pro".into(),

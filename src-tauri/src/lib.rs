@@ -230,7 +230,6 @@ pub fn run() {
             app_state::llm_polish_status,
             insights::insights_stats,
             insights::system_profile,
-            insights::referral_info,
             invite::invite_open,
             model_progress::model_download_status,
             mcp_stdio::agent_tool_path,
