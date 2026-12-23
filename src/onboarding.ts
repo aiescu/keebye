@@ -28,6 +28,7 @@ import {
   boardRow, keyName,
 } from "./onboarding-data";
 import { isCanary } from "./canary";
+import { ENGINE_NAMES } from "./engine-names";
 import { canTranslate, sameSpeechSelection, selectSpeechEngine } from "./speech-language";
 import { prefersMotion, splitWords, wireThemeChange } from "./motion";
 import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
@@ -1238,27 +1239,18 @@ interface SystemProfile {
   recommended: { engine: string; label: string; size_mb: number; reason: string };
 }
 const ENGINES: Record<string, { label: string; size_mb: number }> = {
-  parakeet_int8: { label: "Parakeet, fast and accurate on-device speech", size_mb: 671 },
-  parakeet_int8_202612: { label: "Parakeet · December 2026", size_mb: 660 },
-  parakeet_fp32: { label: "Parakeet full precision", size_mb: 2550 },
-  canary: { label: "Canary, multilingual with translation", size_mb: 1029 },
-  canary_202612: { label: "Canary · December 2026", size_mb: 1050 },
-  native: { label: "Apple Speech, built into macOS", size_mb: 0 },
+  parakeet_int8: { label: ENGINE_NAMES.parakeet_int8, size_mb: 671 },
+  parakeet_int8_202612: { label: ENGINE_NAMES.parakeet_int8_202612, size_mb: 660 },
+  parakeet_fp32: { label: ENGINE_NAMES.parakeet_fp32, size_mb: 2550 },
+  canary: { label: ENGINE_NAMES.canary, size_mb: 1029 },
+  canary_202612: { label: ENGINE_NAMES.canary_202612, size_mb: 1050 },
+  native: { label: ENGINE_NAMES.native, size_mb: 0 },
   cloud: { label: "Each dictation is sent to Keebye's servers and a speech provider. You need an internet connection.", size_mb: 0 },
 };
 const LLM_SIZE_MB = 1282;
 // Keep the December build's 1.05 GB estimate consistent with Settings.
 const gbDigits = (model: string) => model === "canary_202612" ? 2 : 1;
-// Keep transfer rows and retry buttons consistent on first setup and resume.
-const downloadNames: Record<string, string> = {
-  parakeet_int8: "Parakeet Standard",
-  parakeet_int8_202612: ENGINES.parakeet_int8_202612.label,
-  parakeet_fp32: "Parakeet Max",
-  canary: "Canary",
-  canary_202612: ENGINES.canary_202612.label,
-  native: "Apple Speech",
-  cloud: "Cloud",
-};
+const downloadNames: Record<string, string> = ENGINE_NAMES;
 const CLOUD_UNAVAILABLE = "Cloud dictation is unavailable. Choose an on-device engine in Settings → Speech.";
 
 const APPLE_UNAVAILABLE = "Apple Speech needs macOS. Choose Parakeet in Settings → Speech.";

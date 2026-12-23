@@ -2213,7 +2213,7 @@ describe("setup and downloads", () => {
     overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: canaryDecember });
     await resume(canaryDecember);
     const download = $(".dl-retry");
-    expect(download.textContent).toMatch(/Download Canary.*Dec.*2026/);
+    expect(download.textContent).toBe("Download Canary · Dec 2026");
     expect(calls).not.toContain("start_effective_model_download");
     download.click(); download.click(); await settle();
     expect(calls.filter(name => name === "start_effective_model_download")).toHaveLength(1);
@@ -2252,7 +2252,7 @@ describe("setup and downloads", () => {
   it("explains the December alternative before switching and labels the actual download", async () => {
     const reason = "Recommended for your Romanian practice.";
     overrides.system_profile = () => ({
-      recommended: { engine: december, label: "Parakeet · December 2026", size_mb: 660, reason },
+      recommended: { engine: december, label: "Parakeet · Dec 2026", size_mb: 660, reason },
     });
     await resume("parakeet_int8", 4);
     const use = $("#setup-use-recommended"), why = $("#setup-recommended-reason");
@@ -2267,7 +2267,7 @@ describe("setup and downloads", () => {
     expect(backend.stt_engine).toBe("parakeet_int8");
     await clickNext();
     expect(backend.stt_engine).toBe(december);
-    expect($('[data-model="dictation"] .dl-name').textContent).toMatch(/Parakeet.*December 2026/);
+    expect($('[data-model="dictation"] .dl-name').textContent).toBe("Parakeet · Dec 2026");
     expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: december });
   });
 
@@ -2501,7 +2501,7 @@ describe("setup and downloads", () => {
     overrides.effective_model_status = () => ({ status: "error", model: "parakeet_fp32" });
     $("#try-choose").click(); await settle();
     expect(visibleStep()).toBe("setup");
-    expect($("#setup-dictation-label").textContent).toContain("full precision");
+    expect($("#setup-dictation-label").textContent).toBe("Parakeet Max");
     expect(next().textContent).toBe("Download model");
     expect(calls).not.toContain("start_effective_model_download");
     expect(calls).not.toContain("start_llm_download");
@@ -3589,22 +3589,22 @@ describe("setup keeps the engine the user has", () => {
   });
 
   it("offers a different recommendation and saves it only when the user picks it", async () => {
-    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet full precision", size_mb: 2550, reason: "Plenty of memory." } });
+    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet Max", size_mb: 2550, reason: "Plenty of memory." } });
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
     await boot();
-    expect($("#setup-dictation-label").textContent).toContain("Parakeet, fast");
+    expect($("#setup-dictation-label").textContent).toBe("Parakeet Standard");
     const use = $<HTMLButtonElement>("#setup-use-recommended");
     expect(use.hidden).toBe(false);
-    expect(use.textContent).toContain("Parakeet full precision");
+    expect(use.textContent).toContain("Parakeet Max");
     use.click(); await settle();
-    expect($("#setup-dictation-label").textContent).toBe("Parakeet full precision");
+    expect($("#setup-dictation-label").textContent).toBe("Parakeet Max");
     expect(use.hidden).toBe(true);
     await clickNext();
     expect(backend.stt_engine).toBe("parakeet_fp32");
   });
 
   it("leaves the engine alone when the recommendation is not picked", async () => {
-    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet full precision", size_mb: 2550, reason: "" } });
+    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet Max", size_mb: 2550, reason: "" } });
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
     await boot();
     await clickNext();
