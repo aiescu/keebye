@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { supernova } from "../src/supernova";
 
 /** A graphics card that only counts. `cost` is what one drawing takes, in ms, by the width of the canvas. */
-let card: { precision: number; compiles: boolean; lost: boolean; cost: (width: number) => number; draws: number; released: number } | null;
+let card: { precision: number; compiles: boolean; lost: boolean; cost: (width: number) => number; draws: number; released: number; asked: number } | null;
 let host: HTMLElement, frames: Map<number, FrameRequestCallback>, now: number, motion: boolean;
 
 const canvas = () => host.querySelector("canvas");
@@ -14,7 +14,7 @@ function context(this: HTMLCanvasElement) {
   const own = card;
   const known: Record<string, unknown> = {
     getShaderPrecisionFormat: () => ({ precision: own.precision }),
-    getProgramParameter: () => own.compiles,
+    getProgramParameter: () => { own.asked++; return own.compiles; },
     createProgram: () => own.lost ? null : {},
     linkProgram: (program: unknown) => { if (!program) throw new TypeError("not a program"); },
     drawArrays: () => { own.draws++; },
@@ -48,7 +48,7 @@ const press = (key: string, init: KeyboardEventInit = {}) => {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  card = { precision: 23, compiles: true, lost: false, cost: () => 2, draws: 0, released: 0 };
+  card = { precision: 23, compiles: true, lost: false, cost: () => 2, draws: 0, released: 0, asked: 0 };
   frames = new Map(); now = 1000; motion = true;
   let id = 0;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++id, callback); return id; });
@@ -81,15 +81,16 @@ test("it plays once over the page, then nothing of it is left", async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test("it is made before anyone can see it, and does not begin until it is told", async () => {
+test("it does not begin until it is told, and until then nothing waits for the card", async () => {
   const star = supernova(host);
-  const { draws } = card!;
+  // Asking how the shaders went would hold the page up until they are done.
+  expect(card).toMatchObject({ asked: 0, draws: 0 });
   expect(frames.size).toBe(0);
   now += 900;
   star.start();
   star.start();
   play(1000);
-  expect(card!.draws).toBeGreaterThan(draws + 50);
+  expect(card!.draws).toBeGreaterThan(50);
   // None of its time was lost while it waited.
   expect(await finished(star.done)).toBe(false);
   play(400);

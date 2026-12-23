@@ -114,8 +114,7 @@ export async function enter(styled?: Promise<unknown>): Promise<void> {
   if (mine !== run) return;
   const moves = prefersMotion();
   if (moves) show(edge => clip(entrance.from, edge), true);
-  // The first star holds the page up for a moment, so it is made while the
-  // dashboard still stands there.
+  // The first star takes a moment to get ready. Meanwhile the window comes.
   if (moves && entrance.nova) {
     try {
       burst = supernova(shell());

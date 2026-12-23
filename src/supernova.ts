@@ -6,7 +6,7 @@ import { prefersMotion } from "./motion";
 import "./supernova.css";
 
 export interface Supernova {
-  /** Play it from the next frame of the screen on. */
+  /** Play it from the next frame of the screen on. Waits until it is ready. */
   start(): void;
   /** Resolves when nothing of it is left on the page. */
   done: Promise<void>;
@@ -175,11 +175,10 @@ function compile(gl: WebGLRenderingContext, fragment: string): WebGLProgram {
   return program;
 }
 
-/** All that takes long happens here, before the first frame: compile, draw the cloud's picture, choose the size. */
-function prepare(gl: WebGLRenderingContext, canvas: HTMLCanvasElement, host: HTMLElement): ((time: number) => void) | null {
+/** Before the first frame: wait for the shaders, draw the cloud's picture, choose the size. */
+function prepare(gl: WebGLRenderingContext, programs: WebGLProgram[], canvas: HTMLCanvasElement, host: HTMLElement): ((time: number) => void) | null {
   if (!gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision) return null;
-  // Ask how it went only when both are on their way: the driver compiles them side by side.
-  const programs = [compile(gl, CLOUD_PICTURE), compile(gl, SHOW)], [picture, show] = programs;
+  const [picture, show] = programs;
   if (!programs.every(program => gl.getProgramParameter(program, gl.LINK_STATUS))) return null;
 
   // One triangle covers everything.
@@ -235,7 +234,7 @@ function prepare(gl: WebGLRenderingContext, canvas: HTMLCanvasElement, host: HTM
 
 let playing: Supernova | null = null;
 
-/** Get it ready over `host`, which must be positioned. That takes a moment. It plays once. */
+/** Get it ready over `host`, which must be positioned. It plays once. */
 export function supernova(host: HTMLElement): Supernova {
   if (playing) return playing;
   const nothing: Supernova = { start() {}, done: Promise.resolve(), end() {} };
@@ -248,16 +247,23 @@ export function supernova(host: HTMLElement): Supernova {
   // In a Mac with two graphics cards the small one is enough. Without any, the page appears alone.
   const gl = canvas.getContext("webgl", { antialias: false, depth: false, powerPreference: "low-power", failIfMajorPerformanceCaveat: true });
   const remove = () => { canvas.remove(); gl?.getExtension("WEBGL_lose_context")?.loseContext(); };
-  let draw: ReturnType<typeof prepare> = null;
-  try { draw = gl && prepare(gl, canvas, host); } catch { /* The card went away meanwhile. */ }
-  if (!draw) { remove(); return nothing; }
+  // The first time they take the driver half a second. It works on both side by side, and the page
+  // does not wait as long as it does not ask how it went.
+  let programs: WebGLProgram[] | null = null;
+  try { programs = gl && [compile(gl, CLOUD_PICTURE), compile(gl, SHOW)]; } catch { /* The card went away meanwhile. */ }
+  if (!gl || !programs) { remove(); return nothing; }
 
+  let draw: ReturnType<typeof prepare> = null;
   let time = 0, last: number | null = null, late = 0, strength = 1, fading = false, request = 0;
   let resolve = () => {};
   const done = new Promise<void>(settle => { resolve = settle; });
   const listeners = new AbortController();
-  // A key may have ended it before.
-  const start = () => { if (playing) request ||= requestAnimationFrame(frame); };
+  const start = () => {
+    // A key may have ended it before.
+    if (!playing || draw) return;
+    try { draw = prepare(gl, programs, canvas, host); } catch { /* As above. */ }
+    if (draw) request = requestAnimationFrame(frame); else finish();
+  };
   const finish = () => {
     playing = null;
     listeners.abort();
@@ -277,7 +283,7 @@ export function supernova(host: HTMLElement): Supernova {
     if (fading) strength -= passed / FADE;
     if (time >= LENGTH || strength <= 0) return finish();
     canvas.style.opacity = String(strength);
-    draw(time);
+    draw!(time);
     request = requestAnimationFrame(frame);
   };
   const limit = setTimeout(finish, AT_MOST);
