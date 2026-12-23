@@ -1509,3 +1509,21 @@ fn a_first_prompt_that_stands_in_the_line_is_not_the_persons() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+#[test]
+fn two_rows_thrown_away_let_the_repeat_go_on() {
+    let throws_away = r#"if ($key eq "\x03") { $text = ""; draw(); next; }"#;
+    for keys in [
+        &["and the logout", "\n", "\x03"][..],
+        &["and", "\\", "\r", "\x03"],
+    ] {
+        let desk = Desk::new();
+        let id = desk.open_at_work(&suggesting(throws_away), keep_going());
+        desk.live(&id).set_plan(repeating("again"));
+        for key in keys {
+            desk.key(&id, key);
+        }
+        let sent = desk.night(&id, MIDNIGHT + 60);
+        assert_eq!(sent.first().map(String::as_str), Some("again"), "{keys:?}");
+    }
+}

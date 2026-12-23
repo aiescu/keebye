@@ -64,10 +64,16 @@ impl Typing {
         self.returned = false;
     }
 
-    /// The line is empty.
+    /// The screen shows an empty line.
     pub fn emptied(&mut self) {
+        self.sent |= self.returned;
+        self.gone();
+    }
+
+    /// A key emptied the line.
+    fn gone(&mut self) {
         *self = Self {
-            sent: self.sent || self.returned,
+            sent: self.sent,
             last_key: self.last_key,
             ..Self::default()
         };
@@ -85,7 +91,7 @@ impl Typing {
 
     fn returned(&mut self) {
         self.sent |= self.drafting();
-        self.emptied();
+        self.gone();
     }
 
     fn look(&mut self) {
@@ -94,7 +100,7 @@ impl Typing {
 
     /// The line is most likely gone, but the screen has the last word.
     fn maybe_emptied(&mut self) {
-        self.emptied();
+        self.gone();
         self.look();
     }
 
@@ -177,12 +183,12 @@ impl Typing {
         match key {
             '\r' if self.picks => self.maybe_returned(),
             '\r' => self.returned(),
-            '\x03' => self.emptied(),
+            '\x03' => self.gone(),
             // Ctrl+J starts a new line in an agent and sends it in a shell.
             '\n' => self.maybe_returned(),
             // Ctrl+U deletes up to the cursor, or one line of several.
             '\x15' if self.mixed => self.maybe_emptied(),
-            '\x15' => self.emptied(),
+            '\x15' => self.gone(),
             _ if BACKSPACE.contains(&key) => {
                 self.typed = self.typed.saturating_sub(1);
                 if self.mixed {
