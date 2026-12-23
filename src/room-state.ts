@@ -5,6 +5,7 @@
 import type { FigureId, FigureState } from "./figures";
 import { AGENTS, clock, draftWords, placeName, plainTitle, stopWords, unsettled, type Agent, type Status, type Terminal } from "./terminal-state";
 import type { Job } from "./tasks";
+import type { Limits } from "./terminal-calls";
 
 export type RunState = FigureState;
 
@@ -74,7 +75,19 @@ export function terminalRun(terminal: Terminal & Crewed, status: Status, now: nu
 }
 
 /** What the app says about a terminal that a member of the crew works in, and about its result. */
-export interface Crewed { crew?: FigureId | null; name?: string | null; result?: "finished" | "checked" | null; checking?: boolean; limits?: { check: string | null } | null }
+export interface Crewed { crew?: FigureId | null; name?: string | null; result?: "finished" | "checked" | null; checking?: boolean; limits?: Limits | null; problem?: string | null; endsAt?: number | null }
+
+/** How many prompts Keebye sends when nobody has set a number. */
+export const OWN_ROUNDS = 10;
+/** "Works until 6:20 PM. When it has finished, Keebye runs npm test.", or "". */
+export function limitWords({ limits, endsAt }: Crewed, now: number): string {
+  if (!limits) return "";
+  return [
+    endsAt ? `Works until ${clock(endsAt, now)}.` : limits.hours ? `Works for ${limits.hours === 1 ? "an hour" : limits.hours + " hours"} at most.` : "",
+    `Keebye sends it ${limits.rounds === 1 ? "one prompt" : (limits.rounds ?? OWN_ROUNDS) + " prompts"} at most.`,
+    limits.check ? `When it has finished, Keebye runs ${limits.check}.` : "",
+  ].filter(Boolean).join(" ");
+}
 
 export interface JobView {
   now: number;

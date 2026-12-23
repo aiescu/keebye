@@ -335,6 +335,9 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .plan-more { display: grid; gap: 6px; margin-top: -4px; }
 .plan-more label { font-size: 13px; }
 .plan-more textarea { width: 100%; min-height: 0; padding: 8px 10px; font-size: 13.5px; line-height: 1.45; resize: vertical; }
+.plan-limits .limit-check { width: 100%; min-height: 34px; padding: 4px 10px; font-size: 13.5px; }
+.plan-limits .hint { margin: 0; }
+.plan-tell { display: flex; align-items: center; gap: 8px; }
 .plan-times { display: flex; align-items: center; justify-content: space-between; }
 
 .term-popover { position: fixed; z-index: 30; overflow-y: auto; max-height: calc(100dvh - 16px); border-radius: 12px; background: var(--card); box-shadow: var(--shadow-pop); }

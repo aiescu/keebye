@@ -32,6 +32,16 @@ export interface OpenRun {
   /** The agent is told to go on. Otherwise its conversation is only opened. */
   goesOn: boolean;
 }
+/** How long a run may go on by itself. Null: no such limit, or the app's own. */
+export interface Limits {
+  hours: number | null;
+  /** Prompts by Keebye altogether. */
+  rounds: number | null;
+  /** One command that Keebye runs when the agent has finished. */
+  check: string | null;
+  /** Give the agent the last lines of a failed check. */
+  tellAgent: boolean;
+}
 export interface Size { cols: number; rows: number }
 
 export const calls = {
@@ -44,6 +54,7 @@ export const calls = {
   /** Sends a prompt that did not arrive, or discards it without `text`. */
   draft: (id: string, draft: number, text: string | null) => invoke<Terminal>("terminals_draft", { id, draft, text }),
   plan: (id: string, plan: Plan) => invoke<Terminal>("terminals_plan", { id, plan }),
+  limits: (id: string, limits: Limits | null) => invoke<Terminal>("runs_limits", { id, limits }),
   restart: (id: string, size: Size) => invoke<Terminal>("terminals_restart", { id, ...size }),
   plans: () => invoke<void>("auth_open_site", { path: "/#pricing" }),
   close: (id: string) => invoke<void>("terminals_close", { id }),

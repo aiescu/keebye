@@ -236,3 +236,63 @@ test("a free account sees the crew and why it cannot start here, and what stays 
   expect(shown("empty-choose")).toBe(false);
   expect(button($("#term-empty"), "See plans")).toBeDefined();
 });
+
+// --- How long it may go on --------------------------------------------------
+
+const until = (within: string) => $<HTMLInputElement>(within + " .plan-until input[role=switch]");
+const fill = async (selector: string, value: string) => { const field = $<HTMLInputElement>(selector); field.value = value; for (const kind of ["input", "change"]) field.dispatchEvent(new Event(kind, { bubbles: true })); await settle(); };
+
+test("without the app's word for it, no one is offered a limit of their own", async () => {
+  await start();
+  await click("#new-open");
+  expect($("#new-plan .plan-until").hidden).toBe(true);
+});
+
+test("a run may go on until a time, a number of prompts or a check that passes", async () => {
+  app.crew = CREW;
+  await start();
+  await click("#new-open");
+  await type("#new-prompt", "Fix the tests");
+  expect($("#new-plan .plan-limits").hidden).toBe(true);
+  until("#new-plan").click();
+  await settle();
+  expect($("#new-plan .plan-limits").hidden).toBe(false);
+  expect($("#new-plan .plan-limits").textContent).toContain("Keebye runs this in the project folder, outside the agent's own safety rules.");
+  await fill("#new-plan .limit-hours", "200");
+  await fill("#new-plan .limit-check", " npm test ");
+  await click("#new-submit");
+  expect(calls("runs_limits")).toEqual([{ id: "t1", limits: { hours: 72, rounds: null, check: "npm test", tellAgent: false } }]);
+  expect($(".pane [aria-label^='Autonomous mode']").getAttribute("aria-label")).toBe("Autonomous mode, on");
+});
+
+test("a check that cannot run is said, and the terminal is open all the same", async () => {
+  app.crew = CREW;
+  app.refuse.runs_limits = "Keebye cannot run this check. Write one command, like npm test.";
+  await start();
+  await click("#new-open");
+  until("#new-plan").click();
+  await fill("#new-plan .limit-check", "a && b");
+  await click("#new-submit");
+  expect(open()).toBe(false);
+  expect(labels()).toEqual(["Claude Code in keebye, Ready"]);
+  expect($("#term-notice-text").textContent).toBe("Keebye cannot run this check. Write one command, like npm test.");
+});
+
+test("the limits of an open terminal change in its panel, and stay when only the plan changes", async () => {
+  app.crew = CREW;
+  Object.assign(app.add(), { limits: { hours: null, rounds: 5, check: null, tellAgent: true } });
+  await start();
+  await click($(".pane [aria-label^='Autonomous mode']"));
+  expect(until(".plan-panel").checked).toBe(true);
+  expect($<HTMLInputElement>(".plan-panel .limit-rounds").value).toBe("5");
+  const [going] = document.querySelectorAll<HTMLInputElement>(".plan-panel input[role=switch]");
+  going.click();
+  await settle();
+  going.click();
+  await settle();
+  // Without anything else switched on, the app would forget the limits with the plan.
+  expect((app.get("t1") as any).limits).toEqual({ hours: null, rounds: 5, check: null, tellAgent: true });
+  until(".plan-panel").click();
+  await settle();
+  expect((app.get("t1") as any).limits).toBeNull();
+});

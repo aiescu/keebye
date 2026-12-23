@@ -4,7 +4,7 @@
 import { deliberateReturn, preventHeldActivation } from "./activation";
 import { doers, type Member } from "./crew";
 import { figure, type FigureId } from "./figures";
-import { calls, type Agents, type Project } from "./terminal-calls";
+import { calls, type Agents, type Limits, type Project } from "./terminal-calls";
 import { describe, el, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { MOST } from "./terminal-layout";
 import { PlanFields } from "./terminal-plan";
@@ -13,7 +13,7 @@ import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 
 /** What to open. `project` is the id of a listed project, or "" for the home folder of a shell. */
-export interface Wish { agent: Agent; crew?: FigureId; project: string; projectName: string; access: Access | "read"; prompt: string; plan: Plan }
+export interface Wish { agent: Agent; crew?: FigureId; project: string; projectName: string; access: Access | "read"; prompt: string; plan: Plan; limits?: Limits | null }
 
 interface Last { agent: Agent; folder: string; access: Access; keepGoing: boolean; repeats: number; background: boolean }
 const LAST = "keebye.terminals.last";
@@ -41,7 +41,7 @@ function saveLast(last: Last): void {
 export const remember = (picked: Partial<Pick<Last, "agent" | "folder">>): void => saveLast({ ...readLast(), ...picked });
 
 /** What this computer has: agents, projects, the crew, and why nothing may open. */
-export interface Offer { agents: Agents; projects: Project[]; crew: Member[] }
+export interface Offer { agents: Agents; projects: Project[]; crew: Member[]; /** Whether the app knows how to stop a run at a limit. */ limits: boolean }
 
 export const installed = (offer: Offer, agent: Agent): boolean => agent === "shell" || offer.agents[agent];
 
@@ -206,7 +206,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
       const shell = agent() === "shell", one = member();
       const wish: Wish = {
         agent: agent(), ...(one && { crew: one.id }), project: project.value, projectName: chosen()?.name ?? "", access: shell ? "ask" : access(),
-        prompt: shell ? "" : words, plan: shell ? NO_PLAN : plan.read(),
+        prompt: shell ? "" : words, plan: shell ? NO_PLAN : plan.read(), limits: shell ? null : plan.readLimits(),
       };
       const n = many();
       busy = true;
@@ -256,6 +256,8 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
       if (preset) fillProjects(offer().projects.find(p => p.detail === preset.folder)?.id ?? null);
       else fillProjects(first.agent === "shell" && !last.folder && !crew ? "" : first.project?.id ?? "");
       if (preset) prompt.value = preset.prompt;
+      plan.offerLimits(offer().limits);
+      plan.writeLimits(null);
       plan.write({ ...NO_PLAN, keepGoing: last.keepGoing }, preset ? 0 : last.repeats);
       count.value = "1";
       write(el("new-error"), "");

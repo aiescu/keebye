@@ -75,6 +75,7 @@ export class FakeTerminals {
       case "terminals_open": return answer(this.open(args.request));
       case "terminals_attach": return answer(this.kept.get(this.get(args.id).id)!);
       case "terminals_plan": return answer(this.plan(args.id, args.plan));
+      case "runs_limits": Object.assign(this.get(args.id), { limits: args.limits }); return answer(this.get(args.id));
       case "terminals_send": return this.send(args.ids, args.text);
       case "terminals_draft": return answer(this.draft(args.id, args.draft, args.text));
       case "terminals_restart": {
@@ -174,6 +175,7 @@ export class FakeTerminals {
   private plan(id: string, plan: Plan): Terminal {
     const terminal = this.get(id);
     terminal.plan = plan;
+    if (!plan.keepGoing && !plan.repeat) Object.assign(terminal, { limits: null });
     if (terminal.phase.state === "off" && (plan.keepGoing || plan.repeat)) terminal.phase = { state: "watching" };
     return terminal;
   }

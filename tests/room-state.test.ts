@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
-import { calm, crewStates, jobRun, needing, report, sections, terminalRun, type News, type Run } from "../src/room-state";
+import { calm, crewStates, jobRun, limitWords, needing, report, sections, terminalRun, type News, type Run } from "../src/room-state";
 import type { Job } from "../src/tasks";
-import type { Terminal } from "../src/terminal-state";
+import { clock, type Terminal } from "../src/terminal-state";
 
 const NOW = new Date(2026, 11, 23, 15, 0).getTime();
 const terminal = (over: Partial<Terminal> = {}): Terminal => ({
@@ -138,4 +138,13 @@ test("the Lookout says in three lines who needs you, what is ready and what stil
   ]);
   // A run that waits for its limit still has work to do.
   expect(report([run("Import", "waiting"), run("Tests", "working"), run("Docs", "working")])[2].text).toBe("Tests and 2 more are still working");
+});
+
+test("the limits of a run are said in plain words", () => {
+  const none = { hours: null, rounds: null, check: null, tellAgent: true };
+  expect(limitWords({}, NOW)).toBe("");
+  // Without a number of their own, the app stops at ten.
+  expect(limitWords({ limits: none }, NOW)).toBe("Keebye sends it 10 prompts at most.");
+  expect(limitWords({ limits: { ...none, hours: 1, rounds: 1 } }, NOW)).toBe("Works for an hour at most. Keebye sends it one prompt at most.");
+  expect(limitWords({ limits: { ...none, hours: 4, check: "npm test" }, endsAt: NOW }, NOW)).toBe(`Works until ${clock(NOW, NOW)}. Keebye sends it 10 prompts at most. When it has finished, Keebye runs npm test.`);
 });

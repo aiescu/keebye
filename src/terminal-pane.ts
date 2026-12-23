@@ -5,7 +5,7 @@ import { appIcon, terminalIcon } from "./app-icons";
 import { preventHeldActivation } from "./activation";
 import { calls, type Size } from "./terminal-calls";
 import { figure, setFigure, type FigureId, type FigureState } from "./figures";
-import type { Crewed } from "./room-state";
+import { limitWords, type Crewed } from "./room-state";
 import { openDraftPanel, type DraftPanel } from "./terminal-draft";
 import { describe, hover, iconButton, keys, make, textButton, write } from "./terminal-dom";
 import { Activity, AGENTS, draftWords, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, unsettled, type Agent, type Draft, type Status, type Terminal } from "./terminal-state";
@@ -191,9 +191,9 @@ export class Pane {
       write(this.title, terminal.name || this.work || AGENTS[terminal.agent]);
       hover(this.name, terminal.project || "Your home folder");
       hover(this.title, this.title.textContent!);
-      const on = planned(terminal.plan);
+      const on = planned(terminal.plan) || !!terminal.limits;
       this.planButton.toggleAttribute("data-on", on);
-      describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), planHint(terminal.plan, terminal.repeats));
+      describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), planned(terminal.plan) || !on ? planHint(terminal.plan, terminal.repeats) : limitWords(terminal, now));
     }
     this.showDraft(now);
     const unsent = this.draft && draftWords(this.draft, true).title;

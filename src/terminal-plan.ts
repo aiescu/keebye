@@ -1,17 +1,38 @@
 // Autonomous mode: the two switches, shared by a new terminal and a running
 // one, and the panel that shows what the mode does and did.
 
-import { calls } from "./terminal-calls";
+import { limitWords, OWN_ROUNDS, type Crewed } from "./room-state";
+import { calls, type Limits } from "./terminal-calls";
 import { hover, make, popover, textButton, write } from "./terminal-dom";
 import type { Pane } from "./terminal-pane";
-import { AGENTS, clock, logWords, placeName, planWords, stopWords, type Agent, type Plan, type Terminal } from "./terminal-state";
+import { AGENTS, clock, logWords, placeName, planned, planWords, stopWords, type Agent, type Plan, type Terminal } from "./terminal-state";
+import { uiError } from "./ui-error";
 
 /** What the app tells an agent after its limit has reset (autonomy.rs). "Continue now" sends the same, and the app knows it by these words. */
 export const CONTINUE = "Continue exactly where you left off. Do not redo finished steps.";
 export const MOST_REPEATS = 50;
 const REPEATS = 3;
+const HOURS = 8;
 
 let serial = 0;
+
+function numberField(name: string, most: number, value: string, placeholder = ""): HTMLInputElement {
+  const field = make("input", name);
+  Object.assign(field, { type: "number", min: "1", max: String(most), value, placeholder, inputMode: "numeric" });
+  return field;
+}
+
+function labelled(text: string, field: HTMLInputElement, id: string): HTMLLabelElement {
+  const label = make("label", "", text);
+  field.id = label.htmlFor = id;
+  return label;
+}
+
+function timesRow(text: string, field: HTMLInputElement, id: string): HTMLElement {
+  const row = make("div", "plan-times");
+  row.append(labelled(text, field, id), field);
+  return row;
+}
 
 function switchRow(label: string, hint: string): { row: HTMLElement; input: HTMLInputElement; hint: HTMLElement } {
   const id = "plan-" + ++serial;
@@ -36,6 +57,12 @@ export class PlanFields {
   private readonly prompt = make("textarea");
   /** Something was typed that is not saved yet. */
   edited = false;
+  private readonly until = switchRow("Work until", "A time, a number of prompts, or a check that passes.");
+  private readonly limits = make("div", "plan-more plan-limits");
+  private readonly hours = numberField("limit-hours", 72, String(HOURS));
+  private readonly rounds = numberField("limit-rounds", MOST_REPEATS, "", String(OWN_ROUNDS));
+  private readonly check = make("input", "limit-check");
+  private readonly tell = make("input");
 
   /** With `firstPrompt` the prompt to repeat is the terminal's first one, and there is no second field. */
   constructor(private readonly changed: () => void, private readonly firstPrompt?: () => string) {
@@ -60,7 +87,18 @@ export class PlanFields {
       which.htmlFor = this.prompt.id;
       this.more.append(which, this.prompt);
     }
-    this.root.append(this.going.row, this.again.row, this.more);
+    this.check.type = "text";
+    this.check.maxLength = 500;
+    this.check.placeholder = "npm test";
+    this.check.spellcheck = false;
+    this.tell.type = "checkbox";
+    const told = make("label", "plan-tell"), check = labelled("Check that has to pass", this.check, id + "-check");
+    told.append(this.tell, "Give the agent the last lines of a failed check");
+    this.limits.append(timesRow("Hours", this.hours, id + "-hours"), timesRow("Prompts from Keebye", this.rounds, id + "-rounds"), check, this.check,
+      make("p", "hint", "Keebye runs this in the project folder, outside the agent's own safety rules."), told);
+    this.until.row.classList.add("plan-until");
+    this.until.row.hidden = true;
+    this.root.append(this.going.row, this.again.row, this.more, this.until.row, this.limits);
     // A repeat can start the moment it is saved, so half a prompt is not.
     this.root.addEventListener("input", () => { this.edited = true; this.sync(); });
     this.root.addEventListener("change", () => this.commit());
@@ -73,6 +111,8 @@ export class PlanFields {
   private commit(): void {
     const n = Math.round(Number(this.times.value));
     this.times.value = String(Math.min(MOST_REPEATS, Math.max(1, n || 1)));
+    // Empty means no such limit.
+    for (const field of [this.hours, this.rounds]) field.value = field.value.trim() && String(Math.min(Number(field.max), Math.max(1, Math.round(Number(field.value)) || 1)));
     this.edited = false;
     this.sync();
     this.changed();
@@ -85,6 +125,8 @@ export class PlanFields {
   sync(): void {
     const { missing } = this, writing = this.again.input.checked && this.edited && !this.firstPrompt;
     this.more.hidden = !this.again.input.checked;
+    this.limits.hidden = this.until.row.hidden || !this.until.input.checked;
+    this.tell.closest("label")!.hidden = !this.check.value.trim();
     write(this.again.hint, missing ? (this.firstPrompt ? "Write a first prompt to repeat it." : "Write the prompt to send.")
       : writing ? "Starts when you close this panel." : "Each time the agent has finished.");
     this.again.hint.toggleAttribute("data-missing", missing || writing);
@@ -101,6 +143,22 @@ export class PlanFields {
     };
   }
 
+  /** Limits are offered when the app knows them. */
+  offerLimits(on: boolean): void { this.until.row.hidden = !on; this.sync(); }
+  readLimits(): Limits | null {
+    if (this.limits.hidden) return null;
+    const number = (field: HTMLInputElement) => Number(field.value) || null;
+    return { hours: number(this.hours), rounds: number(this.rounds), check: this.check.value.trim() || null, tellAgent: this.tell.checked };
+  }
+  writeLimits(limits: Limits | null): void {
+    this.until.input.checked = !!limits;
+    this.hours.value = limits ? String(limits.hours ?? "") : String(HOURS);
+    this.rounds.value = String(limits?.rounds ?? "");
+    this.check.value = limits?.check ?? "";
+    this.tell.checked = limits?.tellAgent ?? false;
+    this.sync();
+  }
+
   write(plan: Plan, repeats = plan.repeat?.times ?? 0): void {
     this.going.input.checked = plan.keepGoing;
     this.again.input.checked = repeats > 0;
@@ -114,6 +172,9 @@ export class PlanFields {
   focus(): void { this.going.input.focus(); }
 }
 
+const sameLimits = (a: Limits | null, b: Limits | null): boolean =>
+  a === b || !!a && !!b && a.hours === b.hours && a.rounds === b.rounds && a.check === b.check && a.tellAgent === b.tellAgent;
+
 export interface PlanPanel { update(): void; close(): void }
 
 export interface PlanOwner {
@@ -124,6 +185,8 @@ export interface PlanOwner {
   /** The other agent, when it is installed and could take over. */
   other: Exclude<Agent, "shell"> | null;
   handOver(pane: Pane): void;
+  /** Whether the app knows limits. */
+  limits: boolean;
 }
 
 /** The panel that hangs from a pane's autonomous mode button. */
@@ -149,11 +212,15 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
   const fields = new PlanFields(() => void save());
   fields.write(pane.terminal!.plan);
   fields.suggest(pane.terminal!.prompt ?? "");
+  fields.offerLimits(owner.limits);
+  fields.writeLimits(pane.terminal!.limits ?? null);
   panel.append(title, where, now, fields.root, words, status, heading, log);
 
   function drawWords(): void {
     const { plan, repeats } = pane.terminal!, wanted = fields.read();
-    write(words, planWords(wanted, wanted.repeat && plan.repeat && wanted.repeat.prompt === plan.repeat.prompt ? repeats : 0));
+    const limits = limitWords({ limits: fields.readLimits(), endsAt: pane.terminal!.endsAt }, Date.now());
+    const goes = planWords(wanted, wanted.repeat && plan.repeat && wanted.repeat.prompt === plan.repeat.prompt ? repeats : 0);
+    write(words, !limits ? goes : planned(wanted) ? `${goes} ${limits}` : limits);
   }
 
   async function save(): Promise<void> {
@@ -162,8 +229,14 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
     // Nothing is saved that would silently leave the repeat out.
     if (fields.missing) return;
     try {
-      owner.saved(await calls.plan(pane.terminal!.id, fields.read()));
+      const { id } = pane.terminal!, limits = fields.readLimits();
+      const saved: Terminal & Crewed = await calls.plan(id, fields.read());
+      owner.saved(saved);
       write(status, "");
+      // The app forgets the limits with a plan that has nothing switched on.
+      if (owner.limits && !sameLimits(saved.limits ?? null, limits)) {
+        await calls.limits(id, limits).then(owner.saved, error => { write(status, uiError(error)); if (!panel.isConnected) owner.notSaved(); });
+      }
     } catch {
       write(status, "Could not change autonomous mode. Try again.");
       if (!panel.isConnected) owner.notSaved();
@@ -185,7 +258,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
     const stopped = stopWords(phase);
     now.hidden = phase.state !== "waiting" && !stopped;
     now.dataset.status = phase.state;
-    write(nowText, stopped || (phase.state !== "waiting" ? "" : phase.until === null
+    write(nowText, stopped ? [stopped, terminal.problem].filter(Boolean).join(" ") : (phase.state !== "waiting" ? "" : phase.until === null
       ? "At the usage limit. The reset time is not on the screen, so Keebye tries again after 30 minutes, then every hour."
       : `At the usage limit until ${clock(phase.until * 1000, time)}. Keebye continues then.`));
     // Waiting does not help there, so no word of what would happen after a wait.

@@ -64,7 +64,7 @@ let offer: Offer | null = null;
 let plan: { pane: Pane; panel: PlanPanel } | null = null;
 let closeMenu: (() => void) | null = null;
 const nobody: Agents = { claude: false, codex: false, blocked: null };
-const offered = (): Offer => offer ?? { agents: nobody, projects: [], crew: crewFrom(null) };
+const offered = (): Offer => offer ?? { agents: nobody, projects: [], crew: crewFrom(null), limits: false };
 /** A phone-sized window shows one terminal whatever was chosen. */
 const room = () => roomFor(window.innerWidth - besides(window.innerWidth), window.innerHeight);
 const atOnce = () => Math.min(shown || MOST, room());
@@ -453,6 +453,7 @@ async function open(wish: Wish, count: number, begin = fresh(wish)): Promise<str
       await pane.attach(true);
       if (planned(wish.plan)) await calls.plan(terminal.id, wish.plan).then(answer => pane.update(answer))
         .catch(() => { quiet = "The terminal is open, but autonomous mode could not be switched on. Try it from the terminal."; });
+      if (wish.limits) await calls.limits(terminal.id, wish.limits).then(answer => pane.update(answer)).catch(error => { quiet = uiError(error); });
     }
   } catch (error) {
     problem = (done ? `${done} of ${count} opened. ` : "") + uiError(error);
@@ -503,6 +504,7 @@ function togglePlan(pane: Pane): void {
   plan = { pane, panel: openPlanPanel(pane, {
     saved: terminal => pane.update(terminal),
     closed: () => { plan = null; },
+    limits: offered().limits,
     notSaved: () => notice("Could not change autonomous mode. Try again."),
     other: installed(offered(), other) && panes.length < MOST ? other : null,
     handOver: from => {
@@ -619,7 +621,7 @@ async function loadOffer(): Promise<void> {
     calls.crew().catch(() => null),
     empty.loadKey(),
   ]);
-  offer = { agents, projects, crew: crewFrom(crew) };
+  offer = { agents, projects, crew: crewFrom(crew), limits: crew !== null };
   drawShelf();
   drawBar();
   sheet.refresh();
