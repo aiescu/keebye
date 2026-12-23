@@ -10,6 +10,8 @@
 
 #[cfg(test)]
 mod frames;
+#[cfg(test)]
+mod steps;
 
 use keebye_core::hotkey_capture::CaptureOwner;
 #[cfg(target_os = "macos")]
