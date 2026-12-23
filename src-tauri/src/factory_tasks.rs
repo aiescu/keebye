@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use keebye_core::tasks::{self, Draft, Job, Project};
+use keebye_core::tasks::{self, Draft, Job, JobState, Project};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -269,7 +269,13 @@ pub fn kick_poller(app: &AppHandle) {
     }
 }
 
-/// Refresh the dashboard only while a task is active.
+fn waiting_for_you(jobs: &[Job]) -> usize {
+    jobs.iter()
+        .filter(|job| job.state == JobState::NeedsYou)
+        .count()
+}
+
+/// Tell the windows about tasks only while one is active.
 fn poll(app: &AppHandle) {
     let Some(state) = app.try_state::<TasksState>() else {
         return;
@@ -286,6 +292,7 @@ fn poll(app: &AppHandle) {
             Vec::new()
         };
         if seen.as_ref().is_none_or(|before| *before != jobs) {
+            crate::tray::set_tasks_waiting(app, waiting_for_you(&jobs));
             let _ = app.emit("tasks-changed", ());
         }
         let keep_going = tasks::should_poll(&jobs);
@@ -573,23 +580,23 @@ mod tests {
     #[test]
     fn only_the_dashboard_and_the_factory_may_work_tasks() {
         assert_eq!(admit("settings"), Ok(()));
+        assert_eq!(admit("terminals"), Ok(()));
         // Every other window the app has, and one it does not.
         for caller in [
             "pill",
             "onboarding",
             "history",
             "login",
-        assert_eq!(admit("terminals"), Ok(()));
             "",
             "Settings",
             "settings2",
+            "terminals2",
         ] {
             assert_eq!(admit(caller), Err(WRONG_WINDOW.to_string()), "{caller:?}");
         }
     }
 
     #[test]
-            "terminals2",
     fn starting_or_answering_work_needs_pro_and_nothing_else() {
         // compose / start / respond. No shortcut has to be on for them.
         for window in WINDOWS {
@@ -602,6 +609,18 @@ mod tests {
         assert!(TASKS_NEED_PRO.contains("Keebye Pro"));
         // Reading stays open to Free accounts.
         assert_eq!(admit("settings"), Ok(()));
+    }
+
+    #[test]
+    fn the_menu_counts_only_tasks_that_wait_for_an_answer() {
+        let jobs: Vec<Job> = ["running", "needs_you", "done", "needs_you", "failed"]
+            .iter()
+            .map(|state| {
+                serde_json::from_value(serde_json::json!({ "id": "j", "state": state })).unwrap()
+            })
+            .collect();
+        assert_eq!(waiting_for_you(&jobs), 2);
+        assert_eq!(waiting_for_you(&[]), 0);
     }
 
     #[test]

@@ -52,7 +52,7 @@ const DASHBOARD_PAGE: Page = Page {
 const TERMINALS_PAGE: Page = Page {
     label: TERMINALS,
     url: "terminals.html",
-    title: "Keebye Terminals",
+    title: "Keebye Factory",
     size: frames::TERMINALS_SIZE,
 };
 
@@ -215,7 +215,7 @@ pub fn show_terminals_deferred(app: &AppHandle) {
     show_deferred(app, "terminals", stage::open);
 }
 
-/// The tray's "Terminals…". An unfinished setup comes first.
+/// The tray's "Factory…". An unfinished setup comes first.
 pub fn show_terminals_from_tray(app: &AppHandle) {
     if app.get_webview_window(ONBOARDING).is_some() {
         show_onboarding_deferred(app);

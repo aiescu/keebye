@@ -6,6 +6,8 @@
 //! set together on the builder to avoid the double-render flicker you get when
 //! toggling the template flag after the icon is already displayed.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use tauri::{
     image::Image,
     menu::{
@@ -130,20 +132,40 @@ pub(crate) fn set_question_pending(app: &AppHandle, pending: bool) {
     }
 }
 
-/// Terminals run on without their window, so the menu tells when one waits.
-struct TerminalsEntry(MenuItem<Wry>);
+/// Terminals and tasks run on without their window, so the menu tells when one
+/// waits. They are counted in two places, and the menu shows the sum.
+struct FactoryEntry {
+    item: MenuItem<Wry>,
+    terminals: AtomicUsize,
+    tasks: AtomicUsize,
+}
 
-pub(crate) fn set_terminals_waiting(app: &AppHandle, waiting: usize) {
-    if let Some(item) = app.try_state::<TerminalsEntry>() {
-        let _ = item.0.set_text(terminals_label(waiting));
+impl FactoryEntry {
+    fn tell(&self) {
+        let waiting = self.terminals.load(Ordering::Relaxed) + self.tasks.load(Ordering::Relaxed);
+        let _ = self.item.set_text(factory_label(waiting));
     }
 }
 
-fn terminals_label(waiting: usize) -> String {
+pub(crate) fn set_terminals_waiting(app: &AppHandle, waiting: usize) {
+    if let Some(entry) = app.try_state::<FactoryEntry>() {
+        entry.terminals.store(waiting, Ordering::Relaxed);
+        entry.tell();
+    }
+}
+
+pub(crate) fn set_tasks_waiting(app: &AppHandle, waiting: usize) {
+    if let Some(entry) = app.try_state::<FactoryEntry>() {
+        entry.tasks.store(waiting, Ordering::Relaxed);
+        entry.tell();
+    }
+}
+
+fn factory_label(waiting: usize) -> String {
     match waiting {
-        0 => "Terminals…".into(),
-        1 => "Terminals… (1 needs you)".into(),
-        _ => format!("Terminals… ({waiting} need you)"),
+        0 => "Factory…".into(),
+        1 => "Factory… (1 needs you)".into(),
+        _ => format!("Factory… ({waiting} need you)"),
     }
 }
 
@@ -180,8 +202,12 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let recover_item =
         MenuItemBuilder::with_id("recover_last", "Copy Last Dictation").build(app)?;
     let history_item = MenuItemBuilder::with_id("history", "Dictation History…").build(app)?;
-    let terminals_item = MenuItemBuilder::with_id("terminals", terminals_label(0)).build(app)?;
-    app.manage(TerminalsEntry(terminals_item.clone()));
+    let factory_item = MenuItemBuilder::with_id("factory", factory_label(0)).build(app)?;
+    app.manage(FactoryEntry {
+        item: factory_item.clone(),
+        terminals: AtomicUsize::new(0),
+        tasks: AtomicUsize::new(0),
+    });
 
     let language = LanguageMenu::build(app)?;
     for event in ["settings-changed", "auth-state-changed"] {
@@ -208,7 +234,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .separator()
         .item(&recover_item)
         .item(&history_item)
-        .item(&terminals_item)
+        .item(&factory_item)
         .item(&language.submenu)
         .item(&settings_item)
         .separator()
@@ -262,7 +288,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 // history window on the main thread.
                 let _ = app.emit("open-history", ());
             }
-            "terminals" => crate::windows::show_terminals_from_tray(app),
+            "factory" => crate::windows::show_terminals_from_tray(app),
             "settings" => {
                 // A global `open-settings` listener (registered in `lib.rs`)
                 // creates/focuses the settings window on the main thread.
@@ -297,10 +323,10 @@ mod tests {
     use crate::app_state::AvailabilityReason::{self, *};
 
     #[test]
-    fn the_menu_tells_how_many_terminals_wait() {
-        assert_eq!(terminals_label(0), "Terminals…");
-        assert_eq!(terminals_label(1), "Terminals… (1 needs you)");
-        assert_eq!(terminals_label(3), "Terminals… (3 need you)");
+    fn the_menu_tells_how_many_in_the_factory_wait() {
+        assert_eq!(factory_label(0), "Factory…");
+        assert_eq!(factory_label(1), "Factory… (1 needs you)");
+        assert_eq!(factory_label(3), "Factory… (3 need you)");
     }
 
     #[test]
