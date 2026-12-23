@@ -416,6 +416,13 @@ impl Autonomy {
         }
     }
 
+    /// The check could not run at all, so another round would tell no more.
+    pub fn cannot_check(&mut self) {
+        if std::mem::take(&mut self.checking) {
+            self.end(End::CheckFailed);
+        }
+    }
+
     pub fn phase(&self) -> &Phase {
         &self.phase
     }
@@ -4778,6 +4785,22 @@ mod tests {
         assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
         terminal.finish_and_check(false);
         assert_eq!(terminal.next_act(), (1, say(REPAIR)));
+    }
+
+    #[test]
+    fn a_check_that_cannot_run_ends_the_mode_at_once() {
+        let mut terminal = Terminal::within(repeating(5), limits(None, None, true));
+        // Nobody waits for one yet.
+        terminal.autonomy.cannot_check();
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        terminal.person("fix the login", 60);
+        terminal.answer();
+        assert_eq!(terminal.next_act(), (10, Act::Check));
+        terminal.autonomy.cannot_check();
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::CheckFailed));
+        assert_eq!(terminal.autonomy.verdict(), Some(Verdict::Finished));
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::CheckFailed));
     }
 
     #[test]
