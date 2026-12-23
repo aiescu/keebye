@@ -143,7 +143,7 @@ The default Parakeet engine processes audio locally. While the microphone is act
 <details>
 <summary><b>Does it work offline?</b></summary>
 
-Yes, with a downloaded local model and a valid sign-in session. The session renews itself while you are online and lasts about a week without a connection.
+Yes, with a downloaded local model and a valid sign-in session. The session renews itself while you are online and lasts about a week without a connection. Pro features also need your plan checked online at least every seven days, or sooner when the plan ends. **Account** shows both dates.
 </details>
 
 <details>
@@ -173,7 +173,7 @@ The default model runs on the CPU and needs about 671 MB of disk. See [model dow
 <details>
 <summary><b>Why do I need to sign in?</b></summary>
 
-The account holds your plan. The session is stored in the macOS Keychain or Windows Credential Manager, and no dictation text or audio is sent with it.
+The account holds your plan. The session is stored in the macOS Keychain or Windows Credential Manager together with your plan, its price and its next date. No dictation text or audio is sent with it. **Account** shows what you have and until when, and **Manage plan** opens your billing page on the website.
 </details>
 
 ## Build from source
