@@ -223,8 +223,10 @@ function prepare(gl: WebGLRenderingContext, canvas: HTMLCanvasElement, host: HTM
     gl.uniform2f(size, canvas.width, canvas.height);
     gl.uniform1f(density, scale);
   };
+  resize(.5);
+  if (cost() > TOO_SLOW) return null;
   resize(1);
-  if (cost() > SLOW) { resize(.5); if (cost() > TOO_SLOW) return null; }
+  if (cost() > SLOW) resize(.5);
   draw(0);
   return draw;
 }

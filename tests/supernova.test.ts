@@ -144,6 +144,13 @@ test("a slow card draws a quarter of the pixels, and a fast one all of them", ()
   expect([canvas()!.width, canvas()!.height]).toEqual([640, 400]);
 });
 
+test("a card that is far too slow is never asked for the whole picture", () => {
+  const widths: number[] = [];
+  card!.cost = width => { widths.push(width); return 90; };
+  supernova(host);
+  expect(widths).toEqual([640, 640]);
+});
+
 test("one long frame does not skip the burst, and many end it", async () => {
   const { done } = supernova(host);
   play(200);
