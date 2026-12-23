@@ -505,6 +505,8 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 .int-copy { flex: 1 1 180px; min-width: 0; }
 .int-title { display: block; font-size: 13.5px; font-weight: 600; color: var(--ink); }
 .int-copy .hint { margin-top: 1px; font-size: 12.5px; }
+/* A flag cut in two lines looks like two words. */
+.flag { white-space: nowrap; }
 .int-status { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; font-weight: 550; white-space: nowrap; }
 .int-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .int-status[data-state="on"] { color: var(--accent); }
