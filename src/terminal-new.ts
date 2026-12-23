@@ -188,7 +188,10 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
     prompt.maxLength = task ? 4000 : 16000;
     write(el("new-prompt-label"), task || one ? "What should get done?" : "First prompt");
     prompt.placeholder = one?.example ?? EXAMPLE;
-    sayTalk(el("new-speak"), "Type it, or", offer().talk, "kbd");
+    // With an agent the keyboard is still at "Who", and spoken words would go nowhere.
+    const speak = el("new-speak");
+    speak.hidden = !one;
+    if (one) { sayTalk(speak, "Type it, or", offer().talk, "kbd"); prompt.setAttribute("aria-describedby", speak.id); } else prompt.removeAttribute("aria-describedby");
     el("new-optional").hidden = task;
     el("new-autonomous").hidden = shell || task;
     el("new-many").hidden = task || !!one;

@@ -287,9 +287,10 @@ test("below the prompt it says that one can type or speak, with the key and the 
   window.dispatchEvent(new Event("focus"));
   await settle();
   expect($("#new-speak").textContent).toBe("Type it, or tap Right ⌥ and speak, then tap again.");
-  // A shell gets no words from here.
-  await choose("agent", "shell");
+  // With an agent the keyboard is still at "Who", so what one says would go nowhere.
+  await choose("agent", "claude");
   expect(shown("new-speak")).toBe(false);
+  expect($("#new-prompt").hasAttribute("aria-describedby")).toBe(false);
 });
 
 test("a click on one of the crew in the dialog leads on to the prompt, the arrows stay among the names", async () => {
