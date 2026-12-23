@@ -1,0 +1,208 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { createAccount, offlineWords, passWords, planFromAuth, readPlan, wordsText, type AccountAuth, type AccountPlan } from "../src/account";
+import type { InsightsStats } from "../src/insights";
+
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), emit: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ emit: ipc.emit }));
+
+const DAY = 86_400_000;
+const NOW = new Date(2026, 11, 23, 12).getTime();
+const day = (ms: number) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" }).format(ms);
+const plan = (more: Partial<AccountPlan> = {}): AccountPlan => ({
+  plan: "yearly", status: "active", action: "manage", check: "fine", date_ms: NOW + 81 * DAY, price: { amount: 159.99, currency: "USD" },
+  pro_until_ms: NOW + 7 * DAY, verified_at_ms: NOW, signed_in_until_ms: NOW + 6 * DAY, details_from_ms: NOW, answered: true, ...more,
+});
+const free = (more: Partial<AccountPlan> = {}) => plan({ plan: "free", action: "upgrade", date_ms: null, price: null, pro_until_ms: null, ...more });
+
+test.each<[string, AccountPlan, string, string, RegExp]>([
+  ["free", free(), "Free", "No end date", /without a monthly limit/],
+  ["monthly", plan({ plan: "monthly", price: { amount: 19.99, currency: "USD" } }), "Pro monthly", `Renews on|${day(NOW + 81 * DAY)}`, /19\.99 a month$/],
+  ["yearly", plan(), "Pro yearly", `Renews on|${day(NOW + 81 * DAY)}`, /159\.99 a year$/],
+  ["a price without cents", plan({ price: { amount: 2500, currency: "JPY" } }), "Pro yearly", `Renews on|${day(NOW + 81 * DAY)}`, /2.500 a year$/],
+  ["lifetime", plan({ plan: "lifetime", date_ms: null }), "Lifetime", "No end date", /159\.99, paid once$/],
+  ["ends", plan({ status: "ends" }), "Pro yearly", `Ends on|${day(NOW + 81 * DAY)}`, /Then you are on Free/],
+  ["ends, day unknown", plan({ status: "ends", date_ms: null }), "Pro yearly", "Ending soon", /Then you are on Free/],
+  ["trial", plan({ status: "trial" }), "Pro yearly", `First payment on|${day(NOW + 81 * DAY)}`, /a year$/],
+  ["payment due", free({ plan: "pro", status: "payment_due", action: "update_payment" }), "Pro", "Payment due", /Pro is paused/],
+  ["payment due, still usable", plan({ status: "payment_due", action: "update_payment" }), "Pro yearly", "Payment due", /did not go through\.$/],
+  ["check overdue", plan({ status: "paused", action: "check_plan", check: "needed" }), "Pro yearly", "Check needed", /Free dictation works/],
+  ["nothing but Pro is known", plan({ plan: "pro", date_ms: null, price: null }), "Pro", "Active", /^$/],
+  ["signed out", free({ plan: "signed_out", action: "sign_in" }), "Signed out", "Sign in to dictate", /still on this computer/],
+])("the pass answers what and until when: %s", (_, state, title, until, more) => {
+  const words = passWords(state);
+  expect([words.title, [words.when, words.until].filter(Boolean).join("|")]).toEqual([title, until]);
+  expect(words.more).toMatch(more);
+  expect(Object.values(words).join(" ")).not.toMatch(/undefined|NaN|null|!|—/);
+});
+
+test("without an answer of the service the page says which details are missing or old", () => {
+  expect(passWords(plan()).note).toBe("");
+  expect(passWords(plan({ answered: null, details_from_ms: null })).note).toBe("");
+  expect(passWords(plan({ answered: false, details_from_ms: null, date_ms: null, price: null })).note).toBe("Price and next date appear once Keebye reaches its server.");
+  expect(passWords(plan({ answered: false, details_from_ms: NOW - 3 * DAY })).note).toContain(day(NOW - 3 * DAY));
+  // Pro is about to pause: that is more urgent than an old price.
+  expect(passWords(plan({ answered: false, check: "soon" })).note).toMatch(/^Connect to the internet before .* to keep Pro\.$/);
+  // Free has neither a price nor a date to wait for.
+  expect(passWords(free({ answered: false })).note).toBe("");
+});
+
+test("the proof of Pro and the sign-in are two clocks with two sentences", () => {
+  const fine = offlineWords(plan());
+  expect(fine.pro).toBe(`Work until ${day(NOW + 7 * DAY)}. Every check online keeps them for up to 7 more days.`);
+  expect(fine.signIn).toBe(`Lasts until ${day(NOW + 6 * DAY)}. Online it renews by itself.`);
+  expect(offlineWords(plan({ check: "soon" })).pro).toMatch(/^Only until .*Connect to the internet and check\.$/);
+  expect(offlineWords(plan({ check: "needed", status: "paused" })).pro).toMatch(/^Paused since .*Connect to the internet and check\.$/);
+  expect(offlineWords(plan({ check: "needed", status: "paused", pro_until_ms: null })).pro).toBe("Paused. Connect to the internet and check.");
+  expect(offlineWords(free()).pro).toBe("");
+  expect(offlineWords(plan({ pro_until_ms: null, signed_in_until_ms: null }))).toEqual({ pro: "", signIn: "" });
+});
+
+test("an answer of a later version is read as far as it is understood", () => {
+  expect(readPlan({ ...plan(), somethingNew: 1 })).toEqual(plan());
+  expect(readPlan({ ...plan(), price: { amount: "9", currency: "USD" }, date_ms: "soon", check: "later", answered: 1 }))
+    .toEqual(plan({ price: null, date_ms: null, answered: null }));
+  for (const other of [null, undefined, "pro", {}, { ...plan(), plan: "team" }, { ...plan(), plan: "toString" }, { ...plan(), status: "frozen" }, { ...plan(), action: "buy" }]) {
+    expect(readPlan(other)).toBeNull();
+  }
+});
+
+test("until the answer is there, the sign-in alone gives a true page", () => {
+  const signedIn: AccountAuth = { authenticated: true, user: null };
+  expect(planFromAuth(signedIn, false)).toMatchObject({ plan: "free", action: "upgrade" });
+  expect(planFromAuth(signedIn, true)).toMatchObject({ plan: "pro", action: "manage" });
+  expect(planFromAuth({ ...signedIn, premium_verification_required: true }, true)).toMatchObject({ plan: "pro", status: "paused", action: "check_plan" });
+  expect(planFromAuth({ authenticated: false, user: null }, false)).toMatchObject({ plan: "signed_out", action: "sign_in" });
+});
+
+test("the caption counts the last 30 days only, and says why it cannot", () => {
+  const stats = (words: number[]) => ({ days: words.map(count => ({ date: "2026-12-01", words: count, dictations: 1 })) }) as InsightsStats;
+  expect(wordsText(stats([9999, ...Array(30).fill(2)]), true)).toBe("60 words on this computer in the last 30 days");
+  expect(wordsText(stats([1]), true)).toMatch(/^1 word on/);
+  expect(wordsText(stats([]), true)).toBe("Your words of the last 30 days appear here");
+  expect(wordsText(null, false)).toBe("History is off, so Keebye counts no words");
+});
+
+// --- The page --------------------------------------------------------------------
+
+const el = <T extends HTMLElement = HTMLButtonElement>(id: string) => document.getElementById(id) as T;
+const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+const ada: AccountAuth = { authenticated: true, session_revision: 4, user: { email: "ada@example.com", name: "Ada Lovelace" } };
+let replies: Record<string, () => unknown>;
+let report: ReturnType<typeof vi.fn<(message: string) => void>>;
+let reload: ReturnType<typeof vi.fn<() => void>>;
+const page = () => { const made = createAccount(report, reload); made.wire(); return made; };
+const calls = (name: string) => ipc.invoke.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
+const buttons = () => [...document.querySelectorAll<HTMLButtonElement>(".pass-stub > button")].filter(button => !button.hidden).map(button => button.textContent);
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
+  report = vi.fn(); reload = vi.fn();
+  ipc.emit.mockResolvedValue(undefined);
+  replies = { account_plan_now: () => plan({ answered: null }), account_plan_refresh: () => plan(), auth_open_site: () => undefined, auth_logout: () => undefined };
+  ipc.invoke.mockImplementation(async (command: string) => { if (!replies[command]) throw `Command ${command} not found`; return replies[command](); });
+});
+afterEach(() => vi.restoreAllMocks());
+
+test("the page loads, then shows one plan with one action", async () => {
+  expect(el("account-pass").getAttribute("aria-busy")).toBe("true");
+  expect(el("account-until").textContent).toBe("Checking your plan…");
+  const account = page();
+  account.render(ada, true); await settle();
+  expect(el("account-pass").hasAttribute("aria-busy")).toBe(false);
+  expect(el("account-plan").textContent).toBe("Pro yearly");
+  expect(el("account-name").textContent).toBe("Ada Lovelace"); expect(el("account-email").textContent).toBe("ada@example.com");
+  expect(buttons()).toEqual(["Manage plan"]);
+  expect(el("upgrade-card").hidden).toBe(true);
+  el("manage-plan").click(); await settle();
+  expect(calls("auth_open_site")).toEqual([{ path: "/dashboard/billing" }]);
+});
+
+test.each<[string, AccountPlan, boolean, string, string | null, string]>([
+  ["Free", free(), false, "Upgrade to Pro", "See plans", "/#pricing"],
+  ["a payment due", free({ plan: "pro", status: "payment_due", action: "update_payment" }), false, "Update payment", "Update payment", "/dashboard/billing"],
+])("with %s the pass and the sidebar offer the same way", async (_, answer, pro, button, card, path) => {
+  replies.account_plan_now = () => answer;
+  page().render(ada, pro); await settle();
+  expect(buttons()).toEqual([button]);
+  expect(el("upgrade-card").hidden).toBe(false); expect(el("upgrade-plans").textContent).toBe(card);
+  document.querySelector<HTMLButtonElement>(".pass-stub > button:not([hidden])")!.click(); el("upgrade-plans").click(); await settle();
+  expect(calls("auth_open_site")).toEqual([{ path }, { path }]);
+});
+
+test("details of one account never appear on the page of another", async () => {
+  let answer!: (value: unknown) => void;
+  replies.account_plan_now = () => new Promise(resolve => { answer = resolve; });
+  const account = page();
+  account.render(ada, true); await settle();
+  const late = answer;
+  account.render({ ...ada, session_revision: 5, user: { email: "grace@example.com", name: null } }, false); await settle();
+  late(plan({ status: "ends" })); await settle();
+  expect(el("account-plan").textContent).toBe("Free");
+  expect(el("account-pass").textContent).not.toMatch(/Ada|Ends on|159/);
+  expect(el("account-name").hidden).toBe(true);
+  answer(free()); await settle();
+  account.render({ authenticated: false, session_revision: 6, user: null }, false); await settle();
+  expect(el("account-pass").textContent).not.toContain("grace");
+  expect(buttons()).toEqual(["Sign in…"]);
+  for (const id of ["account-leave", "account-offline", "account-words", "upgrade-card"]) expect(el(id).hidden, id).toBe(true);
+});
+
+test("a paused Pro says why, checks when asked and says what came of it", async () => {
+  const paused = plan({ status: "paused", action: "check_plan", check: "needed", pro_until_ms: NOW - DAY, answered: null });
+  replies.account_plan_now = () => paused;
+  replies.account_plan_refresh = () => ({ ...paused, answered: false });
+  const account = page();
+  account.render({ ...ada, premium_verification_required: true }, true); await settle();
+  expect(buttons()).toEqual(["Check now"]);
+  expect(el("offline-pro").textContent).toMatch(/^Paused since/);
+  expect(el("pro-check").hidden).toBe(true);
+  expect(el("plan-extra").textContent).toBe("With Pro, paused");
+  el("account-retry").click(); await settle();
+  expect(calls("account_plan_refresh")).toHaveLength(1);
+  expect(el("account-checked").textContent).toContain("could not reach its server");
+  replies.account_plan_refresh = () => plan();
+  el("account-retry").click(); await settle();
+  expect(el("account-checked").textContent).toBe("Checked just now.");
+  expect(buttons()).toEqual(["Manage plan"]);
+});
+
+test("signing out says what is lost and asks once", async () => {
+  page().render(ada, true); await settle();
+  expect(el("account-leave").textContent).toContain("Open drafts are cleared and running tasks end");
+  expect(el("sign-out-answer").hidden).toBe(true);
+  el("sign-out-ask").click();
+  // The answer that keeps everything stands where the pointer is after the first click.
+  expect(el("sign-out-answer").lastElementChild).toBe(el("sign-out-stay"));
+  expect(el("sign-out-text").textContent).toBe("Sign out now?");
+  expect(document.activeElement).toBe(el("sign-out-stay"));
+  el("sign-out-stay").click();
+  expect(document.activeElement).toBe(el("sign-out-ask"));
+  expect(calls("auth_logout")).toHaveLength(0);
+  el("sign-out-ask").click(); el("sign-out").click(); await settle();
+  expect(calls("auth_logout")).toHaveLength(1);
+});
+
+test("an account that cannot be read leaves nothing old on the page and can be asked again", async () => {
+  const account = page();
+  account.render(ada, true); await settle();
+  account.fail("offline");
+  expect(el("account-note").textContent).toBe("Could not read your account: offline");
+  expect(el("account-pass").textContent).not.toMatch(/ada@|159|Pro yearly/);
+  expect(buttons()).toEqual(["Try again"]);
+  el("account-retry").click();
+  expect(reload).toHaveBeenCalledTimes(1);
+});
+
+test("the ribbon has a bar for every day with words and a dot for every silent one", async () => {
+  const days = Array.from({ length: 12 }, (_, i) => ({ date: `2026-12-${String(i + 1).padStart(2, "0")}`, words: i % 3 ? i * 10 : 0, dictations: 1 }));
+  replies.insights_stats = () => ({ words_total: 9, dictations_total: 9, wpm: null, streak_current: 0, streak_longest: 0, days });
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
+  expect(document.querySelectorAll("#account-wave .ribbon-bar")).toHaveLength(8);
+  expect(document.querySelectorAll("#account-wave .ribbon-dot")).toHaveLength(22);
+  expect(document.querySelector("#account-wave svg")!.getAttribute("aria-hidden")).toBe("true");
+});

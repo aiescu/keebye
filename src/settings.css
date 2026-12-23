@@ -56,11 +56,6 @@ body[data-window-focused="false"] .window-controls:not(:hover) .window-dot { bac
 .sidebar-foot { flex-shrink: 0; margin-top: auto; display: flex; flex-direction: column; gap: 1px; padding-top: 12px; }
 .upgrade-card { margin: 0 0 8px; padding: 12px; border-radius: var(--radius); border: 1px solid var(--edge); background: var(--haze), var(--card); }
 .upgrade-title { margin: 0 0 6px; font: 600 13px/1.3 var(--font-text); color: var(--ink); }
-.upgrade-title em { font-style: normal; color: var(--accent); }
-.upgrade-list { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 4px; }
-.upgrade-list li { position: relative; padding-left: 15px; color: var(--muted); font-size: 11.5px; line-height: 1.35; }
-.upgrade-list li::before { content: ''; position: absolute; left: 1px; top: 4px; width: 6px; height: 3.5px; border-left: 1.5px solid var(--faint); border-bottom: 1.5px solid var(--faint); transform: rotate(-45deg); }
-.upgrade-card .primary { width: 100%; min-height: 28px; padding: 2px 12px; font-size: 12.5px; }
 .refer-open .glyph { color: var(--muted); }
 .nav-preview { color: var(--faint); font-size: 12px; font-weight: 500; }
 .sidebar-account { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; margin-top: 6px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; }
@@ -355,7 +350,7 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .engine-row:has(+ #canary-options:not([hidden])) #engine-language-hint { display: none; }
 .set-row > p { margin: 0; flex: 1; }
 .group-list > .hint, .set-row > p { max-width: none; }
-.group-list > p.hint, .group-list > #account-loading, .group-list > #permissions-status, .group-list > #account-verification { margin: 0; padding: 10px 16px; }
+.group-list > p.hint, .group-list > #permissions-status { margin: 0; padding: 10px 16px; }
 /* Keep the spoken language and the language typed at the cursor together.
    A separate profile below serves the other engines. */
 #canary-options > .set-row { border-top: 1px solid var(--hairline); }
@@ -421,17 +416,6 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .permission-state { font-size: 12.5px; color: var(--muted); }
 .permission-state[data-state="granted"] { color: var(--accent); }
 .permission-state[data-state="needed"] { color: var(--amber); }
-.plan-badge { display: inline-block; margin-top: 4px; padding: 1px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; }
-.plan-badge:empty { display: none; }
-.plan-features { margin: 0; }
-.plan-features > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 14px; padding: 11px 16px; border-top: 1px solid var(--hairline); }
-.plan-features > div:first-child { border-top: 0; }
-.plan-features dt { font-size: 13px; font-weight: 600; }
-.plan-features dd { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
-#account-storage-error, #account-error { padding: 10px 16px; }
-#account-error p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
-#account-storage-error button { margin-top: 10px; }
-#account-retry { margin: 0 16px 12px; }
 
 /* --- Dictionary -------------------------------------------------------------- */
 #snippet-status { scroll-margin-bottom: 90px; } /* The save message floats over the end of the page. */
@@ -767,7 +751,6 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
   .int-cats { flex-flow: row wrap; position: static; }
   .int-cat { padding-inline: 8px; }
   .set-row { flex-wrap: wrap; }
-  /* A long address wraps inside the card, and the plan button moves below it. */
   #panel-account .set-copy { flex-basis: 150px; }
   .set-row select { width: 100%; }
   #hotkey-group.segmented { border-radius: 18px; }
@@ -811,7 +794,7 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 /* Night: day keeps the colors above. */
 @media (prefers-color-scheme: dark) {
   .home-head { background: var(--sky); box-shadow: none; }
-  #home-greeting em, .upgrade-title em { color: inherit; }
+  #home-greeting em { color: inherit; }
   .keycap { color: var(--accent-ink); background: var(--sky-key); border-color: transparent; box-shadow: 0 3px 0 var(--sky-key-edge); }
   .readiness[data-ready="true"]::before { background: var(--success); }
   .ready-copy p, #home-engine, #home-speech .glyph:first-child { color: var(--sky-text); }

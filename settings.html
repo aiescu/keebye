@@ -6,6 +6,7 @@
     <link rel="stylesheet" href="/src/settings.css" />
     <link rel="stylesheet" href="/src/factory.css" />
     <link rel="stylesheet" href="/src/stage.css" />
+    <link rel="stylesheet" href="/src/account.css" />
     <title>Keebye</title>
     <script type="module" src="/src/settings.ts" defer></script>
   </head>
@@ -28,9 +29,9 @@
           <button type="button" id="open-terminals" class="refer-open" aria-label="Terminals" data-hover="Opens the window for your terminals" data-open-terminals><span class="glyph g-terminal" aria-hidden="true"></span><span class="nav-label">Terminals</span></button>
           <div class="sidebar-foot">
             <section id="upgrade-card" class="upgrade-card" aria-labelledby="upgrade-title" hidden>
-              <p id="upgrade-title" class="upgrade-title">Upgrade to <em>Pro</em></p>
-              <ul class="upgrade-list"><li>Coding tasks with Claude Code or Codex</li><li>Terminals side by side</li><li>Terminal mode</li><li>Agent voice tools</li><li>Canary speech and local AI polish</li></ul>
-              <button type="button" id="upgrade-plans" class="primary" data-hover="Opens the Keebye price list in your browser">See plans</button>
+              <p id="upgrade-title" class="upgrade-title">Keebye Pro</p>
+              <p id="upgrade-text" class="upgrade-text"></p>
+              <button type="button" id="upgrade-plans" class="pill-button" data-hover="Opens the Keebye price list in your browser">See plans</button>
             </section>
             <button type="button" id="refer-open" class="refer-open" aria-labelledby="refer-label" aria-haspopup="dialog" hidden data-hover="Shows your personal invite link to copy"><span class="glyph g-redeem" aria-hidden="true"></span><span class="nav-label" id="refer-label">Invite friends<span class="nav-preview"> · Preview</span></span></button>
             <button type="button" id="tab-account" class="sidebar-account" role="tab" aria-controls="panel-account" aria-selected="false" tabindex="-1" aria-label="Account" aria-describedby="sidebar-plan" data-hover="Your plan and your sign-in"><span class="account-avatar" id="sidebar-avatar" aria-hidden="true">K</span><span class="account-copy"><strong id="sidebar-name">Your account</strong><span id="sidebar-plan">Account</span></span><span id="sidebar-pro" class="pro-badge" hidden>Pro</span></button>
@@ -510,19 +511,44 @@
 
         <!-- Account -->
         <div id="panel-account" role="tabpanel" aria-labelledby="tab-account" tabindex="0" hidden>
-          <header class="page-head"><h1 class="display">Account</h1><p class="lede">Your plan and your sign-in.</p></header>
-          <section class="group" aria-labelledby="account-title">
-            <h2 id="account-title" class="group-title">Plan</h2>
+          <div id="account-storage-error" class="account-notice" role="alert" hidden><p id="account-storage-message"></p><button id="storage-sign-out" type="button" class="pill-button" data-hover="Removes the sign-in from this computer">Sign out</button></div>
+          <div class="pass-edge">
+            <section id="account-pass" class="pass" data-tone="empty" aria-labelledby="account-plan" aria-busy="true">
+              <div class="pass-main">
+                <p class="pass-who"><strong id="account-name" hidden></strong><span id="account-email" hidden></span></p>
+                <h1 id="account-plan" class="display">Account</h1>
+                <div class="pass-month"><div id="account-wave"></div><p id="account-words" hidden></p></div>
+              </div>
+              <div class="pass-stub">
+                <div role="status"><p id="account-when" hidden></p><p id="account-until" class="pass-until">Checking your plan…</p><p id="account-more" hidden></p></div>
+                <button id="manage-plan" type="button" class="pill-button" hidden data-hover="Opens your billing page on keebye.com">Manage plan</button>
+                <button id="update-payment" type="button" class="pill-button" hidden data-hover="Opens your billing page on keebye.com">Update payment</button>
+                <button id="upgrade" type="button" class="primary" hidden data-hover="Opens the Keebye price list in your browser">Upgrade to Pro</button>
+                <button id="account-retry" type="button" class="pill-button" hidden data-hover="Asks the server for your plan again">Try again</button>
+                <button id="sign-in" type="button" class="primary" hidden data-hover="Opens the sign-in window">Sign in…</button>
+              </div>
+            </section>
+          </div>
+          <p id="account-note" class="hint account-line" role="status" hidden></p>
+          <p id="account-checked" class="hint account-line" role="status" hidden></p>
+          <section class="plan-has" aria-label="What each plan has">
+            <div><h2 id="plan-base" class="group-title">In every plan</h2>
+              <ul><li>Dictation in any app, without a monthly limit</li><li><span data-mac-only>Apple Speech and </span>Parakeet speech recognition on this computer</li><li>Dictionary, 100 voice snippets and standard cleanup</li><li>Drafts for ChatGPT and Claude</li><li>30 days of history, up to 5 minutes per recording</li></ul></div>
+            <div><h2 id="plan-extra" class="group-title">Pro adds</h2>
+              <ul><li>Coding tasks with Claude Code or Codex</li><li>Up to nine terminals side by side</li><li>Terminal mode and voice commands</li><li>Answers to your coding agents by voice</li><li>Canary speech and translation into English</li><li>Local AI cleanup</li></ul></div>
+          </section>
+          <section id="account-offline" class="group" aria-labelledby="offline-title" hidden>
+            <h2 id="offline-title" class="group-title">Without internet</h2>
             <div class="group-list">
-              <p id="account-loading" class="hint">Checking your account…</p>
-              <div id="account-storage-error" role="alert" hidden><p id="account-storage-message" class="hint"></p><button id="storage-sign-out" type="button" class="pill-button">Retry sign out</button></div><div id="account-error" hidden role="alert"><p id="account-error-message"></p></div><p id="account-verification" class="hint" role="status" hidden>Connect to the internet and check Pro access to verify your existing plan. Free dictation remains available.</p><button id="account-retry" type="button" class="pill-button" hidden data-hover="Asks the server for your plan again">Retry account</button>
-              <div id="account-signed-in" class="set-row" hidden><div class="set-copy"><span id="account-email" class="set-label"></span><span id="account-plan" class="plan-badge" data-hover="The plan of the account you are signed in with"></span></div><div class="set-control"><button id="upgrade" type="button" class="primary" hidden data-hover="Opens the Keebye price list in your browser">Upgrade to Pro</button><button id="sign-out" type="button" class="pill-button" data-hover="Dictation pauses until you sign in again">Sign out</button></div></div>
-              <div id="account-signed-out" class="set-row" hidden><p class="hint">Not signed in. Dictation is paused until you sign in.</p><button id="sign-in" type="button" class="primary" data-hover="Opens the sign-in window">Sign in…</button></div>
-              <dl class="plan-features" aria-label="Features and limits">
-                <div><dt id="plan-base">Free</dt><dd>Local dictation. No monthly word or minute quota. <span data-mac-only>Native and all </span>Parakeet models, dictionary, voice snippets and standard cleanup.</dd></div>
-                <div><dt id="plan-extra">Pro adds</dt><dd>Coding tasks with Claude Code or Codex, terminals side by side, Terminal mode, agent voice tools, Canary multilingual speech and local AI polish. Pro access needs an online check at least every 7 days.</dd></div>
-                <div><dt>All plans</dt><dd>5-minute safety cap per recording · 100 snippets · 30-day history. Snippet phrases: 120 characters; expansions: 10,000.</dd></div>
-              </dl>
+              <div id="offline-pro-row" class="set-row" hidden><div class="set-copy"><span class="set-label">Pro features</span><p id="offline-pro" class="hint"></p></div><button id="pro-check" type="button" class="pill-button" data-hover="Asks the server for your plan now">Check now</button></div>
+              <div id="offline-sign-in-row" class="set-row" hidden><div class="set-copy"><span class="set-label">Your sign-in</span><p id="offline-sign-in" class="hint"></p></div></div>
+            </div>
+          </section>
+          <section id="account-leave" class="group" aria-label="Sign out" hidden>
+            <div class="group-list">
+              <div id="sign-out-row" class="set-row" hidden><div class="set-copy"><span id="sign-out-text" class="set-label" role="status">Sign out</span><p class="hint">Dictation stops until you sign in again. Open drafts are cleared and running tasks end. Your dictionary, history and settings stay on this computer.</p></div>
+                <button id="sign-out-ask" type="button" class="pill-button" data-hover="Asks once more before it signs you out">Sign out…</button>
+                <div id="sign-out-answer" class="set-control" hidden><button id="sign-out" type="button" class="pill-button danger" data-hover="Signs you out on this computer">Sign out</button><button id="sign-out-stay" type="button" class="pill-button" data-hover="Keeps you signed in">Stay signed in</button></div></div>
             </div>
           </section>
         </div>

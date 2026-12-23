@@ -66,10 +66,10 @@ test("keycaps sit in the middle of their sentence", () => {
   const css = read("settings.css");
   for (const name of [".key-combo.compact {", "#home-factory-keys { vertical"]) expect(rule(css, name)).toContain("vertical-align: middle");
 });
-test("the messages above the plan in Account look alike", () => {
-  const css = read("settings.css");
-  expect(rule(css, "#account-error p {")).toMatch(/margin: 0;.*color: var\(--muted\)/);
-  expect(rule(css, "#account-storage-error button {")).toMatch(/margin-top: [1-9]/);
+test("the pass in Account keeps its answer readable: paper for a plan that waits, the sky for one that runs", () => {
+  const css = read("account.css");
+  expect(rule(css, '.pass:not([data-tone="sky"]) {')).toMatch(/color: var\(--ink\); background: var\(--card\)/);
+  expect(rule(css.split("@media (forced-colors: active)")[1], ".pass {")).toContain("mask: none");
 });
 test("the reason a snippet was refused stops above the save message", () => {
   const css = read("settings.css");

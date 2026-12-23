@@ -13,6 +13,7 @@ import { historyProblem } from "./history-problem";
 import { FormError, createSnippetEditor } from "./voice-snippets";
 import { createTasks } from "./tasks";
 import { createIntegrations } from "./integrations";
+import { createAccount } from "./account";
 import { wireRefer } from "./refer";
 import { wireSearch } from "./search";
 import { LANGUAGES, speechLanguage } from "./onboarding-data";
@@ -250,6 +251,7 @@ interface AuthState {
 let capabilities: { canary: boolean; localLlm: boolean; cloudStt?: boolean } = { canary: false, localLlm: false };
 const cloudOption = document.querySelector('#stt-engine option[value="cloud"]') as HTMLOptionElement;
 let premiumVerificationRequired = false;
+const account = createAccount(message => flash(message, true), () => void loadAccount());
 let accountGeneration = 0;
 let shownStorageError: string | null = null;
 let accountRevision = -1;
@@ -281,12 +283,8 @@ function renderAccount(auth: AuthState): void {
     ? auth.user?.email || "active" : String(auth.session_revision);
   factory.setAccount(owner);
   tasks.setAccount(owner, (auth.capabilities?.aiFactory ?? isPro(auth)) && !auth.premium_verification_required);
-  document.getElementById("account-loading")!.hidden = true;
-  document.getElementById("account-error")!.hidden = true;
   premiumVerificationRequired = auth.authenticated && auth.premium_verification_required === true;
-  document.getElementById("account-verification")!.hidden = !premiumVerificationRequired;
-  document.getElementById("account-retry")!.hidden = !premiumVerificationRequired;
-  write(document.getElementById("account-retry")!, premiumVerificationRequired ? "Check Pro access online" : "Retry account");
+  account.render(auth, isPro(auth));
   document.getElementById("account-storage-error")!.hidden = !auth.storage_error;
   if (auth.storage_error) {
     console.error("Account storage failed", auth.storage_error);
@@ -296,16 +294,8 @@ function renderAccount(auth: AuthState): void {
   }
   shownStorageError = auth.storage_error ?? null;
 
-  document.getElementById("account-signed-in")!.hidden = !auth.authenticated;
-  document.getElementById("account-signed-out")!.hidden = auth.authenticated;
   capabilities = auth.authenticated ? (auth.capabilities ?? { canary: false, localLlm: false }) : { canary: false, localLlm: false };
   integrations.setCapabilities(auth.authenticated ? auth.capabilities : null, premiumVerificationRequired);
-  document.getElementById("account-email")!.textContent = auth.user?.email ?? "Signed in";
-  document.getElementById("account-plan")!.textContent = auth.plan_label?.trim() || (premiumVerificationRequired ? "Pro, check needed" : auth.entitlement?.status === "pro" ? "Pro" : "Free");
-  const pro = isPro(auth);
-  document.getElementById("upgrade")!.hidden = premiumVerificationRequired || pro;
-  document.getElementById("plan-base")!.textContent = pro ? "Included" : "Free";
-  document.getElementById("plan-extra")!.textContent = pro ? "Your Pro features" : "Pro adds";
   renderPremium();
   void renderPolishModelState();
   void renderEngineModelState();
@@ -335,7 +325,6 @@ function renderPremium(): void {
 }
 async function loadAccount(): Promise<void> {
   const generation = ++accountGeneration;
-  document.getElementById("account-loading")!.hidden = false;
   try {
     const auth = await invoke<AuthState>("auth_get_state");
     if (generation === accountGeneration) {
@@ -344,25 +333,12 @@ async function loadAccount(): Promise<void> {
     }
   } catch (e) {
     if (generation !== accountGeneration) return;
-    document.getElementById("account-loading")!.hidden = true;
-    document.getElementById("account-error")!.hidden = false;
-    document.getElementById("account-retry")!.hidden = false;
-    document.getElementById("account-error-message")!.textContent = `Could not check account: ${uiError(e)}`;
+    account.fail(e);
   }
 }
 function wireAccount(): void {
-  document.getElementById("account-retry")!.addEventListener("click", () => void loadAccount());
-  for (const id of ["sign-out", "storage-sign-out"]) document.getElementById(id)!.addEventListener("click", async () => {
-    const button = document.getElementById(id) as HTMLButtonElement;
-    button.disabled = true;
-    try { await invoke("auth_logout"); await loadAccount(); }
-    catch (e) { flash(`Could not sign out: ${uiError(e)}`, true); }
-    finally { button.disabled = false; }
-  });
-  document.getElementById("sign-in")!.addEventListener("click", () => {
-    void emit("open-login").catch(e => flash(`Could not open sign in: ${uiError(e)}`, true));
-  });
-  for (const id of ["upgrade", "speech-upgrade", "upgrade-plans"]) document.getElementById(id)!.addEventListener("click", openPricing);
+  account.wire();
+  document.getElementById("speech-upgrade")!.addEventListener("click", openPricing);
   void listen<AuthState>("auth-state-changed", event => { ++accountGeneration; renderAccount(event.payload); }).then(loadAccount).catch(e => { flash(`Account updates unavailable: ${uiError(e)}`, true); void loadAccount(); });
 }
 interface UpdateState { status: string; version: string | null; body: string | null; error: string | null }
@@ -1928,6 +1904,7 @@ async function boot(): Promise<void> {
       if (id === "tab-factory") factory.viewOpened();
       if (id === "tab-dictionary") refreshDictionary();
       if (id === "tab-settings") { refreshPermissions?.(); resumeModelProgress(); }
+      if (id === "tab-account") account.opened();
     })],
     ["updates", wireUpdates],
     ["voice", wireVoice],

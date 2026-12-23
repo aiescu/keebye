@@ -245,7 +245,6 @@ export function renderHomeAccount(auth: HomeAuth): void {
     greeting.replaceChildren("Welcome back, ", em);
   } else greeting.replaceChildren("Welcome back");
   const pro = isPro(auth);
-  byId("upgrade-card").hidden = !auth.authenticated || pro;
   // "Pro, check needed" takes the whole line and says Pro itself, so the badge makes room for it.
   byId("sidebar-pro").hidden = !pro || proCheckDue;
   byId("sidebar-plan").hidden = pro && !proCheckDue;

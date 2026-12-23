@@ -263,8 +263,8 @@ test("with history off, Home says today is not counted instead of showing zeros"
 test("signed out, search does not offer the account row that is hidden", async () => {
   replies.auth_get_state = () => ({ authenticated: false, user: null, entitlement: null });
   await boot();
-  expect(el("account-signed-in").hidden).toBe(true);
-  el("dashboard-search").value = "signed in";
+  expect(el("account-leave").hidden).toBe(true);
+  el("dashboard-search").value = "sign out";
   el("dashboard-search").dispatchEvent(new Event("input", { bubbles: true }));
   expect(el("search-results").textContent).toBe("No setting by that name.");
 });
@@ -527,7 +527,7 @@ test("appName turns a bundle id into a short app name", async () => {
 test("Free users see the upgrade card; See plans opens pricing; Pro users see a badge instead", async () => {
   await boot();
   expect(el("upgrade-card").hidden).toBe(false); expect(el("sidebar-pro").hidden).toBe(true);
-  for (const item of ["Coding tasks with Claude Code or Codex", "Terminals side by side", "Terminal mode", "Agent voice tools", "Canary speech and local AI polish"]) expect(el("upgrade-card").textContent).toContain(item);
+  expect(el("upgrade-text").textContent).toBe("Coding agents side by side, spoken commands, 25 languages and translation.");
   el("upgrade-plans").click(); await settle();
   expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
   expect(el("sidebar-plan").textContent).toBe("Free plan");
@@ -611,9 +611,9 @@ test.each(["free", "pro"] as const)("Windows offers the terminal switches for Ke
   expect(el("talk-help-commands").hidden).toBe(false);
   const cats = [...document.querySelectorAll<HTMLButtonElement>(".int-cat")];
   expect(cats.map(cat => cat.textContent!.trim())).toEqual(["Factory", "Terminal mode", "Agent tools", "Developer"]);
-  expect([...document.querySelectorAll("#upgrade-card li")].map(item => item.textContent)).toEqual(["Coding tasks with Claude Code or Codex", "Terminals side by side", "Terminal mode", "Agent voice tools", "Canary speech and local AI polish"]);
-  expect(el("plan-extra").nextElementSibling!.textContent).toMatch(/^Coding tasks with Claude Code or Codex, terminals side by side, Terminal mode, agent voice tools, Canary /);
-  expect(el("plan-base").nextElementSibling!.textContent).toContain("quota. Parakeet models, dictionary");
+  const has = (id: string) => [...el(id).nextElementSibling!.children].map(item => item.textContent);
+  expect(has("plan-extra")).toEqual(["Coding tasks with Claude Code or Codex", "Up to nine terminals side by side", "Terminal mode and voice commands", "Answers to your coding agents by voice", "Canary speech and translation into English", "Local AI cleanup"]);
+  expect(has("plan-base")).toContain("Parakeet speech recognition on this computer");
   el("tab-home").click();
   for (const query of ["project names", "PowerShell"]) {
     findSetting(query);

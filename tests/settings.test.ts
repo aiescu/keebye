@@ -810,15 +810,15 @@ test("gain and polish autosaves preserve queued values", async () => {
   expect(backend.auto_gain).toBe(false); expect(backend.polish_mode).toBe('local_llm');
 });
 test("account failure can be retried and a newer event wins the query", async () => {
-  ipc.invoke.mockRejectedValueOnce('offline'); el('#account-retry').click(); await settle();
-  expect(el('#account-error').hidden).toBe(false);
-  expect(el('#account-error-message').textContent).toContain('offline');
+  ipc.invoke.mockResolvedValueOnce(undefined).mockRejectedValueOnce('offline'); el('#storage-sign-out').click(); await settle();
+  expect(el('#account-note').hidden).toBe(false);
+  expect(el('#account-note').textContent).toContain('offline');
   const reply = deferred(); ipc.invoke.mockReturnValueOnce(reply.promise);
   el('#account-retry').click(); await settle();
   (events['auth-state-changed'] as Function)({payload: {authenticated:false, user:null, entitlement:null}});
   reply.resolve({authenticated:true, user:{email:'old'}, entitlement:{status:'pro'}} as never); await settle();
-  expect(el('#account-signed-in').hidden).toBe(true);
-  expect(el('#account-error').hidden).toBe(true);
+  expect(el('#account-plan').textContent).toBe('Signed out');
+  expect(el('#account-note').hidden).toBe(true);
 });
 test("unrelated model events requery and do not mark the selected model ready", async () => {
   models = []; events['model-download-done'](); await settle();
@@ -868,7 +868,7 @@ test("bridge exceptions are actionable in account, permission and updater failur
   ipc.invoke.mockRejectedValue(failure);
   el('#account-retry').click(); el('#permissions-retry').click(); el('#update-check').click();
   await settle();
-  for (const selector of ['#account-error-message', '#permissions-status', '#update-state']) {
+  for (const selector of ['#account-checked', '#permissions-status', '#update-state']) {
     expect(el(selector).textContent).toContain('Reopen this window');
     expect(el(selector).textContent).not.toMatch(/TypeError|transformCallback/);
   }
@@ -1280,12 +1280,12 @@ test('Vocabulary navigation preserves both unsaved editor drafts', async () => {
   expect(el('#dict-from').value).toBe('heard'); expect(el('#dict-to').value).toBe('written');
   expect(el('#snippet-expansion').value).toBe('draft text'); expect(writes).toHaveLength(0);
 });
-test('Account identifies included Pro features and app-wide snippet limits', () => {
-  const text = el('.plan-features').textContent;
-  expect(text).toContain('Local dictation'); expect(text).toContain('No monthly word or minute quota');
-  expect(text).toContain('Native and all Parakeet'); expect(text).toContain('Your Pro features'); expect(el('#plan-base').textContent).toBe('Included');
-  expect(text).toContain('All plans'); expect(text).toContain('100 snippets');
-  expect(text).toContain('5-minute safety cap per recording'); expect(text).toContain('30-day history');
+test('Account names what every plan has and what Pro adds', () => {
+  const text = el('.plan-has').textContent;
+  for (const fact of ['without a monthly limit', 'Apple Speech and Parakeet', '100 voice snippets', '30 days of history', 'up to 5 minutes per recording']) expect(text).toContain(fact);
+  expect(el('#plan-extra').textContent).toBe('With your Pro');
+  // Cloud speech is not released, so no plan promises it.
+  expect(text).not.toMatch(/cloud/i);
 });
 test('permission rows show granted states, needed actions and query recovery', async () => {
   expect(el('#permission-mic-state').textContent).toBe('Granted'); expect(el('#permission-mic-state').dataset.state).toBe('granted'); expect(el('#permission-mic').hidden).toBe(true);
@@ -1376,22 +1376,20 @@ test('a shortcut warning goes away once that shortcut works, and never clears an
 test('expired Pro verification has an online recovery action without an upgrade prompt', async () => {
   const expired = {authenticated:true, user:null, entitlement:{status:'pro'}, capabilities:{canary:false,localLlm:false}, premium_verification_required:true, premium_valid_until_ms:1};
   (events['auth-state-changed'] as Function)({payload:expired});
-  expect(el('#account-plan').textContent).toBe('Pro, check needed');
+  expect(el('#account-until').textContent).toBe('Check needed');
   expect(el('#sidebar-plan').textContent).toBe('Pro, check needed');
   // The sentence needs the whole line. The badge would stand on its last word.
   expect([el('#sidebar-plan').hidden, el('#sidebar-pro').hidden]).toEqual([false, true]);
-  expect(el('#account-verification').hidden).toBe(false); expect(el('#account-retry').hidden).toBe(false);
-  expect(el('#account-retry').textContent).toBe('Check Pro access online');
+  expect(el('#account-retry').hidden).toBe(false);
+  expect(el('#account-retry').textContent).toBe('Check now');
   expect(el('#upgrade').hidden).toBe(true); expect(el('#speech-upgrade').hidden).toBe(true);
   expect(el('#stt-engine option[value="canary"]').disabled).toBe(true);
-  const prior = ipc.invoke.getMockImplementation()!;
-  ipc.invoke.mockImplementation((cmd,args) => cmd === 'auth_get_state' ? Promise.resolve(expired) : prior(cmd,args));
-  el('#account-retry').click(); await settle(); expect(ipc.invoke).toHaveBeenCalledWith('auth_get_state');
-  expect(el('#account-plan').textContent).toContain('check needed');
+  el('#account-retry').click(); await settle(); expect(ipc.invoke).toHaveBeenCalledWith('account_plan_refresh');
+  expect(el('#account-until').textContent).toBe('Check needed');
   (events['auth-state-changed'] as Function)({payload:{...expired, premium_verification_required:false, capabilities:{canary:true,localLlm:true}}});
   expect(el('#account-plan').textContent).toBe('Pro'); expect(el('#sidebar-plan').textContent).toBe('Pro plan');
   expect([el('#sidebar-plan').hidden, el('#sidebar-pro').hidden]).toEqual([true, false]);
-  expect(el('#account-verification').hidden).toBe(true); expect(el('#account-retry').hidden).toBe(true);
+  expect(el('#account-until').textContent).toBe('Active'); expect(el('#account-retry').hidden).toBe(true);
   expect(el('#stt-engine option[value="canary"]').disabled).toBe(false);
 });
 
