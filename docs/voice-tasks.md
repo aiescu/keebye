@@ -32,7 +32,7 @@ Open the desktop app and put the cursor in the message box of the conversation y
 
 If the app is closed, focus is ambiguous, or the clipboard cannot be replaced safely, look under **Factory → Unsent drafts**. Check the message box first, then retry. If the draft says Keebye cannot put back what you last copied, copy some plain text before you retry. If the text already appeared, discard the extra draft. You can also copy the text yourself. The explicit Copy action replaces your clipboard.
 
-Keebye keeps up to eight unsent drafts in memory for 15 minutes. Turning Factory off, signing out or quitting clears them. Dictation history, clipboard managers and the receiving app have separate retention settings.
+Keebye keeps up to eight unsent drafts in memory for 15 minutes. Turning the second shortcut off, signing out or quitting clears them. Dictation history, clipboard managers and the receiving app have separate retention settings.
 
 ## Start a coding task
 
@@ -60,7 +60,7 @@ Keebye stops waiting and tells you why when:
 - the limit comes back 3 times in a row with nothing done in between, or 12 times when the agent gave no time
 - it has continued the task 20 times
 
-While such a task works, or waits for up to 12 hours, Keebye keeps the computer from going to sleep by itself. Before a longer wait, such as for a weekly limit, it may sleep. Closing the lid or choosing Sleep puts it to sleep at any time. The task goes on after you wake it. Turning Factory off, signing out or quitting Keebye ends the wait. **Quit Keebye** in the menu asks first.
+While such a task works, or waits for up to 12 hours, Keebye keeps the computer from going to sleep by itself. Before a longer wait, such as for a weekly limit, it may sleep. Closing the lid or choosing Sleep puts it to sleep at any time. The task goes on after you wake it. Signing out or quitting Keebye ends the wait. Turning the second shortcut off does not. **Quit Keebye** in the menu asks first.
 
 If the other agent is installed too, **Continue with Codex** or **Continue with Claude Code** drafts the task for it, with a note to look at the current state first. You review and start that draft. Starting it stops the task that waits.
 
@@ -95,6 +95,6 @@ An agent's completion message is not proof of a passing test. Check the activity
 
 - Local speech recognition keeps the audio on the computer. Sending a chat or starting a coding agent may share text, files and project context with the provider. Use only a trusted checkout and CLI. Review what they can access.
 - Keebye starts the CLI in the reviewed project and passes the prompt through standard input. It stops on reported file writes outside the approved scope. CLI permissions and operating system protections still matter.
-- Turning Factory off stops active tasks and clears pending work. The CLI may keep its own logs or sessions.
+- Signing out stops active tasks and clears pending work. Turning the second shortcut off leaves tasks alone. The CLI may keep its own logs or sessions.
 - To work with an agent yourself, or with several side by side, open them in [Keebye's terminals](terminals.md).
 - To dictate into a terminal you already have open, focus it and use the ordinary dictation key. In a Keebye terminal, stay in the same pane until the words appear. See [terminal support](compatibility.md). [Ask by voice](ask-by-voice.md) is a separate, optional tool that lets an agent ask you a question.

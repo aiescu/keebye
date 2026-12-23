@@ -32,7 +32,7 @@ const valid = (draft: Draft) => draft && typeof draft.id === "string" && isDesti
 
 /** An explicit desktop handoff always rechecks the persisted target natively.
  * No global Enter key or transcript-bearing event is needed. */
-export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWork(): boolean }) {
+export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
   let current: Settings | undefined;
   let offNote: HTMLElement | null = null;
   let owner: string | null = null;
@@ -284,10 +284,9 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
 
   // What `typed` has for the chosen app is older than the field.
   const unsent = (): boolean => !!drafts.length || sending || !!prompt().value.trim()
-    || [...typed].some(([to, text]) => to !== mode() && text.trim()) || tasks.hasDraft();
+    || [...typed].some(([to, text]) => to !== mode() && text.trim());
 
-  // Turning off Factory also terminates runs. Require an explicit action
-  // if any pending work or private drafts would be lost.
+  // Turning off the shortcut drops the drafts it made. Tasks and terminals go on.
   function confirmOff(toggle: HTMLInputElement): void {
     toggle.checked = true;
     dismissOffNote();
@@ -299,10 +298,10 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
     note.setAttribute("aria-labelledby", "factory-off-explain");
     const explain = document.createElement("p");
     explain.id = "factory-off-explain";
-    explain.textContent = "Turning off Factory stops active tasks and clears drafts and task history. Existing file edits stay.";
+    explain.textContent = "Turning off this shortcut clears your unsent drafts. Tasks go on.";
     const keep = button("Keep on");
     keep.id = "factory-off-keep";
-    const stop = button("Turn off Factory");
+    const stop = button("Turn it off");
     stop.id = "factory-off-confirm";
     const close = () => {
       if (offNote !== note) return false;
@@ -324,7 +323,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
     for (const id of switches) input(id).addEventListener("change", () => {
       const on = input(id).checked;
       if (input(id).disabled || (on && !isDestination(mode()))) return;
-      if (!on && (unsent() || tasks.hasWork())) {
+      if (!on && unsent()) {
         confirmOff(input(id));
         return;
       }
@@ -358,7 +357,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
     // The terminals take the place of this window. When theirs is closed, the app brings this one back if it holds work.
     // A task that runs does so without it.
     void listen<boolean>("dashboard-content", ({ payload }) => {
-      if (!payload) void invoke("dashboard_unsent", { unsent: unsent() }).catch(() => {});
+      if (!payload) void invoke("dashboard_unsent", { unsent: unsent() || tasks.hasDraft() }).catch(() => {});
     }).catch(() => {});
     void listen("factory-draft-ready", () => void recover(true)).then(() => {
       if (owner) void recover(true);
@@ -387,7 +386,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
     const usable = !refused && next.hotkey !== "Custom" && !conflictingKeys(next);
     for (const id of switches) {
       input(id).checked = on;
-      input(id).dataset.hover = on ? "On. Turning it off stops active tasks and clears drafts." : "Off. Turn it on to use the second shortcut.";
+      input(id).dataset.hover = on ? "On. Turning it off clears unsent drafts. Tasks go on." : "Off. Turn it on to use the second shortcut.";
     }
     write(el("draft-enabled-label"), on ? "On" : "Off");
     for (const r of radios()) r.checked = dest === r.value;

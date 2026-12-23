@@ -373,7 +373,7 @@ test("pointing at a number or a dictation on Home says what it is, with its live
 test("Factory says where the words go, in which order the keys count and what paste does", async () => {
   Object.assign(backend, { factory_target: true, factory_destination: "claude", hotkey: "Fn", factory_modifier: "Option" });
   await boot();
-  expect(el("draft-enabled").dataset.hover).toBe("On. Turning it off stops active tasks and clears drafts.");
+  expect(el("draft-enabled").dataset.hover).toBe("On. Turning it off clears unsent drafts. Tasks go on.");
   expect(el("draft-output").dataset.hover).toBe("Where your words go with this shortcut");
   expect(el("start-shortcut").dataset.hover).toBe("⌥ Option first. The other way round starts a normal dictation.");
   expect(el("desktop-paste").dataset.hover).toBe("Brings Claude forward and pastes this text. It does not press Send.");
@@ -1154,16 +1154,22 @@ test("disabling Factory removes voice recovery and a new sign-in forgets typed d
   expect(el("desktop-prompt").value).toBe("Current login");
 });
 
-test("a running task requires an explicit stop before disabling Factory from either switch", async () => {
+test("a running task has no say when the shortcut is turned off, and an unsent draft asks from either switch", async () => {
   replies.auth_get_state = () => auth("pro", PRO);
   replies.tasks_list = () => [{ id:"job", label:"Fix parser", project:"parser", task:"Add tests",
     state:"running", updated_at:new Date().toISOString(), summary:null, question:null }];
   await boot();
+  el("draft-enabled").click(); await settle();
+  expect(el("factory-off-note")).toBeNull();
+  expect(backend.factory_target).toBe(false);
+  expect(calls("tasks_cancel")).toHaveLength(0);
+  el("draft-enabled").click(); await settle();
+  document.querySelector<HTMLInputElement>('#draft-modes input[value="chatgpt"]')!.click(); await settle();
+  writeDraft("Not sent yet");
   for (const id of ["factory-target", "draft-enabled"]) {
     el(id).click(); await settle();
-    expect(el("factory-off-note").textContent).toMatch(/stop|cancel/i);
+    expect(el("factory-off-note").textContent).toContain("clears your unsent drafts. Tasks go on.");
     expect(el(id).checked).toBe(true);
-    expect(backend.factory_target).toBe(true);
     expect(document.activeElement?.id).toBe("factory-off-keep");
     el("factory-off-keep").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(document.activeElement?.id).toBe(id);

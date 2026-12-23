@@ -702,16 +702,12 @@ test("the dashboard and Integrations share a single Factory choice", async () =>
   expect(el("#factory-target").checked).toBe(false);
   expect(backend.factory_target).toBe(false);
 });
-test("Start offers to turn voice tasks on instead of showing a button that does nothing", async () => {
-  expect(el("#start-workspace").hidden).toBe(true);
-  expect(el("#start-notice").hidden).toBe(false);
-  expect(el("#start-notice-text").textContent).toContain("Turn on Factory");
+test("typing a task does not wait for the second shortcut", async () => {
   const original = ipc.invoke.getMockImplementation()!;
   ipc.invoke.mockImplementation(async (command, args) => command === "tasks_status" ? { available: true, name: "Factory" }
     : command === "tasks_projects" || command === "tasks_list" ? [] : original(command, args));
   el("#start-notice-action").click(); await settle();
-  expect(backend.factory_target).toBe(true);
-  expect(el("#draft-enabled").checked).toBe(true);
+  expect(backend.factory_target).toBe(false);
   expect(el("#start-notice").hidden).toBe(true);
   expect(el("#start-workspace").hidden).toBe(false);
 });

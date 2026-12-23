@@ -251,13 +251,12 @@ export function createTasks(apply: Apply) {
 
   let account: string | null = null;
   let accountGeneration = 0;
+  /** Tasks need Pro and nothing else. The switch for the second shortcut only decides what a key pair does. */
   let granted = false;
-  const turnedOn = (): boolean => !!settings?.factory_target && granted;
-  const drafting = (): boolean => turnedOn() && (settings?.factory_destination ?? "tasks") === "tasks";
 
   async function refreshStatus(showLoading = false): Promise<void> {
     const generation = ++statusGeneration;
-    if (!drafting()) { availability = { kind: "loading" }; renderStart(); return; }
+    if (!granted) { availability = { kind: "loading" }; renderStart(); return; }
     // Keep a working page on screen while re-checking; only a first look or an
     // explicit "Check again" shows the placeholder.
     if (showLoading || availability.kind === "loading") { availability = { kind: "loading" }; renderStart(); }
@@ -295,21 +294,13 @@ export function createTasks(apply: Apply) {
   function renderStart(): void {
     el("start-tasks").hidden = !granted;
     const hasCard = card.phase !== "empty";
-    const off = !turnedOn();
-    const state = hasCard ? "ready" : !settings ? "loading" : off ? "off"
-      : availability.kind === "ok" ? "ready" : availability.kind;
+    const state = hasCard ? "ready" : !settings ? "loading" : availability.kind === "ok" ? "ready" : availability.kind;
     el("start-tasks").dataset.state = state;
     showJobs();
     el("start-loading").hidden = state !== "loading";
     el("start-workspace").hidden = state !== "ready";
-    el("start-notice").hidden = state !== "off" && state !== "down";
-    if (state === "off" && settings) {
-      el("start-notice-text").textContent = "Turn on Factory to create a coding task and review it here.";
-      write(el("start-notice-action"), "Turn on Factory");
-    } else if (state === "down" && availability.kind === "down") {
-      el("start-notice-text").textContent = availability.message;
-      write(el("start-notice-action"), "Check again");
-    }
+    el("start-notice").hidden = state !== "down";
+    if (availability.kind === "down") el("start-notice-text").textContent = availability.message;
   }
 
   // --- The task card --------------------------------------------------------
@@ -469,7 +460,7 @@ export function createTasks(apply: Apply) {
 
     select.disabled = phase === "starting" || !!picking;
     const browse = el<HTMLButtonElement>("task-browse");
-    browse.disabled = phase !== "ready" || !drafting() || !!picking;
+    browse.disabled = phase !== "ready" || !granted || !!picking;
     write(browse, picking ? "Choosing…" : "Browse…");
     const unchosen = phase === "ready" && select.value === "";
     select.dataset.empty = String(unchosen);
@@ -547,7 +538,7 @@ export function createTasks(apply: Apply) {
       text.replaceChildren("Hold ", keys, " and say a task.", tapStopHint(settings));
     } else {
       text.replaceChildren(shortcutFailure(settings) ? "Choose a working dictation shortcut in Settings, or type the task above."
-        : !settings.factory_target ? "Turn on Factory, then use your shortcut to describe the task."
+        : !settings.factory_target ? "Type a task above, or turn on your second shortcut to speak one."
         : "Type a task above. Speaking one needs a preset shortcut.");
     }
     el("talk-help-commands").hidden = !(settings.voice_commands ?? false);
@@ -596,7 +587,7 @@ export function createTasks(apply: Apply) {
   }
 
   async function compose(text: string, preset: EasyTask | null, from: "input" | "card"): Promise<void> {
-    if (!drafting() || picking || card.phase === "starting") return;
+    if (!granted || picking || card.phase === "starting") return;
     const source = text.trim();
     if (!source) {
       say("Say or type what should get done first.", true);
@@ -630,7 +621,7 @@ export function createTasks(apply: Apply) {
   }
 
   async function chooseProject(): Promise<void> {
-    if (picking || !drafting() || card.phase !== "ready" || !card.draft) return;
+    if (picking || !granted || card.phase !== "ready" || !card.draft) return;
     const request = picking = Symbol();
     card.armed = false;
     say("");
@@ -671,7 +662,7 @@ export function createTasks(apply: Apply) {
     const text = el<HTMLTextAreaElement>("task-text").value.trim();
     if (card.phase === "failed") { await compose(text, card.preset, "card"); return; }
     const draft = card.draft;
-    if (!drafting() || picking || card.phase !== "ready" || !draft || noSpecialist(draft)) return;
+    if (!granted || picking || card.phase !== "ready" || !draft || noSpecialist(draft)) return;
     const select = el<HTMLSelectElement>("task-project");
     if (!text) { say("Write the task first.", true); renderCard(); el("task-text").focus(); return; }
     if (!select.value) {
@@ -738,7 +729,7 @@ export function createTasks(apply: Apply) {
 
   /** Draft a task that has ended once more, or hand one at its usage limit to the other agent. */
   async function again(job: Job, switchAgent: boolean): Promise<void> {
-    if (!drafting() || working.has(job.id)) return;
+    if (!granted || working.has(job.id)) return;
     if (card.phase !== "empty") {
       // The draft on the card may hold the person's own words.
       rowErrors.set(job.id, "Start or discard the draft above first.");
@@ -968,7 +959,7 @@ export function createTasks(apply: Apply) {
   const feedShown = (job: Job): boolean => !activityMissing && !feeds.get(job.id)?.failed;
 
   function wantsActivity(job: Job): boolean {
-    if (document.hidden || !turnedOn() || !feedShown(job) || !isOpen(job) || el("panel-factory")?.hidden) return false;
+    if (document.hidden || !granted || !feedShown(job) || !isOpen(job) || el("panel-factory")?.hidden) return false;
     const feed = feeds.get(job.id);
     return live(job) || !feed?.final;
   }
@@ -1158,7 +1149,7 @@ export function createTasks(apply: Apply) {
 
   async function refreshJobs(force = false): Promise<void> {
     const generation = ++jobsGeneration;
-    if (!turnedOn()) { renderJobs(force); return; }
+    if (!granted) { renderJobs(force); return; }
     try {
       const list = await invoke<Job[]>("tasks_list");
       await released();
@@ -1195,7 +1186,7 @@ export function createTasks(apply: Apply) {
   }
 
   async function act(id: string, command: "tasks_respond" | "tasks_cancel", failure: string, args: Record<string, string>): Promise<void> {
-    if (!turnedOn() || working.has(id)) return;
+    if (!granted || working.has(id)) return;
     const epoch = accountGeneration;
     // The pressed control is about to go, so the keyboard waits on the task itself.
     const pressed = document.activeElement as HTMLElement | null;
@@ -1222,7 +1213,7 @@ export function createTasks(apply: Apply) {
 
   /** Everything a row shows, except how long ago that was. */
   const rowKey = (job: Job): string => JSON.stringify([job, job.limit?.resets_at && resetNote(job.limit.resets_at), working.has(job.id), confirming.has(job.id), rowErrors.get(job.id),
-    opened.get(job.id), feeds.has(job.id), feeds.get(job.id)?.failed, activityMissing, drafting()]);
+    opened.get(job.id), feeds.has(job.id), feeds.get(job.id)?.failed, activityMissing, granted]);
   const drawn = new WeakMap<Element, string>();
   const tellTimes = (): void => { for (const time of el("tasks-list").querySelectorAll("time")) write(time, relativeTime(time.dateTime)); };
 
@@ -1330,7 +1321,7 @@ export function createTasks(apply: Apply) {
       go.addEventListener("click", () => void act(job.id, "tasks_respond", "Could not continue the task", {}));
       actions.append(go);
       const other = job.limit!.other_agent;
-      if (other && drafting()) {
+      if (other && granted) {
         const hand = control(make("button", "pill-button", `Continue with ${other}`), "continue-other");
         hand.type = "button"; hand.disabled = busy;
         hand.setAttribute("aria-label", `Continue with ${other}: ${job.task}`);
@@ -1339,7 +1330,7 @@ export function createTasks(apply: Apply) {
         actions.append(hand);
       }
     }
-    if (["done", "failed", "cancelled"].includes(state) && drafting()) {
+    if (["done", "failed", "cancelled"].includes(state) && granted) {
       const repeat = control(make("button", "quiet", "Run again"), "again");
       repeat.type = "button"; repeat.disabled = busy;
       repeat.setAttribute("aria-label", `Run again: ${job.task}`);
@@ -1384,8 +1375,7 @@ export function createTasks(apply: Apply) {
   /** The box with the tasks stays away while it could only repeat what stands above it. */
   function showJobs(): void {
     const state = el("start-tasks").dataset.state;
-    el("factory-jobs").hidden = !granted || state === "off" ||
-      (jobs?.length === 0 && state === "down") || (settings?.factory_destination !== "tasks" && !jobs?.length);
+    el("factory-jobs").hidden = !granted || (jobs?.length === 0 && state === "down") || (settings?.factory_destination !== "tasks" && !jobs?.length);
   }
 
   function renderJobs(force = false): void {
@@ -1393,17 +1383,17 @@ export function createTasks(apply: Apply) {
     const message = el("tasks-message");
     const action = el<HTMLButtonElement>("tasks-message-action");
     showJobs();
-    const waiting = turnedOn() && jobs === null && jobsError === null;
+    const waiting = granted && jobs === null && jobsError === null;
     const needs = (jobs ?? []).filter(job => job.state === "needs_you").length;
     const badge = el("tasks-badge");
-    badge.hidden = needs === 0 || !turnedOn();
+    badge.hidden = needs === 0 || !granted;
     write(badge, String(needs));
     badge.title = needs === 1 ? "1 task needs you" : `${needs} tasks need you`;
     badge.setAttribute("aria-label", badge.title);
-    el("tab-factory").dataset.hover = tasksNow(turnedOn() && jobs || []);
+    el("tab-factory").dataset.hover = tasksNow(granted && jobs || []);
     if (waiting) return; // The placeholder rows from the page stay until the first answer.
 
-    const key = JSON.stringify([turnedOn(), jobs, jobsError, [...confirming], [...working], [...rowErrors], [...opened], activityMissing,
+    const key = JSON.stringify([granted, jobs, jobsError, [...confirming], [...working], [...rowErrors], [...opened], activityMissing,
       jobs?.map(job => job.limit?.resets_at && resetNote(job.limit.resets_at))]);
     if (!force && key === renderedJobs) { tellTimes(); kickActivity(); return; }
     renderedJobs = key;
@@ -1414,7 +1404,7 @@ export function createTasks(apply: Apply) {
       el("tasks-message-text").textContent = text;
       write(action, button); action.dataset.target = target;
     };
-    if (!turnedOn()) { stopPolling(); return; }
+    if (!granted) { stopPolling(); return; }
     if (jobsError !== null) { show(`Could not load your tasks: ${jobsError}`, "Try again", "retry"); return; }
     if (!jobs || jobs.length === 0) { show("No tasks yet. Draft one above and it will show up here.", "Draft a task", "compose"); return; }
 
@@ -1465,7 +1455,7 @@ export function createTasks(apply: Apply) {
   }
 
   async function takeDraft(): Promise<void> {
-    if (!drafting() || waitingDraft) return;
+    if (!granted || waitingDraft) return;
     if (reading) { requested = true; return; }
     const epoch = accountGeneration;
     reading = true;
@@ -1475,14 +1465,14 @@ export function createTasks(apply: Apply) {
         const draft = await invoke<Draft | null>("tasks_pending_draft");
         if (epoch !== accountGeneration || !draft || typeof draft.draft_id !== "string"
             || draft.draft_id === card.draft?.draft_id) return;
-        if (card.phase !== "empty" || !drafting() || el<HTMLTextAreaElement>("task-input").value.trim()) {
+        if (card.phase !== "empty" || !granted || el<HTMLTextAreaElement>("task-input").value.trim()) {
           waitingDraft = draft;
           renderCard();
           return;
         }
         showDraft(draft);
         requested = true;
-      } while (requested && drafting());
+      } while (requested && granted);
     } catch {
       // No details from private tasks belong in the console.
     } finally {
@@ -1576,10 +1566,7 @@ export function createTasks(apply: Apply) {
     });
     el("task-text").addEventListener("input", () => { if (card.armed) { card.armed = false; say(""); renderCard(); } });
 
-    el("start-notice-action").addEventListener("click", () => {
-      if (turnedOn()) { void refreshStatus(true); return; }
-      void apply(next => { next.factory_target = true; });
-    });
+    el("start-notice-action").addEventListener("click", () => void refreshStatus(true));
 
     el("easy-edit").addEventListener("click", () => {
       editorOpen = !editorOpen;
@@ -1603,7 +1590,7 @@ export function createTasks(apply: Apply) {
     });
 
     el("task-next").addEventListener("click", () => {
-      if (!drafting() || card.phase !== "empty" || !waitingDraft) return;
+      if (!granted || card.phase !== "empty" || !waitingDraft) return;
       const next = waitingDraft;
       waitingDraft = null;
       showDraft(next);
@@ -1629,20 +1616,16 @@ export function createTasks(apply: Apply) {
   /** Called on every settings render; `next` is the last known-good settings. */
   function render(next: Settings): void {
     const first = settings === null;
-    const was = turnedOn();
-    const changed = settings?.factory_destination !== next.factory_destination;
-    if (changed) picking = null;
-    if (card.armed && (changed || settings?.task_agent !== next.task_agent || settings?.task_autonomy_cap !== next.task_autonomy_cap)) {
+    if (card.armed && (settings?.task_agent !== next.task_agent || settings?.task_autonomy_cap !== next.task_autonomy_cap)) {
       card.armed = false;
       say("");
     }
     settings = next;
-    if (was && !turnedOn()) clearPrivateState();
     renderShortcut();
     renderProjectOptions();
     renderEasy();
     renderCard();
-    if (changed || first || was !== turnedOn()) { void refreshStatus(); void refreshJobs(true); void takeDraft(); }
+    if (first) { void refreshStatus(); void refreshJobs(true); void takeDraft(); }
   }
 
   function viewOpened(tabId: string): void {
@@ -1653,7 +1636,6 @@ export function createTasks(apply: Apply) {
 
   const hasDraft = (): boolean => !!waitingDraft || card.phase !== "empty"
     || !!el<HTMLTextAreaElement>("task-input").value.trim();
-  const hasWork = (): boolean => hasDraft() || !!jobs?.some(active);
 
-  return { wire, render, renderShortcut, viewOpened, setAccount, hasDraft, hasWork };
+  return { wire, render, renderShortcut, viewOpened, setAccount, hasDraft };
 }

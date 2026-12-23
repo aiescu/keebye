@@ -251,16 +251,14 @@ test("cancelled project selection leaves the draft and access untouched", async 
   expect(calls("tasks_start")).toHaveLength(0);
 });
 
-test.each(["account", "discard", "destination"])("late chosen paths do not cross a change of %s", async change => {
+test.each(["account", "discard"])("late chosen paths do not cross a change of %s", async change => {
   const wait = deferred<typeof picked>();
   replies.tasks_choose_project = () => wait.promise;
   await boot(); await composeFromInput();
   el("task-browse").click(); await settle();
   if (change === "account") tasks.setAccount("another", true);
   if (change === "discard") el("task-discard").click();
-  if (change === "destination") await apply(s => { s.factory_destination = "chatgpt"; });
   wait.resolve(picked); await settle();
-  await apply(s => { s.factory_destination = "tasks"; });
   await composeFromInput();
   expect(el("task-project").value).toBe("p-keebye");
   expect(el("task-browse").disabled).toBe(false);
@@ -631,19 +629,20 @@ test("a new login cannot see stale jobs, draft events, typed tasks or late repli
   expect(el("tasks-list").textContent).not.toContain("Task old");
 });
 
-test("disabling Factory cancels an outstanding compose and clears the project list", async () => {
-  const pending = deferred<Draft>();
-  replies.tasks_compose = () => pending.promise;
-  await boot(); await composeFromInput();
-  await apply(next => { next.factory_target = false; });
-  pending.resolve(draft()); await settle();
-  expect(el("task-project").children).toHaveLength(1);
-  expect(el("task-text").value).toBe("");
-  expect(el("task-input").value).toBe("");
-  expect(el("task-card").dataset.state).toBe("empty");
-  expect(el("start-workspace").hidden).toBe(true);
+test("with the shortcut off a typed task still runs, and the switch leaves a review alone", async () => {
+  await boot({ factory_target: false, factory_destination: "chatgpt" });
+  expect(el("start-workspace").hidden).toBe(false);
+  await composeFromInput();
+  expect(el("task-card").dataset.state).toBe("ready");
   await apply(next => { next.factory_target = true; });
-  expect(el("task-card").dataset.state).toBe("empty");
+  await apply(next => { next.factory_target = false; });
+  expect(el("task-text").value).toBe("Fix the pill staying on Listening after release");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye" }]);
+  replies.tasks_list = () => [job("j9", "running")];
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(row("j9")).not.toBeNull();
+  expect(calls("tasks_cancel")).toHaveLength(0);
 });
 
 test("a task-draft event fills the card and opens Factory", async () => {
@@ -664,20 +663,6 @@ test("a task-draft event fills the card and opens Factory", async () => {
   replies.tasks_pending_draft = () => null;
   events["task-draft-ready"]({ payload: { task: "no id" } }); await settle();
   expect(el("task-card").dataset.state).toBe("empty");
-});
-
-test("Factory offers one activation switch for coding tasks", async () => {
-  const over = {factory_target: false};
-  const sentence = "Turn on Factory to create a coding task";
-  const button = "Turn on Factory";
-  await boot(over);
-  expect(calls("tasks_status")).toHaveLength(0);
-  expect(el("start-workspace").hidden).toBe(true); expect(el("start-notice").hidden).toBe(false);
-  expect(el("start-notice-text").textContent).toContain(sentence);
-  expect(el("start-notice-action").textContent).toBe(button);
-  el("start-notice-action").click(); await settle();
-  expect(settings.factory_target).toBe(true);
-  expect(el("start-workspace").hidden).toBe(false); expect(el("start-notice").hidden).toBe(true);
 });
 
 const everyState = () => [job("a", "needs_you"), job("b", "running"), job("c", "done"), job("d", "failed", { limit }), job("e", "cancelled"), job("f", "queued"), job("g", "running", { limit })];
@@ -757,13 +742,13 @@ test("commands that reject with 'not available', or do not exist, never break th
   expect(document.body.textContent).not.toMatch(/Command tasks_|TypeError/);
 });
 
-test("a late status reply cannot hide the notice after tasks were turned off", async () => {
+test("a late status reply does not bring the workspace back after signing out", async () => {
   const slow = deferred<{ available: boolean; name: string | null }>(); replies.tasks_status = () => slow.promise;
   await boot();
   expect(el("start-loading").hidden).toBe(false);
-  await apply(next => { next.factory_target = false; });
+  tasks.setAccount(null, false);
   slow.resolve({ available: true, name: "Factory" }); await settle();
-  expect(el("start-notice").hidden).toBe(false); expect(el("start-workspace").hidden).toBe(true);
+  expect(el("start-tasks").hidden).toBe(true); expect(el("start-workspace").hidden).toBe(true);
 });
 
 // --- Easy start editing -----------------------------------------------------
@@ -1230,11 +1215,13 @@ test("the placeholder rows stay until the first answer, so nothing jumps", async
   expect(document.querySelectorAll("#tasks-list .skeleton-row")).toHaveLength(0); expect(row("a")).not.toBeNull();
 });
 
-test("with Factory off the list is not requested and its box stays away", async () => {
-  await boot({ factory_target: false }); el("tab-factory").click(); await settle();
-  expect(calls("tasks_list")).toHaveLength(0);
+test("without Pro the list is not requested and its box stays away", async () => {
+  await boot(); tasks.setAccount("free", false); el("tab-factory").click(); await settle();
+  const asked = calls("tasks_list").length;
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(calls("tasks_list")).toHaveLength(asked);
   expect(el("factory-jobs").hidden).toBe(true);
-  await apply(next => { next.factory_target = true; }); await settle();
+  tasks.setAccount("free", true); await settle();
   expect(el("factory-jobs").hidden).toBe(false);
 });
 
@@ -1327,7 +1314,7 @@ test("Start shows the Factory gesture as keys, or says why there is none", async
   expect(el("start-shortcut").hidden).toBe(true);
   expect(el("talk-help-hold-text").textContent).toContain("preset shortcut");
   await apply(next => { next.factory_target = false; });
-  expect(el("talk-help-hold-text").textContent).toContain("Turn on Factory");
+  expect(el("talk-help-hold-text").textContent).toContain("turn on your second shortcut");
 });
 
 test("the card names the agent the setting asks for until a draft names one", async () => {
@@ -1551,7 +1538,7 @@ test("How to talk to Factory shows the gesture keys, and the voice-command words
   expect(el("talk-help-commands").hidden).toBe(false);
   expect(el("talk-help-commands").textContent).toContain("never presses Return");
   await apply(next => { next.factory_target = false; });
-  expect(el("talk-help-hold-text").textContent).toContain("Turn on Factory");
+  expect(el("talk-help-hold-text").textContent).toContain("turn on your second shortcut");
   await apply(next => { next.factory_target = true; next.hotkey = "Custom"; });
   expect(el("talk-help-hold-text").textContent).toContain("needs a preset shortcut");
   await apply(next => { next.hotkey = "RightCmd"; });
