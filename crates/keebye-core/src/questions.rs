@@ -197,8 +197,12 @@ fn asks(words: &[Word], i: usize) -> bool {
     if says(ORDERS) && begins && !words[i].listed {
         return true;
     }
+    // "- Waiting for approval" can be the state of an order.
+    let state = here.starts_with("waiting for approval")
+        && (words[i].listed || i > 0 && words[i - 1].text.ends_with(':'));
     // Users can need approval too, and a queue can be blocked.
-    says(OWN_NEEDS)
+    !state
+        && says(OWN_NEEDS)
         && (matches!(
             before(&["am", "also", "currently", "now", "still", "will", "would"]),
             "" | "i" | "i'll" | "i'd" | "i'm" | "we" | "we're"
@@ -496,6 +500,8 @@ mod tests {
             "The empty menu now says Pick one.",
             "How it works:\n\n1. Pick one file.\n2. Rename it.",
             "Orders waiting for approval now show a badge.",
+            "An order now has one of three states:\n\n- New\n- Waiting for approval\n- Paid",
+            "All tests pass. PR 45: waiting for approval from the team.",
             "With your go-ahead I dropped the old table. All tests pass.",
         ] {
             assert!(!asks_for_input(text), "{text}");
