@@ -73,6 +73,35 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+## ONNX Runtime
+
+The speech models run on
+[ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.24.2, which is part
+of the app.
+
+- License: [MIT](https://github.com/microsoft/onnxruntime/blob/v1.24.2/LICENSE),
+  the terms printed for xterm.js above
+- Copyright (c) Microsoft Corporation
+- On Windows it uses DirectML. If the build provides `DirectML.dll`, the
+  installers place it beside `keebye.exe`. Microsoft publishes that file as a
+  [redistributable package](https://www.nuget.org/packages/Microsoft.AI.DirectML/).
+
+## Speech and language models
+
+The app does not contain these models. It downloads the ones you choose from
+Hugging Face and does not change them.
+
+- **Parakeet:** [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
+  by NVIDIA, [converted to ONNX](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)
+  by istupakov. Both under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode.en).
+- **Canary:** [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2)
+  by NVIDIA, [converted to ONNX](https://huggingface.co/istupakov/canary-1b-v2-onnx)
+  by istupakov. Both under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode.en).
+- **Local AI polish:** [Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B),
+  Copyright 2024 Alibaba Cloud, under the
+  [Apache License 2.0](https://huggingface.co/Qwen/Qwen3-1.7B/blob/main/LICENSE),
+  [reduced in size](https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF) by bartowski.
+
 ## Microsoft Visual C++ runtime
 
 - Used in: the Windows installers, which place `msvcp140.dll`,
