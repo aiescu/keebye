@@ -132,6 +132,24 @@ test("the page draws nothing until its window is on the screen, and only then it
   still();
 });
 
+test("the window comes only when the styles are there, but does not wait long for them", async () => {
+  app.answers.terminals_entrance = { from: FROM, nova: true };
+  let there = () => {};
+  const { enter } = await load();
+  void enter(new Promise<void>(done => { there = done; }));
+  await settle(200);
+  expect(app.called).toEqual(["terminals_entrance"]);
+  there();
+  await settle(1000);
+  expect(app.called).toEqual(["terminals_entrance", "supernova", "terminals_show", "terminals_settled"]);
+  still();
+  app.called.length = 0;
+  void enter(new Promise(() => {}));
+  await settle(2000);
+  expect(app.called.at(-1)).toBe("terminals_settled");
+  still();
+});
+
 test("whatever fails or never answers, the page can be seen in the end", async () => {
   // The app cannot show the window. Its timer does.
   app.answers.terminals_show = new Error("no window");

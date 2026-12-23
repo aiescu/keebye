@@ -26,6 +26,8 @@ const GO = { duration: 100, easing: "ease-out" };
 const DASHBOARD = { duration: 180, easing: "ease-out" };
 /** The window goes well before this once its page has closed down. */
 const GONE = 2000;
+/** The styles are there long before this. The app shows the window by itself after three seconds. */
+const STYLES = 500;
 /** The app shows a window again before this, whatever happened. */
 const AWAY = 8000;
 
@@ -98,13 +100,16 @@ function rest(): void {
   delete document.body.dataset.unseen;
 }
 
-/** The terminals page comes in. Called once, when it starts. */
-export async function enter(): Promise<void> {
+/** The terminals page comes in. Called once, when it starts. `styled` settles when its styles are there. */
+export async function enter(styled?: Promise<unknown>): Promise<void> {
   const mine = ++run;
   const entrance = await invoke<{ from: Rect; nova: boolean } | null>("terminals_entrance").catch(() => null);
   if (mine !== run) return;
   // Without one the window is on the screen, or the app shows it by itself.
   if (!entrance) return rest();
+  // Without its styles the first picture would be plain text, and the star would not find its size.
+  await Promise.race([styled, wait(STYLES)]);
+  if (mine !== run) return;
   const moves = prefersMotion();
   if (moves) show(edge => clip(entrance.from, edge), true);
   // The first star holds the page up for a moment, so it is made while the

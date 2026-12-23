@@ -1039,6 +1039,17 @@ test("Cmd+[ goes back too, and Ctrl+Shift+B on Windows, where the usual keys bel
   expect(calls("terminals_leave")).toHaveLength(2);
 });
 
+test("the window does not show the page before its styles are there", async () => {
+  app.entrance = { from: { left: 140, top: 30, width: 1000, height: 740 }, nova: false };
+  vi.spyOn(document, "readyState", "get").mockReturnValue("interactive");
+  await start();
+  expect(calls("terminals_entrance")).toHaveLength(1);
+  expect(calls("terminals_show")).toHaveLength(0);
+  window.dispatchEvent(new Event("load"));
+  await settle(50);
+  expect(calls("terminals_show")).toHaveLength(1);
+});
+
 test("the page opens from the dashboard while it reads its terminals", async () => {
   app.entrance = { from: { left: 140, top: 30, width: 1000, height: 740 }, nova: true };
   app.add();

@@ -599,7 +599,7 @@ async function start(): Promise<void> {
   void askToQuit();
   // The page before this one may have closed with the keyboard in a terminal.
   tellFocus(null);
-  void enter();
+  void enter(styled);
   await Promise.all([refreshList(), loadOffer()]);
   // Someone who closed the window with a key was not told that the terminals go on.
   if (panes.some(pane => pane.terminal?.running) && !recall(TOLD)) {
