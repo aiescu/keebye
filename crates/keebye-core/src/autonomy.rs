@@ -2422,6 +2422,7 @@ mod tests {
         "What do you want to do?\n❯ 1. Stop and wait for limit to reset\n  2. Upgrade your plan";
 
     /// An agent's terminal, watched once a second.
+    #[derive(Clone)]
     struct Terminal {
         autonomy: Autonomy,
         now: i64,
@@ -2522,6 +2523,16 @@ mod tests {
                 }
             }
             panic!("nothing was sent in a day:\n{}", self.screen());
+        }
+
+        /// The terminal one second before the next act.
+        fn clone_at_next_act(&mut self) -> Self {
+            loop {
+                let before = self.clone();
+                if self.wait(1) != Act::Nothing {
+                    return before;
+                }
+            }
         }
 
         fn print(&mut self, line: &str) {
@@ -2993,6 +3004,71 @@ mod tests {
         terminal.pass(9);
         ask(&mut terminal, HOUR);
         assert_eq!(terminal.next_act().1, say("Check it again."));
+    }
+
+    /// Between the limit and its reset something happens that is the person's.
+    fn at_the_limit() -> Terminal {
+        let mut terminal = Terminal::new(Plan {
+            keep_going: true,
+            ..repeating(3)
+        });
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(60);
+        let until = Some(at_three());
+        assert_eq!(terminal.autonomy.phase(), &Phase::Waiting { until });
+        terminal
+    }
+
+    #[test]
+    fn a_question_or_a_consent_prompt_after_a_limit_is_never_answered() {
+        for screen in QUESTION_SCREENS {
+            let mut terminal = at_the_limit();
+            terminal.quiet_ms = 0;
+            terminal.menu = Some(screen);
+            // Through the reset and the next one.
+            terminal.pass(2 * DAY);
+            assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou, "{screen}");
+            assert_eq!(terminal.autonomy.attempts(), 0, "{screen}");
+        }
+        // It opens in the very moment Keebye would go on.
+        let mut terminal = at_the_limit();
+        let due = terminal.clone_at_next_act();
+        for screen in QUESTION_SCREENS {
+            let mut terminal = due.clone();
+            terminal.menu = Some(screen);
+            terminal.pass(DAY);
+            assert_eq!(terminal.autonomy.attempts(), 0, "{screen}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_sent_after_a_program_that_ended_at_its_limit() {
+        let mut terminal = at_the_limit();
+        terminal.autonomy.closed();
+        terminal.pass(2 * DAY);
+        let reason = Stop::AgentClosed;
+        assert_eq!(terminal.autonomy.phase(), &stopped(reason));
+        assert_eq!(terminal.autonomy.attempts(), 0);
+    }
+
+    #[test]
+    fn a_stop_at_the_limit_lasts_until_the_person_goes_on() {
+        // Autonomous mode is switched off.
+        let mut terminal = at_the_limit();
+        terminal.autonomy.set_plan(Plan::default());
+        terminal.pass(2 * DAY);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Off);
+        assert_eq!(terminal.autonomy.attempts(), 0);
+
+        // The agent went on, and the person stops it with Escape.
+        let mut terminal = at_the_limit();
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        terminal.work(CONTINUE, 60);
+        terminal.print("  ⎿  Interrupted · What should Claude do instead?\n");
+        terminal.pass(2 * DAY);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+        assert_eq!(terminal.autonomy.attempts(), 1);
     }
 
     #[test]
