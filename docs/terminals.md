@@ -6,11 +6,13 @@ Open it with **Open terminals** in **Factory**, from the sidebar or from the tra
 
 ## Open a terminal
 
+With nothing open, one click on Claude Code, Codex or a shell starts it in the project folder shown there. For every other choice:
+
 1. Choose **New terminal**, then the agent and the project folder.
 2. Choose the access. **Asks first** makes the agent ask before it changes a file or runs a command, also when your own settings for that agent say otherwise. **Works on its own** lets it continue without asking, inside the agent's own safety rules. Keebye has no switch that turns those rules off.
 3. Add a first prompt if you like, and open it.
 
-Click a terminal and dictate with your ordinary key: the words go into that terminal. You press Enter yourself, or say so when **Voice commands** are on. To give several agents the same prompt, choose **Send to several** and pick who receives it.
+Click a terminal and dictate with your ordinary key: the words go into that terminal. The line at the top says which key to hold and where your words go, or why you cannot dictate right now. You press Enter yourself, or say so when **Voice commands** are on. To give several agents the same prompt, choose **Send to several** and pick who receives it.
 
 ## Autonomous mode
 
