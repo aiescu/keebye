@@ -7,6 +7,7 @@ const app = vi.hoisted(() => ({
   called: [] as string[],
   answers: {} as Record<string, unknown>,
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
+  burst: { ended: 0, playing: 0, breaks: false, done: () => {} },
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (command: string) => {
@@ -17,6 +18,15 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, fn: never) => { app.listeners.set(name, fn); return () => {}; } }));
+vi.mock("../src/supernova", () => ({
+  supernova: (host: Element) => {
+    expect(host).toBe(shell());
+    app.called.push("supernova");
+    app.burst.playing++;
+    if (app.burst.breaks) throw new Error("no graphics");
+    return { done: new Promise<void>(done => { app.burst.done = done; }), end: () => { app.burst.ended++; app.burst.done(); } };
+  },
+}));
 
 interface Moved { node: Element; frames: Keyframe[]; options: KeyframeAnimationOptions; cancelled: boolean }
 let moved: Moved[];
@@ -44,6 +54,7 @@ beforeEach(() => {
   app.called.length = 0;
   app.answers = { terminals_entrance: { from: FROM, nova: false }, terminals_leave: { to: FROM }, dashboard_ready: false };
   app.listeners.clear();
+  Object.assign(app.burst, { ended: 0, playing: 0, breaks: false });
   moved = [];
   motion = true;
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: motion && query.includes("no-preference"), addEventListener() {} }));
@@ -76,6 +87,44 @@ test("the terminals open from the place of the dashboard", async () => {
   await entered;
   expect(app.called).toEqual(["terminals_entrance", "terminals_show", "terminals_settled"]);
   still();
+  expect(app.burst.playing).toBe(0);
+});
+
+test("the first time a star bursts over it: made before the window is shown, and the page opens in its time", async () => {
+  app.answers.terminals_entrance = { from: FROM, nova: true };
+  // A window that takes long to come: the star waits for its first frame, and so does the page.
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => frames.push(fn));
+  let shown = () => {};
+  app.answers.terminals_show = () => new Promise<void>(done => { shown = done; });
+  const { enter } = await load();
+  void enter();
+  await settle(900);
+  expect(app.called).toEqual(["terminals_entrance", "supernova", "terminals_show"]);
+  expect(moved).toHaveLength(0);
+  shown();
+  await settle(10);
+  for (const frame of frames.splice(0)) frame(0);
+  await settle();
+  const time = (node: string) => moved.filter(each => each.node.matches(node)).map(({ options }) => [options.delay, Number(options.delay) + Number(options.duration)])[0];
+  expect(time(".dashboard-shell")).toEqual([60, 480]);
+  // All of the content is there when the star has burst.
+  expect(time(".stage-cover")).toEqual([220, 420]);
+  await settle(700);
+  // The window does not wait for the end of the star.
+  expect(app.called.at(-1)).toBe("terminals_settled");
+  expect(app.burst.ended).toBe(0);
+  still();
+});
+
+test("without its star the page opens all the same", async () => {
+  app.answers.terminals_entrance = { from: FROM, nova: true };
+  app.burst.breaks = true;
+  const { enter } = await load();
+  void enter();
+  await settle(1000);
+  expect(app.called.at(-1)).toBe("terminals_settled");
+  still();
 });
 
 test("a window that was opened in another way is simply there", async () => {
@@ -91,6 +140,7 @@ test("a window that was opened in another way is simply there", async () => {
 
 test("with reduced motion the windows only change places", async () => {
   motion = false;
+  app.answers.terminals_entrance = { from: FROM, nova: true };
   app.answers.terminals_show = () => still();
   const { enter, leave } = await load();
   void enter();
@@ -100,6 +150,7 @@ test("with reduced motion the windows only change places", async () => {
   await settle(300);
   expect(app.called.slice(3)).toEqual(["terminals_leave", "terminals_left"]);
   expect(moved).toHaveLength(0);
+  expect(app.burst.playing).toBe(0);
   still();
 });
 
@@ -130,6 +181,7 @@ test("a second press while it closes does nothing", async () => {
 });
 
 test("back during the entrance turns around from where it is", async () => {
+  app.answers.terminals_entrance = { from: FROM, nova: true };
   const { enter, leave } = await load();
   void enter();
   await settle(200);
@@ -137,9 +189,10 @@ test("back during the entrance turns around from where it is", async () => {
   vi.stubGlobal("getComputedStyle", (node: Element) => node === shell() ? { clipPath: "inset(10px 50px 10px 50px round 16px)", opacity: "1" } : read(node));
   void leave();
   await settle(600);
+  expect(app.burst.ended).toBe(1);
   expect(clips().at(-1)).toEqual(["inset(10px 50px 10px 50px round 16px)", "inset(30px 140px 30px 140px round 16px)"]);
   // The entrance that was interrupted says nothing more.
-  expect(app.called).toEqual(["terminals_entrance", "terminals_show", "terminals_leave", "terminals_left"]);
+  expect(app.called).toEqual(["terminals_entrance", "supernova", "terminals_show", "terminals_leave", "terminals_left"]);
 });
 
 test("a refused way back leaves the entrance alone", async () => {
@@ -161,19 +214,21 @@ test("a way back that fails says so and keeps the page", async () => {
 });
 
 test("the question whether to quit ends every movement at once", async () => {
+  app.answers.terminals_entrance = { from: FROM, nova: true };
   const { enter, leave, stay } = await load();
   void enter();
   await settle(100);
   stay();
   still();
+  expect(app.burst.ended).toBe(1);
   await settle(1000);
-  expect(app.called).toEqual(["terminals_entrance", "terminals_show"]);
+  expect(app.called).toEqual(["terminals_entrance", "supernova", "terminals_show"]);
   void leave();
   await settle(100);
   stay();
   still();
   await settle(5000);
-  expect(app.called).toEqual(["terminals_entrance", "terminals_show", "terminals_leave"]);
+  expect(app.called).toEqual(["terminals_entrance", "supernova", "terminals_show", "terminals_leave"]);
   // Asked before the answer to the arrow has arrived.
   void leave();
   stay();

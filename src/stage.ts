@@ -9,10 +9,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { prefersMotion } from "./motion";
+import { supernova } from "./supernova";
 
 interface Rect { left: number; top: number; width: number; height: number }
 
 const EASE = "cubic-bezier(.3, 0, .1, 1)";
+// The star of supernova.ts begins with the first frame and bursts after a third
+// of a second. The frame arrives just then, and all of the content is there.
 const OPEN = { duration: 420, delay: 60, easing: EASE };
 const CLOSE = { duration: 340, delay: 60, easing: EASE };
 /** The content over the plain ground. */
@@ -43,6 +46,7 @@ const whole = (edge = 0) => clip({ left: 0, top: 0, width: window.innerWidth, he
 /** Counts the movements. One that was interrupted does nothing more. */
 let run = 0;
 let playing: Animation[] = [];
+let burst: { end(): void } | null = null;
 
 /** The plain ground over the content, with the frame of the dashboard. */
 function cover(): { frame: HTMLElement; ground: HTMLElement } {
@@ -94,11 +98,16 @@ function rest(): void {
 /** The terminals page comes in. Called once, when it starts. */
 export async function enter(): Promise<void> {
   const mine = ++run;
-  const entrance = await invoke<{ from: Rect } | null>("terminals_entrance").catch(() => null);
+  const entrance = await invoke<{ from: Rect; nova: boolean } | null>("terminals_entrance").catch(() => null);
   // Without one the window is on the screen, or the app shows it by itself.
   if (!entrance || mine !== run) return;
   const moves = prefersMotion();
   if (moves) show(edge => clip(entrance.from, edge), true);
+  // The first star holds the page up for a moment, so it is made while the
+  // dashboard still stands there. Its time begins with the next frame.
+  if (moves && entrance.nova) {
+    try { burst = supernova(shell()); } catch { /* The page opens without it. */ }
+  }
   const first = frame();
   await invoke("terminals_show").catch(() => {});
   await (moves ? Promise.race([first, wait(250)]) : painted(first));
@@ -118,6 +127,7 @@ export async function leave(): Promise<void> {
   // Not now, or the question whether to quit came first.
   if (!exit || before !== run) return;
   const mine = ++run;
+  burst?.end();
   if (prefersMotion()) {
     if (!shell().style.clipPath) show(whole, false);
     await move(edge => clip(exit.to, edge), true, CLOSE, GO);
@@ -131,6 +141,7 @@ export async function leave(): Promise<void> {
 /** The whole page, at once: there is something to answer. */
 export function stay(): void {
   run++;
+  burst?.end();
   rest();
 }
 
