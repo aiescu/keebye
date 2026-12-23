@@ -138,8 +138,6 @@ struct Wait {
     since: i64,
     /// Escape was pressed to close the menu of the limit.
     escaped: bool,
-    /// The person sent something since then.
-    sent: bool,
     /// The person does not want to wait any longer.
     now: bool,
 }
@@ -394,9 +392,6 @@ impl Autonomy {
             self.start_turn();
             self.asked = None;
             self.forget_limits();
-            if let Some(wait) = &mut self.wait {
-                wait.sent = true;
-            }
         }
     }
 
@@ -442,8 +437,9 @@ impl Autonomy {
                     return self.stop_at(limit, Stop::TooManyLimits);
                 }
             }
-            // What the person sent stands below the limit now.
-            _ => self.wait = self.wait.take().filter(|wait| !wait.sent),
+            // Something like the answer to `/usage` may stand below the limit
+            // now. Only work ends the wait.
+            _ => {}
         }
         self.phase = self.phase_at_rest();
         if self.wait.is_some() {
@@ -488,7 +484,6 @@ impl Autonomy {
             }
             wait.automatic = limit.automatic;
             wait.place.clone_from(&limit.place);
-            wait.sent = false;
             return true;
         }
         self.limits = if self.progress { 1 } else { self.limits + 1 };
@@ -508,7 +503,6 @@ impl Autonomy {
             automatic: limit.automatic,
             since: self.time,
             escaped: false,
-            sent: false,
             now: false,
         });
         true
@@ -2016,6 +2010,16 @@ mod tests {
         fn limit(&mut self, text: &str) {
             self.print(&format!("  ⎿  {text}\n"));
         }
+
+        /// The person sends something like `/model` that starts no work.
+        fn command(&mut self) {
+            self.drafting = true;
+            self.pass(5);
+            self.drafting = false;
+            self.sent = true;
+            self.print("❯ /model\n  ⎿  Set model to Opus\n");
+            self.pass(1);
+        }
     }
 
     fn say(text: &str) -> Act {
@@ -2136,6 +2140,20 @@ mod tests {
         terminal.drafting = false;
         assert_eq!(terminal.next_act().1, say(CONTINUE));
         assert_eq!(terminal.now, at_three() + 60);
+    }
+
+    #[test]
+    fn a_command_at_the_limit_does_not_end_the_wait() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.pass(60);
+        terminal.command();
+        terminal.pass(60);
+        let until = Some(at_three());
+        assert_eq!(terminal.autonomy.phase(), &Phase::Waiting { until });
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        assert!(terminal.now >= at_three());
     }
 
     #[test]
