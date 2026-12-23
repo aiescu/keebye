@@ -1,15 +1,24 @@
-//! The crew of the Factory: who can be started, and what the person has changed
-//! about them.
+//! The crew and the runs of the Factory: who can be started, which runs were
+//! open when Keebye closed, and how each of them goes on.
+//!
+//! A run is a terminal with an agent in it. What is kept of one says who, where
+//! and how far, never what the terminal showed. It belongs to the account that
+//! opened it, and nothing here starts without a press of the person.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use keebye_core::autonomy::Agent;
-use keebye_core::crew::{self, CrewId, Member, CREW};
+use keebye_core::crew::{self, Access, CrewId, Member, CREW};
+use keebye_core::run_limits::Limits;
+use keebye_core::run_record::{Entry, Here, Next, Record, State};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::db::{Db, OwnCrew};
+use crate::local_agents::picker;
 
+const SIGNED_OUT: &str = "Sign in to see your runs.";
 const NEED_ACCOUNT: &str = "Sign in to change your crew.";
 const NO_STORE: &str = "Keebye cannot open its saved data right now. Try again in a moment.";
 const LONG_NAME: &str = "This name is too long. Use up to 40 characters.";
@@ -50,6 +59,62 @@ impl CrewMember {
     }
 }
 
+/// A run that was open when Keebye closed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRun {
+    pub id: String,
+    pub crew: Option<CrewId>,
+    /// Of the crew member, the person's own name first.
+    pub name: Option<String>,
+    pub agent: Agent,
+    pub access: Access,
+    pub project: String,
+    pub project_name: String,
+    /// When Keebye last looked.
+    pub state: State,
+    /// Both in Unix milliseconds.
+    pub opened_at: i64,
+    pub last_at: i64,
+    pub prompt: Option<String>,
+    pub limits: Option<Limits>,
+    pub log: Vec<Entry>,
+    /// What "Continue" does: "resume", "fresh" or "blocked".
+    pub next: &'static str,
+    /// Says why it is not the same conversation, or why nothing can open.
+    pub why: Option<String>,
+    /// "Continue" also tells the agent to go on.
+    pub goes_on: bool,
+}
+
+impl OpenRun {
+    fn new(record: Record, name: Option<String>, here: Here) -> Self {
+        let (next, why) = match record.next(here) {
+            Next::Resume(_) => ("resume", None),
+            Next::Fresh(why) => ("fresh", Some(why)),
+            Next::Blocked(why) => ("blocked", Some(why)),
+        };
+        Self {
+            goes_on: next == "resume" && record.goes_on(),
+            id: record.id,
+            crew: record.crew,
+            name,
+            agent: record.agent,
+            access: record.access,
+            project: record.project,
+            project_name: record.project_name,
+            state: record.state,
+            opened_at: record.opened_at,
+            last_at: record.last_at,
+            prompt: record.prompt,
+            limits: record.limits,
+            log: record.journal,
+            next,
+            why,
+        }
+    }
+}
+
 /// The account that is signed in.
 pub(crate) fn account(app: &AppHandle) -> Option<String> {
     app.try_state::<crate::auth::AuthState>()?.account_key()
@@ -65,6 +130,16 @@ fn own(app: &AppHandle, id: CrewId) -> OwnCrew {
     let found = account(app).zip(db(app));
     let own = found.and_then(|(account, db)| db.own_crew(&account, id).ok());
     own.unwrap_or_default()
+}
+
+/// What to call a crew member.
+pub(crate) fn name(app: &AppHandle, id: CrewId) -> String {
+    let own = own(app, id).name;
+    if own.is_empty() {
+        crew::member(id).name.into()
+    } else {
+        own
+    }
 }
 
 /// The person's words as they are kept, or what is wrong with them.
@@ -86,6 +161,34 @@ fn own_words(name: &str, note: &str, original: &str) -> Result<OwnCrew, String> 
         name: if name == original { "" } else { name }.into(),
         note: note.into(),
     })
+}
+
+/// What is there on this computer for a run.
+pub(crate) fn here(record: &Record) -> Here {
+    use crate::local_agents::{program, Agent as Tool};
+    let tool = match record.agent {
+        Agent::Claude => Some(Tool::Claude),
+        Agent::Codex => Some(Tool::Codex),
+        Agent::Shell => None,
+    };
+    Here {
+        folder: picker::reopen(Path::new(&record.project)).is_ok(),
+        program: tool.and_then(program).is_some(),
+    }
+}
+
+/// The runs of the signed-in account.
+pub(crate) fn runs(app: &AppHandle) -> Result<(String, Arc<Db>, Vec<Record>), String> {
+    let account = account(app).ok_or(SIGNED_OUT)?;
+    let db = db(app).ok_or(NO_STORE)?;
+    let runs = db.runs(&account).map_err(|_| NO_STORE)?;
+    Ok((account, db, runs))
+}
+
+/// The runs that are not open as a terminal.
+fn closed(runs: Vec<Record>, open: &[String]) -> Vec<Record> {
+    let closed = |run: &Record| !open.contains(&run.id);
+    runs.into_iter().filter(closed).collect()
 }
 
 #[tauri::command]
@@ -112,9 +215,55 @@ pub async fn crew_save(
     Ok(CrewMember::new(member, own))
 }
 
+#[tauri::command]
+pub async fn runs_open(app: AppHandle, webview: tauri::Webview) -> Result<Vec<OpenRun>, String> {
+    crate::factory_terminals::admit(&webview)?;
+    let (_, _, runs) = runs(&app)?;
+    let look = move || {
+        let runs = closed(runs, &crate::factory_terminals::open_ids());
+        let view = |run: Record| {
+            let name = run.crew.map(|id| name(&app, id));
+            let here = here(&run);
+            OpenRun::new(run, name, here)
+        };
+        runs.into_iter().map(view).collect()
+    };
+    // Git looks at every folder.
+    tauri::async_runtime::spawn_blocking(look)
+        .await
+        .map_err(|_| NO_STORE.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keebye_core::autonomy::Plan;
+
+    pub(super) fn record(id: &str) -> Record {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        Record {
+            id: id.into(),
+            crew: None,
+            agent: Agent::Claude,
+            access: Access::Ask,
+            project: "/code/site".into(),
+            project_name: "site".into(),
+            conversation: Some("019fe8f3-e859-7f6d-90fd-b72a079d5050".into()),
+            began: true,
+            prompt: None,
+            plan: Plan::default(),
+            limits: None,
+            used: 0,
+            sent: 0,
+            state: State::Working,
+            journal: Vec::new(),
+            opened_at: now,
+            last_at: now,
+        }
+    }
 
     #[test]
     fn the_page_sees_a_member_with_the_persons_words() {
@@ -143,5 +292,47 @@ mod tests {
         assert!(own_words(&long(40), &long(2000), "Reader").is_ok());
         assert_eq!(own_words(&long(41), "", "Reader"), Err(LONG_NAME.into()));
         assert_eq!(own_words("", &long(2001), "Reader"), Err(LONG_NOTE.into()));
+    }
+
+    #[test]
+    fn an_open_run_says_what_continue_will_do() {
+        let ready = Here {
+            folder: true,
+            program: true,
+        };
+        let run = OpenRun::new(record("a"), None, ready);
+        assert_eq!((run.next, run.why, run.goes_on), ("resume", None, true));
+        // A new conversation has nothing to go on with.
+        let unknown = Record {
+            conversation: None,
+            ..record("a")
+        };
+        let run = OpenRun::new(unknown, Some("Owl".into()), ready);
+        assert_eq!((run.next, run.goes_on), ("fresh", false));
+        assert!(run.why.is_some());
+        let gone = Here {
+            folder: false,
+            ..ready
+        };
+        let run = OpenRun::new(record("a"), None, gone);
+        assert_eq!((run.next, run.goes_on), ("blocked", false));
+        let json = serde_json::to_value(&run).unwrap();
+        for field in ["projectName", "openedAt", "lastAt", "goesOn", "log"] {
+            assert!(json.get(field).is_some(), "{field}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_moved_is_noticed() {
+        let mut run = record("a");
+        run.project = "/nowhere/at/all".into();
+        assert!(!here(&run).folder);
+    }
+
+    #[test]
+    fn a_run_that_is_open_is_not_listed() {
+        let runs = closed(vec![record("shown"), record("open")], &["open".into()]);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, "shown");
     }
 }

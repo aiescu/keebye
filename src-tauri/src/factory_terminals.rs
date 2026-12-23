@@ -832,6 +832,13 @@ pub(crate) fn hides_input(id: &str) -> bool {
     terminal.is_some_and(|live| live.hides_input())
 }
 
+/// The terminals that are open, also those whose program has ended.
+pub(crate) fn open_ids() -> Vec<String> {
+    let all = TERMINALS.get().map(|terminals| terminals.all());
+    let ids = all.into_iter().flatten().map(|live| live.id.clone());
+    ids.collect()
+}
+
 pub(crate) fn any_running() -> bool {
     let all = TERMINALS.get().map(|terminals| terminals.all());
     all.is_some_and(|all| all.iter().any(|live| live.running()))

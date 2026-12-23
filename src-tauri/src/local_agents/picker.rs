@@ -258,6 +258,12 @@ pub(super) fn folder_in(
     Ok(folder)
 }
 
+/// The folder of a run that was open when Keebye was closed. The path has to
+/// come from Keebye's own record: the list forgets what was chosen by hand.
+pub(crate) fn reopen(path: &Path) -> Result<Folder, String> {
+    validate(path).map(|Picked(repo)| Folder(repo))
+}
+
 /// The draft stores immutable identities, not a path looked up again at
 /// start. An explicit choice must still match its original snapshot.
 pub(super) fn snapshots(scope: Scope, projects: &[Project]) -> Vec<Checkout> {
