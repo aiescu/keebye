@@ -3,7 +3,7 @@
 //! One small card speaks for all terminals and tasks together. What needs the
 //! person comes before what is ready, and several of a kind share the card.
 //! The card names who and which project. What an agent wrote stays off it
-//! altogether.
+//! unless the person allowed its questions there.
 //!
 //! Dictation and a question by voice come first: while Keebye records or
 //! writes, no card stands there, and what happened meanwhile is shown after.
@@ -68,6 +68,8 @@ pub struct Card {
     pub runs: Vec<Named>,
     /// How many there are besides `runs`.
     pub more: usize,
+    /// The agent's question, if the person allowed it on the card.
+    pub question: Option<String>,
 }
 
 /// What goes on around the card.
@@ -124,6 +126,7 @@ pub struct Queue {
     counts: bool,
     limiter: Limiter,
     level: Level,
+    questions: bool,
 }
 
 fn kind(state: RunState) -> Option<Kind> {
@@ -198,6 +201,11 @@ impl Queue {
 
     fn wants(&self, kind: Kind) -> bool {
         wants(self.level, kind)
+    }
+
+    /// Whether an agent's question may stand on the card.
+    pub fn show_questions(&mut self, on: bool) {
+        self.questions = on;
     }
 
     /// Takes off the list what the person knows now.
@@ -332,6 +340,7 @@ impl Queue {
                 title: "Quiet until you open the Factory".into(),
                 runs: Vec::new(),
                 more: 0,
+                question: None,
             });
         }
         let news = self.news.iter();
@@ -342,6 +351,10 @@ impl Queue {
             ([one], _) => format!("{} {}", one.name, says(one)),
             (_, Kind::Ready) => format!("{} agents are ready", all.len()),
             _ => format!("{} agents need you", all.len()),
+        };
+        let question = match &all[..] {
+            [one] if self.questions && one.why == Some(Why::Question) => one.line.clone(),
+            _ => None,
         };
         let named = |news: &&Report| Named {
             id: news.id.clone(),
@@ -355,6 +368,7 @@ impl Queue {
             title,
             runs: all.iter().take(NAMED).map(named).collect(),
             more: all.len().saturating_sub(NAMED),
+            question,
         })
     }
 }
@@ -725,5 +739,23 @@ mod tests {
             name
         });
         assert_eq!(names, [r#""everything""#, r#""needs_me""#, r#""off""#]);
+    }
+
+    #[test]
+    fn a_question_stands_on_the_card_only_when_the_person_allowed_it() {
+        let mut desk = Desk::default();
+        desk.news(asks("a"));
+        assert_eq!(desk.after(0).unwrap().question, None);
+        desk.queue.show_questions(true);
+        let question = desk.after(0).unwrap().question;
+        assert_eq!(question.as_deref(), Some("Drop the table old_users?"));
+        // Two questions are a number.
+        desk.news(asks("b"));
+        assert_eq!(desk.after(0).unwrap().question, None);
+        // Only a question: the line of another state can be anything.
+        let mut desk = Desk::default();
+        desk.queue.show_questions(true);
+        desk.news(report("a", RunState::NeedsYou, Some(Why::Limit)));
+        assert_eq!(desk.after(0).unwrap().question, None);
     }
 }
