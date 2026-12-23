@@ -24,7 +24,7 @@
           <div class="bar-side end" data-tauri-drag-region>
           <div id="term-layout" class="term-layout" role="radiogroup" aria-label="Panes on screen" hidden></div>
           <button type="button" id="send-open" class="term-action" aria-label="Send to several" aria-haspopup="dialog" data-hover="Send one prompt to several agents" hidden><span class="glyph g-send-several" aria-hidden="true"></span><span class="term-action-text">Send to several</span></button>
-          <button type="button" id="new-open" class="term-action primary" aria-label="New terminal" aria-haspopup="dialog" data-hover="Open Claude Code, Codex or a shell"><span class="glyph g-add" aria-hidden="true"></span><span class="term-action-text">New terminal</span></button>
+          <button type="button" id="new-open" class="term-action primary" aria-label="New" aria-haspopup="dialog" data-hover="A terminal or a task in the background"><span class="glyph g-add" aria-hidden="true"></span><span class="term-action-text">New</span></button>
           </div>
         </header>
         <div class="room">
@@ -145,7 +145,7 @@
 
       <dialog id="new-dialog" class="term-dialog" aria-labelledby="new-title">
         <form id="new-form" method="dialog" novalidate>
-          <header><h2 id="new-title">New terminal</h2><button type="button" class="icon-button" data-dismiss aria-label="Close" data-hover="Close without opening anything"><span class="glyph g-close" aria-hidden="true"></span></button></header>
+          <header><h2 id="new-title">New</h2><button type="button" class="icon-button" data-dismiss aria-label="Close" data-hover="Close without opening anything"><span class="glyph g-close" aria-hidden="true"></span></button></header>
           <div class="term-dialog-body">
             <p id="new-blocked" class="new-blocked" hidden></p>
             <fieldset id="new-agents" class="new-agents new-choice">
@@ -154,28 +154,43 @@
               <label><input type="radio" name="agent" value="codex" /><span class="new-card"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /><span><strong>Codex</strong><small></small></span></span></label>
               <label><input type="radio" name="agent" value="shell" /><span class="new-card"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /><span><strong>Shell</strong><small></small></span></span></label>
             </fieldset>
+            <div class="new-two">
             <div class="new-field">
               <label for="new-project">Project</label>
               <div class="new-project"><select id="new-project" data-hover="The folder the terminal starts in" aria-describedby="new-path"></select><button type="button" id="new-browse" data-hover="Choose another project folder">Browse…</button></div>
               <p id="new-path" class="hint new-path"></p>
             </div>
-            <fieldset class="new-access new-choice agent-only">
+            <fieldset id="new-how" class="new-how" aria-describedby="new-how-hint">
+              <legend>How</legend>
+              <div class="new-seg">
+                <label data-hover="The agent on a screen of its own, where you can type"><input type="radio" name="how" value="terminal" checked /><span>Terminal</span></label>
+                <label data-hover="No screen. You read the steps and the answer."><input type="radio" name="how" value="background" /><span>Background</span></label>
+              </div>
+              <p id="new-how-hint" class="hint"></p>
+            </fieldset>
+            </div>
+            <fieldset id="new-access" class="new-access new-choice">
               <legend>Access</legend>
               <label><input type="radio" name="access" value="ask" /><span class="new-card"><strong>Asks first</strong><small>It asks before it changes a file or runs a command.</small></span></label>
               <label><input type="radio" name="access" value="auto" /><span class="new-card"><strong>Works on its own</strong><small>It changes files and runs commands without asking, within its own safety rules.</small></span></label>
             </fieldset>
-            <div class="new-field agent-only">
-              <label for="new-prompt">First prompt <span class="optional">optional</span></label>
+            <fieldset id="new-task-access" class="new-access new-choice" hidden>
+              <legend>Access</legend>
+              <label><input type="radio" name="task-access" value="read" checked /><span class="new-card"><strong>Only reads</strong><small>It looks at the project and answers. No file changes.</small></span></label>
+              <label><input type="radio" name="task-access" value="edit" /><span class="new-card"><strong>Edits files</strong><small>It changes files in the project. It does not publish anything.</small></span></label>
+            </fieldset>
+            <div id="new-what" class="new-field">
+              <label for="new-prompt"><span id="new-prompt-label">First prompt</span> <span id="new-optional" class="optional">optional</span></label>
               <textarea id="new-prompt" dir="auto" rows="2" maxlength="16000" placeholder="Fix the failing login test and tell me what was wrong."></textarea>
             </div>
-            <fieldset class="new-plan agent-only"><legend>Autonomous mode</legend><div id="new-plan"></div></fieldset>
-            <div class="new-count">
+            <fieldset id="new-autonomous" class="new-plan"><legend>Autonomous mode</legend><div id="new-plan"></div></fieldset>
+            <div id="new-many" class="new-count">
               <label for="new-count">How many to open</label>
               <div class="term-stepper"><button type="button" id="new-fewer" aria-label="One less" data-hover="Open one less"><span class="glyph g-remove" aria-hidden="true"></span></button><input id="new-count" type="number" min="1" max="9" value="1" inputmode="numeric" /><button type="button" id="new-another" aria-label="One more" data-hover="Open one more"><span class="glyph g-add" aria-hidden="true"></span></button></div>
             </div>
           </div>
           <footer>
-            <p class="new-safety">A terminal can do anything you can do on this computer, including changing files outside the project.</p>
+            <p id="new-safety" class="new-safety"></p>
             <p id="new-error" class="new-error" role="alert"></p>
             <div class="term-dialog-actions"><button type="button" class="quiet" data-dismiss>Cancel</button><button type="submit" id="new-submit" class="primary">Open terminal</button></div>
           </footer>

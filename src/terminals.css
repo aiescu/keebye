@@ -255,6 +255,7 @@ button.empty-solve { padding-inline: 24px; }
 
 /* --- Sheets ------------------------------------------------------------------------ */
 .term-dialog { width: min(560px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); color: var(--ink); box-shadow: var(--shadow-pop); }
+#new-dialog { width: min(620px, calc(100vw - 24px)); }
 .term-dialog.small { width: min(420px, calc(100vw - 24px)); }
 .term-dialog::backdrop { background: #02091e7a; }
 body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; }
@@ -292,6 +293,19 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .new-agents .new-card { display: flex; align-items: center; gap: 10px; min-height: 48px; padding-block: 6px; }
 .new-agents .new-card > span { min-width: 0; }
 .new-agents .app-icon { width: 24px; height: 24px; }
+
+.new-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; align-items: start; }
+.new-two > :only-child, .new-two:not(:has(> :nth-child(n+2):not([hidden]))) { grid-template-columns: minmax(0, 1fr); }
+
+/* Two words of which one is chosen. */
+.new-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border-radius: 10px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+.new-seg label { position: relative; display: grid; }
+.new-seg input { position: absolute; opacity: 0; pointer-events: none; }
+.new-seg span { display: grid; place-items: center; min-height: 34px; border-radius: 7px; color: var(--muted); font-size: 13px; font-weight: 550; cursor: pointer; }
+.new-seg label:hover span { color: var(--ink); }
+.new-seg :checked + span { background: var(--raised); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px #0000002e; }
+.new-seg :focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+:is(.new-how, .new-field) .hint { margin: 5px 0 0; font-size: 12px; }
 
 .new-project { display: flex; gap: 8px; }
 .new-project select { flex: 1; min-width: 0; }
@@ -399,6 +413,7 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .term-dialog header { padding: 12px 10px 8px 16px; }
   .term-dialog-body { padding: 4px 16px 14px; }
   .term-dialog footer { padding: 10px 16px 12px; }
+  .new-two { grid-template-columns: minmax(0, 1fr); }
   .new-agents .new-card { flex-direction: column; justify-content: center; gap: 4px; padding: 8px 4px; text-align: center; }
 }
 
@@ -425,6 +440,6 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .new-card, .plan-now, .term-popover, .pane-ask, .term-notice, .still { border: 1px solid; }
   .empty-text .keycap { border: 1px solid; }
   button:is(.empty-agent[data-usual], .empty-solve) { border: 3px double; }
-  .new-choice :checked + .new-card { outline: 3px solid Highlight; outline-offset: -3px; }
+  .new-choice :checked + .new-card, .new-seg :checked + span { outline: 3px solid Highlight; outline-offset: -3px; }
   .pane-buttons [data-on] { outline: 2px solid Highlight; outline-offset: -2px; }
 }

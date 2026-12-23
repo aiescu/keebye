@@ -1,5 +1,5 @@
-// The sheet for new terminals: which agent, where, what it may do, and how
-// many at once. It remembers the last choices.
+// The sheet for everything new: who does it, where, on a screen or in the
+// background, what, and how long it may go on. It remembers the last choices.
 
 import { deliberateReturn, preventHeldActivation } from "./activation";
 import { calls, type Agents, type Project } from "./terminal-calls";
@@ -13,9 +13,9 @@ import { uiError } from "./ui-error";
 /** What to open. `project` is the id of a listed project, or "" for the home folder of a shell. */
 export interface Wish { agent: Agent; project: string; projectName: string; access: Access; prompt: string; plan: Plan }
 
-interface Last { agent: Agent; folder: string; access: Access; keepGoing: boolean; repeats: number }
+interface Last { agent: Agent; folder: string; access: Access; keepGoing: boolean; repeats: number; background: boolean }
 const LAST = "keebye.terminals.last";
-const FIRST: Last = { agent: "claude", folder: "", access: "ask", keepGoing: false, repeats: 0 };
+const FIRST: Last = { agent: "claude", folder: "", access: "ask", keepGoing: false, repeats: 0, background: false };
 
 export function readLast(): Last {
   try {
@@ -26,6 +26,7 @@ export function readLast(): Last {
       access: saved.access === "auto" ? "auto" : "ask",
       keepGoing: saved.keepGoing === true,
       repeats: Number.isInteger(saved.repeats) ? Math.min(50, Math.max(0, saved.repeats!)) : 0,
+      background: saved.background === true,
     };
   } catch { return FIRST; }
 }
@@ -58,23 +59,43 @@ export function projectOptions(projects: Project[]): HTMLOptionElement[] {
 /** What a sheet starts with instead of the last choices. `folder` is a full path. */
 export interface Preset { agent: Agent; folder: string; access: Access; prompt: string }
 
-/** `opened` runs once the terminals from this showing of the sheet are open. */
-export interface NewSheet { show(preset?: Preset, opened?: () => void): void; refresh(): void }
+export interface NewSheet {
+  /** `opened` runs once the terminals from this showing of the sheet are open. */
+  show(preset?: Preset, opened?: () => void): void;
+  refresh(): void;
+}
 
-/** `open` starts them and answers with a sentence when something went wrong. */
-export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish: Wish, count: number) => Promise<string>): NewSheet {
+export interface NewOwner {
+  offer(): Offer;
+  /** How many more terminals may open. */
+  room(): number;
+  /** Start them and answer with a sentence when something went wrong. */
+  open(wish: Wish, count: number): Promise<string>;
+  /** Whether tasks in the background can be given. */
+  tasks(): boolean;
+  /** Draft one. Nothing runs before the person has checked it. Answers with a sentence when there is no room for it. */
+  draft(text: string, agent: "claude" | "codex", project: string, access: "read" | "edit"): string;
+}
+
+const TERMINAL = "A terminal can do anything you can do on this computer, including changing files outside the project.";
+const TASK = "Nothing runs until you have checked the task and pressed Start.";
+
+export function wireNewSheet(owner: NewOwner): NewSheet {
+  const { offer, room, open } = owner;
   const dialog = el<HTMLDialogElement>("new-dialog"), form = el<HTMLFormElement>("new-form");
   const project = el<HTMLSelectElement>("new-project"), prompt = el<HTMLTextAreaElement>("new-prompt");
   const count = el<HTMLInputElement>("new-count"), submit = el<HTMLButtonElement>("new-submit");
   const browse = el<HTMLButtonElement>("new-browse");
   const plan = new PlanFields(() => refresh(), () => prompt.value);
   el("new-plan").append(plan.root);
-  const agentInputs = [...form.querySelectorAll<HTMLInputElement>('input[name="agent"]')];
-  const accessInputs = [...form.querySelectorAll<HTMLInputElement>('input[name="access"]')];
+  const inputs = (name: string) => [...form.querySelectorAll<HTMLInputElement>(`input[name="${name}"]`)];
+  const picked = (name: string) => inputs(name).find(input => input.checked)?.value;
+  const pick = (name: string, value: string) => { for (const input of inputs(name)) input.checked = input.value === value; };
   let busy = false;
 
-  const agent = () => (agentInputs.find(input => input.checked)?.value ?? "shell") as Agent;
-  const access = () => (accessInputs.find(input => input.checked)?.value ?? "ask") as Access;
+  const agent = () => (picked("agent") ?? "shell") as Agent;
+  const access = () => (picked("access") ?? "ask") as Access;
+  const background = () => agent() !== "shell" && owner.tasks() && picked("how") === "background";
   const chosen = () => offer().projects.find(p => p.id === project.value);
   const many = () => Math.min(room(), Math.max(1, Math.round(Number(count.value)) || 1));
 
@@ -89,13 +110,23 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
   }
 
   function refresh(): void {
-    const { agents } = offer(), shell = agent() === "shell", left = room();
-    for (const input of agentInputs) {
+    const { agents } = offer(), shell = agent() === "shell", left = room(), task = background();
+    for (const input of inputs("agent")) {
       const here = installed(offer(), input.value as Agent);
       input.disabled = busy || !here;
       write(input.parentElement!.querySelector("small")!, here ? "" : "Not installed");
     }
-    for (const node of form.querySelectorAll<HTMLElement>(".agent-only")) node.hidden = shell;
+    el("new-how").hidden = shell || !owner.tasks();
+    write(el("new-how-hint"), task ? "You read its steps and its answer." : "You see its screen and can type.");
+    el("new-access").hidden = shell || task;
+    el("new-task-access").hidden = !task;
+    el("new-what").hidden = shell;
+    prompt.maxLength = task ? 4000 : 16000;
+    write(el("new-prompt-label"), task ? "What should get done?" : "First prompt");
+    el("new-optional").hidden = task;
+    el("new-autonomous").hidden = shell || task;
+    el("new-many").hidden = task;
+    write(el("new-safety"), task ? TASK : TERMINAL);
     write(el("new-path"), chosen()?.detail ?? (shell ? "Your home folder" : "An agent needs a project folder."));
     plan.sync();
     count.max = String(left);
@@ -103,11 +134,11 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
     el<HTMLButtonElement>("new-fewer").disabled = busy || many() <= 1;
     el<HTMLButtonElement>("new-another").disabled = busy || many() >= left;
     const n = many();
-    write(submit, busy ? "Opening…" : n === 1 ? "Open terminal" : `Open ${n} terminals`);
-    const blocked = agents.blocked ?? (left < 1 ? `${MOST} terminals are open, which is the most at once. Close one first.` : "");
+    write(submit, busy ? "Opening…" : task ? "Draft task" : n === 1 ? "Open terminal" : `Open ${n} terminals`);
+    const blocked = agents.blocked ?? (left < 1 && !task ? `${MOST} terminals are open, which is the most at once. Close one first.` : "");
     write(el("new-blocked"), blocked);
     el("new-blocked").hidden = !blocked;
-    submit.disabled = busy || !!blocked || (!shell && (!chosen() || plan.missing));
+    submit.disabled = busy || !!blocked || (task ? !prompt.value.trim() : !shell && (!chosen() || plan.missing));
     browse.disabled = busy;
   }
 
@@ -126,23 +157,29 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
   let whenOpened: (() => void) | undefined;
   async function start(): Promise<void> {
     if (busy || submit.disabled) return;
-    const shell = agent() === "shell";
-    const wish: Wish = {
-      agent: agent(), project: project.value, projectName: chosen()?.name ?? "", access: shell ? "ask" : access(),
-      prompt: shell ? "" : prompt.value.trim(), plan: shell ? NO_PLAN : plan.read(),
-    };
-    const n = many();
-    busy = true;
     write(el("new-error"), "");
-    refresh();
-    const problem = await open(wish, n);
-    busy = false;
-    refresh();
-    if (problem) return write(el("new-error"), problem);
-    whenOpened?.();
-    const last = readLast();
-    saveLast(shell ? { ...last, agent: "shell", folder: chosen()?.detail ?? last.folder }
-      : { agent: wish.agent, folder: chosen()?.detail ?? "", access: wish.access, keepGoing: wish.plan.keepGoing, repeats: plan.repeats });
+    const last = readLast(), folder = chosen()?.detail ?? "", words = prompt.value.trim();
+    if (background()) {
+      const by = agent() as "claude" | "codex", problem = owner.draft(words, by, project.value, picked("task-access") === "edit" ? "edit" : "read");
+      if (problem) return write(el("new-error"), problem);
+      saveLast({ ...last, agent: by, folder, background: true });
+    } else {
+      const shell = agent() === "shell";
+      const wish: Wish = {
+        agent: agent(), project: project.value, projectName: chosen()?.name ?? "", access: shell ? "ask" : access(),
+        prompt: shell ? "" : words, plan: shell ? NO_PLAN : plan.read(),
+      };
+      const n = many();
+      busy = true;
+      refresh();
+      const problem = await open(wish, n);
+      busy = false;
+      refresh();
+      if (problem) return write(el("new-error"), problem);
+      whenOpened?.();
+      saveLast(shell ? { ...last, agent: "shell", folder: folder || last.folder }
+        : { agent: wish.agent, folder, access: wish.access, keepGoing: wish.plan.keepGoing, repeats: plan.repeats, background: false });
+    }
     prompt.value = "";
     dialog.close();
   }
@@ -151,7 +188,7 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
   form.addEventListener("submit", event => { event.preventDefault(); void start(); });
   submit.addEventListener("keydown", preventHeldActivation);
   form.addEventListener("change", event => {
-    if (agentInputs.includes(event.target as HTMLInputElement)) fillProjects(project.value || (offer().projects.length ? "" : null));
+    if ((event.target as HTMLInputElement).name === "agent") fillProjects(project.value || (offer().projects.length ? "" : null));
     refresh();
   });
   prompt.addEventListener("input", refresh);
@@ -169,10 +206,11 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
     show(preset, opened) {
       whenOpened = opened;
       const last = readLast(), first = usual(offer());
-      // Only a member of the crew just reads, and this sheet starts none.
-      const start = preset?.agent ?? first.agent, may = preset ? preset.access === "auto" ? "auto" : "ask" : last.access;
-      for (const input of agentInputs) input.checked = input.value === start;
-      for (const input of accessInputs) input.checked = input.value === may;
+      pick("agent", preset?.agent ?? first.agent);
+      // Only a member of the crew just reads.
+      pick("access", preset ? preset.access === "auto" ? "auto" : "ask" : last.access);
+      pick("how", (last.background || room() < 1) && !preset ? "background" : "terminal");
+      pick("task-access", "read");
       if (preset) fillProjects(offer().projects.find(p => p.detail === preset.folder)?.id ?? null);
       else fillProjects(first.agent === "shell" && !last.folder ? "" : first.project?.id ?? "");
       if (preset) prompt.value = preset.prompt;
@@ -181,7 +219,7 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
       write(el("new-error"), "");
       showDialog(dialog);
       refresh();
-      agentInputs.find(input => input.checked)?.focus();
+      inputs("agent").find(input => input.checked)?.focus();
     },
   };
 }

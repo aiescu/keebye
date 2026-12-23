@@ -651,7 +651,8 @@ test("F6 reaches the bar while nine terminals are open too", async () => {
   await cmd("1");
   await press("F6");
   await press("F6");
-  expect(document.activeElement).toBe($("#send-open"));
+  // No terminal more fits, but a task in the background still does.
+  expect(document.activeElement).toBe($("#new-open"));
   await press("F6");
   expect(document.activeElement).toBe(made[0].area);
 });
@@ -1085,10 +1086,13 @@ test("nine is the most, and the page says so instead of failing", async () => {
   for (let i = 0; i < 9; i++) app.add();
   await start();
   expect(visible()).toHaveLength(9);
-  expect($<HTMLButtonElement>("#new-open").disabled).toBe(true);
   expect($(".pane-spare")).toBeNull();
   await cmd("t");
-  expect($<HTMLDialogElement>("#new-dialog").open).toBe(false);
+  $<HTMLInputElement>('input[name="how"][value="terminal"]').click();
+  await settle();
+  expect($("#new-blocked").textContent).toBe("9 terminals are open, which is the most at once. Close one first.");
+  await click("#new-submit");
+  expect(calls("terminals_open")).toEqual([]);
 });
 
 test("every control has a name and a longer text to point at", async () => {

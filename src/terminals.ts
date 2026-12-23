@@ -145,10 +145,11 @@ function layout(): void {
   drawBar();
 }
 
+const NEW_HINT = `A terminal or a task in the background (${keys("T")})`;
 const spare = make("button", "pane-spare");
 spare.type = "button";
-spare.append(symbol("add"), make("span", "", "New terminal"));
-describe(spare, "New terminal", `Open Claude Code, Codex or a shell (${keys("T")})`);
+spare.append(symbol("add"), make("span", "", "New"));
+describe(spare, "New", NEW_HINT);
 spare.onclick = () => sheet.show();
 
 /** Five panes in a grid of six leave a hole, which offers the next one. */
@@ -256,16 +257,16 @@ function drawBar(): void {
   write(button, waiting === 1 ? "1 needs you" : waiting + " need you");
   voice.refresh();
   el("send-open").hidden = panes.filter(pane => pane.agent !== "shell").length < 2;
-  const full = panes.length >= MOST;
+  const full = panes.length >= MOST && !tasks.allowed();
   el<HTMLButtonElement>("new-open").disabled = full;
   el("new-open").hidden = !tiles().length && !!offered().agents.blocked;
-  hover(el("new-open"), full ? `${MOST} terminals are open, which is the most at once` : `Open Claude Code, Codex or a shell (${keys("T")})`);
+  hover(el("new-open"), full ? `${MOST} terminals are open, which is the most at once` : NEW_HINT);
   // Not into the terminal: a Return meant for the button would send what stands in its prompt.
   if (held && button.hidden) barStart().focus();
   drawEmpty();
 }
 
-/** Where the keyboard enters the bar. With nine terminals open there is no new one to open. */
+/** Where the keyboard enters the bar. With nine terminals open there may be nothing new to open. */
 const barStart = () => ["new-open", "send-open", "window-close"].map(id => el<HTMLButtonElement>(id)).find(button => !button.disabled && !button.hidden)!;
 
 /** From one run that waits for the person to the next. */
@@ -696,7 +697,15 @@ const tasks = createTasks(mutate => save(mutate), {
 });
 tasks.wire();
 const save = wireAccount({ render: tasks.render, setAccount: tasks.setAccount, notice: text => notice(text) });
-const sheet = wireNewSheet(offered, () => MOST - panes.length, open);
+const newTask = () => show(addTask(DRAFT));
+const sheet = wireNewSheet({
+  offer: offered, room: () => MOST - panes.length, open, tasks: tasks.allowed,
+  draft(text, agent, project, access) {
+    const problem = tasks.hand(text, agent, project, access);
+    if (!problem) newTask();
+    return problem;
+  },
+});
 const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), back, notice: text => notice(text) });
 const sender = wireSendSheet(() => panes, text => notice(text, true));
 const voice = wireVoiceLine(el("voice-line"), () => typing?.terminal && panes.includes(typing) ? typing.terminal.running && AGENTS[typing.agent] : null, back);

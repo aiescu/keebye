@@ -25,6 +25,9 @@ const click = async (target: string | HTMLElement) => { (typeof target === "stri
 const button = (within: ParentNode, name: string) => [...within.querySelectorAll<HTMLElement>("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent) === name || b.textContent === name)!;
 const type = async (selector: string, words: string) => { const field = $<HTMLTextAreaElement>(selector); field.focus(); field.value = words; field.dispatchEvent(new Event("input", { bubbles: true })); await settle(400); };
 const digit = async (n: number) => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: String(n), code: "Digit" + n, metaKey: true, bubbles: true, cancelable: true })); await settle(); };
+const choose = async (name: string, value: string) => { $<HTMLInputElement>(`#new-form input[name="${name}"][value="${value}"]`).click(); await settle(); };
+const open = () => $<HTMLDialogElement>("#new-dialog").open;
+const shown = (id: string) => !document.getElementById(id)!.closest("[hidden]");
 
 /** An event of the app, for everyone on the page who listens. */
 const tell = (name: string, payload: unknown = null) => { for (const [listens, hear] of bridge.listeners) if (listens === name) hear({ payload }); };
@@ -202,6 +205,34 @@ test("what the app says about a run counts more than what the page can guess", a
   expect(state("terminal:t1")).toBe("needs_you");
   tell("factory-state", { ...news, id: "j1", kind: "task", state: "working", line: "No news for 4 minutes" }); await settle();
   expect(row("task:j1")!.textContent).toContain("No news for 4 minutes");
+});
+
+test("a task for the background is drafted from the dialog and starts nothing", async () => {
+  app.add();
+  await start();
+  await click("#new-open");
+  await choose("agent", "codex");
+  await choose("how", "background");
+  expect(["new-access", "new-autonomous", "new-many"].filter(shown)).toEqual([]);
+  expect(shown("new-task-access")).toBe(true);
+  expect($<HTMLButtonElement>("#new-submit").disabled).toBe(true);
+  await choose("task-access", "edit");
+  await type("#new-prompt", "Explain the last commit");
+  expect($("#new-submit").textContent).toBe("Draft task");
+  await click("#new-submit");
+  expect(open()).toBe(false);
+  expect(calls("tasks_compose").map(call => call.text)).toEqual(["Explain the last commit"]);
+  expect(calls("tasks_start")).toEqual([]);
+  expect(calls("terminals_open")).toEqual([]);
+  expect($('.pane[data-task="task:draft"]').textContent).toContain("Explain the last commit");
+  // One draft at a time. The words of the second stay where they were typed.
+  await click("#new-open");
+  expect($<HTMLInputElement>("#new-form input[name=how]:checked").value).toBe("background");
+  await type("#new-prompt", "Another one");
+  await click("#new-submit");
+  expect(open()).toBe(true);
+  expect($("#new-error").textContent).toBe("Start or discard the draft of the new task first.");
+  expect($<HTMLTextAreaElement>("#new-prompt").value).toBe("Another one");
 });
 
 test("a list that could not be loaded says so where the list is", async () => {
