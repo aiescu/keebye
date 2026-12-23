@@ -103,6 +103,7 @@ const DEFAULT_SETTINGS: Settings = {
   notices: "everything",
   notice_figures: true,
   notice_question: false,
+  notice_sound: false,
   voice_commands: false,
 };
 
@@ -1647,6 +1648,7 @@ const OPTIONAL_SWITCHES = [
   ["task-voice-alerts", "task_voice_alerts", true],
   ["notice-figures", "notice_figures", true],
   ["notice-question", "notice_question", false],
+  ["notice-sound", "notice_sound", false],
   ["voice-commands", "voice_commands", false],
 ] as const;
 

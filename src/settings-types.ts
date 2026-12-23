@@ -103,6 +103,8 @@ export interface Settings {
   notice_figures?: boolean;
   /** A notice shows the agent's question itself. Default off. Optional: older settings files predate it. */
   notice_question?: boolean;
+  /** A soft tone comes with a notice that needs you. Default off. Optional: older settings files predate it. */
+  notice_sound?: boolean;
   /** Preselect a single follow-up review in new coding drafts, off by default. */
   task_review_by_default?: boolean;
   /** Preselect waiting for the reset at the usage limit in new coding drafts,

@@ -72,7 +72,7 @@ A small card beside the pill says when an agent in a terminal, or a coding task,
 
 Agents that need you at the same time share one card. After **Later**, Keebye shows no other card for 30 seconds, and it shows at most six in ten minutes. When you put away two in a row, it stays quiet until you open the terminals of the Factory.
 
-Choose under **Settings → Notices** whether you want **Everything**, **Only when something needs me** or **Off**. Without **Show figures** the card has only names and buttons. **Show the question on the card** adds the agent's question. It is off at first, because anyone who sees your screen can read it.
+Choose under **Settings → Notices** whether you want **Everything**, **Only when something needs me** or **Off**. Without **Show figures** the card has only names and buttons. **Show the question on the card** adds the agent's question. It is off at first, because anyone who sees your screen can read it. **Play a soft tone** adds one short tone when an agent needs you, at most every 30 seconds. It is off at first.
 
 ## Privacy
 

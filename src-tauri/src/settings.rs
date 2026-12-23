@@ -268,6 +268,9 @@ pub struct Settings {
     /// the screen.
     #[serde(default)]
     pub notice_question: bool,
+    /// A soft tone comes with a notice that needs the person. Default off.
+    #[serde(default)]
+    pub notice_sound: bool,
     /// A dictation that is only "send", "approve", "deny", "stop" (or a
     /// synonym) into a terminal running a coding agent presses Return or
     /// Escape instead of typing the word; at a shell prompt only the "send"
@@ -426,6 +429,7 @@ impl Default for Settings {
             notices: Level::Everything,
             notice_figures: true,
             notice_question: false,
+            notice_sound: false,
             voice_commands: false,
             languages: Vec::new(),
             use_cases: Vec::new(),
@@ -1195,6 +1199,7 @@ mod tests {
         let s = parse_or_default(base.as_bytes());
         assert!(s.notice_figures);
         assert!(!s.notice_question);
+        assert!(!s.notice_sound);
         assert!(s.onboarding_done, "the rest is kept");
     }
 
