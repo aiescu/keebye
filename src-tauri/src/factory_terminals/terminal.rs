@@ -666,6 +666,12 @@ impl Live {
         next
     }
 
+    /// Leaves the screen alone until then, whoever wakes the clock.
+    pub fn look_later(&self, at: Instant) -> Instant {
+        self.state().look_at = Some(at);
+        at
+    }
+
     /// Whether the computer has to stay awake for this terminal.
     pub fn needs_computer(&self, now: &Moment) -> bool {
         let state = self.state();

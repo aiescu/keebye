@@ -771,7 +771,20 @@ fn a_failed_look_does_not_end_the_clock() {
     // Stands in for a mistake in reading the screen.
     let next = desk.terminals.look(&now, &|| panic!("a test"));
     assert!(next.is_some_and(|next| next > now.instant));
-    assert!(desk.terminals.look(&Moment::now(), &|| true).is_some());
+    // Another terminal that wakes the clock does not bring it back at once.
+    let looks = std::cell::Cell::new(0);
+    let count = || {
+        looks.set(looks.get() + 1);
+        true
+    };
+    assert_eq!(desk.terminals.look(&Moment::now(), &count), next);
+    assert_eq!(looks.get(), 0);
+    let later = Moment {
+        instant: next.unwrap(),
+        ..Moment::now()
+    };
+    assert!(desk.terminals.look(&later, &count).is_some());
+    assert_eq!(looks.get(), 1);
 }
 
 #[test]

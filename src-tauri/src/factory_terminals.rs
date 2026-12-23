@@ -328,7 +328,7 @@ impl Terminals {
             // A panic would end the clock, and autonomous mode in every
             // terminal with it.
             catch_unwind(AssertUnwindSafe(|| live.look(now, permitted)))
-                .unwrap_or_else(|_| Some(now.instant + AFTER_A_PANIC))
+                .unwrap_or_else(|_| Some(live.look_later(now.instant + AFTER_A_PANIC)))
         };
         self.all().into_iter().filter_map(look).min()
     }
