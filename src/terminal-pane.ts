@@ -68,9 +68,8 @@ export class Pane {
   private readonly input = inTurn<string>(data => this.call(id => calls.input(id, data)).catch(error => { if (this.terminal?.running) this.failed(error); }), (a, b) => a + b);
   private readonly resize = inTurn<Size>(size => this.call(id => calls.resize(id, size)), (_, last) => last);
 
-  constructor(readonly agent: Agent, name: string, look: Look, private readonly owner: PaneOwner) {
-    write(this.name, name);
-    write(this.title, AGENTS[agent]);
+  /** `first` names it until the app has answered. Only one of the crew has a name of its own. */
+  constructor(readonly agent: Agent, private readonly first: { name: string | null; place: string }, look: Look, private readonly owner: PaneOwner) {
     this.root.setAttribute("role", "group");
     this.root.append(this.header(), this.body);
     for (const button of [this.planButton, this.moreButton]) button.setAttribute("aria-expanded", "false");
@@ -183,22 +182,24 @@ export class Pane {
     write(this.chip, label);
     this.chip.hidden = !label;
     hover(this.chip, STATUS_HINT[this.status]);
+    const name = terminal ? terminal.name : this.first.name, place = terminal ? placeName(terminal) : this.first.place;
     if (terminal) {
-      const place = placeName(terminal), title = plainTitle(terminal.title), path = terminal.project || "Your home folder";
+      const title = plainTitle(terminal.title);
       // Codex calls its terminal like the folder. The name of the agent says more than the same word twice.
       this.work = title === place || title === AGENTS[terminal.agent] ? "" : title;
-      // One of the crew is known by its name, a program by the project it works in.
-      write(this.name, terminal.name || place);
-      write(this.title, terminal.name ? place : this.work || AGENTS[terminal.agent]);
-      hover(this.name, terminal.name ? `Works with ${AGENTS[terminal.agent]} in ${place}` : path);
-      hover(this.title, terminal.name ? path : this.title.textContent!);
       const on = planned(terminal.plan) || !!terminal.limits;
       this.planButton.toggleAttribute("data-on", on);
       describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), planned(terminal.plan) || !on ? planHint(terminal.plan, terminal.repeats) : limitWords(terminal, now));
     }
+    // One of the crew is known by its name, a program by the project it works in.
+    const work = this.work || AGENTS[this.agent], path = terminal ? terminal.project || "Your home folder" : place;
+    write(this.name, name || place);
+    write(this.title, name ? place : work);
+    hover(this.name, name ? `Works with ${AGENTS[this.agent]} in ${place}` : path);
+    hover(this.title, name ? path : work);
     this.showDraft(now);
     const unsent = this.draft && draftWords(this.draft, true).title;
-    const label2 = [terminal ? `${workerName(terminal)} in ${placeName(terminal)}` : `${AGENTS[this.agent]} in ${this.name.textContent}`, label, unsent].filter(Boolean).join(", ");
+    const label2 = [`${name || AGENTS[this.agent]} in ${place}`, label, unsent].filter(Boolean).join(", ");
     if (this.root.getAttribute("aria-label") !== label2) this.root.setAttribute("aria-label", label2);
     this.showEnded(this.status === "ended");
   }

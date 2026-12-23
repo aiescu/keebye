@@ -98,8 +98,8 @@ const owner: PaneOwner = {
   stands: id => news.get("terminal:" + id)?.state,
 };
 
-function addPane(agent: Agent, name: string): Pane {
-  const pane = new Pane(agent, name, { fontSize: 13, screenReader: recall(READER) === "on" }, owner);
+function addPane(agent: Agent, place: string, name: string | null): Pane {
+  const pane = new Pane(agent, { name, place }, { fontSize: 13, screenReader: recall(READER) === "on" }, owner);
   panes.push(pane);
   el("term-grid").append(pane.root);
   return pane;
@@ -450,7 +450,9 @@ const fresh = (wish: Wish) => (size: Size): Promise<Terminal> => calls.open({ ag
  */
 async function open(wish: Wish, count: number, begin = fresh(wish)): Promise<string> {
   opening++;
-  const made = Array.from({ length: count }, () => addPane(wish.agent, wish.projectName || "Home folder"));
+  const member = offered().crew.find(one => one.id === wish.crew);
+  const made = Array.from({ length: count }, () => addPane(wish.agent, wish.projectName || "Home folder", member?.name ?? null));
+  for (const pane of made) pane.stand(member?.id ?? null, "resting");
   current = made[0];
   layout();
   for (const pane of made) pane.view.fit();
@@ -611,7 +613,7 @@ function take(list: Terminal[]): void {
   for (const terminal of list) {
     const known = panes.find(pane => pane.terminal?.id === terminal.id);
     if (known) { known.update(terminal); continue; }
-    const pane = addPane(terminal.agent, placeName(terminal));
+    const pane = addPane(terminal.agent, placeName(terminal), terminal.name);
     pane.update(terminal);
     added.push(pane);
   }
@@ -791,7 +793,7 @@ const sheet = wireNewSheet({
 const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), task: newTask, tasks: tasks.allowed, back, notice: text => notice(text) });
 const left = wireOpenRuns({
   full: () => offered().agents.blocked ?? (panes.length >= MOST ? `${MOST} terminals are open, which is the most at once.` : ""),
-  goOn: run => open({ agent: run.agent, project: "", projectName: run.projectName, access: run.access, prompt: "", plan: NO_PLAN }, 1, size => calls.goOn(run.id, size)),
+  goOn: run => open({ agent: run.agent, project: "", projectName: run.projectName, access: run.access, prompt: "", plan: NO_PLAN, ...(run.crew ? { crew: run.crew } : {}) }, 1, size => calls.goOn(run.id, size)),
   changed: () => { drawBar(); drawList(); },
   // What opened the dialog may be gone by now.
   closed: () => requestAnimationFrame(() => {

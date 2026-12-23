@@ -137,6 +137,22 @@ test("the header of one of the crew says its name first, then the project, and t
   expect(labels()).toEqual(["Second Reader in keebye, Resting"]);
 });
 
+test("while its program starts, the header already says who comes", async () => {
+  app.crew = CREW;
+  await start();
+  await click(figure("reader", "#empty-crew"));
+  let begin = () => {};
+  const invoke = bridge.invoke;
+  bridge.invoke = (command: string, args: unknown) => command === "terminals_open" ? new Promise(done => { begin = () => done(invoke(command, args)); }) : invoke(command, args);
+  await click("#new-submit");
+  expect(labels()).toEqual(["Second Reader in keebye, Starting"]);
+  expect($(".pane-names").textContent).toBe("Second Readerkeebye");
+  expect($(".pane-mark .figure").dataset.figure).toBe("reader");
+  begin();
+  await settle();
+  expect(labels()).toEqual(["Second Reader in keebye, Resting"]);
+});
+
 test("the question before it ends and the word after it name the member of the crew", async () => {
   Object.assign(app.add(), { crew: "reader", name: "Second Reader" });
   await start();
