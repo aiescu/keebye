@@ -186,6 +186,24 @@ test("signing out takes every task and draft off the screen at once", async () =
   expect($<HTMLTextAreaElement>("#task-text").value).toBe("");
 });
 
+test("what the app says about a run counts more than what the page can guess", async () => {
+  app.add({ title: "Empty cart total" });
+  app.jobs = [app.job()];
+  await start();
+  const state = (key: string) => row(key)!.closest("section")!.dataset.state;
+  expect(state("terminal:t1")).toBe("resting");
+  const news = { id: "t1", kind: "terminal", name: "Empty cart total", project: "keebye", crew: null, state: "needs_you", line: "Which currency?", since_ms: 0 };
+  tell("factory-state", news); await settle();
+  expect(state("terminal:t1")).toBe("needs_you");
+  expect(row("terminal:t1")!.textContent).toContain("Which currency?");
+  expect($("#term-needs").textContent).toBe("1 needs you");
+  // It stays until there is other news, not only until the next look at the clock.
+  await settle(3000);
+  expect(state("terminal:t1")).toBe("needs_you");
+  tell("factory-state", { ...news, id: "j1", kind: "task", state: "working", line: "No news for 4 minutes" }); await settle();
+  expect(row("task:j1")!.textContent).toContain("No news for 4 minutes");
+});
+
 test("a list that could not be loaded says so where the list is", async () => {
   app.refuse = { tasks_list: "The app is busy." };
   await start();

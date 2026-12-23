@@ -733,6 +733,7 @@ async function start(): Promise<void> {
   await Promise.all([
     listen<Output>("terminal-output", ({ payload }) => panes.find(pane => pane.terminal?.id === payload.id)?.order.take(payload)),
     listen("terminals-changed", () => void refreshList()),
+    listen<News>("factory-state", ({ payload }) => { news.set(`${payload.kind}:${payload.id}`, payload); tasksChanged(); }),
     listen("terminals-quit", () => { stay(); void askToQuit(); }),
     listen("notice-open", () => void goToTarget()),
   ]).catch(() => notice("Keebye could not connect to the app. Reopen this window to retry."));
