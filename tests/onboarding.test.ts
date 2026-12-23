@@ -1500,7 +1500,6 @@ describe("the first sentence in another app", () => {
   const status = () => $("#done-status").textContent;
   let focused = true;
   beforeEach(async () => {
-    localStorage.removeItem("keebye.first_app");
     perms = { microphone: true, accessibility: true };
     overrides.effective_model_status = () => ({ status: "ready", model: backend.stt_engine });
     overrides.current_frontmost_bundle = () => "com.apple.Notes";
@@ -1523,8 +1522,11 @@ describe("the first sentence in another app", () => {
     expect($("#t-done").textContent).toBe("You’re set.");
     expect(status()).toBe("Your words arrived in Notes.");
     expect(next().classList.contains("primary")).toBe(true);
-    expect(localStorage.getItem("keebye.first_app")).toBe("Notes");
     expect($("#done-draft").hidden).toBe(false);
+    // Home greets them with the first step ticked.
+    expect(localStorage.getItem("keebye.first_steps")).toBeNull();
+    await clickNext();
+    expect(localStorage.getItem("keebye.first_steps")).toBe('["app"]');
   });
 
   it.each([
@@ -1539,7 +1541,6 @@ describe("the first sentence in another app", () => {
     phase("idle"); await settle();
     expect($("#t-done").textContent).toBe("Now in your own app");
     expect(status()).toBe(text);
-    expect(localStorage.getItem("keebye.first_app")).toBeNull();
     phase("recording"); phase("injecting"); phase("idle"); await settle();
     expect(status()).toBe("Your words arrived in Notes.");
   });
@@ -1551,7 +1552,18 @@ describe("the first sentence in another app", () => {
     phase("recording"); phase("transcribing"); phase("idle"); await settle();
     phase("recording", "chatgpt"); phase("injecting"); phase("idle"); await settle();
     expect($("#t-done").textContent).toBe("Now in your own app");
-    expect(localStorage.getItem("keebye.first_app")).toBeNull();
+    await clickNext();
+    expect(localStorage.getItem("keebye.first_steps")).toBe("[]");
+  });
+
+  it("does not greet someone again who only runs setup once more", async () => {
+    backend.onboarding_done = true;
+    await bootAt("try");
+    next().click(); await settle();
+    expect(visibleStep()).toBe("done");
+    await clickNext();
+    expect(calls).toContain("open_dashboard");
+    expect(localStorage.getItem("keebye.first_steps")).toBeNull();
   });
 
   it("counts it without a name when the app is not known", async () => {
@@ -1560,7 +1572,6 @@ describe("the first sentence in another app", () => {
     focused = false;
     phase("recording"); phase("injecting"); phase("idle"); await settle();
     expect(status()).toBe("Your words arrived.");
-    expect(localStorage.getItem("keebye.first_app")).toBe("another app");
   });
 
   it("shows the download here too while the model is on its way", async () => {

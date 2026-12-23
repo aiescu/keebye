@@ -13,6 +13,7 @@ import { historyProblem } from "./history-problem";
 import { copyShortcut, copyText, firstWords } from "./copy";
 import { countChange, glide, prefersMotion, TRAVEL } from "./motion";
 import { wireSpotlight } from "./spotlight";
+import { landedBefore, renderFirstSteps, wireFirstSteps } from "./first-steps";
 import { giveWay, wireDashboardStage } from "./stage";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -121,6 +122,7 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
   // A pause explains why the list stopped growing, so it goes above it.
   note.parentElement!.querySelector(historyPaused ? ".today-head" : ".today-card")!.after(note);
   renderTalkHint(failed ? null : settings);
+  if (!failed) renderFirstSteps(settings);
 }
 
 /** The two Factory keys as keycaps, in the order they are pressed. */
@@ -470,6 +472,7 @@ async function refreshHistory(): Promise<void> {
     for (const text of list.querySelectorAll<HTMLElement>(".recent-text")) {
       if (text.scrollHeight > text.clientHeight + 1) text.dataset.hover = `${text.dataset.words} in all. View all shows the whole text.`;
     }
+    landedBefore(Array.isArray(items) ? items : []);
     today = todayStats(stats, todays, now);
     renderToday();
     message.hidden = todays.length > 0;
@@ -627,6 +630,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     });
   }
   byId("home-status-action").addEventListener("keydown", preventHeldActivation);
+  wireFirstSteps();
   wireSpotlight(document);
   const toggle = byId("sidebar-toggle");
   const railTexts = tabs.map(button => [button, button.getAttribute("aria-label") ?? "", button.dataset.hover ?? ""] as const);

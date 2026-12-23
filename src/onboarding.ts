@@ -35,6 +35,7 @@ import type { CustomHotkey, Settings } from "./settings-types";
 import { checkPermissions } from "./permissions";
 import { uiError } from "./ui-error";
 import { loudness } from "./dictation-words";
+import { openFirstSteps } from "./first-steps";
 import { TROUBLE, troubleText, watchLanding, type Trouble } from "./landing";
 
 // A saved step number outlives a version, so the steps keep their places.
@@ -2271,8 +2272,7 @@ async function listenDownloads(): Promise<void> {
 // --- 8. Done ----------------------------------------------------------------
 
 let finishing = false;
-/** The app that got the first words outside setup. Home reads it as well. */
-const FIRST_APP = "keebye.first_app";
+/** The app that got the first words outside setup. */
 let landed = "";
 let landedReady = false;
 
@@ -2287,7 +2287,6 @@ function renderLanding(trouble = ""): void {
 function wireDone(): void {
   watchLanding(() => STEPS[step] === "done", app => {
     landed = app || "another app";
-    try { localStorage.setItem(FIRST_APP, landed); } catch { /* Home looks into History too. */ }
     renderLanding();
     void showSpeechReadiness();
     renderNav();
@@ -2305,7 +2304,9 @@ function wireDone(): void {
       if (finishing) return;
       backBtn.disabled = finishing = true; renderNav();
       try {
+        const first = current?.onboarding_done !== true;
         if (!await saveChange(s => { s.onboarding_done = true; })) return;
+        if (first) openFirstSteps(landed !== "");
         // Closing this webview ends its speech completion listener. Hand off
         // only the approved queue entry, without waiting for either transfer.
         const cleanup = downloads.find(item => item.id === "cleanup");
