@@ -10,7 +10,8 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: (name: string, run: unknown) =
 type Answers = {
   dictation_availability: Availability; effective_model_status: SpeechModel; pipeline_snapshot: PipelinePayload;
   hotkey_status: { requested: string; armed: string | null };
-  get_settings: { hotkey: string; custom_hotkey?: unknown; dictation_mode: string; agents_can_ask: boolean; translate_to_english: boolean };
+  get_settings: { hotkey: string; custom_hotkey?: unknown; dictation_mode: string; translate_to_english: boolean };
+  question_pending: boolean;
 };
 const READY: Availability = { available: true, reason: "ready" };
 const no = (reason: string): Availability => ({ available: false, reason });
@@ -61,7 +62,8 @@ beforeEach(() => {
   app = {
     dictation_availability: READY, effective_model_status: { model: "parakeet_int8", status: "ready" }, pipeline_snapshot: { state: "idle" },
     hotkey_status: { requested: "RightCmd", armed: "RightCmd" },
-    get_settings: { hotkey: "RightCmd", custom_hotkey: null, dictation_mode: "hold", agents_can_ask: false, translate_to_english: false },
+    get_settings: { hotkey: "RightCmd", custom_hotkey: null, dictation_mode: "hold", translate_to_english: false },
+    question_pending: false,
   };
   refused = new Set(); held = new Map(); asked = []; handlers = new Map(); unheard = new Set(); left = [];
   name = null; inFront = true; fixed = vi.fn();
@@ -145,12 +147,18 @@ test("behind another app's window it names no terminal, because the words go to 
   expect(words()).toBe("Hold Right ⌘ to talk to Claude Code");
 });
 
-test("when agents may ask by voice, a question could take the words, so no terminal is promised", async () => {
+test("while an agent waits for an answer, the line says that the words go there and not into the terminal", async () => {
   name = "Claude Code";
-  app.get_settings.agents_can_ask = true;
+  app.question_pending = true;
   await start();
-  expect(words()).toBe("Hold Right ⌘ to talk");
-  expect(hovers()).toBe("Hold Right ⌘ while you speak. An agent that asked you by voice gets the words first.");
+  expect(words()).toBe("Hold Right ⌘ to answer an agent");
+  expect(hovers()).toBe("Hold Right ⌘ while you speak. Your words answer the question of an agent.");
+  send("question-pending", false);
+  await settle();
+  expect(words()).toBe("Hold Right ⌘ to talk to Claude Code");
+  send("question-pending", true);
+  await settle();
+  expect(words()).toBe("Hold Right ⌘ to answer an agent");
   // Once it listens, the app has said that this one is no answer.
   await settle(1000);
   record();
@@ -739,8 +747,9 @@ test("every hover text is short and plain", async () => {
   await start();
   const texts: string[] = [];
   const note = async () => { await settle(600); texts.push((fix().hidden ? hovers() : fix().dataset.hover)!); expect(texts.at(-1)).not.toBe(words()); };
-  for (const mode of ["hold", "tap"]) for (const terminal of ["Claude Code", null]) for (const agents_can_ask of [true, false]) {
-    app.get_settings = { ...app.get_settings, dictation_mode: mode, agents_can_ask };
+  for (const mode of ["hold", "tap"]) for (const terminal of ["Claude Code", null]) for (const question of [true, false]) {
+    app.get_settings = { ...app.get_settings, dictation_mode: mode };
+    send("question-pending", question);
     send("settings-changed");
     focus(terminal);
     await note();

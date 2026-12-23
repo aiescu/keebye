@@ -964,7 +964,7 @@ test("the line in the bar names the terminal that has the keyboard, and leads to
   let availability = { available: true, reason: "ready" };
   const answers: Record<string, () => unknown> = {
     dictation_availability: () => availability, effective_model_status: () => ({ status: "ready" }), pipeline_snapshot: () => ({ state: "idle" }),
-    hotkey_status: () => ({ requested: "Fn", armed: "Fn" }), get_settings: () => ({ hotkey: "Fn", custom_hotkey: null, dictation_mode: "hold", agents_can_ask: false }),
+    hotkey_status: () => ({ requested: "Fn", armed: "Fn" }), get_settings: () => ({ hotkey: "Fn", custom_hotkey: null, dictation_mode: "hold" }), question_pending: () => false,
   };
   const invoke = bridge.invoke;
   bridge.invoke = (command: string, args: unknown) => answers[command]?.() ?? invoke(command, args);

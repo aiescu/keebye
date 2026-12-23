@@ -42,8 +42,10 @@ interface Facts {
   model?: SpeechModel;
   hotkey?: HotkeyStatus;
   // Only what is needed here, never a copy of all settings.
-  settings?: Pick<Settings, "hotkey" | "custom_hotkey" | "dictation_mode" | "agents_can_ask" | "translate_to_english">;
+  settings?: Pick<Settings, "hotkey" | "custom_hotkey" | "dictation_mode" | "translate_to_english">;
   pipeline?: PipelineSnapshot;
+  /** Whether the next dictation answers the question of an agent. */
+  question?: boolean;
 }
 type Fact = keyof Facts;
 
@@ -59,7 +61,7 @@ const BUSY_MS = 500;
 /** Between the press and the news of it. The words belong to the terminal of the press. */
 const PRESS_MS = 500;
 /** Without these events the line could go stale and still say "ready". */
-const NEEDED = ["pill-state", "dictation-availability", "settings-changed", "hotkey-armed", "model-status", "auth-state-changed"];
+const NEEDED = ["pill-state", "dictation-availability", "settings-changed", "hotkey-armed", "model-status", "auth-state-changed", "question-pending"];
 
 const plain = (look: Look, text: string, hint: string, more: Partial<View> = {}): View => ({ look, text, say: text, hint, ...more });
 const sentence = (text: string) => text.endsWith(".") ? text : text + ".";
@@ -69,7 +71,7 @@ const called = (terminal: string) => terminal === AGENTS.shell ? "the shell" : t
 const keyName = (settings: NonNullable<Facts["settings"]>, armed: string) => armed === hotkeyId(settings) ? formatHotkey(settings) : physicalKey(armed);
 
 /** `terminal` has the keyboard now. `heard` is the one the words of this recording go to. */
-function viewOf({ availability, model, hotkey, settings, pipeline }: Facts, lost: boolean, terminal: string | null, heard: string | null): View {
+function viewOf({ availability, model, hotkey, settings, pipeline, question }: Facts, lost: boolean, terminal: string | null, heard: string | null): View {
   // The line has room for one sentence. A second one is in the name of the button and in its hover text.
   const blocked = (text: string) => plain("blocked", text.split(". ")[0], "Click to solve this in the main window", { say: text });
   const state = pipeline?.state ?? "idle";
@@ -86,7 +88,7 @@ function viewOf({ availability, model, hotkey, settings, pipeline }: Facts, lost
   const able = availability.available || (availability.reason === "insertion" && terminal !== null);
   if (!able && availability.reason === "secure_input") return plain("wait", HOME_REASONS.secure_input, SECURE_INPUT_HINT);
   if (!able && availability.reason !== "busy") return blocked(HOME_REASONS[availability.reason] ?? "Dictation unavailable");
-  if (!model || !hotkey || !settings || !pipeline) return plain("wait", CHECKING, "Keebye finds out whether you can dictate");
+  if (!model || !hotkey || !settings || !pipeline || question === undefined) return plain("wait", CHECKING, "Keebye finds out whether you can dictate");
   if (state !== "idle") return plain("wait", PIPELINE_LABEL[state], state === "updating" ? "Keebye does not listen while it installs an update" : "Speak as soon as this line lights up");
   if (!able) return plain("wait", HOME_REASONS.busy, "Keebye has to finish something else before you can dictate");
   if (model.status !== "ready") {
@@ -96,11 +98,10 @@ function viewOf({ availability, model, hotkey, settings, pipeline }: Facts, lost
   }
   if (!hotkey.armed) return blocked(HOME_REASONS.shortcut);
   const key = keyName(settings, hotkey.armed), tap = settings.dictation_mode === "tap";
-  // A question of an agent takes the next dictation. Only the pill is told that one is waiting.
-  const goes = settings.agents_can_ask ? "An agent that asked you by voice gets the words first."
+  const goes = question ? "Your words answer the question of an agent."
     : `Your words go ${terminal ? "into " + called(terminal) : "where the cursor is"}.`;
   return {
-    look: "ready", text: tap ? "Tap" : "Hold", key, rest: "to talk", to: terminal && !settings.agents_can_ask ? "to " + called(terminal) : undefined,
+    look: "ready", text: tap ? "Tap" : "Hold", key, rest: question ? "to answer an agent" : "to talk", to: terminal && !question ? "to " + called(terminal) : undefined,
     say: "Ready to dictate", hint: `${tap ? `Tap ${key}, speak, then tap it again.` : `Hold ${key} while you speak.`} ${goes}`,
   };
 }
@@ -162,10 +163,12 @@ export function wireVoiceLine(root: HTMLElement, target: () => string | null, on
   const askHotkey = () => void ask("hotkey", "hotkey_status", readHotkey);
   const askPipeline = () => void ask("pipeline", "pipeline_snapshot", readPipeline);
   const askSettings = () => void ask("settings", "get_settings", (value: Settings) => value?.hotkey ? {
-    hotkey: value.hotkey, custom_hotkey: value.custom_hotkey, dictation_mode: value.dictation_mode, agents_can_ask: value.agents_can_ask, translate_to_english: value.translate_to_english,
+    hotkey: value.hotkey, custom_hotkey: value.custom_hotkey, dictation_mode: value.dictation_mode, translate_to_english: value.translate_to_english,
   } : undefined);
   const readHotkey = (value: any): HotkeyStatus | undefined => value?.requested ? value : undefined;
-  const askAll = () => { askAvailability(); askModel(); askHotkey(); askSettings(); askPipeline(); };
+  const readQuestion = (value: any): boolean | undefined => typeof value === "boolean" ? value : undefined;
+  const askQuestion = () => void ask("question", "question_pending", readQuestion);
+  const askAll = () => { askAvailability(); askModel(); askHotkey(); askSettings(); askPipeline(); askQuestion(); };
 
   /** A new state of the dictation. An event tells it as it happens, an answer some time later. */
   function enter(next: PipelineSnapshot, now: boolean): void {
@@ -211,6 +214,7 @@ export function wireVoiceLine(root: HTMLElement, target: () => string | null, on
       levels.push(loudness(rms));
     },
     "hotkey-armed": payload => { const next = readHotkey(payload); if (next) learn("hotkey", next); },
+    "question-pending": payload => { const next = readQuestion(payload); if (next !== undefined) learn("question", next); },
     "settings-changed": () => { askSettings(); askHotkey(); askModel(); },
     "auth-state-changed": () => { askModel(); askAvailability(); },
     "model-status": askModel,
