@@ -1,20 +1,35 @@
-//! How the terminals and coding tasks stand, for the pages of the Factory.
+//! How the terminals and coding tasks stand: for the pages of the Factory, and
+//! on a small card beside the pill when an agent needs the person.
 //!
-//! What a state means is decided in [`keebye_core::run_state`]. One thread
-//! reads the tasks when something about them changed and tells the pages only
-//! what is new. It sleeps in between.
+//! What a state means is decided in [`keebye_core::run_state`], and what stands
+//! on the card, and when, in [`keebye_core::notice`]. One thread brings both
+//! together with the app. It reads the tasks when something about them changed,
+//! holds the card back during a dictation, and sleeps in between.
+
+mod place;
+mod window;
 
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use keebye_core::notice::{Around, Card, Queue};
 use keebye_core::run_state::{Board, Report, RunKind};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Listener, Manager};
 
+use crate::ask::Area;
 use crate::local_agents;
-use crate::windows::{SETTINGS, TERMINALS};
+use crate::windows::{only_from, NOTICE, SETTINGS, TERMINALS};
 
 /// How one run stands now, sent only when it changed.
 const STATE: &str = "factory-state";
+/// For the card: ask [`notice_card`] again.
+const CHANGED: &str = "notice-changed";
+/// How often the pointer is read while a card stands there.
+const POINTER: Duration = Duration::from_millis(50);
+/// How often to look whether the card is still held back.
+const HELD: Duration = Duration::from_secs(1);
+const CARD_ONLY: &str = "Only the notice itself can do this";
 
 pub struct Notices {
     desk: Mutex<Desk>,
@@ -25,6 +40,9 @@ pub struct Notices {
 #[derive(Default)]
 struct Desk {
     board: Board,
+    queue: Queue,
+    /// Which card the page has drawn, and where in its window.
+    drawn: Option<(u64, Area)>,
     /// The session that all of it belongs to.
     owner: Option<u64>,
     /// Something has happened since the last turn.
@@ -52,6 +70,29 @@ impl Notices {
         self.desk().news = true;
         self.turn.notify_one();
     }
+
+    /// Returns whether something has happened, at the latest after `sleep`, and
+    /// where the card is.
+    fn sleep(&self, sleep: Option<Duration>) -> (bool, Option<(u64, Area)>) {
+        let quiet = |desk: &mut Desk| !desk.news;
+        // Without a reason to look again, any long time does.
+        let sleep = sleep.unwrap_or(Duration::from_secs(3_600));
+        let waited = self.turn.wait_timeout_while(self.desk(), sleep, quiet);
+        let mut desk = waited.unwrap_or_else(|p| p.into_inner()).0;
+        (std::mem::take(&mut desk.news), desk.drawn)
+    }
+
+    /// What stands on the card now, and when to look again. `came`: the person
+    /// has just come to the Factory.
+    fn look(&self, came: bool, around: &Around) -> (Option<Card>, Option<Instant>) {
+        let mut desk = self.desk();
+        if came {
+            desk.queue.came();
+        }
+        let again = desk.queue.look(self.now(), around);
+        let again = again.map(|at| self.started + Duration::from_millis(at));
+        (desk.queue.card(), again)
+    }
 }
 
 impl Desk {
@@ -64,6 +105,7 @@ impl Desk {
         for window in [TERMINALS, SETTINGS] {
             let _ = app.emit_to(window, STATE, &told);
         }
+        self.queue.news(told, now);
     }
 }
 
@@ -71,7 +113,13 @@ pub fn start(app: &AppHandle) {
     app.manage(Notices::new());
     // Some of these are sent with a lock held. So they only wake the thread,
     // which then asks for itself.
-    for event in ["tasks-changed", "auth-state-changed"] {
+    for event in [
+        "tasks-changed",
+        "auth-state-changed",
+        "settings-changed",
+        "pill-state",
+        crate::ask::QUESTION_EVENT,
+    ] {
         let handle = app.clone();
         app.listen_any(event, move |_| handle.state::<Notices>().wake());
     }
@@ -86,12 +134,92 @@ pub fn start(app: &AppHandle) {
 
 fn run(app: &AppHandle) {
     let notices = app.state::<Notices>();
+    let mut shown: Option<Card> = None;
+    let mut pointed = false;
+    let mut in_front = false;
     loop {
+        // All of this may wait for others, so it comes before the lock.
         read_tasks(app, &notices);
-        let desk = notices.desk();
-        let quiet = |desk: &mut Desk| !desk.news;
-        let waited = notices.turn.wait_while(desk, quiet);
-        waited.unwrap_or_else(|p| p.into_inner()).news = false;
+        let held = held(app);
+        let came = !std::mem::replace(&mut in_front, factory_in_front(app)) && in_front;
+        let focused = crate::factory_terminals::focused_id(app);
+        let around = Around {
+            held,
+            focused: focused.as_deref(),
+            pointed,
+        };
+        let (card, again) = notices.look(came, &around);
+        // The app says that it writes no more a moment before that is so.
+        let again = again.or(held.then(|| Instant::now() + HELD));
+        if card != shown {
+            let another = id(&card) != id(&shown);
+            if another && std::mem::take(&mut pointed) {
+                window::take_clicks(app, false);
+            }
+            present(app, card.is_some() && another);
+            shown = card;
+        }
+        pointed = wait(app, &notices, id(&shown), again, pointed);
+    }
+}
+
+fn id(card: &Option<Card>) -> Option<u64> {
+    card.as_ref().map(|card| card.id)
+}
+
+/// Keebye records or writes, or a question by voice is open.
+fn held(app: &AppHandle) -> bool {
+    app.try_state::<crate::app_state::AppState>()
+        .is_some_and(|state| {
+            state.ask_desk().pending().is_some()
+                || crate::app_state::pipeline_snapshot(state).state != "idle"
+        })
+}
+
+fn factory_in_front(app: &AppHandle) -> bool {
+    app.get_webview_window(TERMINALS)
+        .is_some_and(|window| window.is_focused().unwrap_or(false))
+}
+
+/// Tells the page, after its window is in place for a card that arrives.
+fn present(app: &AppHandle, arrives: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if arrives {
+            if let Err(e) = window::make_ready(&handle) {
+                eprintln!("keebye: could not show a notice: {e}");
+            }
+        }
+        let _ = handle.emit_to(NOTICE, CHANGED, ());
+    });
+}
+
+/// Sleeps until something happens, `until` comes, or the pointer reaches or
+/// leaves the card. Returns whether it is over the card.
+fn wait(
+    app: &AppHandle,
+    notices: &Notices,
+    card: Option<u64>,
+    until: Option<Instant>,
+    pointed: bool,
+) -> bool {
+    loop {
+        let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+        let sleep = match card {
+            Some(_) => Some(left.map_or(POINTER, |left| left.min(POINTER))),
+            None => left,
+        };
+        let (woken, drawn) = notices.sleep(sleep);
+        if woken || until.is_some_and(|until| Instant::now() >= until) {
+            return pointed;
+        }
+        let area = drawn.filter(|(drawn, _)| Some(*drawn) == card);
+        // Where nobody can tell, the card has to be of use.
+        let now = area.is_some_and(|(_, area)| window::pointed(app, area).unwrap_or(true));
+        if now != pointed {
+            window::take_clicks(app, now);
+            return now;
+        }
     }
 }
 
@@ -115,10 +243,12 @@ fn read_tasks(app: &AppHandle, notices: &Notices) {
     if desk.owner != owner {
         desk.owner = owner;
         desk.board = Board::default();
+        desk.queue.clear();
     }
     for known in desk.board.all() {
         if known.kind == RunKind::Task && !tasks.iter().any(|task| task.id == known.id) {
             desk.board.remove(&known.id);
+            desk.queue.remove(&known.id);
         }
     }
     for task in tasks {
@@ -136,4 +266,50 @@ pub fn factory_states(
         return Err("Only the Factory can see how its work stands".into());
     }
     Ok(notices.desk().board.all())
+}
+
+/// What the page of the card draws.
+#[derive(Serialize)]
+pub struct View {
+    card: Option<Card>,
+    /// With the figure or the mark of the agent.
+    figures: bool,
+}
+
+#[tauri::command]
+pub fn notice_card(
+    notices: tauri::State<'_, Notices>,
+    webview: tauri::Webview,
+) -> Result<View, String> {
+    only_from(webview.label(), NOTICE, CARD_ONLY)?;
+    Ok(View {
+        card: notices.desk().queue.card(),
+        figures: true,
+    })
+}
+
+/// The page has drawn this card. `area` is where, as parts of the window.
+#[tauri::command]
+pub fn notice_area(
+    notices: tauri::State<'_, Notices>,
+    webview: tauri::Webview,
+    card: u64,
+    area: Area,
+) -> Result<(), String> {
+    only_from(webview.label(), NOTICE, CARD_ONLY)?;
+    notices.desk().drawn = Some((card, area));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn notice_later(
+    notices: tauri::State<'_, Notices>,
+    webview: tauri::Webview,
+    card: u64,
+) -> Result<(), String> {
+    only_from(webview.label(), NOTICE, CARD_ONLY)?;
+    let now = notices.now();
+    notices.desk().queue.later(card, now);
+    notices.wake();
+    Ok(())
 }

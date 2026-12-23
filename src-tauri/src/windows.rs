@@ -31,6 +31,8 @@ pub const LOGIN: &str = "login";
 
 /// Window label of the pill overlay (created in `overlay`).
 pub(crate) const PILL: &str = "pill";
+/// Window label of the notice beside it (created in `notices`).
+pub(crate) const NOTICE: &str = "notice";
 
 /// What a window shows, and its first size.
 struct Page {
@@ -445,7 +447,9 @@ mod tests {
         };
         let mut all = windows(include_str!("../capabilities/default.json"));
         all.sort();
-        let mut labels = [PILL, SETTINGS, ONBOARDING, HISTORY, TERMINALS, LOGIN];
+        let mut labels = [
+            PILL, NOTICE, SETTINGS, ONBOARDING, HISTORY, TERMINALS, LOGIN,
+        ];
         labels.sort();
         assert_eq!(all, labels);
         assert_eq!(

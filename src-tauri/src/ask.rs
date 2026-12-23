@@ -949,9 +949,9 @@ impl Service {
 /// changed: the window is already as wide as the pill may get, and the card
 /// (440 points) fits inside it.
 const ASKING_HEIGHT: f64 = 640.0;
-/// A rectangle in the pill window: its left, top, right and bottom edges as
-/// parts of the window's width and height.
-type Area = [f64; 4];
+/// A rectangle in the pill window, or in that of a notice: its left, top, right
+/// and bottom edges as parts of the window's width and height.
+pub(crate) type Area = [f64; 4];
 /// Everywhere the question card may be.
 const ABOVE_PILL: Area = [0.0, 0.0, 1.0, 0.5];
 /// Where the pill painted the card of the question that is showing.
@@ -983,10 +983,10 @@ fn asking_size(rest: (u32, u32), asking: (u32, u32)) -> (u32, u32) {
     (rest.0.max(asking.0), rest.1.max(asking.1))
 }
 
-/// Whether the cursor is over the question card. `window` is the enlarged
-/// pill window's origin and size and `cursor` the pointer, all in physical
-/// pixels on the same screen coordinates.
-fn over_card(cursor: (f64, f64), window: ((f64, f64), (f64, f64)), card: Area) -> bool {
+/// Whether the cursor is over the question card, or a notice. `window` is the
+/// origin and size of the window with the card and `cursor` the pointer, all in
+/// physical pixels on the same screen coordinates.
+pub(crate) fn over_card(cursor: (f64, f64), window: ((f64, f64), (f64, f64)), card: Area) -> bool {
     let ((x, y), (width, height)) = window;
     let [left, top, right, bottom] = card;
     (x + left * width..=x + right * width).contains(&cursor.0)
