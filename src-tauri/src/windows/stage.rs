@@ -340,10 +340,12 @@ pub(super) fn dashboard_gone() {
     shared().stage.dashboard_gone();
 }
 
-/// The person closes the terminals window. The next one gets its size.
+/// The terminals window goes, and the next one gets its size. Not that of a
+/// maximized one: there would be no smaller size to go back to.
 pub(super) fn remember_size(app: &AppHandle) {
     if let Some((frame, scale)) = app
         .get_webview_window(TERMINALS)
+        .filter(|win| !win.is_maximized().unwrap_or(false))
         .and_then(|win| frame_of(&win))
     {
         shared().size = frame.css_size(scale);
@@ -470,11 +472,8 @@ fn prepare_dashboard(
         .get_webview_window(TERMINALS)
         .and_then(|win| frame_of(&win))
         .ok_or(tauri::Error::WindowNotFound)?;
-    let start = {
-        let mut shared = shared();
-        shared.size = terminals.css_size(scale);
-        shared.start
-    };
+    remember_size(app);
+    let start = shared().start;
     let was = dashboard.as_ref().and_then(frame_of);
     // A maximized window on Windows would lose that, and come up at once.
     let stays = there
