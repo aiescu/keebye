@@ -181,21 +181,33 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-lang-native { color: var(--muted); font-size: var(--fs-sm); margin-left: auto; overflow-wrap: anywhere; }
 .ob-empty { position: absolute; inset: 62px 0 auto; color: var(--muted); font-size: var(--fs-base); margin: 18px 12px; text-align: center; }
 
-/* A sculpted key in a shallow tray. Long chords scale down as a group. */
-.ob-capture {
-  display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;
-  width: 100%; gap: 12px; padding: 18px 12px 10px;
-  border: 1px solid var(--edge); border-radius: var(--radius-lg);
-  background: radial-gradient(ellipse at 50% 24%, var(--accent-soft), transparent 78%), var(--card);
-  font-weight: 400;
+/* The lowest row of a keyboard. The key that dictates goes down with the real one. */
+.ob-teach {
+  display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 14px; padding: 22px 20px 16px;
+  border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--shadow);
 }
-.ob-capture:hover:not(:disabled) { border-color: var(--line); background: var(--card); }
-.ob-capture:disabled { opacity: 1; cursor: progress; }
-.ob-step .ob-capture.is-listening { border-color: var(--accent); }
-.ob-capture-hint { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; min-height: 16px; }
-.ob-capture-hint .glyph { display: none; width: 15px; height: 15px; }
-.is-saved .ob-capture-hint { color: var(--accent); font-weight: 575; }
-.is-saved .ob-capture-hint .glyph { display: block; }
+.ob-teach.is-listening { border-color: var(--accent); }
+.ob-board { display: grid; gap: 6px; width: 100%; max-width: 560px; }
+.ob-board-row { display: flex; gap: 6px; }
+.ob-board-row:first-child { height: 20px; overflow: hidden; align-items: end; opacity: .55; mask-image: linear-gradient(transparent, #000); }
+.ob-board-row i {
+  flex: 1 1 0; min-width: 0; height: 52px; display: grid; place-content: center; justify-items: center; gap: 2px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--muted); font-style: normal;
+  box-shadow: 0 2px 0 var(--line);
+}
+.ob-board-row .is-space { flex-grow: 5; }
+.ob-board-row .is-command { flex-grow: 1.35; }
+.ob-board-row b { font-size: 15px; font-weight: 550; line-height: 1.1; }
+.ob-board-row small { font-size: 10.5px; line-height: 1.1; }
+.ob-board-row .is-key { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); box-shadow: 0 3px 0 var(--accent-strong); }
+.is-down .ob-board-row .is-key { transform: translateY(3px); box-shadow: 0 0 0 5px var(--accent-soft); }
+@media (prefers-reduced-motion: no-preference) { .ob-board-row .is-key { transition: transform 90ms var(--ease-out); } }
+.ob-teach-hint { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 0; min-height: 21px; color: var(--muted); font-size: var(--fs-base); text-wrap: balance; }
+.ob-teach-hint .glyph { display: none; width: 17px; height: 17px; flex-shrink: 0; }
+.is-saved .ob-teach-hint { color: var(--success); font-weight: 575; }
+.is-saved .ob-teach-hint .glyph { display: block; }
+.ob-choice { margin-top: 14px; text-align: center; }
+.ob-choice summary { justify-content: center; }
 .ob-listening { font-size: 22px; font-weight: 600; letter-spacing: -.025em; color: var(--accent); }
 .ob-keys {
   display: flex; align-items: center; justify-content: center; gap: 10px;
@@ -214,21 +226,19 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-keylabel { position: absolute; bottom: 8px; font-size: var(--fs-2xs); color: var(--muted); }
 .ob-keys:has(.ob-plus) .ob-keycap { min-width: 64px; height: 68px; padding: 0 12px; border-radius: 12px; }
 .ob-keys:has(.ob-plus) .ob-glyph { font-size: 23px; }
-.ob-capture:is(:active, .is-listening) .ob-keycap {
+.is-down .ob-keycap {
   transform: translateY(1px);
   box-shadow: inset 0 1px 0 var(--hairline), inset 0 -2px 0 #07163918, 0 1px 0 var(--key-shadow), 0 2px 0 var(--line), 0 4px 10px #06133226;
   border-color: var(--accent);
 }
-.ob-capture.is-listening .ob-glyph { color: var(--accent); }
-@keyframes ob-listen { 50% { box-shadow: 0 0 0 4px var(--accent-soft); } }
 @keyframes ob-key-down { 0% { transform: translateY(-8px); } 58% { transform: translateY(-1px); } }
 @media (prefers-reduced-motion: no-preference) {
-  .ob-step .ob-capture.is-listening { animation: ob-listen 1.65s ease-in-out 2; }
-  .ob-keys-done .ob-keycap, .ob-capture:not(.is-listening) .ob-keycap { animation: ob-key-down .28s var(--ease-out) backwards; }
-  .is-saved .ob-capture-hint .glyph { animation: ob-pop .27s var(--ease-spring) backwards; }
+  .ob-keys-done .ob-keycap { animation: ob-key-down .28s var(--ease-out) backwards; }
+  .is-saved .ob-teach-hint .glyph { animation: ob-pop .27s var(--ease-spring) backwards; }
 }
 
 .ob-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin: 13px 0 0; }
+#hk-chips { display: contents; }
 .ob-chip { border-radius: 999px; padding: 4px 12px; min-height: 32px; font-size: 13px; font-weight: 550; background: transparent; }
 .ob-chip[aria-pressed="true"] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 60%, transparent); color: var(--accent); }
 
@@ -442,8 +452,6 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-search input { min-height: 30px; font-size: 13px; }
   .ob-lang-list { margin-top: 5px; height: clamp(100px, 100vh - 310px, 185px); }
   #lang-hint { margin-top: 6px; }
-  .ob-capture { padding: 9px 8px 5px; gap: 6px; }
-  .ob-capture-hint { font-size: 12px; line-height: 1.3; }
   .ob-keys { min-height: 57px; }
   .ob-keycap { min-width: 82px; height: 56px; padding: 0 9px 8px; border-radius: 11px; }
   .ob-glyph { font-size: 25px; }
@@ -514,40 +522,9 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-mac-specs span:empty + span::before { content: none; }
 }
 
-/* Keep the key and the gesture on one setup screen. */
-#hk-access { margin: 4px auto 0; font-size: 13px; }
-@media (min-width: 700px) {
-  .ob:has([data-step="shortcut"]:not([hidden])) {
-    .ob-stage { --content: 728px; padding-block: 10px; }
-  }
-  [data-step="shortcut"]:not([hidden]) {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    gap: 12px 18px;
-    align-items: center;
-    h1, .ob-lede { grid-column: 1 / -1; margin: 0; }
-    .ob-lede { margin: -5px auto 4px; }
-    #hk-capture { grid-area: 3 / 1 / 6 / 2; height: 100%; align-content: center; padding: 14px 8px 8px; }
-    #hk-access { grid-area: 6 / 1 / 7 / -1; margin: -6px auto; }
-    #hk-chips { grid-area: 3 / 2; gap: 6px; margin: 0; }
-    .ob-chip { padding-inline: 9px; }
-    .ob-mode { grid-area: 4 / 2; margin: 0; }
-    .ob-mode span { padding-inline: 5px; font-size: 13px; }
-    #hk-mode-hint { grid-area: 5 / 2; margin: 0; }
-  }
-  [data-step="shortcut"]:has(#hk-keys .ob-plus) #hk-keys { gap: 4px; }
-  #hk-keys:has(.ob-plus) .ob-keycap { min-width: 36px; padding-inline: 5px; height: 48px; }
-  #hk-keys:has(.ob-plus) .ob-glyph { font-size: 17px; }
-}
-@media (min-width: 700px) and (max-height: 650px) {
-  .ob:has([data-step="shortcut"]:not([hidden])) {
-    .ob-header { height: 60px; }
-    #ob-sky { width: 676px; margin-top: -19px; }
-    .ob-script { display: none; }
-  }
-}
 /* Windows contrast themes: see the end of settings.css. */
 @media (forced-colors: active) {
+  .ob-board-row .is-key { outline: 3px solid Highlight; outline-offset: -2px; }
   .ob-chip[aria-pressed="true"], .ob-mode input:checked + span { outline: 3px solid Highlight; outline-offset: -2px; }
   .ob-chip[aria-pressed="true"]:focus-visible, .ob-mode input:checked:focus-visible + span { outline: 7px double Highlight; }
   .ob-search:focus-within { outline: 2px solid Highlight; }
@@ -562,7 +539,6 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 @media (prefers-color-scheme: dark) {
   .ob-header { background: var(--sky); box-shadow: none; }
   .ob-header rect { fill: var(--window); }
-  .ob-capture { background: var(--card); }
   .ob-mode { border-color: transparent; }
   .ob-mode input:checked + span { box-shadow: none; }
 }

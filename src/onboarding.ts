@@ -25,6 +25,7 @@ import {
   LANGUAGES, MODIFIER_CODES, PRESETS,
   keycapsFor, matchesLanguage, practiceExample, practiceExamples, selectedLanguages, speechLanguage,
   type Keycap, type PracticeExample, type PresetHotkey,
+  boardRow, keyName,
 } from "./onboarding-data";
 import { isCanary } from "./canary";
 import { canTranslate, sameSpeechSelection, selectSpeechEngine } from "./speech-language";
@@ -46,7 +47,7 @@ const PATH = STEPS.flatMap((id, i) => BESIDE.includes(id) || (id === "typing" &&
 const after = (index: number) => PATH.find(i => i > index) ?? PATH[PATH.length - 1];
 const before = (index: number) => PATH.filter(i => i < index).pop() ?? PATH[0];
 const STEP_NAMES: Record<StepId, string> = {
-  languages: "Languages", microphone: "Microphone", typing: "Typing", shortcut: "Shortcut",
+  languages: "Languages", microphone: "Microphone", typing: "Typing", shortcut: "Key",
   setup: "Speech", download: "Downloads", try: "Practice", done: "Finish",
 };
 const MICROPHONE = STEPS.indexOf("microphone");
@@ -231,7 +232,7 @@ function wireNav(): void {
       if (micAsked) micAsked = "refused";
       void pollPermissions();
     }
-    else if (STEPS[step] === "shortcut") void checkShortcut();
+    else if (STEPS[step] === "shortcut") { void teach(); void checkShortcut(); }
     else if (STEPS[step] === "setup" && !savingSetup) setupLook = loadSetup("model-status", undefined, setup !== null && !checkingSetup);
     else if (STEPS[step] === "download" && downloadAuth && !restoring) void planFromStatus(true, downloadAuth);
     else void showSpeechReadiness();
@@ -760,6 +761,15 @@ interface ShortcutCapture {
 let capture: ShortcutCapture | undefined;
 let hotkeySaving = 0;
 let shortcutReturn: number | undefined;
+/** What the user has done with the key on this page. */
+let lesson: "waiting" | "late" | "down" | "latched" | "done" = "waiting";
+let lessonTimer: number | undefined;
+/** Why the key cannot be heard, if it cannot. */
+let keyIssue = "";
+/** After this long without a press, the keyboard may not have the key. */
+const NO_PRESS_MS = 15_000;
+/** A key that is down for longer was tapped, or belongs to a long sentence. */
+const LATCH_MS = 2_500;
 
 const hotkeyOf = (): Pick<Settings, "hotkey" | "custom_hotkey" | "factory_modifier"> => ({
   hotkey: current?.hotkey ?? "RightCmd", custom_hotkey: current?.custom_hotkey ?? null, factory_modifier: current?.factory_modifier ?? "Option",
@@ -791,8 +801,66 @@ function drawKeys(id: string, keys: Keycap[]): void {
   });
 }
 
+function drawBoard(hotkey: string): void {
+  const board = $("hk-board");
+  if (board.dataset.key === hotkey) return;
+  board.dataset.key = hotkey;
+  const keys = boardRow(hotkey);
+  // The row above has no letters: they differ from country to country.
+  board.innerHTML = `<div class="ob-board-row">${"<i></i>".repeat(12)}</div><div class="ob-board-row">${keys.map(({ glyph, label, hotkey: id, wide }) =>
+    `<i class="${[wide && `is-${wide}`, id === hotkey && "is-key"].filter(Boolean).join(" ")}">${glyph ? `<b>${glyph}</b>` : ""}${label ? `<small>${label}</small>` : ""}</i>`).join("")}</div>`;
+}
+
+// --- The key, pressed once before anything is recorded ---
+
+function learn(next: typeof lesson): void {
+  lesson = next;
+  clearTimeout(lessonTimer);
+  if (next === "waiting") lessonTimer = window.setTimeout(() => learn("late"), NO_PRESS_MS);
+  if (next === "down" && current?.dictation_mode !== "tap") lessonTimer = window.setTimeout(() => learn("latched"), LATCH_MS);
+  if (STEPS[step] !== "shortcut") return;
+  $("hk-teach").classList.toggle("is-down", next === "down" || next === "latched");
+  setCaptureStatus();
+  renderNav();
+}
+
+function lessonText(): string {
+  const tap = current?.dictation_mode === "tap";
+  return lesson === "waiting" ? "Waiting for your key."
+    : lesson === "late" ? "No press yet. If your keyboard has no such key, choose another one below."
+    : lesson === "down" ? `Keebye would listen now. ${tap ? "Tap again" : "Let go"} when you are done.`
+    : lesson === "latched" ? "Still on. After a quick tap Keebye keeps listening. Press the key once more to stop."
+    : `That works. Keebye types ${tap ? "after the second tap" : "when you let go"}.`;
+}
+
+/** The app reports the key to this page instead of dictating with it. It
+ * stops that by itself when the window loses the focus. */
+let teaching = false;
+async function teach(): Promise<void> {
+  if (STEPS[step] !== "shortcut" || capture) return;
+  teaching = true;
+  try { await invoke("key_lesson", { on: true }); }
+  catch (e) { console.warn("keebye onboarding: key lesson unavailable", e); }
+}
+async function endLesson(): Promise<void> {
+  if (!teaching) return;
+  teaching = false;
+  letGo();
+  await quiet("key_lesson", null, { on: false });
+}
+function letGo(): void {
+  if (lesson === "down" || lesson === "latched") learn("waiting");
+}
+
 function renderShortcut(): void {
   const settings = hotkeyOf();
+  const own = Boolean(capture) || hotkeySaving > 0 || settings.hotkey === "Custom";
+  $("hk-board").hidden = own;
+  $("hk-keys").hidden = !own;
+  drawBoard(settings.hotkey);
+  const name = keyName(settings);
+  write($("hk-lede"), current?.dictation_mode === "tap" ? `Tap ${name}, then tap it again. Nothing is recorded here.`
+    : `Hold ${name} for a moment, then let go. Nothing is recorded here.`);
   if (!capture && !hotkeySaving) drawKeys("hk-keys", keycapsFor(settings));
   $<HTMLButtonElement>("hk-capture").disabled = hotkeySaving > 0;
   document.querySelectorAll<HTMLButtonElement>("#hk-chips button").forEach(chip => {
@@ -805,20 +873,22 @@ function renderShortcut(): void {
     if (!hotkeySaving) radio.checked = radio.value === mode;
   });
   $("hk-altgr").hidden = !isWindows() || settings.hotkey !== "RightOption";
+  $("hk-capture").setAttribute("aria-pressed", String(settings.hotkey === "Custom"));
   if (STEPS[step] === "shortcut") {
     backBtn.disabled = hotkeySaving > 0;
     renderNav();
   }
 }
 
-function setCaptureStatus(text: string, saved = false): void {
-  $("hk-capture").classList.toggle("is-saved", saved);
-  if ($("hk-status").textContent !== text) $("hk-status").textContent = text;
+/** The one line under the key: `text`, or how the lesson stands. */
+function setCaptureStatus(text = keyIssue || lessonText(), saved = !keyIssue && lesson === "done"): void {
+  $("hk-teach").classList.toggle("is-saved", saved);
+  write($("hk-status"), text);
 }
 
 function shortcutIssue(status: HotkeyStatus | null): string {
   if (!status) return "Couldn’t verify this shortcut. Check it in Settings.";
-  if (!status.armed) return isWindows() ? "This shortcut isn’t active. Choose another key." : "Keebye couldn’t start the keyboard listener. Review access in the Shortcut step.";
+  if (!status.armed) return isWindows() ? "This key isn’t active. Choose another one." : "Keebye could not start to listen for the key.";
   const preset = PRESETS.find(item => item.id === status.armed);
   const active = preset ? formatHotkey({ hotkey: preset.id }) : "Your previous shortcut";
   return `${active} is still active. Try another key.`;
@@ -836,18 +906,19 @@ async function checkShortcut(): Promise<void> {
     ? await quiet<string>("shortcut_access", "retry") : null;
   if (check !== keyCheck || capture || hotkeySaving || STEPS[step] !== "shortcut") return;
   const repair = $("hk-access");
-  repair.hidden = !access;
-  if (access) {
-    const monitoring = access === "monitoring";
-    repair.dataset.command = monitoring ? "open_input_monitoring" : "request_accessibility";
-    repair.textContent = monitoring ? "Open Input Monitoring" : "Review Accessibility";
-    setCaptureStatus(monitoring ? "Check keyboard access in Input Monitoring." :
-      access === "accessibility" ? `Allow ${permissionApp} in Accessibility.` : "Keyboard listener unavailable. Keebye is retrying.");
-    return;
-  }
-  if (!hotkeyActive(hotkeyOf(), status)) setCaptureStatus(shortcutIssue(status));
-  else if (savedKey === status?.requested) setCaptureStatus("Saved. Press to change.", true);
-  else setCaptureStatus("Record a shortcut");
+  const active = hotkeyActive(hotkeyOf(), status);
+  repair.hidden = !access || access === "retry";
+  if (access === "monitoring") write(repair, "Open Input Monitoring");
+  else write(repair, "Allow typing");
+  repair.dataset.action = access === "monitoring" ? "monitoring" : "typing";
+  keyIssue = access === "monitoring" ? `Turn on ${permissionApp} under Input Monitoring, so that it hears your key.`
+    : access === "accessibility" ? "Keebye hears the key only after you let it type for you."
+    : access ? "Keebye could not start to listen for the key. It tries again by itself. If this stays, quit and reopen Keebye."
+    : active ? "" : shortcutIssue(status);
+  if (keyIssue && !access) $<HTMLDetailsElement>("hk-more").open = true;
+  if (!keyIssue && savedKey === status?.requested && lesson !== "done") setCaptureStatus("Saved. Press it now to try it.", true);
+  else setCaptureStatus();
+  renderNav();
 }
 
 async function releaseLease(lease: number): Promise<void> {
@@ -855,15 +926,17 @@ async function releaseLease(lease: number): Promise<void> {
   catch { note("Shortcut recording ended. Dictation will resume shortly."); }
 }
 
-async function endCapture(status = "Record a shortcut"): Promise<void> {
+async function endCapture(status?: string): Promise<void> {
   const request = capture;
   if (!request) return;
   capture = undefined;
   clearTimeout(request.timer);
-  $("hk-capture").classList.remove("is-listening");
+  $("hk-teach").classList.remove("is-listening");
+  write($("hk-capture"), "Record your own");
   setCaptureStatus(status);
   renderShortcut();
   if (request.lease !== undefined) await releaseLease(request.lease);
+  void teach();
 }
 
 async function startCapture(): Promise<void> {
@@ -876,13 +949,16 @@ async function startCapture(): Promise<void> {
     if (capture === request) void endCapture("Recording timed out. Try again.");
   }, 25_000);
   setCaptureStatus("Preparing shortcut recorder…");
-  renderNav();
+  renderShortcut();
   try {
+    await endLesson();
+    if (capture !== request) return;
     const lease = await invoke<number>("set_hotkey_capture", { active: true });
     if (!Number.isSafeInteger(lease)) throw new Error("Could not pause dictation. Try again.");
     if (capture !== request) { await releaseLease(lease); return; }
     request.lease = lease;
-    $("hk-capture").classList.add("is-listening");
+    $("hk-teach").classList.add("is-listening");
+    write($("hk-capture"), "Stop recording");
     $("hk-keys").innerHTML = '<span class="ob-listening">Press your shortcut</span>';
     setCaptureStatus("Escape keeps your current shortcut.");
   } catch (e) {
@@ -905,7 +981,8 @@ async function saveHotkey(mutate: (s: Settings) => void): Promise<void> {
   const saved = await saveChange(mutate);
   --hotkeySaving;
   savedKey = saved && (recorded || previous?.hotkey !== current?.hotkey) ? hotkeyId(hotkeyOf()) : null;
-  setCaptureStatus(savedKey ? "Checking shortcut…" : "Record a shortcut");
+  if (saved) learn("waiting");
+  setCaptureStatus(savedKey ? "Checking your key…" : undefined);
   renderShortcut();
   void checkShortcut();
   if (focused instanceof HTMLElement && document.activeElement === document.body && STEPS[step] === "shortcut") {
@@ -928,11 +1005,23 @@ function wireShortcut(): void {
   const repair = $("hk-access");
   repair.addEventListener("click", async () => {
     if (repair.hidden) return;
-    try {
-      await invoke(repair.dataset.command === "open_input_monitoring" ? "open_input_monitoring" : "request_accessibility");
-    } catch { setCaptureStatus("Open System Settings → Privacy & Security to review access."); }
+    if (repair.dataset.action === "typing") {
+      permissionReturn = step;
+      checkAgain();
+      show(TYPING);
+      return;
+    }
+    try { await invoke("open_input_monitoring"); }
+    catch { setCaptureStatus("Open System Settings, then Privacy & Security, then Input Monitoring."); }
   });
-  $("hk-chips").innerHTML = PRESETS.map(preset => `<button type="button" class="ob-chip" data-hotkey="${preset.id}" aria-pressed="false">${isWindows() ? formatHotkey({ hotkey: preset.id }) : preset.chip}</button>`).join("");
+  void listen<boolean>("key-lesson", ({ payload }) => {
+    if (!teaching || STEPS[step] !== "shortcut" || capture) return;
+    if (payload) { keyIssue = ""; learn("down"); }
+    else if (lesson === "down" || lesson === "latched") learn("done");
+  }).catch(() => { /* Continue works without the lesson. */ });
+  // Right Ctrl comes first on Windows, where it is the usual key.
+  const offered = isWindows() ? [...PRESETS].sort((a, b) => Number(b.id === "Fn") - Number(a.id === "Fn")) : PRESETS;
+  $("hk-chips").innerHTML = offered.map(preset => `<button type="button" class="ob-chip" data-hotkey="${preset.id}" aria-pressed="false">${isWindows() ? formatHotkey({ hotkey: preset.id }) : preset.chip}</button>`).join("");
   $("hk-chips").addEventListener("click", event => {
     const chip = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-hotkey]");
     if (!chip) return;
@@ -986,13 +1075,15 @@ function wireShortcut(): void {
     void saveHotkey(s => { s.hotkey = id; });
   });
   box.addEventListener("blur", () => endCapture());
-  window.addEventListener("blur", () => endCapture());
+  window.addEventListener("blur", () => { void endCapture(); letGo(); });
   window.addEventListener("pagehide", () => void endCapture());
   specs.shortcut = {
     ready: () => !capture && hotkeySaving === 0,
     label: () => returnLabel(shortcutReturn),
-    enter: () => { renderShortcut(); void checkShortcut(); },
-    leave: () => { shortcutReturn = undefined; ++keyCheck; void endCapture(); },
+    // The key is the thing to press here, not Continue.
+    passes: () => lesson !== "done",
+    enter: () => { keyIssue = ""; learn("waiting"); renderShortcut(); void teach(); void checkShortcut(); },
+    leave: () => { shortcutReturn = undefined; ++keyCheck; clearTimeout(lessonTimer); void endCapture(); void endLesson(); },
   };
 }
 
@@ -1559,7 +1650,7 @@ function accessHint(reason: string): string {
     case "insertion": return "macOS is blocking text insertion. Review the apps Keebye can control.";
     case "permissions": return isWindows() ? "Allow desktop apps to use your microphone in Windows Settings."
       : "Check microphone and typing permissions before dictating.";
-    case "shortcut": return isWindows() ? "Choose another key in the Shortcut step, then try dictating again." : "Keebye couldn’t start the keyboard listener. Review shortcut access and try again.";
+    case "shortcut": return isWindows() ? "Your key does not work here. Choose another one, then try again." : "Keebye cannot hear your key yet.";
     case "disabled": return "Dictation is paused. Choose Enable Dictation in the Keebye menu.";
     case "signed_out": return "Sign in from Account on the dashboard to start dictating.";
     case "busy": return "Finish the current dictation first.";

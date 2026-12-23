@@ -128,23 +128,30 @@
 
         <!-- 4. Shortcut -->
         <section class="ob-step" data-step="shortcut" aria-labelledby="t-shortcut" hidden>
-          <h1 id="t-shortcut" tabindex="-1">Choose your dictation key</h1>
-          <p class="ob-lede">Pick a key below or select the keycap and press your shortcut.</p>
-          <button type="button" class="ob-capture" id="hk-capture" aria-describedby="hk-status" data-hover="Click, then press the key or keys you want">
-            <span class="ob-keys" id="hk-keys"></span>
-            <span class="ob-capture-hint">
+          <h1 id="t-shortcut" tabindex="-1">Press your dictation key</h1>
+          <p class="ob-lede" id="hk-lede"></p>
+          <div class="ob-teach" id="hk-teach">
+            <div class="ob-board" id="hk-board" aria-hidden="true"></div>
+            <div class="ob-keys" id="hk-keys" hidden></div>
+            <p class="ob-teach-hint">
               <span class="glyph g-check-circle" aria-hidden="true"></span>
-              <span id="hk-status" role="status">Record a shortcut</span>
-            </span>
-          </button>
-          <button type="button" class="ob-link" id="hk-access" hidden>Review permissions</button>
-          <div class="ob-chips" id="hk-chips" role="group" aria-label="Recommended keys"></div>
-          <p class="ob-fine" id="hk-altgr" data-tone="warn" role="status" hidden>Right Alt types characters on some keyboards. Right Ctrl does not.</p>
-          <div class="ob-mode" role="radiogroup" aria-label="How you dictate" aria-describedby="hk-mode-hint">
-            <label><input type="radio" name="dictation-mode" value="hold" /><span><strong>Hold</strong> to talk, let go to type</span></label>
-            <label><input type="radio" name="dictation-mode" value="tap" /><span><strong>Tap</strong> to start, tap to stop</span></label>
+              <span id="hk-status" role="status"></span>
+            </p>
+            <button type="button" class="ob-enable" id="hk-access" data-hover="Opens the step or the setting that lets Keebye hear your key" hidden>Allow typing</button>
           </div>
-          <p class="ob-fine" id="hk-mode-hint">A quick tap keeps recording, even in Hold mode. Tap again to stop or press Escape to cancel.</p>
+          <details class="ob-choice" id="hk-more">
+            <summary data-hover="Another key, a shortcut of your own, or tap instead of hold">Choose another key</summary>
+            <div class="ob-chips">
+              <span id="hk-chips" role="group" aria-label="Recommended keys"></span>
+              <button type="button" class="ob-chip" id="hk-capture" aria-describedby="hk-status" data-hover="Click, then press the key or keys you want">Record your own</button>
+            </div>
+            <p class="ob-fine" id="hk-altgr" data-tone="warn" role="status" hidden>Right Alt types characters on some keyboards. Right Ctrl does not.</p>
+            <div class="ob-mode" role="radiogroup" aria-label="How you dictate" aria-describedby="hk-mode-hint">
+              <label><input type="radio" name="dictation-mode" value="hold" /><span><strong>Hold</strong> to talk, let go to type</span></label>
+              <label><input type="radio" name="dictation-mode" value="tap" /><span><strong>Tap</strong> to start, tap to stop</span></label>
+            </div>
+            <p class="ob-fine" id="hk-mode-hint">A quick tap keeps recording, even in Hold mode. Tap again to stop or press Escape to cancel.</p>
+          </details>
         </section>
 
         <!-- 5. Setup -->

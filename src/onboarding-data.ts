@@ -171,3 +171,29 @@ export function keycapsFor(settings: Pick<Settings, "hotkey" | "custom_hotkey">)
   const preset = PRESETS.find(item => item.id === settings.hotkey);
   return preset ? [preset.keycap] : [{ glyph: settings.hotkey, label: "" }];
 }
+
+/** The key as a sentence names it. */
+export function keyName(settings: Pick<Settings, "hotkey" | "custom_hotkey">): string {
+  const names: Record<string, string> = isWindows()
+    ? { Fn: "right Ctrl", RightCmd: "right Windows", LeftCmd: "left Windows", RightOption: "right Alt", LeftOption: "left Alt" }
+    : { Fn: "Fn", RightCmd: "right Command", LeftCmd: "left Command", RightOption: "right Option", LeftOption: "left Option" };
+  const name = names[settings.hotkey];
+  return name ? `the ${name} key` : formatHotkey(settings);
+}
+
+export interface BoardKey { glyph: string; label?: string; hotkey?: PresetHotkey; wide?: "space" | "command" }
+/** The lowest row of the keyboard, where every offered key is. */
+export function boardRow(hotkey: string): BoardKey[] {
+  if (isWindows()) return [
+    { glyph: "Ctrl" }, { glyph: "Win", hotkey: "LeftCmd" }, { glyph: "Alt", hotkey: "LeftOption" }, { glyph: "", wide: "space" },
+    { glyph: "Alt", hotkey: "RightOption" },
+    // Most keyboards have no Windows key on the right.
+    ...(hotkey === "RightCmd" ? [{ glyph: "Win", hotkey: "RightCmd" as const }] : []),
+    { glyph: "Ctrl", hotkey: "Fn" },
+  ];
+  return [
+    { glyph: "fn", hotkey: "Fn" }, { glyph: "⌃", label: "control" }, { glyph: "⌥", label: "option", hotkey: "LeftOption" },
+    { glyph: "⌘", label: "command", hotkey: "LeftCmd", wide: "command" }, { glyph: "", wide: "space" },
+    { glyph: "⌘", label: "command", hotkey: "RightCmd", wide: "command" }, { glyph: "⌥", label: "option", hotkey: "RightOption" },
+  ];
+}

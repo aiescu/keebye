@@ -1188,6 +1188,142 @@ describe("shortcut", () => {
   });
 });
 
+describe("the key lesson", () => {
+  const status = () => $("#hk-status").textContent;
+  const lessons = () => ipc.invoke.mock.calls.filter(([name]) => name === "key_lesson").map(([, args]) => args.on);
+  const press = (down: boolean) => events["key-lesson"]({ payload: down });
+  const marked = () => [...document.querySelectorAll("#hk-board .is-key")].map(key => key.textContent);
+  beforeEach(() => { perms = { microphone: true, accessibility: true }; overrides.key_lesson = () => undefined; });
+
+  it("draws the keyboard with the key on its side, and says what to do with it", async () => {
+    await bootAt("shortcut");
+    expect($("#t-shortcut").textContent).toBe("Press your dictation key");
+    expect($("#hk-lede").textContent).toBe("Hold the right Command key for a moment, then let go. Nothing is recorded here.");
+    expect(marked()).toEqual(["⌘command"]);
+    const keys = [...document.querySelectorAll("#hk-board .ob-board-row:last-child > *")];
+    expect(keys.findIndex(key => key.classList.contains("is-key"))).toBeGreaterThan(keys.findIndex(key => key.classList.contains("is-space")));
+    $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    expect($("#hk-lede").textContent).toContain("Hold the Fn key");
+    expect(marked()).toEqual(["fn"]);
+    expect($("#hk-board").getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("lets the user press the key before anything is recorded, and says that it works", async () => {
+    await bootAt("shortcut");
+    expect(lessons()).toEqual([true]);
+    expect(status()).toBe("Waiting for your key.");
+    // Continue is there, but the key is the thing to press here.
+    expect(next().disabled).toBe(false);
+    expect(next().classList.contains("primary")).toBe(false);
+    press(true);
+    expect(status()).toBe("Keebye would listen now. Let go when you are done.");
+    expect($("#hk-teach").classList.contains("is-down")).toBe(true);
+    press(false);
+    expect(status()).toBe("That works. Keebye types when you let go.");
+    expect($("#hk-teach").classList.contains("is-down")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(true);
+    expect(next().classList.contains("primary")).toBe(true);
+    await clickNext();
+    expect(lessons()).toEqual([true, false]);
+    expect(calls).not.toContain("start_recording");
+  });
+
+  it("explains a quick tap, which keeps Keebye listening", async () => {
+    await bootAt("shortcut");
+    press(true);
+    vi.advanceTimersByTime(3_000);
+    expect(status()).toBe("Still on. After a quick tap Keebye keeps listening. Press the key once more to stop.");
+    press(false);
+    expect(status()).toContain("That works.");
+  });
+
+  it("teaches the tap when that is chosen, and asks for the key again", async () => {
+    await bootAt("shortcut");
+    press(true); press(false);
+    $('input[value="tap"]').click(); await settle();
+    expect($("#hk-lede").textContent).toBe("Tap the right Command key, then tap it again. Nothing is recorded here.");
+    expect(next().classList.contains("primary")).toBe(false);
+    press(true);
+    expect(status()).toBe("Keebye would listen now. Tap again when you are done.");
+    vi.advanceTimersByTime(3_000);
+    expect(status()).toBe("Keebye would listen now. Tap again when you are done.");
+    press(false);
+    expect(status()).toBe("That works. Keebye types after the second tap.");
+  });
+
+  it("offers another key when no press arrives", async () => {
+    await bootAt("shortcut");
+    vi.advanceTimersByTime(14_000);
+    expect(status()).toBe("Waiting for your key.");
+    vi.advanceTimersByTime(2_000);
+    expect(status()).toBe("No press yet. If your keyboard has no such key, choose another one below.");
+    $('#hk-chips [data-hotkey="LeftOption"]').click(); await settle();
+    expect(status()).toBe("Saved. Press it now to try it.");
+    press(true); press(false);
+    expect(status()).toContain("That works.");
+  });
+
+  it("pauses while a shortcut is recorded and while the window is in the background", async () => {
+    await bootAt("shortcut");
+    const box = $("#hk-capture");
+    box.click(); await settle();
+    expect(lessons()).toEqual([true, false]);
+    press(true);
+    expect($("#hk-teach").classList.contains("is-down")).toBe(false);
+    box.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape" })); await settle();
+    expect(lessons()).toEqual([true, false, true]);
+    press(true);
+    window.dispatchEvent(new Event("blur"));
+    expect($("#hk-teach").classList.contains("is-down")).toBe(false);
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect(lessons()).toEqual([true, false, true, true]);
+  });
+
+  it("sends the user back to the access to type when the key needs it", async () => {
+    perms.accessibility = false;
+    overrides.hotkey_status = () => ({ requested: "RightCmd", armed: null });
+    overrides.shortcut_access = () => "accessibility";
+    await bootAt("typing");
+    await clickNext();
+    expect(visibleStep()).toBe("shortcut");
+    expect(status()).toBe("Keebye hears the key only after you let it type for you.");
+    expect($("#hk-access").textContent).toBe("Allow typing");
+    expect(next().classList.contains("primary")).toBe(false);
+    $("#hk-access").click(); await settle();
+    expect(visibleStep()).toBe("typing");
+    perms.accessibility = true;
+    delete overrides.hotkey_status;
+    vi.advanceTimersByTime(1_500); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("shortcut");
+    expect($("#hk-access").hidden).toBe(true);
+    expect(status()).toBe("Waiting for your key.");
+  });
+
+  it("shows a chord of one's own as keycaps in place of the drawn keyboard", async () => {
+    backend.hotkey = "Custom";
+    backend.custom_hotkey = { code: "KeyK", ctrl: true, alt: false, shift: true, meta: false };
+    await bootAt("shortcut");
+    expect($("#hk-board").hidden).toBe(true);
+    expect($("#hk-keys").hidden).toBe(false);
+    expect($("#hk-lede").textContent).toMatch(/^Hold .*K for a moment/);
+    $('#hk-chips [data-hotkey="RightCmd"]').click(); await settle();
+    expect($("#hk-board").hidden).toBe(false);
+    expect($("#hk-keys").hidden).toBe(true);
+  });
+
+  it("draws a Windows keyboard with the key that dictates there", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+    backend.hotkey = "Fn";
+    await bootAt("shortcut");
+    expect($("#hk-lede").textContent).toBe("Hold the right Ctrl key for a moment, then let go. Nothing is recorded here.");
+    expect(marked()).toEqual(["Ctrl"]);
+    expect($("#hk-board").textContent).not.toMatch(/⌘|option/);
+    expect($("#hk-chips button").textContent).toBe("Right Ctrl");
+    vi.restoreAllMocks();
+  });
+});
+
 describe("shortcut admission", () => {
   it("only trusts the exact saved key after the OS listener confirms it", () => {
     const requested = "Custom:Ctrl+Shift+KeyK";
@@ -1231,16 +1367,16 @@ describe("shortcut admission", () => {
     box.dispatchEvent(new KeyboardEvent("keyup", { code: "AltLeft", bubbles: true })); await settle();
     expect($("#hk-keys kbd")).toBe(preview);
     expect($("#hk-status").textContent).toContain("Saving");
-    expect(box.classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
     expect(next().disabled).toBe(true);
     accept(); await settle();
     expect($("#hk-keys kbd")).toBe(preview);
-    expect(box.classList.contains("is-saved")).toBe(true);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(true);
     expect($("#hk-status").textContent).toContain("Saved");
     expect(backend.hotkey).toBe("LeftOption");
     expect(document.activeElement).toBe(box);
     box.click(); await settle();
-    expect(box.classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
   });
 
   it("does not confirm a saved preset until the OS installs it and discards late checks", async () => {
@@ -1250,17 +1386,17 @@ describe("shortcut admission", () => {
     overrides.hotkey_status = () => new Promise(resolve => { reply = resolve; });
     $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
     expect(backend.hotkey).toBe("Fn");
-    expect($("#hk-capture").classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
     expect($("#hk-status").textContent).not.toContain("Saved");
     const refused = { requested: "Fn", armed: "RightCmd" };
     overrides.hotkey_status = () => refused;
     events["hotkey-armed"]({ payload: refused }); await settle();
     expect($("#hk-status").textContent).toMatch(/Right ⌘/);
     reply({ requested: "Fn", armed: "Fn" }); await settle();
-    expect($("#hk-capture").classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
     overrides.hotkey_status = () => ({ requested: "LeftOption", armed: "LeftOption" });
     $('#hk-chips [data-hotkey="LeftOption"]').click(); await settle();
-    expect($("#hk-capture").classList.contains("is-saved")).toBe(true);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(true);
     events["hotkey-armed"]({ payload: refused }); await settle();
     expect($("#hk-status").textContent).toContain("Saved");
     expect($("#hk-keys").textContent).toContain("left option");
@@ -1272,7 +1408,7 @@ describe("shortcut admission", () => {
     press(box, "AltLeft");
     box.dispatchEvent(new KeyboardEvent("keyup", { code: "AltLeft", bubbles: true })); await settle();
     expect(backend.hotkey).toBe("LeftOption");
-    expect(box.classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
     expect($("#hk-status").textContent).toMatch(/check|verify/i);
     expect(next().disabled).toBe(false);
   });
@@ -1339,7 +1475,7 @@ describe("shortcut admission", () => {
     overrides.set_settings = () => { throw "Disk full"; };
     press(box, "KeyK"); await settle();
     expect($("#hk-status").textContent).not.toMatch(/saved/i);
-    expect(box.classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
     expect($("#hk-keys").textContent).toContain("right command");
     expect($("#ob-note").textContent).toContain("Disk full");
     expect(backend.hotkey).toBe("RightCmd");
@@ -1449,7 +1585,7 @@ describe("platform shortcuts and setup", () => {
     expect($("#try-model").textContent).toMatch(/desktop apps.*microphone/i);
     expect($("#try-recover").hidden).toBe(false);
     events["dictation-availability"]({ payload: { available: false, reason: "shortcut" } }); await settle();
-    expect($("#try-model").textContent).toMatch(/shortcut step/i);
+    expect($("#try-model").textContent).toMatch(/choose another one/i);
     expect($("#try-recover").hidden).toBe(false);
     expect($("#try-recover").textContent).toContain("shortcut");
     $("#try-recover").click(); await settle();
