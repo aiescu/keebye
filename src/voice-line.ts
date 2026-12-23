@@ -61,7 +61,7 @@ const PRESS_MS = 500;
 /** Without these events the line could go stale and still say "ready". */
 const NEEDED = ["pill-state", "dictation-availability", "settings-changed", "hotkey-armed", "model-status", "auth-state-changed"];
 
-const plain = (look: Look, text: string, more: Partial<View> = {}): View => ({ look, text, say: text, hint: text, ...more });
+const plain = (look: Look, text: string, hint: string, more: Partial<View> = {}): View => ({ look, text, say: text, hint, ...more });
 const sentence = (text: string) => text.endsWith(".") ? text : text + ".";
 const called = (terminal: string) => terminal === AGENTS.shell ? "the shell" : terminal;
 
@@ -71,28 +71,28 @@ const keyName = (settings: NonNullable<Facts["settings"]>, armed: string) => arm
 /** `terminal` has the keyboard now. `heard` is the one the words of this recording go to. */
 function viewOf({ availability, model, hotkey, settings, pipeline }: Facts, lost: boolean, terminal: string | null, heard: string | null): View {
   // The line has room for one sentence. A second one is in the name of the button and in its hover text.
-  const blocked = (text: string) => plain("blocked", text.split(". ")[0], { say: text, hint: sentence(text) + " Click to go to the main window." });
+  const blocked = (text: string) => plain("blocked", text.split(". ")[0], "Click to solve this in the main window", { say: text });
   const state = pipeline?.state ?? "idle";
   if (state === "recording") {
     const title = isCaption(pipeline!.destination) ? CAPTIONS[pipeline!.destination] : null;
     return { look: "listening", text: title?.title ?? "Listening", to: !title && heard ? "for " + called(heard) : undefined, say: title?.announcement ?? PIPELINE_LABEL.recording, hint: "Press Escape to cancel. Recording stops at five minutes." };
   }
-  if (state === "transcribing" || state === "injecting") return plain("writing", "Writing your words…");
-  if (state === "dispatching") return plain("writing", PIPELINE_LABEL.dispatching);
-  if (state === "connecting") return plain("wait", PIPELINE_LABEL.connecting);
+  if (state === "transcribing" || state === "injecting") return plain("writing", "Writing your words…", "Keebye turns what you said into text");
+  if (state === "dispatching") return plain("writing", PIPELINE_LABEL.dispatching, "Keebye turns what you said into a draft");
+  if (state === "connecting") return plain("wait", PIPELINE_LABEL.connecting, "Speak as soon as this line lights up");
   if (lost) return blocked(UNKNOWN);
-  if (!availability) return plain("wait", CHECKING);
+  if (!availability) return plain("wait", CHECKING, "Keebye finds out whether you can dictate");
   // Words for a terminal are typed by the app itself, which needs no permission to paste.
   const able = availability.available || (availability.reason === "insertion" && terminal !== null);
-  if (!able && availability.reason === "secure_input") return plain("wait", HOME_REASONS.secure_input, { hint: SECURE_INPUT_HINT });
+  if (!able && availability.reason === "secure_input") return plain("wait", HOME_REASONS.secure_input, SECURE_INPUT_HINT);
   if (!able && availability.reason !== "busy") return blocked(HOME_REASONS[availability.reason] ?? "Dictation unavailable");
-  if (!model || !hotkey || !settings || !pipeline) return plain("wait", CHECKING);
-  if (state !== "idle") return plain("wait", PIPELINE_LABEL[state]);
-  if (!able) return plain("wait", HOME_REASONS.busy);
+  if (!model || !hotkey || !settings || !pipeline) return plain("wait", CHECKING, "Keebye finds out whether you can dictate");
+  if (state !== "idle") return plain("wait", PIPELINE_LABEL[state], state === "updating" ? "Keebye does not listen while it installs an update" : "Speak as soon as this line lights up");
+  if (!able) return plain("wait", HOME_REASONS.busy, "Keebye has to finish something else before you can dictate");
   if (model.status !== "ready") {
     const problem = modelProblem(model, settings.translate_to_english);
     if (model.status !== "downloading") return blocked(problem);
-    return plain("wait", problem, { rest: model.pct === undefined ? undefined : model.pct + "%", hint: problem + ". You can talk when it is there." });
+    return plain("wait", problem, "You can talk when the speech model is there", { rest: model.pct === undefined ? undefined : model.pct + "%" });
   }
   if (!hotkey.armed) return blocked(HOME_REASONS.shortcut);
   const key = keyName(settings, hotkey.armed), tap = settings.dictation_mode === "tap";
@@ -287,7 +287,8 @@ export function wireVoiceLine(root: HTMLElement, target: () => string | null, on
 
     const solvable = view.look === "blocked" && !!onFix, held = document.activeElement === fix;
     if (fix.hidden === solvable) fix.hidden = !solvable;
-    if (solvable) describe(fix, sentence(view.say) + " Go to the main window", view.hint);
+    // Pointing at it adds to what is written. Where the reason is not written, or not in full, it says that first.
+    if (solvable) describe(fix, sentence(view.say) + " Go to the main window", text.offsetWidth && text.scrollWidth <= text.offsetWidth && view.say === view.text ? view.hint : `${sentence(view.say)} ${view.hint}.`);
     // Not to the page: a key press would go nowhere from there.
     else if (held) root.focus();
     hover(capsule, view.hint);
@@ -335,7 +336,7 @@ export function wireVoiceLine(root: HTMLElement, target: () => string | null, on
   window.addEventListener("focus", back);
   window.addEventListener("blur", refresh);
   document.addEventListener("visibilitychange", seen);
-  const sized = typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
+  const sized = typeof ResizeObserver === "function" ? new ResizeObserver(() => { place(); draw(); }) : null;
   sized?.observe(root);
   sized?.observe(capsule);
   refresh();

@@ -205,7 +205,8 @@ test.each([
   expect([look(), words(), said()]).toEqual(["blocked", sentence, sentence]);
   expect(fix().hidden).toBe(false);
   expect(fix().getAttribute("aria-label")).toBe(`${sentence}. Go to the main window`);
-  expect(fix().dataset.hover).toBe(`${sentence}. Click to go to the main window.`);
+  // Nothing has a size here, as in a window with room for the wave only: pointing at it says why.
+  expect(fix().dataset.hover).toBe(`${sentence}. Click to solve this in the main window.`);
   fix().click();
   expect(fixed).toHaveBeenCalledTimes(1);
 });
@@ -263,6 +264,19 @@ test("a model on its way shows how far it is, and is ready when it is there", as
   send("model-download-done", { model: "parakeet_int8" });
   await settle();
   expect(look()).toBe("ready");
+});
+
+test("pointing at a reason that is there to read does not repeat it", async () => {
+  app.dictation_availability = no("signed_out");
+  const wide = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+  await start();
+  expect(fix().dataset.hover).toBe("Click to solve this in the main window");
+  // Its end is cut off.
+  vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(120);
+  line.refresh();
+  await settle();
+  expect(fix().dataset.hover).toBe("Sign in to dictate. Click to solve this in the main window.");
+  wide.mockRestore();
 });
 
 test("without a way back there is no button", async () => {
@@ -724,7 +738,7 @@ test("only the sky and the bars move, and only for those who like movement", () 
 test("every hover text is short and plain", async () => {
   await start();
   const texts: string[] = [];
-  const note = async () => { await settle(600); texts.push((fix().hidden ? hovers() : fix().dataset.hover)!); };
+  const note = async () => { await settle(600); texts.push((fix().hidden ? hovers() : fix().dataset.hover)!); expect(texts.at(-1)).not.toBe(words()); };
   for (const mode of ["hold", "tap"]) for (const terminal of ["Claude Code", null]) for (const agents_can_ask of [true, false]) {
     app.get_settings = { ...app.get_settings, dictation_mode: mode, agents_can_ask };
     send("settings-changed");

@@ -97,8 +97,9 @@ button.voice-fix:focus-visible { outline-offset: -2px; }
 }
 
 @media (forced-colors: active) {
-  .voice-capsule { --y: CanvasText; border: 1px solid; }
+  .voice-capsule { border: 1px solid; }
   .voice-capsule::before { display: none; }
-  [data-look="listening"] > .voice-capsule { --y: Highlight; border: 2px solid Highlight; color: CanvasText; }
-  .voice-mark, .voice-wave i { forced-color-adjust: none; }
+  .voice-mark, .voice-wave i { forced-color-adjust: none; background: CanvasText; }
+  [data-look="listening"] > .voice-capsule { outline: 2px solid Highlight; outline-offset: -2px; }
+  [data-look="listening"] :is(.voice-mark, .voice-wave i) { background: Highlight; }
 }
