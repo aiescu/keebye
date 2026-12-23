@@ -170,7 +170,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-browse-cue, .ob-select-cue { display: none; font-size: 12px; font-weight: 525; color: var(--muted); white-space: nowrap; }
 .ob-langs:has(.ob-lang-list li:not([hidden])) .ob-search:focus-within .ob-browse-cue,
 .ob-langs:has(.ob-lang input:focus-visible) .ob-select-cue { display: inline; }
-.ob-lang-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 2px; height: clamp(118px, 29vh, 268px); overflow: auto; scrollbar-color: var(--line) transparent; }
+.ob-lang-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 2px; height: clamp(118px, 100vh - 560px, 268px); overflow: auto; scrollbar-color: var(--line) transparent; }
 .ob-lang { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 8px 12px; border-radius: var(--radius-sm); cursor: pointer; transition: background-color .15s; }
 .ob-lang:hover { background: var(--hover); }
 .ob-lang:has(:checked) { background: var(--accent-soft); }
@@ -213,6 +213,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   display: flex; align-items: center; justify-content: center; gap: 10px;
   min-height: 98px; max-width: 100%; flex-wrap: wrap;
 }
+/* As high as the keyboard it stands in for, so that the page keeps its place. */
+.is-listening .ob-keys { min-height: 84px; }
 .ob-plus { color: var(--faint); font-size: 20px; }
 .ob-keycap {
   position: relative; display: inline-grid; place-items: center;
