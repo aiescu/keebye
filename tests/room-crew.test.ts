@@ -137,6 +137,21 @@ test("the header of one of the crew says its name first, then the project, and t
   expect(labels()).toEqual(["Second Reader in keebye, Resting"]);
 });
 
+test("in a narrow pane the name keeps its room, and the chip says only the time", async () => {
+  Object.assign(app.add(), { crew: "reader", name: "Second Reader" });
+  await start();
+  const chip = () => $(".pane .term-chip"), wide = () => [...chip().querySelectorAll(".chip-more")].map(part => part.textContent);
+  app.phase("t1", { state: "waiting", until: new Date(2026, 11, 23, 3, 45).getTime() / 1000 });
+  await settle(1000);
+  expect(chip().textContent).toMatch(/^Waiting until 3:45\sAM$/);
+  expect(wide()).toEqual(["Waiting until "]);
+  app.phase("t1", { state: "waiting", until: null });
+  await settle(1000);
+  expect(chip().textContent).toBe("Waiting for the reset");
+  expect(wide()).toEqual([" for the reset"]);
+  expect(readFileSync("src/terminals.css", "utf8")).toMatch(/@container \(max-width: 380px\) \{[^@]*\.chip-more \{ display: none; \}/);
+});
+
 test("while its program starts, the header already says who comes", async () => {
   app.crew = CREW;
   await start();

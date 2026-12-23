@@ -155,6 +155,7 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 @container (max-width: 380px) {
   .pane-title { display: none; }
   .pane-names strong { flex: 1; }
+  .chip-more { display: none; }
   /* The button says more than the state next to it, and there is room for one of the two. */
   .pane-head:has(.pane-draft) .term-chip { display: none; }
 }

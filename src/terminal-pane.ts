@@ -30,6 +30,9 @@ export interface PaneOwner {
   stands(id: string): FigureState | undefined;
 }
 
+/** What the chip leaves out in a narrow pane: the ring in front of the time says that it waits. */
+const WIDE = /(^Waiting until | for the reset$)/;
+
 /** A prompt usually waits a few seconds until its program is ready. Longer than this is worth a word. */
 const WAITS_LONG = 12_000;
 
@@ -179,7 +182,11 @@ export class Pane {
     this.root.dataset.status = this.status;
     this.chip.dataset.status = this.status;
     const label = terminal ? statusLabel(terminal, this.status as Status, now) : "Starting";
-    write(this.chip, label);
+    if (this.chip.textContent !== label) {
+      const words = make("span");
+      words.append(...label.split(WIDE).filter(Boolean).map(part => WIDE.test(part) ? make("span", "chip-more", part) : part));
+      this.chip.replaceChildren(words);
+    }
     this.chip.hidden = !label;
     hover(this.chip, STATUS_HINT[this.status]);
     const name = terminal ? terminal.name : this.first.name, place = terminal ? placeName(terminal) : this.first.place;
