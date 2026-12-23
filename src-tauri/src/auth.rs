@@ -394,6 +394,15 @@ impl AuthState {
         self.authenticated.load(Ordering::Relaxed)
     }
 
+    /// Tells one signed-in person from another. Work that waits in a terminal
+    /// asks it before it goes on; the page never gets it.
+    pub(crate) fn account_key(&self) -> Option<String> {
+        if !self.is_authenticated() {
+            return None;
+        }
+        lock(&self.user).as_ref().map(|user| user.email.clone())
+    }
+
     /// Identifies a sign-in flight without exposing credentials. Refreshes stay
     /// in the same epoch. Signing out or beginning a fresh login invalidates it.
     pub(crate) fn session_epoch(&self) -> Option<u64> {
@@ -1898,6 +1907,14 @@ mod tests {
     }
 
     /// No sentence of the app needs the account id, so it is not kept.
+    #[test]
+    fn the_account_key_is_the_email_and_ends_with_the_session() {
+        let state = state_with_entitlement(None);
+        assert_eq!(state.account_key().as_deref(), Some("a@b.c"));
+        state.authenticated.store(false, Ordering::Relaxed);
+        assert_eq!(state.account_key(), None);
+    }
+
     #[test]
     fn the_account_id_of_an_answer_or_an_older_session_is_dropped() {
         for id in [serde_json::json!("u-42"), serde_json::json!(42)] {
