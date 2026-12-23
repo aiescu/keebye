@@ -1,7 +1,7 @@
 //! The list of terminals with real programs in it: small shell scripts that
 //! stand in for shells and agents.
 use super::*;
-use keebye_core::autonomy::{Repeat, CONTINUE};
+use keebye_core::autonomy::{Repeat, Stop, CONTINUE};
 use keebye_core::delivery::Delivery;
 use portable_pty::CommandBuilder;
 use std::sync::Condvar;
@@ -1409,6 +1409,40 @@ fn keep_going() -> Plan {
     Plan {
         keep_going: true,
         repeat: None,
+    }
+}
+
+#[test]
+fn what_autonomous_mode_could_not_send_is_no_success_in_the_journal() {
+    let refused = |text: &str| text.contains("Continue") || text.contains("again");
+    for (refuses, what) in [
+        (refused as fn(&str) -> bool, Event::NotSent),
+        // The text goes in, and its Return does not.
+        (|text| text == "\r", Event::Uncertain),
+    ] {
+        for (says, plan, words) in [
+            (AT_LIMIT, keep_going(), "Continue"),
+            ("● Done.", repeating("again"), "again"),
+        ] {
+            let desk = Desk::new();
+            let tried = spoil(refuses);
+            let id = desk.after_work(says, plan);
+            desk.pass_the_reset();
+            let log = desk.log(&id);
+            let limit = (says == AT_LIMIT).then_some(Event::Limit);
+            let expected: Vec<Event> = limit.into_iter().chain([what, Event::Stopped]).collect();
+            assert_eq!(log, expected, "{words}");
+            let view = desk.view(&id);
+            let reason = Stop::NotSent;
+            assert_eq!(view.phase, Phase::Stopped { reason });
+            assert_eq!(view.repeats, 0);
+            assert_eq!(view.prompt, None);
+            assert_eq!(desk.sent(&id), Vec::<String>::new());
+            let tried = tried.lock().unwrap();
+            let count = tried.iter().filter(|text| text.contains(words)).count();
+            assert_eq!(count, 1, "{tried:?}");
+            assert!(!desk.terminals.need_computer(&Moment::now()));
+        }
     }
 }
 

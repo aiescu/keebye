@@ -29,9 +29,10 @@ It stops by itself when:
 - the agent reaches its limit three times in a row without finishing work in between (12 times if it names no time),
 - it has continued 20 times without finished work,
 - the agent reports a spending limit, because waiting does not help there,
+- a prompt of its own did not reach the terminal, or may not have reached it,
 - the program ends.
 
-Once you get the agent to work again after a limit, it watches again.
+It never sends such a prompt a second time by itself, because the agent may have received it. Once you get the agent to work again after a limit or such a prompt, it watches again.
 
 It pauses while you are signed out or without Pro, and goes on afterwards. The terminals themselves keep running.
 

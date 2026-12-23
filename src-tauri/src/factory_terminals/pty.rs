@@ -156,15 +156,6 @@ impl Pty {
         self.input.push(Typed::keys(bytes))
     }
 
-    /// Queues a text and the Return that sends it. Nothing comes between them.
-    pub fn write_and_return(&self, bytes: Vec<u8>) -> Result<(), &'static str> {
-        self.send(Message {
-            bytes,
-            then_return: true,
-            told: Box::new(|_| {}),
-        })
-    }
-
     /// Queues something Keebye sends. Its receipt hears what became of it,
     /// unless this refuses it: then nothing was written.
     pub fn send(&self, message: Message) -> Result<(), &'static str> {

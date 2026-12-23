@@ -111,6 +111,8 @@ enum What {
     First(Give),
     /// A prompt the person sent from the page.
     Said(String),
+    /// What autonomous mode did, and when.
+    Own(Act, Instant),
 }
 
 /// Whether autonomous mode is on.
@@ -227,32 +229,43 @@ impl State {
         }
     }
 
-    fn carry_out(&mut self, act: Act, now: &Moment) {
-        let Ok(program) = self.program().cloned() else {
-            return;
+    fn carry_out(&mut self, live: &Arc<Live>, act: Act, now: &Moment) {
+        let (bytes, then_return) = match &act {
+            Act::Nothing => return,
+            Act::Say(text) => (keys::paste(text, self.bracketed), true),
+            Act::Press(keys) => (keys.as_bytes().to_vec(), false),
         };
-        match act {
-            Act::Nothing => {}
-            Act::Say(text) => {
-                let repeat = self.autonomy.plan().repeat.as_ref();
-                let again = repeat.is_some_and(|repeat| repeat.prompt == text);
-                if program
-                    .write_and_return(keys::paste(&text, self.bracketed))
-                    .is_ok()
-                {
-                    self.last_said = Some(now.instant);
-                    if again {
-                        self.note(Event::Repeated, None);
-                        self.prompt = Some(text);
-                    } else {
-                        self.note(Event::Continued, None);
-                    }
+        let what = What::Own(act.clone(), now.instant);
+        if self.send(live, what, bytes, then_return).is_err() {
+            self.told_own(act, now.instant, Outcome::Unsent);
+        }
+    }
+
+    /// Only what the terminal took is written down as done.
+    fn told_own(&mut self, act: Act, at: Instant, outcome: Outcome) {
+        let before = self.autonomy.phase().clone();
+        let repeat = self.autonomy.plan().repeat.as_ref();
+        let again =
+            matches!(&act, Act::Say(text) if repeat.is_some_and(|repeat| repeat.prompt == *text));
+        self.autonomy.told(outcome);
+        match (outcome, act) {
+            (Outcome::Written, Act::Say(text)) => {
+                self.last_said = Some(at);
+                if again {
+                    self.note(Event::Repeated, None);
+                    self.prompt = Some(text);
+                } else {
+                    self.note(Event::Continued, None);
                 }
             }
-            Act::Press(keys) => {
-                let _ = program.write(keys.as_bytes().to_vec());
+            (Outcome::Written, _) => {}
+            (Outcome::Unsent, _) => self.note(Event::NotSent, None),
+            (Outcome::Uncertain, _) => {
+                self.note(Event::Uncertain, None);
+                self.may_stand_in_line();
             }
         }
+        self.note_phase(&before);
     }
 
     /// Puts something of Keebye's on its way. What becomes of it comes back to
@@ -297,6 +310,7 @@ impl State {
                 }
                 self.settle(text, Delivery::after(outcome, false));
             }
+            What::Own(act, at) => self.told_own(act, at, outcome),
         }
     }
 
@@ -321,13 +335,19 @@ impl State {
                 None => Delivery::Waiting,
             };
             self.settle(first.text, delivery.given_up(pasted));
-        } else if let Some(Sending {
-            what: What::Said(text),
-            ..
-        }) = sending
-        {
-            self.settle(text, Delivery::Queued.given_up(false));
+            return;
         }
+        match sending.map(|sending| sending.what) {
+            Some(What::Said(text)) => self.settle(text, Delivery::Queued.given_up(false)),
+            Some(What::Own(..)) => self.note(Event::Uncertain, None),
+            Some(What::First(_)) | None => {}
+        }
+    }
+
+    /// The screen of an agent will tell whether it does.
+    fn may_stand_in_line(&mut self) {
+        self.typing.shown();
+        self.typing.pressed();
     }
 
     /// A prompt has come as far as it will by itself.
@@ -336,9 +356,7 @@ impl State {
             self.typing.sent();
         }
         if state == Delivery::Uncertain {
-            // It may stand in the input line. The screen of an agent will tell.
-            self.typing.shown();
-            self.typing.pressed();
+            self.may_stand_in_line();
         }
         if state.needs_review() {
             self.count += 1;
@@ -363,7 +381,7 @@ impl State {
             (Some(first), Some(_)) => Some(on_its_way(Delivery::Queued, &first.text)),
             (None, Some(sending)) => match &sending.what {
                 What::Said(text) => Some(on_its_way(Delivery::Queued, text)),
-                What::First(_) => None,
+                What::First(_) | What::Own(..) => None,
             },
             (None, None) => None,
         })
@@ -418,7 +436,10 @@ impl State {
     }
 
     /// Lets autonomous mode look at the screen, and does what it asks for.
-    fn observe(&mut self, now: &Moment) {
+    fn observe(&mut self, live: &Arc<Live>, now: &Moment) {
+        if self.sending.is_some() {
+            return;
+        }
         let before = self.autonomy.phase().clone();
         let quiet = now.instant.duration_since(self.last_output);
         let act = self.autonomy.observe(&Seen {
@@ -430,7 +451,7 @@ impl State {
             sent: self.typing.take_sent(),
         });
         self.note_phase(&before);
-        self.carry_out(act, now);
+        self.carry_out(live, act, now);
     }
 
     /// Whether a question is open right now. The phase is as old as the last
@@ -825,7 +846,7 @@ impl Live {
         let before = state.shown();
         let too_early = state.read_line(self.about.agent, now.instant);
         if self.about.agent != Agent::Shell && !paused {
-            state.observe(now);
+            state.observe(self, now);
         }
         state.give_prompt(self, now);
         let changed = state.shown() != before;
