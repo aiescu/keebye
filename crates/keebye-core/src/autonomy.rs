@@ -1530,13 +1530,25 @@ fn is_quoted(rows: &[Row], at: usize) -> bool {
         return false;
     };
     let first = &rows[above];
+    let called = || shows_output(&joined(&rows[above..at], " "));
     match row.corner {
-        Some('⎿') => first.text.starts_with("bash(") && first.entry && !row.apart,
+        Some('⎿') => first.entry && !row.apart && called(),
         Some(_) => first.entry && !row.apart,
         None if row.marked => false,
         None if first.corner.is_some() => row.column >= first.column && is_quoted(rows, above),
-        None => first.entry && row.column == first.column,
+        // An example can stand further in. A frame or the other side of the
+        // pane is no place for one.
+        None => {
+            let inside = first.column..=first.column + 8;
+            first.entry && !row.framed && inside.contains(&row.column)
+        }
     }
+}
+
+/// Whether Claude Code shows the output of this tool as it is. Below any other,
+/// a limit can be its own: an agent that it started can reach it as well.
+fn shows_output(call: &str) -> bool {
+    call.starts_with("bash(") || call.starts_with("powershell(") || call.contains(" (mcp)(")
 }
 
 fn is_limit_message(sentence: &str) -> bool {
@@ -2061,6 +2073,27 @@ mod tests {
                     format!("● Bash(cat errors.txt)\n  ⎿  Errors:\n\n     {text}"),
                 ),
                 (Agent::Codex, format!("• Ran cat errors.txt\n  └ {text}")),
+                (
+                    Agent::Claude,
+                    format!("● PowerShell(Get-Content errors.txt)\n  ⎿  {text}"),
+                ),
+                (
+                    Agent::Claude,
+                    format!("● docs - read_page (MCP)(id: \"4\")\n  ⎿  {text}"),
+                ),
+                (
+                    Agent::Claude,
+                    format!("● docs - read_page\n      (MCP)(id: \"4\")\n  ⎿  {text}"),
+                ),
+                // An example further in.
+                (
+                    Agent::Claude,
+                    format!("● The dialog now says:\n\n    {text}"),
+                ),
+                (
+                    Agent::Codex,
+                    format!("• The dialog now says:\n\n      {text}"),
+                ),
             ] {
                 let mut autonomy = Autonomy::new(agent, repeating(1));
                 let working = screen(agent, "✻ Thinking… (esc to interrupt)");
@@ -2090,6 +2123,28 @@ mod tests {
                     format!("• Ran cat errors.txt\n  └ {text}\n\n■ {text}"),
                 ),
                 (Agent::Codex, format!("• Done.\n\n■ {text}")),
+                // An agent that it started can reach the limit itself, and
+                // other tools do not show what they have read.
+                (Agent::Claude, format!("● Task(Read the log)\n  ⎿  {text}")),
+                (Agent::Claude, format!("● Read(errors.txt)\n  ⎿  {text}")),
+                (
+                    Agent::Claude,
+                    format!("● I asked the docs server (MCP).\n  ⎿  {text}"),
+                ),
+                // The person ran a command. What stands below it is not known.
+                (
+                    Agent::Claude,
+                    format!("● Done.\n\n! cat errors.txt\n  ⎿  {text}"),
+                ),
+                // In a frame, or at the other side of the pane.
+                (
+                    Agent::Claude,
+                    format!("● Done.\n\n  ╭──────╮\n  │ {text} │\n  ╰──────╯"),
+                ),
+                (
+                    Agent::Claude,
+                    format!("● Done.\n\n{}{text}", " ".repeat(40)),
+                ),
                 // Not drawn like the answer, so in doubt it is the agent's.
                 (Agent::Claude, format!("● Done.\n\n{text}")),
             ] {
