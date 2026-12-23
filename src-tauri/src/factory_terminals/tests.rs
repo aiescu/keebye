@@ -1527,3 +1527,23 @@ fn two_rows_thrown_away_let_the_repeat_go_on() {
         assert_eq!(sent.first().map(String::as_str), Some("again"), "{keys:?}");
     }
 }
+
+#[test]
+fn work_is_seen_while_the_person_types_the_next_text() {
+    let pane = suggesting("").replace("undef, 0.3)", "undef, 1)");
+    assert!(pane.contains("undef, 1)"));
+    let desk = Desk::new();
+    let id = desk.open(Agent::Claude, &pane, None).unwrap();
+    desk.live(&id).set_plan(repeating("again"));
+    desk.until_text(&id, "drawn0.");
+    desk.look_at(MIDNIGHT, 1);
+    // Return may only pick the file here, so nobody knows yet that it sent this.
+    desk.key(&id, "look at @src/parser.rs");
+    desk.live(&id).input("\r".into()).unwrap();
+    desk.until_text(&id, "SENT[look");
+    desk.live(&id).input("x".into()).unwrap();
+    desk.until_seen(&id, MIDNIGHT + 1, "drawn3.");
+    desk.key(&id, "\x7f");
+    let sent = desk.night(&id, MIDNIGHT + 60);
+    assert_eq!(sent.first().map(String::as_str), Some("again"));
+}

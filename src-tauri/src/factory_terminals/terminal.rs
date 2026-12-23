@@ -658,7 +658,7 @@ impl Live {
         }
         let before = state.shown();
         let too_early = state.read_line(self.about.agent, now.instant);
-        if self.about.agent != Agent::Shell && !paused && !too_early {
+        if self.about.agent != Agent::Shell && !paused {
             state.observe(now);
         }
         state.give_prompt(self.about.agent, now);
