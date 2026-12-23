@@ -25,6 +25,7 @@ pub mod polish_prompt;
 pub mod questions;
 pub mod ring;
 pub mod run_limits;
+pub mod run_record;
 pub mod screen;
 pub mod script;
 pub mod search;
