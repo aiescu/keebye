@@ -107,6 +107,17 @@ test("one of the crew stands in front of its pane, as in its row, with its name"
   }
 });
 
+test("in the empty room, where its job is written below it, a figure's hover text says something new", async () => {
+  app.crew = CREW;
+  app.agents.claude = false;
+  await start();
+  const hover = (id: string) => figure(id, "#empty-crew").dataset.hover;
+  expect(hover("lookout")).toBe("Answers right here. No agent is started.");
+  expect(hover("reader")).toBe("For example: “Check what changed on this branch.”");
+  expect(hover("designer")).toBe("Needs Claude Code on this computer.");
+  expect(figure("reader", "#empty-crew").getAttribute("aria-label")).toBe("Second Reader. Checks finished work.");
+});
+
 test("pressing a figure asks what it should do, and starts nothing yet", async () => {
   app.crew = CREW;
   app.agents.claude = false;

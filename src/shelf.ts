@@ -43,7 +43,9 @@ export function wireShelf(box: HTMLElement, owner: ShelfOwner): Shelf {
         write(job, member.job);
         button.disabled = !!why;
         const says = `${member.name}. ${member.job}${/[.!?]$/.test(member.job) ? "" : "."}`;
-        describe(button, says, why ? `${says} ${why}` : says);
+        // In the empty window the job is written below the figure.
+        const more = !box.classList.contains("big-shelf") ? "" : why || (member.example ? `For example: “${member.example}”` : "Answers right here. No agent is started.");
+        describe(button, says, more || (why ? `${says} ${why}` : says));
       }
     },
   };
