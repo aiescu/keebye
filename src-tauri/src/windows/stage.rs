@@ -159,7 +159,15 @@ fn take(app: &AppHandle, step: Step) -> tauri::Result<()> {
             }
             content(app, false);
             still(&win, true);
-            win.hide()
+            #[cfg(windows)]
+            let maximized = win.is_maximized().unwrap_or(false);
+            win.hide()?;
+            // Windows may activate a maximized window before it hides it.
+            #[cfg(windows)]
+            if let Some(terminals) = terminals.filter(|_| maximized) {
+                terminals.set_focus()?;
+            }
+            Ok(())
         }
         (Step::CloseDashboard, _, Some(win)) => win.destroy(),
         // Gone in the meantime.
