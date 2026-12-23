@@ -146,7 +146,7 @@ async function main(folder) {
     for (const { name, content, sha256, version: inside } of files) console.log(`${sha256}  ${content.length}  ${name}${inside ? `, version ${inside} inside` : ""}`);
     const candidate = { version, minimumMac: bundle.macOS.minimumSystemVersion, pubkey: plugins.updater.pubkey };
     problems.push(...fileProblems(candidate, files, published));
-    if (files.some(({ name }) => name.endsWith(".msi"))) console.log("The version inside the .msi is not read here. Compare its hash with the log of the Windows job.");
+    if (files.some(({ name }) => name.endsWith(".msi"))) console.log("The version inside the .msi is not read here. Compare its hash with the one that scripts/build-windows.ps1 printed.");
   }
   if (!problems.length) return console.log(folder ? "The files belong to this release." : "The version is free to use.");
   for (const problem of problems) console.error(`Problem: ${problem}`);
