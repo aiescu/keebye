@@ -1583,6 +1583,58 @@ impl View {
     }
 }
 
+/// A usage limit that the agent reports on its screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AtLimit {
+    /// Unix seconds, `None` when the screen names no time.
+    pub until: Option<i64>,
+    /// The agent says that it continues by itself.
+    pub automatic: bool,
+}
+
+/// What the screen of an agent tells about its work, for whoever only wants to
+/// know and does nothing in the terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Signs {
+    /// It says how to interrupt it.
+    pub working: bool,
+    /// It waits at its input line.
+    pub prompt: bool,
+    /// A menu or a question of the program itself is open.
+    pub menu: bool,
+    /// Its last words above the input line ask something.
+    pub asks: bool,
+    /// A prompt that was sent is still to be seen.
+    pub sent: bool,
+    /// The person began a new conversation.
+    pub cleared: bool,
+    /// The person stopped it and has not said what to do instead.
+    pub interrupted: bool,
+    pub limit: Option<AtLimit>,
+}
+
+impl Signs {
+    pub fn read(agent: Agent, seen: &Seen) -> Self {
+        if agent == Agent::Shell {
+            return Self::default();
+        }
+        let view = View::read(agent, seen);
+        Self {
+            working: view.working,
+            prompt: view.prompt,
+            menu: view.question,
+            asks: view.prompt && asks(agent, seen.screen),
+            sent: view.sent,
+            cleared: view.cleared,
+            interrupted: view.interrupted,
+            limit: view.limit.map(|limit| AtLimit {
+                until: limit.until,
+                automatic: limit.automatic,
+            }),
+        }
+    }
+}
+
 fn start_of_last_part(rows: &[Row]) -> usize {
     let recent = rows.len().saturating_sub(RECENT_ROWS);
     recent + last_part(&rows[recent..])
@@ -2258,6 +2310,57 @@ mod tests {
         });
         assert_eq!(act, Act::Nothing);
         autonomy.phase().clone()
+    }
+
+    fn signs(agent: Agent, screen: &str) -> Signs {
+        let seen = Seen {
+            now: NOW,
+            utc_offset: EET,
+            screen,
+            quiet_ms: 6_000,
+            drafting: false,
+            sent: false,
+        };
+        Signs::read(agent, &seen)
+    }
+
+    #[test]
+    fn a_screen_tells_whether_the_agent_works_waits_or_asks() {
+        let done = Signs {
+            prompt: true,
+            sent: true,
+            ..Signs::default()
+        };
+        for (agent, screen) in [
+            (Agent::Claude, claude("Done.")),
+            (Agent::Claude, boxed("Done.")),
+            (Agent::Codex, codex("Done.")),
+        ] {
+            assert_eq!(signs(agent, &screen), done, "{screen}");
+        }
+        let at_work = claude("Reading").replace("? for shortcuts", "esc to interrupt");
+        assert!(signs(Agent::Claude, &at_work).working);
+        let asked = claude_says("● Two files changed. Should I update the tests as well?");
+        assert!(signs(Agent::Claude, &asked).asks, "{asked}");
+        assert!(
+            signs(
+                Agent::Claude,
+                &claude("Interrupted · What should Claude do instead?")
+            )
+            .interrupted
+        );
+        let menu = signs(Agent::Claude, &format!("❯ fix it\n\n● Edit\n\n{PROCEED}\n"));
+        assert!(menu.menu && !menu.prompt && !menu.asks);
+        let limit = |text: &str| signs(Agent::Claude, &claude(text)).limit;
+        let until = Some(local(2026, 12, 22, 15, 0));
+        let automatic = false;
+        assert_eq!(limit(THREE), Some(AtLimit { until, automatic }));
+        assert!(
+            limit("Usage limit reached · continuing automatically at 5:30am · esc to cancel")
+                .unwrap()
+                .automatic
+        );
+        assert_eq!(signs(Agent::Shell, &at_work), Signs::default());
     }
 
     #[test]
