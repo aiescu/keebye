@@ -60,7 +60,7 @@ export function projectOptions(projects: Project[]): HTMLOptionElement[] {
 }
 
 /** What a sheet starts with instead of the last choices. `folder` is a full path. */
-export interface Preset { agent: Agent; folder: string; access: Access; prompt: string }
+export interface Preset { agent: Agent; folder: string; access: Access; prompt: string; /** How long it may go on. */ limits?: Limits | null }
 
 export interface NewSheet {
   /** `opened` runs once the terminals from this showing of the sheet are open. `crew`: who should do it. */
@@ -289,7 +289,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
       else fillProjects(first.agent === "shell" && !last.folder && !crew ? "" : first.project?.id ?? "");
       if (preset) prompt.value = preset.prompt;
       plan.offerLimits(offer().limits);
-      plan.writeLimits(null);
+      plan.writeLimits(preset?.limits ?? null);
       plan.write({ ...NO_PLAN, keepGoing: last.keepGoing }, preset ? 0 : last.repeats);
       count.value = "1";
       write(el("new-error"), "");

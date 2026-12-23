@@ -529,10 +529,10 @@ function togglePlan(pane: Pane): void {
     notSaved: () => notice("Could not change autonomous mode. Try again."),
     other: able && panes.length < MOST ? other : null,
     handOver: from => {
-      const { id, project, access, prompt } = from.terminal!;
+      const { id, project, access, prompt, limits } = from.terminal!;
       plan?.panel.close();
       // Once the other agent is at it, this one must not go on with the same work at its reset.
-      sheet.show({ agent: other, folder: project, access, prompt: handover(prompt) }, () => {
+      sheet.show({ agent: other, folder: project, access, prompt: handover(prompt), limits }, () => {
         if (panes.includes(from)) void calls.plan(id, NO_PLAN).then(answer => from.update(answer), error => notice(uiError(error)));
       }, member?.id);
     },

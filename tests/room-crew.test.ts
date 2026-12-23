@@ -439,6 +439,22 @@ test("the other agent takes the work over in the same role, and only reads as be
   expect(calls("terminals_open").map(({ request }) => request)).toMatchObject([{ agent: "codex", crew: "reader", access: "read", project: "p2" }]);
 });
 
+test("the limits go along to the other agent, and can be changed before it starts", async () => {
+  app.crew = CREW;
+  const limits = { hours: 4, rounds: 6, check: "npm test", tellAgent: true };
+  await atLimit({ limits });
+  await click(button($(".plan-panel"), "Continue with Codex"));
+  const field = (name: string) => $<HTMLInputElement>("#new-plan .limit-" + name);
+  expect(until("#new-plan").checked).toBe(true);
+  expect(["hours", "rounds", "check"].map(name => field(name).value)).toEqual(["4", "6", "npm test"]);
+  await fill("#new-plan .limit-hours", "2");
+  await click("#new-submit");
+  expect(calls("runs_limits")).toEqual([{ id: "t2", limits: { ...limits, hours: 2 } }]);
+  // The next one starts without them.
+  await click("#new-open");
+  expect(until("#new-plan").checked).toBe(false);
+});
+
 test("nobody is offered an agent that the member of the crew cannot work with", async () => {
   app.crew = CREW;
   await atLimit({ crew: "designer", name: "Designer" });
