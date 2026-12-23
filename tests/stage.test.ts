@@ -201,6 +201,23 @@ test("the ground keeps its line around it in forced colors, which have no gradie
   expect(readFileSync("src/stage.css", "utf8")).toContain("@media (forced-colors: active) { .stage-cover { background: CanvasText; } }");
 });
 
+test("a star that is over leaves nothing behind, and covers the line around the window until then", async () => {
+  app.answers.terminals_entrance = { from: FROM, nova: true };
+  const { enter, leave } = await load();
+  void enter();
+  await settle(1500);
+  app.burst.done();
+  await settle(10);
+  void leave();
+  await settle(100);
+  expect(app.called.at(-1)).toBe("terminals_leave");
+  // Its canvas is out of the page's hands, so there is nothing to end.
+  expect(app.burst.ended).toBe(0);
+  const css = readFileSync("src/supernova.css", "utf8");
+  expect(css).toContain(".dashboard-shell:has(> .supernova) { overflow: visible; }");
+  expect(css).toMatch(/\.supernova \{ position: absolute; inset: -1px;/);
+});
+
 test("without its star the page opens all the same", async () => {
   app.answers.terminals_entrance = { from: FROM, nova: true };
   app.burst.breaks = true;

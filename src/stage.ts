@@ -11,7 +11,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { prefersMotion } from "./motion";
-import { supernova } from "./supernova";
+import { supernova, type Supernova } from "./supernova";
 
 interface Rect { left: number; top: number; width: number; height: number }
 
@@ -50,7 +50,7 @@ const whole = (edge = 0) => clip({ left: 0, top: 0, width: window.innerWidth, he
 /** Counts the movements. One that was interrupted does nothing more. */
 let run = 0;
 let playing: Animation[] = [];
-let burst: { start(): void; end(): void } | null = null;
+let burst: Supernova | null = null;
 
 /** The plain ground over the content, with the frame of the dashboard. */
 function cover(): { frame: HTMLElement; ground: HTMLElement } {
@@ -117,7 +117,10 @@ export async function enter(styled?: Promise<unknown>): Promise<void> {
   // The first star holds the page up for a moment, so it is made while the
   // dashboard still stands there.
   if (moves && entrance.nova) {
-    try { burst = supernova(shell()); } catch { /* The page opens without it. */ }
+    try {
+      burst = supernova(shell());
+      void burst.done.then(() => { burst = null; });
+    } catch { /* The page opens without it. */ }
   }
   await invoke("terminals_show").catch(() => {});
   await soon(frame());
