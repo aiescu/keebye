@@ -4,7 +4,7 @@
 import { deliberateReturn, preventHeldActivation } from "./activation";
 import { doers, type Member } from "./crew";
 import { figure, type FigureId } from "./figures";
-import type { Talk } from "./talk-key";
+import { sayTalk, type Talk } from "./talk-key";
 import { calls, type Agents, type Project } from "./terminal-calls";
 import { describe, el, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { MOST } from "./terminal-layout";
@@ -188,6 +188,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
     prompt.maxLength = task ? 4000 : 16000;
     write(el("new-prompt-label"), task || one ? "What should get done?" : "First prompt");
     prompt.placeholder = one?.example ?? EXAMPLE;
+    sayTalk(el("new-speak"), "Type it, or", offer().talk, "kbd");
     el("new-optional").hidden = task;
     el("new-autonomous").hidden = shell || task;
     el("new-many").hidden = task || !!one;

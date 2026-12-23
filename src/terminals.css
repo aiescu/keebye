@@ -296,6 +296,9 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .new-seg :checked + span { background: var(--raised); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px #0000002e; }
 .new-seg :focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
 :is(.new-how, .new-field) .hint { margin: 5px 0 0; font-size: 12px; }
+.new-speak kbd { min-width: 0; height: 19px; margin: 0 2px; font-size: 11.5px; vertical-align: 1px; }
+/* The line in the bar says why nobody can speak now. */
+.terms:has([data-look="blocked"]) ~ #new-dialog .new-speak { display: none; }
 
 .new-project { display: flex; gap: 8px; }
 .new-project select { flex: 1; min-width: 0; }

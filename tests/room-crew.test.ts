@@ -180,6 +180,23 @@ test("one of the crew starts from the dialog, with no more access than it needs"
   expect($<HTMLInputElement>("#new-form input[name=agent]:checked").value).toBe("claude");
 });
 
+test("below the prompt it says that one can type or speak, with the key and the way from the settings", async () => {
+  app.crew = CREW;
+  await start();
+  await click(figure("reader", "#empty-crew"));
+  expect($("#new-speak").textContent).toBe("Type it, or hold Right ⌘ and speak.");
+  expect($("#new-speak kbd").textContent).toBe("Right ⌘");
+  // A screen reader hears it with the field.
+  expect($("#new-prompt").getAttribute("aria-describedby")).toBe("new-speak");
+  Object.assign(app.settings, { hotkey: "RightOption", dictation_mode: "tap" });
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  expect($("#new-speak").textContent).toBe("Type it, or tap Right ⌥ and speak, then tap again.");
+  // A shell gets no words from here.
+  await choose("agent", "shell");
+  expect(shown("new-speak")).toBe(false);
+});
+
 test("a click on one of the crew in the dialog leads on to the prompt, the arrows stay among the names", async () => {
   app.crew = CREW;
   await start();
