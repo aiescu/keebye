@@ -1,0 +1,17 @@
+/* The crew (index.ts). The drawing is always the same. These rules bring it into its five poses. */
+.figure { display: inline-block; flex: none; width: 132px; height: 132px; line-height: 0; }
+.figure[data-size="notice"] { width: 72px; height: 72px; }
+.figure[data-size="row"] { width: 28px; height: 28px; }
+.figure svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.fig-ground { fill: #050a18; opacity: .3; }
+
+/* One light, one eye. */
+.fig-on, .fig-shut { opacity: 0; }
+.figure[data-state="needs_you"] .fig-on[data-on="needs_you"], .figure[data-state="ready"] .fig-on[data-on="ready"],
+.figure[data-state="working"] .fig-on[data-on="working"], .figure[data-state="waiting"] .fig-on[data-on="waiting"],
+.figure[data-state="resting"] .fig-shut { opacity: 1; }
+.figure[data-state="resting"] .fig-open { opacity: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .figure [class] { transition: transform 700ms cubic-bezier(.3, 1.4, .5, 1), opacity 400ms ease; }
+}
