@@ -1,0 +1,7 @@
+/* The first time Terminals opens (supernova.ts): the sky the star stands in, top and bottom,
+   and the color of its light. By day the sky turns to night for a moment. */
+:root { --nova-top: #0e1520; --nova-bottom: #1a2b45; --nova-light: #8fc7f9; }
+@media (prefers-color-scheme: light) {
+  :root { --nova-top: #0b1b4a; --nova-bottom: #294aa3; }
+}
+.supernova { position: absolute; inset: 0; z-index: 90; width: 100%; height: 100%; pointer-events: none; }
