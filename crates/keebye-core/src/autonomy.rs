@@ -506,10 +506,8 @@ impl Autonomy {
             Some(limit) if limit.kind == LimitKind::Pay => {
                 return self.stop_at(limit, Stop::AccountProblem);
             }
-            Some(limit) if limit.kind == LimitKind::Account => {
-                if !self.start_waiting(limit, seen) {
-                    return self.stop_at(limit, Stop::TooManyLimits);
-                }
+            Some(limit) if limit.kind == LimitKind::Account && !self.start_waiting(limit, seen) => {
+                return self.stop_at(limit, Stop::TooManyLimits);
             }
             // Something like the answer to `/usage` may stand below the limit
             // now. Only work ends the wait.
