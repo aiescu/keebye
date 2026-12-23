@@ -18,11 +18,11 @@ Several checks use these steps.
 1. Copy the word "before" somewhere, so that it is on the clipboard.
 2. Install Keebye as a new user would and open it with a double click.
 3. Sign in. The browser has to lead back to Keebye.
-4. Go through setup. Allow what the system asks for, keep the suggested model and wait for the download.
-5. Open an empty document in TextEdit or Notepad. Hold the key, say "The quick brown fox jumps over the lazy dog" and release it.
+4. Go through setup. Allow what the system asks for, press the key where setup asks for it and read the practice sentence. The speech model downloads meanwhile.
+5. Stay on the last page of setup. Open an empty document in TextEdit or Notepad. Hold the key, say "The quick brown fox jumps over the lazy dog" and release it.
 6. Paste once by hand.
 
-Expected: Keebye opens without an error about a missing or damaged file. The sentence appears once at the cursor. The paste by hand gives "before".
+Expected: Keebye opens without an error about a missing or damaged file. The sentence appears once at the cursor, and the last page of setup says that it arrived in TextEdit or Notepad. The paste by hand gives "before".
 
 ## The table
 

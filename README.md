@@ -102,7 +102,7 @@ Download from [keebye.com](https://keebye.com/#download) or [Releases](https://g
 
 Check your system before you install. Keebye does not open on a Mac with an Intel processor, on macOS 13.3 or older, or on 32-bit Windows.
 
-Open Keebye, sign in and choose your languages. Allow the microphone and grant Accessibility on Mac. The speech model downloads meanwhile. Choose your key and try your first dictation in setup. This README describes the source branch. Check the installed version for available features.
+Open Keebye, sign in and choose your languages. Allow the microphone and grant Accessibility on Mac. The speech model downloads meanwhile. Try your key and a first dictation in setup, then dictate into an app of your own. This README describes the source branch. Check the installed version for available features.
 
 ## Free and Pro
 
