@@ -133,28 +133,90 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 button.pane-spare { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 0; border: 1px dashed var(--line); border-radius: 10px; background: transparent; color: var(--muted); font-size: 13px; }
 button.pane-spare:hover:not(:disabled) { border-color: var(--faint); background: var(--hover); color: var(--ink); }
 
-/* --- Nothing open yet ------------------------------------------------------------ */
-.term-empty { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 6px; padding: 0 6px 6px; }
-.empty-start, .empty-notes li { border-radius: 10px; background: var(--term-bg); box-shadow: 0 0 0 1px var(--edge); }
-.empty-start { display: flex; flex-direction: column; padding: clamp(20px, 5vw, 64px); overflow: auto; }
-.empty-start h2 { max-width: 13ch; margin: auto 0 12px; font-size: clamp(26px, 3.6vw, 44px); font-weight: 700; line-height: 1.06; letter-spacing: -.035em; text-wrap: balance; }
-.empty-start p { max-width: 46ch; margin: 0 0 24px; color: var(--muted); font-size: 15px; line-height: 1.55; }
-.empty-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: auto; }
-.empty-actions .primary { min-height: 40px; max-width: 100%; overflow-wrap: anywhere; }
-.empty-actions .quiet { min-height: 40px; padding-inline: 14px; font-size: 13.5px; }
-.empty-notes { display: grid; grid-template-rows: 1fr 1fr; gap: 6px; margin: 0; padding: 0; list-style: none; }
-/* Drawn like panes, so one knows where to look later. */
-.empty-notes li { overflow: hidden; }
-.empty-head { display: flex; align-items: center; justify-content: space-between; height: 34px; padding: 0 10px; border-bottom: 1px solid var(--hairline); }
-.empty-head .app-icon { width: 16px; height: 16px; }
-.empty-notes p { max-width: 38ch; margin: 0; padding: 14px 16px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
-@media (max-width: 719px) {
-  .term-empty { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  .empty-notes { grid-template-rows: none; }
-  .empty-notes p { padding: 10px 14px; }
+/* --- Nothing open yet ------------------------------------------------------------
+   One evening sky, in the frame the first terminal will take. */
+.term-empty { flex: 1; min-height: 0; display: flex; margin: 0 6px 6px; overflow: auto; border-radius: 10px; background: var(--sky-wide); color: #fff; }
+.empty-stage {
+  --still: clamp(128px, 21.5vh, 208px);
+  display: grid; grid-template-columns: minmax(426px, 23fr) minmax(0, 30fr); column-gap: clamp(36px, 5.6vw, 96px);
+  width: 100%; max-width: 1360px; margin: auto; padding: 32px clamp(20px, 5vw, 72px);
 }
-@media (max-height: 520px) { .empty-start h2 { font-size: 26px; } .empty-start p { margin-bottom: 14px; font-size: 14px; } .empty-notes p { font-size: 12.5px; } }
-@media (max-width: 719px) and (max-height: 520px) { .empty-notes li:last-child { display: none; } }
+/* As high as the picture: capitals level with its top, buttons with its bottom, and what follows on one line with its words. */
+.empty-main { display: flex; flex-direction: column; align-items: flex-start; min-height: calc(2 * var(--still) + 6px); }
+.empty-start h2 { max-width: 12ch; margin: -.15em 0 16px; font-size: clamp(30px, 3.9vw, 62px); font-weight: 700; line-height: 1.04; letter-spacing: -.042em; }
+.empty-text { max-width: 44ch; margin: 0; color: var(--sky-text); font-size: clamp(14px, 1.25vw, 18px); line-height: 1.7; }
+.empty-how { display: block; }
+.empty-text .keycap { display: inline-grid; min-width: 0; min-height: 26px; max-width: none; margin: 0 2px; padding: 0 9px; border: 0; border-radius: 8px; box-shadow: 0 2px 0 var(--sky-key-edge); line-height: 1; vertical-align: .08em; }
+.empty-go { margin-top: auto; }
+#empty-choose { width: 100%; padding-top: 22px; }
+.empty-project { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 14px; }
+.empty-project label { flex: none; color: var(--sky-text); }
+.empty-project select { --muted: var(--sky-text); flex: 0 1 auto; min-width: 0; min-height: 34px; padding-block: 4px; border-color: transparent; background-color: var(--sky-fill); color: #fff; font-weight: 600; }
+.empty-project option { background: var(--card); color: var(--ink); }
+.term-empty button.quiet { flex: none; color: var(--sky-text); font-size: 13px; }
+.term-empty .empty-more { margin: 9px 0 0 -11px; }
+.term-empty button.quiet:hover:not(:disabled) { background: var(--sky-fill); color: #fff; }
+.empty-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+button.empty-agent, button.empty-solve { min-height: 50px; border-color: transparent; border-radius: 10px; background: var(--sky-fill); color: #fff; font-size: 14px; font-weight: 600; }
+button.empty-agent { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 6px 10px; text-align: left; }
+button.empty-agent:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--sky-fill), #0b1220 35%); }
+button:is(.empty-agent[data-usual], .empty-solve) { background: var(--sky-key); color: var(--sky-key-ink); }
+button:is(.empty-agent[data-usual], .empty-solve):hover:not(:disabled) { border-color: transparent; background: #fff; }
+button.empty-solve { padding-inline: 24px; }
+.empty-agent .app-icon { width: 22px; height: 22px; }
+.empty-agent strong { display: block; font-weight: inherit; line-height: 1.3; }
+.empty-agent small { display: block; color: var(--sky-text); font-size: 12px; font-weight: 450; line-height: 1.35; }
+.empty-agent small:empty { display: none; }
+.empty-agent:disabled { opacity: 1; background: none; border-color: #ffffff2e; }
+.empty-agent:disabled :is(.app-icon, strong) { opacity: .6; }
+.term-empty :is(button, select):focus-visible { outline: 2px solid #fff; outline-offset: 2px; box-shadow: 0 0 0 4px #0b1a33; }
+
+/* Four terminals as they will look. Two of them need a word. */
+.empty-notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.empty-notes li > p { margin: 13px 0 0; max-width: 36ch; padding-inline: 2px; color: var(--sky-text); font-size: 13.5px; line-height: 1.5; text-wrap: pretty; }
+.still { position: relative; height: var(--still); overflow: hidden; border-radius: 10px; background: var(--term-bg); color: var(--term-ink); cursor: default; user-select: none; -webkit-user-select: none; }
+.still[data-status="needs"]::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--amber); border-radius: inherit; }
+.still-head { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-bottom: 1px solid var(--hairline); font-size: 12.5px; }
+.still-head .app-icon { width: 16px; height: 16px; }
+.still-head strong { flex: 1; min-width: 0; overflow: hidden; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.still-text { margin: 0; padding: 11px 12px; font: clamp(11px, .9vw, 13px)/1.6 var(--font-mono); white-space: pre; }
+.still-text i { font-style: normal; }
+.still-text .red { color: var(--term-red); }
+.still-text .green { color: var(--term-green); }
+.still-text .blue { color: var(--term-blue); }
+.still-text .dim { color: var(--faint); }
+
+/* Less room: only the two that need a word, one above the other. The warm light stays below their words. */
+@media (max-width: 1159px) {
+  .term-empty { background-size: 100% 118%; }
+  .empty-stage { grid-template-columns: minmax(426px, 1fr) minmax(0, 1fr); }
+  .empty-main { min-height: calc(2 * var(--still) + 72px); }
+  .empty-extra { display: none; }
+  .empty-notes { grid-template-columns: minmax(0, 1fr); gap: 18px; align-content: start; }
+}
+/* Less still: their chips, as the start of a line. */
+@media (max-width: 859px) {
+  .term-empty { background-size: 100% 132%; }
+  .empty-stage { grid-template-columns: minmax(0, 1fr); row-gap: 18px; max-width: 600px; padding-block: 22px; }
+  .empty-start h2 { max-width: none; margin-bottom: 10px; font-size: 28px; }
+  .empty-main { min-height: 0; }
+  #empty-choose { padding-top: 16px; }
+  button.empty-solve { margin-top: 18px; }
+  .empty-notes { grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; }
+  .empty-notes li:not(.empty-extra) { display: contents; }
+  .empty-notes li > p { align-self: center; max-width: none; margin: 0; font-size: 13px; line-height: 1.4; }
+  .still { justify-self: start; align-self: center; height: auto; border-radius: 999px; }
+  .still-head { height: 26px; border: 0; }
+  .still[data-status="needs"] { background: none; }
+  .still[data-status="needs"] .still-head { padding: 0; }
+  .still[data-status="needs"] .term-chip { min-height: 26px; padding-inline: 12px; }
+  .still-head > :not(.term-chip), .still-text, .still::after { display: none; }
+}
+@media (max-width: 859px) and (max-height: 460px) {
+  .empty-stage { row-gap: 10px; padding-block: 14px; }
+  button.empty-agent, button.empty-solve { min-height: 44px; }
+  .term-empty .empty-more { margin-top: 3px; }
+}
 
 /* --- Sheets ------------------------------------------------------------------------ */
 .term-dialog { width: min(560px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); color: var(--ink); box-shadow: var(--shadow-pop); }
@@ -297,7 +359,9 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .term-chip[data-status="waiting"]::before, .term-dot[data-status="waiting"] { border: 2px solid; background: Canvas; }
   .layout-choice[aria-checked="true"] { outline: 2px solid Highlight; }
   .layout-choice[aria-checked="true"] i { background: Highlight; }
-  .new-card, .plan-now, .term-popover, .pane-ask, .term-notice, .empty-start, .empty-notes li { border: 1px solid; }
+  .new-card, .plan-now, .term-popover, .pane-ask, .term-notice, .still { border: 1px solid; }
+  .empty-text .keycap { border: 1px solid; }
+  button:is(.empty-agent[data-usual], .empty-solve) { border: 3px double; }
   .new-choice :checked + .new-card { outline: 3px solid Highlight; outline-offset: -3px; }
   .pane-buttons [data-on] { outline: 2px solid Highlight; outline-offset: -2px; }
 }

@@ -7,12 +7,13 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { calls, type Agents } from "./terminal-calls";
 import { describe, el, hover, keys, make, popover, showDialog, symbol, wireDialog, write } from "./terminal-dom";
 import { gridFor, layoutChoices, MOST, neighbour, roomFor, visibleRange, type Direction, type Place } from "./terminal-layout";
-import { installed, usual, wireNewSheet, type Offer, type Wish } from "./terminal-new";
+import { wireEmpty } from "./terminal-empty";
+import { installed, wireNewSheet, type Offer, type Wish } from "./terminal-new";
 import { agentIcon, Pane, type PaneOwner } from "./terminal-pane";
 import { openPlanPanel, type PlanPanel } from "./terminal-plan";
 import { wireQuitDialog } from "./terminal-quit";
 import { wireSendSheet } from "./terminal-send";
-import { AGENTS, clock, handover, NO_PLAN, placeName, planned, summary, type Agent, type Status, type Terminal } from "./terminal-state";
+import { AGENTS, handover, NO_PLAN, placeName, planned, summary, type Agent, type Status, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
@@ -93,7 +94,7 @@ function removePane(pane: Pane): void {
   if (current === pane) current = panes[Math.min(index, panes.length - 1)] ?? null;
   if (shown >= panes.length) shown = 0;
   layout();
-  if (held) (current ? current.focus() : el(el("term-empty").hidden ? "new-open" : "empty-open").focus());
+  if (held) (current ?? (el("term-empty").hidden ? el("new-open") : empty)).focus();
 }
 
 // --- The grid ----------------------------------------------------------------
@@ -260,46 +261,14 @@ function nextNeedy(): void {
   if (next) show(next);
 }
 
-/** What `factory_terminals.rs` answers a free account. */
-const NEEDS_PRO = "Terminals need Keebye Pro.";
-const ABOUT = "Open up to nine terminals, each in its own project. They keep running when you close this window.";
-
 function drawEmpty(): void {
-  const empty = listed && offer !== null && !panes.length;
-  el("term-empty").hidden = !empty;
+  const on = listed && offer !== null && !panes.length;
+  el("term-empty").hidden = !on;
   el("term-grid").hidden = !panes.length;
-  if (!empty) return;
-  const { agents } = offered(), first = usual(offered()), none = !agents.claude && !agents.codex, pro = agents.blocked === NEEDS_PRO;
-  const start = el<HTMLButtonElement>("empty-open"), more = el<HTMLButtonElement>("empty-more");
-  write(el("empty-title"), pro ? "Terminals are part of Pro" : agents.blocked ? "Terminals are not ready yet" : none ? "No coding agent found" : "Put your agents side by side");
-  write(el("empty-text"), pro ? ABOUT : agents.blocked ?? (none
-    ? "Keebye found neither Claude Code nor Codex on this computer. Install one and check again, or open a plain shell."
-    : ABOUT));
-  const agent = AGENTS[first.agent];
-  write(start, pro ? "See plans" : agents.blocked ? "Open Keebye" : none ? "Check again" : first.project ? `Open ${agent} in ${first.project.name}` : `Choose a folder for ${agent}`);
-  write(more, agents.blocked ? "Check again" : none ? "Open a shell" : "Choose agent and project");
+  if (on) empty.draw();
 }
 
 const openKeebye = () => void emit("open-settings").catch(() => notice("Open Keebye from the menu bar or tray."));
-
-async function emptyStart(): Promise<void> {
-  const { agents } = offered();
-  if (agents.blocked === NEEDS_PRO) return calls.plans().catch(error => notice(`Could not open Pro: ${uiError(error)}`));
-  if (agents.blocked) return openKeebye();
-  if (!agents.claude && !agents.codex) return loadOffer();
-  const { agent, project } = usual(offered());
-  const picked = agent === "shell" || project ? project : await calls.chooseProject().catch(error => { notice(uiError(error)); return null; });
-  if (agent !== "shell" && !picked) return;
-  // One click never gives more access than the agent's own default.
-  await openOne({ agent, project: picked?.id ?? "", projectName: picked?.name ?? "", access: "ask", prompt: "", plan: NO_PLAN });
-}
-
-async function emptyMore(): Promise<void> {
-  const { agents } = offered();
-  if (agents.blocked) return loadOffer();
-  if (agents.claude || agents.codex) return sheet.show();
-  await openOne({ agent: "shell", project: "", projectName: "", access: "ask", prompt: "", plan: NO_PLAN });
-}
 
 async function openOne(wish: Wish): Promise<void> {
   const problem = await open(wish, 1);
@@ -500,6 +469,7 @@ async function loadOffer(): Promise<void> {
   const [agents, projects] = await Promise.all([
     calls.agents().catch(error => ({ ...nobody, blocked: uiError(error) })),
     calls.projects().catch(() => offered().projects),
+    empty.loadKey(),
   ]);
   offer = { agents, projects };
   drawBar();
@@ -599,6 +569,7 @@ window.addEventListener("resize", () => { cancelAnimationFrame(resizing); follow
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => requestAnimationFrame(() => { for (const pane of panes) pane.view.restyle(); }));
 
 const sheet = wireNewSheet(offered, () => MOST - panes.length, open);
+const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), notice: text => notice(text) });
 const sender = wireSendSheet(() => panes, text => notice(text, true));
 const voice = wireVoiceLine(el("voice-line"), () => typing && panes.includes(typing) && typing.terminal?.running ? AGENTS[typing.agent] : null, openKeebye);
 const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));
@@ -606,10 +577,7 @@ el("new-open").onclick = () => { sheet.show(); void loadOffer(); };
 el("new-open").addEventListener("keydown", preventHeldActivation);
 el("send-open").onclick = () => sender.show();
 el("term-needs").onclick = nextNeedy;
-el("empty-open").onclick = () => void emptyStart();
-el("empty-more").onclick = () => void emptyMore();
 el("term-notice-close").onclick = () => { el("term-notice").hidden = true; };
-write(el("empty-waiting"), "Waiting until " + clock(new Date(2026, 0, 1, 3, 45).getTime(), new Date(2026, 0, 1).getTime()));
 wireWindow();
 wireHover();
 wireThemeChange();

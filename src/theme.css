@@ -37,10 +37,14 @@
   /* After sunset: one blue, darker at the top, with the last warm light low on the right. */
   --sky: radial-gradient(ellipse 74% 80% at 86% 126%, #f6bd94 0%, #e2b79bd9 27%, #b3b3b073 55%, #8fb0c400 100%),
          linear-gradient(174deg, #16355a 0%, #275682 58%, #45739a 100%);
+  /* The same evening over a whole window. So much of it has to be darker, and the light keeps to the corner. */
+  --sky-wide: radial-gradient(ellipse 54% 52% at 94% 114%, #f6bd94 0%, #dd9f90cc 24%, #8f7c9a75 52%, transparent 82%),
+              linear-gradient(174deg, #10223a 0%, #17375c 44%, #265480 84%, #34648e 100%);
   /* What stands on the night sky: quiet text, the light key and button, the dark button. */
   --sky-text: #e2e9f0;
   --sky-key: #e6ebf1;
   --sky-key-edge: #a5b4c6;
+  --sky-key-ink: #0f1b2b;
   --sky-fill: #0f172270;
   --haze: none;
   --radius-sm: 8px;
@@ -106,6 +110,13 @@
            radial-gradient(ellipse 48% 125% at 74% 94%, #806bdf 0%, transparent 85%),
            radial-gradient(ellipse 45% 120% at 63% 18%, #3666de, transparent),
            linear-gradient(120deg, #0d2156, #2044a1 72%, #505ed1);
+    --sky-wide: radial-gradient(ellipse 34% 44% at 100% 110%, #ffae83 0%, #f58fa6a6 38%, transparent 88%),
+                radial-gradient(ellipse 58% 96% at 92% 108%, #6f58cf 0%, transparent 88%),
+                radial-gradient(ellipse 50% 100% at 66% 0%, #2f5fd6, transparent),
+                linear-gradient(120deg, #0d2156, #2044a1 72%, #4450c0);
+    --sky-text: #ecf4ff;
+    --sky-key: #fff;
+    --sky-fill: #0c22587d;
     --key-shadow: #bcc7d9;
     --haze: radial-gradient(ellipse 58% 49% at 96% -14%, #ffd4be80, transparent),
             radial-gradient(ellipse 75% 58% at 16% -8%, #cbdcffb5, transparent);

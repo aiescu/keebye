@@ -23,3 +23,12 @@ test("the edge of a field and a switch that is off can be seen at night", () => 
   for (const surface of ["bg", "card", "field"]) expect(contrast("field-line", surface), surface).toBeGreaterThanOrEqual(3);
   for (const surface of ["bg", "card"]) expect(contrast("track", surface), surface).toBeGreaterThanOrEqual(3);
 });
+test("quiet text can be read on the sky of the Terminals start screen, at night and by day", () => {
+  const [night, day] = readFileSync("src/theme.css", "utf8").split("@media (prefers-color-scheme: light)");
+  for (const half of [night, day]) {
+    const value = (name: string) => new RegExp(`--${name}: ([^;]+);`).exec(half)![1];
+    const text = light(value("sky-text").slice(1)), stops = value("sky-wide").split("linear-gradient(")[1].match(/[0-9a-f]{6}/g)!;
+    expect(stops.length).toBeGreaterThan(2);
+    for (const stop of stops) expect((text + .05) / (light(stop) + .05), stop).toBeGreaterThanOrEqual(4.5);
+  }
+});

@@ -34,6 +34,9 @@ function saveLast(last: Last): void {
   try { localStorage.setItem(LAST, JSON.stringify(last)); } catch { /* The next sheet starts plain. */ }
 }
 
+/** Remember what was picked on the start screen. What an agent may do is only chosen in the sheet. */
+export const remember = (picked: Partial<Pick<Last, "agent" | "folder">>): void => saveLast({ ...readLast(), ...picked });
+
 /** What this computer has: agents, projects, and why nothing may open. */
 export interface Offer { agents: Agents; projects: Project[] }
 
@@ -44,6 +47,12 @@ export function usual(offer: Offer): { agent: Agent; project: Project | undefine
   const last = readLast();
   const agent = ([last.agent, "claude", "codex", "shell"] as const).find(name => installed(offer, name))!;
   return { agent, project: offer.projects.find(p => p.detail === last.folder) ?? offer.projects[0] };
+}
+
+/** One entry for each project. Two with one name are told apart by their folder. */
+export function projectOptions(projects: Project[]): HTMLOptionElement[] {
+  const names = projects.map(p => p.name.toLowerCase());
+  return projects.map(p => new Option(names.filter(name => name === p.name.toLowerCase()).length > 1 ? `${p.name} (${p.detail})` : p.name, p.id));
 }
 
 /** What a sheet starts with instead of the last choices. `folder` is a full path. */
@@ -72,11 +81,9 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
   /** With `value` null the person has to choose, because the folder in question is not in the list. */
   function fillProjects(value: string | null): void {
     const { projects } = offer(), home = agent() === "shell";
-    const names = projects.map(p => p.name.toLowerCase());
     project.replaceChildren(
       ...(home ? [new Option("Home folder", "")] : projects.length && value !== null ? [] : [new Option("Choose a folder", "")]),
-      // Two projects with one name are told apart by their folder.
-      ...projects.map(p => new Option(names.filter(name => name === p.name.toLowerCase()).length > 1 ? `${p.name} (${p.detail})` : p.name, p.id)),
+      ...projectOptions(projects),
     );
     project.value = projects.some(p => p.id === value) ? value! : home || value === null ? "" : projects[0]?.id ?? "";
   }
