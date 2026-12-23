@@ -1289,3 +1289,23 @@ test("the page opens from the dashboard while it reads its terminals", async () 
   expect(app.called.map(call => call.command).filter(command => /entrance|show|settled/.test(command))).toEqual(["terminals_entrance", "terminals_show", "terminals_settled"]);
   expect(panes()).toHaveLength(1);
 });
+
+test("Open on a notice leads to its terminal, whether the window was open or not", async () => {
+  for (const projectName of ["one", "two", "three"]) app.add({ projectName });
+  app.target = "t3";
+  await start();
+  expect(document.activeElement).toBe(made[2].area);
+  // One terminal alone on the screen gives way to the one that was asked for.
+  await click(button(panes()[2], "Enlarge"));
+  expect(visible()).toEqual([panes()[2]]);
+  app.target = "t1";
+  bridge.listeners.get("notice-open")!({ payload: null });
+  await settle(50);
+  expect(visible()).toEqual([panes()[0]]);
+  expect(document.activeElement).toBe(made[0].area);
+  // It was closed in the meantime.
+  app.target = "t9";
+  bridge.listeners.get("notice-open")!({ payload: null });
+  await settle(50);
+  expect(document.activeElement).toBe(made[0].area);
+});

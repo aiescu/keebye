@@ -259,6 +259,8 @@ pub fn run() {
             notices::notice_card,
             notices::notice_area,
             notices::notice_later,
+            notices::notice_open,
+            notices::notice_target,
             factory_tasks::tasks_status,
             factory_tasks::tasks_projects,
             factory_tasks::tasks_choose_project,

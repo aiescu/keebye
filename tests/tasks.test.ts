@@ -1732,3 +1732,23 @@ test.each([true, false])("tasks glide when one is added, with motion allowed: %s
     expect(moves).toEqual(allowed ? ["new opacity", "a translateY(-100px)", "b translateY(-100px)"] : []);
   } finally { measure.mockRestore(); delete (Element.prototype as { animate?: unknown }).animate; vi.unstubAllGlobals(); }
 });
+
+test("Open on a notice leads to its task, before and after the list is there", async () => {
+  let target: string | null = "b";
+  replies.notice_target = () => { const id = target; target = null; return id; };
+  replies.tasks_list = () => [job("a", "running"), job("b", "needs_you")];
+  await boot();
+  expect(el("panel-factory").hidden).toBe(false);
+  expect(document.activeElement).toBe(row("b"));
+  el("tab-home").click(); await settle();
+  target = "a";
+  events["notice-open"]({ payload: null }); await settle();
+  expect(el("panel-factory").hidden).toBe(false);
+  expect(document.activeElement).toBe(row("a"));
+  // A task that is no longer there is not waited for.
+  target = "gone";
+  events["notice-open"]({ payload: null }); await settle();
+  replies.tasks_list = () => [job("gone", "done"), job("a", "running")];
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(document.activeElement).toBe(row("a"));
+});

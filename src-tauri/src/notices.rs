@@ -25,6 +25,8 @@ use crate::windows::{only_from, NOTICE, SETTINGS, TERMINALS};
 const STATE: &str = "factory-state";
 /// For the card: ask [`notice_card`] again.
 const CHANGED: &str = "notice-changed";
+/// For the page with what the person opened: ask [`notice_target`].
+const OPEN: &str = "notice-open";
 /// How often the pointer is read while a card stands there.
 const POINTER: Duration = Duration::from_millis(50);
 /// How often to look whether the card is still held back.
@@ -43,6 +45,8 @@ struct Desk {
     queue: Queue,
     /// Which card the page has drawn, and where in its window.
     drawn: Option<(u64, Area)>,
+    /// What "Open" leads to, until the page there has taken it.
+    target: Option<(RunKind, String)>,
     /// The session that all of it belongs to.
     owner: Option<u64>,
     /// Something has happened since the last turn.
@@ -244,6 +248,7 @@ fn read_tasks(app: &AppHandle, notices: &Notices) {
         desk.owner = owner;
         desk.board = Board::default();
         desk.queue.clear();
+        desk.target = None;
     }
     for known in desk.board.all() {
         if known.kind == RunKind::Task && !tasks.iter().any(|task| task.id == known.id) {
@@ -312,4 +317,49 @@ pub fn notice_later(
     notices.desk().queue.later(card, now);
     notices.wake();
     Ok(())
+}
+
+/// The window that shows a terminal or a task.
+fn home(kind: RunKind) -> &'static str {
+    match kind {
+        RunKind::Terminal => TERMINALS,
+        RunKind::Task => SETTINGS,
+    }
+}
+
+#[tauri::command]
+pub fn notice_open(
+    app: AppHandle,
+    notices: tauri::State<'_, Notices>,
+    webview: tauri::Webview,
+    card: u64,
+    run: String,
+) -> Result<(), String> {
+    only_from(webview.label(), NOTICE, CARD_ONLY)?;
+    let now = notices.now();
+    let mut desk = notices.desk();
+    let Some((kind, id)) = desk.queue.open(card, &run, now) else {
+        return Ok(());
+    };
+    desk.target = Some((kind, id));
+    drop(desk);
+    notices.wake();
+    match kind {
+        RunKind::Terminal => crate::windows::show_terminals_deferred(&app),
+        RunKind::Task => crate::windows::show_settings_deferred(&app),
+    }
+    // A window that opens only now asks by itself.
+    let _ = app.emit_to(home(kind), OPEN, ());
+    Ok(())
+}
+
+/// What the person opened from a notice, if this window shows it. Said once.
+#[tauri::command]
+pub fn notice_target(
+    notices: tauri::State<'_, Notices>,
+    webview: tauri::Webview,
+) -> Option<String> {
+    let mut desk = notices.desk();
+    let here = |(kind, _): &mut (RunKind, String)| home(*kind) == webview.label();
+    desk.target.take_if(here).map(|(_, id)| id)
 }

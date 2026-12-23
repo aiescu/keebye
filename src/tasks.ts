@@ -1174,6 +1174,20 @@ export function createTasks(apply: Apply) {
       jobsError = taskError(e);
     }
     renderJobs(force);
+    if (target && !jobsError) {
+      go("factory");
+      focusControl(target, "row");
+      target = null;
+    }
+  }
+
+  /** The task that "Open" on a notice leads to, until the list is read. */
+  let target: string | null = null;
+  async function goToTarget(): Promise<void> {
+    const id = await invoke<string | null>("notice_target").catch(() => null);
+    if (typeof id !== "string") return;
+    target = id;
+    await refreshJobs();
   }
 
   /** Adopt the Job a respond or cancel returned, ahead of the next full read. */
@@ -1602,6 +1616,7 @@ export function createTasks(apply: Apply) {
     void listen("task-draft-ready", () => void takeDraft())
       .then(takeDraft)
       .catch(() => console.error("Keebye could not listen for task drafts"));
+    void listen("notice-open", () => void goToTarget()).then(goToTarget).catch(() => {});
     void listen("tasks-changed", () => void refreshJobs())
       .catch(e => console.error("Keebye could not listen for task updates", e));
     // Keep job notifications live while minimized, but pause the 800 ms

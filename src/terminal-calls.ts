@@ -29,6 +29,8 @@ export const calls = {
   projects: () => invoke<Project[]>("terminals_projects"),
   chooseProject: () => invoke<Project | null>("terminals_choose_project"),
   agents: () => invoke<Agents>("terminals_agents"),
+  /** The terminal that the person opened from a notice, said once. */
+  target: () => invoke<string | null>("notice_target"),
   quitQuestion: () => invoke<AtWork | null>("terminals_quit_question"),
   quit: (quit: boolean) => invoke<void>("terminals_quit", { quit }),
 };

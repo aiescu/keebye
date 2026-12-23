@@ -603,12 +603,20 @@ wireWindow();
 wireHover();
 wireThemeChange();
 
+/** "Open" on a notice leads to one terminal. */
+async function goToTarget(): Promise<void> {
+  const id = await calls.target().catch(() => null);
+  const pane = panes.find(pane => pane.terminal && pane.terminal.id === id);
+  if (pane) show(pane);
+}
+
 async function start(): Promise<void> {
   // Listen before the first list, so nothing falls between them.
   await Promise.all([
     listen<Output>("terminal-output", ({ payload }) => panes.find(pane => pane.terminal?.id === payload.id)?.order.take(payload)),
     listen("terminals-changed", () => void refreshList()),
     listen("terminals-quit", () => { stay(); void askToQuit(); }),
+    listen("notice-open", () => void goToTarget()),
   ]).catch(() => notice("Keebye could not connect to the app. Reopen this window to retry."));
   void askToQuit();
   // The page before this one may have closed with the keyboard in a terminal.
@@ -622,6 +630,7 @@ async function start(): Promise<void> {
   }
   if (current) current.focus();
   else if (!el("term-empty").hidden) el("term-empty").focus();
+  void goToTarget();
   setInterval(() => afterPress(tick), 1000);
 }
 void start();
