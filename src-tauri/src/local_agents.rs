@@ -58,6 +58,14 @@ impl Agent {
         }
     }
 
+    /// What the page calls it.
+    fn id(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+        }
+    }
+
     fn other(self) -> Self {
         match self {
             Agent::Claude => Agent::Codex,
@@ -1057,10 +1065,12 @@ impl Run {
         touch(&mut self.job);
     }
 
-    /// The job for the page, with the access that a reply runs with too.
+    /// The job for the page, with its agent and the access that a reply runs
+    /// with too.
     fn shown(&self) -> Job {
         Job {
             autonomy: Some(self.autonomy.clone()),
+            agent: Some(self.agent.id().into()),
             ..self.job.clone()
         }
     }
@@ -1495,6 +1505,7 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<Reserved, String> {
         task: prompt.clone(),
         state: JobState::Running,
         autonomy: None,
+        agent: None,
         verification: request.verify.then_some(Verification::Pending),
         limit: None,
         round: (request.times > 1).then_some(1),
@@ -2259,6 +2270,7 @@ mod tests {
                 task: "t".into(),
                 state: JobState::Running,
                 autonomy: None,
+                agent: None,
                 verification: None,
                 limit: None,
                 round: None,
@@ -2290,11 +2302,12 @@ mod tests {
     }
 
     #[test]
-    fn a_job_shows_the_access_its_replies_run_with() {
+    fn a_job_shows_its_agent_and_the_access_its_replies_run_with() {
         let mut run = test_run();
         run.autonomy = "read".into();
         let shown = serde_json::to_value(run.shown()).unwrap();
         assert_eq!(shown["autonomy"], "read");
+        assert_eq!(shown["agent"], "codex");
     }
 
     #[test]

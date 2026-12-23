@@ -72,6 +72,8 @@ export interface Job {
   task: string;
   state: JobState;
   autonomy?: Autonomy | null;
+  /** Who does it. */
+  agent?: "claude" | "codex" | null;
   verification?: "pending" | "running" | "reported_pass" | "checks_failed" | "unverified" | "unfinished" | "skipped" | null;
   /** The account's usage limit holds the task up. `retry_at`: when Keebye continues by itself.
       `other_agent`: the other agent, when it is installed. */
