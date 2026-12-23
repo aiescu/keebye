@@ -76,8 +76,10 @@ pub struct Seen<'a> {
     pub screen: &'a str,
     /// Milliseconds since the program last wrote something.
     pub quiet_ms: u64,
-    /// The person typed something here and has not pressed Return yet.
+    /// A text of the person stands in the input line.
     pub drafting: bool,
+    /// They sent something since the last look.
+    pub sent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,8 +138,8 @@ struct Wait {
     since: i64,
     /// Escape was pressed to close the menu of the limit.
     escaped: bool,
-    /// The person typed since then.
-    typed: bool,
+    /// The person sent something since then.
+    sent: bool,
     /// The person does not want to wait any longer.
     now: bool,
 }
@@ -161,7 +163,8 @@ pub struct Autonomy {
     screen_since: i64,
     woke: Option<i64>,
     typed: Option<i64>,
-    drafting: bool,
+    /// A draft of the person is in the way of the next prompt.
+    held: bool,
     /// A prompt was sent. What the program writes before that is no work.
     prompted: bool,
     writing_since: Option<i64>,
@@ -196,7 +199,7 @@ impl Autonomy {
             screen_since: 0,
             woke: None,
             typed: None,
-            drafting: false,
+            held: false,
             prompted: false,
             writing_since: None,
             worked: None,
@@ -236,6 +239,7 @@ impl Autonomy {
             }
         }
         self.plan = plan;
+        self.held = false;
         self.phase = self.phase_at_rest();
     }
 
@@ -340,6 +344,7 @@ impl Autonomy {
     fn phase_at_rest(&self) -> Phase {
         match &self.wait {
             _ if !self.is_on() => Phase::Off,
+            _ if self.held => Phase::NeedsYou,
             Some(wait) if self.plan.keep_going => Phase::Waiting { until: wait.until },
             Some(_) => Phase::NeedsYou,
             None if self.asked.is_some_and(|at| self.since(at) >= NO_REACTION) => Phase::NeedsYou,
@@ -381,17 +386,18 @@ impl Autonomy {
     }
 
     fn follow_person(&mut self, seen: &Seen) {
-        if seen.drafting {
+        if seen.drafting || seen.sent {
             self.typed = Some(self.time);
-            if let Some(wait) = &mut self.wait {
-                wait.typed = true;
-            }
-        } else if self.drafting {
+        }
+        self.held &= seen.drafting;
+        if seen.sent {
             self.start_turn();
             self.asked = None;
             self.forget_limits();
+            if let Some(wait) = &mut self.wait {
+                wait.sent = true;
+            }
         }
-        self.drafting = seen.drafting;
     }
 
     fn follow_work(&mut self, seen: &Seen, view: &View) {
@@ -416,6 +422,7 @@ impl Autonomy {
             }
             self.asked = None;
             self.wait = None;
+            self.held = false;
         }
     }
 
@@ -435,9 +442,8 @@ impl Autonomy {
                     return self.stop_at(limit, Stop::TooManyLimits);
                 }
             }
-            _ if seen.drafting => {}
             // What the person sent stands below the limit now.
-            _ => self.wait = self.wait.take().filter(|wait| !wait.typed),
+            _ => self.wait = self.wait.take().filter(|wait| !wait.sent),
         }
         self.phase = self.phase_at_rest();
         if self.wait.is_some() {
@@ -448,9 +454,11 @@ impl Autonomy {
             self.phase = Phase::NeedsYou;
             return Act::Nothing;
         }
-        let done = self.worked.is_some() && seen.quiet_ms >= DONE_MS;
         let stopped_early = view.limit.is_some() || view.wrapping_up;
-        if done && view.prompt && !stopped_early && self.may_send(seen) {
+        let done = self.worked.is_some() && seen.quiet_ms >= DONE_MS && !stopped_early;
+        if done && seen.drafting && self.repeats_left() {
+            self.hold();
+        } else if done && view.prompt && self.may_send(seen) {
             if view.asks && self.repeats_left() {
                 // The next prompt would be read as the answer.
                 self.phase = Phase::NeedsYou;
@@ -480,7 +488,7 @@ impl Autonomy {
             }
             wait.automatic = limit.automatic;
             wait.place.clone_from(&limit.place);
-            wait.typed &= seen.drafting;
+            wait.sent = false;
             return true;
         }
         self.limits = if self.progress { 1 } else { self.limits + 1 };
@@ -500,7 +508,7 @@ impl Autonomy {
             automatic: limit.automatic,
             since: self.time,
             escaped: false,
-            typed: seen.drafting,
+            sent: false,
             now: false,
         });
         true
@@ -517,8 +525,7 @@ impl Autonomy {
         }
         if !self.may_send(seen) {
             if seen.drafting {
-                // Only the person can say what becomes of their text.
-                self.phase = Phase::NeedsYou;
+                self.hold();
             }
             return Act::Nothing;
         }
@@ -537,6 +544,12 @@ impl Autonomy {
         self.answered = self.wait.take().map(|wait| wait.place);
         self.continues += 1;
         self.say(CONTINUE.to_owned())
+    }
+
+    /// Only the person can say what becomes of their text.
+    fn hold(&mut self) {
+        self.held = true;
+        self.phase = Phase::NeedsYou;
     }
 
     fn is_due(&self, wait: &Wait, seen: &Seen) -> bool {
@@ -1695,6 +1708,7 @@ mod tests {
             screen,
             quiet_ms,
             drafting: false,
+            sent: false,
         });
         assert_eq!(act, Act::Nothing);
         autonomy.phase().clone()
@@ -1882,6 +1896,8 @@ mod tests {
         working: bool,
         menu: Option<&'static str>,
         drafting: bool,
+        /// They sent something, and nobody has looked since.
+        sent: bool,
         rows: usize,
     }
 
@@ -1895,6 +1911,7 @@ mod tests {
                 working: false,
                 menu: None,
                 drafting: false,
+                sent: false,
                 rows: 24,
             }
         }
@@ -1921,6 +1938,7 @@ mod tests {
                 screen: &screen,
                 quiet_ms: self.quiet_ms,
                 drafting: self.drafting,
+                sent: std::mem::take(&mut self.sent),
             })
         }
 
@@ -1986,7 +2004,12 @@ mod tests {
         fn person(&mut self, prompt: &str, seconds: i64) {
             self.drafting = true;
             self.pass(5);
+            self.send_draft(prompt, seconds);
+        }
+
+        fn send_draft(&mut self, prompt: &str, seconds: i64) {
             self.drafting = false;
+            self.sent = true;
             self.work(prompt, seconds);
         }
 
@@ -2051,15 +2074,13 @@ mod tests {
         terminal.pass(3 * HOUR);
         assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
         // They sent it, and the agent works on that: the wait is over.
-        terminal.drafting = false;
-        terminal.work("something else", 30);
+        terminal.send_draft("something else", 30);
         assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
         // The same at the end of the work.
         terminal.answer();
         terminal.drafting = true;
         terminal.pass(HOUR);
-        terminal.drafting = false;
-        terminal.work("and this", 30);
+        terminal.send_draft("and this", 30);
         terminal.answer();
         assert_eq!(terminal.next_act(), (10, say("Check it again.")));
     }
@@ -2115,6 +2136,89 @@ mod tests {
         terminal.drafting = false;
         assert_eq!(terminal.next_act().1, say(CONTINUE));
         assert_eq!(terminal.now, at_three() + 60);
+    }
+
+    #[test]
+    fn a_draft_taken_back_lets_the_repeat_go_on() {
+        for draft_during_the_work in [true, false] {
+            let mut terminal = Terminal::new(repeating(3));
+            terminal.person("fix the login", 60);
+            if draft_during_the_work {
+                terminal.working = true;
+                terminal.drafting = true;
+                terminal.pass(5);
+                terminal.drafting = false;
+                terminal.pass(60);
+                terminal.working = false;
+                terminal.answer();
+            } else {
+                terminal.answer();
+                terminal.pass(3);
+                terminal.drafting = true;
+                terminal.pass(HOUR);
+                terminal.drafting = false;
+            }
+            assert_eq!(terminal.next_act(), (10, say("Check it again.")));
+        }
+    }
+
+    #[test]
+    fn a_draft_in_the_way_of_the_repeat_needs_the_person() {
+        let mut terminal = Terminal::new(repeating(1));
+        terminal.person("fix the login", 60);
+        terminal.answer();
+        terminal.drafting = true;
+        terminal.pass(5);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+        // They send it, and the agent works on that.
+        terminal.send_draft("and the logout", 60);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        terminal.answer();
+        assert_eq!(terminal.next_act().1, say("Check it again."));
+        // Nothing is left that a draft could hold back.
+        terminal.work("Check it again.", 60);
+        terminal.answer();
+        terminal.drafting = true;
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+    }
+
+    #[test]
+    fn a_draft_in_the_way_stays_the_same_news_while_it_grows() {
+        let mut terminal = Terminal::new(Plan {
+            keep_going: true,
+            ..repeating(3)
+        });
+        let grows = |terminal: &mut Terminal| {
+            for _ in 0..5 {
+                terminal.quiet_ms = 0;
+                terminal.pass(20);
+                assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+                terminal.quiet_ms = 0;
+                terminal.pass(1);
+                assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+            }
+        };
+        terminal.person("fix the login", 60);
+        terminal.answer();
+        terminal.drafting = true;
+        terminal.pass(20);
+        grows(&mut terminal);
+        // The same at a limit, once its reset is due.
+        terminal.send_draft("and the logout", 60);
+        terminal.limit(THREE);
+        terminal.pass(60);
+        terminal.drafting = true;
+        terminal.now = at_three() - 60;
+        terminal.pass(60);
+        assert!(matches!(terminal.autonomy.phase(), Phase::Waiting { .. }));
+        terminal.pass(120);
+        grows(&mut terminal);
+        // Without the plan it holds nothing back.
+        terminal.autonomy.set_plan(Plan::default());
+        assert_eq!(terminal.autonomy.phase(), &Phase::Off);
     }
 
     #[test]
@@ -2652,14 +2756,15 @@ mod tests {
         let starting = format!("• Booting MCP server: docs (3s • esc to interrupt)\n{ready}");
         let mut autonomy = Autonomy::new(Agent::Codex, repeating(3));
         let mut now = NOW;
-        let mut look = |screen: &str, quiet_ms, drafting| {
+        let mut look = |screen: &str, quiet_ms, sent| {
             now += 1;
             autonomy.observe(&Seen {
                 now,
                 utc_offset: EET,
                 screen,
                 quiet_ms,
-                drafting,
+                drafting: false,
+                sent,
             })
         };
         for _ in 0..10 {
@@ -2702,6 +2807,7 @@ mod tests {
                     screen,
                     quiet_ms,
                     drafting: false,
+                    sent: false,
                 });
                 (act, autonomy.phase().clone())
             };
@@ -2741,6 +2847,7 @@ mod tests {
                     screen,
                     quiet_ms: second * 137 % 1_000,
                     drafting: false,
+                    sent: false,
                 });
                 assert_eq!(act, Act::Nothing);
                 phases.push(autonomy.phase().clone());
@@ -2772,6 +2879,7 @@ mod tests {
                 screen,
                 quiet_ms,
                 drafting: false,
+                sent: false,
             });
             autonomy.phase().clone()
         };
@@ -2908,7 +3016,8 @@ mod tests {
             // The person writes, sends it or takes it back.
             6 | 7 => {
                 terminal.drafting = !terminal.drafting;
-                if !terminal.drafting {
+                if !terminal.drafting && dice.roll(2) == 0 {
+                    terminal.sent = true;
                     truth.continues = 0;
                     truth.worked = terminal.working;
                 }
@@ -2990,6 +3099,7 @@ mod tests {
                     screen: &screen,
                     quiet_ms,
                     drafting: false,
+                    sent: false,
                 });
             }
         }

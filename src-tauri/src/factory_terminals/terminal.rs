@@ -250,7 +250,8 @@ impl State {
             utc_offset: now.utc_offset,
             screen: &self.screen.text(),
             quiet_ms: quiet.as_millis() as u64,
-            drafting: self.typing.take_news(),
+            drafting: self.typing.drafting(),
+            sent: self.typing.take_sent(),
         });
         self.note_phase(&before);
         self.carry_out(act, now);
@@ -270,6 +271,7 @@ impl State {
             screen: &self.screen.text(),
             quiet_ms: LOOK_EVERY.as_millis() as u64,
             drafting: false,
+            sent: false,
         });
         *look.phase() == Phase::NeedsYou
     }
@@ -616,8 +618,6 @@ impl Live {
             return None;
         }
         let before = state.shown();
-        // For the core a draft that ends was sent. It must not hear of one that
-        // may not be there.
         let too_early = state.await_line(self.about.agent, now.instant);
         if self.about.agent != Agent::Shell && !paused && !too_early {
             state.observe(now);

@@ -1056,11 +1056,11 @@ fn escape_in_an_empty_line_does_not_end_the_repeat() {
 }
 
 /// An agent that asks `$SAYS` in plain words, or says it, above its input line.
-/// A long line wraps and pushes the rest up, as in a small pane. It knows the
+/// To its second prompt and every later one it answers `$NEXT`. A long line wraps and pushes the rest up, as in a small pane. It knows the
 /// keys that delete a word, bring back the last prompt or start a new line.
 const PANE: &str = r#"stty raw -echo; exec perl -e '$|=1; $n = 0;
 sub draw {
-    @rows = ("❯ start", split(/\|/, $ENV{SAYS}), "────────");
+    @rows = ("❯ start", split(/\|/, $sends > 1 ? $ENV{NEXT} : $ENV{SAYS}), "────────");
     $left = $text; @in = ();
     while (length($left) > 44) { push @in, substr($left, 0, 44, ""); }
     push @in, $left;
@@ -1078,6 +1078,7 @@ while (sysread(STDIN, $key, 4096)) {
     $sent = $key =~ s/\r$//;
     $text .= $key;
     if ($sent) {
+        $sends++;
         print "\e[2J\e[HSENT[$text]\r\n✻ Working (esc to interrupt)";
         select(undef, undef, undef, 0.3); $text = "";
     }
@@ -1090,7 +1091,12 @@ const AT_LIMIT: &str = "● You've hit your limit · resets 3pm";
 impl Desk {
     /// The agent got a prompt, worked on it and says `says` now.
     fn after_work(&self, says: &str, plan: Plan) -> String {
-        let code = format!("export SAYS=\"{says}\"; {PANE}");
+        self.after_work_then(says, says, plan)
+    }
+
+    /// The same, and it will answer `next` from then on.
+    fn after_work_then(&self, says: &str, next: &str, plan: Plan) -> String {
+        let code = format!("export SAYS=\"{says}\" NEXT=\"{next}\"; {PANE}");
         let id = self.open(Agent::Claude, &code, None).unwrap();
         self.live(&id).want_size(pty::size(48, 15));
         self.live(&id).set_plan(plan);
@@ -1113,10 +1119,20 @@ impl Desk {
 
     /// Five hours of looks from the reset on.
     fn pass_the_reset(&self) {
+        self.pass_hours(MIDNIGHT + 15 * HOUR);
+    }
+
+    fn pass_hours(&self, from: i64) {
         for later in (0..5 * HOUR).step_by(20) {
-            self.look_at(MIDNIGHT + 15 * HOUR + later, 600);
+            self.look_at(from + later, 600);
         }
         std::thread::sleep(Duration::from_millis(300));
+    }
+
+    /// The same, and what was sent until then.
+    fn night(&self, id: &str, from: i64) -> Vec<String> {
+        self.pass_hours(from);
+        self.sent(id)
     }
 
     /// What was sent after the first prompt.
@@ -1188,6 +1204,19 @@ fn nothing_is_added_to_a_new_line_or_an_earlier_prompt() {
         // The page says why it did not go on.
         assert_eq!(desk.view(&id).phase, Phase::NeedsYou, "{keys:?}");
     }
+}
+
+#[test]
+fn an_answer_taken_back_after_the_work_lets_the_repeat_go_on() {
+    let desk = Desk::new();
+    let id = desk.after_work_then(WHICH_ONE, "● Done.", repeating("again"));
+    desk.key(&id, "Postgres");
+    desk.live(&id).input("\r".into()).unwrap();
+    desk.until_seen(&id, MIDNIGHT + 40, "● Done.");
+    desk.key(&id, "hm");
+    desk.look_at(MIDNIGHT + 45, 4);
+    desk.key(&id, "\x17");
+    assert_eq!(desk.night(&id, MIDNIGHT + 50)[..2], ["Postgres", "again"]);
 }
 
 #[test]

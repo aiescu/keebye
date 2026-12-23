@@ -26,8 +26,10 @@ pub(super) struct Typing {
     /// The last key since one whose effect only the screen shows. After Escape
     /// an agent may keep the draft, or put the last prompt back.
     unsure: Option<Instant>,
-    /// Something was typed or sent since the last [`Typing::take_news`].
-    news: bool,
+    /// Return was pressed after that key, so an empty line was sent.
+    returned: bool,
+    /// Something was sent since the last [`Typing::take_sent`].
+    sent: bool,
 }
 
 impl Typing {
@@ -48,9 +50,14 @@ impl Typing {
     /// The line is empty.
     pub fn emptied(&mut self) {
         *self = Self {
-            news: self.news,
+            sent: self.sent || self.returned,
             ..Self::default()
         };
+    }
+
+    fn returned(&mut self) {
+        self.sent |= self.drafting();
+        self.emptied();
     }
 
     fn look(&mut self) {
@@ -61,6 +68,12 @@ impl Typing {
     fn maybe_emptied(&mut self) {
         self.emptied();
         self.look();
+    }
+
+    fn maybe_returned(&mut self) {
+        let returned = self.drafting();
+        self.maybe_emptied();
+        self.returned = returned;
     }
 
     /// Several characters went at once.
@@ -90,13 +103,12 @@ impl Typing {
 
     /// A prompt went in without the keyboard.
     pub fn sent(&mut self) {
-        self.news = true;
+        self.sent = true;
     }
 
-    /// Whether there is a draft, or was one since the last call. A line that is
-    /// typed and sent between two looks would go unnoticed otherwise.
-    pub fn take_news(&mut self) -> bool {
-        std::mem::take(&mut self.news) || self.drafting()
+    /// Whether something was sent since the last call.
+    pub fn take_sent(&mut self) -> bool {
+        std::mem::take(&mut self.sent)
     }
 
     /// `input` is what the page sent for one or more keys. A key that is a
@@ -128,14 +140,14 @@ impl Typing {
             self.number = false;
             self.mixed = true;
             self.typed += 1;
-            self.news = true;
             return;
         }
         match key {
-            '\r' if self.picks => self.maybe_emptied(),
-            '\r' | '\x03' => self.emptied(),
+            '\r' if self.picks => self.maybe_returned(),
+            '\r' => self.returned(),
+            '\x03' => self.emptied(),
             // Ctrl+J starts a new line in an agent and sends it in a shell.
-            '\n' => self.maybe_emptied(),
+            '\n' => self.maybe_returned(),
             // Ctrl+U deletes up to the cursor, or one line of several.
             '\x15' if self.mixed => self.maybe_emptied(),
             '\x15' => self.emptied(),
@@ -162,7 +174,6 @@ impl Typing {
                 self.typed += 1;
                 self.mixed |= !key.is_ascii();
                 self.picks = !key.is_whitespace() && (self.picks || matches!(key, '@' | '\\'));
-                self.news |= self.drafting();
             }
         }
     }
@@ -339,18 +350,45 @@ mod tests {
     }
 
     #[test]
-    fn a_line_sent_between_two_looks_is_noticed_once() {
+    fn a_line_that_was_sent_is_told_from_one_that_was_deleted() {
+        let sent = |keys: &[&str]| {
+            let mut typing = Typing::default();
+            for key in keys {
+                typing.keys(key);
+            }
+            // The screen shows an empty line.
+            typing.emptied();
+            let sent = typing.take_sent();
+            assert!(!typing.take_sent(), "{keys:?}");
+            sent
+        };
+        for keys in [
+            &["go on\r"][..],
+            &["go", " on", "\r"],
+            &["\x1b[200~one\rtwo\x1b[201~", "\r"],
+            &["\x1b[A", "\r"],
+            &["see @src/main.rs", "\r"],
+            &["go on", "\n"],
+        ] {
+            assert!(sent(keys), "{keys:?}");
+        }
+        for keys in [
+            &["go on"][..],
+            &["go", "\x7f", "\x7f"],
+            &["go on", "\x15"],
+            &["go on", "\x17"],
+            &["go on", "\x03"],
+            &["go on", "\x1b"],
+            // An answer to a question, and nothing at all.
+            &["1", "\r"],
+            &["\r"],
+            &["\n"],
+        ] {
+            assert!(!sent(keys), "{keys:?}");
+        }
         let mut typing = Typing::default();
-        assert!(!typing.take_news());
-        typing.keys("go on\r");
-        assert!(!typing.drafting());
-        assert!(typing.take_news());
-        assert!(!typing.take_news());
-        // An answer to a question and an arrow are no prompt.
-        typing.keys("1\x1b[A\r");
-        assert!(!typing.take_news());
         typing.sent();
-        assert!(typing.take_news() && !typing.take_news());
+        assert!(typing.take_sent() && !typing.take_sent());
     }
 
     #[test]
