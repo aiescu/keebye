@@ -984,7 +984,12 @@ test("send to several says who was skipped and why", async () => {
   expect($("#send-submit").textContent).toBe("Send to 2");
   await click("#send-submit");
   expect(calls("terminals_send")).toEqual([{ ids: ["t1", "t4"], text: "Run the tests." }]);
-  expect($("#send-result").textContent).toBe("Sent to 1 agent. Claude Code in four was skipped: it has half-typed text.");
+  expect($("#send-result").textContent).toBe("On its way to 1 agent. Claude Code in four was skipped: it has half-typed text.");
+  app.get("t4").draft = { id: 0, state: "queued", text: "Read the guide." };
+  app.changed();
+  await type("#send-text", "Run the tests.");
+  await click("#send-submit");
+  expect($("#send-result").textContent).toBe("On its way to 1 agent. Claude Code in four was skipped: another prompt is still on its way.");
 });
 
 test("an agent that waits for the person gets a common prompt only when it is ticked", async () => {

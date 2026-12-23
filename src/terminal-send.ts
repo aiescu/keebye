@@ -4,7 +4,7 @@ import { deliberateReturn, preventHeldActivation } from "./activation";
 import { calls } from "./terminal-calls";
 import { el, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { agentIcon, type Pane } from "./terminal-pane";
-import { AGENTS, placeName, refusal, type Terminal } from "./terminal-state";
+import { AGENTS, placeName, refusal, unsettled, type Terminal } from "./terminal-state";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 
@@ -58,7 +58,8 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
     return ids.map(id => {
       const terminal = panes().find(pane => pane.terminal?.id === id)?.terminal;
       if (!terminal) return "One terminal was closed.";
-      const why = !terminal.running ? "it has ended" : terminal.phase.state === "needsYou" ? "it needs an answer first" : "it has half-typed text";
+      const why = !terminal.running ? "it has ended" : terminal.phase.state === "needsYou" ? "it needs an answer first"
+        : terminal.draft && !unsettled(terminal.draft) ? "another prompt is still on its way" : "it has half-typed text";
       return `${AGENTS[terminal.agent]} in ${placeName(terminal)} was skipped: ${why}.`;
     }).join(" ");
   }
@@ -70,7 +71,8 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
     refresh();
     try {
       const { sent, skipped } = await calls.send(meant(), text.value.trim());
-      const words = sent.length === 1 ? "Sent to 1 agent." : `Sent to ${sent.length} agents.`;
+      // The terminals have taken it for sending. One that cannot deliver it shows "Review draft".
+      const words = sent.length === 1 ? "On its way to 1 agent." : `On its way to ${sent.length} agents.`;
       if (sent.length) text.value = "";
       if (skipped.length) write(result, (sent.length ? words + " " : "") + skippedWords(skipped));
       else { dialog.close(); done(words); }
