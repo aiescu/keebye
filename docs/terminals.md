@@ -6,7 +6,7 @@ Choose **Factory** in the sidebar or in the menu of the tray icon. The Keebye wi
 
 The list at the left has every terminal and every [task in the background](voice-tasks.md#start-a-coding-task), sorted by what it needs: **Needs you**, **Ready**, **Working**, **Waiting for a limit** and **Resting**. Choose a line to go there. A task opens as a pane beside the terminals. In a narrow window the list shrinks to its icons, then to a button at the top.
 
-When you open Keebye again, it knows which agents were open. Nothing starts by itself: each one waits for **Continue** or **Remove**. Continue opens the agent again in the same folder and, if Keebye knows its conversation, in the same conversation. An agent that was working or waiting for its limit is then told to go on. One that had finished or had asked you something only opens. Codex names its conversation only when you leave it yourself, so after quitting Keebye it usually begins a new one in the same folder, and Keebye says so beforehand. Shells are not in this list.
+When you open Keebye again, it knows which agents were open. Nothing starts by itself: each one waits for **Continue** or **Remove**. Continue opens the agent again in the same folder and, if Keebye knows its conversation, in the same conversation. An agent that was working or waiting for its limit is then told to go on. Your press on **Continue** sends that one prompt even if the hours or prompts you allowed are used up. Nothing else follows by itself then. One that had finished or had asked you something only opens. Codex names its conversation only when you leave it yourself, so after quitting Keebye it usually begins a new one in the same folder, and Keebye says so beforehand. Shells are not in this list.
 
 ## Open a terminal
 
