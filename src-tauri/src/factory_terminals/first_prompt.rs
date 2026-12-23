@@ -243,6 +243,7 @@ mod tests {
         for (agent, line, menu) in [
             (Agent::Codex, CODEX_OLDER, CODEX_UPDATE),
             (Agent::Codex, CODEX, CODEX_HOOKS),
+            (Agent::Codex, CODEX_ULTRA, CODEX_HOOKS),
             (Agent::Claude, CLAUDE, CLAUDE_TRUST),
         ] {
             for seconds in 1..=4 {

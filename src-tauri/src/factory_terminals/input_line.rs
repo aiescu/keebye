@@ -55,7 +55,7 @@ fn find(agent: Agent, rows: &[&str]) -> Option<Input> {
 /// A row that starts like an input line. A sent prompt and the chosen option of
 /// a menu start the same way.
 fn after_pointer(row: &str) -> Option<&str> {
-    let text = content(row).strip_prefix(['>', '❯', '›'])?;
+    let text = content(row).strip_prefix(['>', '❯', '›', '»'])?;
     (text.is_empty() || text.starts_with(char::is_whitespace)).then(|| text.trim())
 }
 
@@ -146,6 +146,11 @@ fn split(screen: &str) -> Vec<&str> {
 pub(super) mod drawn {
     pub const CODEX: &str = "  >_ OpenAI Codex (v0.179.0)\n\n\
         ────────────────\n› Ask Codex to do anything\n────────────────\n  ? for shortcuts";
+    /// With the effort "ultra".
+    pub const CODEX_ULTRA: &str = "› fix it\n\n• Done.\n\n\
+        ────────────────\n» Ask Codex to do anything\n────────────────\n\
+        \x20 GPT-6.3-Astra ultra fast · ~/a-long-name/\n  notes · Fix it\n\
+        \x20 ← for agents · ? for shortcuts";
     pub const CODEX_OLDER: &str =
         "  >_ OpenAI Codex (v0.159.3)\n\n› Ask Codex to do anything\n\n\n  ? for shortcuts";
     pub const CODEX_UPDATE: &str = "  Update available · 0.159.3 → 0.172.0\n\n\
@@ -172,7 +177,7 @@ mod tests {
 
     #[test]
     fn the_input_line_of_each_agent_is_told_from_a_menu() {
-        for screen in [CODEX, CODEX_OLDER, "› \n\n  ? for shortcuts"] {
+        for screen in [CODEX, CODEX_ULTRA, CODEX_OLDER, "› \n\n  ? for shortcuts"] {
             assert!(takes_prompt(Agent::Codex, screen), "{screen}");
         }
         let boxed = "╭────────╮\n│ > Try something │\n╰────────╯\n  ? for shortcuts";
@@ -205,6 +210,7 @@ mod tests {
         for (agent, screen, suggestion) in [
             (Agent::Claude, CLAUDE, TRY),
             (Agent::Codex, CODEX, ASK),
+            (Agent::Codex, CODEX_ULTRA, ASK),
             (Agent::Codex, CODEX_OLDER, ASK),
         ] {
             let shows = |text: &str| read(agent, &screen.replace(suggestion, text));
@@ -223,9 +229,11 @@ mod tests {
     #[test]
     fn a_text_of_several_rows_is_read_to_its_end() {
         let long = "Use Postgres because we already run one for the other service, please";
-        for (agent, screen, suggestion) in
-            [(Agent::Claude, CLAUDE, TRY), (Agent::Codex, CODEX, ASK)]
-        {
+        for (agent, screen, suggestion) in [
+            (Agent::Claude, CLAUDE, TRY),
+            (Agent::Codex, CODEX, ASK),
+            (Agent::Codex, CODEX_ULTRA, ASK),
+        ] {
             for text in [
                 long,
                 "\n  two",

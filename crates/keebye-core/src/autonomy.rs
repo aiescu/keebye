@@ -1098,7 +1098,8 @@ const INTERRUPTIONS: [&str; 2] = ["interrupted ·", "conversation interrupted"];
 struct Row {
     /// In lower case, see [`plain`].
     text: String,
-    /// `>`, `❯` or `›` in front: the prompt, a sent prompt or a chosen option.
+    /// `>`, `❯`, `›` or `»` in front: the prompt, a sent prompt or a chosen
+    /// option.
     pointer: bool,
     /// Something the agent said or did starts here.
     entry: bool,
@@ -1133,7 +1134,7 @@ fn rows_of(screen: &str) -> Vec<Row> {
         let mut chars = inside.chars();
         let first = chars.next().unwrap_or_default();
         let alone = chars.next().is_none_or(char::is_whitespace);
-        let pointer = alone && matches!(first, '>' | '❯' | '›');
+        let pointer = alone && matches!(first, '>' | '❯' | '›' | '»');
         let mark = |c: char| c.is_whitespace() || "⎿└●⏺•■⚠✻✳✶✢✽·∙".contains(c);
         let text = if pointer {
             &inside[first.len_utf8()..]
@@ -3104,6 +3105,53 @@ mod tests {
             let sent = (1..60).find(|second| look(&answered, second * 1_000).0 != Act::Nothing);
             assert!(sent.is_some(), "{answered}");
         }
+    }
+
+    /// Codex 0.179.0 with the effort "ultra".
+    fn ultra(said: &str) -> String {
+        format!(
+            "  >_ OpenAI Codex (v0.179.0)\n     ~/notes\n\n{said}\n\n\
+             ────────────────\n» Ask Codex to do anything\n────────────────\n\
+             \u{20} GPT-6.3-Astra ultra fast · ~/a-long-name/\n  notes · Fix the login\n\
+             \u{20} ← for agents · ? for shortcuts          ⚠ 5 warnings · f2 to view\n"
+        )
+    }
+
+    /// The acts of the time after `screen` stands still, with the seconds.
+    fn acts(autonomy: &mut Autonomy, screen: &str, from: i64, seconds: i64) -> Vec<(i64, Act)> {
+        let look = |second: i64| {
+            let act = autonomy.observe(&Seen {
+                now: from + second,
+                utc_offset: EET,
+                screen,
+                quiet_ms: second.unsigned_abs() * 1_000,
+                drafting: false,
+                sent: false,
+            });
+            (second, act)
+        };
+        let acts = (0..seconds).map(look);
+        acts.filter(|(_, act)| *act != Act::Nothing).collect()
+    }
+
+    #[test]
+    fn codex_at_its_highest_effort_goes_on_as_well() {
+        let prompt = "› fix the login";
+        let working = ultra(&format!("{prompt}\n\n• Working (3s • esc to interrupt)"));
+        let mut autonomy = Autonomy::new(Agent::Codex, repeating(1));
+        for second in 0..30 {
+            acts(&mut autonomy, &working, NOW + second, 1);
+        }
+        let done = ultra(&format!("{prompt}\n\n• Done.\n\n  Worked for 30s • 11:20"));
+        let sent = acts(&mut autonomy, &done, NOW + 30, 60);
+        assert_eq!(sent, [(10, say("Check it again."))]);
+
+        let mut autonomy = Autonomy::new(Agent::Codex, keep_going());
+        let limit = "■ You’ve hit your usage limit. Try again at 3:14 PM.";
+        let limit = ultra(&format!("{prompt}\n\n{limit}"));
+        let sent = acts(&mut autonomy, &limit, NOW, 6 * HOUR);
+        let after = local(2026, 12, 22, 15, 15) - NOW;
+        assert_eq!(sent, [(after, say(CONTINUE))]);
     }
 
     #[test]
