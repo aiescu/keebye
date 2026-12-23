@@ -111,6 +111,7 @@ impl Desk {
     /// What the person chose in Settings.
     fn obey(&mut self, settings: &Settings) {
         self.queue.set_level(settings.notices);
+        self.queue.show_questions(settings.notice_question);
         self.figures = settings.notice_figures;
     }
 

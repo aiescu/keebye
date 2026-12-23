@@ -101,6 +101,8 @@ export interface Settings {
   notices?: "everything" | "needs_me" | "off";
   /** A notice comes with the figure or the mark of its agent. Default on. Optional: older settings files predate it. */
   notice_figures?: boolean;
+  /** A notice shows the agent's question itself. Default off. Optional: older settings files predate it. */
+  notice_question?: boolean;
   /** Preselect a single follow-up review in new coding drafts, off by default. */
   task_review_by_default?: boolean;
   /** Preselect waiting for the reset at the usage limit in new coding drafts,

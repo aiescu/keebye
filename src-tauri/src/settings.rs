@@ -264,6 +264,10 @@ pub struct Settings {
     /// A notice comes with the figure or the mark of its agent. Default on.
     #[serde(default = "default_true")]
     pub notice_figures: bool,
+    /// A notice shows the agent's question itself. Default off: others may see
+    /// the screen.
+    #[serde(default)]
+    pub notice_question: bool,
     /// A dictation that is only "send", "approve", "deny", "stop" (or a
     /// synonym) into a terminal running a coding agent presses Return or
     /// Escape instead of typing the word; at a shell prompt only the "send"
@@ -421,6 +425,7 @@ impl Default for Settings {
             task_voice_alerts: true,
             notices: Level::Everything,
             notice_figures: true,
+            notice_question: false,
             voice_commands: false,
             languages: Vec::new(),
             use_cases: Vec::new(),
@@ -1189,6 +1194,7 @@ mod tests {
         let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
         let s = parse_or_default(base.as_bytes());
         assert!(s.notice_figures);
+        assert!(!s.notice_question);
         assert!(s.onboarding_done, "the rest is kept");
     }
 

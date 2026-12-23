@@ -104,6 +104,7 @@ const controls = [
   ["#task-voice-alerts", false, "task_voice_alerts"],
   ["#notices-level", "needs_me", "notices"],
   ["#notice-figures", false, "notice_figures"],
+  ["#notice-question", true, "notice_question"],
   ["#voice-commands", true, "voice_commands"],
 ] as const;
 test.each(controls)("captures %s before an earlier save re-renders", async (selector, value, field) => {
