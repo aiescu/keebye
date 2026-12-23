@@ -287,6 +287,19 @@ test("pointing at a reason that is there to read does not repeat it", async () =
   wide.mockRestore();
 });
 
+test("the line stays in the middle of the window when the bar moves it", async () => {
+  let left = 300;
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(240);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => ({ left, width: 340 }) as DOMRect);
+  const from = () => left + parseInt(document.querySelector<HTMLElement>(".voice-capsule")!.style.getPropertyValue("--x"));
+  await start();
+  expect(from()).toBe(window.innerWidth / 2 - 120);
+  left = 330;
+  line.refresh();
+  await settle();
+  expect(from()).toBe(window.innerWidth / 2 - 120);
+});
+
 test("without a way back there is no button", async () => {
   app.dictation_availability = no("signed_out");
   const { wireVoiceLine } = await import("../src/voice-line");

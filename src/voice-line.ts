@@ -261,6 +261,8 @@ export function wireVoiceLine(root: HTMLElement, target: () => string | null, on
   }
 
   function paint(): void {
+    // The bar can move the line without changing its size.
+    place();
     const quiet = state() === "idle" || state() === "loading";
     if (quiet && facts.availability?.reason === "busy") {
       if (!busyLong && root.dataset.look && text.textContent !== CHECKING) {
