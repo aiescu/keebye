@@ -84,7 +84,8 @@ fn front_display(_app: &AppHandle) -> Option<Display> {
     use objc2_app_kit::NSScreen;
 
     let main = objc2::MainThreadMarker::new()?;
-    let front = NSScreen::mainScreen(main)?.frame();
+    let screen = NSScreen::mainScreen(main)?;
+    let (front, free) = (screen.frame(), screen.visibleFrame());
     // A Mac counts from the bottom of the first screen, windows are placed from
     // its top.
     let first = NSScreen::screens(main).firstObject()?.frame();
@@ -93,6 +94,7 @@ fn front_display(_app: &AppHandle) -> Option<Display> {
         origin: (front.origin.x, top),
         size: (front.size.width, front.size.height),
         scale: 1.0,
+        reserved: free.origin.y - front.origin.y,
     })
 }
 
@@ -137,5 +139,6 @@ fn whole(monitor: &tauri::Monitor, scale: f64) -> Display {
         origin: (f64::from(at.x) / unit, f64::from(at.y) / unit),
         size: (f64::from(size.width) / unit, f64::from(size.height) / unit),
         scale,
+        reserved: crate::overlay::reserved(monitor),
     }
 }

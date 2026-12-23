@@ -21,7 +21,24 @@ use tauri::AppHandle;
 pub(crate) const PILL_WIDTH: f64 = 560.0;
 pub(crate) const PILL_HEIGHT: f64 = 44.0;
 /// Gap between the pill and the bottom edge of the screen (logical points).
-pub(crate) const BOTTOM_MARGIN: f64 = 96.0;
+const BOTTOM_MARGIN: f64 = 96.0;
+/// Gap between the pill and a Dock or a taskbar that is taller than that.
+const DOCK_GAP: f64 = 8.0;
+
+/// From the bottom edge of a screen to the pill. `reserved`: what the Dock or
+/// the taskbar takes there.
+pub(crate) fn above_bottom(reserved: f64) -> f64 {
+    BOTTOM_MARGIN.max(reserved + DOCK_GAP)
+}
+
+/// What the Dock or the taskbar takes at the bottom of this screen, in logical
+/// points.
+pub(crate) fn reserved(monitor: &tauri::Monitor) -> f64 {
+    let work = monitor.work_area();
+    let screen = f64::from(monitor.position().y) + f64::from(monitor.size().height);
+    let free = f64::from(work.position.y) + f64::from(work.size.height);
+    ((screen - free) / monitor.scale_factor()).max(0.0)
+}
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -69,7 +86,7 @@ fn bottom_center(app: &AppHandle) -> (f64, f64) {
         let origin_x = pos.x as f64 / scale;
         let origin_y = pos.y as f64 / scale;
         let x = origin_x + (screen_w - PILL_WIDTH) / 2.0;
-        let y = origin_y + screen_h - PILL_HEIGHT - BOTTOM_MARGIN;
+        let y = origin_y + screen_h - PILL_HEIGHT - above_bottom(reserved(&monitor));
         (x, y)
     } else {
         (600.0, 700.0)
