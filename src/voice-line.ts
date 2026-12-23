@@ -87,8 +87,8 @@ function viewOf({ availability, model, hotkey, settings, pipeline, question }: F
   if (state === "connecting") return plain("wait", PIPELINE_LABEL.connecting, "Speak as soon as this line lights up");
   if (lost) return blocked(UNKNOWN);
   if (!availability) return plain("wait", CHECKING, "Keebye finds out whether you can dictate");
-  // Words for a terminal are typed by the app itself, which needs no permission to paste.
-  const able = availability.available || (availability.reason === "insertion" && terminal !== null);
+  // Words for a terminal are typed by the app itself, which needs no permission to paste. An answer is not pasted at all.
+  const able = availability.available || (availability.reason === "insertion" && (terminal !== null || !!question));
   if (!able && availability.reason === "secure_input") return plain("wait", HOME_REASONS.secure_input, SECURE_INPUT_HINT);
   if (!able && availability.reason !== "busy") return blocked(HOME_REASONS[availability.reason] ?? "Dictation unavailable");
   if (!model || !hotkey || !settings || !pipeline || question === undefined) return plain("wait", CHECKING, "Keebye finds out whether you can dictate");

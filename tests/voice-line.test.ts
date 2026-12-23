@@ -268,6 +268,16 @@ test("words for a terminal need no permission to paste, so there it stays ready"
   expect([look(), words()]).toEqual(["blocked", "Text insertion needs permission"]);
 });
 
+test("an answer for an agent needs no permission to paste either", async () => {
+  app.dictation_availability = no("insertion");
+  app.question_pending = true;
+  await start();
+  expect([look(), words()]).toEqual(["ready", "Hold Right ⌘ to answer an agent"]);
+  send("question-pending", false);
+  await settle();
+  expect([look(), words()]).toEqual(["blocked", "Text insertion needs permission"]);
+});
+
 test.each<[SpeechModel, boolean, string]>([
   [{ model: "parakeet_int8", status: "error", reason: "missing" }, false, "Set up your speech model"],
   [{ model: "parakeet_int8", status: "error", reason: "damaged" }, false, "Repair your speech model"],
