@@ -1355,15 +1355,28 @@ fn last_words(rows: &[Row]) -> String {
         said = &said[1 + more..];
     }
     let edge = said.iter().map(|row| row.column).min().unwrap_or(0);
+    let alone = |i: usize| {
+        let next = said.get(i + 1).is_some_and(|next| next.apart);
+        said[i].apart && next && !marks_list(&said[i].words)
+    };
+    // Looks like a title, and not like a sentence or a command.
+    let title = |i: usize| {
+        let words = said[i].words.trim_end();
+        alone(i)
+            && !said[i].marked
+            && words.starts_with(char::is_uppercase)
+            && !words.ends_with(['.', ':', ',', ';', '!'])
+    };
     let mut text = String::new();
     for (i, row) in said.iter().enumerate() {
         let item = marks_list(&row.words);
         if row.apart || row.marked || item {
             text.push_str(if row.apart { "\n\n" } else { "\n" });
             text.push_str(&" ".repeat(row.column - edge));
-            // The screen shows a title without its marks.
-            let alone = row.apart && !item && said.get(i + 1).is_some_and(|next| next.apart);
-            if alone && i + TITLE_ROWS < said.len() {
+            // The screen shows a title without its marks. A question is only one
+            // if the report has another below it. Nobody asks what changed.
+            let report = || row.text.starts_with("what changed") || (i + 1..said.len()).any(title);
+            if i + TITLE_ROWS < said.len() && alone(i) && report() {
                 text.push_str("# ");
             }
         } else {
@@ -2198,6 +2211,12 @@ mod tests {
             "● Here's the plan:\n\n  1. Refresh early.\n  2. Retry once.\n\n  Let me know what you think.",
             "● Where was the backup stored?\n\n  I could not find it in this project.",
             "● Where was the backup stored?\n\n✻ Brewed for 3s · done 12:08 AM",
+            // One row, and a sentence with a list below it, but no other title.
+            &format!(
+                "● What was the old folder called?\n\n  I need it for the redirect. I see these:\n{}",
+                "\n  - docs/".repeat(7)
+            ),
+            &format!("● What was the old folder called?\n{}", "\n  - docs/".repeat(9)),
             "● Please confirm that I may delete the old table.",
             "● I need your approval before I drop the table.",
             // The pane breaks the rows.
@@ -2240,8 +2259,11 @@ mod tests {
             "● All done, the login works. Let me know what you think.",
             &format!("● Why did it fail? The token had expired.\n{answered}"),
             "● Shall I look? I will.\n\n● 1. I read the log.\n  2. I fixed the login.",
-            // The screen does not show that this is a title.
+            // The screen does not show that these are titles.
             &format!("● What changed?\n{}", "\n  - One more file is read.".repeat(8)),
+            &format!(
+                "● Why did it fail?\n{answered}\n\n  What I did\n\n  - One more file is read.\n\n  Tests\n\n  They pass."
+            ),
         ] {
             let after = ten_minutes_after("fix the login", said);
             assert_eq!(after, (Phase::Watching, true), "{said}");

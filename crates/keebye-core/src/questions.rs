@@ -192,6 +192,11 @@ fn asks(words: &[Word], i: usize) -> bool {
                 "to" | "as" | "says" | "reads" | "shows" | "message" | "label" | "text"
             );
     }
+    // Visitors can pick one too, and so can the steps of a manual.
+    let begins = i == 0 || words[i - 1].text.is_empty() || words[i - 1].text.ends_with(['.', '!']);
+    if says(ORDERS) && begins && !words[i].listed {
+        return true;
+    }
     // Users can need approval too, and a queue can be blocked.
     says(OWN_NEEDS)
         && (matches!(
@@ -223,7 +228,9 @@ fn signs_off(words: &[Word], i: usize) -> bool {
             .iter()
             .any(|start| more.starts_with(start))
     };
-    SIGN_OFFS.iter().any(|start| what.starts_with(start))
+    let more = [" anything else", " change anything"];
+    let more = what.starts_with("if i should") && more.iter().any(|more| what.contains(more));
+    more || SIGN_OFFS.iter().any(|start| what.starts_with(start))
         || opinion.is_some_and(|more| !goes_on(more) && !offers(words))
 }
 
@@ -293,9 +300,11 @@ const REQUESTS: &[&str] = &[
     "please specify",
     "please advise",
     "please choose",
+    "please pick",
     "please approve",
     "please clarify",
-    // Not "let me know if": a finished report signs off with it.
+    // Not every "let me know if": a finished report signs off with it.
+    "let me know if i should",
     "let me know which",
     "let me know how",
     "let me know what",
@@ -305,6 +314,7 @@ const REQUESTS: &[&str] = &[
     "let me know once",
     "let me know your",
     "tell me which",
+    "tell me your",
     "i need to know",
     "once you approve",
     "once you confirm",
@@ -314,7 +324,11 @@ const REQUESTS: &[&str] = &[
     "need your approval",
     "need your permission",
     "need your confirmation",
+    "need your go-ahead",
+    "want your go-ahead",
+    "like your go-ahead",
     "waiting for your",
+    "waiting on your",
     "awaiting your",
     "blocked until you",
     "i'm blocked",
@@ -327,8 +341,13 @@ const REQUESTS: &[&str] = &[
     "am nevoie de acordul",
     "nu pot continua",
     "aștept confirmarea",
+    "spune-mi care",
     "bitte bestätige",
+    "sag mir welche",
 ];
+
+/// Requests only as a sentence of their own.
+const ORDERS: &[&str] = &["pick one", "say go"];
 
 /// Requests only when the agent speaks of itself, or at the start of a
 /// sentence: two routes can reply with JSON.
@@ -337,6 +356,7 @@ const OWN_NEEDS: &[&str] = &[
     "need permission",
     "need approval",
     "need confirmation",
+    "waiting for approval",
     "blocked until",
 ];
 
@@ -397,6 +417,18 @@ mod tests {
             "I need to know which of the two login screens you mean.",
             "Aștept confirmarea ta înainte să șterg fișierele.",
             "Bitte bestätige, dass ich die alte Tabelle löschen soll.",
+            "Es gibt zwei Dateien. Sag mir, welche die richtige ist.",
+            "Sunt două variante. Spune-mi care îți convine.",
+            "Please let me know if I should drop the table.",
+            "I can rewrite the reader or keep it. Tell me your pick.",
+            "Two files match. Pick one:\n\n1. src/a.ts\n2. src/b.ts",
+            "Two files match. Please pick one.",
+            "I have not run the migration. Say go and I will.",
+            "Ready to delete 14 branches. Waiting on your OK.",
+            "Waiting for approval to push.",
+            "I'm still waiting for approval.",
+            "I'd like your go-ahead before I drop the table.",
+            "I need your **go-ahead** for the push.",
             // Headings that offer a choice or turn to the user, and one that
             // nothing answers.
             "### Which one do you prefer?\n\n1. Keep both tables.\n2. Drop the old one.",
@@ -452,6 +484,13 @@ mod tests {
             "I fixed it. The test 'is it empty?' passes now.",
             "The dialog now asks \"Delete this project?\"",
             "The hint below the field now reads: Let me know what you are looking for.",
+            "All tests pass. Let me know if I missed anything.",
+            "All tests pass. Let me know if I should change anything else.",
+            "Visitors can now pick one of three colors.",
+            "The empty menu now says Pick one.",
+            "How it works:\n\n1. Pick one file.\n2. Rename it.",
+            "Orders waiting for approval now show a badge.",
+            "With your go-ahead I dropped the old table. All tests pass.",
         ] {
             assert!(!asks_for_input(text), "{text}");
         }
