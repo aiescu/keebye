@@ -88,21 +88,42 @@
         <section class="ob-step" data-step="typing" aria-labelledby="t-typing" hidden>
           <h1 id="t-typing" tabindex="-1">Let Keebye type for you</h1>
           <p class="ob-lede" id="typing-intro">Your words go where your cursor is, in the app you are using.</p>
-          <ul class="ob-card ob-rows">
-            <li class="ob-row" id="perm-ax">
+          <div class="ob-card">
+            <div class="ob-row" id="perm-ax">
               <span class="ob-icon" aria-hidden="true">
                 <span class="glyph g-keyboard" aria-hidden="true"></span>
               </span>
-              <span class="ob-row-text"><strong>Accessibility</strong><span id="perm-ax-info">Keebye uses this to type where your cursor is.</span></span>
-              <button type="button" class="ob-enable" id="perm-ax-btn" aria-label="Enable Accessibility" aria-describedby="perm-ax-info" data-hover="Opens the Mac setting that lets Keebye type for you">Enable</button>
-              <span class="ob-pill" id="perm-ax-ok" hidden>Enabled ✓</span>
-            </li>
-          </ul>
-          <details class="ob-fine" id="perm-help">
-            <summary>Already allowed Accessibility?</summary>
-            In Privacy &amp; Security, look for Accessibility or System &amp; App Protection Override.
-            Check which apps <strong id="perm-app-name">Keebye</strong> can control. If it’s missing, check + → Recently Requested or choose the app.
-          </details>
+              <span class="ob-row-text"><strong>Typing in other apps</strong><span id="perm-ax-info" role="status">macOS wants your permission for this.</span></span>
+              <button type="button" class="ob-enable" id="perm-ax-btn" aria-describedby="perm-ax-info" data-hover="Opens the Mac setting that lets Keebye type for you">Open System Settings</button>
+              <span class="ob-pill" id="perm-ax-ok" hidden>Allowed</span>
+            </div>
+            <!-- The way in the words of macOS. The names stand exactly like this in System Settings. -->
+            <div id="typing-way">
+              <div class="ob-way" data-typing-page="accessibility" hidden>
+                <ol>
+                  <li>Open System Settings at <b>Accessibility</b>.</li>
+                  <li>Turn on the switch beside <b data-app-name>Keebye</b>.</li>
+                </ol>
+                <div class="ob-sys" aria-hidden="true">
+                  <span class="ob-sys-title">Accessibility</span>
+                  <span class="ob-sys-row"><img src="/icons/mark.png" alt="" /><span data-app-name>Keebye</span><i class="ob-sys-switch"></i></span>
+                </div>
+              </div>
+              <div class="ob-way" data-typing-page="override" hidden>
+                <ol>
+                  <li>Open System Settings at <b>System &amp; App Protection Override</b>.</li>
+                  <li>Press <b>+</b> below the list and choose <b data-app-name>Keebye</b> under Recently Requested.</li>
+                  <li>Pick <b>Override System Protections</b> to dictate in every app. For single apps, pick <b>Choose Apps</b> and set each one to <b>Always</b>.</li>
+                </ol>
+                <div class="ob-sys" aria-hidden="true">
+                  <span class="ob-sys-title">System &amp; App Protection Override</span>
+                  <span class="ob-sys-foot"><i class="ob-sys-add">+</i></span>
+                  <span class="ob-sys-menu"><small>Recently Requested</small><span class="ob-sys-row"><img src="/icons/mark.png" alt="" /><span data-app-name>Keebye</span></span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="ob-fine" id="typing-why">macOS warns you, because this access is wide. Keebye uses it to notice your key, find the text field and type your words.</p>
         </section>
 
         <!-- 4. Shortcut -->

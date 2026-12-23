@@ -288,6 +288,10 @@ let insertion: string | undefined;
 let micAsked: "asked" | "refused" | undefined;
 let micHint = "";
 let axHint = "";
+/** When System Settings was opened for the access to type, if it was. */
+let typingAsked: number | undefined;
+/** After this long without the access, name the way that is left. */
+const TYPING_WAIT_MS = 20_000;
 let permissionApp = "Keebye";
 let permissionCheckFailed = false;
 let permissionGeneration = 0;
@@ -336,14 +340,16 @@ function renderPermissions(): void {
   if (!isWindows()) {
     const blocked = insertion === "blocked";
     const limited = insertion === "selected";
-    $("perm-ax-ok").textContent = limited ? "Selected apps" : "Enabled ✓";
-    write($("perm-ax-btn"), blocked ? "Request typing access" : "Enable");
-    $("perm-ax-btn").setAttribute("aria-label", blocked ? "Request typing access" : "Enable Accessibility");
-    $("perm-app-name").textContent = permissionApp;
-    $("perm-ax-info").textContent = blocked
-      ? `Allow ${permissionApp} to type in your apps.`
-      : limited ? `${permissionApp} can type only in the apps you allow.`
-      : axOk ? `${permissionApp} can type where your cursor is.` : `Choose ${permissionApp} in System Settings to type where your cursor is.`;
+    write($("perm-ax-ok"), limited ? "Selected apps" : "Allowed");
+    write($("perm-ax-btn"), blocked ? "Request typing access" : "Open System Settings");
+    document.querySelectorAll("[data-app-name]").forEach(name => write(name as HTMLElement, permissionApp));
+    write($("perm-ax-info"), limited ? `${permissionApp} types only in the apps you chose. You can add more in System Settings.`
+      : axOk ? `${permissionApp} can type where your cursor is.`
+      : blocked ? `${permissionApp} is in the list, but may not type yet.`
+      : typingAsked === undefined ? "macOS wants your permission for this."
+      : Date.now() - typingAsked < TYPING_WAIT_MS ? "Waiting for your choice in System Settings."
+      : `Already allowed? Turn ${permissionApp} off and on again there, or quit and reopen ${permissionApp}. You come back to this page.`);
+    $("typing-way").hidden = $("typing-why").hidden = axOk;
   }
   // Only a grant that was taken back moves the keyboard away from Continue.
   let advanceFocus = document.activeElement === nextBtn && showedAllowed && !allowed();
@@ -354,7 +360,6 @@ function renderPermissions(): void {
     button.hidden = ok;
     $(`perm-${name}-ok`).hidden = !ok;
   }
-  $("perm-help").hidden = isWindows() || axOk;
   $("perm-windows").hidden = !isWindows() || micOk || permissionCheckFailed;
   renderMicrophone();
   if (!asking()) return;
@@ -533,21 +538,24 @@ function wirePermissions(): void {
     await pollPermissions();
   });
   if (isWindows()) return;
+  const showWay = (page: string) => document.querySelectorAll<HTMLElement>("[data-typing-page]").forEach(way => { way.hidden = way.dataset.typingPage !== page; });
+  showWay("accessibility");
+  void quiet<string>("typing_page", "accessibility").then(page => { if (page === "override") showWay(page); });
   const ax = $("perm-ax-btn");
   ax.addEventListener("click", async () => {
     if (ax.hidden || ax.hasAttribute("aria-busy")) return;
     ax.setAttribute("aria-busy", "true");
     const requestTyping = insertion === "blocked";
-    axHint = "Opening Accessibility settings…";
+    axHint = "";
+    typingAsked = Date.now();
     renderPermissions();
     try {
-      // Granting Accessibility can restart Keebye. Save the resume step first.
+      // Granting the access can restart Keebye. Save the resume step first.
       if (!repairOnly) await saveStep(permissionReturn ?? TYPING);
       if (requestTyping) await invoke("request_accessibility", { typing: true });
       else await invoke("request_accessibility");
-      axHint = `In Privacy & Security → Accessibility or System & App Protection Override, review ${permissionApp}. Use + if it’s missing.`;
     } catch {
-      axHint = `Open Privacy & Security → Accessibility or System & App Protection Override and review ${permissionApp}.`;
+      axHint = `Open System Settings, then Privacy & Security, then ${document.querySelector<HTMLElement>('[data-typing-page]:not([hidden]) .ob-sys-title')!.textContent}.`;
     } finally {
       ax.removeAttribute("aria-busy");
     }

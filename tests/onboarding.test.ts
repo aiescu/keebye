@@ -126,7 +126,7 @@ describe("step navigation", () => {
     await clickNext();
     expect(visibleStep()).toBe("typing");
     expect($("#perm-ax-btn").getAttribute("aria-describedby")).toBe("perm-ax-info");
-    expect($("#perm-ax-info").textContent).toMatch(/type where your cursor is/);
+    expect($("#perm-ax-info").textContent).toBe("macOS wants your permission for this.");
   });
 
   it("says why setup starts again when the saved settings could not be read", async () => {
@@ -189,6 +189,7 @@ describe("step navigation", () => {
     expect(document.activeElement).toBe(next());
     await clickNext();
     expect(visibleStep()).toBe("typing");
+    expect($("#perm-ax-btn").textContent).toBe("Open System Settings");
     expect(next().textContent).toBe("Skip for now");
     $("#perm-ax-btn").focus();
     $("#perm-ax-btn").click(); await settle();
@@ -250,7 +251,7 @@ describe("step navigation", () => {
     expect($("#ob-sky").textContent).not.toContain("testele");
   });
 
-  it.each(["silent", "error"])("explains a %s Accessibility request and lets the user retry", async mode => {
+  it.each(["silent", "error"])("explains a %s request for typing and lets the user retry", async mode => {
     perms.microphone = true;
     overrides.request_accessibility = () => { if (mode === "error") throw Error("Unavailable"); };
     await bootAt("typing");
@@ -259,12 +260,14 @@ describe("step navigation", () => {
     button.click();
     await settle();
     expect(calls.filter(c => c === "request_accessibility")).toHaveLength(1);
-    expect($("#ob-note").textContent).toContain("Privacy & Security → Accessibility");
+    // The page itself shows the way. Only a page that did not open needs words.
+    expect($("#ob-note").textContent).toBe(mode === "error" ? "Open System Settings, then Privacy & Security, then Accessibility." : "");
+    expect($("#perm-ax-info").textContent).toBe("Waiting for your choice in System Settings.");
     expect(next().textContent).toBe("Skip for now");
     delete overrides.request_accessibility;
     button.click(); await settle();
     expect(button.hidden).toBe(true);
-    expect($("#ob-note").textContent).not.toContain("Accessibility");
+    expect($("#ob-note").textContent).toBe("");
     expect(next().textContent).toBe("Continue");
   });
 
@@ -383,12 +386,9 @@ describe("permissions polling", () => {
     overrides["plugin:app|name"] = () => "Keebye Local";
     overrides.request_accessibility = () => {};
     await boot();
-    expect($("#perm-ax-info").textContent).toContain("Keebye Local");
-    expect($("#perm-help").textContent).toContain("Keebye Local");
-    expect($("#perm-help").textContent).toContain("Recently Requested");
+    expect($("#typing-way").textContent).toContain("Keebye Local");
     expect(calls).not.toContain("request_accessibility");
     $("#perm-ax-btn").click(); await settle();
-    expect($("#ob-note").textContent).toContain("Keebye Local");
     expect(next().textContent).toBe("Skip for now");
   });
 
@@ -470,12 +470,12 @@ describe("permissions polling", () => {
     await boot();
     expect($("#perm-ax-ok").hidden).toBe(true);
     expect($("#perm-ax-btn").textContent).toBe("Request typing access");
-    expect($("#perm-ax-info").textContent).toContain("type");
+    expect($("#perm-ax-info").textContent).toBe("Keebye is in the list, but may not type yet.");
     expect(next().textContent).toBe("Skip for now");
     overrides.insertion_access = () => "granted";
     vi.advanceTimersByTime(1500); await settle();
     expect($("#perm-ax-btn").hidden).toBe(true);
-    expect($("#perm-ax-ok").textContent).toBe("Enabled ✓");
+    expect($("#perm-ax-ok").textContent).toBe("Allowed");
     expect(next().textContent).toBe("Continue");
   });
 
@@ -484,6 +484,7 @@ describe("permissions polling", () => {
     overrides.insertion_access = () => "selected";
     await boot();
     expect($("#perm-ax-ok").textContent).toBe("Selected apps");
+    expect($("#perm-ax-info").textContent).toBe("Keebye types only in the apps you chose. You can add more in System Settings.");
     expect(next().textContent).toBe("Continue");
   });
 
@@ -610,6 +611,62 @@ describe("permissions polling", () => {
     vi.advanceTimersByTime(1600); await settle();
     expect(polls()).toBeGreaterThan(after);
     expect(next().textContent).toBe("Skip for now");
+  });
+});
+
+describe("typing in other apps", () => {
+  const way = () => [...document.querySelectorAll<HTMLElement>("#typing-way .ob-way:not([hidden]) li")].map(step => step.textContent!.replace(/\s+/g, " ").trim());
+  beforeEach(() => { perms = { microphone: true, accessibility: false }; overrides.request_accessibility = () => undefined; });
+
+  it("shows the way through the page of this macOS, in the words that stand there", async () => {
+    overrides.typing_page = () => "override";
+    await bootAt("typing");
+    expect(way()).toEqual([
+      "Open System Settings at System & App Protection Override.",
+      "Press + below the list and choose Keebye under Recently Requested.",
+      "Pick Override System Protections to dictate in every app. For single apps, pick Choose Apps and set each one to Always.",
+    ]);
+    expect(document.querySelector<HTMLElement>('[data-typing-page="override"] .ob-sys')!.textContent).toContain("Recently Requested");
+    expect(document.querySelector<HTMLElement>('[data-typing-page="accessibility"]')!.hidden).toBe(true);
+  });
+
+  it("shows the switch of an older macOS", async () => {
+    overrides.typing_page = () => "accessibility";
+    await bootAt("typing");
+    expect(way()).toEqual(["Open System Settings at Accessibility.", "Turn on the switch beside Keebye."]);
+    expect(document.querySelector<HTMLElement>('[data-typing-page="override"]')!.hidden).toBe(true);
+  });
+
+  it("says what the access is for, because macOS warns about it", async () => {
+    await bootAt("typing");
+    expect($("#typing-why").textContent).toBe("macOS warns you, because this access is wide. Keebye uses it to notice your key, find the text field and type your words.");
+  });
+
+  it("notices the grant by itself and puts the way aside", async () => {
+    await bootAt("typing");
+    $("#perm-ax-btn").focus();
+    $("#perm-ax-btn").click(); await settle();
+    expect($("#typing-way").hidden).toBe(false);
+    perms.accessibility = true;
+    vi.advanceTimersByTime(1500); await settle();
+    expect($("#perm-ax-info").textContent).toBe("Keebye can type where your cursor is.");
+    expect($("#typing-way").hidden).toBe(true);
+    expect($("#typing-why").hidden).toBe(true);
+    expect(document.activeElement).toBe(next());
+  });
+
+  it("offers one more way when the switch is on and nothing happens", async () => {
+    await bootAt("typing");
+    vi.advanceTimersByTime(30_000); await settle();
+    expect($("#perm-ax-info").textContent).toBe("macOS wants your permission for this.");
+    $("#perm-ax-btn").click(); await settle();
+    vi.advanceTimersByTime(19_500); await settle();
+    expect($("#perm-ax-info").textContent).toBe("Waiting for your choice in System Settings.");
+    vi.advanceTimersByTime(3_000); await settle();
+    expect($("#perm-ax-info").textContent).toBe("Already allowed? Turn Keebye off and on again there, or quit and reopen Keebye. You come back to this page.");
+    perms.accessibility = true;
+    vi.advanceTimersByTime(1500); await settle();
+    expect($("#perm-ax-info").textContent).toBe("Keebye can type where your cursor is.");
   });
 });
 
