@@ -18,8 +18,10 @@ use keebye_core::run_state::{Board, Report, RunKind};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Listener, Manager};
 
+use crate::app_state::AppState;
 use crate::ask::Area;
 use crate::local_agents;
+use crate::settings::Settings;
 use crate::windows::{only_from, NOTICE, SETTINGS, TERMINALS};
 
 /// How one run stands now, sent only when it changed.
@@ -105,6 +107,11 @@ impl Notices {
 }
 
 impl Desk {
+    /// What the person chose in Settings.
+    fn obey(&mut self, settings: &Settings) {
+        self.queue.set_level(settings.notices);
+    }
+
     /// Forgets everything when the session is another one. Returns whether it
     /// was.
     fn follow(&mut self, owner: Option<u64>) -> bool {
@@ -169,6 +176,9 @@ fn run(app: &AppHandle) {
     loop {
         // All of this may wait for others, so it comes before the lock.
         read_tasks(app);
+        if let Some(state) = app.try_state::<AppState>() {
+            notices.desk().obey(&state.current_settings());
+        }
         let held = held(app);
         let came = !std::mem::replace(&mut in_front, factory_in_front(app)) && in_front;
         let focused = crate::factory_terminals::focused_id(app);
@@ -201,11 +211,10 @@ fn id(card: &Option<Card>) -> Option<u64> {
 
 /// Keebye records or writes, or a question by voice is open.
 fn held(app: &AppHandle) -> bool {
-    app.try_state::<crate::app_state::AppState>()
-        .is_some_and(|state| {
-            state.ask_desk().pending().is_some()
-                || crate::app_state::pipeline_snapshot(state).state != "idle"
-        })
+    app.try_state::<AppState>().is_some_and(|state| {
+        state.ask_desk().pending().is_some()
+            || crate::app_state::pipeline_snapshot(state).state != "idle"
+    })
 }
 
 fn factory_in_front(app: &AppHandle) -> bool {

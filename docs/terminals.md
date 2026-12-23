@@ -66,6 +66,14 @@ Every prompt Keebye sends counts toward your plan or your bill like one you type
 
 A waiting terminal offers **Continue with Codex** or **Continue with Claude Code**. It opens a new terminal with the other agent, the same project and access, and your last prompt, for you to check and start. Once it is open, autonomous mode is off in the terminal that waited, so the two do not do the same work. Nothing is handed over by itself. Keebye does not switch between accounts of one provider, because both providers' terms rule out getting around their limits.
 
+## When an agent needs you
+
+A small card beside the pill says when an agent in a terminal, or a coding task, needs an answer, has stopped at its usage limit or is ready. It names only the agent and the project. **Open** takes you there, and **Later** puts the card away. It never takes the keyboard. It waits while you dictate, and it does not appear for the terminal you are working in.
+
+Agents that need you at the same time share one card. After **Later**, Keebye shows no other card for 30 seconds, and it shows at most six in ten minutes. When you put away two in a row, it stays quiet until you open the terminals of the Factory.
+
+Choose under **Settings → Notices** whether you want **Everything**, **Only when something needs me** or **Off**.
+
 ## Privacy
 
 Keebye reads the text of its own terminals to notice a limit, a question or the end of the work. That text stays in memory on this computer and is gone when the terminal closes. Keebye never reads an agent's sign-in or keys. A first prompt of several words is handed to the agent on its command line as it starts, so other programs on this computer can read it in the list of running programs as long as the agent runs. A single word, or a prompt longer than 16 KB, is typed into the terminal instead. What you send to an agent goes to its provider, as in any other terminal.

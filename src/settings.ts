@@ -100,6 +100,7 @@ const DEFAULT_SETTINGS: Settings = {
   task_review_by_default: false,
   task_keep_going: false,
   task_voice_alerts: true,
+  notices: "everything",
   voice_commands: false,
 };
 
@@ -1653,6 +1654,8 @@ function renderControls(): void {
     pending.task_autonomy_cap;
   (document.getElementById("dictation-mode") as HTMLSelectElement).value =
     pending.dictation_mode;
+  (document.getElementById("notices-level") as HTMLSelectElement).value =
+    pending.notices ?? "everything";
   for (const [id, field, fallback] of OPTIONAL_SWITCHES) {
     const input = document.getElementById(id) as HTMLInputElement | null;
     if (input) input.checked = pending[field] ?? fallback;
@@ -1728,6 +1731,11 @@ function wireControls(): void {
   mode.addEventListener("change", () => {
     const value = mode.value as Settings["dictation_mode"];
     void apply((s) => (s.dictation_mode = value));
+  });
+  const notices = document.getElementById("notices-level") as HTMLSelectElement;
+  notices.addEventListener("change", () => {
+    const value = notices.value as Settings["notices"];
+    void apply((s) => (s.notices = value));
   });
   for (const [id, field] of OPTIONAL_SWITCHES) {
     const input = document.getElementById(id) as HTMLInputElement | null;

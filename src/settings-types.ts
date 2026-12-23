@@ -96,6 +96,9 @@ export interface Settings {
   /** Say out loud when a task finishes or fails, and "Task in X needs you"
    * when it waits (never the question), with the system voice. Default on. Optional: older settings files predate it. */
   task_voice_alerts?: boolean;
+  /** Which cards beside the pill say how the agents stand. Default
+   * `"everything"`. Optional: older settings files predate it. */
+  notices?: "everything" | "needs_me" | "off";
   /** Preselect a single follow-up review in new coding drafts, off by default. */
   task_review_by_default?: boolean;
   /** Preselect waiting for the reset at the usage limit in new coding drafts,

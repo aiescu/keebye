@@ -1668,7 +1668,7 @@ impl AppState {
             }
         }
     }
-    fn current_settings(&self) -> Settings {
+    pub(crate) fn current_settings(&self) -> Settings {
         lock_settings(&self.settings)
     }
 

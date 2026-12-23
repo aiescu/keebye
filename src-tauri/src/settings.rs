@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use keebye_core::notice::Level;
 use serde::{Deserialize, Serialize};
 
 use crate::hotkey_tap::HotKey;
@@ -256,6 +257,10 @@ pub struct Settings {
     /// restart.
     #[serde(default = "default_true")]
     pub task_voice_alerts: bool,
+    /// Which cards beside the pill say how the agents stand. Default
+    /// `"everything"`. Applies without a restart.
+    #[serde(default)]
+    pub notices: Level,
     /// A dictation that is only "send", "approve", "deny", "stop" (or a
     /// synonym) into a terminal running a coding agent presses Return or
     /// Escape instead of typing the word; at a shell prompt only the "send"
@@ -411,6 +416,7 @@ impl Default for Settings {
             task_review_by_default: false,
             task_keep_going: false,
             task_voice_alerts: true,
+            notices: Level::Everything,
             voice_commands: false,
             languages: Vec::new(),
             use_cases: Vec::new(),
@@ -639,6 +645,12 @@ fn parse(bytes: &[u8]) -> Option<Settings> {
         }) {
             object.remove("factory_destination");
             object.insert("factory_target".into(), serde_json::Value::Bool(false));
+        }
+        if object
+            .get("notices")
+            .is_some_and(|value| serde_json::from_value::<Level>(value.clone()).is_err())
+        {
+            object.remove("notices");
         }
         let invalid = object.get("custom_hotkey").is_some_and(|v| {
             !v.is_null()
@@ -1145,6 +1157,27 @@ mod tests {
         assert!(d.task_voice_alerts);
         assert!(!d.voice_commands);
         assert_eq!(s.hotkey, "Fn");
+    }
+
+    #[test]
+    fn an_older_or_newer_settings_file_shows_every_notice() {
+        let base = serde_json::to_value(Settings {
+            hotkey: "RightCmd".into(),
+            notices: Level::Off,
+            ..Settings::default()
+        });
+        let base = base.unwrap();
+        assert_eq!(base["notices"], "off");
+        for unknown in [None, Some("loud")] {
+            let mut file = base.clone();
+            match unknown {
+                Some(value) => file["notices"] = value.into(),
+                None => drop(file.as_object_mut().unwrap().remove("notices")),
+            }
+            let s = parse(&serde_json::to_vec(&file).unwrap()).expect("the rest is kept");
+            assert_eq!(s.notices, Level::Everything);
+            assert_eq!(s.hotkey, "RightCmd");
+        }
     }
 
     #[test]
