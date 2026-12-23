@@ -131,6 +131,25 @@ impl Member {
     }
 }
 
+/// `text` as a string in TOML, which is how Codex reads a setting on its
+/// command line. Everything stays on one line.
+pub fn toml_string(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +195,21 @@ mod tests {
         let text = reader.text(" Look at the login first. ");
         assert!(text.starts_with(reader.instructions));
         assert!(text.ends_with("still holds.\n\nLook at the login first.\n"));
+    }
+
+    #[test]
+    fn a_text_becomes_one_line_of_toml() {
+        assert_eq!(
+            toml_string("Say \"hi\".\n\tC:\\new\u{1}\u{7f} ăș 👋"),
+            r#""Say \"hi\".\n\tC:\\new\u0001\u007F ăș 👋""#
+        );
+        for member in CREW {
+            let line = toml_string(member.instructions);
+            assert!(!line.contains(char::is_control), "{}", member.name);
+            // JSON writes these texts the same way, so its reader can judge.
+            let read: String = serde_json::from_str(&line).unwrap();
+            assert_eq!(read, member.instructions);
+        }
     }
 
     /// The words on the shelf promise a kind of work, not a person or a talent.
