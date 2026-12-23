@@ -90,7 +90,6 @@ const controls = [
   ["#insert-mode", "type", "insert_mode"],
   ["#restore-clipboard", false, "restore_clipboard"],
   ["#terminal-mode", false, "terminal_mode"],
-  ["#factory-target", true, "factory_target"],
   ["#draft-enabled", true, "factory_target"],
   ["#task-autonomy-cap", "read", "task_autonomy_cap"],
   ["#agents-can-ask", true, "agents_can_ask"],
@@ -577,7 +576,7 @@ test("settings events reconcile Native, Cloud and December without touching edit
   expect(writes).toHaveLength(0);
 });
 test("refreshes dependent cleanup and Factory indicators when setup changes speech settings", async () => {
-  change("#factory-target", true); await settle();
+  change("#draft-enabled", true); await settle();
   backend.stt_engine = "cloud";
   backend.polish_mode = "local_llm";
   events["settings-changed"](); await settle();
@@ -692,15 +691,6 @@ test("Capability switches render what the backend holds, not what was clicked", 
   expect(el("#live-preview").checked).toBe(false);
   expect(el("#agents-can-ask").checked).toBe(true);
 });
-test("the dashboard and Integrations share a single Factory choice", async () => {
-  expect(el("#draft-enabled").checked).toBe(false);
-  change("#factory-target", true); await settle();
-  expect(el("#draft-enabled").checked).toBe(true);
-  expect(backend.factory_destination).toBe("tasks");
-  change("#draft-enabled", false); await settle();
-  expect(el("#factory-target").checked).toBe(false);
-  expect(backend.factory_target).toBe(false);
-});
 test("typing a task does not wait for the second shortcut", async () => {
   const original = ipc.invoke.getMockImplementation()!;
   ipc.invoke.mockImplementation(async (command, args) => command === "tasks_status" ? { available: true, name: "Factory" }
@@ -754,14 +744,14 @@ test.each<[string, Record<string, unknown>, Partial<Settings>]>([
 });
 
 test("Factory is off by default and says no agent was found", async () => {
-  expect(el("#factory-target").checked).toBe(false);
+  expect(el("#draft-enabled").checked).toBe(false);
   expect(el("#factory-modifier").disabled).toBe(true);
   expect(el("#factory-shortcut").textContent).toContain("regular dictation key stays the same");
   expect(el("#factory-detect").textContent).toBe("Desktop drafts work without a coding agent.");
 });
 
 test("turning Factory on saves it, shows the gesture and re-detects", async () => {
-  change("#factory-target", true);
+  change("#draft-enabled", true);
   await settle();
   expect(backend.factory_target).toBe(true);
   expect(el("#factory-modifier").disabled).toBe(false);
@@ -777,7 +767,7 @@ test("turning Factory on saves it, shows the gesture and re-detects", async () =
 test("Factory explains that a custom shortcut always dictates", async () => {
   backend.hotkey = "Custom";
   backend.custom_hotkey = { code: "KeyK", ctrl: true, alt: false, shift: true, meta: false };
-  change("#factory-target", true);
+  change("#draft-enabled", true);
   await settle();
   expect(backend.factory_target).toBe(true);
   expect(el("#factory-shortcut").textContent).toContain("custom shortcut always dictates");

@@ -680,7 +680,6 @@ test("a Free user whose Pro setting is still on keeps its switch to turn it off,
   expect(row.dataset.locked).toBe("true");
   expect(el("terminal-mode").hidden).toBe(false);
   expect(row.querySelector<HTMLElement>(".int-unlock")!.hidden).toBe(false);
-  expect(el("factory-target").hidden).toBe(false);
   expect(row.querySelector<HTMLElement>(".int-status")!.hidden).toBe(true);
   el("terminal-mode").click(); await settle();
   expect(backend.terminal_mode).toBe(false);
@@ -869,7 +868,6 @@ test("a free account can draft for either desktop app without a coding runtime o
   expect(backend.factory_destination).toBe("claude");
   expect(el("draft-desktop").hidden).toBe(false);
   expect(el("coding-setup").hidden).toBe(true);
-  expect(el("factory-target").hidden).toBe(false);
   expect(el("draft-enabled").checked).toBe(true);
   expect(el("desktop-note").textContent).toContain("Claude");
   writeDraft("Check this patch.\nKeep tabs.");
@@ -1154,7 +1152,7 @@ test("disabling Factory removes voice recovery and a new sign-in forgets typed d
   expect(el("desktop-prompt").value).toBe("Current login");
 });
 
-test("a running task has no say when the shortcut is turned off, and an unsent draft asks from either switch", async () => {
+test("a running task has no say when the shortcut is turned off, and an unsent draft asks first", async () => {
   replies.auth_get_state = () => auth("pro", PRO);
   replies.tasks_list = () => [{ id:"job", label:"Fix parser", project:"parser", task:"Add tests",
     state:"running", updated_at:new Date().toISOString(), summary:null, question:null }];
@@ -1166,16 +1164,14 @@ test("a running task has no say when the shortcut is turned off, and an unsent d
   el("draft-enabled").click(); await settle();
   document.querySelector<HTMLInputElement>('#draft-modes input[value="chatgpt"]')!.click(); await settle();
   writeDraft("Not sent yet");
-  for (const id of ["factory-target", "draft-enabled"]) {
-    el(id).click(); await settle();
-    expect(el("factory-off-note").textContent).toContain("clears your unsent drafts. Tasks go on.");
-    expect(el(id).checked).toBe(true);
-    expect(document.activeElement?.id).toBe("factory-off-keep");
-    el("factory-off-keep").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    expect(document.activeElement?.id).toBe(id);
-    expect(backend.factory_target).toBe(true);
-    expect(el("factory-off-note")).toBeNull();
-  }
+  el("draft-enabled").click(); await settle();
+  expect(el("factory-off-note").textContent).toContain("clears your unsent drafts. Tasks go on.");
+  expect(el("draft-enabled").checked).toBe(true);
+  expect(document.activeElement?.id).toBe("factory-off-keep");
+  el("factory-off-keep").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(document.activeElement?.id).toBe("draft-enabled");
+  expect(backend.factory_target).toBe(true);
+  expect(el("factory-off-note")).toBeNull();
   el("draft-enabled").click(); await settle();
   el("factory-off-confirm").click(); await settle();
   expect(backend.factory_target).toBe(false);
@@ -1186,7 +1182,7 @@ test("a signed-out draft confirmation cannot disable a new user's shortcut", asy
   backend.factory_destination = "chatgpt";
   await boot();
   writeDraft("About to leave");
-  el("factory-target").click(); await settle();
+  el("draft-enabled").click(); await settle();
   const confirm = el("factory-off-confirm");
   events["auth-state-changed"]({ payload: { authenticated:false, session_revision: 3 } }); await settle();
   expect(el("factory-off-note")).toBeNull();

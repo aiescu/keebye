@@ -4,7 +4,7 @@ import { preventHeldActivation, write } from "./activation";
 import { copyText, confirmCopied } from "./copy";
 import { factoryKeys, factoryShortcut, formatHotkey, isWindows, shortcutFailure } from "./custom-hotkey";
 import { altGrHint, conflictingKeys, desktopNote, destinations, draftGesture, isDestination, quickPair, reservedForAltGr, shortcutOrder, type Destination } from "./factory-route";
-import { destinationIcon, glyph } from "./app-icons";
+import { destinationIcon } from "./app-icons";
 import { agentName } from "./targets";
 import type { Settings } from "./settings-types";
 
@@ -25,7 +25,6 @@ const button = (label: string, style = "quiet") => {
   return b;
 };
 const input = (id: string) => el<HTMLInputElement>(id);
-const switches = ["draft-enabled", "factory-target"];
 const radios = () => document.querySelectorAll<HTMLInputElement>('#draft-modes input[type="radio"]');
 const valid = (draft: Draft) => draft && typeof draft.id === "string" && isDestination(draft.destination)
   && typeof draft.text === "string" && typeof draft.reason === "string";
@@ -99,7 +98,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
     }
     for (const dismiss of document.querySelectorAll<HTMLButtonElement>("#unsent-list [data-dismiss]")) dismiss.disabled = sending;
     for (const radio of radios()) radio.disabled = sending || saving || !isDestination(destination);
-    for (const id of switches) input(id).disabled = saving || (!current?.factory_target && !isDestination(destination));
+    input("draft-enabled").disabled = saving || (!current?.factory_target && !isDestination(destination));
     el<HTMLButtonElement>("draft-quick").disabled = saving || sending;
     for (const b of document.querySelectorAll<HTMLButtonElement>("[data-retry-draft]")) {
       const elsewhere = b.dataset.retryDraft !== destination;
@@ -290,8 +289,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
   function confirmOff(toggle: HTMLInputElement): void {
     toggle.checked = true;
     dismissOffNote();
-    const inSettings = toggle.id === "factory-target";
-    const note = document.createElement(inSettings ? "li" : "section");
+    const note = document.createElement("section");
     offNote = note;
     note.id = "factory-off-note";
     note.setAttribute("role", "group");
@@ -315,16 +313,17 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
     };
     stop.onclick = () => { if (close()) void change(s => { s.factory_target = false; }); };
     note.append(explain, keep, stop);
-    toggle.closest(inSettings ? ".int-row" : ".factory-head")!.after(note);
+    toggle.closest(".factory-head")!.after(note);
     keep.focus();
   }
 
   function wire(): void {
-    for (const id of switches) input(id).addEventListener("change", () => {
-      const on = input(id).checked;
-      if (input(id).disabled || (on && !isDestination(mode()))) return;
+    const toggle = input("draft-enabled");
+    toggle.addEventListener("change", () => {
+      const on = toggle.checked;
+      if (toggle.disabled || (on && !isDestination(mode()))) return;
       if (!on && unsent()) {
-        confirmOff(input(id));
+        confirmOff(toggle);
         return;
       }
       dismissOffNote();
@@ -384,10 +383,8 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
     const on = next.factory_target;
     const refused = shortcutFailure(next);
     const usable = !refused && next.hotkey !== "Custom" && !conflictingKeys(next);
-    for (const id of switches) {
-      input(id).checked = on;
-      input(id).dataset.hover = on ? "On. Turning it off clears unsent drafts. Tasks go on." : "Off. Turn it on to use the second shortcut.";
-    }
+    input("draft-enabled").checked = on;
+    input("draft-enabled").dataset.hover = on ? "On. Turning it off clears unsent drafts. Tasks go on." : "Off. Turn it on to use the second shortcut.";
     write(el("draft-enabled-label"), on ? "On" : "Off");
     for (const r of radios()) r.checked = dest === r.value;
     el("coding-mode").hidden = !coding;
@@ -398,8 +395,6 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
       : !chosen ? "Choose ChatGPT or Claude for your second shortcut."
       : desktop ? "Paste into " + name + ". You press Send."
       : "Review your task before the agent starts.";
-    el("int-destination").textContent = name;
-    el("int-destination-icon").replaceChildren(chosen ? destinationIcon(dest, next.task_agent) : glyph("terminal"));
     const codingIcon = destinationIcon("tasks", next.task_agent);
     if (!el("coding-icon").firstChild?.isEqualNode(codingIcon)) el("coding-icon").replaceChildren(codingIcon);
     const agent = next.task_agent ?? "auto";

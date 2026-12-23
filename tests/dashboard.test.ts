@@ -468,7 +468,7 @@ test('each page tells its owner it was opened, in the order clicked', async () =
 });
 test('every capability switch and select has a label and a one-sentence description', async () => {
   await boot();
-  const ids = ['terminal-mode','factory-target','task-agent','task-review-default','task-autonomy-cap','agents-can-ask','dictation-mode','live-preview','recognition-hints','history-enabled','history-encrypted','restore-clipboard'];
+  const ids = ['terminal-mode','task-agent','task-review-default','task-autonomy-cap','agents-can-ask','dictation-mode','live-preview','recognition-hints','history-enabled','history-encrypted','restore-clipboard'];
   for (const id of ids) {
     expect(document.querySelectorAll(`#${id}`)).toHaveLength(1);
     expect(['panel-settings', 'panel-integrations']).toContain(el(id).closest('[role="tabpanel"]')?.id);
