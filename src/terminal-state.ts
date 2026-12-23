@@ -5,10 +5,10 @@ export type Agent = "claude" | "codex" | "shell";
 export type Access = "ask" | "auto";
 export interface Plan { keepGoing: boolean; repeat: { prompt: string; times: number } | null }
 /** Why autonomous mode ended by itself. */
-export type Stop = "repeatsDone" | "tooManyLimits" | "agentClosed" | "accountProblem";
+export type Stop = "repeatsDone" | "tooManyLimits" | "agentClosed" | "accountProblem" | "notSent";
 /** `until` is in Unix seconds, every other time in milliseconds. */
 export type Phase = { state: "off" | "watching" | "needsYou" } | { state: "waiting"; until: number | null } | { state: "stopped"; reason: Stop };
-export interface LogEntry { at: number; what: "limit" | "continued" | "repeated" | "needsYou" | "finished" | "stopped"; until: number | null }
+export interface LogEntry { at: number; what: "limit" | "continued" | "repeated" | "notSent" | "uncertain" | "needsYou" | "finished" | "stopped"; until: number | null }
 
 /** One terminal, as `terminals_list` answers (src-tauri/src/factory_terminals.rs). */
 export interface Terminal {
@@ -90,6 +90,7 @@ export function stopWords(phase: Phase): string {
   if (phase.state !== "stopped") return "";
   if (phase.reason === "tooManyLimits") return "The agent reached its limit several times without finishing anything, so Keebye stopped continuing.";
   if (phase.reason === "accountProblem") return "The account has reached a spending limit. Waiting does not help. Check the account, then continue.";
+  if (phase.reason === "notSent") return "Keebye could not send the next prompt, or cannot tell whether it arrived. Look at the terminal first, then continue.";
   return "";
 }
 
@@ -163,6 +164,8 @@ export function logWords(entry: LogEntry, now: number): string {
     case "limit": return entry.until === null ? "Reached the usage limit. The reset time is not known." : `Reached the usage limit. It resets at ${clock(entry.until * 1000, now)}.`;
     case "continued": return "Told the agent to continue.";
     case "repeated": return "Sent the prompt again.";
+    case "notSent": return "Could not send the next prompt.";
+    case "uncertain": return "Not sure the next prompt arrived. It was not sent a second time.";
     case "needsYou": return "Waited for you: a question, or a text that was not sent.";
     case "finished": return "The agent finished.";
     case "stopped": return "Autonomous mode stopped.";

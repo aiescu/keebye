@@ -124,7 +124,7 @@ test("autonomous mode is described by what it will do", () => {
 });
 
 test("every entry of the record has a sentence", () => {
-  for (const what of ["limit", "continued", "repeated", "needsYou", "finished", "stopped"] as const) {
+  for (const what of ["limit", "continued", "repeated", "notSent", "uncertain", "needsYou", "finished", "stopped"] as const) {
     expect(logWords({ at: now, what, until: null }, now), what).toMatch(/^[A-Z].*\.$/);
   }
   expect(plain(logWords({ at: now, what: "limit", until: at(23, 3, 45) / 1000 }, now))).toBe("Reached the usage limit. It resets at 3:45 AM.");
@@ -151,6 +151,7 @@ test("a hand-over keeps the prompt and says where to look first", () => {
 
 test("a stop names its reason only when something went wrong", () => {
   expect(stopWords({ state: "stopped", reason: "accountProblem" })).toContain("spending limit");
+  expect(stopWords({ state: "stopped", reason: "notSent" })).toContain("could not send");
   expect(stopWords({ state: "stopped", reason: "repeatsDone" })).toBe("");
   expect(stopWords({ state: "watching" })).toBe("");
 });
