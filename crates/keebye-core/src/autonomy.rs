@@ -184,6 +184,9 @@ pub struct Autonomy {
     /// When Keebye sent a prompt that has not started anything yet.
     asked: Option<i64>,
     wait: Option<Wait>,
+    /// The limit it stopped at, until it works again. What the person sent
+    /// since then may stand below it.
+    stopped_at: Option<Limit>,
     /// Where the limit stood that was last answered.
     answered: Option<String>,
     /// Continue texts since the last finished work.
@@ -217,6 +220,7 @@ impl Autonomy {
             progress: false,
             asked: None,
             wait: None,
+            stopped_at: None,
             answered: None,
             continues: 0,
             limits: 0,
@@ -322,6 +326,9 @@ impl Autonomy {
         if view.cleared {
             // Nothing is left to go on with.
             self.wait = None;
+            self.stopped_at = None;
+        } else if !view.working && seen.quiet_ms >= REST_MS {
+            self.remember_limit(view.limit.as_ref());
         }
         // Something that says "esc to interrupt" and stands still is not at work.
         let settled = if view.working { REST_MS } else { SETTLED_MS };
@@ -380,6 +387,7 @@ impl Autonomy {
             if let Some(wait) = &mut self.wait {
                 wait.message.clear();
             }
+            self.stopped_at = None;
         }
     }
 
@@ -447,6 +455,7 @@ impl Autonomy {
             self.left_open = None;
             self.asked = None;
             self.wait = None;
+            self.stopped_at = None;
             self.held = false;
         }
         if self.sent_after_work.is_some_and(|at| self.nothing_came(at)) {
@@ -460,9 +469,22 @@ impl Autonomy {
         self.limits = 0;
     }
 
+    fn remember_limit(&mut self, limit: Option<&Limit>) {
+        let old = |limit: &Limit| {
+            let known = self.stopped_at.as_ref();
+            self.is_answered(limit) || known.is_some_and(|known| known.message == limit.message)
+        };
+        // The time was read when it was new: "3pm" can mean tomorrow by now.
+        if let Some(limit) = limit.filter(|limit| limit.kind == LimitKind::Account && !old(limit)) {
+            self.stopped_at = Some(limit.clone());
+        }
+    }
+
     fn at_rest(&mut self, seen: &Seen, view: &View) -> Act {
         let new = view.limit.as_ref().filter(|limit| !self.is_answered(limit));
-        match new {
+        let above = self.stopped_at.as_ref().filter(|_| self.wait.is_none());
+        let new = new.or(above).cloned();
+        match &new {
             Some(limit) if limit.kind == LimitKind::Pay => {
                 return self.stop_at(limit, Stop::AccountProblem);
             }
@@ -630,6 +652,7 @@ impl Autonomy {
     fn say(&mut self, text: String) -> Act {
         self.sent += 1;
         self.start_turn();
+        self.stopped_at = None;
         self.asked = Some(self.time);
         self.phase = Phase::Watching;
         Act::Say(text)
@@ -1139,6 +1162,7 @@ fn is_option(text: &str) -> bool {
 }
 
 /// A limit message found where the agent reports its own state.
+#[derive(Clone, Debug)]
 struct Limit {
     kind: LimitKind,
     until: Option<i64>,
@@ -2306,6 +2330,57 @@ mod tests {
             terminal.sent = true;
             terminal.pass(2 * HOUR);
             assert_eq!(terminal.autonomy.phase(), &Phase::Watching, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_limit_above_a_command_still_counts_when_the_mode_is_switched_on() {
+        for on_before in [true, false] {
+            let plan = if on_before {
+                keep_going()
+            } else {
+                Plan::default()
+            };
+            let mut terminal = Terminal::new(plan);
+            terminal.person("fix the login", 60);
+            terminal.limit(THREE);
+            terminal.pass(60);
+            terminal.command();
+            terminal.pass(60);
+            terminal.autonomy.set_plan(Plan::default());
+            terminal.pass(5);
+            terminal.autonomy.set_plan(keep_going());
+            terminal.pass(60);
+            let until = Some(at_three());
+            assert_eq!(
+                terminal.autonomy.phase(),
+                &Phase::Waiting { until },
+                "{on_before}"
+            );
+            assert_eq!(terminal.next_act().1, say(CONTINUE));
+            assert!(terminal.now >= at_three());
+            // It continues once.
+            terminal.print("❯ Continue\n");
+            terminal.pass(DAY);
+        }
+
+        // The person went on, or began a new conversation.
+        for cleared in [true, false] {
+            let mut terminal = Terminal::new(Plan::default());
+            terminal.person("fix the login", 60);
+            terminal.limit(THREE);
+            terminal.pass(60);
+            if cleared {
+                terminal.lines = vec!["❯ /clear".into(), String::new()];
+                terminal.sent = true;
+                terminal.pass(60);
+            } else {
+                terminal.person("go on", 60);
+                terminal.answer();
+            }
+            terminal.command();
+            terminal.autonomy.set_plan(keep_going());
+            terminal.pass(DAY);
         }
     }
 
