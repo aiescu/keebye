@@ -1,9 +1,10 @@
 //! What setup needs from the system before the first dictation: a level that
-//! proves the microphone, a key press that proves the shortcut, and the
-//! System Settings pages where each access is given.
+//! proves the microphone, a key press that proves the shortcut, the System
+//! Settings pages where each access is given, and the languages to start
+//! with.
 //!
-//! All of it belongs to the setup window alone and ends when that window
-//! loses the focus, closes, or moves on. The microphone check keeps loudness
+//! The level and the key belong to the setup window alone and end when that
+//! window loses the focus, closes, or moves on. The microphone check keeps loudness
 //! only. A press in the key lesson starts no recording.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -251,9 +252,41 @@ pub fn typing_page() -> &'static str {
     }
 }
 
+// --- The languages ----------------------------------------------------------
+
+/// The languages of this Mac, the preferred one first. A web page only hears
+/// of the first. `navigator.languages` has them all on Windows.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn system_languages() -> Vec<String> {
+    use core_foundation::array::CFArray;
+    use core_foundation::base::TCFType;
+    use core_foundation::string::CFString;
+    // SAFETY: the function takes nothing and returns an array of strings that
+    // belongs to the caller, or null.
+    let listed = unsafe { core_foundation_sys::locale::CFLocaleCopyPreferredLanguages() };
+    if listed.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: see above. The wrapper releases the array.
+    let listed: CFArray<CFString> = unsafe { CFArray::wrap_under_create_rule(listed) };
+    listed.iter().map(|tag| tag.to_string()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn this_mac_names_its_languages_by_tag() {
+        for tag in system_languages() {
+            assert!(
+                tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+                "{tag}"
+            );
+        }
+    }
 
     #[test]
     fn each_settings_page_has_an_address_and_a_way_by_hand() {

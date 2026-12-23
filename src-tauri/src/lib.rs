@@ -215,6 +215,8 @@ pub fn run() {
             first_run::open_system_page,
             #[cfg(target_os = "macos")]
             first_run::typing_page,
+            #[cfg(target_os = "macos")]
+            first_run::system_languages,
             app_state::set_settings,
             app_state::permissions_ok,
             app_state::permissions_status,
