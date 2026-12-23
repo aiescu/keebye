@@ -24,7 +24,7 @@ avoids linking the Visual Studio debug CRT into the development installer.
 The package check inspects the actual executable and opens it from a clean
 extraction directory.
 
-The output includes an NSIS executable and an MSI. Look in the Cargo target directory under `debug\bundle` or `release\bundle`. The script prints the paths and respects `CARGO_TARGET_DIR`. These local installers are unsigned and do not produce signed updater artifacts. While the update feed lists no Windows build, **Check for updates** in Settings says that updates are installed by hand and offers the download page. Windows may show a SmartScreen warning. Use a disposable machine for installation tests.
+The output includes an NSIS executable and an MSI. Look in the Cargo target directory under `debug\bundle` or `release\bundle`. The script prints the paths with their SHA-256 hashes and respects `CARGO_TARGET_DIR`. These local installers are unsigned and do not produce signed updater artifacts. While the update feed lists no Windows build, **Check for updates** in Settings says that updates are installed by hand and offers the download page. Windows may show a SmartScreen warning. Use a disposable machine for installation tests.
 
 On Windows the installer has to close a running Keebye. Settings refuses to install an update while a coding task is running or waiting for an answer, because the task would end with it.
 
@@ -81,7 +81,7 @@ Dictated text and the item that Keebye puts back are marked so that Windows leav
 
 ## Verification
 
-The [native Windows workflow](../.github/workflows/windows-client.yml) exercises the following on a disposable GitHub-hosted Windows machine.
+The [native Windows workflow](../.github/workflows/windows-client.yml) exercises the following on a disposable GitHub-hosted Windows machine. A maintainer starts it by hand and gives it the whole number of one commit. It can only read the repository, and it neither signs nor publishes anything. At the end it notes the commit and the hashes of the installers it built.
 
 - Build the web UI, run its tests, and compile and test Rust code for x86-64 MSVC.
 - Run a local helper process that holds the standard error pipe open after the parent exits. Check that the job responds to its deadline and cancellation, and verify that the optional preview stores credentials separately.

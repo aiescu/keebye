@@ -144,3 +144,13 @@ test("the version of a Windows installer is read from its version resource", () 
   expect(versionOfExe(exe)).toBe("0.3.0");
   expect(versionOfExe(Buffer.from("MZ"))).toBeUndefined();
 });
+
+test("the Windows job starts only by hand, for one named commit, and can only read", () => {
+  const job = readFileSync(".github/workflows/windows-client.yml", "utf8");
+  const triggers = job.match(/^on:\n((?:[ #].*\n)+)/m)![1];
+  expect(triggers.match(/^ {2}\w+/gm)).toEqual(["  workflow_dispatch"]);
+  expect(triggers).toMatch(/commit:\n(?: {8}.*\n)* {8}required: true/);
+  expect(job).toContain("ref: ${{ inputs.commit }}");
+  expect(job.match(/^ *permissions:\n(?: +.*\n)+/gm)).toEqual(["permissions:\n  contents: read\n"]);
+  expect(job).not.toMatch(/secrets\.|gh release|action-gh-release|upload-release/);
+});
