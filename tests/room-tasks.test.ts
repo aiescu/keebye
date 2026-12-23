@@ -70,7 +70,7 @@ test("a task stands in the list beside the terminals, and opens as a pane beside
   expect(row("terminal:t1")).not.toBeNull();
   expect(pane("j1")).toBeNull();
   await click(row("task:j1")!);
-  expect(labels()).toEqual(["Claude Code in keebye, Ready", "Task in the background: Explain the failing test in keebye, Working"]);
+  expect(labels()).toEqual(["Claude Code in keebye, Resting", "Task in the background: Explain the failing test in keebye, Working"]);
   expect(pane("j1")!.textContent).toContain("Explain the failing test");
   expect(pane("j1")!.contains(document.activeElement)).toBe(true);
   expect(row("task:j1")!.getAttribute("aria-current")).toBe("true");
@@ -122,7 +122,7 @@ test("a spoken task opens its review and starts nothing", async () => {
   app.add();
   await start();
   await speak("Add a test for the pill");
-  expect(labels()).toEqual(["Claude Code in keebye, Ready", expect.stringContaining("Add a test for the pill")]);
+  expect(labels()).toEqual(["Claude Code in keebye, Resting", expect.stringContaining("Add a test for the pill")]);
   expect(pane("draft")!.contains($("#task-text"))).toBe(true);
   expect($<HTMLTextAreaElement>("#task-text").value).toBe("Add a test for the pill");
   expect(row("task:draft")!.closest("section")!.dataset.state).toBe("needs_you");

@@ -63,7 +63,7 @@ test("arrows find the pane beside the current one and stop at the edge", () => {
 test("the chip says what the app says about the agent, and why Keebye does not go on", () => {
   expect(label(terminal(), "working")).toBe("Working");
   expect(label(terminal(), "ready")).toBe("Finished");
-  expect(label(terminal(), "resting")).toBe("Ready");
+  expect(label(terminal(), "resting")).toBe("Resting");
   expect(label(terminal(), "needs_you")).toBe("Needs you");
   // It may work again although autonomous mode has given up.
   const gaveUp = terminal({ state: "stopped", reason: "tooManyLimits" });

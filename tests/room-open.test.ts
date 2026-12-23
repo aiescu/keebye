@@ -93,7 +93,7 @@ test("Continue opens the run in a pane, and the others stay to be decided", asyn
   await click(button(rows()[0], "Continue Second Reader in website"));
   expect(calls("runs_continue")).toEqual([{ id: "r1", cols: 80, rows: 24 }]);
   expect(calls("terminals_open")).toEqual([]);
-  expect(labels()).toEqual(["Claude Code in website, Ready"]);
+  expect(labels()).toEqual(["Claude Code in website, Resting"]);
   expect(open()).toBe(true);
   expect($("#open-title").textContent).toBe("1 run was open");
   expect(document.activeElement).toBe(button(rows()[0], "Continue Fix the tests. in shop"));

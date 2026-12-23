@@ -104,7 +104,7 @@ export function statusLabel(terminal: Terminal, status: Status, now: number): st
     const until = terminal.phase.state === "waiting" ? terminal.phase.until : null;
     return until === null ? "Waiting for the reset" : "Waiting until " + clock(until * 1000, now);
   }
-  return { unknown: "", resting: "Ready", working: terminal.checking ? "Checking" : "Working", finished: terminal.result === "checked" ? "Checked" : "Finished", needs: "Needs you", stopped: "Stopped", ended: "Ended" }[status];
+  return { unknown: "", resting: "Resting", working: terminal.checking ? "Checking" : "Working", finished: terminal.result === "checked" ? "Checked" : "Finished", needs: "Needs you", stopped: "Stopped", ended: "Ended" }[status];
 }
 
 /** "1 needs you, 3 working": what is worth knowing before looking at the panes. */

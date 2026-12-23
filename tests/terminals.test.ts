@@ -86,7 +86,7 @@ test("with nothing open, one click opens the usual agent in the usual project", 
   expect(starter("claude").getAttribute("aria-label")).toBe("Open Claude Code in keebye");
   await click(starter("claude"));
   expect(calls("terminals_open")).toEqual([{ request: { agent: "claude", project: "p1", access: "ask", cols: 80, rows: 24 } }]);
-  expect(labels()).toEqual(["Claude Code in keebye, Ready"]);
+  expect(labels()).toEqual(["Claude Code in keebye, Resting"]);
   expect($("#term-empty").hidden).toBe(true);
   expect(document.activeElement).toBe(made[0].area);
 });

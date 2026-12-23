@@ -309,7 +309,7 @@ test("a check that cannot run is said, and the terminal is open all the same", a
   await fill("#new-plan .limit-check", "a && b");
   await click("#new-submit");
   expect(open()).toBe(false);
-  expect(labels()).toEqual(["Claude Code in keebye, Ready"]);
+  expect(labels()).toEqual(["Claude Code in keebye, Resting"]);
   expect($("#term-notice-text").textContent).toBe("Keebye cannot run this check. Write one command, like npm test.");
 });
 
