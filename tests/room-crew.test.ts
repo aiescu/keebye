@@ -107,6 +107,26 @@ test("one of the crew stands in front of its pane, as in its row, with its name"
   }
 });
 
+test("with the keyboard at one of the crew, the line in the bar says its name, not that of its program", async () => {
+  const answers: Record<string, unknown> = {
+    dictation_availability: { available: true, reason: "ready" }, effective_model_status: { status: "ready" }, pipeline_snapshot: { state: "idle" },
+    hotkey_status: { requested: "RightCmd", armed: "RightCmd" }, question_pending: false,
+  };
+  bridge.invoke = (command: string, args: unknown) => command in answers ? answers[command] : app.invoke(command, args);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  Object.assign(app.add(), { crew: "reader", name: "Second Reader" });
+  app.add({ agent: "codex" });
+  await start();
+  const says = () => $("#voice-line").getAttribute("aria-label");
+  made[0].area.focus();
+  await settle();
+  expect(says()).toBe("Hold Right Command to talk to Second Reader");
+  expect($(".voice-capsule").dataset.hover).toBe("Hold Right ⌘ while you speak. Your words go to Second Reader.");
+  made[1].area.focus();
+  await settle();
+  expect(says()).toBe("Hold Right Command to talk to Codex");
+});
+
 test("in the empty room, where its job is written below it, a figure's hover text says something new", async () => {
   app.crew = CREW;
   app.agents.claude = false;

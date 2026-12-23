@@ -17,7 +17,7 @@ import { crewFrom, doers, type Member } from "./crew";
 import { openReport, wireShelf } from "./shelf";
 import { wireOpenRuns } from "./open-runs";
 import { wireSendSheet } from "./terminal-send";
-import { AGENTS, handover, NO_PLAN, placeName, planned, type Agent, type Terminal } from "./terminal-state";
+import { AGENTS, handover, NO_PLAN, placeName, planned, workerName, type Agent, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
@@ -799,7 +799,7 @@ const left = wireOpenRuns({
   }),
 });
 const sender = wireSendSheet(() => panes, text => notice(text, true));
-const voice = wireVoiceLine(el("voice-line"), () => typing?.terminal && panes.includes(typing) ? typing.terminal.running && AGENTS[typing.agent] : null, back);
+const voice = wireVoiceLine(el("voice-line"), () => typing?.terminal && panes.includes(typing) ? typing.terminal.running && workerName(typing.terminal) : null, back);
 const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));
 el("new-open").onclick = () => { sheet.show(); void loadOffer(); };
 el("new-open").addEventListener("keydown", preventHeldActivation);

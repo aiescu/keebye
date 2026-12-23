@@ -64,6 +64,9 @@ export const planned = (plan: Plan): boolean => plan.keepGoing || plan.repeat !=
 
 export const AGENTS: Record<Agent, string> = { claude: "Claude Code", codex: "Codex", shell: "Shell" };
 
+/** Who works there, as the person calls it: the member of the crew, or else the program. */
+export const workerName = ({ name, agent }: Pick<Terminal, "name" | "agent">): string => name || AGENTS[agent];
+
 export type Status = "unknown" | "resting" | "working" | "finished" | "needs" | "waiting" | "stopped" | "ended";
 
 /** Autonomous mode has ended because something went wrong, and a click on the chip says what. */
