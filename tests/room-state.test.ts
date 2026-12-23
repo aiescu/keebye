@@ -6,7 +6,8 @@ import { clock, type Terminal } from "../src/terminal-state";
 const NOW = new Date(2026, 11, 23, 15, 0).getTime();
 const terminal = (over: Partial<Terminal> = {}): Terminal => ({
   id: "t1", agent: "claude", title: "✳ Search in the notes", project: "/work/field-notes", projectName: "field-notes", access: "ask",
-  running: true, exitCode: null, plan: { keepGoing: false, repeat: null }, phase: { state: "off" }, repeats: 0, prompt: null, draft: null, log: [], ...over,
+  running: true, exitCode: null, plan: { keepGoing: false, repeat: null }, phase: { state: "off" }, repeats: 0, prompt: null, draft: null, log: [],
+  crew: null, name: null, limits: null, endsAt: null, result: null, checking: false, problem: null, ...over,
 });
 const job = (state: Job["state"], over: Partial<Job> = {}): Job => ({
   id: "j1", label: "Check the sign-in…", project: "harbor-web", task: "Check the new sign-in flow. Is anything missing?", state,
@@ -120,8 +121,12 @@ test("a terminal a member of the crew works in carries its name, and a check tha
   const crewed = { ...terminal(), crew: "reader", name: "Second Reader" } as const;
   expect(terminalRun(crewed, "working", NOW)).toMatchObject({ crew: "reader", name: "Second Reader", state: "working" });
   expect(terminalRun({ ...crewed, result: "finished" }, "finished", NOW).line).toBe("Finished. Waits for your next prompt.");
-  expect(terminalRun({ ...crewed, result: "checked", limits: { check: "npm test" } }, "finished", NOW)).toMatchObject({ state: "ready", line: "Checked: npm test passed" });
-  expect(terminalRun({ ...crewed, checking: true }, "working", NOW).line).toBe("Keebye runs the check");
+  expect(terminalRun({ ...crewed, result: "checked", limits: { hours: null, rounds: null, check: "npm test", tellAgent: false } }, "finished", NOW)).toMatchObject({ state: "ready", line: "Checked: npm test passed" });
+  expect(terminalRun({ ...crewed, checking: true }, "working", NOW).line).toBe("Keebye runs your check");
+  // The check could not run: its reason says more than the end of autonomous mode.
+  const stuck = { ...crewed, phase: { state: "stopped", reason: "checkFailed" }, problem: "Keebye did not find npm." } as const;
+  expect(terminalRun(stuck, "stopped", NOW)).toMatchObject({ state: "needs_you", line: "Keebye did not find npm." });
+  expect(terminalRun({ ...stuck, problem: null }, "stopped", NOW).line).toMatch(/^Your check failed three times/);
 });
 
 test("the Lookout says in three lines who needs you, what is ready and what still works", () => {
@@ -142,9 +147,9 @@ test("the Lookout says in three lines who needs you, what is ready and what stil
 
 test("the limits of a run are said in plain words", () => {
   const none = { hours: null, rounds: null, check: null, tellAgent: true };
-  expect(limitWords({}, NOW)).toBe("");
+  expect(limitWords(terminal(), NOW)).toBe("");
   // Without a number of their own, the app stops at ten.
-  expect(limitWords({ limits: none }, NOW)).toBe("Keebye sends it 10 prompts at most.");
-  expect(limitWords({ limits: { ...none, hours: 1, rounds: 1 } }, NOW)).toBe("Works for an hour at most. Keebye sends it one prompt at most.");
+  expect(limitWords(terminal({ limits: none }), NOW)).toBe("Keebye sends it 10 prompts at most.");
+  expect(limitWords(terminal({ limits: { ...none, hours: 1, rounds: 1 } }), NOW)).toBe("Works for an hour at most. Keebye sends it one prompt at most.");
   expect(limitWords({ limits: { ...none, hours: 4, check: "npm test" }, endsAt: NOW }, NOW)).toBe(`Works until ${clock(NOW, NOW)}. Keebye sends it 10 prompts at most. When it has finished, Keebye runs npm test.`);
 });

@@ -1,11 +1,11 @@
 // Autonomous mode: the two switches, shared by a new terminal and a running
 // one, and the panel that shows what the mode does and did.
 
-import { limitWords, OWN_ROUNDS, type Crewed } from "./room-state";
-import { calls, type Limits } from "./terminal-calls";
+import { limitWords, OWN_ROUNDS } from "./room-state";
+import { calls } from "./terminal-calls";
 import { hover, make, popover, textButton, write } from "./terminal-dom";
 import type { Pane } from "./terminal-pane";
-import { AGENTS, clock, logWords, placeName, planned, planWords, stopWords, type Agent, type Plan, type Terminal } from "./terminal-state";
+import { AGENTS, clock, logWords, placeName, planned, planWords, stopWords, type Agent, type Limits, type Plan, type Terminal } from "./terminal-state";
 import { uiError } from "./ui-error";
 
 /** What the app tells an agent after its limit has reset (autonomy.rs). "Continue now" sends the same, and the app knows it by these words. */
@@ -213,7 +213,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
   fields.write(pane.terminal!.plan);
   fields.suggest(pane.terminal!.prompt ?? "");
   fields.offerLimits(owner.limits);
-  fields.writeLimits(pane.terminal!.limits ?? null);
+  fields.writeLimits(pane.terminal!.limits);
   panel.append(title, where, now, fields.root, words, status, heading, log);
 
   function drawWords(): void {
@@ -230,11 +230,11 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
     if (fields.missing) return;
     try {
       const { id } = pane.terminal!, limits = fields.readLimits();
-      const saved: Terminal & Crewed = await calls.plan(id, fields.read());
+      const saved = await calls.plan(id, fields.read());
       owner.saved(saved);
       write(status, "");
       // The app forgets the limits with a plan that has nothing switched on.
-      if (owner.limits && !sameLimits(saved.limits ?? null, limits)) {
+      if (owner.limits && !sameLimits(saved.limits, limits)) {
         await calls.limits(id, limits).then(owner.saved, error => { write(status, uiError(error)); if (!panel.isConnected) owner.notSaved(); });
       }
     } catch {
@@ -258,7 +258,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
     const stopped = stopWords(phase);
     now.hidden = phase.state !== "waiting" && !stopped;
     now.dataset.status = phase.state;
-    write(nowText, stopped ? [stopped, terminal.problem].filter(Boolean).join(" ") : (phase.state !== "waiting" ? "" : phase.until === null
+    write(nowText, stopped ? terminal.problem ?? stopped : (phase.state !== "waiting" ? "" : phase.until === null
       ? "At the usage limit. The reset time is not on the screen, so Keebye tries again after 30 minutes, then every hour."
       : `At the usage limit until ${clock(phase.until * 1000, time)}. Keebye continues then.`));
     // Waiting does not help there, so no word of what would happen after a wait.

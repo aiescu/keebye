@@ -6,7 +6,8 @@ const now = new Date(2026, 11, 22, 23, 30).getTime();
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
 const terminal = (phase: Phase = { state: "off" }, more: Partial<Terminal> = {}): Terminal => ({
   id: "a", agent: "claude", title: "", project: "/work/app", projectName: "app", access: "ask", running: true, exitCode: null,
-  plan: NO_PLAN, phase, repeats: 0, prompt: null, draft: null, log: [], ...more,
+  plan: NO_PLAN, phase, repeats: 0, prompt: null, draft: null, log: [],
+  crew: null, name: null, limits: null, endsAt: null, result: null, checking: false, problem: null, ...more,
 });
 const label = (t: Terminal, activity = new Activity()) => statusLabel(t, statusOf(t, activity, now), now);
 /** An agent that printed every 100 ms for a while, until `quiet` ms ago. */
@@ -159,6 +160,13 @@ test("a finished agent that draws its screen again is still finished", () => {
 test("every hover text is short enough to read in passing", () => {
   const repeat = { prompt: "x", times: 50 };
   for (const text of [...Object.values(STATUS_HINT), planHint(NO_PLAN), planHint({ keepGoing: true, repeat }, 49), planHint({ keepGoing: false, repeat })]) expect(text.length, text).toBeLessThanOrEqual(90);
+});
+
+test("finished is what the agent says, checked is what the person's own check says", () => {
+  expect(label(terminal(), worked(5000))).toBe("Finished");
+  expect(label(terminal(undefined, { result: "checked" }), worked(5000))).toBe("Checked");
+  // While the check runs the agent is silent, and still nothing is done yet.
+  expect(label(terminal(undefined, { result: "finished", checking: true }), worked(5000))).toBe("Checking");
 });
 
 test("a hand-over keeps the prompt and says where to look first", () => {

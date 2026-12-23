@@ -1,6 +1,8 @@
 // What the Terminals window says about a terminal. Pure: the app's answer and
 // the clock go in, words come out.
 
+import type { FigureId } from "./figures";
+
 export type Agent = "claude" | "codex" | "shell";
 export type Access = "read" | "ask" | "auto";
 export interface Plan { keepGoing: boolean; repeat: { prompt: string; times: number } | null }
@@ -14,6 +16,17 @@ export interface LogEntry { at: number; what: "resumed" | "limit" | "continued" 
 export interface Draft { id: number; state: "waiting" | "queued" | "uncertain" | "unsent"; text: string }
 
 /** One terminal, as `terminals_list` answers (src-tauri/src/factory_terminals.rs). */
+/** How long a run may go on by itself. Null: no such limit, or the app's own. */
+export interface Limits {
+  hours: number | null;
+  /** Prompts by Keebye altogether. */
+  rounds: number | null;
+  /** One command that Keebye runs when the agent has finished. */
+  check: string | null;
+  /** Give the agent the last lines of a failed check. */
+  tellAgent: boolean;
+}
+
 export interface Terminal {
   id: string;
   agent: Agent;
@@ -31,6 +44,18 @@ export interface Terminal {
   prompt: string | null;
   draft: Draft | null;
   log: LogEntry[];
+  /** Who of the crew works here, and what the person calls them. */
+  crew: FigureId | null;
+  name: string | null;
+  limits: Limits | null;
+  /** When the hours are over, in Unix milliseconds. */
+  endsAt: number | null;
+  /** The agent says so, or the person's own check passed after it. */
+  result: "finished" | "checked" | null;
+  /** Keebye runs the check right now. */
+  checking: boolean;
+  /** Why the check could not run at all. */
+  problem: string | null;
 }
 
 export const NO_PLAN: Plan = { keepGoing: false, repeat: null };
@@ -85,6 +110,8 @@ export function statusOf(terminal: Terminal, activity: Activity, now: number): S
   if (!terminal.running) return "ended";
   if (terminal.phase.state === "needsYou") return "needs";
   if (terminal.phase.state === "waiting") return "waiting";
+  // Keebye is at work there, not the agent.
+  if (terminal.checking) return "working";
   const doing = activity.at(now);
   return doing !== "working" && stopWords(terminal.phase) ? "stopped" : doing;
 }
@@ -117,7 +144,7 @@ export function statusLabel(terminal: Terminal, status: Status, now: number): st
     const until = terminal.phase.state === "waiting" ? terminal.phase.until : null;
     return until === null ? "Waiting for the reset" : "Waiting until " + clock(until * 1000, now);
   }
-  return { ready: "Ready", working: "Working", finished: "Finished", needs: "Needs you", stopped: "Stopped", ended: "Ended" }[status];
+  return { ready: "Ready", working: terminal.checking ? "Checking" : "Working", finished: terminal.result === "checked" ? "Checked" : "Finished", needs: "Needs you", stopped: "Stopped", ended: "Ended" }[status];
 }
 
 /** "1 needs you, 3 working": what is worth knowing before looking at the panes. */

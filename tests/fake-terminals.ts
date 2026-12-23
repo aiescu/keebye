@@ -51,7 +51,7 @@ export class FakeTerminals {
     const id = "t" + this.next++;
     const terminal: Terminal = {
       id, agent: "claude", title: "", project: this.projects[0]?.detail ?? "", projectName: this.projects[0]?.name ?? "", access: "ask",
-      running: true, exitCode: null, plan: NO_PLAN, phase: { state: "off" }, repeats: 0, prompt: null, draft: null, log: [], ...more,
+      running: true, exitCode: null, plan: NO_PLAN, phase: { state: "off" }, repeats: 0, prompt: null, draft: null, log: [], crew: null, name: null, limits: null, endsAt: null, result: null, checking: false, problem: null, ...more,
     };
     this.terminals.push(terminal);
     this.kept.set(id, { seq: screen ? 1 : 0, data: screen });
@@ -141,7 +141,7 @@ export class FakeTerminals {
     if (this.terminals.length >= 9) throw "Nine terminals are open. Close one first.";
     const project = this.projects.find(p => p.id === request.project);
     if (!project && (request.project || request.agent !== "shell")) throw "Choose a project first.";
-    const terminal = this.add({ agent: request.agent, access: request.access as Terminal["access"], project: project?.detail ?? "", projectName: project?.name ?? "", prompt: request.prompt ?? null });
+    const terminal = this.add({ agent: request.agent, access: request.access, project: project?.detail ?? "", projectName: project?.name ?? "", prompt: request.prompt ?? null });
     if (request.crew) Object.assign(terminal, { crew: request.crew, name: this.crew!.find(one => one.id === request.crew)!.name });
     this.changed();
     return terminal;
@@ -150,7 +150,7 @@ export class FakeTerminals {
   private goOn(id: string): Terminal {
     const run = this.left!.find(one => one.id === id)!, { agent, access, project, projectName, prompt } = run;
     this.left = this.left!.filter(one => one !== run);
-    const terminal = this.add({ agent, access: access as Terminal["access"], project, projectName, prompt });
+    const terminal = this.add({ agent, access, project, projectName, prompt });
     this.changed();
     return terminal;
   }

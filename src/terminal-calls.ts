@@ -3,14 +3,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { CrewAnswer } from "./crew";
 import type { FigureId } from "./figures";
-import type { Access, Agent, Plan, Terminal } from "./terminal-state";
+import type { Access, Agent, Limits, Plan, Terminal } from "./terminal-state";
 
 /** A folder the person may open a terminal in. `detail` is its full path. */
 export interface Project { id: string; name: string; detail: string }
 /** `blocked` is the sentence why nothing can be opened: signed out, or no Pro. */
 export interface Agents { claude: boolean; codex: boolean; blocked: string | null }
-/** `read`: a member of the crew that changes nothing. */
-export interface OpenRequest { agent: Agent; project: string; access: Access | "read"; prompt?: string; crew?: FigureId; cols: number; rows: number }
+export interface OpenRequest { agent: Agent; project: string; access: Access; prompt?: string; crew?: FigureId; cols: number; rows: number }
 /** What quitting Keebye would end. `waiting` terminals wait for a usage limit. */
 export interface AtWork { working: number; waiting: number; tasks: number }
 /** A run that was open when Keebye ended, as it was last seen. */
@@ -19,7 +18,7 @@ export interface OpenRun {
   crew: FigureId | null;
   name: string | null;
   agent: "claude" | "codex";
-  access: Access | "read";
+  access: Access;
   project: string;
   projectName: string;
   state: "working" | "waiting" | "needsYou" | "finished" | "checked" | "resting" | "stopped" | "ended";
@@ -31,16 +30,6 @@ export interface OpenRun {
   why: string | null;
   /** The agent is told to go on. Otherwise its conversation is only opened. */
   goesOn: boolean;
-}
-/** How long a run may go on by itself. Null: no such limit, or the app's own. */
-export interface Limits {
-  hours: number | null;
-  /** Prompts by Keebye altogether. */
-  rounds: number | null;
-  /** One command that Keebye runs when the agent has finished. */
-  check: string | null;
-  /** Give the agent the last lines of a failed check. */
-  tellAgent: boolean;
 }
 export interface Size { cols: number; rows: number }
 

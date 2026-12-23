@@ -33,7 +33,7 @@ const CREW: readonly Member[] = [
 export function crewFrom(answer: CrewAnswer[] | null): Member[] {
   return CREW.map(known => {
     const told = Array.isArray(answer) ? answer.find(one => one?.id === known.id) : undefined;
-    return told ? { ...known, name: told.ownName || told.name, job: told.line, agents: told.agents, onlyReads: told.onlyReads } : known;
+    return told ? { ...known, name: told.ownName || told.name, job: told.line.replace(/\.$/, ""), agents: told.agents, onlyReads: told.onlyReads } : known;
   });
 }
 

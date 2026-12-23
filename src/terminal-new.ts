@@ -4,16 +4,16 @@
 import { deliberateReturn, preventHeldActivation } from "./activation";
 import { doers, type Member } from "./crew";
 import { figure, type FigureId } from "./figures";
-import { calls, type Agents, type Limits, type Project } from "./terminal-calls";
+import { calls, type Agents, type Project } from "./terminal-calls";
 import { describe, el, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { MOST } from "./terminal-layout";
 import { PlanFields } from "./terminal-plan";
-import { AGENTS, NO_PLAN, type Access, type Agent, type Plan } from "./terminal-state";
+import { AGENTS, NO_PLAN, type Access, type Agent, type Limits, type Plan } from "./terminal-state";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 
 /** What to open. `project` is the id of a listed project, or "" for the home folder of a shell. */
-export interface Wish { agent: Agent; crew?: FigureId; project: string; projectName: string; access: Access | "read"; prompt: string; plan: Plan; limits?: Limits | null }
+export interface Wish { agent: Agent; crew?: FigureId; project: string; projectName: string; access: Access; prompt: string; plan: Plan; limits?: Limits | null }
 
 interface Last { agent: Agent; folder: string; access: Access; keepGoing: boolean; repeats: number; background: boolean }
 const LAST = "keebye.terminals.last";

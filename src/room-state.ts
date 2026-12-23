@@ -5,7 +5,6 @@
 import type { FigureId, FigureState } from "./figures";
 import { AGENTS, clock, draftWords, placeName, plainTitle, stopWords, unsettled, type Agent, type Status, type Terminal } from "./terminal-state";
 import type { Job } from "./tasks";
-import type { Limits } from "./terminal-calls";
 
 export type RunState = FigureState;
 
@@ -54,8 +53,8 @@ function told(run: Run, news: News | undefined): Run {
   return { ...run, state: news.state, crew: news.crew ?? run.crew, line: news.line ?? (news.state === run.state ? run.line : "") };
 }
 
-export function terminalRun(terminal: Terminal & Crewed, status: Status, now: number, news?: News): Run {
-  const { agent, phase, plan, crew = null, limits } = terminal, name = terminal.name || plainTitle(terminal.title) || AGENTS[agent];
+export function terminalRun(terminal: Terminal, status: Status, now: number, news?: News): Run {
+  const { agent, phase, plan, crew, limits } = terminal, name = terminal.name || plainTitle(terminal.title) || AGENTS[agent];
   const say = (state: RunState, line: string): Run =>
     ({ key: "terminal:" + terminal.id, kind: "terminal", id: terminal.id, name, project: placeName(terminal), crew, agent, state, line });
   // A prompt that did not arrive waits for the person, whatever else goes on there.
@@ -65,22 +64,19 @@ export function terminalRun(terminal: Terminal & Crewed, status: Status, now: nu
   const until = phase.state === "waiting" ? phase.until : null;
   const guess: Record<Exclude<Status, "ended">, () => Run> = {
     needs: () => say("needs_you", "Waits for your answer"),
-    stopped: () => say("needs_you", stopWords(phase)),
+    stopped: () => say("needs_you", terminal.problem ?? stopWords(phase)),
     finished: () => say("ready", terminal.result === "checked" ? `Checked${limits?.check ? `: ${limits.check} passed` : ""}` : "Finished. Waits for your next prompt."),
-    working: () => say("working", terminal.checking ? "Keebye runs the check" : plan.repeat && terminal.repeats ? `Sent the prompt again, ${terminal.repeats} of ${plan.repeat.times}` : first(terminal.prompt ?? "")),
+    working: () => say("working", terminal.checking ? "Keebye runs your check" : plan.repeat && terminal.repeats ? `Sent the prompt again, ${terminal.repeats} of ${plan.repeat.times}` : first(terminal.prompt ?? "")),
     waiting: () => say("waiting", until === null ? "Continues after the reset" : "Continues at " + clock(until * 1000, now)),
     ready: () => say("resting", "Waits for a prompt"),
   };
   return told(guess[status](), news);
 }
 
-/** What the app says about a terminal that a member of the crew works in, and about its result. */
-export interface Crewed { crew?: FigureId | null; name?: string | null; result?: "finished" | "checked" | null; checking?: boolean; limits?: Limits | null; problem?: string | null; endsAt?: number | null }
-
 /** How many prompts Keebye sends when nobody has set a number. */
 export const OWN_ROUNDS = 10;
 /** "Works until 6:20 PM. When it has finished, Keebye runs npm test.", or "". */
-export function limitWords({ limits, endsAt }: Crewed, now: number): string {
+export function limitWords({ limits, endsAt }: Pick<Terminal, "limits" | "endsAt">, now: number): string {
   if (!limits) return "";
   return [
     endsAt ? `Works until ${clock(endsAt, now)}.` : limits.hours ? `Works for ${limits.hours === 1 ? "an hour" : limits.hours + " hours"} at most.` : "",
