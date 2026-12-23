@@ -3,12 +3,12 @@
 Open **Settings → Speech** to change the speech engine. Check the model size,
 choose Download if needed and wait for the ready message. Switching to
 another model keeps previously installed models. A separate setting controls
-the optional local AI cleanup pass.
+the optional local AI polish.
 
 | When you dictate | A useful first choice |
 | --- | --- |
 | General text, short prompts and everyday names | Keep **Parakeet Standard**. It uses 671 MB. |
-| Romanian or a mix of English and Romanian | Try **Parakeet · December 2026** (660 MB). It detects the language. Switch back to compare the same sentences. |
+| Romanian or a mix of English and Romanian | Try **Parakeet · Dec 2026** (660 MB). It detects the language. Switch back to compare the same sentences. |
 | A single language you can specify | Both **Canary** builds (Pro) take a source language. For Romanian text, try **Canary · Dec 2026**, choose Romanian and leave translation off. |
 | Repeated unusual names and project terms | Correct a specific spelling in **Dictionary**. Keep the engine that best recognizes the rest of the sentence. |
 
@@ -109,7 +109,7 @@ way to undo it. A few phrases need care:
 Measured December 21–22, 2026 on an Apple M2 with 16 GB of RAM. These are
 offline recognition tests with public audio. They exclude the
 microphone, an active desktop session, app-specific hints, personal
-dictionaries, AI cleanup and paste. The columns count substitutions,
+dictionaries, AI polish and paste. The columns count substitutions,
 deletions and insertions divided by reference words. Lower is better.
 
 | Raw engine output | English read speech · 1,089 clips | Romanian read speech · 387 clips |
