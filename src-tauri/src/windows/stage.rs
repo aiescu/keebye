@@ -115,7 +115,20 @@ fn take(app: &AppHandle, step: Step) -> tauri::Result<()> {
             shared().start = None;
             show(app, &TERMINALS_PAGE)
         }
-        (Step::ShowTerminals, Some(win), _) => bring_forward(&win),
+        (Step::ShowTerminals, Some(win), _) => {
+            #[cfg(windows)]
+            let was = frame_of(&win);
+            bring_forward(&win)?;
+            // Windows may tell a window the scale of its display only when it
+            // is shown, and then it gets another size.
+            #[cfg(windows)]
+            if let (Some((was, _)), Some((is, _))) = (was, frame_of(&win)) {
+                if is != was {
+                    place(&win, was)?;
+                }
+            }
+            Ok(())
+        }
         (Step::Shadow, Some(win), _) => {
             shadow(&win, true);
             still(&win, false);
