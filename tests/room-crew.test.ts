@@ -164,6 +164,20 @@ test("the question before it ends and the word after it name the member of the c
   expect($(".pane-ended p").textContent).toBe("Second Reader has ended with code 1.");
 });
 
+test("Send to several shows one of the crew by its figure and name, and says when it was skipped", async () => {
+  app.add();
+  Object.assign(app.add(), { crew: "reader", name: "Second Reader" });
+  app.drafting.add("t2");
+  await start();
+  await click("#send-open");
+  const rows = [...document.querySelectorAll<HTMLElement>(".send-row")];
+  expect(rows.map(row => row.textContent)).toEqual(["keebye Claude Code", "Second Reader keebye"]);
+  expect(rows.map(row => row.querySelector<HTMLElement>(".figure")?.dataset.figure)).toEqual([undefined, "reader"]);
+  await type("#send-text", "Run the tests.");
+  await click("#send-submit");
+  expect($("#send-result").textContent).toBe("On its way to 1 agent. Second Reader in keebye was skipped: it has half-typed text.");
+});
+
 test("in the empty room, where its job is written below it, a figure's hover text says something new", async () => {
   app.crew = CREW;
   app.agents.claude = false;

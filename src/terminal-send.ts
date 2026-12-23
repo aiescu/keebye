@@ -1,10 +1,11 @@
 // "Send to several": one prompt for every agent that is ticked.
 
 import { deliberateReturn, preventHeldActivation } from "./activation";
+import { figure } from "./figures";
 import { calls } from "./terminal-calls";
 import { el, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { agentIcon, type Pane } from "./terminal-pane";
-import { AGENTS, placeName, refusal, unsettled, type Terminal } from "./terminal-state";
+import { AGENTS, placeName, refusal, unsettled, workerName, type Terminal } from "./terminal-state";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 
@@ -33,7 +34,8 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
       tick.disabled = busy || !!no;
       tick.checked = ticked(terminal);
       write(row.querySelector("small")!, no || (terminal.phase.state === "needsYou" ? "Needs you" : ""));
-      write(row.querySelector("strong")!, placeName(terminal));
+      write(row.querySelector("strong")!, terminal.name || placeName(terminal));
+      write(row.querySelector("strong + span")!, terminal.name ? placeName(terminal) : AGENTS[terminal.agent]);
     }
     for (const row of rows.values()) row.remove();
     const n = meant().length;
@@ -42,13 +44,14 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
   }
 
   function add(pane: Pane): HTMLElement {
-    const { id } = pane.terminal!;
-    const row = make("label", "send-row"), tick = make("input"), names = make("span");
+    const { id, crew } = pane.terminal!;
+    const row = make("label", "send-row"), tick = make("input"), names = make("span", "send-name"), mark = crew ? figure(crew, "resting", "row") : agentIcon(pane.agent);
     row.dataset.id = id;
     tick.type = "checkbox";
     tick.onchange = () => { chosen.set(id, tick.checked); refresh(); };
-    names.append(make("strong"), " ", make("span", "", AGENTS[pane.agent]));
-    row.append(tick, agentIcon(pane.agent), names, make("small"));
+    names.append(make("strong"), " ", make("span"));
+    mark.setAttribute("aria-hidden", "true");
+    row.append(tick, mark, names, make("small"));
     list.append(row);
     return row;
   }
@@ -60,7 +63,7 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
       if (!terminal) return "One terminal was closed.";
       const why = !terminal.running ? "it has ended" : terminal.phase.state === "needsYou" ? "it needs an answer first"
         : terminal.draft && !unsettled(terminal.draft) ? "another prompt is still on its way" : "it has half-typed text";
-      return `${AGENTS[terminal.agent]} in ${placeName(terminal)} was skipped: ${why}.`;
+      return `${workerName(terminal)} in ${placeName(terminal)} was skipped: ${why}.`;
     }).join(" ");
   }
 
