@@ -53,6 +53,9 @@ test("the text beside a wide control keeps room for a few words in a narrow wind
   const css = read("settings.css");
   expect(rule(css, ".set-row:has(#factory-modifier) {")).toContain("flex-wrap: wrap");
   expect(rule(css, ".set-row:has(#factory-modifier) .set-copy {")).toMatch(/flex-basis: [12]\d\dpx/);
+  // At 760px a row is 466px wide inside, and the control and the gap need 268px of it.
+  for (const row of [".set-row:has(#factory-modifier) .set-copy {", ".engine-row .set-copy, .polish-row .set-copy {"])
+    expect(Number(rule(css, row).match(/flex-basis: (\d+)px/)![1]), row).toBeLessThanOrEqual(198);
 });
 test("a long address wraps on Account at every width", () => {
   const css = read("settings.css");

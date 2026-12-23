@@ -352,9 +352,10 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .set-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .set-row select { width: 230px; min-height: 32px; padding: 4px 10px; font-size: 13px; background: var(--raised); border-radius: var(--radius-sm); }
 .engine-row, .polish-row, .set-row:has(#factory-modifier) { flex-wrap: wrap; }
-.set-row:has(#factory-modifier) .set-copy { flex-basis: 210px; }
+.set-row:has(#factory-modifier) .set-copy { flex-basis: 190px; }
 .set-row:has(#factory-modifier) .set-control { margin-left: auto; }
-.engine-row .set-copy, .polish-row .set-copy { flex-basis: 210px; overflow-wrap: anywhere; }
+#factory-modifier { width: 144px; }
+.engine-row .set-copy, .polish-row .set-copy { flex-basis: 190px; overflow-wrap: anywhere; }
 .engine-row .set-control, .polish-row .set-control { width: min(100%, 252px); margin-left: auto; }
 .engine-row select, .polish-row select { width: 100%; }
 #engine-verify { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); }
