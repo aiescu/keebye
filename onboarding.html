@@ -211,6 +211,12 @@
             <p class="ob-cheer" id="try-cheer" role="status"></p>
           </div>
           <p class="ob-fine" id="try-model" role="status" hidden></p>
+          <div class="ob-card ob-wait" id="try-wait" data-model-view hidden>
+            <p><span data-part="text" role="status"></span> <span class="tabular" data-part="amount"></span></p>
+            <div class="dl-bar" role="progressbar" aria-label="Speech model download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+            <button type="button" class="primary" data-part="act" data-hover="Gets the speech model again" hidden></button>
+          </div>
+          <button type="button" class="ob-link" id="try-choose" data-hover="Shows the other speech models and AI polish" hidden>Choose another model</button>
           <button type="button" class="ob-recover" id="try-recover" aria-describedby="try-model" hidden>Choose a speech model</button>
         </section>
 
@@ -226,7 +232,7 @@
 
       <div class="ob-model" id="ob-model" data-model-view hidden>
         <p><span data-part="text" role="status"></span> <span class="tabular" data-part="amount"></span></p>
-        <button type="button" class="ob-link" data-part="act" hidden></button>
+        <button type="button" class="ob-link" data-part="act" data-hover="Gets the speech model again" hidden></button>
         <div class="dl-bar" role="progressbar" aria-label="Speech model download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
       </div>
       <footer class="ob-nav">

@@ -1650,7 +1650,7 @@ describe("first dictation", () => {
     await boot();
     expect($("#try-how").textContent).not.toMatch(/Hold|Tap/);
     expect($(".ob-chat").hidden).toBe(true);
-    expect($("#try-model").textContent).toContain("Settings");
+    expect($("#try-model").textContent).toContain("needs a speech model");
     expect(next().disabled).toBe(false);
     backend.dictation_mode = "tap";
     overrides.effective_model_status = () => ({ status: "ready", model: "native" });
@@ -1661,12 +1661,53 @@ describe("first dictation", () => {
     overrides.effective_model_status = () => ({ status: "error", model: "parakeet_int8" });
     events["auth-state-changed"]({ payload: null }); await settle();
     expect($(".ob-chat").hidden).toBe(true);
-    expect($("#try-model").textContent).toContain("Settings");
+    expect($("#try-model").textContent).toContain("needs a speech model");
     overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
     events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
     expect($("#try-model").hidden).toBe(true);
     expect($(".ob-chat").hidden).toBe(false);
     expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("shows the download where the practice waits, and opens by itself when the model is here", async () => {
+    perms = { microphone: true, accessibility: true };
+    overrides.effective_model_status = () => ({ status: "downloading", model: "parakeet_int8", pct: 20 });
+    await bootAt("try");
+    const wait = $("#try-wait");
+    expect(wait.hidden).toBe(false);
+    expect($("#try-model").textContent).toBe("Your speech model is downloading. Practice opens by itself when it is here.");
+    events["model-progress"]({ payload: { model: "parakeet_int8", pct: 60, bytes: 403 * MB, total: 671 * MB } });
+    expect(wait.textContent).toContain("60%");
+    expect($("#try-recover").hidden).toBe(true);
+    overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
+    events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
+    expect(wait.hidden).toBe(true);
+    expect($("#try-practice").hidden).toBe(false);
+    expect(document.activeElement).toBe($("#try-field"));
+  });
+
+  it("offers one button when the model is missing or its download failed", async () => {
+    perms = { microphone: true, accessibility: true };
+    overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: "parakeet_int8" });
+    await bootAt("try");
+    const act = $("#try-wait").querySelector("button")!;
+    expect($("#try-model").textContent).toBe("Dictation needs a speech model on this computer.");
+    expect(act.textContent).toBe("Download 671 MB");
+    expect($("#try-recover").hidden).toBe(true);
+    act.click(); await settle();
+    expect(calls.filter(name => name === "start_effective_model_download")).toHaveLength(1);
+    events["model-download-error"]({ payload: { model: "parakeet_int8", message: "You are offline." } }); await settle();
+    expect($("#try-wait").textContent).toContain("You are offline.");
+    expect(act.textContent).toBe("Try again");
+    expect($("#try-model").textContent).toBe("Dictation needs a speech model on this computer.");
+  });
+
+  it("leaves the choice of another model within reach while it waits", async () => {
+    perms = { microphone: true, accessibility: true };
+    await bootAt("try");
+    expect($("#try-choose").hidden).toBe(false);
+    $("#try-choose").click(); await settle();
+    expect(visibleStep()).toBe("setup");
   });
 
   it("on Done a late ready response cannot supersede a newer failed status", async () => {
@@ -1699,11 +1740,12 @@ describe("first dictation", () => {
     expect($('[data-model="dictation"]').dataset.state).toBe("ready");
     overrides.effective_model_status = () => ({ model: "parakeet_int8_202612", status: "error" });
     await clickNext();
-    expect($("#try-model").textContent).toContain("Settings");
+    expect($("#try-model").textContent).toContain("needs a speech model");
+    expect($("#try-recover").textContent).toBe("Choose a speech model");
     expect($(".ob-chat").hidden).toBe(true);
     events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
     expect($('[data-model="cleanup"]').dataset.state).toBe("downloading");
-    expect($("#try-model").textContent).toContain("Settings");
+    expect($("#try-model").textContent).toContain("needs a speech model");
     await clickNext();
     expect($("#done-how").textContent).toContain("Settings");
   });
@@ -2473,7 +2515,8 @@ describe("setup and downloads", () => {
     expect(next().textContent).toBe("Set up later");
     await clickNext();
     expect($("#try-model").hidden).toBe(false);
-    expect($("#try-model").textContent).toMatch(/back.*retry/i);
+    expect($("#try-wait").textContent).toContain("Another download is running.");
+    expect($("#try-wait").querySelector("button")!.hidden).toBe(false);
     await clickNext();
     expect($("#t-done").textContent).not.toContain("You’re set");
     expect($("#done-how").textContent).toContain("Settings");

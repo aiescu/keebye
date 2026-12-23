@@ -1066,7 +1066,10 @@ function wireTry(): void {
     label,
     ready: () => !phase,
     passes: () => !hasText(),
-    enter: () => { void showSpeechReadiness(true); },
+    enter: () => {
+      void showSpeechReadiness(true);
+      void planModel().then(() => showSpeechReadiness());
+    },
     leave: release,
   };
 }
@@ -1554,7 +1557,13 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
   const permission = blocked === "permissions" || blocked === "insertion";
   const shortcut = blocked === "shortcut";
   const recover = $(page + "-recover");
-  recover.hidden = blocked ? !(permission || shortcut) : !issue && !unavailable && !(model.model === "cloud" && model.status === "error");
+  const cloud = model.model === "cloud" && model.status === "error";
+  // The speech model has its own row, with its own button, if it is the one in use.
+  const item = speechRow();
+  const fetchable = Boolean(item) && !blocked && !issue && !unavailable && !cloud && model.status !== "ready" && model.status !== "checking"
+    && item!.state !== "ready" && (!model.model || item!.model === model.model);
+  const absentHere = !blocked && !issue && !unavailable && model.status === "error";
+  recover.hidden = blocked ? !(permission || shortcut) : !issue && !unavailable && !cloud && !(page === "try" && absentHere && !fetchable);
   recover.dataset.action = permission ? "permissions" : shortcut ? "shortcut" : "setup";
   recover.textContent = permission ? "Review permissions" : shortcut ? (isWindows() ? "Choose a shortcut" : "Review shortcut") : "Choose a speech model";
   const ready = !blocked && !unavailable && model.status === "ready";
@@ -1581,11 +1590,10 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
       // insertion should play the success cue when the editor returns.
       showPracticeResult(false);
     }
-    const retry = model.status === "error" && !blocked && !issue && !unavailable && model.model !== "cloud" && downloads.some(item =>
-      item.id === "dictation" && item.state === "error" && (!model.model || item.model === model.model));
+    $("try-wait").hidden = $("try-choose").hidden = !fetchable;
     $("try-model").hidden = ready;
-    $("try-model").textContent = ready ? "" : retry
-      ? "Go back to retry the speech download, or finish later in Settings → Speech." : help;
+    $("try-model").textContent = ready ? "" : busy ? "Your speech model is downloading. Practice opens by itself when it is here."
+      : absentHere && !cloud ? "Dictation needs a speech model on this computer." : help;
     const how = tap ? `Tap ${key}, speak, then tap it again.` : `Hold ${key}, speak, then let go.`;
     const context = isCanary(engine) && settings?.stt_engine === engine && settings.translate_to_english && canTranslate(settings)
       ? " Canary writes in English." : engine === "native" ? " Use your Mac’s speech language."
@@ -1821,14 +1829,14 @@ async function fetchModel(): Promise<void> {
     }
   }
   wanted(true);
-  await planModel();
+  await planModel(true);
 }
 
 /** Put the speech model where every step shows it. It starts by itself only
  * after the user agreed. */
-async function planModel(): Promise<void> {
+async function planModel(anew = false): Promise<void> {
   const held = speechRow()?.state;
-  if (held === "waiting" || held === "downloading") return;
+  if (held && (!anew || held === "waiting" || held === "downloading")) return;
   const status = await quiet<ModelStatus>("effective_model_status", {});
   const engine = engineOf(status);
   if (!absent(engine, status)) return;
@@ -1868,6 +1876,7 @@ function renderModel(entered = false): void {
 }
 
 function wireModel(): void {
+  $("try-choose").addEventListener("click", () => go(STEPS.indexOf("setup")));
   document.querySelectorAll<HTMLElement>('[data-model-view] [data-part="act"]').forEach(button => button.addEventListener("click", () => {
     const item = speechRow();
     if (!item) return;

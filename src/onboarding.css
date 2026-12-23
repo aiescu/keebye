@@ -348,9 +348,14 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   width: min(var(--content), calc(100% - var(--gutter) * 2)); margin: 0 auto; padding-top: 10px;
   color: var(--muted); font-size: 13px;
 }
-.ob-model p { display: flex; justify-content: space-between; gap: 14px; margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .ob-model .dl-bar { grid-column: 1 / -1; height: 3px; margin: 8px 0 0; }
-.ob-model[data-state="error"] [data-part="text"] { color: var(--error); }
+.ob-model p, .ob-wait p { display: flex; justify-content: space-between; gap: 14px; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.ob-wait { max-width: 440px; margin: 18px auto 0; padding: 18px 20px; font-size: 14px; }
+.ob-wait .dl-bar { margin: 12px 0 2px; }
+.ob-wait button { margin-top: 14px; }
+.ob-wait [data-part="amount"] { color: var(--muted); white-space: nowrap; }
+#try-choose { margin-top: 14px; }
+[data-model-view][data-state="error"] [data-part="text"] { color: var(--error); }
 .ob-nav {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px;
   width: min(var(--content), calc(100% - var(--gutter) * 2));
