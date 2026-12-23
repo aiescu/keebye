@@ -127,10 +127,10 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
     if (!picked("agent")) pick("agent", usual(offer()).agent);
   }
 
-  function fillDoers(): void {
+  function fillDoers(wanted: string = doer.value || readLast().agent): void {
     const one = member();
     if (!one) return;
-    const able = doers(one, offer().agents), value = able.find(name => name === (doer.value || readLast().agent)) ?? able[0];
+    const able = doers(one, offer().agents), value = able.find(name => name === wanted) ?? able[0];
     doer.replaceChildren(...able.map(name => new Option(AGENTS[name], name)));
     doer.value = value ?? "";
   }
@@ -284,7 +284,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
       pick("access", preset ? preset.access === "auto" ? "auto" : "ask" : last.access);
       pick("how", (last.background || room() < 1) && !preset && !crew ? "background" : "terminal");
       pick("task-access", "read");
-      fillDoers();
+      fillDoers(preset?.agent);
       if (preset) fillProjects(offer().projects.find(p => p.detail === preset.folder)?.id ?? null);
       else fillProjects(first.agent === "shell" && !last.folder && !crew ? "" : first.project?.id ?? "");
       if (preset) prompt.value = preset.prompt;

@@ -415,6 +415,37 @@ test("nobody starts without the notes that could not be saved", async () => {
   expect($<HTMLTextAreaElement>("#new-own-note").value).toBe("Short sentences.");
 });
 
+// --- The other agent goes on --------------------------------------------------
+
+const atLimit = async (more: object) => {
+  Object.assign(app.add({ project: "/Users/ada/work/website", projectName: "website", prompt: "Check the import." }), more);
+  await start();
+  app.phase("t1", { state: "waiting", until: null });
+  await settle();
+  await click($(".pane .term-chip"));
+};
+
+test("the other agent takes the work over in the same role, and only reads as before", async () => {
+  app.crew = CREW;
+  await atLimit({ crew: "reader", name: "Second Reader", access: "read" });
+  await click(button($(".plan-panel"), "Continue with Codex"));
+  expect($<HTMLInputElement>("#new-form input[name=agent]:checked").value).toBe("reader");
+  expect($<HTMLSelectElement>("#new-doer").value).toBe("codex");
+  expect($("#new-reads").textContent).toContain("Only reads.");
+  expect($<HTMLSelectElement>("#new-project").value).toBe("p2");
+  expect($<HTMLTextAreaElement>("#new-prompt").value).toMatch(/^Check the import\.\n\nAnother agent worked on this/);
+  expect($("#new-submit").textContent).toBe("Start Second Reader");
+  await click("#new-submit");
+  expect(calls("terminals_open").map(({ request }) => request)).toMatchObject([{ agent: "codex", crew: "reader", access: "read", project: "p2" }]);
+});
+
+test("nobody is offered an agent that the member of the crew cannot work with", async () => {
+  app.crew = CREW;
+  await atLimit({ crew: "designer", name: "Designer" });
+  expect($(".plan-panel").textContent).toContain("Continue now");
+  expect(button($(".plan-panel"), "Continue with Codex")).toBeUndefined();
+});
+
 // --- How long it may go on --------------------------------------------------
 
 const until = (within: string) => $<HTMLInputElement>(within + " .plan-until input[role=switch]");

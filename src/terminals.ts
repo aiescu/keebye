@@ -519,20 +519,22 @@ function togglePlan(pane: Pane): void {
     if (same) return;
   }
   if (!pane.terminal) return;
-  const other = pane.agent === "claude" ? "codex" : "claude";
+  const other = pane.agent === "claude" ? "codex" : "claude", { crew } = pane.terminal, member = offered().crew.find(one => one.id === crew);
+  // Whoever of the crew is at it goes on in the same role.
+  const able = crew ? !!member && doers(member, offered().agents).includes(other) : installed(offered(), other);
   plan = { pane, panel: openPlanPanel(pane, {
     saved: terminal => pane.update(terminal),
     closed: () => { plan = null; },
     limits: offered().limits,
     notSaved: () => notice("Could not change autonomous mode. Try again."),
-    other: installed(offered(), other) && panes.length < MOST ? other : null,
+    other: able && panes.length < MOST ? other : null,
     handOver: from => {
       const { id, project, access, prompt } = from.terminal!;
       plan?.panel.close();
       // Once the other agent is at it, this one must not go on with the same work at its reset.
       sheet.show({ agent: other, folder: project, access, prompt: handover(prompt) }, () => {
         if (panes.includes(from)) void calls.plan(id, NO_PLAN).then(answer => from.update(answer), error => notice(uiError(error)));
-      });
+      }, member?.id);
     },
   }) };
 }
