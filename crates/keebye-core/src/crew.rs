@@ -97,6 +97,11 @@ pub const CREW: &[Member] = &[
     },
 ];
 
+/// Most characters of the person's own notes for a member.
+pub const MOST_NOTE_CHARS: usize = 2000;
+/// Most characters of a name that the person gives a member.
+pub const MOST_NAME_CHARS: usize = 40;
+
 pub fn member(id: CrewId) -> &'static Member {
     let found = CREW.iter().find(|member| member.id == id);
     found.unwrap_or(&CREW[0])
@@ -111,6 +116,18 @@ impl Member {
         } else {
             wanted
         }
+    }
+
+    /// What the agent gets: the method, and below it the person's own notes.
+    pub fn text(&self, note: &str) -> String {
+        let note = note.trim();
+        if note.is_empty() {
+            return self.instructions.to_owned();
+        }
+        format!(
+            "{}\n## Notes from the user\n\nWhat stands under Never still holds.\n\n{note}\n",
+            self.instructions
+        )
     }
 }
 
@@ -150,6 +167,15 @@ mod tests {
                 assert_eq!(member(id).access(wanted), wanted);
             }
         }
+    }
+
+    #[test]
+    fn the_persons_notes_follow_the_method_and_lift_no_rule() {
+        let reader = member(CrewId::Reader);
+        assert_eq!(reader.text(" \n"), reader.instructions);
+        let text = reader.text(" Look at the login first. ");
+        assert!(text.starts_with(reader.instructions));
+        assert!(text.ends_with("still holds.\n\nLook at the login first.\n"));
     }
 
     /// The words on the shelf promise a kind of work, not a person or a talent.
