@@ -278,6 +278,8 @@ pub fn run() {
             app_state::history_recover_last,
             auth::auth_get_state,
             auth::auth_open_login,
+            auth::account_plan_now,
+            auth::account_plan_refresh,
             auth::auth_open_site,
             auth::auth_logout,
             auth::auth_cancel_login,
