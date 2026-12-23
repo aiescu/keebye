@@ -2195,6 +2195,7 @@ mod tests {
             "● Should I run rm -rf old?",
             "● I found two ways. Let me know which one you prefer and I'll implement it.",
             "● Tell me which one to use and I'll write the migration.",
+            "● Here's the plan:\n\n  1. Refresh early.\n  2. Retry once.\n\n  Let me know what you think.",
             "● Where was the backup stored?\n\n  I could not find it in this project.",
             "● Where was the backup stored?\n\n✻ Brewed for 3s · done 12:08 AM",
             "● Please confirm that I may delete the old table.",
@@ -2233,6 +2234,10 @@ mod tests {
             "● The queue is blocked until the worker drains it, so I raised\n  the count.",
             "● Set the empty field message to: Please provide a valid address.",
             "● Done. Let me know if you want me to change anything else.",
+            "● All tests pass. Let me know\n  how it goes.",
+            "● Step 2 is done.\n\n  Let me know when you want the next step.",
+            "● The fix is in. Let me know whether you'd like anything else.",
+            "● All done, the login works. Let me know what you think.",
             &format!("● Why did it fail? The token had expired.\n{answered}"),
             "● Shall I look? I will.\n\n● 1. I read the log.\n  2. I fixed the login.",
             // The screen does not show that this is a title.

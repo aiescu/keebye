@@ -176,12 +176,7 @@ fn asks(words: &[Word], i: usize) -> bool {
         let next = words.get(i + 1).map_or("", |next| &next.text);
         return word.len() > 1 || !next.starts_with(char::is_lowercase);
     }
-    let here: Vec<&str> = words[i..]
-        .iter()
-        .take(4)
-        .map(|w| w.plain.as_str())
-        .collect();
-    let here = here.join(" ");
+    let here = words_at(words, i);
     let says = |phrases: &[&str]| phrases.iter().any(|phrase| here.starts_with(phrase));
     let before = |skip: &[&str]| {
         let mut earlier = words[..i].iter().rev().map(|w| w.plain.as_str());
@@ -189,7 +184,7 @@ fn asks(words: &[Word], i: usize) -> bool {
             .find(|word| !skip.contains(word))
             .unwrap_or_default()
     };
-    if says(REQUESTS) {
+    if says(REQUESTS) && !signs_off(words, i) {
         // "Set the label to: Please select a file" repeats what a screen says.
         return !word.starts_with(['L', 'P', 'T', 'W'])
             || !matches!(
@@ -206,6 +201,84 @@ fn asks(words: &[Word], i: usize) -> bool {
             // "If you agree, reply with yes"
             || word == "reply" && words[i - 1].text.ends_with(','))
 }
+
+/// The next words, as many as the longest phrase below has.
+fn words_at(words: &[Word], i: usize) -> String {
+    let next = words[i..].iter().take(9).map(|word| word.plain.as_str());
+    next.collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the sentence at `i` ends a finished report. A prompt to repeat must
+/// not wait for an answer to it.
+fn signs_off(words: &[Word], i: usize) -> bool {
+    let here = words_at(words, i);
+    let Some(what) = here.strip_prefix("let me know ") else {
+        return false;
+    };
+    let opinion = ["what you think", "your thoughts"]
+        .iter()
+        .find_map(|start| what.strip_prefix(start));
+    let goes_on = |more: &str| {
+        [" and i'll ", " and i can ", " so i can ", " before i "]
+            .iter()
+            .any(|start| more.starts_with(start))
+    };
+    SIGN_OFFS.iter().any(|start| what.starts_with(start))
+        || opinion.is_some_and(|more| !goes_on(more) && !offers(words))
+}
+
+/// Whether the message offers a plan or a choice. Only what is sure counts.
+fn offers(words: &[Word]) -> bool {
+    let empty = |word: Option<&Word>| word.is_none_or(|word| word.plain.is_empty());
+    (0..words.len()).any(|i| {
+        let title = matches!(words[i].plain.as_str(), "plan" | "options")
+            && empty(words[..i].last())
+            && empty(words.get(i + 1));
+        let here = words_at(words, i) + " ";
+        title || OFFERS.iter().any(|offer| here.starts_with(offer))
+    })
+}
+
+/// After "let me know".
+const SIGN_OFFS: &[&str] = &[
+    "how it goes",
+    "how it went",
+    "how it looks",
+    "how it works for you",
+    "how that goes",
+    "how that looks",
+    "how that works for you",
+    "when you want the next",
+    "when you'd like the next",
+    "when you're ready for the next",
+    "when you are ready for the next",
+    "when you want to continue",
+    "whether you'd like anything",
+    "whether you want anything",
+    "whether you need anything",
+];
+
+const OFFERS: &[&str] = &[
+    "i suggest ",
+    "i'd suggest ",
+    "i recommend ",
+    "i'd recommend ",
+    "i propose ",
+    "i'd propose ",
+    "i would ",
+    "my plan ",
+    "here's the plan ",
+    "here is the plan ",
+    "the plan is ",
+    "of the plan ",
+    "about the plan ",
+    "i see two ways ",
+    "i see two options ",
+    "i found two ways ",
+    "there are two ways ",
+    "option 1 ",
+    "option a ",
+];
 
 const REQUESTS: &[&str] = &[
     "please confirm",
@@ -381,6 +454,43 @@ mod tests {
             "The hint below the field now reads: Let me know what you are looking for.",
         ] {
             assert!(!asks_for_input(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_report_can_sign_off_in_many_ways() {
+        for text in [
+            "All tests pass. Let me know how it goes.",
+            "Deployed to staging. Let me know how it looks on your phone!",
+            "Fixed. Let me know how that works for you.",
+            "Step 2 is done. Let me know when you want the next step.",
+            "Step 2 is done. Let me know when you're ready for the next one.",
+            "The fix is in. Let me know whether you'd like anything else.",
+            "The fix is in. Please let me know whether you need anything else changed.",
+            "All done, the login works. Let me know what you think.",
+            "**Done.** Let me know what you think 🙂",
+            "I added the --dry-run option.\n\n- The old names still work.\n- A test covers both.\n\nLet me know what you think of the new colors.",
+            "The plan page now shows both prices. Let me know your thoughts.",
+        ] {
+            assert!(!asks_for_input(text), "{text}");
+        }
+        for text in [
+            // The answer offers a plan or a choice.
+            "Here's the plan:\n\n1. Refresh early.\n2. Retry once.\n\nLet me know what you think.",
+            "## Plan\n\n1. Refresh early.\n2. Retry once.\n\nLet me know what you think.",
+            "I see two ways: refresh early, or retry once. Let me know what you think.",
+            "I'd suggest to drop the old table. Let me know what you think.",
+            "I recommend option B. Let me know your thoughts.",
+            "The old table is still there. Let me know what you think and I'll go on.",
+            "The old table is still there. Let me know what you think before I drop it.",
+            // More than a sign-off.
+            "The limit is set in three places. Let me know how it should behave.",
+            "The staging key is missing. Let me know when you have added it.",
+            "Let me know when you want me to run the migration.",
+            "Please let me know whether the old helper can go.",
+            "Which table should go? Let me know what you think.",
+        ] {
+            assert!(asks_for_input(text), "{text}");
         }
     }
 }
