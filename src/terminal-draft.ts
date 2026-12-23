@@ -7,7 +7,7 @@ import { calls } from "./terminal-calls";
 import { hover, make, popover, textButton, write } from "./terminal-dom";
 import { isWindows } from "./platform";
 import type { Pane } from "./terminal-pane";
-import { AGENTS, draftWords, placeName, unsettled, type Draft, type Terminal } from "./terminal-state";
+import { draftWords, unsettled, whoWorks, type Draft, type Terminal } from "./terminal-state";
 import { uiError } from "./ui-error";
 
 export interface DraftPanel { root: HTMLElement; draft: number; update(): void; close(): void }
@@ -24,7 +24,7 @@ export interface DraftOwner {
 export function openDraftPanel(pane: Pane, draft: Draft, owner: DraftOwner): DraftPanel {
   const panel = make("div", "term-popover plan-panel draft-panel");
   panel.setAttribute("role", "dialog");
-  const title = make("h2"), where = make("p", "plan-where", `${AGENTS[pane.agent]} in ${placeName(pane.terminal!)}`);
+  const title = make("h2"), where = make("p", "plan-where", whoWorks(pane.terminal!));
   const words = make("p", "draft-words"), text = make("textarea"), status = make("p", "plan-status");
   title.id = "draft-title";
   words.id = "draft-words";

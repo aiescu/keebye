@@ -178,6 +178,21 @@ test("Send to several shows one of the crew by its figure and name, and says whe
   expect($("#send-result").textContent).toBe("On its way to 1 agent. Second Reader in keebye was skipped: it has half-typed text.");
 });
 
+test("the panels of a terminal say who works there and with which program", async () => {
+  Object.assign(app.add(), { crew: "reader", name: "Second Reader", draft: { id: 3, state: "unsent", text: "Read the guide." } });
+  app.add();
+  await start();
+  const [reader, claude] = [...document.querySelectorAll<HTMLElement>(".pane")];
+  const plan = (pane: HTMLElement) => pane.querySelector<HTMLElement>('[aria-label^="Autonomous mode"]')!;
+  await click(plan(reader));
+  expect($(".plan-where").textContent).toBe("Second Reader in keebye, with Claude Code");
+  await click(plan(claude));
+  expect($(".plan-where").textContent).toBe("Claude Code in keebye");
+  await press("Escape");
+  await click(reader.querySelector<HTMLElement>(".pane-draft")!);
+  expect($(".draft-panel .plan-where").textContent).toBe("Second Reader in keebye, with Claude Code");
+});
+
 test("in the empty room, where its job is written below it, a figure's hover text says something new", async () => {
   app.crew = CREW;
   app.agents.claude = false;

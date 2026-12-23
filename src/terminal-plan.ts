@@ -5,7 +5,7 @@ import { limitWords, OWN_ROUNDS } from "./room-state";
 import { calls } from "./terminal-calls";
 import { hover, make, popover, textButton, write } from "./terminal-dom";
 import type { Pane } from "./terminal-pane";
-import { AGENTS, clock, logWords, placeName, planned, planWords, stopWords, type Agent, type Limits, type Plan, type Terminal } from "./terminal-state";
+import { AGENTS, clock, logWords, planned, planWords, stopWords, whoWorks, type Agent, type Limits, type Plan, type Terminal } from "./terminal-state";
 import { uiError } from "./ui-error";
 
 /** What the app tells an agent after its limit has reset (autonomy.rs). "Continue now" sends the same, and the app knows it by these words. */
@@ -196,7 +196,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
   const title = make("h2", "", "Autonomous mode");
   title.id = "plan-title";
   panel.setAttribute("aria-labelledby", title.id);
-  const where = make("p", "plan-where", `${AGENTS[pane.agent]} in ${placeName(pane.terminal!)}`);
+  const where = make("p", "plan-where", whoWorks(pane.terminal!));
   const now = make("div", "plan-now"), nowText = make("p"), go = textButton("Continue now", "pill-button");
   now.append(nowText, go);
   if (owner.other) {

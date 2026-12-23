@@ -67,6 +67,10 @@ export const AGENTS: Record<Agent, string> = { claude: "Claude Code", codex: "Co
 /** Who works there, as the person calls it: the member of the crew, or else the program. */
 export const workerName = ({ name, agent }: Pick<Terminal, "name" | "agent">): string => name || AGENTS[agent];
 
+/** "Claude Code in keebye", or "Second Reader in keebye, with Claude Code", for a panel with the details. */
+export const whoWorks = (terminal: Terminal): string =>
+  `${workerName(terminal)} in ${placeName(terminal)}` + (terminal.name ? `, with ${AGENTS[terminal.agent]}` : "");
+
 export type Status = "unknown" | "resting" | "working" | "finished" | "needs" | "waiting" | "stopped" | "ended";
 
 /** Autonomous mode has ended because something went wrong, and a click on the chip says what. */
