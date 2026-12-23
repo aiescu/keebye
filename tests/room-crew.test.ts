@@ -127,6 +127,17 @@ test("with the keyboard at one of the crew, the line in the bar says its name, n
   expect(says()).toBe("Hold Right Command to talk to Codex");
 });
 
+test("the question before it ends and the word after it name the member of the crew", async () => {
+  Object.assign(app.add(), { crew: "reader", name: "Second Reader" });
+  await start();
+  await click($(".pane [aria-label='Close terminal']"));
+  expect($(".pane-ask p").textContent).toBe("End Second Reader in keebye?");
+  await click(button($(".pane-ask"), "Keep it"));
+  app.exit("t1", 1);
+  await settle();
+  expect($(".pane-ended p").textContent).toBe("Second Reader has ended with code 1.");
+});
+
 test("in the empty room, where its job is written below it, a figure's hover text says something new", async () => {
   app.crew = CREW;
   app.agents.claude = false;

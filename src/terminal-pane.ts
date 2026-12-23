@@ -8,7 +8,7 @@ import { figure, setFigure, type FigureId, type FigureState } from "./figures";
 import { limitWords } from "./room-state";
 import { openDraftPanel, type DraftPanel } from "./terminal-draft";
 import { describe, hover, iconButton, keys, make, textButton, write } from "./terminal-dom";
-import { AGENTS, draftWords, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, unsettled, type Agent, type Draft, type Status, type Terminal } from "./terminal-state";
+import { AGENTS, draftWords, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, unsettled, workerName, type Agent, type Draft, type Status, type Terminal } from "./terminal-state";
 import { inTurn, OutputOrder, TerminalView } from "./terminal-view";
 import type { Place } from "./terminal-layout";
 
@@ -252,7 +252,7 @@ export class Pane {
     const box = this.asking = make("div", "pane-ask");
     box.setAttribute("role", "alertdialog");
     const question = !running ? "Remove this terminal?" : this.agent === "shell" ? "End this shell and everything that runs in it?"
-      : `End ${AGENTS[this.agent]} in ${placeName(this.terminal!)}?` + (this.status === "working" ? " It is still working." : "");
+      : `End ${workerName(this.terminal!)} in ${placeName(this.terminal!)}?` + (this.status === "working" ? " It is still working." : "");
     const text = make("p", "", question + (this.draft ? " The prompt that was not sent goes with it." : ""));
     text.id = "ask-" + this.terminal!.id;
     box.setAttribute("aria-labelledby", text.id);
@@ -279,7 +279,7 @@ export class Pane {
     hover(again, "Start the same program in the same folder");
     again.onclick = () => this.owner.restart(this);
     remove.onclick = () => this.askToClose();
-    bar.append(make("p", "", AGENTS[this.agent] + " has ended" + (code ? ` with code ${code}.` : ".")), again, remove);
+    bar.append(make("p", "", workerName(this.terminal!) + " has ended" + (code ? ` with code ${code}.` : ".")), again, remove);
     this.root.append(bar);
   }
 
