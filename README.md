@@ -76,7 +76,7 @@ With the Factory preset, hold **Right Option** then **Right Command** on Mac, or
 - **Give a coding agent instructions.** Dictate directly into its terminal, start an approved task with Claude Code or Codex, or [answer an agent’s questions by voice](docs/ask-by-voice.md).
 - **Translate into English.** Choose the language you speak in Canary. Switch between a translation and a transcript from the menu bar or Windows tray.
 - **Your vocabulary.** In Home or History, choose **Correct** on a recent dictation. Preview every match, copy the corrected text once or save the spelling to Dictionary. The original entry stays intact.
-- **A choice of local models.** In **Settings → Speech**, choose between two Parakeet builds on Free or two Canary builds on Pro. The December 2026 versions install separately. You can switch back at any time. [Compare recognition on English, Romanian and technical speech](docs/dictation-quality.md).
+- **A choice of local models.** In **Settings → Speech**, choose between three Parakeet builds on Free, or two Canary builds as well on Pro. The December 2026 versions install separately. You can switch back at any time. [Compare recognition on English, Romanian and technical speech](docs/dictation-quality.md).
 - **Keep an encrypted local history.** Review up to 30 days of dictation text. You can turn off saving in Settings.
 
 See the [terminal and agent compatibility notes](docs/compatibility.md) for platform differences.

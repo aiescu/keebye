@@ -14,6 +14,7 @@ Include the Keebye version, your OS version, and the steps to reproduce.
 
 - Audio or dictated text leaving the computer when it should not.
 - Another local process or a web page reaching Keebye's local agent routes.
-- Text typed into a field Keebye should refuse (password fields on a Mac).
+- Text typed into a field Keebye should refuse, such as a password field on a
+  Mac or on Windows.
 - Reading the encrypted history or the stored session without the user's OS account.
 - Problems in release signing or the update feed.
