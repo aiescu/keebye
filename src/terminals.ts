@@ -20,6 +20,7 @@ import { preventHeldActivation } from "./activation";
 import { afterPress, released } from "./press";
 import { wireHover } from "./hover";
 import { wireThemeChange } from "./motion";
+import { wireVoiceLine } from "./voice-line";
 
 const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* Asked again next time. */ } };
@@ -28,6 +29,8 @@ const recall = (key: string) => { try { return localStorage.getItem(key); } catc
 const panes: Pane[] = [];
 /** The pane that has, or last had, the keyboard. */
 let current: Pane | null = null;
+/** The pane whose terminal has the keyboard now. Dictated words go there. */
+let typing: Pane | null = null;
 /** How many panes the person wants to see at once. 0 means all. */
 let shown = 0;
 let before = 0;
@@ -52,7 +55,11 @@ const tellFocus = inTurn<string | null>(id => calls.focus(id), (_, last) => last
 
 const owner: PaneOwner = {
   entered(pane) { if (current !== pane) { current = pane; layout(); } },
-  keyboard(pane, on) { tellFocus(on ? pane.terminal?.id ?? null : null); },
+  keyboard(pane, on) {
+    typing = on ? pane : null;
+    voice.refresh();
+    tellFocus(on ? pane.terminal?.id ?? null : null);
+  },
   enlarge: pane => enlarge(pane),
   openPlan: pane => togglePlan(pane),
   openMenu: (pane, anchor) => openMenu(pane, anchor),
@@ -232,6 +239,7 @@ function drawBar(): void {
   const held = document.activeElement === button;
   button.hidden = !waiting.length;
   write(button, waiting.length === 1 ? "1 needs you" : waiting.length + " need you");
+  voice.refresh();
   el("send-open").hidden = panes.filter(pane => pane.agent !== "shell").length < 2;
   const full = panes.length >= MOST;
   el<HTMLButtonElement>("new-open").disabled = full;
@@ -272,10 +280,12 @@ function drawEmpty(): void {
   write(more, agents.blocked ? "Check again" : none ? "Open a shell" : "Choose agent and project");
 }
 
+const openKeebye = () => void emit("open-settings").catch(() => notice("Open Keebye from the menu bar or tray."));
+
 async function emptyStart(): Promise<void> {
   const { agents } = offered();
   if (agents.blocked === NEEDS_PRO) return calls.plans().catch(error => notice(`Could not open Pro: ${uiError(error)}`));
-  if (agents.blocked) return void emit("open-settings").catch(() => notice("Open Keebye from the menu bar or tray."));
+  if (agents.blocked) return openKeebye();
   if (!agents.claude && !agents.codex) return loadOffer();
   const { agent, project } = usual(offered());
   const picked = agent === "shell" || project ? project : await calls.chooseProject().catch(error => { notice(uiError(error)); return null; });
@@ -590,6 +600,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => requ
 
 const sheet = wireNewSheet(offered, () => MOST - panes.length, open);
 const sender = wireSendSheet(() => panes, text => notice(text, true));
+const voice = wireVoiceLine(el("voice-line"), () => typing && panes.includes(typing) && typing.terminal?.running ? AGENTS[typing.agent] : null, openKeebye);
 const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));
 el("new-open").onclick = () => { sheet.show(); void loadOffer(); };
 el("new-open").addEventListener("keydown", preventHeldActivation);

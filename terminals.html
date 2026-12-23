@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="stylesheet" href="/src/terminals.css" />
+    <link rel="stylesheet" href="/src/voice-line.css" />
     <title>Keebye Terminals</title>
     <script type="module" src="/src/terminals.ts" defer></script>
   </head>
@@ -15,6 +16,7 @@
           <h1 data-tauri-drag-region>Terminals</h1>
           <p id="term-summary" class="term-summary" data-tauri-drag-region></p>
           <button type="button" id="term-needs" class="term-needs" data-hover="Go to the terminal that waits for your answer" hidden></button>
+          <div id="voice-line" class="voice-line"></div>
           <div id="term-layout" class="term-layout" role="radiogroup" aria-label="Terminals on screen" hidden></div>
           <button type="button" id="send-open" class="term-action" aria-label="Send to several" aria-haspopup="dialog" data-hover="Send one prompt to several agents" hidden><span class="glyph g-send-several" aria-hidden="true"></span><span class="term-action-text">Send to several</span></button>
           <button type="button" id="new-open" class="term-action primary" aria-label="New terminal" aria-haspopup="dialog" data-hover="Open Claude Code, Codex or a shell"><span class="glyph g-add" aria-hidden="true"></span><span class="term-action-text">New terminal</span></button>

@@ -839,3 +839,37 @@ test("a plan that cannot be saved while its panel closes is told", async () => {
   expect($("#term-notice").hidden).toBe(false);
   expect($("#term-notice-text").textContent).toBe("Could not change autonomous mode. Try again.");
 });
+
+// --- The line that says whether one can talk ----------------------------------------------
+
+test("the line in the bar names the terminal that has the keyboard, and leads to Keebye when dictation cannot start", async () => {
+  let availability = { available: true, reason: "ready" };
+  const answers: Record<string, () => unknown> = {
+    dictation_availability: () => availability, effective_model_status: () => ({ status: "ready" }), pipeline_snapshot: () => ({ state: "idle" }),
+    hotkey_status: () => ({ requested: "Fn", armed: "Fn" }), get_settings: () => ({ hotkey: "Fn", custom_hotkey: null, dictation_mode: "hold", agents_can_ask: false }),
+  };
+  const invoke = bridge.invoke;
+  bridge.invoke = (command: string, args: unknown) => answers[command]?.() ?? invoke(command, args);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  app.add({ agent: "claude" });
+  app.add({ agent: "shell" });
+  await start();
+  const says = () => $("#voice-line").getAttribute("aria-label");
+  await cmd("1");
+  expect(says()).toBe("Hold Fn to talk to Claude Code");
+  await cmd("2");
+  expect(says()).toBe("Hold Fn to talk to the shell");
+  // Its program has ended, so nothing would arrive there.
+  app.terminals[1].running = false;
+  bridge.listeners.get("terminals-changed")!({ payload: null });
+  await settle(50);
+  expect(says()).toBe("Hold Fn to talk");
+  $("#new-open").focus();
+  await settle(50);
+  expect(says()).toBe("Hold Fn to talk");
+  availability = { available: false, reason: "signed_out" };
+  bridge.listeners.get("dictation-availability")!({ payload: availability });
+  await settle(50);
+  await click(button($("#voice-line"), "Sign in to dictate. Go to the main window"));
+  expect(bridge.emitted).toEqual(["open-settings"]);
+});
