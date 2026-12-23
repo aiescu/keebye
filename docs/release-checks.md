@@ -61,7 +61,7 @@ Do not open the upgraded data with 0.2.0 again. To go back in a test, delete the
 
 Version 0.2.0 looks at the update feed each time it starts, installs what it finds without asking and restarts. It also runs on macOS 11 to 13.3, where newer versions do not open. The feed cannot tell these Macs apart. So decide before you change `latest.json` what these Macs should get, and write the decision down with the release. One way is to give newer versions a feed of their own and leave the old one as it is.
 
-1. Publish the notes first. They and the text in `latest.json` say which systems the release needs. For example: "Needs a Mac with Apple silicon and macOS 13.4 or later, or 64-bit Windows 10 or 11. On an older macOS, stay on 0.2.0."
+1. Publish the notes first ([those for 0.3.0](release-notes-0.3.0.md)). They and the text in `latest.json` say which systems the release needs. For example: "Needs a Mac with Apple silicon and macOS 13.4 or later, or 64-bit Windows 10 or 11. On an older macOS, stay on 0.2.0."
 2. Publish the files, download each one again and compare the hashes.
 3. Change `latest.json` last, when every line of the table is filled in.
 
