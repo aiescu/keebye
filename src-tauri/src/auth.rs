@@ -1268,7 +1268,7 @@ pub(crate) fn reopen(app: &AppHandle) {
     ) {
         windows::LOGIN => show_login(app),
         windows::ONBOARDING => windows::show_onboarding_deferred(app),
-        _ => windows::show_settings_deferred(app),
+        _ => windows::show_again_deferred(app),
     }
 }
 
