@@ -17,7 +17,10 @@ use axum::Router;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 
-use keebye_lib::model_fetch::{download_model, ModelFile, ModelManifest};
+use keebye_core::session::download_failed;
+use keebye_lib::model_fetch::{
+    download_model, manifest_present, verify_installed_files, ModelFile, ModelManifest,
+};
 
 /// Deterministic 1 MiB blob (LCG-generated so tests are reproducible).
 fn make_blob() -> Vec<u8> {
@@ -367,5 +370,165 @@ async fn stalled_body_keeps_partial_then_resumes_with_range() {
     assert_eq!(std::fs::read(dir.join("blob.bin")).unwrap(), *blob);
     assert!(!dir.join("blob.bin.partial").exists());
     server.abort();
+    cleanup(&dir);
+}
+
+/// What the server does with the next request. Then it works again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    None,
+    /// The connection ends in the middle of the file.
+    Cut,
+    /// The file ends early, and the server believes that this is all of it.
+    Short,
+    /// One bit of the file is wrong.
+    Damaged,
+    /// The server has more to give than the model.
+    TooLong,
+    /// No file, only an error page.
+    Unavailable,
+    /// The whole file, whatever part was asked for.
+    NoRanges,
+}
+
+async fn faulty_server(
+    blob: Arc<Vec<u8>>,
+) -> (
+    SocketAddr,
+    Arc<Mutex<Fault>>,
+    Arc<Mutex<Vec<Option<String>>>>,
+) {
+    let fault = Arc::new(Mutex::new(Fault::None));
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let state = AppState {
+        blob,
+        records: records.clone(),
+    };
+    let next = fault.clone();
+    let answer = move |State(state): State<AppState>, headers: HeaderMap| async move {
+        let fault = std::mem::replace(&mut *next.lock().unwrap(), Fault::None);
+        if fault == Fault::None {
+            return serve_blob(State(state), headers).await;
+        }
+        let range = headers.get(header::RANGE);
+        let range = range.map(|value| value.to_str().unwrap().to_string());
+        state.records.lock().unwrap().push(range);
+        let mut body = (*state.blob).clone();
+        let half = body.len() / 2;
+        match fault {
+            Fault::Cut => {
+                body.truncate(half);
+                let broken = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+                let pieces = futures_util::stream::iter([Ok(body), Err(broken)]);
+                return Response::builder()
+                    .header(header::CONTENT_LENGTH, state.blob.len())
+                    .body(Body::from_stream(pieces))
+                    .unwrap();
+            }
+            Fault::Short => body.truncate(half),
+            Fault::Damaged => body[half] ^= 1,
+            Fault::TooLong => body.push(0),
+            Fault::Unavailable => {
+                return Response::builder()
+                    .status(StatusCode::SERVICE_UNAVAILABLE)
+                    .body(Body::from("<html>"))
+                    .unwrap();
+            }
+            Fault::NoRanges | Fault::None => {}
+        }
+        Response::new(Body::from(body))
+    };
+    let app = Router::new().route("/blob", get(answer)).with_state(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (addr, fault, records)
+}
+
+fn one_file(addr: SocketAddr, blob: &[u8]) -> ModelManifest {
+    ModelManifest {
+        name: "test".into(),
+        files: vec![ModelFile {
+            url: format!("http://{addr}/blob"),
+            sha256: sha256_hex(blob),
+            size: blob.len() as u64,
+            rel_path: "blob.bin".into(),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn a_bad_answer_is_named_never_usable_and_repaired_by_trying_again() {
+    let blob = Arc::new(make_blob());
+    let (addr, fault, _) = faulty_server(blob.clone()).await;
+    let model = one_file(addr, &blob);
+    for (bad, cause, goes_on) in [
+        (Fault::Cut, "internet connection", true),
+        (Fault::Short, "internet connection", true),
+        (Fault::Damaged, "damaged", false),
+        (Fault::TooLong, "damaged", false),
+        (Fault::Unavailable, "a few minutes", false),
+    ] {
+        let dir = unique_dir();
+        *fault.lock().unwrap() = bad;
+        let error = download_model(&model, &dir, |_, _, _| {})
+            .await
+            .expect_err("a bad answer is no model");
+        let told = download_failed(&error);
+        assert!(told.contains(cause), "{bad:?}: {told} ({error:#})");
+        assert!(!manifest_present(&dir, &model), "{bad:?}");
+        assert!(!verify_installed_files(&dir, &model).unwrap(), "{bad:?}");
+        // Only the beginning of the right file is worth keeping.
+        let partial = std::fs::read(dir.join("blob.bin.partial")).ok();
+        let begun = partial.is_some_and(|part| part.len() < blob.len() && blob.starts_with(&part));
+        assert_eq!(begun, goes_on, "{bad:?}");
+
+        download_model(&model, &dir, |_, _, _| {})
+            .await
+            .unwrap_or_else(|error| panic!("{bad:?}: {error:#}"));
+        assert!(verify_installed_files(&dir, &model).unwrap(), "{bad:?}");
+        cleanup(&dir);
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_ignores_ranges_starts_over_without_mixing_the_parts() {
+    let blob = Arc::new(make_blob());
+    let (addr, fault, records) = faulty_server(blob.clone()).await;
+    let model = one_file(addr, &blob);
+    let dir = unique_dir();
+    std::fs::write(dir.join("blob.bin.partial"), &blob[..1000]).unwrap();
+    *fault.lock().unwrap() = Fault::NoRanges;
+    download_model(&model, &dir, |_, received, total| {
+        assert!(received <= total)
+    })
+    .await
+    .unwrap();
+    let asked = records.lock().unwrap().clone();
+    assert_eq!(asked, [Some("bytes=1000-".to_string())]);
+    assert_eq!(std::fs::read(dir.join("blob.bin")).unwrap(), *blob);
+    cleanup(&dir);
+}
+
+#[tokio::test]
+async fn a_verified_model_on_disk_needs_no_network() {
+    let blob = make_blob();
+    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = gone.local_addr().unwrap();
+    drop(gone);
+    let model = one_file(addr, &blob);
+    let dir = unique_dir();
+    std::fs::write(dir.join("blob.bin"), &blob).unwrap();
+    let last = Mutex::new(None);
+    let note = |pct, bytes, _| *last.lock().unwrap() = Some((pct, bytes));
+    download_model(&model, &dir, note).await.unwrap();
+    assert_eq!(*last.lock().unwrap(), Some((100, blob.len() as u64)));
+
+    // Without the file the same address is a failed connection.
+    std::fs::remove_file(dir.join("blob.bin")).unwrap();
+    let error = download_model(&model, &dir, |_, _, _| {})
+        .await
+        .unwrap_err();
+    assert!(download_failed(&error).contains("internet connection"));
     cleanup(&dir);
 }

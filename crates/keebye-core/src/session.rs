@@ -113,18 +113,44 @@ pub fn engine_failed(error: &anyhow::Error) -> String {
     format!("Couldn't transcribe: {error}")
 }
 
+/// Why a model was refused although a server answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadDownload {
+    /// The bytes are not the model this version was built for.
+    Damaged,
+    /// The answer was not the file.
+    Unavailable,
+}
+
+impl std::fmt::Display for BadDownload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Damaged => "not the expected model",
+            Self::Unavailable => "the server did not send the file",
+        })
+    }
+}
+
+impl std::error::Error for BadDownload {}
+
 /// What the user is told when a model could not be downloaded. The error
 /// itself names web addresses and files, so it belongs in the log.
 pub fn download_failed(error: &anyhow::Error) -> &'static str {
-    let disk_full = error.chain().any(|cause| {
-        cause
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|io| io.kind() == std::io::ErrorKind::StorageFull)
-    });
-    if disk_full {
-        "Not enough disk space. Free some space and try again."
-    } else {
-        "The download stopped. Check your internet connection and try again."
+    // The network library wraps the system errors of a connection. One that
+    // stands on its own is about a file on this computer.
+    if let Some(file) = error.downcast_ref::<std::io::Error>() {
+        return if file.kind() == std::io::ErrorKind::StorageFull {
+            "Not enough disk space. Free some space and try again."
+        } else {
+            "Keebye could not save the model. Check that your user folder can be written to and try again."
+        };
+    }
+    match error.downcast_ref() {
+        Some(BadDownload::Damaged) => "The model arrived damaged, so Keebye did not keep it.",
+        Some(BadDownload::Unavailable) => {
+            "The server did not send the model. Try again in a few minutes."
+        }
+        None => "The download stopped. Check your internet connection and try again.",
     }
 }
 
@@ -1078,6 +1104,32 @@ mod tests {
             !text.contains("internet") && !text.contains("/models"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_failed_download_names_the_cause_that_is_known() {
+        let told = |error: anyhow::Error| download_failed(&error.context("encoder.onnx"));
+        let read_only = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(told(read_only.into()).contains("could not save"));
+        assert!(told(BadDownload::Damaged.into()).contains("damaged"));
+        assert!(told(BadDownload::Unavailable.into()).contains("few minutes"));
+
+        // A firewall can deny a connection with the same system error, which
+        // then sits inside the error of the network library.
+        #[derive(Debug)]
+        struct Network(std::io::Error);
+        impl std::fmt::Display for Network {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("error sending request")
+            }
+        }
+        impl std::error::Error for Network {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(told(Network(denied).into()).contains("internet connection"));
     }
 
     #[test]
