@@ -1074,6 +1074,8 @@ while (sysread(STDIN, $key, 4096)) {
     $key =~ s/\e\[20[01]~//g;
     if ($key eq "\e\x7f" || $key eq "\x17") { $text =~ s/\s*\S+\s*$//; draw(); next; }
     if ($key eq "\e[A") { $text = "fix the login"; draw(); next; }
+    if ($key =~ /^\e/) { draw(); next; }
+    if ($key =~ /^\x7f+$/) { substr($text, -length($key)) = ""; draw(); next; }
     if ($key eq "\n" || $key eq "\r" && $text =~ s/\\$//) { $text .= " / "; draw(); next; }
     $sent = $key =~ s/\r$//;
     $text .= $key;
@@ -1097,7 +1099,11 @@ impl Desk {
     /// The same, and it will answer `next` from then on.
     fn after_work_then(&self, says: &str, next: &str, plan: Plan) -> String {
         let code = format!("export SAYS=\"{says}\" NEXT=\"{next}\"; {PANE}");
-        let id = self.open(Agent::Claude, &code, None).unwrap();
+        self.open_at_work(&code, plan)
+    }
+
+    fn open_at_work(&self, code: &str, plan: Plan) -> String {
+        let id = self.open(Agent::Claude, code, None).unwrap();
         self.live(&id).want_size(pty::size(48, 15));
         self.live(&id).set_plan(plan);
         self.until_text(&id, "drawn0.");
@@ -1113,6 +1119,15 @@ impl Desk {
         let drawn = self.text(id).matches("drawn").count();
         self.live(id).input(keys.into()).unwrap();
         self.until("drawing", id, |desk| {
+            desk.text(id).matches("drawn").count() > drawn
+        });
+    }
+
+    /// Words that Keebye puts in for the person.
+    fn dictate(&self, id: &str, words: &str) {
+        let drawn = self.text(id).matches("drawn").count();
+        self.live(id).insert(words).unwrap();
+        self.until("words", id, |desk| {
             desk.text(id).matches("drawn").count() > drawn
         });
     }
@@ -1167,12 +1182,8 @@ fn a_half_written_answer_is_never_sent_with_a_prompt() {
     let id = desk.after_work(WHICH_ONE, repeating("again"));
     assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
     // Long enough to push the question off the screen.
-    let drawn = desk.text(&id).matches("drawn").count();
     let answer = "Use Postgres because we already run one for the other service, ".repeat(6);
-    desk.live(&id).insert(&answer).unwrap();
-    desk.until("answer", &id, |desk| {
-        desk.text(&id).matches("drawn").count() > drawn
-    });
+    desk.dictate(&id, &answer);
     for later in (40..300).step_by(20) {
         desk.look_at(MIDNIGHT + later, 600);
     }
@@ -1217,6 +1228,173 @@ fn an_answer_taken_back_after_the_work_lets_the_repeat_go_on() {
     desk.look_at(MIDNIGHT + 45, 4);
     desk.key(&id, "\x17");
     assert_eq!(desk.night(&id, MIDNIGHT + 50)[..2], ["Postgres", "again"]);
+}
+
+/// Longer than one row of the imitated agent.
+const LONG_ANSWER: [&str; 4] = [
+    "Use Postgres because we ",
+    "already run one for ",
+    "the other service ",
+    "please",
+];
+
+#[test]
+fn a_long_text_that_was_sent_is_no_draft() {
+    let stopped = "  ⎿  Interrupted · What should Claude do instead?";
+    for (says, next, plan, from) in [
+        (WHICH_ONE, "● Done.", repeating("again"), 60),
+        (stopped, "● Done.", repeating("again"), 60),
+        (stopped, AT_LIMIT, keep_going(), 15 * HOUR),
+    ] {
+        for at_once in [true, false] {
+            let desk = Desk::new();
+            let id = desk.after_work_then(says, next, plan.clone());
+            assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+            if at_once {
+                desk.dictate(&id, &LONG_ANSWER.concat());
+            } else {
+                for part in LONG_ANSWER {
+                    desk.key(&id, part);
+                    desk.look_at(MIDNIGHT + 30, 1);
+                }
+            }
+            desk.live(&id).input("\r".into()).unwrap();
+            desk.until_seen(&id, MIDNIGHT + 40, next);
+            desk.look_at(MIDNIGHT + 60, 20);
+            let sent = desk.night(&id, MIDNIGHT + from);
+            assert!(sent.len() > 1, "{says} {next} {at_once}: {sent:?}");
+        }
+    }
+}
+
+#[test]
+fn a_long_draft_sent_after_the_reset_ends_the_wait() {
+    let desk = Desk::new();
+    let plan = Plan {
+        keep_going: true,
+        ..repeating("again")
+    };
+    let id = desk.after_work_then(AT_LIMIT, "● Done.", plan);
+    for part in LONG_ANSWER {
+        desk.key(&id, part);
+    }
+    assert_eq!(desk.night(&id, MIDNIGHT + 15 * HOUR), Vec::<String>::new());
+    assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+    desk.live(&id).input("\r".into()).unwrap();
+    let evening = MIDNIGHT + 21 * HOUR;
+    desk.until_seen(&id, evening, "● Done.");
+    let sent = desk.night(&id, evening + 60);
+    assert_eq!(sent[..2], [LONG_ANSWER.concat().as_str(), "again"]);
+}
+
+#[test]
+fn nothing_is_added_when_the_start_of_a_long_draft_is_deleted() {
+    for typed in [
+        "fix the login",
+        "fix the login on the settings page and then the logout there",
+    ] {
+        let desk = Desk::new();
+        let id = desk.after_work(AT_LIMIT, keep_going());
+        desk.key(&id, typed);
+        desk.pass_the_reset();
+        assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+        // The keys alone would say that the line is empty after that.
+        desk.dictate(
+            &id,
+            "and please leave the old table alone until I have looked at it myself",
+        );
+        desk.look_at(MIDNIGHT + 21 * HOUR, 1);
+        desk.key(&id, &"\x7f".repeat(typed.len()));
+        assert_eq!(desk.night(&id, MIDNIGHT + 22 * HOUR), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_number_left_in_the_line_is_a_draft() {
+    let desk = Desk::new();
+    let id = desk.after_work(AT_LIMIT, keep_going());
+    desk.key(&id, "3");
+    desk.pass_the_reset();
+    assert_eq!(desk.sent(&id), Vec::<String>::new());
+    assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+}
+
+#[test]
+fn a_suggestion_is_no_draft() {
+    let pane = PANE
+        .replace(
+            "push @rows, \"❯ \" . shift(@in);",
+            "$first = shift(@in); push @rows, \"❯ \" . ($first eq \"\" && $sends > 1 ? $ENV{SUGGESTS} : $first);",
+        )
+        .replace(
+            "(esc to interrupt)\";\n        select(undef, undef, undef, 0.3);",
+            "(esc to interrupt)\\r\\n────────\\r\\n❯ \\r\\n────────\";\n        select(undef, undef, undef, 1);",
+        );
+    assert!(pane.contains("SUGGESTS") && pane.contains("undef, 1)"));
+    let faint = "\x1b[2mrun the tests\x1b[22m";
+    // An arrow beside a suggestion changes nothing. Where no text is faint, only
+    // a line that was free for a while tells whose text it is.
+    for (suggests, key) in [
+        (faint, ""),
+        (faint, "\x1b[C"),
+        (faint, "\x1b[B"),
+        ("run the tests", ""),
+    ] {
+        let desk = Desk::new();
+        let code =
+            format!("export SUGGESTS=\"{suggests}\" SAYS=\"{WHICH_ONE}\" NEXT=\"● Done.\"; {pane}");
+        let id = desk.open_at_work(&code, repeating("again"));
+        desk.key(&id, "Postgres");
+        desk.look_at(MIDNIGHT + 30, 1);
+        desk.live(&id).input("\r".into()).unwrap();
+        desk.until_text(&id, "SENT[Postgres]");
+        desk.look_at(MIDNIGHT + 31, 12);
+        desk.until_seen(&id, MIDNIGHT + 60, "● Done.");
+        if !key.is_empty() {
+            desk.live(&id).input(key.into()).unwrap();
+        }
+        let sent = desk.night(&id, MIDNIGHT + 60);
+        assert!(sent.len() > 1, "{suggests:?} {key:?}: {sent:?}");
+    }
+}
+
+/// An agent that opens a menu over a text that is being written, and shows the
+/// text again when the menu is answered.
+const MENU_OVER_DRAFT: &str = r#"stty raw -echo; exec perl -e '$|=1; $n=0;
+sub line { print "\e[?2004h\e[2J\e[H────\r\n❯ $text\r\n────\r\ndrawn$n."; $n++ }
+line(); sysread(STDIN, $key, 4096); $text = $key; line();
+select(undef, undef, undef, 0.3);
+print "\e[2J\e[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n\r\nEsc to cancel";
+sysread(STDIN, $key, 4096);
+print "\e[2J\e[H✻ Working (esc to interrupt)"; select(undef, undef, undef, 0.3); line();
+while (sysread(STDIN, $key, 4096)) {
+    $key =~ s/\e\[20[01]~//g; $sent = $key =~ s/\r$//; $text .= $key;
+    if ($sent) { print "SENT[$text]"; $text = ""; }
+    line();
+}'"#;
+
+#[test]
+fn a_menu_answered_before_keebye_saw_it_does_not_hide_the_draft() {
+    for looked in [false, true] {
+        let desk = Desk::new();
+        let id = desk.open(Agent::Claude, MENU_OVER_DRAFT, None).unwrap();
+        desk.live(&id).set_plan(repeating("again"));
+        desk.until_text(&id, "drawn0.");
+        desk.look_at(MIDNIGHT, 1);
+        desk.live(&id).input("fix the b".into()).unwrap();
+        desk.until_text(&id, "Esc to cancel");
+        if looked {
+            desk.look_at(MIDNIGHT, 8);
+            assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+        }
+        desk.live(&id).input("\r".into()).unwrap();
+        desk.until_seen(&id, MIDNIGHT + 1, "drawn2.");
+        assert!(!desk.live(&id).say("common"), "{looked}");
+        desk.pass_hours(MIDNIGHT + 20);
+        assert!(!desk.live(&id).say("common"), "{looked}");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!desk.text(&id).contains("SENT["), "{:?}", desk.text(&id));
+    }
 }
 
 #[test]

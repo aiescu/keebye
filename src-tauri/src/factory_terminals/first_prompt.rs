@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use keebye_core::autonomy::Agent;
 
+use super::input_line::{first_row, shows};
+
 /// How long the input line has to stay before the prompt goes in.
 const STAYS: Duration = Duration::from_secs(5);
 /// Without an input line for this long, the person has to do something.
@@ -101,7 +103,7 @@ impl FirstPrompt {
             return Give::PasteAndReturn;
         }
         let open = look.marks_pastes && !look.asks;
-        let line = input_line(agent, look.screen).filter(|_| open);
+        let line = first_row(agent, look.screen).filter(|_| open);
         self.blocked = line.is_none() && still >= NO_LINE && !look.screen.trim().is_empty();
         let (step, give) = match &self.step {
             Step::Waiting(since) => self.wait(look, *since, line),
@@ -162,114 +164,10 @@ impl FirstPrompt {
     }
 }
 
-/// A row that starts like an input line. The chosen option of a menu starts the
-/// same way.
-struct Row<'a> {
-    text: &'a str,
-    /// Agents draw a line above and below their input.
-    line_above: bool,
-    line_below: bool,
-    /// How many rows with text stand below it.
-    below: usize,
-}
-
-/// The last such row on the screen.
-fn pointed(screen: &str) -> Option<Row<'_>> {
-    let lines: Vec<&str> = screen.lines().collect();
-    let (at, text) = lines
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(at, line)| Some((at, after_pointer(line)?)))?;
-    let below = &lines[at + 1..];
-    let has_text = |line: &&&str| !content(line).is_empty() && !is_line(line);
-    Some(Row {
-        text,
-        line_above: at > 0 && is_line(lines[at - 1]),
-        line_below: below.first().is_some_and(|line| is_line(line)),
-        below: below.iter().filter(has_text).count(),
-    })
-}
-
-fn after_pointer(line: &str) -> Option<&str> {
-    let text = content(line).strip_prefix(['>', '❯', '›'])?;
-    (text.is_empty() || text.starts_with(char::is_whitespace)).then(|| text.trim())
-}
-
-/// A row without the sides of a box around it.
-fn content(line: &str) -> &str {
-    line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃'))
-}
-
-fn is_line(line: &str) -> bool {
-    let line = line.trim_start().trim_start_matches(['╭', '╰', '┌', '└']);
-    line.starts_with("──") || line.starts_with("━━")
-}
-
-/// `1. Yes`
-fn is_option(text: &str) -> bool {
-    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
-    rest.len() < text.len() && rest.starts_with(['.', ')'])
-}
-
-/// What the agent's input line shows, if it is there: nothing, or something
-/// that the agent suggests.
-fn input_line(agent: Agent, screen: &str) -> Option<&str> {
-    let row = pointed(screen)?;
-    let lined = row.line_above && row.line_below;
-    // An older Codex draws no lines, only a status below.
-    let codex = agent == Agent::Codex && row.below <= 2;
-    let open = !is_option(row.text) && (row.text.is_empty() || lined || codex);
-    open.then_some(row.text)
-}
-
-/// Whether a prompt can go in now.
-pub(super) fn takes_prompt(agent: Agent, screen: &str) -> bool {
-    input_line(agent, screen).is_some()
-}
-
-/// Whether nothing of the person is in the input line. What an agent suggests
-/// there looks like a text of theirs, so only the known ones count.
-pub(super) fn is_empty(agent: Agent, screen: &str) -> bool {
-    let lined = pointed(screen).is_some_and(|row| row.line_above && row.line_below);
-    input_line(agent, screen).is_some_and(|text| {
-        let suggested =
-            text == "Ask Codex to do anything" || text.starts_with("Try \"") && text.ends_with('"');
-        suggested || lined && text.is_empty()
-    })
-}
-
-/// Whether the input line holds `prompt`. Both agents shorten a long one to
-/// "[Pasted …]".
-fn shows(agent: Agent, screen: &str, prompt: &str) -> bool {
-    let start: String = prompt.chars().take_while(|c| *c != '\n').take(8).collect();
-    pointed(screen).is_some_and(|row| {
-        let input = row.line_above || agent == Agent::Codex && !is_option(row.text);
-        let pasted = row.text.to_lowercase().starts_with("[pasted");
-        input && (pasted || row.text.starts_with(start.trim_end()))
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::input_line::drawn::*;
     use super::*;
-
-    // Pieces of what the agents drew in December 2026.
-    const CODEX: &str = "  >_ OpenAI Codex (v0.179.0)\n\n\
-        ────────────────\n› Ask Codex to do anything\n────────────────\n  ? for shortcuts";
-    const CODEX_OLDER: &str =
-        "  >_ OpenAI Codex (v0.159.3)\n\n› Ask Codex to do anything\n\n\n  ? for shortcuts";
-    const CODEX_UPDATE: &str = "  Update available · 0.159.3 → 0.172.0\n\n\
-        › 1. Update now (runs `npm install -g @openai/codex`)\n  2. Skip\n\
-        \x20 3. Skip until next version\n\n  enter continue · esc skip";
-    const CODEX_HOOKS: &str = "  Hooks need review\n  6 hooks are new or changed.\n\n\
-        › 1. Review hooks\n  2. Trust all and continue\n\
-        \x20 3. Continue without trusting (hooks won't run)\n\n  enter confirm · esc skip";
-    const CLAUDE: &str = "  Claude Code v2.1.356\n\n\
-        ────────────────\n❯ Try \"write a test for <filepath>\"\n────────────────\n\
-        \x20 ⏸ manual mode on · ? for shortcuts · ← 2 agents";
-    const CLAUDE_TRUST: &str = "────────────────\n Trust this folder?\n\n\
-        \x20❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel";
 
     /// Looks at one agent second after second.
     struct Desk {
@@ -321,38 +219,6 @@ mod tests {
                 assert_eq!(self.look(screen), Give::Nothing, "{screen}");
             }
         }
-    }
-
-    #[test]
-    fn the_input_line_of_each_agent_is_told_from_a_menu() {
-        for screen in [CODEX, CODEX_OLDER, "› \n\n  ? for shortcuts"] {
-            assert!(takes_prompt(Agent::Codex, screen), "{screen}");
-        }
-        let boxed = "╭────────╮\n│ > Try something │\n╰────────╯\n  ? for shortcuts";
-        let named = "──── garden ──\n❯\u{a0}\n──────────\n  ⏵⏵ auto mode on";
-        for screen in [CLAUDE, boxed, named, "❯ "] {
-            assert!(takes_prompt(Agent::Claude, screen), "{screen}");
-        }
-        for agent in [Agent::Claude, Agent::Codex] {
-            for screen in [CODEX_UPDATE, CODEX_HOOKS, "", "Loading", "› 2) No"] {
-                assert!(!takes_prompt(agent, screen), "{screen}");
-            }
-        }
-        assert!(!takes_prompt(Agent::Claude, CLAUDE_TRUST));
-        // A sent prompt is no input line.
-        assert!(!takes_prompt(Agent::Claude, "❯ fix it\n\n● Done."));
-    }
-
-    #[test]
-    fn a_line_with_a_text_of_the_person_is_not_empty() {
-        let shows = |text| CLAUDE.replace("Try \"write a test for <filepath>\"", text);
-        assert!(is_empty(Agent::Codex, CODEX) && is_empty(Agent::Codex, CODEX_OLDER));
-        assert!(is_empty(Agent::Claude, CLAUDE) && is_empty(Agent::Claude, &shows("")));
-        // The last one is a draft of two lines.
-        for text in ["fix it", "Try it again", "\n  two"] {
-            assert!(!is_empty(Agent::Claude, &shows(text)), "{text}");
-        }
-        assert!(!is_empty(Agent::Claude, CLAUDE_TRUST));
     }
 
     #[test]

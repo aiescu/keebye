@@ -13,7 +13,8 @@ use keebye_core::task_limit::stays_awake;
 use portable_pty::PtySize;
 
 use super::clock::{Clock, Moment};
-use super::first_prompt::{is_empty, takes_prompt, FirstPrompt, Give, Look};
+use super::first_prompt::{FirstPrompt, Give, Look};
+use super::input_line::{first_row, has_line, line, Line};
 use super::keys::{self, Typing};
 use super::launch::Ready;
 use super::pty::{Pty, Watch, ENDED};
@@ -25,6 +26,8 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 const SETTLED: Duration = Duration::from_secs(6);
 /// How long an agent may take to draw its input line anew after a key.
 const REDRAWN: Duration = Duration::from_secs(2);
+/// An input line that is free this long after the last key stays free.
+const FORGOTTEN: Duration = Duration::from_secs(10);
 /// A working agent prints all the time. After this long without a word it does
 /// not work any more.
 const WORKING: Duration = Duration::from_secs(120);
@@ -224,19 +227,38 @@ impl State {
         }
     }
 
-    /// After some keys only the screen tells whether something is in the input line.
-    /// Returns whether it is too early to say.
-    fn await_line(&mut self, agent: Agent, now: Instant) -> bool {
-        let Some(last_key) = self.typing.unsure() else {
+    fn line(&self, agent: Agent) -> Line {
+        line(agent, &self.screen.text(), &self.screen.bright_text())
+    }
+
+    /// Sees whether something of the person is in the input line. The keys alone
+    /// do not tell: Return may have gone to a menu that had just opened, and
+    /// some keys delete a word or bring one back. Returns whether it is too
+    /// early to say.
+    fn read_line(&mut self, agent: Agent, now: Instant) -> bool {
+        let Some(last_key) = self.typing.last_key() else {
             return false;
         };
         if agent == Agent::Shell {
             // Its screen can show anything, so the keys have to do.
             self.typing.kept();
-        } else if now.duration_since(last_key) < REDRAWN {
-            return true;
-        } else if is_empty(agent, &self.screen.text()) {
-            self.typing.emptied();
+            return false;
+        }
+        let since = now.duration_since(last_key);
+        if since < REDRAWN {
+            return self.typing.unsure();
+        }
+        // An agent that has printed nothing may not have read the keys yet.
+        let drawn = self.typing.unsure() || self.last_output > last_key;
+        match self.line(agent) {
+            Line::Written => self.typing.shown(),
+            Line::Free if drawn => {
+                self.typing.emptied();
+                if since >= FORGOTTEN {
+                    self.typing.forget_keys();
+                }
+            }
+            Line::Free | Line::Unseen => {}
         }
         false
     }
@@ -443,14 +465,17 @@ impl Live {
     pub fn input(&self, keys: String) -> Result<(), &'static str> {
         let mut state = self.state();
         let program = state.program()?.clone();
-        // A key that answers a menu needs no Return. As a draft it would hold
-        // Keebye back for good. An answer in the input line is a draft like any
-        // other: the agent can also ask in plain words.
+        // A key that answers a menu needs no Return, and Return there sends no
+        // draft. An answer in the input line is a draft like any other: the
+        // agent can also ask in plain words. The phase knows of more menus, but
+        // a draft alone is reason enough for it.
         let agent = self.about.agent;
-        let answers = state.phase() == Phase::NeedsYou
-            && !takes_prompt(agent, &state.screen.text())
-            || !state.typing.drafting() && state.asks(agent, &Moment::now());
-        if !answers {
+        let blocked = state.phase() == Phase::NeedsYou && !state.typing.drafting();
+        let answers = !has_line(agent, &state.screen.text())
+            && (blocked || state.asks(agent, &Moment::now()));
+        if answers {
+            state.typing.pressed();
+        } else {
             state.typing.keys(&keys);
         }
         program.write(keys.into_bytes())
@@ -469,10 +494,14 @@ impl Live {
         let mut state = self.state();
         let agent = self.about.agent;
         let now = Moment::now();
-        state.await_line(agent, now.instant);
+        state.read_line(agent, now.instant);
         let open = agent == Agent::Shell
-            || takes_prompt(agent, &state.screen.text()) && !state.asks(agent, &now);
-        if state.unsent.is_some() || state.typing.drafting() {
+            || first_row(agent, &state.screen.text()).is_some() && !state.asks(agent, &now);
+        // Right after a key the screen may show more than the keys tell.
+        let written = agent != Agent::Shell
+            && state.typing.last_key().is_some()
+            && state.line(agent) == Line::Written;
+        if state.unsent.is_some() || state.typing.drafting() || written {
             return false;
         }
         let prompt = keys::prompt(text);
@@ -618,7 +647,7 @@ impl Live {
             return None;
         }
         let before = state.shown();
-        let too_early = state.await_line(self.about.agent, now.instant);
+        let too_early = state.read_line(self.about.agent, now.instant);
         if self.about.agent != Agent::Shell && !paused && !too_early {
             state.observe(now);
         }

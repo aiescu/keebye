@@ -9,7 +9,8 @@ const ESCAPE: char = '\x1b';
 const BACKSPACE: [char; 2] = ['\x7f', '\x08'];
 
 /// Follows the keys of one terminal. Keebye never sends anything while the
-/// person has typed something and not sent it yet.
+/// person has typed something and not sent it yet. What the screen of an agent
+/// shows a moment later has the last word.
 #[derive(Debug, Default)]
 pub(super) struct Typing {
     /// Characters in the line, as far as the keys tell.
@@ -23,9 +24,12 @@ pub(super) struct Typing {
     /// Return may not send this line: it can pick a file after `@`, and after a
     /// backslash it starts a new line.
     picks: bool,
-    /// The last key since one whose effect only the screen shows. After Escape
-    /// an agent may keep the draft, or put the last prompt back.
-    unsure: Option<Instant>,
+    /// Only the screen shows what a key has done. After Escape an agent may
+    /// keep the draft, or put the last prompt back.
+    unsure: bool,
+    /// The last key that can have written something, until the line was free
+    /// for a while. Without one, a text in the line is not the person's.
+    last_key: Option<Instant>,
     /// Return was pressed after that key, so an empty line was sent.
     returned: bool,
     /// Something was sent since the last [`Typing::take_sent`].
@@ -35,24 +39,48 @@ pub(super) struct Typing {
 impl Typing {
     /// A number alone is no draft: it answers a question without Return.
     pub fn drafting(&self) -> bool {
-        self.unsure.is_some() || self.typed > usize::from(self.number)
+        self.unsure || self.typed > usize::from(self.number)
     }
 
-    pub fn unsure(&self) -> Option<Instant> {
+    pub fn unsure(&self) -> bool {
         self.unsure
+    }
+
+    pub fn last_key(&self) -> Option<Instant> {
+        self.last_key
     }
 
     /// The keys tell enough.
     pub fn kept(&mut self) {
-        self.unsure = None;
+        self.unsure = false;
+    }
+
+    /// The screen shows a text in the line.
+    pub fn shown(&mut self) {
+        self.typed = self.typed.max(1);
+        self.number = false;
+        self.mixed = true;
+        self.unsure = false;
+        self.returned = false;
     }
 
     /// The line is empty.
     pub fn emptied(&mut self) {
         *self = Self {
             sent: self.sent || self.returned,
+            last_key: self.last_key,
             ..Self::default()
         };
+    }
+
+    /// It has been empty since long after the last key.
+    pub fn forget_keys(&mut self) {
+        self.last_key = None;
+    }
+
+    /// A key went to a menu, as far as the screen tells.
+    pub fn pressed(&mut self) {
+        self.last_key = Some(Instant::now());
     }
 
     fn returned(&mut self) {
@@ -61,7 +89,7 @@ impl Typing {
     }
 
     fn look(&mut self) {
-        self.unsure = Some(Instant::now());
+        self.unsure = true;
     }
 
     /// The line is most likely gone, but the screen has the last word.
@@ -114,6 +142,7 @@ impl Typing {
     /// `input` is what the page sent for one or more keys. A key that is a
     /// sequence, like an arrow, always comes whole.
     pub fn keys(&mut self, input: &str) {
+        let mut writes = false;
         let mut rest = input;
         while let Some(key) = rest.chars().next() {
             if let Some(after) = rest.strip_prefix(PASTE) {
@@ -124,14 +153,17 @@ impl Typing {
                 rest = after;
             } else if key == ESCAPE {
                 let length = sequence(rest);
-                self.sequence(&rest[1..length]);
+                writes |= self.sequence(&rest[1..length]);
                 rest = &rest[length..];
             } else {
                 self.key(key);
+                writes = true;
                 rest = &rest[key.len_utf8()..];
             }
         }
-        self.unsure = self.unsure.map(|_| Instant::now());
+        if writes || self.unsure {
+            self.pressed();
+        }
     }
 
     fn key(&mut self, key: char) {
@@ -178,8 +210,8 @@ impl Typing {
         }
     }
 
-    /// What follows Escape in one key.
-    fn sequence(&mut self, rest: &str) {
+    /// What follows Escape in one key. Returns whether it can change the line.
+    fn sequence(&mut self, rest: &str) -> bool {
         let last = rest.chars().next_back();
         match rest.chars().next() {
             None => self.look(),
@@ -187,10 +219,10 @@ impl Typing {
                 Some('A' | 'B') => self.recalled(),
                 Some('C' | 'D' | 'F' | 'H') => self.mixed |= self.typed > 0,
                 Some('~') if rest.starts_with("[3") => self.deleted(),
-                _ => {}
+                _ => return false,
             },
             // Answers to a program's questions.
-            Some(']' | 'P') => {}
+            Some(']' | 'P') => return false,
             // Option with an arrow moves by words.
             Some('b' | 'f') => self.mixed |= self.typed > 0,
             Some('d') => self.deleted(),
@@ -198,6 +230,7 @@ impl Typing {
             Some('\r' | '\n') => self.new_line(),
             Some(_) => self.look(),
         }
+        true
     }
 }
 
@@ -308,7 +341,7 @@ mod tests {
         for key in keys {
             typing.keys(key);
         }
-        let unsure = typing.unsure().is_some();
+        let unsure = typing.unsure();
         assert!(!unsure || typing.drafting(), "{keys:?}");
         typing.emptied();
         assert!(!typing.drafting(), "{keys:?}");
@@ -389,6 +422,37 @@ mod tests {
         let mut typing = Typing::default();
         typing.sent();
         assert!(typing.take_sent() && !typing.take_sent());
+    }
+
+    #[test]
+    fn a_text_on_the_screen_is_the_persons_only_after_a_key() {
+        let mut typing = Typing::default();
+        for report in [
+            "\x1b[I",
+            "\x1b[12;40R",
+            "\x1b[<0;12;7M",
+            "\x1b]11;rgb:0/0/0\x07",
+        ] {
+            typing.keys(report);
+            assert!(typing.last_key().is_none(), "{report:?}");
+        }
+        // Return went to a menu, and the text behind it is still there.
+        typing.keys("fix\r");
+        assert!(!typing.drafting() && typing.last_key().is_some());
+        typing.shown();
+        assert!(typing.drafting() && !typing.unsure());
+        // What is left after a deletion only the screen can tell.
+        typing.keys("\x7f");
+        assert!(typing.unsure());
+        typing.emptied();
+        assert!(!typing.drafting() && typing.last_key().is_some());
+        typing.forget_keys();
+        assert!(typing.last_key().is_none());
+        // A number is a draft as well once it stands in the line.
+        typing.keys("3");
+        assert!(!typing.drafting());
+        typing.shown();
+        assert!(typing.drafting());
     }
 
     #[test]

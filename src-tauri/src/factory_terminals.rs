@@ -20,6 +20,7 @@ use crate::windows::TERMINALS as WINDOW;
 
 mod clock;
 mod first_prompt;
+mod input_line;
 mod keys;
 mod launch;
 mod output;
