@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { besides, gridFor, layoutChoices, neighbour, roomFor, visibleRange } from "../src/terminal-layout";
-import { NO_PLAN, clock, draftWords, handover, logWords, plainTitle, planHint, planWords, refusal, statusLabel, STATUS_HINT, statusOf, stopWords, summary, unsettled, type Draft, type Phase, type Terminal } from "../src/terminal-state";
+import { NO_PLAN, clock, draftWords, handover, logWords, plainTitle, planHint, planWords, refusal, statusLabel, STATUS_HINT, statusOf, stopWords, unsettled, type Draft, type Phase, type Terminal } from "../src/terminal-state";
 import type { RunState } from "../src/room-state";
 
 const now = new Date(2026, 11, 22, 23, 30).getTime();
@@ -89,15 +89,6 @@ test("a waiting chip names the time, and the day once it is not tonight", () => 
 test("a shell has a chip only once it has ended", () => {
   expect(label(terminal({ state: "off" }, { agent: "shell" }), "resting")).toBe("");
   expect(label(terminal({ state: "off" }, { agent: "shell", running: false }))).toBe("Ended");
-});
-
-test("the summary counts what is going on", () => {
-  expect(summary(["working", "working", "working", "needs"])).toBe("3 working");
-  expect(summary(["working", "waiting", "finished", "ready"])).toBe("1 working, 1 waiting, 1 finished");
-  expect(summary(["ready"])).toBe("1 terminal");
-  expect(summary(["ready", "ended"])).toBe("2 terminals");
-  expect(summary(["needs"])).toBe("");
-  expect(summary([])).toBe("");
 });
 
 test("autonomous mode is described by what it will do", () => {

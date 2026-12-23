@@ -107,18 +107,6 @@ export function statusLabel(terminal: Terminal, status: Status, now: number): st
   return { unknown: "", resting: "Resting", working: terminal.checking ? "Checking" : "Working", finished: terminal.result === "checked" ? "Checked" : "Finished", needs: "Needs you", stopped: "Stopped", ended: "Ended" }[status];
 }
 
-/** "1 needs you, 3 working": what is worth knowing before looking at the panes. */
-export function summary(statuses: Status[], open = statuses.length): string {
-  const count = (status: Status) => statuses.filter(s => s === status).length;
-  const parts: string[] = [];
-  const add = (n: number, words: string) => { if (n) parts.push(n + " " + words); };
-  add(count("working"), "working");
-  add(count("waiting"), "waiting");
-  add(count("finished"), "finished");
-  if (!parts.length && !count("needs") && open) return open === 1 ? "1 terminal" : open + " terminals";
-  return parts.join(", ");
-}
-
 /** What autonomous mode is going to do, in plain words. */
 export function planWords(plan: Plan, repeats = 0): string {
   const parts: string[] = [];
