@@ -602,6 +602,37 @@ describe("languages", () => {
     await boot();
   }
 
+  it("starts a new user with the languages of the computer that it can hear", async () => {
+    overrides.system_languages = () => ["ro-RO", "en-RO", "ja-JP", "en-US"];
+    await boot();
+    expect([...document.querySelectorAll<HTMLElement>("#lang-picked button")].map(chip => chip.dataset.code)).toEqual(["ro", "en"]);
+    expect($("#lang-lede").textContent).toContain("your computer");
+    await clickNext();
+    expect(backend.languages).toEqual(["ro", "en"]);
+  });
+
+  it("takes them from the web view where the system does not tell", async () => {
+    vi.spyOn(navigator, "languages", "get").mockReturnValue(["de-DE", "de", "en-US"]);
+    await boot();
+    expect([...document.querySelectorAll<HTMLElement>("#lang-picked button")].map(chip => chip.dataset.code)).toEqual(["de", "en"]);
+    vi.restoreAllMocks();
+  });
+
+  it("says so when the computer speaks a language Keebye does not know yet", async () => {
+    overrides.system_languages = () => ["tr-TR"];
+    await boot();
+    expect($("#lang-hint").textContent).toBe("Keebye does not understand Turkish yet.");
+    expect([...document.querySelectorAll<HTMLElement>("#lang-picked button")].map(chip => chip.dataset.code)).toEqual(["en"]);
+  });
+
+  it("does not guess over languages that were chosen before", async () => {
+    overrides.system_languages = () => ["de-DE"];
+    backend.languages = ["fr"];
+    await boot();
+    expect([...document.querySelectorAll<HTMLElement>("#lang-picked button")].map(chip => chip.dataset.code)).toEqual(["fr"]);
+    expect($("#lang-lede").textContent).not.toContain("your computer");
+  });
+
   it("persists the accepted default language on a new profile with an empty native list", async () => {
     backend.languages = [];
     await profile(STEP.languages);
@@ -628,7 +659,7 @@ describe("languages", () => {
     expect($("#lang-picked").textContent).toMatch(/English.*Romanian.*French/);
     $('#lang-picked button[data-code="en"]').click();
     expect($<HTMLInputElement>('#lang-list input[value="en"]').checked).toBe(false);
-    expect($("#lang-hint").textContent).toContain("Canary");
+    expect($("#lang-hint").textContent).toBe("You can change these languages later in Settings.");
     await clickNext();
     expect(backend.languages).toEqual(["ro", "fr", "zz"]);
     expect(backend.translate_to_english).toBe(false);

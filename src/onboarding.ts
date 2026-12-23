@@ -498,9 +498,29 @@ function languageStep(selected: () => string[]): StepSpec {
 
 // --- 1. Languages -----------------------------------------------------------
 
-function wireLanguages(): void {
-  const codes = current?.languages?.length ? current.languages : ["en"];
-  const languages = selectedLanguages(codes);
+/** The languages of this computer, the preferred one first. */
+async function systemLanguages(): Promise<string[]> {
+  const listed = isWindows() ? [] : await quiet<string[]>("system_languages", []);
+  return listed.length ? listed : [...navigator.languages];
+}
+
+/** What to say about a language of this computer that no engine hears. */
+function unknownLanguage(tag?: string): string {
+  if (!tag || speechLanguage(tag)) return "";
+  try {
+    const name = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" }).of(tag.split("-")[0]);
+    return name ? `Keebye does not understand ${name} yet.` : "";
+  } catch { return ""; }
+}
+
+async function wireLanguages(): Promise<void> {
+  const guessed = current?.languages?.length ? [] : await systemLanguages();
+  const languages = selectedLanguages(guessed.length ? guessed : current?.languages);
+  const unknown = unknownLanguage(guessed[0]);
+  if (guessed.length && languages.size) {
+    $("lang-lede").textContent = "We started with the languages of your computer. Add every language you will dictate in.";
+  }
+  if (!languages.size) languages.add(LANGUAGES[0]);
   const list = $("lang-list");
   list.innerHTML = LANGUAGES.map(lang => `
     <li><label class="ob-lang">
@@ -547,9 +567,7 @@ function wireLanguages(): void {
     picked.innerHTML = choices.map((lang, i) => `<button type="button" data-code="${lang.code}" tabindex="${i ? -1 : 0}"
       aria-label="Remove ${lang.name}" data-hover="Takes ${lang.name} off your list">${lang.name}<span aria-hidden="true">×</span></button>`).join("");
     $("lang-hint").textContent = !choices.length ? "Select at least one language to continue."
-      : choices.some(lang => lang.code !== "en")
-        ? "Canary (Pro) translates into English. Pick a source language in Settings → Speech."
-        : "You can change these languages in Settings → Speech.";
+      : unknown || "You can change these languages later in Settings.";
   }
   list.addEventListener("change", event => {
     const input = event.target as HTMLInputElement;
@@ -2022,7 +2040,7 @@ async function boot(): Promise<void> {
   document.querySelectorAll<HTMLElement>(".ob-step h1").forEach(splitWords);
   wireNav();
   wirePermissions();
-  wireLanguages();
+  await wireLanguages();
   wireShortcut();
   wireTry();
   wireSetup();
