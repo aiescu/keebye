@@ -1555,9 +1555,9 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
     return;
   }
   if (active === recover && recover.hidden) $("t-done").focus({ preventScroll: true });
-  $("t-done").innerHTML = ready ? "You’re <em>set.</em>" : blocked === "busy" ? "Dictation in <em>progress</em>"
-    : shortcut ? "Shortcut <em>unavailable</em>" : blocked ? "Dictation <em>paused</em>" : checking ? "Checking <em>dictation</em>"
-    : busy ? "Almost <em>ready</em>" : "Finish setup <em>later</em>";
+  $("t-done").textContent = ready ? "You’re set." : blocked === "busy" ? "Dictation in progress"
+    : shortcut ? "Shortcut unavailable" : blocked ? "Dictation paused" : checking ? "Checking dictation"
+    : busy ? "Almost ready" : "Finish setup later";
   $("done-keys").hidden = !ready;
   if (ready) drawKeys("done-keys", keycapsFor(settings ?? hotkeyOf()));
   const recap = $("done-draft");
@@ -1584,7 +1584,7 @@ function updateDownloadGuide(): void {
   if (STEPS[step] !== "download") return;
   const blocked = downloads.find(item => needsChoice(item.model, item.issue) && item.state === "error");
   if (blocked) {
-    $("t-download").innerHTML = "Choose a <em>speech engine</em>";
+    $("t-download").textContent = "Choose a speech engine";
     $("dl-help").textContent = blocked.issue || (unsupported(blocked.model) ? APPLE_UNAVAILABLE : CLOUD_UNAVAILABLE);
     renderNav();
     return;
@@ -1594,8 +1594,8 @@ function updateDownloadGuide(): void {
   const failed = downloads.some(item => item.state === "error");
   const missing = downloads.filter(item => item.state === "missing").length;
   const one = downloads.length === 1;
-  $("t-download").innerHTML = complete ? `Your ${one ? "model is" : "models are"} <em>ready</em>`
-    : failed ? "Your download <em>stopped</em>" : missing > 1 ? "Choose your <em>downloads</em>" : missing ? "Download your <em>model</em>" : `Downloading your <em>${one ? "model" : "models"}</em>`;
+  $("t-download").textContent = complete ? `Your ${one ? "model is" : "models are"} ready`
+    : failed ? "Your download stopped" : missing > 1 ? "Choose your downloads" : missing ? "Download your model" : `Downloading your ${one ? "model" : "models"}`;
   $("dl-help").textContent = complete ? "Try your first dictation on the next screen."
     : dictation === "error" ? "Try again here or finish later in Settings → Speech. You need a speech model to dictate."
     : dictation === "missing" ? "Download your speech model to dictate, or finish later in Settings → Speech."
@@ -1830,7 +1830,7 @@ async function planFromStatus(external = false, account?: SetupAuth): Promise<vo
   restoring = updates;
   if (!refresh) {
     $("dl-list").hidden = true;
-    $("t-download").innerHTML = "Checking your <em>models</em>";
+    $("t-download").textContent = "Checking your models";
     $("dl-help").textContent = "";
   }
   const [dict, llm, auth, settings] = await Promise.all([
