@@ -254,8 +254,11 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
   form.addEventListener("submit", event => { event.preventDefault(); void start(); });
   submit.addEventListener("keydown", preventHeldActivation);
   form.addEventListener("change", event => {
-    if ((event.target as HTMLInputElement).name === "agent") { fillDoers(); fillProjects(project.value || (offer().projects.length ? "" : null)); }
+    const input = event.target as HTMLInputElement, who = input.name === "agent";
+    if (who) { fillDoers(); fillProjects(project.value || (offer().projects.length ? "" : null)); }
     refresh();
+    // After a click the next words are the job. With the arrows one still chooses.
+    if (who && member() && !input.matches(":focus-visible")) prompt.focus({ preventScroll: true });
   });
   prompt.addEventListener("input", refresh);
   form.addEventListener("keydown", event => {

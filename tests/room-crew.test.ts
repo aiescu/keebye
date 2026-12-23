@@ -180,6 +180,23 @@ test("one of the crew starts from the dialog, with no more access than it needs"
   expect($<HTMLInputElement>("#new-form input[name=agent]:checked").value).toBe("claude");
 });
 
+test("a click on one of the crew in the dialog leads on to the prompt, the arrows stay among the names", async () => {
+  app.crew = CREW;
+  await start();
+  await click("#new-open");
+  await choose("agent", "reader");
+  expect(document.activeElement).toBe($("#new-prompt"));
+  // With the arrows the keyboard stands on the name first.
+  const planner = $<HTMLInputElement>('#new-form input[value="planner"]');
+  planner.focus();
+  planner.click();
+  await settle();
+  expect(document.activeElement).toBe(planner);
+  // An agent may start without a word.
+  await choose("agent", "claude");
+  expect(document.activeElement).toBe(planner);
+});
+
 test("one that edits files asks how far it may go, and works only with an agent it was prepared for", async () => {
   app.crew = CREW;
   app.agents.claude = false;
