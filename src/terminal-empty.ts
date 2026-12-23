@@ -2,7 +2,6 @@
 // agent, in which project. One click opens it.
 
 import { invoke } from "@tauri-apps/api/core";
-import { emit } from "@tauri-apps/api/event";
 import { preventHeldActivation } from "./activation";
 import { formatHotkey } from "./custom-hotkey";
 import type { Settings } from "./settings-types";
@@ -25,6 +24,8 @@ export interface EmptyOwner {
   open(wish: Wish): Promise<string>;
   /** The sheet, with every choice there is. */
   more(): void;
+  /** The main window, where Keebye is set up. */
+  back(): void;
   notice(text: string): void;
 }
 
@@ -121,7 +122,7 @@ export function wireEmpty(owner: EmptyOwner): Empty {
   browse.onclick = () => void choose();
   solve.onclick = () => void (owner.offer().agents.blocked === NEEDS_PRO
     ? calls.plans().catch(error => owner.notice(`Could not open Pro: ${uiError(error)}`))
-    : emit("open-settings").catch(() => owner.notice("Open Keebye from the menu bar or tray.")));
+    : owner.back());
   more.onclick = () => {
     const { blocked, claude, codex } = owner.offer().agents;
     if (blocked || (!claude && !codex)) void owner.load();

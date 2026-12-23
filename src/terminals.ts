@@ -1,7 +1,7 @@
 // The Terminals window: up to nine terminals side by side. The programs run in
 // the app and outlive this window. This page shows them and passes on keys.
 
-import { emit, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { calls, type Agents } from "./terminal-calls";
@@ -268,8 +268,6 @@ function drawEmpty(): void {
   el("term-grid").hidden = !panes.length;
   if (on) empty.draw();
 }
-
-const openKeebye = () => void emit("open-settings").catch(() => notice("Open Keebye from the menu bar or tray."));
 
 async function openOne(wish: Wish): Promise<void> {
   const problem = await open(wish, 1);
@@ -576,9 +574,9 @@ window.addEventListener("resize", () => { cancelAnimationFrame(resizing); follow
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => requestAnimationFrame(() => { for (const pane of panes) pane.view.restyle(); }));
 
 const sheet = wireNewSheet(offered, () => MOST - panes.length, open);
-const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), notice: text => notice(text) });
+const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), back, notice: text => notice(text) });
 const sender = wireSendSheet(() => panes, text => notice(text, true));
-const voice = wireVoiceLine(el("voice-line"), () => typing && panes.includes(typing) && typing.terminal?.running ? AGENTS[typing.agent] : null, openKeebye);
+const voice = wireVoiceLine(el("voice-line"), () => typing && panes.includes(typing) && typing.terminal?.running ? AGENTS[typing.agent] : null, back);
 const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));
 el("new-open").onclick = () => { sheet.show(); void loadOffer(); };
 el("new-open").addEventListener("keydown", preventHeldActivation);

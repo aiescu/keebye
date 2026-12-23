@@ -6,7 +6,7 @@ import { made } from "./fake-xterm";
 import { lostClicks } from "./first-click";
 import { quitText } from "../src/terminal-quit";
 
-const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: new Map<string, (e: { payload: unknown }) => void>(), emitted: [] as string[], window: {} as Record<string, any>, openUrl: undefined as any, grid: { cols: 80, rows: 24 } }));
+const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: new Map<string, (e: { payload: unknown }) => void>(), window: {} as Record<string, any>, openUrl: undefined as any, grid: { cols: 80, rows: 24 } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (command: string, args: unknown) => new Promise((done, fail) => { try { done(bridge.invoke(command, args)); } catch (e) { fail(e); } }) }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (name: string, fn: (e: { payload: unknown }) => void) => { bridge.listeners.set(name, fn); return () => {}; },
@@ -61,7 +61,6 @@ beforeEach(() => {
   made.length = 0;
   store = new Map();
   bridge.listeners.clear();
-  bridge.emitted.length = 0;
   bridge.grid = { cols: 80, rows: 24 };
   bridge.window = { close: vi.fn(async () => {}), minimize: vi.fn(async () => {}), toggleMaximize: vi.fn(async () => {}), isMaximized: vi.fn(async () => false), onResized: vi.fn(async () => () => {}) };
   bridge.openUrl = vi.fn(async () => {});
@@ -226,7 +225,7 @@ test("signed out, the page says so and leads back to Keebye", async () => {
   expect($("#empty-title").textContent).toBe("Terminals are not ready yet");
   expect($("#empty-text").textContent).toBe("Sign in to open a terminal.");
   await click("#empty-solve");
-  expect(bridge.emitted).toEqual(["open-settings"]);
+  expect(calls("terminals_leave")).toHaveLength(1);
   app.agents.blocked = null;
   await click("#empty-more");
   expect($("#empty-choose").hidden).toBe(false);
@@ -990,7 +989,7 @@ test("the line in the bar names the terminal that has the keyboard, and leads to
   bridge.listeners.get("dictation-availability")!({ payload: availability });
   await settle(50);
   await click(button($("#voice-line"), "Sign in to dictate. Go to the main window"));
-  expect(bridge.emitted).toEqual(["open-settings"]);
+  expect(calls("terminals_leave")).toHaveLength(1);
 });
 
 test("the arrow leads back to the main window, and the terminals go on", async () => {
