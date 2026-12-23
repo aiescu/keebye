@@ -25,6 +25,8 @@ import { enter, leave as goBack, stay } from "./stage";
 import { wireVoiceLine } from "./voice-line";
 
 const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
+/** The terminal in use, `shown` and `before`, for the next page. Ids are never used twice, so an old one matches nothing. */
+const VIEW = "keebye.terminals.view";
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* Asked again next time. */ } };
 const recall = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 
@@ -116,6 +118,7 @@ function layout(): void {
     pane.enlargeButton.hidden = panes.length < 2 || roomFor(window.innerWidth, window.innerHeight) === 1;
     if (on) pane.view.setFontSize(visible > 4 ? 12 : 13);
   });
+  if (current?.terminal) remember(VIEW, [current.terminal.id, shown, before].join(" "));
   spareCell(grid.cols, visible);
   drawStrip(visible < panes.length);
   drawChoices();
@@ -452,8 +455,13 @@ function take(list: Terminal[]): void {
     if (known) { known.update(terminal); continue; }
     const pane = addPane(terminal.agent, placeName(terminal));
     pane.update(terminal);
-    current ??= pane;
     added.push(pane);
+  }
+  if (!current && added.length) {
+    const [id, ...looks] = (recall(VIEW) ?? "").split(" ");
+    const last = added.find(pane => pane.terminal!.id === id);
+    if (last) [shown, before] = looks.map(n => Number(n) < panes.length ? Number(n) : 0);
+    current = last ?? panes[0];
   }
   if (added.length) layout();
   for (const pane of added) {

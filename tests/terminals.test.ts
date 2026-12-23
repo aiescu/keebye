@@ -527,6 +527,47 @@ test("enlarge shows one pane and a strip to the others, and goes back", async ()
   expect($("#term-strip").hidden).toBe(true);
 });
 
+test("the next page has the same terminal in use and the same layout as the one before", async () => {
+  for (const projectName of ["one", "two", "three", "four"]) app.add({ projectName });
+  await start();
+  await click(button($("#term-layout"), "Show 2 at once"));
+  await cmd("3");
+  await cmd("Enter", { shiftKey: true });
+  expect(visible()).toEqual([panes()[2]]);
+  await start();
+  expect(visible()).toEqual([panes()[2]]);
+  expect(calls("terminals_focus").at(-1)).toEqual({ id: "t3" });
+  // Also what "enlarge" goes back to.
+  await cmd("Enter", { shiftKey: true });
+  expect(visible()).toEqual([panes()[2], panes()[3]]);
+});
+
+test("a terminal in use that is gone, as after a new start of Keebye, changes nothing", async () => {
+  for (let i = 0; i < 6; i++) app.add();
+  const next = app.terminals.splice(3);
+  await start();
+  await cmd("3");
+  await cmd("Enter", { shiftKey: true });
+  expect(visible()).toHaveLength(1);
+  app.terminals = next;
+  await start();
+  expect(visible()).toHaveLength(3);
+  expect(calls("terminals_focus").at(-1)).toEqual({ id: "t4" });
+});
+
+test("a terminal that was enlarged and is the only one now makes room for the next", async () => {
+  for (let i = 0; i < 2; i++) app.add();
+  await start();
+  await cmd("2");
+  await cmd("Enter", { shiftKey: true });
+  app.terminals.shift();
+  await start();
+  await click("#new-open");
+  $<HTMLFormElement>("#new-form").requestSubmit();
+  await settle(50);
+  expect(visible()).toHaveLength(2);
+});
+
 test("a layout can be chosen, and a small window shows one at a time whatever was chosen", async () => {
   for (let i = 0; i < 5; i++) app.add();
   await start();
