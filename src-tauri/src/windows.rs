@@ -8,6 +8,9 @@
 //! revert to Accessory once the last one closes. The pill overlay is an
 //! `NSPanel` and is unaffected by the policy change.
 
+#[cfg(test)]
+mod frames;
+
 use keebye_core::hotkey_capture::CaptureOwner;
 #[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
