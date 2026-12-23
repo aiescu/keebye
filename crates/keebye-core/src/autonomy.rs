@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::delivery::Outcome;
-use crate::questions::{asks_for_input, marks_list};
+use crate::questions::{asks_for_input, last_question, marks_list};
 use crate::run_limits::{After, End, Work};
 
 /// The program in the terminal.
@@ -1695,6 +1695,29 @@ fn asks(agent: Agent, screen: &str) -> bool {
         .is_some_and(|at| asks_for_input(&last_words(&rows[..start + at])))
 }
 
+/// The question that is open on the screen, in the program's own words: above
+/// the options of a menu, or at the end of what the agent said last.
+pub fn open_question(agent: Agent, screen: &str) -> Option<String> {
+    let rows = rows_of(screen);
+    let start = start_of_last_part(&rows);
+    let part = &rows[start..];
+    if agent == Agent::Shell {
+        return None;
+    }
+    if !is_question(part) {
+        let at = prompt_at(agent, part)?;
+        return last_question(&last_words(&rows[..start + at]));
+    }
+    let options = part.iter().position(|row| is_option(&row.text));
+    let above = &part[..options.unwrap_or(part.len())];
+    let mut text = String::new();
+    for row in above {
+        text.push(if row.apart || row.marked { '\n' } else { ' ' });
+        text.push_str(&row.words);
+    }
+    last_question(&text)
+}
+
 /// With this many rows below it, a paragraph of one row can be the title of a
 /// report.
 const TITLE_ROWS: usize = 8;
@@ -2361,6 +2384,23 @@ mod tests {
                 .automatic
         );
         assert_eq!(signs(Agent::Shell, &at_work), Signs::default());
+    }
+
+    #[test]
+    fn the_open_question_is_read_from_the_screen() {
+        let asked = |agent, screen: &str| open_question(agent, screen);
+        let menu = "❯ fix it\n\n● Edit\n\nDo you want to make this\nedit to total.ts?\n❯ 1. Yes\n  2. No\n";
+        assert_eq!(
+            asked(Agent::Claude, menu).as_deref(),
+            Some("Do you want to make this edit to total.ts?")
+        );
+        let said = claude_says("● Two files changed. Should I update\n  the tests as well?");
+        assert_eq!(
+            asked(Agent::Claude, &said).as_deref(),
+            Some("Should I update the tests as well?")
+        );
+        assert_eq!(asked(Agent::Claude, &claude("Done.")), None);
+        assert_eq!(asked(Agent::Shell, menu), None);
     }
 
     #[test]
