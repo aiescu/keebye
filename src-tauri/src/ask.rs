@@ -132,6 +132,8 @@ pub const DISCOVERY_FILE: &str = "ask.json";
 pub const DISCOVERY_ENV: &str = "KEEBYE_ASK_FILE";
 /// Event the pill listens to: `{ question: string | null }`.
 pub const QUESTION_EVENT: &str = "ask-question";
+/// Event for every window: whether the next dictation goes to a question.
+const PENDING_EVENT: &str = "question-pending";
 
 /// What the desk needs from the app around it. Implementations must not call
 /// back into the [`Desk`]: [`Host::show`] runs while the desk is locked, so
@@ -145,6 +147,10 @@ pub trait Host: Send + Sync + 'static {
     fn secure_input(&self) -> bool;
     /// The waiting question changed: `Some` to show it, `None` when it ended.
     fn show(&self, question: Option<&str>);
+    /// Whether the next dictation goes to the waiting question. It does not
+    /// before the card is seen or while a reply is reviewed. Runs while the
+    /// desk is locked, like [`Host::show`].
+    fn takes_dictation(&self, _takes: bool) {}
     /// Only the settings window can read the reply. Never include it in events.
     fn review_changed(&self, _open: bool) {}
     /// The question ended before the user approved this reply: its time ran
@@ -237,11 +243,17 @@ impl Desk {
         if state.slot.peek().is_some_and(|q| !self.allowed(q.owner)) {
             if let Some(waiting) = state.slot.take_any() {
                 state.limiter.ended(Ending::Withdrawn, self.now_ms());
-                self.host.show(None);
+                self.ended();
                 let _ = waiting.reply.send(Outcome::TurnedOff);
             }
         }
         state
+    }
+
+    /// Runs while the desk is locked.
+    fn ended(&self) {
+        self.host.show(None);
+        self.host.takes_dictation(false);
     }
 
     pub(crate) fn refresh_access(&self) {
@@ -319,7 +331,11 @@ impl Desk {
         if visible && state.slot.peek().is_some_and(|q| q.review.is_some()) {
             return false;
         }
-        state.slot.set_visible(id, visible, self.now_ms())
+        let current = state.slot.set_visible(id, visible, self.now_ms());
+        if current {
+            self.host.takes_dictation(visible);
+        }
+        current
     }
 
     /// A recording that answers `id` has started: `id` does not time out
@@ -378,7 +394,7 @@ impl Desk {
             // Dropping the reply is fine: the caller is the one timing out.
             ask::Expiry::Expired(waiting) => {
                 state.limiter.ended(Ending::TimedOut, self.now_ms());
-                self.host.show(None);
+                self.ended();
                 drop(state);
                 // Losing access discards a draft, noticed yet or not.
                 let review = waiting.review.filter(|_| self.allowed(waiting.owner));
@@ -418,7 +434,7 @@ impl Desk {
             return false;
         };
         let muted = state.limiter.ended(ending, self.now_ms());
-        self.host.show(None);
+        self.ended();
         if muted {
             self.host.notice(ask::MUTED_NOTICE);
         }
@@ -1007,6 +1023,11 @@ impl Host for AppHost {
             .run_on_main_thread(move || set_pill_asking(&app, asking));
     }
 
+    fn takes_dictation(&self, takes: bool) {
+        use tauri::Emitter;
+        let _ = self.app.emit(PENDING_EVENT, takes);
+    }
+
     fn review_changed(&self, open: bool) {
         use tauri::Emitter;
         let _ = self.app.emit_to(crate::windows::PILL, QUESTION_EVENT, ());
@@ -1142,6 +1163,13 @@ pub fn ask_pending(
 ) -> Result<Option<QuestionCard>, String> {
     crate::windows::only_from(webview.label(), crate::windows::PILL, PILL_ONLY)?;
     Ok(state.ask_desk().card())
+}
+
+/// The last [`PENDING_EVENT`], for a window that opens later. It tells nothing
+/// about the question itself, so any window may ask.
+#[tauri::command]
+pub fn question_pending(state: tauri::State<'_, crate::app_state::AppState>) -> bool {
+    state.ask_desk().waiting().is_some()
 }
 
 /// Acknowledge a specific card only after the pill has room to paint it.

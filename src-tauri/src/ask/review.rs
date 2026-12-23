@@ -96,6 +96,7 @@ impl Desk {
         state.slot.review(id);
         // Further dictation (including edits in the editor) goes to the cursor.
         state.slot.set_visible(id, false, self.now_ms());
+        self.host.takes_dictation(false);
         self.host.review_changed(true);
         Ok(())
     }

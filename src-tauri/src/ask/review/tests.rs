@@ -13,6 +13,8 @@ struct TestHost {
     /// The words of every reply whose question ended first, whether they
     /// count as a translation, and what the user was told.
     unsent: Mutex<Vec<(String, bool, &'static str)>>,
+    /// Whether the next dictation goes to the question, as last told.
+    takes: Mutex<bool>,
 }
 
 impl Host for TestHost {
@@ -26,6 +28,9 @@ impl Host for TestHost {
         false
     }
     fn show(&self, _: Option<&str>) {}
+    fn takes_dictation(&self, takes: bool) {
+        *self.takes.lock().unwrap() = takes;
+    }
     fn unsent(&self, review: Review) {
         self.unsent.lock().unwrap().push(kept(review));
     }
@@ -465,4 +470,32 @@ fn suspension_without_a_review_leaves_normal_questions_unchanged() {
         reply.try_recv().unwrap(),
         Outcome::Answered("direct".into())
     );
+}
+
+#[test]
+fn the_windows_hear_whether_the_next_dictation_goes_to_the_question() {
+    let host = Arc::new(TestHost::default());
+    let desk = Desk::new(host.clone());
+    let told = |now: bool| {
+        assert_eq!(*host.takes.lock().unwrap(), now);
+        assert_eq!(desk.waiting().is_some(), now);
+    };
+    let (id, _reply) = desk.ask("How many?".into()).unwrap();
+    told(false);
+    desk.set_visible(id, true);
+    told(true);
+    desk.set_visible(id, false);
+    told(false);
+    desk.set_visible(id, true);
+    let draft = translated("Four");
+    let review = draft.id.clone();
+    assert!(desk.stage_review(id, draft, None, || true).is_ok());
+    told(false);
+    let again = desk.resolve_review(&review, Action::Retry, None, |_, _| {});
+    assert!(again.unwrap());
+    told(false);
+    desk.set_visible(id, true);
+    told(true);
+    assert!(desk.dismiss());
+    told(false);
 }

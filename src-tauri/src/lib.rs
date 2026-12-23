@@ -226,6 +226,7 @@ pub fn run() {
             model_progress::model_download_status,
             mcp_stdio::agent_tool_path,
             ask::ask_pending,
+            ask::question_pending,
             ask::ask_visibility,
             ask::review::ask_review,
             ask::review::ask_resolve_review,
