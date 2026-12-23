@@ -263,7 +263,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
     if (who) { fillDoers(); fillProjects(project.value || (offer().projects.length ? "" : null)); }
     refresh();
     // After a click the next words are the job. With the arrows one still chooses.
-    if (who && member() && !input.matches(":focus-visible")) prompt.focus({ preventScroll: true });
+    if (who && member() && !input.matches(":focus-visible")) prompt.focus();
   });
   prompt.addEventListener("input", refresh);
   form.addEventListener("keydown", event => {
