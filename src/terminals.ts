@@ -384,6 +384,7 @@ function togglePlan(pane: Pane): void {
   plan = { pane, panel: openPlanPanel(pane, {
     saved: terminal => pane.update(terminal),
     closed: () => { plan = null; },
+    notSaved: () => notice("Could not change autonomous mode. Try again."),
     other: installed(offered(), other) && panes.length < MOST ? other : null,
     handOver: from => {
       const { id, project, access, prompt } = from.terminal!;

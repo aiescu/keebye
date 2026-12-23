@@ -119,6 +119,8 @@ export interface PlanPanel { update(): void; close(): void }
 export interface PlanOwner {
   saved(terminal: Terminal): void;
   closed(): void;
+  /** The panel is gone, and what it held could not be saved. */
+  notSaved(): void;
   /** The other agent, when it is installed and could take over. */
   other: Exclude<Agent, "shell"> | null;
   handOver(pane: Pane): void;
@@ -162,7 +164,10 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
     try {
       owner.saved(await calls.plan(pane.terminal!.id, fields.read()));
       write(status, "");
-    } catch { write(status, "Could not change autonomous mode. Try again."); }
+    } catch {
+      write(status, "Could not change autonomous mode. Try again.");
+      if (!panel.isConnected) owner.notSaved();
+    }
   }
 
   go.onclick = async () => {

@@ -814,3 +814,20 @@ test("tabs that someone has scrolled stay there while the time goes on", async (
   await cmd("9");
   expect(seen.mock.contexts).toEqual([all(".term-tab")[8]]);
 });
+
+test("a plan that cannot be saved while its panel closes is told", async () => {
+  store.set("keebye.terminals.told", "yes");
+  app.add({ plan: { keepGoing: true, repeat: { prompt: "Run the tests.", times: 3 } } });
+  await start();
+  await click(panes()[0].querySelector<HTMLElement>('[aria-haspopup="dialog"]')!);
+  const field = $<HTMLTextAreaElement>(".plan-panel textarea");
+  field.value = "Run the slow tests too.";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  const invoke = bridge.invoke;
+  bridge.invoke = (command: string, args: unknown) => { if (command === "terminals_plan") throw "Offline"; return invoke(command, args); };
+  await press("Escape");
+  await settle(100);
+  expect(document.querySelector(".plan-panel")).toBeNull();
+  expect($("#term-notice").hidden).toBe(false);
+  expect($("#term-notice-text").textContent).toBe("Could not change autonomous mode. Try again.");
+});
