@@ -100,6 +100,8 @@ Download from [keebye.com](https://keebye.com/#download) or [Releases](https://g
 - **Mac:** Apple Silicon, macOS 13.4 or later (`.dmg`).
 - **Windows** runs on 64-bit Windows 10 and 11 (`.exe` or `.msi`). See [Windows setup](docs/WINDOWS.md) for input methods, permission checks and terminal limitations.
 
+Check your system before you install. Keebye does not open on a Mac with an Intel processor, on macOS 13.3 or older, or on 32-bit Windows.
+
 Open Keebye, sign in, allow the microphone and grant Accessibility on Mac. Choose your key, download a model and try your first dictation in setup. This README describes the source branch. Check the installed version for available features.
 
 ## Free and Pro
