@@ -1678,19 +1678,16 @@ let agents: AgentsStatus | null = null;
 let agentsGeneration = 0;
 
 
-const agentPickers = () => document.querySelectorAll<HTMLSelectElement>("#task-agent, #coding-agent");
-
 function renderTaskAgent(): void {
   const choice = pending.task_agent ?? "auto";
-  for (const select of agentPickers()) {
-    for (const option of select.options) {
-      const installed = option.value === "auto" || !agents || agents[option.value as "claude" | "codex"] !== false;
-      option.disabled = !installed;
-      const name = option.value === "auto" ? "Automatic" : AGENT_NAMES[option.value];
-      option.textContent = installed ? name : name + " (not installed)";
-    }
-    select.value = choice;
+  const select = document.getElementById("task-agent") as HTMLSelectElement;
+  for (const option of select.options) {
+    const installed = option.value === "auto" || !agents || agents[option.value as "claude" | "codex"] !== false;
+    option.disabled = !installed;
+    const name = option.value === "auto" ? "Automatic" : AGENT_NAMES[option.value];
+    option.textContent = installed ? name : name + " (not installed)";
   }
+  select.value = choice;
   const hint = document.getElementById("task-agent-hint")!;
   const using = agentName(agents?.using);
   document.getElementById("factory-detect")!.textContent = agents && (agents.claude || agents.codex)
@@ -1703,7 +1700,6 @@ function renderTaskAgent(): void {
     : choice === "auto"
       ? using ? `Automatic uses ${using} unless you start with an agent’s name.` : "Start the prompt with an agent’s name, or let Keebye choose an installed agent."
       : `Keebye uses ${AGENT_NAMES[choice]} unless you explicitly request the other agent.`;
-  document.getElementById("coding-agent-hint")!.textContent = hint.textContent;
 }
 
 async function refreshTaskAgents(): Promise<void> {
@@ -1751,13 +1747,12 @@ function wireControls(): void {
       void apply((s) => (s[field] = value));
     });
   }
-  for (const agent of agentPickers()) {
-    agent.addEventListener("change", () => {
-      const value = agent.value as NonNullable<Settings["task_agent"]>;
-      if (!value || agent.selectedOptions[0]?.disabled) { renderTaskAgent(); return; }
-      void apply(s => { s.task_agent = value; }).then(() => void refreshTaskAgents());
-    });
-  }
+  const agent = document.getElementById("task-agent") as HTMLSelectElement;
+  agent.addEventListener("change", () => {
+    const value = agent.value as NonNullable<Settings["task_agent"]>;
+    if (!value || agent.selectedOptions[0]?.disabled) { renderTaskAgent(); return; }
+    void apply(s => { s.task_agent = value; }).then(() => void refreshTaskAgents());
+  });
   // Installing or removing an agent happens outside Keebye.
   window.addEventListener("focus", () => void refreshTaskAgents());
   void refreshTaskAgents();

@@ -56,14 +56,6 @@ body[data-collapsed="true"] #open-terminals { align-self:center; }
 #unsent-list article { border-top:1px solid var(--hairline); padding-top:14px; margin-top:14px; }
 #unsent-list label { color:var(--ink); font-size:14px; font-weight:650; display:block; margin-bottom:4px; }
 #draft-desktop[data-sending=true] textarea { opacity:.75; }
-.agent-choice { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:12px 0; border-top:1px solid var(--line); }
-.agent-choice label { font-size:14px; font-weight:650; }
-.agent-choice .hint { margin:2px 0 0; max-width:52ch; }
-.agent-choice select { width:min(42%,220px); min-width:140px; }
-@container factory (max-width:435px) {
-  .agent-choice { display:grid; gap:10px; }
-  .agent-choice select { min-width:0; }
-}
 .task-card { scroll-margin-block:8px; }
 /* This block follows the review card visually. Anchoring it while a
    draft grows scrolls the focused card's title under the window bar. */
@@ -123,8 +115,6 @@ body[data-collapsed="true"] #open-terminals { align-self:center; }
   .destination-card strong { font-size:14px; }
   .draft-keys { gap:6px; }
   .draft-path { max-width:66px; }
-  .agent-choice { gap:12px; }
-  .agent-choice select { width:min(38%,180px); }
 }
 @container factory (max-width:510px) {
   .destination-card { justify-content:center; flex-direction:column; text-align:center; gap:4px; padding:9px 4px; }
@@ -133,7 +123,6 @@ body[data-collapsed="true"] #open-terminals { align-self:center; }
 }
 @container factory (max-width:435px) {
   .factory-head { flex-direction:column; align-items:flex-start; gap:12px; background:linear-gradient(#0b1c4755,#0b1c4755),var(--sky); }
-  .agent-choice select { width:100%; }
   .destination-card { flex-direction:column; padding:10px 4px; gap:5px; }
   .destination-card strong { font-size:13px; }
   .draft-keys { flex-basis:100%; }

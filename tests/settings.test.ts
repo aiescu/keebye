@@ -98,7 +98,6 @@ const controls = [
   ["#live-preview", false, "live_preview"],
   ["#recognition-hints", false, "recognition_hints"],
   ["#task-agent", "codex", "task_agent"],
-  ["#coding-agent", "claude", "task_agent"],
   ["#mic-idle-release", false, "mic_idle_release"],
   ["#task-review-default", true, "task_review_by_default"],
   ["#task-voice-alerts", false, "task_voice_alerts"],
@@ -1413,12 +1412,10 @@ test("Run tasks on offers only installed agents and says what Automatic uses", a
   change("#task-agent", "claude"); await settle();
   expect(backend.task_agent).toBe("claude");
   expect(el("#task-agent-hint").textContent).toContain("Keebye uses Claude Code");
-  expect(el("#coding-agent").value).toBe("claude");
-  expect(el("#coding-agent-hint").textContent).toEqual(el("#task-agent-hint").textContent);
-  change("#coding-agent", "codex"); await settle();
+  change("#task-agent", "codex"); await settle();
   expect(backend.task_agent).toBe("claude");
-  expect(el("#coding-agent").value).toBe("claude");
-  change("#coding-agent", "auto"); await settle();
+  expect(el("#task-agent").value).toBe("claude");
+  change("#task-agent", "auto"); await settle();
   expect(el("#task-agent").value).toBe("auto");
   expect(backend.task_agent).toBe("auto");
 
