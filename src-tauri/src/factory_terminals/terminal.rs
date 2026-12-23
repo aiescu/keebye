@@ -132,13 +132,15 @@ impl State {
         }
     }
 
-    fn begin(&mut self, agent: Agent, size: PtySize, unsent: Option<String>) {
+    /// Returns the program before.
+    fn begin(&mut self, agent: Agent, size: PtySize, unsent: Option<String>) -> Option<Arc<Pty>> {
         self.run += 1;
         self.running = true;
         self.exit_code = None;
         // Drawn again, an old program's questions to the terminal would be
         // answered to the new one.
-        if let Some(old) = self.pty.take() {
+        let old = self.pty.take();
+        if let Some(old) = &old {
             self.seq_before = old.attach().0;
         }
         self.screen = Screen::new(size.cols, size.rows);
@@ -155,6 +157,7 @@ impl State {
             ..self.autonomy.plan().clone()
         };
         self.autonomy = Autonomy::new(agent, plan);
+        old
     }
 
     /// The program, while it runs.
@@ -383,17 +386,21 @@ impl Live {
             return Err(STILL_RUNNING.into());
         }
         let ready = (self.prepare)(prompt)?;
-        let (run, after) = {
+        let (run, after, old) = {
             let mut state = self.state();
             if state.running {
                 return Err(STILL_RUNNING.into());
             }
-            state.begin(self.about.agent, size, ready.paste);
+            let old = state.begin(self.about.agent, size, ready.paste);
             if let Some(prompt) = prompt.map(keys::prompt).filter(|text| !text.is_empty()) {
                 state.prompt = Some(prompt);
             }
-            (state.run, state.seq_before)
+            (state.run, state.seq_before, old)
         };
+        // What it left in the background would be out of reach from now on.
+        if let Some(old) = old {
+            old.stop();
+        }
         let feed = Feed {
             live: Arc::downgrade(self),
             run,

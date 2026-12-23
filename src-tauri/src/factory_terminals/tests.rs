@@ -285,6 +285,23 @@ fn a_restart_keeps_the_terminal_and_goes_on_counting() {
     assert_eq!(attached.data, "hello\r\n");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_restart_ends_what_the_program_before_left_running() {
+    let desk = Desk::new();
+    let code = "set -m; sleep 600 & echo \"left:$!.\"";
+    let id = desk.open(Agent::Shell, code, None).unwrap();
+    desk.until_ended(&id);
+    let text = desk.text(&id);
+    let left = text.split("left:").nth(1).unwrap().split('.').next();
+    let left: i32 = left.unwrap().parse().unwrap();
+    assert!(crate::terminal::started(left).is_some());
+    desk.live(&id).restart(pty::size(80, 24)).unwrap();
+    desk.until("the command's end", &id, |_| {
+        crate::terminal::started(left).is_none()
+    });
+}
+
 #[test]
 fn a_question_to_the_terminal_waits_for_the_first_window() {
     let desk = Desk::new();

@@ -2,6 +2,8 @@
 //! first, as a closed terminal window does, and killing whatever stays.
 
 use std::io;
+#[cfg(target_os = "macos")]
+use std::sync::OnceLock;
 use std::sync::{Condvar, Mutex, MutexGuard};
 #[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
@@ -28,6 +30,10 @@ pub(super) struct Tree {
     /// Whether the program has ended and its pid may belong to another one.
     gone: Mutex<bool>,
     changed: Condvar,
+    /// What still ran when the program ended by itself. On Windows the job
+    /// holds it.
+    #[cfg(target_os = "macos")]
+    left: OnceLock<Vec<Known>>,
 }
 
 impl Tree {
@@ -52,6 +58,8 @@ impl Tree {
             job,
             gone: Mutex::new(false),
             changed: Condvar::new(),
+            #[cfg(target_os = "macos")]
+            left: OnceLock::new(),
         })
     }
 
@@ -86,6 +94,9 @@ impl Tree {
         // nobody may be about to signal it.
         #[cfg(target_os = "macos")]
         let mut gone = self.gone();
+        // Its session is known by that pid, so this is the last chance to look.
+        #[cfg(target_os = "macos")]
+        let _ = self.left.set(started_by(self.pid));
         let status = child.wait().ok();
         #[cfg(windows)]
         let mut gone = self.gone();
@@ -96,17 +107,19 @@ impl Tree {
             .map(|status| status.exit_code() as i32)
     }
 
-    /// Ends the program and everything it started. Blocks for up to a second.
+    /// Ends the program and everything it started, also what it left running
+    /// when it ended by itself. Blocks for up to a second.
     #[cfg(target_os = "macos")]
     pub fn stop(&self) {
         let mut gone = self.gone();
-        if *gone {
-            return;
-        }
         // Remember them now. When the program ends first, what it leaves behind
         // has no living parent and cannot be found any more.
-        let started = started_by(self.pid);
-        for pid in started.iter().map(|(pid, _)| *pid).chain([self.pid]) {
+        let started = match self.left.get() {
+            Some(left) => left.clone(),
+            None => started_by(self.pid),
+        };
+        let alive = started.iter().filter(|one| lives(one)).map(|(pid, _)| *pid);
+        for pid in alive.chain((!*gone).then_some(self.pid)) {
             signal(pid, libc::SIGHUP);
             // A paused job reads the signal only once it runs again.
             signal(pid, libc::SIGCONT);

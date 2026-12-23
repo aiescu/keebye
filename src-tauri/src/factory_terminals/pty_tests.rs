@@ -314,6 +314,19 @@ fn a_command_whose_own_shell_has_ended_ends_with_the_terminal() {
 }
 
 #[test]
+fn a_command_left_by_an_ended_program_ends_with_the_terminal() {
+    // The second one ignores the hang-up.
+    for start in ["sleep 600", "nohup sleep 600 >/dev/null 2>&1"] {
+        let (pty, notes) = run(&format!("set -m; {start} & echo \"left:$!.\"; exit 3"));
+        assert_eq!(notes.until_end(), Some(3));
+        let left = number(&notes.text(), "left:");
+        assert!(started(left).is_some(), "{start}");
+        pty.stop();
+        assert!(gone_soon(left), "{start}");
+    }
+}
+
+#[test]
 fn closing_never_runs_a_half_typed_command() {
     let file = std::env::temp_dir().join(format!("keebye-half-{}", uuid::Uuid::new_v4()));
     let notes = Arc::new(Notes::default());
