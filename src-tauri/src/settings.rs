@@ -364,10 +364,21 @@ fn default_factory_modifier() -> String {
     "Option".to_string()
 }
 
+/// The key a new user starts with. Every Mac has a right Command key, but
+/// most Windows keyboards have no right Windows key, so Windows starts with
+/// Right Ctrl ("Fn" is its saved name).
+fn first_hotkey(windows: bool) -> &'static str {
+    if windows {
+        "Fn"
+    } else {
+        "RightCmd"
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            hotkey: "RightCmd".to_string(),
+            hotkey: first_hotkey(cfg!(target_os = "windows")).to_string(),
             custom_hotkey: None,
             engine: "auto".to_string(),
             dictionary: Vec::new(),
@@ -1568,6 +1579,15 @@ mod tests {
             with_hotkey("RightOption").hotkey_enum(),
             HotKey::RightOption
         );
+    }
+
+    #[test]
+    fn a_new_user_starts_with_a_key_the_keyboard_has() {
+        assert_eq!(first_hotkey(false), "RightCmd");
+        assert_eq!(first_hotkey(true), "Fn");
+        let first = Settings::default();
+        assert_eq!(first.hotkey, first_hotkey(cfg!(target_os = "windows")));
+        assert!(PRESET_HOTKEYS.contains(&first.hotkey.as_str()));
     }
 
     #[test]

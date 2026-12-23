@@ -46,9 +46,9 @@ If Windows blocks access, choose **Open settings** and check **Microphone access
 
 | Saved preset | Windows key |
 | --- | --- |
-| `RightCmd` | Right Windows, the initial default |
+| `RightCmd` | Right Windows |
 | `LeftCmd` | Left Windows |
-| `Fn` | Right Ctrl |
+| `Fn` | Right Ctrl, the key of a new installation |
 | `RightOption` | Right Alt |
 | `LeftOption` | Left Alt |
 
