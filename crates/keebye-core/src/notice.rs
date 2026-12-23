@@ -215,7 +215,7 @@ impl Queue {
         let same = self.open.is_some_and(|open| Some(open.kind) == next);
         if let Some(kind) = next.filter(|_| !same && (urgent || self.open.is_none())) {
             match self.limiter.check(now) {
-                Ok(()) => self.show(kind),
+                Ok(()) => self.show(kind, now),
                 Err(Refusal::CoolingDown { secs } | Refusal::TooMany { secs })
                     if self.open.is_none() =>
                 {
@@ -228,7 +228,8 @@ impl Queue {
         (!around.pointed).then_some(now + open.left?)
     }
 
-    fn show(&mut self, kind: Kind) {
+    fn show(&mut self, kind: Kind, now: u64) {
+        self.limiter.shown(now);
         self.cards += 1;
         self.open = Some(Open {
             id: self.cards,
@@ -540,5 +541,19 @@ mod tests {
         assert_eq!(found, Some((RunKind::Terminal, "b".into())));
         assert_eq!(desk.after(60), None);
         assert_eq!(desk.queue.open(open.id, "b", desk.now), None);
+    }
+
+    #[test]
+    fn six_cards_in_ten_minutes_are_enough() {
+        let mut desk = Desk::default();
+        for n in 0..6 {
+            desk.news(asks("a"));
+            assert!(desk.after(10).is_some(), "{n}");
+            desk.news(working("a"));
+            assert_eq!(desk.after(10), None);
+        }
+        desk.news(asks("a"));
+        assert_eq!(desk.after(479), None);
+        assert!(desk.after(1).is_some());
     }
 }
