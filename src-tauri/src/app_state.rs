@@ -236,7 +236,7 @@ impl Drop for DownloadGuard {
 /// Mic + accessibility grant snapshot, returned by [`permissions_status`].
 #[derive(Clone, Serialize)]
 pub struct PermissionsStatus {
-    microphone: bool,
+    pub(crate) microphone: bool,
     accessibility: bool,
 }
 

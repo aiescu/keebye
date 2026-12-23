@@ -14,6 +14,7 @@ pub mod entitlements;
 pub mod factory_runs;
 pub mod factory_tasks;
 pub mod factory_terminals;
+mod first_run;
 pub mod focus;
 pub mod hotkey_tap;
 pub mod injector;
@@ -209,6 +210,7 @@ pub fn run() {
             app_state::validate_custom_hotkey,
             app_state::hotkey_status,
             app_state::set_hotkey_capture,
+            first_run::microphone_check,
             app_state::set_settings,
             app_state::permissions_ok,
             app_state::permissions_status,

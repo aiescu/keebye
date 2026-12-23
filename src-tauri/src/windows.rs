@@ -343,6 +343,7 @@ fn build(
             ) {
                 state.end_hotkey_capture(owner);
             }
+            crate::first_run::left(label);
         }
         match (event, label) {
             (WindowEvent::CloseRequested { .. }, TERMINALS) => {
