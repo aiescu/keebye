@@ -368,6 +368,78 @@ pub fn of_task(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunKind {
+    Terminal,
+    Task,
+}
+
+/// How one terminal or task stands: the event `factory-state`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub id: String,
+    pub kind: RunKind,
+    /// Who works there, like "Claude Code".
+    pub name: String,
+    pub project: String,
+    /// The figure of the crew that works there.
+    pub crew: Option<String>,
+    pub state: RunState,
+    pub line: Option<String>,
+    /// Since when, in Unix milliseconds.
+    pub since_ms: i64,
+    /// For the notice, which has its own words.
+    #[serde(skip)]
+    pub why: Option<Why>,
+}
+
+/// While something works, its line changes at most this often.
+const LINE_EVERY: u64 = 15_000;
+
+/// The last report of every terminal and task, so that only a change is told.
+#[derive(Debug, Default)]
+pub struct Board {
+    told: Vec<(Report, u64)>,
+}
+
+impl Board {
+    /// Takes how something stands now, and returns the report to tell the
+    /// pages if they do not know it yet.
+    pub fn take(&mut self, mut report: Report, now: u64) -> Option<Report> {
+        let known = self.told.iter_mut().find(|(told, _)| told.id == report.id);
+        let Some((told, at)) = known else {
+            self.told.push((report.clone(), now));
+            return Some(report);
+        };
+        if told.state == report.state {
+            report.since_ms = told.since_ms;
+        }
+        let only_line = Report {
+            line: told.line.clone(),
+            ..report.clone()
+        } == *told;
+        let soon = now.saturating_sub(*at) < LINE_EVERY;
+        if *told == report || only_line && report.state == RunState::Working && soon {
+            return None;
+        }
+        (*told, *at) = (report.clone(), now);
+        Some(report)
+    }
+
+    /// It was closed. Returns whether it was known.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.told.len();
+        self.told.retain(|(told, _)| told.id != id);
+        self.told.len() < before
+    }
+
+    /// In the order they came.
+    pub fn all(&self) -> Vec<Report> {
+        self.told.iter().map(|(told, _)| told.clone()).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,5 +830,74 @@ mod tests {
             );
             assert_eq!(said.as_deref(), Some(line), "{state}{more}");
         }
+    }
+
+    fn report(state: RunState, line: &str) -> Report {
+        Report {
+            id: "a".into(),
+            kind: RunKind::Terminal,
+            name: "Claude Code".into(),
+            project: "harbor-web".into(),
+            crew: None,
+            state,
+            line: Some(line.into()),
+            since_ms: 0,
+            why: None,
+        }
+    }
+
+    #[test]
+    fn only_a_change_is_told() {
+        let mut board = Board::default();
+        let working = report(RunState::Working, "Reading");
+        assert_eq!(board.take(working.clone(), 0), Some(working.clone()));
+        let later = Report {
+            since_ms: 9,
+            ..working.clone()
+        };
+        assert_eq!(board.take(later, 60_000), None);
+        let ready = Report {
+            since_ms: 70,
+            ..report(RunState::Ready, "Reading")
+        };
+        assert_eq!(board.take(ready.clone(), 70_000), Some(ready.clone()));
+        assert_eq!(board.all(), [ready]);
+        assert!(board.remove("a"));
+        assert!(!board.remove("a"));
+        assert!(board.all().is_empty());
+    }
+
+    #[test]
+    fn the_line_of_work_changes_at_most_every_15_seconds() {
+        let mut board = Board::default();
+        board.take(report(RunState::Working, "Reading"), 0);
+        assert_eq!(
+            board.take(report(RunState::Working, "Writing"), 14_999),
+            None
+        );
+        assert!(board
+            .take(report(RunState::Working, "Writing"), 15_000)
+            .is_some());
+        // A question is news at once, and so is the next one.
+        assert!(board
+            .take(report(RunState::NeedsYou, "This one?"), 15_001)
+            .is_some());
+        assert!(board
+            .take(report(RunState::NeedsYou, "And this?"), 15_002)
+            .is_some());
+    }
+
+    #[test]
+    fn the_event_has_the_agreed_shape() {
+        let told = Report {
+            why: Some(Why::Question),
+            since_ms: 1_797_940_800_000,
+            ..report(RunState::NeedsYou, "This one?")
+        };
+        let agreed = serde_json::json!({
+            "id": "a", "kind": "terminal", "name": "Claude Code", "project": "harbor-web",
+            "crew": null, "state": "needs_you", "line": "This one?", "since_ms": 1_797_940_800_000_i64,
+        });
+        assert_eq!(serde_json::to_value(told).unwrap(), agreed);
     }
 }
