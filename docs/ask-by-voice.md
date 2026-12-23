@@ -149,6 +149,9 @@ revisions open with `initialize`, so both are served:
 | `initialize` with anything else | Answers with `2025-11-25`; the client goes on or disconnects. |
 | No `initialize` and no version | Only `ping` is answered; the rest is `-32600` naming the supported versions. |
 
+`serverInfo` carries the version of the Keebye app, because the bridge is part
+of the app and is never released on its own.
+
 Implemented: `initialize`, `notifications/initialized`, `server/discover`,
 `ping`, `tools/list`, `tools/call`, `notifications/cancelled`. Malformed JSON
 is `-32700`, an unknown method `-32601`, an unknown tool `-32602`, a batch
