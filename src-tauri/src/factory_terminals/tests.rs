@@ -866,7 +866,7 @@ fn continue_now_gets_past_the_menu_at_the_limit() {
     let desk = Desk::new();
     let menu = "printf \"● You've hit your limit · resets 3pm\\r\\n\\r\\nWhat do you want to do?\\r\\n❯ 1. Stop and wait for limit to reset\\r\\n  2. Upgrade your plan\\r\\nEnter to confirm · Esc to cancel\"";
     let code = agent(&format!(
-        "prompt; {menu}; (stty raw -echo; dd bs=1 count=1 2>/dev/null | od -An -c); stty sane; printf '\\033[2J\\033[H'; prompt"
+        "prompt; {menu}; (stty raw -echo; dd bs=1 count=1 2>/dev/null | od -An -c); stty sane; sleep 0.3; printf '\\033[2J\\033[H'; prompt"
     ));
     let id = desk.open(Agent::Claude, &code, None).unwrap();
     desk.live(&id).set_plan(Plan {
@@ -883,9 +883,15 @@ fn continue_now_gets_past_the_menu_at_the_limit() {
     // Any other prompt would answer the menu.
     assert!(!desk.live(&id).say("something else"));
     assert!(desk.live(&id).say(CONTINUE));
-    let sent = desk.wait_for(&id, morning + 20, "took:Continue");
+    // Presses Escape, which the agent shows. It takes a moment to close its menu.
+    desk.look_at(morning + 20, 600);
+    desk.until("closed menu", &id, |desk| {
+        let text = desk.text(&id);
+        text.split_once("033")
+            .is_some_and(|(_, rest)| rest.contains('❯'))
+    });
+    let sent = desk.wait_for(&id, morning + 40, "took:Continue");
     assert!(sent < morning + 5 * 60, "{}", sent - morning);
-    assert!(desk.text(&id).contains("033"));
     assert_eq!(desk.log(&id), [Event::Limit, Event::Continued]);
 }
 

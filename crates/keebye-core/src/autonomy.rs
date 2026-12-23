@@ -123,6 +123,8 @@ const REAL_WORK: i64 = 20;
 /// A prompt that starts nothing for this long has gone wrong, or it was a
 /// command like `/model`.
 const NO_REACTION: i64 = 180;
+/// An agent needs a moment to close its menu after Escape.
+const MENU_CLOSES: i64 = 10;
 /// A longer gap between two looks means that the computer slept.
 const SLEPT: i64 = 300;
 
@@ -139,8 +141,8 @@ struct Wait {
     place: String,
     automatic: bool,
     since: i64,
-    /// Escape was pressed to close the menu of the limit.
-    escaped: bool,
+    /// When Escape was pressed to close the menu of the limit.
+    escaped: Option<i64>,
     /// The person does not want to wait any longer.
     now: bool,
 }
@@ -356,7 +358,7 @@ impl Autonomy {
         self.phase = self.phase_at_rest();
         let limit_menu = view.limit.as_ref().is_some_and(|limit| limit.menu);
         // Keebye's own Escape at the menu of the limit is no stop.
-        let escaped = self.wait.as_ref().is_some_and(|wait| wait.escaped);
+        let escaped = self.wait.as_ref().and_then(|wait| wait.escaped).is_some();
         let interrupted = view.interrupted && !escaped && seen.quiet_ms >= settled;
         if interrupted || asks && !(limit_menu && self.plan.keep_going) {
             self.phase = Phase::NeedsYou;
@@ -444,7 +446,7 @@ impl Autonomy {
             self.forget_limits();
             if let Some(wait) = &mut self.wait {
                 // It may run into the next limit, with a menu of its own.
-                wait.escaped = false;
+                wait.escaped = None;
             }
         }
     }
@@ -575,7 +577,7 @@ impl Autonomy {
             place: limit.place.clone(),
             automatic: limit.automatic,
             since: self.time,
-            escaped: false,
+            escaped: None,
             now: false,
         });
         true
@@ -600,12 +602,14 @@ impl Autonomy {
             return Act::Nothing;
         };
         let menu = view.limit.as_ref().is_some_and(|limit| limit.menu);
-        if menu && !wait.escaped {
-            wait.escaped = true;
+        if menu && wait.escaped.is_none() {
+            wait.escaped = Some(self.time);
             return Act::Press(ESCAPE);
         }
         if menu || !view.prompt {
-            self.phase = Phase::NeedsYou;
+            if wait.escaped.is_none_or(|at| self.time - at >= MENU_CLOSES) {
+                self.phase = Phase::NeedsYou;
+            }
             return Act::Nothing;
         }
         self.answered = self.wait.take().map(|wait| wait.place);
@@ -3026,6 +3030,27 @@ mod tests {
         terminal.pass(600);
         let until = Some(at_three());
         assert_eq!(terminal.autonomy.phase(), &Phase::Waiting { until });
+    }
+
+    #[test]
+    fn an_agent_may_take_a_moment_to_close_the_menu_of_the_limit() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.menu = Some(LIMIT_MENU);
+        terminal.pass(600);
+        assert!(terminal.autonomy.continue_now());
+        assert_eq!(terminal.wait(1), Act::Press("\x1b"));
+        let until = Some(at_three());
+        for _ in 0..5 {
+            // They can also click again.
+            terminal.autonomy.continue_now();
+            terminal.pass(1);
+            assert_eq!(terminal.autonomy.phase(), &Phase::Waiting { until });
+        }
+        terminal.menu = None;
+        terminal.quiet_ms = 0;
+        assert_eq!(terminal.next_act(), (5, say(CONTINUE)));
     }
 
     #[test]
