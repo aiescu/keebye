@@ -1112,6 +1112,8 @@ struct Row {
     entry: bool,
     /// Another mark in front, such as the corner before a result.
     marked: bool,
+    /// The mark is that of a notice, which can come before anything is said.
+    notice: bool,
     /// Nothing but space or a line above.
     apart: bool,
     /// Inside a box, or right under a line.
@@ -1156,6 +1158,7 @@ fn rows_of(screen: &str) -> Vec<Row> {
             indented: line.starts_with(char::is_whitespace),
             entry: alone && indent <= 2 && matches!(first, '●' | '⏺' | '•'),
             marked: !pointer && text.len() < inside.len(),
+            notice: first == '⚠',
             apart,
             framed: framed || line.trim_start().starts_with(['│', '┃']),
         });
@@ -1282,7 +1285,7 @@ fn ends_with_status(below: &[Row]) -> bool {
     };
     let (text, status) = below.split_at(gap);
     let whole = !status[1..].iter().any(|row| row.apart);
-    let said = |row: &Row| row.entry || row.marked;
+    let said = |row: &Row| row.entry || row.marked && !row.notice;
     let said = text.iter().any(said) || said(&status[0]);
     let words = joined(status, " ");
     let menu = MENU_HINTS.iter().any(|hint| words.contains(hint));
@@ -1319,7 +1322,8 @@ fn begins_anew(agent: Agent, rows: &[Row]) -> bool {
     };
     // The card that an older Codex draws for `/status` names it as well.
     let card = |row: &Row| row.text.starts_with("session:");
-    let said = |row: &Row| row.pointer || row.entry || row.marked || card(row);
+    let mark = |row: &Row| row.marked && !row.notice;
+    let said = |row: &Row| row.pointer || row.entry || mark(row) || card(row);
     !rows[..open].iter().any(said)
 }
 
@@ -3318,6 +3322,16 @@ mod tests {
 
     const CODEX_LIMITED: &str =
         "› fix the login\n\n■ You’ve hit your usage limit. Try again at 3:14 PM.";
+
+    /// A notice is not something said.
+    #[test]
+    fn a_conversation_that_begins_with_a_notice_is_new_as_well() {
+        let mut autonomy = Autonomy::new(Agent::Codex, keep_going());
+        acts(&mut autonomy, &ultra(CODEX_LIMITED), NOW, 60);
+        let fresh = ultra("⚠ MCP startup incomplete (failed: docs)");
+        moves(&mut autonomy, &fresh, NOW + 60, 1);
+        assert_eq!(acts(&mut autonomy, &fresh, NOW + 61, 6 * HOUR), []);
+    }
 
     /// Codex 0.159 answers `/status` with a card that names it.
     #[test]
