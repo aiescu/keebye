@@ -14,13 +14,12 @@
 // restart the app; on load the wizard resumes where the user left off.
 
 import { wireHover } from "./hover";
-import { altGrHint, conflictingKeys, draftGesture, isDestination, quickPair, reservedForAltGr } from "./factory-route";
 import { write } from "./activation";
 import { afterPress } from "./press";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { chordFromEvent, factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
+import { chordFromEvent, formatHotkey, isWindows } from "./custom-hotkey";
 import { hotkeyActive, hotkeyId, type HotkeyStatus } from "./hotkey-status";
 import {
   LANGUAGES, MODIFIER_CODES, PRESETS,
@@ -805,84 +804,11 @@ function renderShortcut(): void {
     radio.disabled = hotkeySaving > 0;
     if (!hotkeySaving) radio.checked = radio.value === mode;
   });
-  renderDrafts(settings);
+  $("hk-altgr").hidden = !isWindows() || settings.hotkey !== "RightOption";
   if (STEPS[step] === "shortcut") {
     backBtn.disabled = hotkeySaving > 0;
     renderNav();
   }
-}
-
-type Destination = NonNullable<Settings["factory_destination"]>;
-const destinations: Record<Destination, string> = { tasks: "Factory", chatgpt: "ChatGPT", claude: "Claude" };
-function draftNote(destination?: string): string {
-  if (!isDestination(destination)) return "Update Keebye to choose a draft destination.";
-  if (destination === "tasks") return "Review a coding task in Factory. Running a coding agent requires Pro.";
-  const app = destinations[destination];
-  const requirement = isWindows() ? `Keep ${app} from the Microsoft Store open.` : `Use the ${app} desktop app.`;
-  return `${requirement} Keebye pastes your draft there. You decide when to send it.`;
-}
-
-function renderDrafts(settings: ReturnType<typeof hotkeyOf>): void {
-  const hint = $("hk-factory");
-  const quick = $<HTMLButtonElement>("hk-quick");
-  const enabled = $<HTMLInputElement>("hk-enabled");
-  const select = $<HTMLSelectElement>("hk-destination");
-  const destination = current?.factory_destination;
-  const on = current?.factory_target === true;
-  const supported = isDestination(destination);
-  const conflict = conflictingKeys(settings);
-  const usable = settings.hotkey !== "Custom" && !conflict;
-  const altGr = isWindows() && settings.hotkey === "RightOption";
-  quick.hidden = settings.hotkey === quickPair.hotkey && settings.factory_modifier === quickPair.factory_modifier;
-  quick.disabled = hotkeySaving > 0;
-  hint.dataset.tone = !usable || altGr ? "warn" : "";
-  if (settings.hotkey === "Custom") {
-    hint.textContent = "Pick a single key to add a second shortcut for Factory drafts.";
-  } else if (reservedForAltGr(settings)) {
-    hint.textContent = altGrHint;
-  } else if (altGr) {
-    hint.textContent = "Right Alt can interfere with typing on AltGr keyboards. Try Right Ctrl instead.";
-  } else if (conflict) {
-    hint.textContent = "Choose different keys for dictation and the Factory modifier.";
-  } else if (current?.dictation_mode === "tap") {
-    hint.textContent = draftGesture(current);
-  } else {
-    const [modifier, key] = factoryKeys(settings);
-    hint.textContent = `Hold ${modifier} before ${key} to draft a task.`;
-  }
-  if (!on && !quick.hidden) hint.append(" Choosing keys leaves drafts off.");
-  // A legacy desktop can accept factory_target but still send the task to
-  // its old service. Only a client reporting a known destination can opt in.
-  if (!hotkeySaving) select.value = supported ? destination : "";
-  select.disabled = hotkeySaving > 0 || !supported;
-  if (!hotkeySaving) enabled.checked = on;
-  enabled.disabled = hotkeySaving > 0 || (!on && (!supported || !usable));
-  $("hk-destination-note").textContent = draftNote(destination);
-  const label = on ? (supported ? destinations[destination] : "On") : "Off";
-  $("hk-draft-status").textContent = label + " · " + (usable ? factoryShortcut(settings) : "Choose keys");
-}
-
-function wireDrafts(): void {
-  const panel = $<HTMLDetailsElement>("hk-routing");
-  const enabled = $<HTMLInputElement>("hk-enabled");
-  const select = $<HTMLSelectElement>("hk-destination");
-  panel.addEventListener("toggle", () => {
-    if (panel.open) panel.scrollIntoView?.({ block: "nearest" });
-  });
-  select.addEventListener("change", () => {
-    const destination = select.value;
-    if (select.disabled || !isDestination(destination)) return;
-    void saveHotkey(s => { s.factory_destination = destination; });
-  });
-  enabled.addEventListener("change", () => {
-    const on = enabled.checked;
-    if (enabled.disabled || (on && !isDestination(current?.factory_destination))) return;
-    void saveHotkey(s => { s.factory_target = on; });
-  });
-  $("hk-quick").textContent = `Set ${formatHotkey(quickPair)} for speech and ${factoryShortcut(quickPair)} for drafts`;
-  $("hk-quick").addEventListener("click", () => {
-    void saveHotkey(s => { Object.assign(s, quickPair); });
-  });
 }
 
 function setCaptureStatus(text: string, saved = false): void {
@@ -976,21 +902,14 @@ async function saveHotkey(mutate: (s: Settings) => void): Promise<void> {
     renderShortcut();
   }
   await released;
-  const saved = await saveChange(s => {
-    // The user approved the combination and destination they could see.
-    if (previous && (s.factory_target !== previous.factory_target || s.factory_destination !== previous.factory_destination
-        || s.factory_modifier !== previous.factory_modifier || s.hotkey !== previous.hotkey)) {
-      throw new Error("Shortcut settings changed in another window. Review the current choices.");
-    }
-    mutate(s);
-  });
+  const saved = await saveChange(mutate);
   --hotkeySaving;
   savedKey = saved && (recorded || previous?.hotkey !== current?.hotkey) ? hotkeyId(hotkeyOf()) : null;
   setCaptureStatus(savedKey ? "Checking shortcut…" : "Record a shortcut");
   renderShortcut();
   void checkShortcut();
   if (focused instanceof HTMLElement && document.activeElement === document.body && STEPS[step] === "shortcut") {
-    (focused.hidden ? $("hk-destination") : focused).focus({ preventScroll: true });
+    focused.focus({ preventScroll: true });
   }
 }
 
@@ -1013,7 +932,6 @@ function wireShortcut(): void {
       await invoke(repair.dataset.command === "open_input_monitoring" ? "open_input_monitoring" : "request_accessibility");
     } catch { setCaptureStatus("Open System Settings → Privacy & Security to review access."); }
   });
-  wireDrafts();
   $("hk-chips").innerHTML = PRESETS.map(preset => `<button type="button" class="ob-chip" data-hotkey="${preset.id}" aria-pressed="false">${isWindows() ? formatHotkey({ hotkey: preset.id }) : preset.chip}</button>`).join("");
   $("hk-chips").addEventListener("click", event => {
     const chip = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-hotkey]");
@@ -1739,19 +1657,8 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
   $("t-done").textContent = ready ? "You’re set." : blocked === "busy" ? "Dictation in progress"
     : shortcut ? "Shortcut unavailable" : blocked ? "Dictation paused" : checking ? "Checking dictation"
     : busy ? "Almost ready" : "Finish setup later";
-  $("done-keys").hidden = !ready;
+  $("done-keys").hidden = $("done-draft").hidden = !ready;
   if (ready) drawKeys("done-keys", keycapsFor(settings ?? hotkeyOf()));
-  const recap = $("done-draft");
-  const destination = settings?.factory_destination;
-  recap.hidden = true;
-  if (ready && settings?.factory_target && settings.use_cases?.includes("agents") && isDestination(destination)
-      && settings.hotkey !== "Custom" && !conflictingKeys(settings)) {
-    const task = destination === "tasks";
-    recap.querySelector("strong")!.textContent = task ? "Coding task in Factory" : `Draft in ${destinations[destination]}`;
-    recap.querySelector("span")!.textContent = draftGesture(settings)
-      + (task ? " Review before starting an agent with Pro." : " Review before sending.");
-    recap.hidden = false;
-  }
   const instructions = tap
     ? `Tap ${key} in any app, speak, and tap it again. Keebye types where your cursor is.`
     : `Hold ${key} in any app and speak. Let go, and Keebye types where your cursor is.`;

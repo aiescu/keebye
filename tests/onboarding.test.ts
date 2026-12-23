@@ -1117,15 +1117,14 @@ describe("the speech model on the way", () => {
 });
 
 describe("shortcut", () => {
-  it("keeps keyboard focus below the scrolled setup edge after expanding drafts", async () => {
+  it("keeps keyboard focus below the scrolled setup edge", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
     await boot();
     const key = $("#hk-capture");
     key.scrollIntoView = vi.fn();
     key.focus();
     expect(key.scrollIntoView).not.toHaveBeenCalled();
-    $<HTMLDetailsElement>("#hk-routing").open = true;
-    $("#hk-routing summary").focus();
+    next().focus();
     $("#ob-stage").scrollTop = 66;
     key.focus();
     expect(key.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
@@ -1176,7 +1175,6 @@ describe("shortcut", () => {
     box.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyK", ctrlKey: true, bubbles: true })); await settle();
     expect(ipc.invoke).toHaveBeenCalledWith("validate_custom_hotkey", { hotkey: { code: "KeyK", ctrl: true, alt: false, shift: false, meta: false } });
     expect(backend.hotkey).toBe("Custom");
-    expect($("#hk-factory").dataset.tone).toBe("warn");
   });
 
   it("Escape cancels capture without changing the shortcut or the step", async () => {
@@ -1357,153 +1355,20 @@ describe("shortcut admission", () => {
   });
 });
 
-describe("optional Factory drafts", () => {
-  const enabled = () => $<HTMLInputElement>("#hk-enabled");
-  const destination = () => $<HTMLSelectElement>("#hk-destination");
-  async function setup() {
-    backend.onboarding_step = 3;
-    perms = { microphone: true, accessibility: true };
-    await boot();
-    $<HTMLDetailsElement>("#hk-routing").open = true;
-  }
-  async function choose(value: string) {
-    destination().value = value;
-    destination().dispatchEvent(new Event("change"));
-    await settle();
-  }
-  afterEach(() => vi.restoreAllMocks());
-
-  it("explains how to stop a tapped draft instead of telling people to hold the dictation key", async () => {
-    Object.assign(backend, { factory_destination: "claude", factory_modifier: "RightOption", dictation_mode: "tap" });
-    await setup();
-    expect($("#hk-factory").textContent).toMatch(/Hold Right Option.*tap Right Command.*Tap Right Command again/);
-    expect(backend.factory_target).toBe(false);
-  });
-
-  it.each([
-    ["claude", "hold", /Claude.*Hold Right Option, then Right Command.*review/i],
-    ["chatgpt", "tap", /ChatGPT.*Hold Right Option.*tap Right Command.*Tap Right Command again/],
-    ["tasks", "hold", /Factory.*Hold Right Option, then Right Command.*Pro/],
-  ])("recaps the selected %s draft on Finish in %s mode only when ready", async (destination, mode, text) => {
-    Object.assign(backend, { onboarding_step: 7, use_cases: ["agents"], factory_target: true,
-      factory_destination: destination, factory_modifier: "RightOption", dictation_mode: mode });
+describe("drafts", () => {
+  it("leaves the second pair of keys to Drafts, with one quiet line at the end", async () => {
     perms = { microphone: true, accessibility: true };
     overrides.effective_model_status = () => ({ status: "ready", model: backend.stt_engine });
-    await boot();
-    expect($("#done-draft").hidden).toBe(false);
-    expect($("#done-draft").textContent).toMatch(text);
-    expect($("#done-draft").textContent).not.toMatch(/auto|sent/i);
-    events["dictation-availability"]({ payload: { available: false, reason: "permissions" } }); await settle();
-    expect($("#done-draft").hidden).toBe(true);
-    expect(writes).toHaveLength(0);
-  });
-
-  it("updates the recap with the selected Windows destination and omits unavailable shortcuts", async () => {
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
-    Object.assign(backend, { onboarding_step: 7, use_cases: ["agents"], factory_target: true, hotkey: "Fn",
-      factory_destination: "chatgpt", factory_modifier: "RightShift", dictation_mode: "tap" });
-    perms = { microphone: true, accessibility: true };
-    overrides.effective_model_status = () => ({ status: "ready", model: backend.stt_engine });
-    await boot();
-    expect($("#done-draft").textContent).toMatch(/ChatGPT.*Right Shift.*tap Right Ctrl.*Tap Right Ctrl again/);
-    for (const change of [{ factory_target: false }, { use_cases: [] }, { hotkey: "Custom" },
-      { factory_destination: undefined }, { factory_modifier: "Control" }, { factory_modifier: "RightOption" },
-      { hotkey: "RightOption", factory_modifier: "Control" }]) {
-      const saved = structuredClone(backend);
-      Object.assign(backend, change);
-      events["settings-changed"]({ payload: null }); await settle();
-      expect($("#done-draft").hidden).toBe(true);
-      backend = saved;
-    }
-    backend.factory_destination = "claude";
-    events["settings-changed"]({ payload: null }); await settle();
-    expect($("#done-draft").textContent).toContain("Claude");
-    expect($("#done-draft").textContent).not.toContain("ChatGPT");
-    expect(calls.filter(name => /paste|send|run_task|dispatch/.test(name))).toEqual([]);
-  });
-
-  it("choosing keys and a destination does not enable drafts, starting them needs a separate opt-in", async () => {
-    backend.factory_destination = "tasks";
-    await setup();
-    expect(writes).toHaveLength(0);
-    expect($("#hk-draft-status").textContent).toContain("Off");
-    expect($("#hk-factory").textContent).toMatch(/leaves drafts off/i);
-    expect($("#hk-destination-note").textContent).toMatch(/review.*Pro/i);
-    $("#hk-quick").click(); await settle();
-    expect(enabled().checked).toBe(false);
-    expect(enabled().disabled).toBe(false);
-    await choose("chatgpt");
-    expect($("#hk-destination-note").textContent).toMatch(/ChatGPT.*paste/i);
-    expect(backend.factory_destination).toBe("chatgpt");
-    expect(backend.factory_target).toBe(false);
-    enabled().click(); await settle();
-    expect(backend.factory_target).toBe(true);
-    expect($("#hk-draft-status").textContent).toContain("ChatGPT");
-    await choose("claude");
-    expect(backend.factory_target).toBe(true);
-    expect(backend.factory_destination).toBe("claude");
-    expect($("#hk-draft-status").textContent).toContain("Claude");
-    enabled().click(); await settle();
-    expect(backend.factory_target).toBe(false);
-    expect(backend.factory_destination).toBe("claude");
-    expect(calls.filter(name => /paste|send|run_task|dispatch/.test(name))).toEqual([]);
-  });
-
-  it("restores a saved route on Windows and describes the running Store app requirement", async () => {
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
-    backend.factory_destination = "claude";
-    backend.factory_target = true;
-    await setup();
-    expect(enabled().checked).toBe(true);
-    expect(destination().value).toBe("claude");
-    expect($("#hk-destination-note").textContent).toMatch(/Claude.*Microsoft Store.*open/i);
-    expect(writes).toHaveLength(0);
-  });
-
-  it("blocks activation on a stale client without an explicit destination", async () => {
-    delete backend.factory_destination;
-    await setup();
-    expect(destination().disabled).toBe(true);
-    expect(enabled().disabled).toBe(true);
-    enabled().click(); await settle();
-    expect(writes).toHaveLength(0);
-    expect(backend.factory_target).toBe(false);
-  });
-
-  it("requires a usable key pair and can turn off a previously active custom configuration", async () => {
-    backend.factory_destination = "chatgpt";
-    backend.factory_target = true;
-    backend.hotkey = "Custom";
-    await setup();
-    enabled().click(); await settle();
-    expect(backend.factory_target).toBe(false);
-    expect(enabled().disabled).toBe(true);
-    $("#hk-quick").click(); await settle();
-    expect(enabled().disabled).toBe(false);
-    expect(backend.factory_target).toBe(false);
-  });
-
-  it("does not turn on a different destination after another window changes the route", async () => {
-    backend.factory_destination = "tasks";
-    await setup();
-    backend.factory_destination = "claude";
-    enabled().click(); await settle();
-    expect(backend.factory_target).toBe(false);
-    expect(destination().value).toBe("claude");
-    expect($("#ob-note").textContent).toContain("changed");
-    expect(writes).toHaveLength(0);
-  });
-
-  it("rolls a refused active destination change back to the saved value", async () => {
-    backend.factory_destination = "claude";
-    backend.factory_target = true;
-    await setup();
-    overrides.set_settings = () => { throw "Wait for dictation to finish"; };
-    await choose("chatgpt");
-    expect(destination().value).toBe("claude");
-    expect(enabled().checked).toBe(true);
-    expect($("#ob-note").textContent).toContain("Wait for dictation");
-    expect(writes).toHaveLength(0);
+    Object.assign(backend, { factory_target: true, factory_destination: "claude", factory_modifier: "RightOption" });
+    await bootAt("shortcut");
+    expect(document.querySelector('[data-step="shortcut"]')!.textContent).not.toMatch(/factory|draft/i);
+    $('#hk-chips [data-hotkey="RightOption"]').click(); await settle();
+    // What was chosen in Drafts stays as it was.
+    expect(backend).toMatchObject({ hotkey: "RightOption", factory_target: true, factory_destination: "claude", factory_modifier: "RightOption" });
+    $("#ob-next").click(); await settle(); $("#ob-next").click(); await settle();
+    expect(visibleStep()).toBe("done");
+    expect($("#done-draft").textContent).toBe("Later, try Drafts in the dashboard. It puts a longer spoken request into ChatGPT or Claude, for you to check and send.");
+    expect(document.querySelector('[data-step="done"]')!.querySelector("select, input")).toBeNull();
   });
 });
 
@@ -1594,20 +1459,18 @@ describe("platform shortcuts and setup", () => {
     expect(writes).toHaveLength(0);
   });
 
-  it.each([["Fn", "RightOption"], ["RightOption", "Control"]])("explains a saved Windows AltGr conflict for %s and %s", async (hotkey, factory_modifier) => {
-    Object.assign(backend, { hotkey, factory_modifier, factory_target: true, factory_destination: "claude" });
+  it("warns that Right Alt types characters on some Windows keyboards", async () => {
     await windows(3);
-    expect($("#hk-draft-status").textContent).toContain("Choose keys");
-    expect($("#hk-factory").textContent).toMatch(/AltGr/);
-    expect($("#hk-quick").textContent).toMatch(/Right Shift.*Right Ctrl/);
-    expect($("#hk-quick").hidden).toBe(false);
-    expect(writes).toHaveLength(0);
-    $("#hk-quick").click(); await settle();
-    expect($("#hk-draft-status").textContent).toMatch(/Claude.*Right Shift.*Right Ctrl/);
-    expect($("#hk-factory").textContent).not.toContain("AltGr");
+    expect($("#hk-altgr").hidden).toBe(true);
+    $('#hk-chips [data-hotkey="RightOption"]').click(); await settle();
+    expect(backend.hotkey).toBe("RightOption");
+    expect($("#hk-altgr").hidden).toBe(false);
+    expect($("#hk-altgr").textContent).toBe("Right Alt types characters on some keyboards. Right Ctrl does not.");
+    $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    expect($("#hk-altgr").hidden).toBe(true);
   });
 
-  it("labels the Windows keys and offers a deliberate pair without enabling Factory", async () => {
+  it("labels the Windows keys", async () => {
     await windows(3);
     expect($(".ob-mode").getAttribute("aria-describedby")).toBe("hk-mode-hint");
     expect($("#hk-mode-hint").textContent).toMatch(/quick tap.*recording.*Hold.*Tap again.*Escape.*cancel/i);
@@ -1615,27 +1478,6 @@ describe("platform shortcuts and setup", () => {
     expect($("#hk-chips").textContent).toContain("Right Win");
     expect($("#hk-chips").textContent).not.toMatch(/⌘|⌥|Globe/);
     expect($("#hk-keys").textContent).toContain("Win");
-    expect($("#hk-quick").textContent).toContain("Right Shift");
-    $("#hk-quick").click(); await settle();
-    expect(backend.hotkey).toBe("Fn");
-    expect(backend.factory_modifier).toBe("RightShift");
-    expect(backend.factory_target).toBe(false);
-    expect($("#hk-factory").textContent).toContain("Right Shift");
-    expect($("#hk-keys").textContent).toContain("Ctrl");
-    expect($("#hk-quick").hidden).toBe(true);
-  });
-
-  it("uses the Mac pair only on request, leaving assistant handoff disabled", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
-    backend.hotkey = "LeftCmd";
-    await boot();
-    expect(writes).toHaveLength(0);
-    expect($("#hk-quick").textContent).toContain("Right ⌥");
-    $("#hk-quick").click(); await settle();
-    expect(backend.hotkey).toBe("RightCmd");
-    expect(backend.factory_modifier).toBe("RightOption");
-    expect(backend.factory_target).toBe(false);
-    expect($("#hk-factory").textContent).toContain("Right ⌥");
   });
 
   it("keeps AltGr out of Windows capture and recognizes Right Ctrl", async () => {

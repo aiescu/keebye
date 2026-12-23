@@ -139,28 +139,12 @@
           </button>
           <button type="button" class="ob-link" id="hk-access" hidden>Review permissions</button>
           <div class="ob-chips" id="hk-chips" role="group" aria-label="Recommended keys"></div>
+          <p class="ob-fine" id="hk-altgr" data-tone="warn" role="status" hidden>Right Alt types characters on some keyboards. Right Ctrl does not.</p>
           <div class="ob-mode" role="radiogroup" aria-label="How you dictate" aria-describedby="hk-mode-hint">
             <label><input type="radio" name="dictation-mode" value="hold" /><span><strong>Hold</strong> to talk, let go to type</span></label>
             <label><input type="radio" name="dictation-mode" value="tap" /><span><strong>Tap</strong> to start, tap to stop</span></label>
           </div>
           <p class="ob-fine" id="hk-mode-hint">A quick tap keeps recording, even in Hold mode. Tap again to stop or press Escape to cancel.</p>
-          <details class="ob-factory" id="hk-routing">
-            <summary>Factory drafts <span id="hk-draft-status" role="status"></span></summary>
-            <p class="ob-fine" id="hk-factory"></p>
-            <button type="button" class="ob-link" id="hk-quick" aria-describedby="hk-factory" hidden></button>
-            <div class="ob-draft-controls">
-              <label for="hk-destination">Destination</label>
-              <select id="hk-destination" aria-describedby="hk-destination-note" disabled>
-                <option value="tasks">Review in Factory</option>
-                <option value="chatgpt">ChatGPT desktop</option>
-                <option value="claude">Claude desktop</option>
-              </select>
-              <label class="ob-draft-switch">Enable drafts
-                <span class="ob-switch"><input type="checkbox" role="switch" id="hk-enabled" aria-describedby="hk-destination-note hk-factory" disabled /><span></span></span>
-              </label>
-            </div>
-            <p class="ob-fine" id="hk-destination-note" role="status"></p>
-          </details>
         </section>
 
         <!-- 5. Setup -->
@@ -247,7 +231,7 @@
           <p class="ob-lede" id="done-how" role="status"></p>
           <button type="button" class="ob-recover" id="done-recover" aria-describedby="done-how" hidden>Choose a speech model</button>
           <div class="ob-keys ob-keys-done" id="done-keys" aria-hidden="true" hidden></div>
-          <p class="ob-fine" id="done-draft" hidden><strong></strong> <span></span></p>
+          <p class="ob-fine" id="done-draft">Later, try Drafts in the dashboard. It puts a longer spoken request into ChatGPT or Claude, for you to check and send.</p>
         </section>
       </main>
 
