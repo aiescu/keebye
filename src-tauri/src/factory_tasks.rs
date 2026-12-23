@@ -105,6 +105,9 @@ fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::
 /// drafts, project history or agent conversations.
 pub fn revoke(app: &AppHandle) {
     local_agents::revoke();
+    if let Some(state) = app.try_state::<TasksState>() {
+        *lock(&state.review) = Kept::default();
+    }
     let _ = app.emit("tasks-changed", ());
 }
 
@@ -214,6 +217,31 @@ struct Poller {
 #[derive(Default)]
 pub struct TasksState {
     poller: Mutex<Poller>,
+    review: Mutex<Kept>,
+}
+
+/// Longest open review that is kept, as the page writes it.
+const MAX_REVIEW_BYTES: usize = 64 * 1024;
+
+/// The page of the Factory goes with its window. The task that someone still
+/// checks there waits here for the next page: in memory only, and only for the
+/// session it was written in.
+#[derive(Default)]
+struct Kept(Option<(local_agents::Scope, String)>);
+
+impl Kept {
+    fn keep(&mut self, scope: local_agents::Scope, review: Option<String>) -> Result<(), String> {
+        if review.as_ref().is_some_and(|r| r.len() > MAX_REVIEW_BYTES) {
+            return Err("This task is too long to keep.".into());
+        }
+        self.0 = review.map(|review| (scope, review));
+        Ok(())
+    }
+
+    fn read(&self, scope: local_agents::Scope) -> Option<String> {
+        let (of, review) = self.0.as_ref()?;
+        (*of == scope).then(|| review.clone())
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -573,6 +601,30 @@ pub fn tasks_pending_draft(
     let scope = gate_work(&app, &webview)?;
     Ok(local_agents::take_pending(scope).map(composed))
 }
+
+/// Remember the review that is open, or that there is none.
+#[tauri::command]
+pub fn tasks_keep_review(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: tauri::State<'_, TasksState>,
+    review: Option<String>,
+) -> Result<(), String> {
+    let scope = gate_work(&app, &webview)?;
+    lock(&state.review).keep(scope, review)
+}
+
+/// The review that was open when the last page went.
+#[tauri::command]
+pub fn tasks_kept_review(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: tauri::State<'_, TasksState>,
+) -> Result<Option<String>, String> {
+    let scope = gate_work(&app, &webview)?;
+    Ok(lock(&state.review).read(scope))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,6 +673,24 @@ mod tests {
             .collect();
         assert_eq!(waiting_for_you(&jobs), 2);
         assert_eq!(waiting_for_you(&[]), 0);
+    }
+
+    #[test]
+    fn an_open_review_waits_for_the_next_page_of_the_same_session() {
+        let (mine, other) = (local_agents::scope(1), local_agents::scope(2));
+        let mut kept = Kept::default();
+        assert_eq!(kept.read(mine), None);
+        kept.keep(mine, Some("half a task".into())).unwrap();
+        assert_eq!(kept.read(mine).as_deref(), Some("half a task"));
+        assert_eq!(kept.read(other), None, "another session never sees it");
+        // Too long is refused, and what was kept before stays.
+        assert!(kept
+            .keep(mine, Some("x".repeat(MAX_REVIEW_BYTES + 1)))
+            .is_err());
+        assert_eq!(kept.read(mine).as_deref(), Some("half a task"));
+        // Started or discarded.
+        kept.keep(mine, None).unwrap();
+        assert_eq!(kept.read(mine), None);
     }
 
     #[test]

@@ -270,6 +270,8 @@ pub fn run() {
             factory_tasks::tasks_respond,
             factory_tasks::tasks_cancel,
             factory_tasks::tasks_pending_draft,
+            factory_tasks::tasks_keep_review,
+            factory_tasks::tasks_kept_review,
             factory_tasks::tasks_activity,
             factory_tasks::tasks_agents,
             factory_runs::crew_list,
