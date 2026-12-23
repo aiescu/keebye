@@ -179,5 +179,5 @@ export const refusal = (terminal: Terminal): string => terminal.running ? "" : "
 /** The pane's name: its project, or the home folder of a shell. */
 export const placeName = (terminal: Pick<Terminal, "projectName">): string => terminal.projectName || "Home folder";
 
-/** The program's title without the marks some agents turn in front of it while they work. */
-export const plainTitle = (title: string): string => title.replace(/^[^\p{L}\p{N}~/\\.]+/u, "").trim();
+/** The program's title without the marks some agents turn in front of it while they work, and without the name of this computer. */
+export const plainTitle = (title: string): string => title.replace(/^[^\p{L}\p{N}~/\\.]+/u, "").replace(/^[\w.-]+@[\w.-]+:\s*(?=\S)/, "").trim();

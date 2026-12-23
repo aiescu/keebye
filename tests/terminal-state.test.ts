@@ -154,6 +154,10 @@ test("a stop names its reason only when something went wrong", () => {
 test("a title loses the mark that turns in front of it", () => {
   for (const mark of ["✳ ", "⠐ ", "* ", ""]) expect(plainTitle(mark + "Fix the login test")).toBe("Fix the login test");
   expect(plainTitle("~/work/app")).toBe("~/work/app");
+  // Many shells put the account and the computer in front.
+  expect(plainTitle("sam@studio.local:~/work/app")).toBe("~/work/app");
+  expect(plainTitle("sam@studio: ~/work/app")).toBe("~/work/app");
+  expect(plainTitle("Mail to sam@example.com: draft")).toBe("Mail to sam@example.com: draft");
   expect(plainTitle("Änderungen prüfen")).toBe("Änderungen prüfen");
 });
 
