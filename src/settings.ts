@@ -278,7 +278,7 @@ function renderAccount(auth: AuthState): void {
   if (revision !== undefined) accountRevision = revision;
   accountSignedIn = auth.authenticated;
   accountEmail = email;
-  renderHomeAccount(auth);
+  renderHomeAccount(auth, account.paymentDue(auth));
   const owner = !auth.authenticated ? null : auth.session_revision === undefined
     ? auth.user?.email || "active" : String(auth.session_revision);
   factory.setAccount(owner);

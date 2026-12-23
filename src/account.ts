@@ -142,6 +142,8 @@ export interface AccountPage {
   fail(error: unknown): void;
   /** The page was opened: ask the service, and count the words. */
   opened(): void;
+  /** Whether this sign-in is known to have a payment due. */
+  paymentDue(auth: AccountAuth): boolean;
   wire(): void;
 }
 
@@ -192,6 +194,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
 
     // The sidebar repeats only what needs a hand: an offer, or a payment.
     const due = plan.action === "update_payment", offer = plan.action === "upgrade";
+    if (due) { write(byId("sidebar-plan"), "Payment due"); show("sidebar-plan", true); show("sidebar-pro", false); }
     show("upgrade-card", due || offer);
     write(byId("upgrade-title"), due ? "Payment due" : "Keebye Pro");
     write(byId("upgrade-text"), due ? "The last payment did not go through." : "Coding agents side by side, spoken commands, 25 languages and translation.");
@@ -292,6 +295,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
       show("account-retry", true);
     },
     opened() { void count(); void refresh().catch(() => { /* What is known stays on the page. */ }); askToLeave(false); },
+    paymentDue: next => !!known && known.action === "update_payment" && knownFor === next.session_revision && next.authenticated,
     wire() {
       silence();
       byId("upgrade").addEventListener("click", open("/#pricing", "the price list"));

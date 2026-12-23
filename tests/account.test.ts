@@ -128,6 +128,7 @@ test.each<[string, AccountPlan, boolean, string, string | null, string]>([
   replies.account_plan_now = () => answer;
   page().render(ada, pro); await settle();
   expect(buttons()).toEqual([button]);
+  if (card === "Update payment") expect(el("sidebar-plan").textContent).toBe("Payment due");
   expect(el("upgrade-card").hidden).toBe(false); expect(el("upgrade-plans").textContent).toBe(card);
   document.querySelector<HTMLButtonElement>(".pass-stub > button:not([hidden])")!.click(); el("upgrade-plans").click(); await settle();
   expect(calls("auth_open_site")).toEqual([{ path }, { path }]);

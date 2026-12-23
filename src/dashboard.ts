@@ -218,7 +218,7 @@ export const isPro = (auth: HomeAuth): boolean => {
 const displayName = (name: string): string => name !== name.toLocaleLowerCase() ? name
   : name.replace(/(^|[\s-])(\p{L})/gu, (_, gap: string, letter: string) => gap + letter.toLocaleUpperCase());
 
-export function renderHomeAccount(auth: HomeAuth): void {
+export function renderHomeAccount(auth: HomeAuth, paymentDue = false): void {
   syncCorrectionSession(auth);
   const verified = auth.authenticated && !auth.premium_verification_required;
   speechAccess = {
@@ -235,6 +235,7 @@ export function renderHomeAccount(auth: HomeAuth): void {
   write(byId("sidebar-name"), name || (auth.authenticated ? "Your account" : "Sign in"));
   write(byId("sidebar-avatar"), name ? Array.from(name)[0].toLocaleUpperCase() : "K");
   write(byId("sidebar-plan"), !auth.authenticated ? "Account"
+    : paymentDue ? "Payment due"
     : auth.premium_verification_required ? "Pro, check needed"
     : auth.plan_label?.trim() ? auth.plan_label.trim()
     : auth.entitlement?.status === "pro" ? "Pro plan" : "Free plan");
@@ -246,8 +247,8 @@ export function renderHomeAccount(auth: HomeAuth): void {
   } else greeting.replaceChildren("Welcome back");
   const pro = isPro(auth);
   // "Pro, check needed" takes the whole line and says Pro itself, so the badge makes room for it.
-  byId("sidebar-pro").hidden = !pro || proCheckDue;
-  byId("sidebar-plan").hidden = pro && !proCheckDue;
+  byId("sidebar-pro").hidden = !pro || proCheckDue || paymentDue;
+  byId("sidebar-plan").hidden = pro && !proCheckDue && !paymentDue;
   write(byId("sidebar-pro"), auth.plan_label?.trim() || "Pro");
 }
 
