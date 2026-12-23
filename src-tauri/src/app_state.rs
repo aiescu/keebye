@@ -52,6 +52,8 @@ mod maintenance;
 mod models;
 mod pane;
 pub(crate) mod speech_menu;
+#[cfg(test)]
+mod upgrade_tests;
 mod utterance;
 #[cfg(target_os = "windows")]
 mod windows_microphone;

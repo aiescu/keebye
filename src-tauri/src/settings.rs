@@ -698,7 +698,7 @@ pub fn load_at_start() -> (Settings, Option<String>) {
 /// in use do not come from them, so the first save keeps what it finds there.
 static NOT_LOADED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-fn load_at_start_from(path: &Path) -> (Settings, Option<String>) {
+pub(crate) fn load_at_start_from(path: &Path) -> (Settings, Option<String>) {
     let not_loaded = || {
         let mut files = NOT_LOADED.lock().unwrap_or_else(|e| e.into_inner());
         files.insert(path.to_path_buf());
