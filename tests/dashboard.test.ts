@@ -30,7 +30,7 @@ afterEach(()=>{ removeWindowListeners(); vi.restoreAllMocks(); });
 let views: string[];
 async function boot() { views=[]; const module=await import('../src/dashboard'); module.wireDashboard(report, id=>views.push(id)); await settle(); return module; }
 
-test('Home opens first, its Factory hint navigates and keyboard Home returns there', async()=>{
+test('Home opens first, its hint about drafts navigates and keyboard Home returns there', async()=>{
   await boot(); expect(el('panel-home').hidden).toBe(false); expect(el('panel-settings').hidden).toBe(true);
   expect(el('tab-home').getAttribute('aria-selected')).toBe('true');
   expect(el('home-status').textContent).toBe('Ready to dictate');
@@ -714,8 +714,8 @@ test('the draft guide distinguishes setup from a working shortcut and explains t
   const home = await boot();
   const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: false };
   home.renderHomeSettings(prefs, false);
-  // Words spoken now stay in the current app, so say first that Factory is off.
-  expect(el('home-talk-text').textContent).toBe('Factory is off. Turn it on to draft for ChatGPT, Claude, Claude Code or Codex.');
+  // Words spoken now stay in the current app, so say first that the shortcut is off.
+  expect(el('home-talk-text').textContent).toBe('The draft shortcut is off. Turn it on to draft for ChatGPT, Claude, Claude Code or Codex.');
   expect(el('home-talk-title').textContent).not.toContain('Draft in Claude');
   home.renderHomeSettings({ ...prefs, factory_target: true }, false);
   expect(el('home-talk-title').textContent).toBe('Draft in Claude');
@@ -723,7 +723,7 @@ test('the draft guide distinguishes setup from a working shortcut and explains t
   expect(el('home-talk-text').textContent).toMatch(/then/i);
 });
 
-test('the Factory row reads as a finished sentence before the settings arrive', () => {
+test('the row for drafts reads as a finished sentence before the settings arrive', () => {
   expect(el('home-talk-title').textContent).toBe('Draft by voice');
   expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT, Claude, Claude Code or Codex.');
 });
@@ -734,7 +734,7 @@ test('settings that cannot be read are no reason to ask for different keys', asy
   expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT, Claude, Claude Code or Codex.');
 });
 
-test('the Factory row comes before the list, which can be long', async () => {
+test('the row for drafts comes before the list, which can be long', async () => {
   await boot();
   const row = el('home-talk-title').closest('aside')!;
   expect(row.compareDocumentPosition(el('home-recent')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -749,7 +749,7 @@ test('an overdue Pro check is named on Home instead of a coding task that would 
   expect(row()).toEqual(['Draft by voice', 'Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude.']);
   // Drafts for ChatGPT and Claude need no Pro, so nothing else is promised and they still work.
   home.renderHomeSettings({ ...prefs, factory_target: false }, false);
-  expect(row()[1]).toBe('Factory is off. Turn it on to draft for ChatGPT or Claude.');
+  expect(row()[1]).toBe('The draft shortcut is off. Turn it on to draft for ChatGPT or Claude.');
   home.renderHomeSettings({ ...prefs, factory_destination: 'claude' }, false);
   expect(row()[0]).toBe('Draft in Claude');
   home.renderHomeSettings(prefs, false);

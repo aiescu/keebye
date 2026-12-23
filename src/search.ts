@@ -20,10 +20,10 @@ function entries(): Entry[] {
     if (!radio || !name || label.hidden) continue;
     label.id ||= `search-destination-${radio.value}`;
     const title = radio.value === "tasks" ? "Review a coding task" : name + " desktop draft";
-    list.push({ title, text: fold(title + " assistant"), page: "factory", pageLabel: "Factory", target: label });
+    list.push({ title, text: fold(title + " assistant"), page: "factory", pageLabel: "Drafts", target: label });
   }
   const keys = isWindows() ? "right shift right ctrl" : "right option right command";
-  list.push({ title: "Factory shortcut", text: keys, page: "factory", pageLabel: "Factory", target: document.getElementById("draft-quick")! });
+  list.push({ title: "Draft shortcut", alias: "factory shortcut", text: keys, page: "factory", pageLabel: "Drafts", target: document.getElementById("draft-quick")! });
   list.push({ title: "Your plan", text: "account billing payment price upgrade pro free", page: "account", pageLabel: "Account", target: document.getElementById("account-pass")! });
   list.push({ title: "Invite friends", text: "share recommend link message mail", page: "invite", pageLabel: "Invite friends", target: document.getElementById("invite-text")! });
   let counter = 0;

@@ -253,7 +253,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
       }
     } catch {
       // No transcript goes to the console if the account was revoked.
-      if (request === generation && open) el("desktop-status").textContent = "Could not load unsent drafts. Reopen Factory to retry.";
+      if (request === generation && open) el("desktop-status").textContent = "Could not load unsent drafts. Reopen Drafts to retry.";
     }
   }
 
@@ -413,10 +413,10 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
     keys.parentElement!.dataset.active = String(on && usable && chosen);
     const note = !known ? "Update Keebye before using this shortcut."
       : refused ? "Choose a working dictation shortcut in Settings before drafting by voice."
-      : next.hotkey === "Custom" ? "A custom shortcut always dictates. Pick a single key for Factory."
+      : next.hotkey === "Custom" ? "A custom shortcut always dictates. Pick a single key to draft with it."
       : reservedForAltGr(next) ? altGrHint
-      : !usable ? "Choose different keys for dictation and the Factory modifier."
-      : !on ? `Turn on Factory and hold ${shortcutOrder(next)}. Your regular dictation key stays the same.`
+      : !usable ? "Choose two different keys for this shortcut."
+      : !on ? `Turn this on and hold ${shortcutOrder(next)}. Your regular dictation key stays the same.`
       : !chosen ? "Choose an app above, then draft with this shortcut."
       : (isWindows() && next.hotkey === "RightOption") ? "Right Alt can conflict with AltGr. Right Ctrl works on more keyboards."
       : tap ? draftGesture(next) + (desktop ? " Review the draft before sending." : " Review the task before starting.")
@@ -425,7 +425,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean }) {
     el("start-shortcut-note").textContent = note + warning;
     const quick = el<HTMLButtonElement>("draft-quick");
     quick.hidden = next.hotkey === quickPair.hotkey && next.factory_modifier === quickPair.factory_modifier;
-    quick.title = `Set ${formatHotkey(quickPair)} for dictation. For Factory, hold ${shortcutOrder({ ...quickPair, dictation_mode: next.dictation_mode })}.`;
+    quick.title = `Set ${formatHotkey(quickPair)} for dictation. To draft, hold ${shortcutOrder({ ...quickPair, dictation_mode: next.dictation_mode })}.`;
     quick.setAttribute("aria-label", quick.title);
     write(quick, next.hotkey === quickPair.hotkey ? "Use " + factoryShortcut(quickPair)
       : "Set " + formatHotkey(quickPair) + " for speech and " + factoryShortcut(quickPair) + " for drafts");

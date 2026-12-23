@@ -125,7 +125,7 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
   if (!failed) renderFirstSteps(settings);
 }
 
-/** The two Factory keys as keycaps, in the order they are pressed. */
+/** The two keys for a draft as keycaps, in the order they are pressed. */
 function factoryKeycaps(settings: Settings): HTMLElement {
   const keys = document.createElement("span");
   keys.id = "home-factory-keys";
@@ -145,7 +145,7 @@ let talkSettings: Settings | null = null;
 let codingNeedsPro = false;
 let proCheckDue = false;
 
-/** Home's Factory row: the gesture as keycaps, or what to do instead. */
+/** Home's row for drafts: the gesture as keycaps, or what to do instead. */
 function renderTalkHint(settings: Settings | null): void {
   talkSettings = settings;
   const text = byId("home-talk-text");
@@ -171,11 +171,11 @@ function renderTalkHint(settings: Settings | null): void {
     const apps = codingNeedsPro ? "ChatGPT or Claude" : "ChatGPT, Claude, Claude Code or Codex";
     text.replaceChildren(!settings ? `Draft for ${apps}.`
       : unavailable ? "Check your dictation shortcut in Settings before drafting by voice."
-      : !settings.factory_target ? `Factory is off. Turn it on to draft for ${apps}.`
+      : !settings.factory_target ? `The draft shortcut is off. Turn it on to draft for ${apps}.`
       : locked && proCheckDue ? "Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude."
-      : locked ? "Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Factory to draft by voice."
+      : locked ? "Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Drafts to draft by voice."
       : settings.hotkey !== "Custom" && reservedForAltGr(settings) ? altGrHint
-      : "Choose two different keys in Factory to dictate a draft.");
+      : "Choose two different keys in Drafts to dictate a draft.");
   }
 }
 
@@ -552,7 +552,7 @@ export const openPage = (page: string, focusId?: string): boolean => navigate(pa
 /**
  * Wire the window chrome, the sidebar views and the dictation summaries.
  * `onView` is told which view was just opened so its owner can re-read what it
- * shows (the Factory page lives in `tasks.ts`).
+ * shows (drafts live in `factory.ts`, coding tasks in `tasks.ts`).
  */
 export function wireDashboard(reportError: (message: string) => void, onView?: (tabId: string) => void): void {
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];

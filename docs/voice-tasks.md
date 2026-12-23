@@ -1,6 +1,6 @@
 # Give a task to the assistant you already use
 
-Factory is built into Keebye. Use your Keebye sign-in and the chat app or coding tool you already have. Your ordinary dictation key still types at the cursor. The Factory shortcut chooses a separate destination.
+Factory is built into Keebye. Use your Keebye sign-in and the chat app or coding tool you already have. Your ordinary dictation key still types at the cursor. The second shortcut chooses a separate destination.
 
 | Destination | When you finish speaking | What you decide |
 | --- | --- | --- |
@@ -9,7 +9,7 @@ Factory is built into Keebye. Use your Keebye sign-in and the chat app or coding
 
 ## Set up the shortcut
 
-1. Open **Factory** in Keebye, choose a destination and turn Factory on. The shortcut is optional.
+1. Open **Drafts** in Keebye, choose a destination and turn the shortcut on. It is optional.
 2. Keep the keys shown or choose the right-side preset. The preset also sets your ordinary dictation key.
 3. Press the modifier first. Use the same **Hold** or **Tap** setting as ordinary dictation. The pill shows the destination before you finish.
 
@@ -19,7 +19,7 @@ Factory is built into Keebye. Use your Keebye sign-in and the chat app or coding
 
 Press **Esc** during recording to cancel.
 
-| Preset | Ordinary dictation | Factory |
+| Preset | Ordinary dictation | Second shortcut |
 | --- | --- | --- |
 | Mac | Right Command | Hold Right Option, then press Right Command |
 | Windows | Right Ctrl | Hold Right Shift, then press Right Ctrl |
@@ -28,9 +28,9 @@ A new Windows installation starts with Right Windows for ordinary dictation. The
 
 ## Draft a message
 
-Open the desktop app and put the cursor in the message box of the conversation you intend to use. On Windows, use the Microsoft Store app. For example, hold the Factory keys and say “Turn my notes into a short update for the team.” Keebye checks the target before pasting. It never presses Enter for you.
+Open the desktop app and put the cursor in the message box of the conversation you intend to use. On Windows, use the Microsoft Store app. For example, hold the keys of the second shortcut and say “Turn my notes into a short update for the team.” Keebye checks the target before pasting. It never presses Enter for you.
 
-If the app is closed, focus is ambiguous, or the clipboard cannot be replaced safely, look under **Factory → Unsent drafts**. Check the message box first, then retry. If the draft says Keebye cannot put back what you last copied, copy some plain text before you retry. If the text already appeared, discard the extra draft. You can also copy the text yourself. The explicit Copy action replaces your clipboard.
+If the app is closed, focus is ambiguous, or the clipboard cannot be replaced safely, look under **Drafts → Unsent drafts**. Check the message box first, then retry. If the draft says Keebye cannot put back what you last copied, copy some plain text before you retry. If the text already appeared, discard the extra draft. You can also copy the text yourself. The explicit Copy action replaces your clipboard.
 
 Keebye keeps up to eight unsent drafts in memory for 15 minutes. Turning the second shortcut off, signing out or quitting clears them. Dictation history, clipboard managers and the receiving app have separate retention settings.
 

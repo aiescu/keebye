@@ -130,6 +130,9 @@ test("search separates desktop drafts from CLI integrations and only focuses a d
   expect(el("panel-integrations").hidden).toBe(false);
   findSetting("Right Option");
   expect(document.activeElement?.id).toBe("draft-quick");
+  // Its name until the page was called Drafts.
+  findSetting("Factory shortcut");
+  expect(document.activeElement?.id).toBe("draft-quick");
   await settle();
   expect(calls("set_settings")).toHaveLength(0);
   expect(calls("factory_paste")).toHaveLength(0);
@@ -143,7 +146,7 @@ test("the sidebar lists the six pages in order and each opens alone", async () =
   expect(document.querySelector('[role="tabpanel"] [role="tabpanel"]')).toBeNull();
   const tabs = [...document.querySelectorAll<HTMLButtonElement>(".tabs [role='tab']")];
   expect(tabs.map(tab => tab.id)).toEqual(["tab-home", "tab-insights", "tab-factory", "tab-dictionary", "tab-integrations", "tab-settings"]);
-  expect(tabs.map(tab => tab.querySelector(".nav-label")!.textContent)).toEqual(["Home", "Insights", "Factory", "Dictionary", "Integrations", "Settings"]);
+  expect(tabs.map(tab => tab.querySelector(".nav-label")!.textContent)).toEqual(["Home", "Insights", "Drafts", "Dictionary", "Integrations", "Settings"]);
   expect(el("panel-home").hidden).toBe(false);
   for (const tab of tabs) {
     tab.click();
@@ -293,7 +296,7 @@ test("every search result moves the keyboard to the setting it names", async () 
   expect(checked).toBeGreaterThan(30);
 }, 60_000);
 
-test.each(["Plan", "Factory shortcut"])("Return held on the search result %s presses nothing there", async title => {
+test.each(["Plan", "Draft shortcut"])("Return held on the search result %s presses nothing there", async title => {
   replies.auth_get_state = () => auth("pro", PRO);
   await boot();
   findSetting(title);
@@ -370,7 +373,7 @@ test("pointing at a number or a dictation on Home says what it is, with its live
   expect(command.querySelector("time")!.dataset.hover).toBe(`Spoken command at ${at}`);
 });
 
-test("Factory says where the words go, in which order the keys count and what paste does", async () => {
+test("Drafts says where the words go, in which order the keys count and what paste does", async () => {
   Object.assign(backend, { factory_target: true, factory_destination: "claude", hotkey: "Fn", factory_modifier: "Option" });
   await boot();
   expect(el("draft-enabled").dataset.hover).toBe("On. Turning it off clears unsent drafts. Tasks go on.");
@@ -447,13 +450,13 @@ test("on Free, Home offers drafts only for the apps a Free account can use", asy
   await boot();
   const row = el("home-talk-title").closest("aside")!;
   const logos = () => row.querySelectorAll(".talk-apps > *").length;
-  expect(el("home-talk-text").textContent).toBe("Factory is off. Turn it on to draft for ChatGPT or Claude.");
+  expect(el("home-talk-text").textContent).toBe("The draft shortcut is off. Turn it on to draft for ChatGPT or Claude.");
   expect(logos()).toBe(2);
   // Coding task is the destination until another one is chosen.
   backend.factory_target = true;
   events["settings-changed"]({ payload: null }); await settle();
   expect(el("home-talk-title").textContent).toBe("Draft by voice");
-  expect(el("home-talk-text").textContent).toBe("Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Factory to draft by voice.");
+  expect(el("home-talk-text").textContent).toBe("Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Drafts to draft by voice.");
   expect(logos()).toBe(2);
   chooseDestination("claude"); await settle();
   expect(el("home-talk-title").textContent).toBe("Draft in Claude");
@@ -462,7 +465,7 @@ test("on Free, Home offers drafts only for the apps a Free account can use", asy
   expect(el("home-talk-title").textContent).toBe("Start a coding task");
 });
 
-test("the coding card on Factory names the agent that will do the work", async () => {
+test("the coding card on Drafts names the agent that will do the work", async () => {
   await boot();
   const agent = () => document.querySelector('input[name="destination"][value="tasks"] + .destination-card small')!.textContent;
   expect(agent()).toBe("Claude Code or Codex");
@@ -1041,7 +1044,7 @@ test("a double-click on Dismiss leaves the next unsent draft alone", async () =>
   expect(el("draft-text-second").value).toBe("second");
 });
 
-test("the keyboard keeps its place in Factory after saving, sending and dismissing", async () => {
+test("the keyboard keeps its place in Drafts after saving, sending and dismissing", async () => {
   Object.assign(backend, {factory_destination:"chatgpt"});
   replies.factory_drafts = () => ["first", "second"].map(id => ({ id, destination:"chatgpt", reason:"Missing field", text:id }));
   replies.factory_discard = () => undefined;
@@ -1129,7 +1132,7 @@ test("a successful retry invalidates a recovery already in flight and keeps edit
   expect(el("unsent-list").childElementCount).toBe(0);
 });
 
-test("disabling Factory removes voice recovery and a new sign-in forgets typed drafts for the same address", async () => {
+test("switching drafts off removes voice recovery and a new sign-in forgets typed drafts for the same address", async () => {
   Object.assign(backend, {factory_destination:"chatgpt"});
   const draft = { id:"held", destination:"chatgpt", reason:"Missing field", text:"For one account" };
   replies.factory_drafts = () => [draft];
@@ -1201,7 +1204,7 @@ test("a signing-out user never sees drafts from a slow recovery response", async
   expect(el("draft-recovery").hidden).toBe(true);
 });
 
-test.each(["claude", "chatgpt", "tasks"] as const)("the %s shortcut follows Tap and Hold across Home, Factory and Settings", async destination => {
+test.each(["claude", "chatgpt", "tasks"] as const)("the %s shortcut follows Tap and Hold across Home, Drafts and Settings", async destination => {
   backend.factory_destination = destination;
   backend.factory_modifier = "RightOption";
   backend.dictation_mode = "tap";
@@ -1300,7 +1303,7 @@ test("the pending Windows shortcut describes its actual tap key before activatio
   backend.dictation_mode = "tap";
   await boot();
   expect(el("draft-quick").getAttribute("aria-label")).toMatch(/Right Shift.*then tap Right Ctrl/);
-  expect(el("start-shortcut-note").textContent).toContain("Turn on Factory");
+  expect(el("start-shortcut-note").textContent).toContain("Turn this on");
   expect(el("talk-help-hold-text").textContent).not.toContain("hold your keys");
   expect(calls("set_settings")).toHaveLength(0);
 });
@@ -1314,7 +1317,7 @@ test("changing destination or choosing the quick pair leaves drafts off until en
   expect(backend.factory_modifier).toBe("RightOption");
   expect(backend.factory_target).toBe(false);
   expect(el("start-shortcut").textContent).toContain("Right ⌥");
-  expect(el("start-shortcut-note").textContent).toContain("Turn on Factory");
+  expect(el("start-shortcut-note").textContent).toContain("Turn this on");
   writeDraft("Review");
   expect(el("desktop-paste").disabled).toBe(true);
   el("draft-enabled").click(); await settle();
@@ -1342,7 +1345,7 @@ test.each([false, true])("saving the two-key preset keeps keyboard focus and the
   expect(calls("set_settings")).toHaveLength(1);
 });
 
-test("a delayed key-pair save does not steal focus after the user leaves Factory", async () => {
+test("a delayed key-pair save does not steal focus after the user leaves Drafts", async () => {
   let finish!: () => void;
   replies.set_settings = () => new Promise<void>(resolve => { finish = resolve; });
   await boot();
@@ -1368,7 +1371,7 @@ test("a rejected destination save restores the current recipient and draft", asy
   expect(el("desktop-paste").textContent).toBe("Paste in Claude");
 });
 
-test("Home and Factory never teach an inactive key, and recover when it installs", async () => {
+test("Home and Drafts never teach an inactive key, and recover when it installs", async () => {
   replies.auth_get_state = () => auth("pro", PRO);
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   backend.hotkey = "Fn";

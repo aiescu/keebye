@@ -55,7 +55,7 @@ A walkthrough of setup, the dashboard, local AI cleanup and starting an agent by
 
 ## Send a draft or start a task
 
-**Factory** adds a second shortcut. Choose a destination in Keebye. Ordinary dictation still types at your cursor.
+**Drafts** adds a second shortcut. Choose a destination in Keebye. Ordinary dictation still types at your cursor.
 
 | Draft in ChatGPT or Claude | Start a coding task with your installed agent |
 | --- | --- |

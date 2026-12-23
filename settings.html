@@ -22,9 +22,9 @@
           <nav class="tabs" role="tablist" aria-label="Dashboard" aria-orientation="vertical" aria-owns="tab-invite tab-account">
             <button type="button" id="tab-home" role="tab" aria-label="Home" aria-controls="panel-home" aria-selected="true" tabindex="0" data-hover="Your shortcut, speech status and today’s dictations"><span class="glyph g-home" aria-hidden="true"></span><span class="nav-label">Home</span></button>
             <button type="button" id="tab-insights" role="tab" aria-label="Insights" aria-controls="panel-insights" aria-selected="false" tabindex="-1" data-hover="Your words, pace and streak from the last 30 days"><span class="glyph g-bar-chart" aria-hidden="true"></span><span class="nav-label">Insights</span></button>
-            <button type="button" id="tab-factory" role="tab" aria-label="Factory" aria-controls="panel-factory" aria-selected="false" tabindex="-1" aria-describedby="tasks-badge" data-hover="Turn speech into drafts and coding tasks"><span class="glyph g-layers" aria-hidden="true"></span><span class="nav-label">Factory</span><span id="tasks-badge" class="nav-badge" hidden></span></button>
+            <button type="button" id="tab-factory" role="tab" aria-label="Drafts" aria-controls="panel-factory" aria-selected="false" tabindex="-1" aria-describedby="tasks-badge" data-hover="Speak or type a draft for ChatGPT or Claude"><span class="glyph g-notes" aria-hidden="true"></span><span class="nav-label">Drafts</span><span id="tasks-badge" class="nav-badge" hidden></span></button>
             <button type="button" id="tab-dictionary" role="tab" aria-label="Dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1" data-hover="Fix misheard names and save phrases that insert longer text"><span class="glyph g-menu-book" aria-hidden="true"></span><span class="nav-label">Dictionary</span></button>
-            <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1" data-hover="Connect Factory, your terminal and your coding agents"><span class="glyph g-extension" aria-hidden="true"></span><span class="nav-label">Integrations</span></button>
+            <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1" data-hover="Connect your terminal and your coding agents"><span class="glyph g-extension" aria-hidden="true"></span><span class="nav-label">Integrations</span></button>
             <button type="button" id="tab-settings" role="tab" aria-label="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-hover="Shortcut, permissions, speech engine, history and updates"><span class="glyph g-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></button>
           </nav>
           <button type="button" id="open-terminals" class="refer-open" aria-label="Terminals" data-hover="Opens the window for your terminals" data-open-terminals><span class="glyph g-terminal" aria-hidden="true"></span><span class="nav-label">Terminals</span></button>
@@ -42,7 +42,7 @@
           <span id="context-title" data-tauri-drag-region data-hover="Drag the top bar to move this window">Home</span>
           <div class="search" role="search">
             <span class="glyph g-search" aria-hidden="true"></span>
-            <input id="dashboard-search" type="search" placeholder="Search settings" aria-label="Search settings, Factory and integrations" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" data-hover="Find any setting, Factory control or integration by name" />
+            <input id="dashboard-search" type="search" placeholder="Search settings" aria-label="Search settings, drafts and integrations" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" data-hover="Find any setting, draft control or integration by name" />
             <ul id="search-results" class="search-results" role="listbox" aria-label="Matching settings" hidden></ul>
           </div>
         </header>
@@ -102,7 +102,7 @@
               <h2 id="home-talk-title">Draft by voice</h2>
               <p id="home-talk-text">Draft for ChatGPT, Claude, Claude Code or Codex.</p>
             </div>
-            <button type="button" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go and which keys start one">Open Factory</button>
+            <button type="button" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go and which keys start one">Open Drafts</button>
           </aside>
           <section class="today" aria-labelledby="home-today-title">
             <div class="today-head">
@@ -146,14 +146,14 @@
           <p id="insights-empty" class="empty-note" hidden>Your stats appear here once History has saved a dictation on this device.</p>
         </div>
 
-        <!-- Factory -->
+        <!-- Drafts. "factory" in its ids is the name it had before; saved links still use it. -->
         <div id="panel-factory" role="tabpanel" aria-labelledby="tab-factory" tabindex="0" hidden>
           <header class="factory-head">
             <div class="factory-intro">
               <h1 class="display">Where should your words go?</h1>
               <p class="lede" id="factory-lede">Choose a destination for your second shortcut.</p>
             </div>
-            <div class="factory-switch"><label for="draft-enabled" id="draft-enabled-label">Factory</label><input id="draft-enabled" class="switch" type="checkbox" role="switch" aria-describedby="factory-lede" aria-label="Enable Factory" /></div>
+            <div class="factory-switch"><label for="draft-enabled" id="draft-enabled-label">On</label><input id="draft-enabled" class="switch" type="checkbox" role="switch" aria-describedby="factory-lede" aria-label="Use the draft shortcut" /></div>
           </header>
           <fieldset id="draft-modes" class="draft-modes">
             <legend class="visually-hidden">Draft destination</legend>
@@ -484,7 +484,7 @@
           <section class="group" aria-labelledby="settings-factory">
             <h2 id="settings-factory" class="group-title">Factory</h2>
             <div class="group-list">
-              <div class="set-row"><div class="set-copy"><label for="factory-modifier">Hold this key first</label><p class="hint" id="factory-shortcut"></p></div><div class="set-control"><select id="factory-modifier" aria-describedby="factory-shortcut"><option value="Option">Option ⌥</option><option value="Control">Control ⌃</option><option value="Shift">Shift ⇧</option><option value="RightOption">Right Option ⌥</option><option value="RightShift">Right Shift ⇧</option></select><button type="button" id="factory-open-controls" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go">Open Factory</button></div></div>
+              <div class="set-row"><div class="set-copy"><label for="factory-modifier">Hold this key first</label><p class="hint" id="factory-shortcut"></p></div><div class="set-control"><select id="factory-modifier" aria-describedby="factory-shortcut"><option value="Option">Option ⌥</option><option value="Control">Control ⌃</option><option value="Shift">Shift ⇧</option><option value="RightOption">Right Option ⌥</option><option value="RightShift">Right Shift ⇧</option></select><button type="button" id="factory-open-controls" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go">Open Drafts</button></div></div>
               <div class="set-row"><div class="set-copy"><label for="task-agent">Run tasks on</label><p class="hint" id="task-agent-hint">Automatic picks the agent you name when you speak, else Claude Code, else Codex.</p></div><select id="task-agent" aria-describedby="task-agent-hint"><option value="auto">Automatic</option><option value="claude">Claude Code</option><option value="codex">Codex</option></select></div>
               <div class="set-row"><div class="set-copy"><label for="task-autonomy-cap">One-click permission</label><p class="hint" id="task-autonomy-cap-hint">Choose Read only to require a second confirmation before an agent can edit local files.</p></div><select id="task-autonomy-cap" aria-describedby="task-autonomy-cap-hint"><option value="read">Read only</option><option value="edit">Edit files</option></select></div>
               <div class="set-row"><div class="set-copy"><label for="task-review-default">Review each coding task</label><p class="hint" id="task-review-default-hint">Preselect one extra agent turn of up to 10 minutes on new drafts, with the same permissions and provider usage limits.</p></div><input type="checkbox" class="switch" role="switch" id="task-review-default" aria-describedby="task-review-default-hint" /></div>

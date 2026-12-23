@@ -743,14 +743,14 @@ test.each<[string, Record<string, unknown>, Partial<Settings>]>([
   }
 });
 
-test("Factory is off by default and says no agent was found", async () => {
+test("the draft shortcut is off by default and says no agent was found", async () => {
   expect(el("#draft-enabled").checked).toBe(false);
   expect(el("#factory-modifier").disabled).toBe(true);
   expect(el("#factory-shortcut").textContent).toContain("regular dictation key stays the same");
   expect(el("#factory-detect").textContent).toBe("Desktop drafts work without a coding agent.");
 });
 
-test("turning Factory on saves it, shows the gesture and re-detects", async () => {
+test("turning the draft shortcut on saves it, shows the gesture and re-detects", async () => {
   change("#draft-enabled", true);
   await settle();
   expect(backend.factory_target).toBe(true);
@@ -764,7 +764,7 @@ test("turning Factory on saves it, shows the gesture and re-detects", async () =
   expect(el("#factory-shortcut").textContent).toContain("⇧ Shift + Right ⌘");
 });
 
-test("Factory explains that a custom shortcut always dictates", async () => {
+test("Drafts explains that a custom shortcut always dictates", async () => {
   backend.hotkey = "Custom";
   backend.custom_hotkey = { code: "KeyK", ctrl: true, alt: false, shift: true, meta: false };
   change("#draft-enabled", true);
