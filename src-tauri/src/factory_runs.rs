@@ -5,6 +5,9 @@
 //! and how far, never what the terminal showed. It belongs to the account that
 //! opened it, and nothing here starts without a press of the person.
 
+// The next steps start it.
+#[allow(dead_code)]
+pub(crate) mod check;
 pub(crate) mod instructions;
 mod recorder;
 

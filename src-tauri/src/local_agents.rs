@@ -875,6 +875,12 @@ pub(crate) fn program(agent: Agent) -> Option<Program> {
     })
 }
 
+/// Where programs are looked for. An app started from the Finder knows fewer
+/// folders than the person's own terminal.
+pub(crate) fn search_path() -> Option<std::ffi::OsString> {
+    installed().path
+}
+
 pub fn available() -> bool {
     let i = installed();
     i.claude.is_some() || i.codex.is_some()
