@@ -242,6 +242,8 @@ impl State {
             let tells = agent != Agent::Shell && self.screen.knows_faint();
             if tells && self.unsent.is_none() {
                 match self.line(agent) {
+                    // The chosen row of a menu looks the same.
+                    Line::Written if self.asks(agent, &Moment::now()) => {}
                     Line::Written => self.typing.shown(),
                     Line::Free => self.typing.emptied(),
                     Line::Unseen => {}

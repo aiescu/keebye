@@ -1561,3 +1561,37 @@ fn a_text_deleted_below_a_question_leaves_it_open() {
     assert_eq!(desk.night(&id, MIDNIGHT + 60), Vec::<String>::new());
     assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
 }
+
+/// Codex opened a menu without numbers before the first prompt. The chosen row
+/// looks like a text in the input line.
+#[test]
+fn a_menu_at_the_start_is_no_text() {
+    let menu = "  Your 2026 Codex Recap\\r\\n\\r\\n› Watch now\\r\\n  Don’t ask again for 2026\\r\\n\\r\\n  ↑↓ choose · enter select · esc dismiss";
+    let pane = format!(
+        r#"stty raw -echo; exec perl -e '$|=1; $text="";
+sub draw {{ $in = $text eq "" ? "\e[2mAsk Codex to do anything\e[22m" : $text;
+  print "\e[?2004h\e[2J\e[H• Hello.\r\n\r\n────────\r\n› $in\r\n────────\r\n  ? for shortcuts\r\ndrawn."; }}
+print "\e[2mCodex\e[22m\e[2J\e[H{menu}MENU"; sysread(STDIN, $key, 4096);
+print "\e[2J\e[H• Starting MCP servers (0s • esc to interrupt)"; select(undef, undef, undef, 1.2); draw();
+while (sysread(STDIN, $key, 4096)) {{
+    $key =~ s/\e\[20[01]~//g; $sent = $key =~ s/\r$//; $text .= $key;
+    if ($sent) {{ print "\e[2J\e[HSENT[$text]\r\n"; $text = ""; }}
+    draw();
+}}'"#
+    );
+    let desk = Desk::new();
+    let id = desk.open(Agent::Codex, &pane, None).unwrap();
+    desk.live(&id).set_plan(repeating("again"));
+    desk.until_text(&id, "MENU");
+    for later in 1..30 {
+        desk.look_at(MIDNIGHT + later, later as u64);
+    }
+    desk.live(&id).input("\r".into()).unwrap();
+    for _ in 0..12 {
+        std::thread::sleep(Duration::from_millis(100));
+        desk.look_at(MIDNIGHT + 40, 0);
+    }
+    desk.until_text(&id, "drawn.");
+    desk.pass_hours(MIDNIGHT + 60);
+    assert!(!desk.text(&id).contains("SENT["));
+}
