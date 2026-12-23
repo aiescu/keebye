@@ -117,7 +117,7 @@ test.each([
   name = terminal;
   await start();
   expect(words()).toBe(sentence);
-  expect(hovers()).toBe(`Hold Right ⌘ while you speak. Your words go into ${called}.`);
+  expect(hovers()).toBe(`Hold Right ⌘ while you speak. Your words go to ${called}.`);
 });
 
 test("it follows the keyboard from terminal to terminal, without a word from the screen reader", async () => {
