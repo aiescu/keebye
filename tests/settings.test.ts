@@ -1376,8 +1376,8 @@ test('a shortcut warning goes away once that shortcut works, and never clears an
 test('expired Pro verification has an online recovery action without an upgrade prompt', async () => {
   const expired = {authenticated:true, user:null, entitlement:{status:'pro'}, capabilities:{canary:false,localLlm:false}, premium_verification_required:true, premium_valid_until_ms:1};
   (events['auth-state-changed'] as Function)({payload:expired});
-  expect(el('#account-plan').textContent).toBe('Pro · verification needed');
-  expect(el('#sidebar-plan').textContent).toBe('Pro · verification needed');
+  expect(el('#account-plan').textContent).toBe('Pro, check needed');
+  expect(el('#sidebar-plan').textContent).toBe('Pro, check needed');
   // The sentence needs the whole line. The badge would stand on its last word.
   expect([el('#sidebar-plan').hidden, el('#sidebar-pro').hidden]).toEqual([false, true]);
   expect(el('#account-verification').hidden).toBe(false); expect(el('#account-retry').hidden).toBe(false);
@@ -1387,7 +1387,7 @@ test('expired Pro verification has an online recovery action without an upgrade 
   const prior = ipc.invoke.getMockImplementation()!;
   ipc.invoke.mockImplementation((cmd,args) => cmd === 'auth_get_state' ? Promise.resolve(expired) : prior(cmd,args));
   el('#account-retry').click(); await settle(); expect(ipc.invoke).toHaveBeenCalledWith('auth_get_state');
-  expect(el('#account-plan').textContent).toContain('verification needed');
+  expect(el('#account-plan').textContent).toContain('check needed');
   (events['auth-state-changed'] as Function)({payload:{...expired, premium_verification_required:false, capabilities:{canary:true,localLlm:true}}});
   expect(el('#account-plan').textContent).toBe('Pro'); expect(el('#sidebar-plan').textContent).toBe('Pro plan');
   expect([el('#sidebar-plan').hidden, el('#sidebar-pro').hidden]).toEqual([true, false]);

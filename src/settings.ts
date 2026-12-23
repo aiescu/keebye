@@ -301,7 +301,7 @@ function renderAccount(auth: AuthState): void {
   capabilities = auth.authenticated ? (auth.capabilities ?? { canary: false, localLlm: false }) : { canary: false, localLlm: false };
   integrations.setCapabilities(auth.authenticated ? auth.capabilities : null, premiumVerificationRequired);
   document.getElementById("account-email")!.textContent = auth.user?.email ?? "Signed in";
-  document.getElementById("account-plan")!.textContent = auth.plan_label?.trim() || (premiumVerificationRequired ? "Pro · verification needed" : auth.entitlement?.status === "pro" ? "Pro" : "Free");
+  document.getElementById("account-plan")!.textContent = auth.plan_label?.trim() || (premiumVerificationRequired ? "Pro, check needed" : auth.entitlement?.status === "pro" ? "Pro" : "Free");
   const pro = isPro(auth);
   document.getElementById("upgrade")!.hidden = premiumVerificationRequired || pro;
   document.getElementById("plan-base")!.textContent = pro ? "Included" : "Free";

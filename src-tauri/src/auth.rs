@@ -261,7 +261,7 @@ pub struct AuthStateDto {
     /// Whether dictation is allowed entitlement-wise right now.
     pub entitled: bool,
     pub capabilities: Capabilities,
-    /// The plan name to show: "Free", "Pro", "Pro · verification needed" or,
+    /// The plan name to show: "Free", "Pro", "Pro, check needed" or,
     /// under `KEEBYE_DEV_PRO`, "Pro (dev)".
     pub plan_label: &'static str,
     pub storage_error: Option<String>,

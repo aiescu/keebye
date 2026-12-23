@@ -685,7 +685,7 @@ test("Free users see Pro badges and Unlock with Pro instead of the switches", as
 
 test("with an overdue Pro check, Factory and Integrations lead to the check in Account and sell nothing", async () => {
   Object.assign(backend, { terminal_mode: false, factory_target: true });
-  replies.auth_get_state = () => ({ ...auth("pro", Object.fromEntries(Object.keys(PRO).map(key => [key, false]))), premium_verification_required: true, plan_label: "Pro · verification needed" });
+  replies.auth_get_state = () => ({ ...auth("pro", Object.fromEntries(Object.keys(PRO).map(key => [key, false]))), premium_verification_required: true, plan_label: "Pro, check needed" });
   await boot(); el("tab-factory").click(); await settle();
   const note = el("factory-locked");
   expect(note.hidden).toBe(false);

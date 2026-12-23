@@ -235,7 +235,7 @@ export function renderHomeAccount(auth: HomeAuth): void {
   write(byId("sidebar-name"), name || (auth.authenticated ? "Your account" : "Sign in"));
   write(byId("sidebar-avatar"), name ? Array.from(name)[0].toLocaleUpperCase() : "K");
   write(byId("sidebar-plan"), !auth.authenticated ? "Account"
-    : auth.premium_verification_required ? "Pro · verification needed"
+    : auth.premium_verification_required ? "Pro, check needed"
     : auth.plan_label?.trim() ? auth.plan_label.trim()
     : auth.entitlement?.status === "pro" ? "Pro plan" : "Free plan");
   const greeting = byId("home-greeting");
@@ -246,7 +246,7 @@ export function renderHomeAccount(auth: HomeAuth): void {
   } else greeting.replaceChildren("Welcome back");
   const pro = isPro(auth);
   byId("upgrade-card").hidden = !auth.authenticated || pro;
-  // "Pro · verification needed" takes the whole line and says Pro itself, so the badge makes room for it.
+  // "Pro, check needed" takes the whole line and says Pro itself, so the badge makes room for it.
   byId("sidebar-pro").hidden = !pro || proCheckDue;
   byId("sidebar-plan").hidden = pro && !proCheckDue;
   write(byId("sidebar-pro"), auth.plan_label?.trim() || "Pro");
