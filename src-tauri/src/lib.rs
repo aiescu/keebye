@@ -17,6 +17,7 @@ pub mod focus;
 pub mod hotkey_tap;
 pub mod injector;
 pub mod insights;
+pub mod invite;
 pub mod keep_awake;
 pub mod local_agents;
 pub mod local_ipc;
@@ -230,6 +231,7 @@ pub fn run() {
             insights::insights_stats,
             insights::system_profile,
             insights::referral_info,
+            invite::invite_open,
             model_progress::model_download_status,
             mcp_stdio::agent_tool_path,
             ask::ask_pending,
