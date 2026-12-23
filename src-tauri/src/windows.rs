@@ -348,6 +348,8 @@ fn build(
             crate::first_run::left(label);
         }
         match (event, label) {
+            // A notice about what the person looks at stays away.
+            (WindowEvent::Focused(_), TERMINALS) => crate::notices::look(&app_for_close),
             (WindowEvent::CloseRequested { .. }, TERMINALS) => {
                 stage::remember_size(&app_for_close);
             }

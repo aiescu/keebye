@@ -922,6 +922,7 @@ pub fn terminals_focus(
 ) -> Result<(), String> {
     admit(&webview)?;
     *terminals(&app).focused() = id;
+    crate::notices::look(&app);
     Ok(())
 }
 
