@@ -338,7 +338,7 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   button.term-action:not(.primary) { width: 32px; padding: 0; justify-content: center; }
   .term-action:not(.primary) .term-action-text { display: none; }
 }
-@media (max-width: 1099px) { .term-summary { display: none; } }
+@media (max-width: 1279px) { .term-summary { display: none; } }
 @media (max-width: 959px) {
   .term-bar { --voice: 128px; }
   button.term-action.primary { width: 34px; padding: 0; justify-content: center; }
