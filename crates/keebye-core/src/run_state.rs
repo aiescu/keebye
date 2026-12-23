@@ -1,7 +1,31 @@
-//! Whether a coding agent works, told from when it prints.
+//! How a terminal or a coding task stands: it needs the person, a result is
+//! ready, it works, it waits for a usage limit, or it rests.
 //!
 //! Nothing here has a clock. Every time is passed in, in milliseconds on any
 //! steady clock.
+//!
+//! The rule is careful. An agent that pauses is not ready: it has to wait at
+//! its input line as well, with nothing on the screen that says it works. What
+//! nobody can tell stays open, and [`Standing::silent_ms`] says for how long.
+
+use serde::Serialize;
+
+use crate::autonomy::{Agent, Phase, Seen, Signs, Stop};
+
+/// In the order of the Factory's list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    /// It asks something, or cannot go on alone.
+    NeedsYou,
+    /// It has finished, and the person has not gone on since.
+    Ready,
+    Working,
+    /// For a usage limit to reset. It goes on by itself.
+    Waiting,
+    /// It has ended, or was given nothing to do.
+    Resting,
+}
 
 /// Output this soon after a key is its echo, not work.
 const ECHO: u64 = 400;
@@ -65,6 +89,191 @@ impl Activity {
     }
 }
 
+/// Without a move for this long an agent at its input line has finished. The
+/// same as in `autonomy`, so that a repeated prompt and "ready" agree.
+const PAUSE: u64 = 10_000;
+/// A limit counts once the screen stands still.
+const REST: u64 = 5_000;
+/// After this long without a move nobody can say what it does.
+const NO_NEWS: u64 = 4 * MINUTE;
+const MINUTE: u64 = 60_000;
+const HOUR: u64 = 60 * MINUTE;
+
+/// One look at a terminal.
+#[derive(Clone, Copy, Debug)]
+pub struct Look<'a> {
+    pub agent: Agent,
+    pub running: bool,
+    /// What autonomous mode knows, also while it is switched off.
+    pub phase: &'a Phase,
+    /// `Screen::text`.
+    pub screen: &'a str,
+    pub now: u64,
+    /// When the program last printed something.
+    pub last_output: u64,
+    /// The time of day, as [`Seen`] has it.
+    pub unix: i64,
+    pub utc_offset: i32,
+}
+
+/// Why it needs the person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// It asks something.
+    Question,
+    /// It stopped at a usage or spending limit.
+    Limit,
+    /// Something else, like a text that was not sent.
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub state: RunState,
+    /// Only with [`RunState::NeedsYou`].
+    pub why: Option<Why>,
+    /// When it goes on, in Unix seconds. Only with [`RunState::Waiting`].
+    pub until: Option<i64>,
+    /// Nothing has moved for this long, and the screen does not say why. The
+    /// state is the last one that was sure.
+    pub silent_ms: Option<u64>,
+}
+
+impl From<RunState> for Standing {
+    fn from(state: RunState) -> Self {
+        Self {
+            state,
+            why: None,
+            until: None,
+            silent_ms: None,
+        }
+    }
+}
+
+impl Standing {
+    fn needs(why: Why) -> Self {
+        Self {
+            why: Some(why),
+            ..RunState::NeedsYou.into()
+        }
+    }
+
+    fn waits(until: Option<i64>) -> Self {
+        Self {
+            until,
+            ..RunState::Waiting.into()
+        }
+    }
+}
+
+/// Follows one program from its start to its end. After a restart make a new
+/// one.
+#[derive(Clone, Debug, Default)]
+pub struct Watch {
+    activity: Activity,
+    /// Codex blinks its title while it waits, so only what is on the screen
+    /// counts as output.
+    screen: String,
+    /// It was given something to do. What it prints before that is its start.
+    prompted: bool,
+    pausing: bool,
+}
+
+impl Watch {
+    /// The person typed something at `now`.
+    pub fn typed(&mut self, now: u64) {
+        let worked = self.activity.worked;
+        self.activity.typed(now);
+        // A next prompt written during a pause does not end the work.
+        self.activity.worked |= worked && self.pausing;
+    }
+
+    pub fn look(&mut self, look: &Look) -> Standing {
+        if self.screen != look.screen {
+            self.screen = look.screen.to_owned();
+            self.activity.output(look.last_output);
+        }
+        let standing = self.standing(look);
+        self.pausing = standing.state == RunState::Working;
+        standing
+    }
+
+    /// When the next look can find something new although the program prints
+    /// nothing, in milliseconds from `now`.
+    pub fn look_again(&self, now: u64) -> Option<u64> {
+        let quiet = self.quiet(now);
+        let next = match quiet {
+            _ if !self.pausing => return None,
+            ..PAUSE => PAUSE,
+            PAUSE..NO_NEWS => NO_NEWS,
+            NO_NEWS..HOUR => (quiet / MINUTE + 1) * MINUTE,
+            HOUR.. => (quiet / HOUR + 1) * HOUR,
+        };
+        Some(next - quiet)
+    }
+
+    fn quiet(&self, now: u64) -> u64 {
+        now.saturating_sub(self.activity.last.unwrap_or(0))
+    }
+
+    fn standing(&mut self, look: &Look) -> Standing {
+        if !look.running || look.agent == Agent::Shell {
+            return RunState::Resting.into();
+        }
+        let quiet = self.quiet(look.now);
+        let signs = Signs::read(
+            look.agent,
+            &Seen {
+                now: look.unix,
+                utc_offset: look.utc_offset,
+                screen: look.screen,
+                quiet_ms: quiet,
+                drafting: false,
+                sent: false,
+            },
+        );
+        self.prompted = !signs.cleared && (self.prompted || signs.sent);
+        match look.phase {
+            Phase::NeedsYou if signs.menu || signs.asks => return Standing::needs(Why::Question),
+            Phase::NeedsYou if signs.limit.is_some() => return Standing::needs(Why::Limit),
+            Phase::NeedsYou => return Standing::needs(Why::Other),
+            Phase::Waiting { until } => return Standing::waits(*until),
+            Phase::Off | Phase::Watching | Phase::Stopped { .. } => {}
+        }
+        let doing = self.activity.at(look.now);
+        if self.prompted && doing == Doing::Working {
+            return RunState::Working.into();
+        }
+        let gave_up = Stop::TooManyLimits;
+        let unpaid = Stop::AccountProblem;
+        if matches!(look.phase, Phase::Stopped { reason } if [gave_up, unpaid].contains(reason)) {
+            return Standing::needs(Why::Limit);
+        }
+        if let Some(limit) = signs.limit.filter(|_| quiet >= REST && !signs.working) {
+            return if limit.automatic {
+                Standing::waits(limit.until)
+            } else {
+                Standing::needs(Why::Limit)
+            };
+        }
+        let busy = signs.working || doing == Doing::Quiet;
+        if !self.prompted || signs.interrupted || !busy {
+            return RunState::Resting.into();
+        }
+        if signs.working || !signs.prompt || quiet < PAUSE {
+            return Standing {
+                silent_ms: Some(quiet).filter(|quiet| *quiet >= NO_NEWS),
+                ..RunState::Working.into()
+            };
+        }
+        if signs.asks {
+            Standing::needs(Why::Question)
+        } else {
+            RunState::Ready.into()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +324,236 @@ mod tests {
             activity.output(at);
         }
         assert_eq!(activity.at(NOW + 3_200), Doing::Working);
+    }
+
+    const AT_REST: &str = "────────────────\n❯ \n────────────────\n  ? for shortcuts\n";
+
+    /// Claude Code with a prompt that was sent, and `said` below it.
+    fn claude(said: &str) -> String {
+        format!("❯ fix the login\n\n{said}\n\n{AT_REST}")
+    }
+
+    fn at_work(seconds: u64) -> String {
+        format!("❯ fix the login\n\n● Reading src/login.ts\n\n✻ Thinking… ({seconds}s · esc to interrupt)\n")
+    }
+
+    /// A terminal that is looked at once a second, as the app does it.
+    struct Terminal {
+        watch: Watch,
+        phase: Phase,
+        agent: Agent,
+        running: bool,
+        screen: String,
+        now: u64,
+        last_output: u64,
+    }
+
+    impl Terminal {
+        fn new() -> Self {
+            Self {
+                watch: Watch::default(),
+                phase: Phase::Off,
+                agent: Agent::Claude,
+                running: true,
+                screen: String::new(),
+                now: 0,
+                last_output: 0,
+            }
+        }
+
+        fn look(&mut self) -> Standing {
+            self.watch.look(&Look {
+                agent: self.agent,
+                running: self.running,
+                phase: &self.phase,
+                screen: &self.screen,
+                now: self.now,
+                last_output: self.last_output,
+                unix: 1_797_940_800 + (self.now / 1_000) as i64,
+                utc_offset: 7_200,
+            })
+        }
+
+        /// It draws `screen` now. The look comes right after it.
+        fn draws(&mut self, screen: &str) -> Standing {
+            self.now += 1_000;
+            self.screen = screen.to_owned();
+            self.last_output = self.now;
+            self.look()
+        }
+
+        fn works(&mut self, seconds: u64) -> Standing {
+            let each = (1..=seconds).map(|second| self.draws(&at_work(second)));
+            each.last().unwrap()
+        }
+
+        /// Nothing happens for so long.
+        fn rests(&mut self, seconds: u64) -> Standing {
+            let each = (0..seconds).map(|_| {
+                self.now += 1_000;
+                self.look()
+            });
+            each.last().unwrap()
+        }
+
+        /// An agent that has worked for a while and then said this.
+        fn after_work(said: &str) -> Self {
+            let mut terminal = Self::new();
+            terminal.works(5);
+            terminal.draws(&claude(said));
+            terminal
+        }
+    }
+
+    #[test]
+    fn an_agent_at_its_input_line_is_ready_once_the_pause_is_over() {
+        let mut terminal = Terminal::new();
+        assert_eq!(terminal.works(5), RunState::Working.into());
+        assert_eq!(terminal.draws(&claude("● Done.")), RunState::Working.into());
+        assert_eq!(terminal.rests(9), RunState::Working.into());
+        assert_eq!(terminal.rests(1), RunState::Ready.into());
+        assert_eq!(terminal.rests(3_600), RunState::Ready.into());
+    }
+
+    #[test]
+    fn a_pause_is_not_the_end() {
+        // It still says how to interrupt it, or shows no input line.
+        for screen in [
+            at_work(6),
+            "❯ fix the login\n\n● Bash(npm test)\n  ⎿  Running…\n".to_owned(),
+        ] {
+            let mut terminal = Terminal::new();
+            terminal.works(5);
+            terminal.draws(&screen);
+            assert_eq!(terminal.rests(200), RunState::Working.into(), "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_long_silence_is_said_and_not_explained() {
+        let mut terminal = Terminal::new();
+        terminal.works(5);
+        assert_eq!(terminal.rests(239).silent_ms, None);
+        let silent = terminal.rests(1);
+        assert_eq!(silent.state, RunState::Working);
+        assert_eq!(silent.silent_ms, Some(4 * MINUTE));
+        // It moves again.
+        assert_eq!(terminal.works(2), RunState::Working.into());
+    }
+
+    #[test]
+    fn a_question_in_the_last_words_needs_the_person() {
+        let mut terminal = Terminal::after_work("● Two files changed. Should I run the tests?");
+        assert_eq!(terminal.rests(9), RunState::Working.into());
+        assert_eq!(terminal.rests(1), Standing::needs(Why::Question));
+        let mut terminal = Terminal::after_work("● Two files changed. Let me know how it goes.");
+        assert_eq!(terminal.rests(20), RunState::Ready.into());
+    }
+
+    #[test]
+    fn a_program_that_starts_has_done_nothing_yet() {
+        let mut terminal = Terminal::new();
+        for n in 0..6 {
+            let start = format!("✻ Welcome back! {}\n\n{AT_REST}", "·".repeat(n));
+            assert_eq!(terminal.draws(&start), RunState::Resting.into());
+        }
+        assert_eq!(terminal.rests(60), RunState::Resting.into());
+    }
+
+    #[test]
+    fn a_blinking_title_is_no_work() {
+        let mut terminal = Terminal::after_work("● Done.");
+        for _ in 0..30 {
+            terminal.now += 1_000;
+            terminal.last_output = terminal.now;
+            terminal.look();
+        }
+        assert_eq!(terminal.look(), RunState::Ready.into());
+    }
+
+    #[test]
+    fn typing_ends_what_was_ready_and_not_what_pauses() {
+        let mut terminal = Terminal::after_work("● Done.");
+        terminal.rests(20);
+        terminal.watch.typed(terminal.now);
+        assert_eq!(terminal.look(), RunState::Resting.into());
+        let mut terminal = Terminal::new();
+        terminal.works(5);
+        terminal.rests(5);
+        terminal.watch.typed(terminal.now);
+        assert_eq!(terminal.look(), RunState::Working.into());
+    }
+
+    #[test]
+    fn who_stopped_the_agent_or_began_anew_knows_that_it_rests() {
+        for said in [
+            "● Reading\n  ⎿  Interrupted · What should Claude do instead?",
+            "❯ /clear",
+        ] {
+            let mut terminal = Terminal::after_work(said);
+            assert_eq!(terminal.rests(60), RunState::Resting.into(), "{said}");
+        }
+    }
+
+    #[test]
+    fn what_autonomous_mode_knows_comes_first() {
+        let mut terminal = Terminal::after_work("● Done.");
+        terminal.phase = Phase::NeedsYou;
+        assert_eq!(terminal.look(), Standing::needs(Why::Other));
+        terminal.screen = "❯ fix it\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n".into();
+        assert_eq!(terminal.look(), Standing::needs(Why::Question));
+        terminal.phase = Phase::Waiting { until: Some(7) };
+        assert_eq!(terminal.look(), Standing::waits(Some(7)));
+        terminal.running = false;
+        assert_eq!(terminal.look(), RunState::Resting.into());
+    }
+
+    #[test]
+    fn a_limit_is_no_result() {
+        let mut terminal =
+            Terminal::after_work("● Reading\n  ⎿  You've hit your limit · resets 3pm");
+        assert_eq!(terminal.rests(10), Standing::needs(Why::Limit));
+        let own = "● Reading\n  ⎿  Usage limit reached · continuing automatically at 5:30am · esc to cancel";
+        let waits = Terminal::after_work(own).rests(10);
+        assert_eq!(
+            (waits.state, waits.until.is_some()),
+            (RunState::Waiting, true)
+        );
+        for (reason, state) in [
+            (Stop::TooManyLimits, RunState::NeedsYou),
+            (Stop::AccountProblem, RunState::NeedsYou),
+            (Stop::RepeatsDone, RunState::Ready),
+        ] {
+            let mut terminal = Terminal::after_work("● Done.");
+            terminal.phase = Phase::Stopped { reason };
+            assert_eq!(terminal.rests(10).state, state, "{reason:?}");
+            // The person got it to work again.
+            assert_eq!(terminal.works(4).state, RunState::Working, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn nobody_can_tell_what_a_shell_does() {
+        let mut terminal = Terminal::new();
+        terminal.agent = Agent::Shell;
+        assert_eq!(terminal.works(5), RunState::Resting.into());
+    }
+
+    #[test]
+    fn the_next_look_comes_when_it_can_find_something_new() {
+        let mut terminal = Terminal::after_work("● Done.");
+        assert_eq!(terminal.watch.look_again(terminal.now), Some(PAUSE));
+        terminal.rests(4);
+        assert_eq!(terminal.watch.look_again(terminal.now), Some(6_000));
+        terminal.rests(6);
+        assert_eq!(terminal.watch.look_again(terminal.now), None);
+        let mut terminal = Terminal::new();
+        terminal.works(5);
+        terminal.rests(10);
+        assert_eq!(terminal.watch.look_again(terminal.now), Some(230_000));
+        terminal.rests(230);
+        assert_eq!(terminal.watch.look_again(terminal.now), Some(MINUTE));
+        terminal.rests(3_600);
+        assert_eq!(terminal.watch.look_again(terminal.now), Some(56 * MINUTE));
     }
 }
