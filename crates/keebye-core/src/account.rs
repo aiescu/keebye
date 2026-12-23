@@ -14,6 +14,10 @@ use serde_json::Value;
 /// Keebye checks every ten minutes, so this is reached only without internet.
 const CHECK_SOON_MS: i64 = 2 * 24 * 60 * 60 * 1000;
 
+/// The page asks for the plan and its billing details at once. Answers this
+/// close together count as equally new.
+const SAME_MOMENT_MS: i64 = 60 * 1000;
+
 /// How often a plan is paid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -221,9 +225,9 @@ pub fn account_plan(facts: Facts) -> AccountPlan {
     said.verified_at_ms = facts.verified_at_ms;
 
     // Two answers can disagree for a moment. The newer one is right.
-    let newer = facts
-        .billing
-        .filter(|billing| facts.verified_at_ms <= Some(billing.answered_at_ms));
+    let newer = facts.billing.filter(|billing| {
+        facts.verified_at_ms <= Some(billing.answered_at_ms.saturating_add(SAME_MOMENT_MS))
+    });
     let due = if facts.pro { newer } else { facts.billing }.is_some_and(|b| b.payment_due);
     let subscription = if facts.pro { facts.billing } else { newer }
         .and_then(|billing| billing.subscription.as_ref());
@@ -726,6 +730,22 @@ mod tests {
         assert_eq!(account_plan(pro(Some(&due))).status, Status::Active);
         // For a Free account it stays: nothing newer says that it was paid.
         assert_eq!(account_plan(free(Some(&due))).action, Action::UpdatePayment);
+    }
+
+    #[test]
+    fn two_answers_of_the_same_minute_count_as_one() {
+        // The page asks for both at once, and either may arrive first.
+        let due = Billing {
+            answered_at_ms: NOW - 61_000,
+            subscription: None,
+            payment_due: true,
+        };
+        assert_eq!(account_plan(pro(Some(&due))).status, Status::PaymentDue);
+        let bought = Billing {
+            answered_at_ms: NOW - 61_000,
+            ..billing(json!({}))
+        };
+        assert_eq!(account_plan(free(Some(&bought))).plan, Plan::Yearly);
     }
 
     #[test]
