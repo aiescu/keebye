@@ -19,19 +19,42 @@
 use tauri::AppHandle;
 
 pub(crate) const PILL_WIDTH: f64 = 560.0;
-const PILL_HEIGHT: f64 = 44.0;
+pub(crate) const PILL_HEIGHT: f64 = 44.0;
 /// Gap between the pill and the bottom edge of the screen (logical points).
-const BOTTOM_MARGIN: f64 = 96.0;
+pub(crate) const BOTTOM_MARGIN: f64 = 96.0;
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::create;
+pub(crate) use macos::float;
 
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-pub use windows::create;
+pub(crate) use windows::float;
+
+/// A small window that floats over the other apps and never takes the focus.
+pub(crate) struct Floating {
+    pub label: &'static str,
+    pub url: &'static str,
+    /// Top left, in logical points like the size.
+    pub position: (f64, f64),
+    pub size: (f64, f64),
+}
+
+/// Create the pill during setup and leave it present but visually empty. Its
+/// JS takes over from there.
+pub fn create(app: &AppHandle) -> tauri::Result<()> {
+    float(
+        app,
+        &Floating {
+            label: "pill",
+            url: "pill.html",
+            position: bottom_center(app),
+            size: (PILL_WIDTH, PILL_HEIGHT),
+        },
+    )
+}
 
 /// Bottom-center of the primary monitor, in logical points, for the pill's
 /// top-left origin. Falls back to a sensible fixed spot if no monitor is found.
