@@ -5,6 +5,7 @@ use keebye_core::autonomy::{Repeat, Stop, CONTINUE};
 use keebye_core::delivery::Delivery;
 use keebye_core::owner::Account;
 use portable_pty::CommandBuilder;
+use std::sync::atomic::AtomicUsize;
 use std::sync::Condvar;
 use std::time::Duration;
 
@@ -62,6 +63,18 @@ impl Accounts for Login {
 impl Login {
     fn when_asked(&self, run: impl Fn() + Send + Sync + 'static) {
         *self.asked.lock().unwrap() = Arc::new(run);
+    }
+
+    /// Runs once, when the thread that writes has asked `before` times already.
+    fn when_writing(&self, before: usize, run: impl Fn() + Send + Sync + 'static) {
+        let asked = AtomicUsize::new(0);
+        self.when_asked(move || {
+            // Every other thread has a name.
+            let writes = std::thread::current().name().is_none();
+            if writes && asked.fetch_add(1, Ordering::Relaxed) == before {
+                run();
+            }
+        });
     }
 }
 
@@ -890,6 +903,80 @@ fn an_account_that_changes_after_the_text_gives_no_return() {
         // The text stands in the line, which its writer has to know.
         let draft = Some((Delivery::Uncertain, "update".to_owned()));
         assert_eq!(desk.draft(&id), draft);
+    }
+}
+
+#[test]
+fn pro_that_ends_after_the_text_holds_the_return_back() {
+    // A shell gets both at once, so the Return is given up.
+    let desk = Desk::new();
+    let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready>");
+    let login = Arc::downgrade(&desk.login);
+    desk.login.when_writing(1, move || {
+        let login = login.upgrade().unwrap();
+        login.pro.store(false, Ordering::Relaxed);
+    });
+    desk.look_until("draft", &id, |desk| desk.draft(&id).is_some());
+    desk.set_pro(true);
+    for later in 60..80 {
+        desk.look(Duration::from_secs(later));
+        desk.settle();
+    }
+    assert_eq!(desk.text(&id), "ready>fix it");
+    let draft = Some((Delivery::Uncertain, "fix it".to_owned()));
+    assert_eq!(desk.draft(&id), draft);
+
+    // An agent gets the Return once its line shows the text, and that can wait.
+    let desk = Desk::new();
+    let id = desk
+        .open(Agent::Claude, &suggesting(""), Some("update"))
+        .unwrap();
+    desk.until_text(&id, "drawn0.");
+    desk.look_until("text", &id, |desk| desk.text(&id).contains("❯ update"));
+    desk.set_pro(false);
+    for later in 60..90 {
+        desk.look(Duration::from_secs(later));
+        desk.settle();
+    }
+    assert!(!desk.text(&id).contains("SENT["));
+    desk.set_pro(true);
+    for later in 90..120 {
+        desk.look(Duration::from_secs(later));
+        desk.settle();
+    }
+    desk.until_text(&id, "SENT[update]");
+    assert_eq!(desk.text(&id).matches("SENT[").count(), 1);
+}
+
+#[test]
+fn a_terminal_that_is_closed_takes_nothing_more() {
+    // Closed right before the text, and right before its Return.
+    for (questions, written) in [(0, vec![]), (1, vec!["fix it"])] {
+        let desk = Desk::new();
+        let tried = spoil(|_| false);
+        let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+        desk.until_text(&id, "ready>");
+        let live = desk.live(&id);
+        let (all, closing) = (Arc::downgrade(&desk.terminals), Arc::downgrade(&live));
+        desk.login.when_writing(questions, move || {
+            let live = closing.upgrade().unwrap();
+            all.upgrade().unwrap().close(&live.id).unwrap();
+            while live.running() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        for later in 1..60 {
+            desk.look(Duration::from_secs(later));
+            std::thread::sleep(Duration::from_millis(20));
+            if !live.running() {
+                break;
+            }
+        }
+        assert!(!live.running());
+        // Long enough for a Return that nobody stopped.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(*tried.lock().unwrap(), written);
     }
 }
 
