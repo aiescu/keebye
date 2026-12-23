@@ -147,6 +147,12 @@ pub(crate) fn settle() {
     }
 }
 
+/// The person signed `account` out themselves. A login that ran out is another
+/// matter: its runs stay and wait for it.
+pub(crate) fn signed_out(app: &AppHandle, account: String) {
+    recorder(app).leave(account);
+}
+
 /// The account that is signed in.
 pub(crate) fn account(app: &AppHandle) -> Option<String> {
     app.try_state::<crate::auth::AuthState>()?.account_key()

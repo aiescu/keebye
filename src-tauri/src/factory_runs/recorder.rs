@@ -24,6 +24,8 @@ enum Job {
     /// The account that opened the run, and the run.
     Keep(Account, Box<Record>),
     Forget(Account, String),
+    /// Everything of the account with this name.
+    Leave(String),
     /// Everything before it is done.
     Tell(Sender<()>),
 }
@@ -54,6 +56,12 @@ impl Recorder {
     /// The person closed the run.
     pub fn forget(&self, owner: &Account, id: &str) {
         self.give(Job::Forget(owner.clone(), id.into()));
+    }
+
+    /// The person signed out, and what they had in the Factory goes with them.
+    /// It waits its turn, so that nothing written before comes after it.
+    pub fn leave(&self, account: String) {
+        self.give(Job::Leave(account));
     }
 
     /// Waits until everything so far is written, but not forever.
@@ -89,6 +97,7 @@ fn carry_out(job: Job, around: &impl Surroundings) {
             let now = known(&owner).unwrap_or(owner);
             around.db().map(|db| db.remove_runs(now.person(), &[id]))
         }
+        Job::Leave(account) => around.db().map(|db| db.forget_runs(&account)),
         Job::Tell(done) => {
             let _ = done.send(());
             return;
@@ -173,6 +182,21 @@ mod tests {
             assert!(desk.db.runs("me").unwrap().is_empty());
             assert!(desk.db.runs("other").unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn signing_out_takes_the_runs_along_and_none_comes_back() {
+        let desk = Desk::new("me");
+        let recorder = Recorder::new(desk.clone());
+        recorder.keep(&person("me"), record("a"));
+        desk.db.save_run("other", &record("b")).unwrap();
+        recorder.settle();
+        desk.sign_in(None);
+        recorder.leave("me".into());
+        recorder.keep(&person("me"), record("a"));
+        recorder.settle();
+        assert!(desk.db.runs("me").unwrap().is_empty());
+        assert_eq!(desk.db.runs("other").unwrap().len(), 1);
     }
 
     /// Right after a login only the e-mail address may be known.

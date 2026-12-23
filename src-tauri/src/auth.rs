@@ -1772,7 +1772,11 @@ pub fn auth_cancel_login(app: AppHandle, state: tauri::State<'_, AuthState>) {
 /// Sign out: clear the session and show the login window.
 #[tauri::command]
 pub fn auth_logout(app: AppHandle) {
+    let account = app.state::<AuthState>().account_key();
     expire_session(&app);
+    if let Some(account) = account {
+        crate::factory_runs::signed_out(&app, account);
+    }
 }
 
 // ---------------------------------------------------------------------------
