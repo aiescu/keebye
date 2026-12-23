@@ -1046,7 +1046,7 @@ function renderCanaryControls(): void {
   document.getElementById("canary-cancel")!.hidden = !choosingCanarySource;
   document.getElementById("source-hint")!.textContent = choosingCanarySource
     ? choosingCanarySource.engine === "canary_202612"
-      ? "Choose a spoken language for Canary (December 2026)."
+      ? `Choose a spoken language for ${ENGINE_NAMES.canary_202612}.`
       : "Choose the language you’ll speak to switch to Canary."
     : !source ? "Pick a supported language to resume dictation."
     : "Canary listens for one language at a time.";
@@ -1072,9 +1072,9 @@ function renderBuildHint(engine: string): void {
   document.getElementById("engine-build-hint")!.textContent = engine === "canary_202612"
     ? "This model downloads separately, only on request. Switching back keeps both models."
     : engine === "parakeet_int8_202612"
-      ? "This free on-device model installs separately. Switch back to Standard anytime."
+      ? `This free on-device model installs separately. Switch back to ${ENGINE_NAMES.parakeet_int8} anytime.`
       : engine === "parakeet_int8" && chosenLanguages().includes("ro")
-        ? "For Romanian, try the optional December build. It made fewer errors on our Romanian speech test."
+        ? `For Romanian, try ${ENGINE_NAMES.parakeet_int8_202612}. It made fewer errors on our Romanian speech test.`
         : "";
 }
 

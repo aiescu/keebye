@@ -115,7 +115,7 @@ it.each(["parakeet_int8", "canary"])("chooses a source for the exact December bu
   await boot();
   await change("stt-engine", december);
   expect(el("stt-engine").value).toBe(previous);
-  expect(el("source-hint").textContent).toMatch(/Dec.*2026/);
+  expect(el("source-hint").textContent).toBe("Choose a spoken language for Canary · Dec 2026.");
   expect(el("engine-build-hint").textContent).not.toContain("Romanian");
   expect(el("languages-hint").textContent).toContain("Canary");
   expect(el("engine-download").hidden).toBe(true);

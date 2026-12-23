@@ -1377,7 +1377,7 @@ async function loadSetup(event?: typeof setupEvents[number], account?: SetupAuth
     recommended = { engine: "parakeet_int8", label: downloadNames.parakeet_int8, size_mb: ENGINES.parakeet_int8.size_mb, reason: "" };
   }
   if (isWindows() && recommended.engine === "parakeet_int8" && /\b(?:Mac|macOS|Apple)\b/i.test(recommended.reason)) {
-    recommended.reason = "The compact model uses less memory than full precision.";
+    recommended.reason = `This compact model uses less memory than ${ENGINE_NAMES.parakeet_fp32}.`;
   }
   if (!raw?.recommended?.size_mb && ENGINES[recommended.engine]) recommended.size_mb = ENGINES[recommended.engine].size_mb;
   setup = {

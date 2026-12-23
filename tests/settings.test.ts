@@ -464,7 +464,7 @@ test("the Romanian suggestion follows the selected languages without switching o
   const language = () => document.querySelector<HTMLButtonElement>('#language-chips [data-lang="ro"]')!;
   expect(el("#engine-build-hint").textContent).toBe("");
   language().click(); await settle();
-  expect(el("#engine-build-hint").textContent).toMatch(/Romanian.*December/);
+  expect(el("#engine-build-hint").textContent).toMatch(/^For Romanian, try Parakeet · Dec 2026\./);
   expect(backend.stt_engine).toBe("parakeet_int8");
   expect(ipc.invoke.mock.calls.some(([cmd]) => cmd === "start_model_download")).toBe(false);
   language().click(); await settle();
@@ -485,7 +485,7 @@ test("the December build is a free, separate opt-in and switching back preserves
   expect(el("#engine-download").hidden).toBe(true);
   expect(el("#engine-hint").textContent).toBe("Model ready.");
   expect(selector.getAttribute("aria-describedby")).toContain("engine-build-hint");
-  expect(el("#engine-build-hint").textContent).toMatch(/free on-device.*separate.*switch back.*Standard/i);
+  expect(el("#engine-build-hint").textContent).toMatch(/free on-device.*separate.*switch back to Parakeet Standard/i);
   change("#stt-engine", "parakeet_int8"); await settle();
   expect(backend).toEqual(before);
   expect(el("#engine-build-hint").textContent).toBe("");

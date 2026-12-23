@@ -1732,7 +1732,7 @@ describe("platform shortcuts and setup", () => {
     });
     await windows(4);
     expect($("#setup-dictation-reason").textContent).not.toContain("Mac");
-    expect($("#setup-dictation-reason").textContent).toContain("compact");
+    expect($("#setup-dictation-reason").textContent).toBe("This compact model uses less memory than Parakeet Max.");
     expect($("#mac-chip").textContent).toContain("PC");
     expect($("#mac-cores").textContent).toContain("4");
   });
