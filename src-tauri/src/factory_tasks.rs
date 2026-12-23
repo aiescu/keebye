@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use keebye_core::tasks::{self, Draft, Job, JobState, Project};
+use keebye_core::tasks::{self, Draft, Job, Project};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
