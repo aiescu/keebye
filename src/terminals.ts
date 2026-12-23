@@ -453,8 +453,9 @@ async function refreshList(): Promise<void> {
   while (asked) {
     asked = false;
     try {
-      const list = await calls.list();
-      await released();
+      let list = await calls.list();
+      // The click that ended may have opened or closed one.
+      if (await released()) list = await calls.list();
       if (opening) { asked = true; break; }
       take(list);
     } catch (error) { notice(uiError(error)); }
@@ -584,7 +585,7 @@ function wireWindow(): void {
 }
 
 let resizing = 0;
-window.addEventListener("resize", () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(layout); });
+window.addEventListener("resize", () => { cancelAnimationFrame(resizing); followed = null; resizing = requestAnimationFrame(layout); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => requestAnimationFrame(() => { for (const pane of panes) pane.view.restyle(); }));
 
 const sheet = wireNewSheet(offered, () => MOST - panes.length, open);

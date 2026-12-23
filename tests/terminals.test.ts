@@ -758,6 +758,51 @@ test("a pressed button keeps its words until it is let go", async () => {
   expect(needs.textContent).toBe("2 need you");
 });
 
+/** News comes while a button is held, and is only taken in once it is let go. */
+async function pressDuringNews(target: HTMLElement): Promise<void> {
+  const pointer = (type: string) => target.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 }));
+  pointer("pointerdown");
+  bridge.listeners.get("terminals-changed")!({ payload: null });
+  await settle(80);
+  pointer("pointerup");
+  target.click();
+}
+
+test("a terminal does not come back when it is ended while news arrives", async () => {
+  store.set("keebye.terminals.told", "yes");
+  app.add();
+  app.add();
+  await start();
+  await click(button(panes()[1], "Close terminal"));
+  await pressDuringNews(button(panes()[1], "End terminal"));
+  const counts = new Set<number>();
+  for (let ms = 0; ms < 300; ms += 10) { await settle(10); counts.add(panes().length); }
+  expect([...counts]).toEqual([1]);
+  expect($("#term-notice").hidden).toBe(true);
+});
+
+test("a terminal opened while news arrives stays, with the keyboard in it", async () => {
+  await start();
+  await pressDuringNews($("#empty-open"));
+  await settle(10);
+  const [opened] = panes();
+  await settle(500);
+  expect(panes()).toEqual([opened]);
+  expect(document.activeElement).toBe(made[made.length - 1].area);
+});
+
+test("the current tab stays in sight when the window gets smaller", async () => {
+  const seen = HTMLElement.prototype.scrollIntoView = vi.fn();
+  for (let i = 0; i < 9; i++) app.add();
+  await start([700, 420]);
+  await cmd("9");
+  seen.mockClear();
+  window.innerWidth = 460;
+  window.dispatchEvent(new Event("resize"));
+  await settle(100);
+  expect(seen.mock.contexts).toEqual([all(".term-tab")[8]]);
+});
+
 test("tabs that someone has scrolled stay there while the time goes on", async () => {
   const seen = HTMLElement.prototype.scrollIntoView = vi.fn();
   for (let i = 0; i < 9; i++) app.add();

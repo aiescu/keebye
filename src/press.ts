@@ -5,9 +5,11 @@ const press = (event: Event) => { pressed = !!(event.target as Element).closest?
 document.addEventListener("pointerdown", event => { if (event.button === 0) press(event); }, true);
 document.addEventListener("keydown", event => { if (event.key === " ") press(event); }, true);
 for (const end of ["pointerup", "pointercancel", "keyup"]) document.addEventListener(end, () => { pressed = false; }, true);
-/** News from the app that replaces a control or its label waits here for a press to end, but not for one that never does. */
-export async function released(): Promise<void> {
+/** News from the app that replaces a control or its label waits here for a press to end, but not for one that never does. Says whether it had to wait. */
+export async function released(): Promise<boolean> {
+  const waits = pressed;
   for (let i = 0; pressed && i < 40; i++) await new Promise(resolve => setTimeout(resolve, 50));
+  return waits;
 }
 /** The same for something that is drawn at once otherwise. */
 export function afterPress(draw: () => void): void {
