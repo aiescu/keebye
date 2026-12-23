@@ -1432,7 +1432,7 @@ function planDownloads(list: Download[], account: string | undefined, settings?:
       <div class="dl-head"><strong>${item.title}</strong><span class="dl-name" id="dl-${item.id}-name"></span><span class="dl-pct tabular"></span><span class="dl-check" aria-hidden="true"><span class="glyph g-check" aria-hidden="true"></span></span></div>
       <div class="dl-bar" role="progressbar" aria-label="${item.title} download" aria-describedby="dl-${item.id}-name" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
       <div class="dl-meta tabular"><span class="dl-bytes"></span><span class="dl-speed"></span><span class="dl-eta"></span></div>
-      <button type="button" class="dl-retry" aria-label="Retry ${item.id} download" aria-describedby="dl-${item.id}-name" hidden>Retry</button>
+      <button type="button" class="dl-retry" aria-label="Try again, ${item.id} download" aria-describedby="dl-${item.id}-name" hidden>Try again</button>
     </li>`).join("");
   downloads.forEach(item => {
     row(item).querySelector(".dl-name")!.textContent = item.name;
@@ -1596,9 +1596,9 @@ function updateDownloadGuide(): void {
   const missing = downloads.filter(item => item.state === "missing").length;
   const one = downloads.length === 1;
   $("t-download").innerHTML = complete ? `Your ${one ? "model is" : "models are"} <em>ready</em>`
-    : failed ? "Retry your <em>download</em>" : missing > 1 ? "Choose your <em>downloads</em>" : missing ? "Download your <em>model</em>" : `Downloading your <em>${one ? "model" : "models"}</em>`;
+    : failed ? "Your download <em>stopped</em>" : missing > 1 ? "Choose your <em>downloads</em>" : missing ? "Download your <em>model</em>" : `Downloading your <em>${one ? "model" : "models"}</em>`;
   $("dl-help").textContent = complete ? "Try your first dictation on the next screen."
-    : dictation === "error" ? "Retry here or finish later in Settings → Speech. You need a speech model to dictate."
+    : dictation === "error" ? "Try again here or finish later in Settings → Speech. You need a speech model to dictate."
     : dictation === "missing" ? "Download your speech model to dictate, or finish later in Settings → Speech."
     : missing ? "Local AI polish is optional. You can continue with standard cleanup."
     : failed ? "Standard cleanup is available while local AI polish is offline."
@@ -1653,8 +1653,8 @@ function renderDownload(item: Download): void {
     action.textContent = `Download ${item.name}`;
     delete action.dataset.hover;
   } else {
-    action.setAttribute("aria-label", `Retry ${item.id} download`);
-    action.textContent = "Retry";
+    action.setAttribute("aria-label", `Try again, ${item.id} download`);
+    action.textContent = "Try again";
     action.dataset.hover = "Starts this download again";
   }
 }

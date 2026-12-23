@@ -520,7 +520,7 @@ test("December download shows selected model progress, error, retry and completi
   status = { status: "error", message: "Model not downloaded." };
   (events["model-download-error"] as Function)({ payload: { model: build, message: "Download interrupted." } }); await settle();
   expect(button.disabled).toBe(false);
-  expect(button.textContent).toMatch(/Retry.*660 MB/);
+  expect(button.textContent).toBe("Try again (~660 MB)");
   expect(el("#engine-hint").textContent).toContain("Download interrupted.");
   (events["model-download-error"] as Function)({ payload: { model: "parakeet_int8", message: "Standard failed." } }); await settle();
   expect(el("#engine-hint").textContent).toContain("Download interrupted.");
@@ -541,7 +541,7 @@ test("a busy speech download can be retried and an external selection requires a
   const button = el("#engine-download");
   button.click(); await settle();
   expect(button.disabled).toBe(false);
-  expect(button.textContent).toMatch(/Retry.*660 MB/);
+  expect(button.textContent).toBe("Try again (~660 MB)");
   expect(el("#engine-hint").textContent).toContain("Another speech model is downloading.");
   backend.stt_engine = "parakeet_int8";
   (events["model-status"] as Function)({ payload: { model: backend.stt_engine } }); await settle();

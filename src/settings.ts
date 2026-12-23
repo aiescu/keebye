@@ -1269,7 +1269,7 @@ async function renderEngineModelState(): Promise<void> {
     // The damage notification may precede the reply. Keep the keyboard on
     // Check files until the user can actually activate Repair.
     if (fileCheck === "checking") return;
-    const reason = failure ? "Repair failed. Try again." : `${files.name} files are damaged.`;
+    const reason = failure ?? `${files.name} files are damaged.`;
     speechHint.textContent = `${reason} Repair may download ${files.size}.`
       + (fallback ? " Your Canary preferences will stay saved." : "");
     download.dataset.repair = "true";
@@ -1289,14 +1289,14 @@ async function renderEngineModelState(): Promise<void> {
   }
   const size = SPEECH_MODELS.get(model)?.size ?? "size unknown";
   download.dataset.hover = downloading ? "" : "Downloads the model once. Your speech then stays on this device.";
-  const action = downloading ? "Downloading" : failure || !status ? "Retry" : "Download";
-  write(download, fallback
-    ? `${action} Parakeet Standard`
-    : `${downloading ? action : action === "Retry" ? "Retry download" : "Download model"} (${size})`);
+  const action = downloading ? "Downloading" : "Download";
+  write(download, !downloading && (failure || !status) ? `Try again (${size})`
+    : fallback ? `${action} Parakeet Standard`
+    : `${downloading ? action : "Download model"} (${size})`);
   if (downloading) speechHint.textContent = speechDownloadText(status?.pct);
   else if (failure) speechHint.textContent = failure;
   else if (fallback) speechHint.textContent = `Download Parakeet Standard (${size}) to dictate on Free. Your Canary preferences will stay saved.`;
-  else speechHint.textContent = status ? "Download once to dictate on this device." : "Could not check the model. Retry or select another engine.";
+  else speechHint.textContent = status ? "Download once to dictate on this device." : "Could not check the model. Try again or select another engine.";
   setSpeechActions(downloading ? "busy" : "available");
 }
 

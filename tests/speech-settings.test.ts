@@ -277,6 +277,10 @@ it.each(["before reply", "after reply", "already damaged", "focus elsewhere"])(
     expect(document.activeElement).toBe(el("stt-engine"));
     expect(el("engine-hint").textContent).toContain("32%");
     expect(check.hidden).toBe(true);
+    replies.model_status = () => damage;
+    events["model-download-error"]({ payload: { model: december, message: "Not enough disk space." } }); await settle();
+    expect(el("engine-hint").textContent).toMatch(/^Not enough disk space\. Repair may download ~1\.05 GB/);
+    expect(repair.textContent).toBe("Repair Canary · Dec 2026");
     replies.model_status = () => ({ status: "ready", model: december });
     events["model-download-done"]({ payload: { model: december } }); await settle();
     expect(check.hidden).toBe(false);
@@ -468,7 +472,7 @@ it.each(["canary", december])("recovers a missing Free fallback without changing
   status = { status: "error", reason: "missing", model: "parakeet_int8" };
   events["model-download-error"]({ payload: { model: "parakeet_int8", message: "Disk full" } }); await settle();
   expect(el("engine-hint").textContent).toContain("Disk full");
-  expect(btn.textContent).toContain("Retry");
+  expect(btn.textContent).toBe("Try again (~671 MB)");
   btn.click(); await settle();
   status = { status: "ready", model: "parakeet_int8" };
   events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();

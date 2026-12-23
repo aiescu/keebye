@@ -1788,7 +1788,7 @@ describe("setup and downloads", () => {
     else if (outcome === "progress") expect($(".dl-pct").textContent).toBe("75%");
     else {
       expect($(".dl-retry").hidden).toBe(false);
-      expect($(".dl-retry").textContent).toBe("Retry");
+      expect($(".dl-retry").textContent).toBe("Try again");
       expect($(".dl-pct").textContent).toBe("34%");
       expect($(".dl-bytes").textContent).toBe("1.05 GB total");
       if (outcome === "error") expect($(".dl-eta").textContent).toBe("Network timed out");
@@ -2412,7 +2412,7 @@ describe("setup and downloads", () => {
     expect(row.querySelector(".dl-eta")!.textContent).toContain("Disk full");
     const retry = row.querySelector<HTMLButtonElement>(".dl-retry")!;
     expect(retry.hidden).toBe(false);
-    expect(retry.getAttribute("aria-label")).toMatch(/Retry dictation/i);
+    expect(retry.getAttribute("aria-label")).toBe("Try again, dictation download");
     retry.click(); await settle();
     expect(row.dataset.state).toBe("downloading");
     expect(row.querySelector(".dl-pct")!.textContent).toBe("0%");
@@ -2426,7 +2426,7 @@ describe("setup and downloads", () => {
     overrides.start_effective_model_download = () => { throw new Error("Another download is running."); };
     await resume();
     $(".dl-retry").click(); await settle();
-    expect($("#t-download").textContent).toContain("Retry");
+    expect($("#t-download").textContent).toBe("Your download stopped");
     expect($("#dl-help").textContent).toContain("Settings");
     expect($(".dl-eta").textContent).toBe("Another download is running.");
     expect(next().textContent).toBe("Set up later");
