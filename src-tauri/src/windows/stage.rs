@@ -483,6 +483,9 @@ fn prepare_dashboard(
                 .as_ref()
                 .is_some_and(|win| win.is_maximized().unwrap_or(false));
     if let (Some((frame, _)), true) = (was, stays) {
+        if !there {
+            content(app, false);
+        }
         return Ok((terminals.part(&frame, scale), None));
     }
     let size = was.map_or(frames::DASHBOARD_SIZE, |(frame, scale)| {
