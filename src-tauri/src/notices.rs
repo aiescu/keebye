@@ -328,7 +328,7 @@ fn session(app: &AppHandle) -> Option<u64> {
 
 fn read_tasks(app: &AppHandle) {
     let owner = session(app);
-    let tasks = crate::factory_tasks::work_scope(app)
+    let tasks = crate::factory_tasks::signed_in(app)
         .map(local_agents::reports)
         .unwrap_or_default();
     on_desk(app, |desk, now| {

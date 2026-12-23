@@ -1826,7 +1826,7 @@ pub(crate) mod command;
 pub(crate) mod process;
 mod runner;
 mod verification;
-pub use runner::Context;
+pub use runner::{Context, Permit};
 
 #[cfg(test)]
 mod runner_tests;

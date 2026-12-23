@@ -27,6 +27,8 @@ const REVIEW_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// reset goes on this soon after it wakes.
 const WAIT_STEP: Duration = Duration::from_secs(5);
 const REPAIR_LIMIT: u8 = 2;
+pub(super) const CHECK_DUE: &str =
+    "Waiting until Keebye has checked your account. Connect to the internet.";
 const REVIEW_EXPIRED: &str = "The extra review reached its ten-minute limit.";
 
 enum Turn<'a> {
@@ -88,9 +90,19 @@ impl Outcome {
     }
 }
 
+/// Whether the account behind a task may still work with agents.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Permit {
+    Open,
+    /// The same person. Their login or their Pro has to be checked first.
+    Paused,
+    /// For this reason nothing more may start.
+    Closed(&'static str),
+}
+
 pub struct Context {
     pub scope: Scope,
-    pub permitted: Box<dyn Fn() -> bool + Send + Sync>,
+    pub permit: Box<dyn Fn() -> Permit + Send + Sync>,
     pub changed: Box<dyn Fn() + Send + Sync>,
     pub alert: Box<dyn Fn(String) + Send + Sync>,
     /// Seconds since 1970.
@@ -163,10 +175,44 @@ impl Ticket {
     fn check(&self) -> Result<(), String> {
         // Both callbacks can call into Tauri and read the store. Invoke
         // them outside the store lock, even on error and cancellation paths.
-        if !(self.context.permitted)() || self.with_run(|r| !r.cancelled) != Some(true) {
+        if let Permit::Closed(why) = (self.context.permit)() {
+            return Err(why.into());
+        }
+        if self.with_run(|r| !r.cancelled) != Some(true) {
             return Err(STOPPED.into());
         }
         Ok(())
+    }
+
+    /// Waits until the account has been checked, if that is due. The computer
+    /// may have slept or been offline for longer than the login lasts.
+    fn until_open(&self) -> Result<(), String> {
+        self.check()?;
+        if (self.context.permit)() == Permit::Open {
+            return Ok(());
+        }
+        (self.context.keep_awake)(false);
+        self.say(CHECK_DUE, Some(Cancellation::waiting()));
+        while (self.context.permit)() == Permit::Paused {
+            self.check()?;
+            (self.context.pause)(WAIT_STEP);
+        }
+        self.check()?;
+        (self.context.keep_awake)(true);
+        self.say("Going on with the task…", None);
+        Ok(())
+    }
+
+    fn say(&self, line: &str, child: Option<Cancellation>) {
+        self.with_run(|run| {
+            if !run.cancelled {
+                run.child = child;
+                run.job.summary = Some(line.into());
+                run.info(line);
+                touch(&mut run.job);
+            }
+        });
+        (self.context.changed)();
     }
 
     /// One review may follow the user's initial request. Only an explicit
@@ -357,7 +403,7 @@ impl Ticket {
     }
 
     fn turn(&self, turn: Turn<'_>, mut evidence: Evidence) -> Result<Outcome, Halt> {
-        self.check()?;
+        self.until_open()?;
         let (agent, project, autonomy, expected, allow_repair, cmd) = self
             .with_run(|r| {
                 (
@@ -534,10 +580,9 @@ impl Ticket {
             alert
         });
         (self.context.changed)();
-        if let Some(line) = alert
-            .flatten()
-            .filter(|_| VOICE_ALERTS.load(Ordering::SeqCst) && (self.context.permitted)())
-        {
+        if let Some(line) = alert.flatten().filter(|_| {
+            VOICE_ALERTS.load(Ordering::SeqCst) && (self.context.permit)() == Permit::Open
+        }) {
             (self.context.alert)(line);
         }
     }

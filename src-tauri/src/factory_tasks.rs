@@ -9,7 +9,7 @@ use keebye_core::tasks::{self, Draft, Job, Project};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::local_agents::{self, picker, ActivityPage, AgentsInfo};
+use crate::local_agents::{self, picker, ActivityPage, AgentsInfo, Permit};
 
 const MAX_TEXT_CHARS: usize = 4000;
 const JOBS_LIMIT: usize = 20;
@@ -28,6 +28,8 @@ pub fn admit(caller: &str) -> Result<(), String> {
         .then_some(())
         .ok_or_else(|| WRONG_WINDOW.to_string())
 }
+
+const SESSION_ENDED: &str = "The task was stopped because the session ended.";
 
 /// What a Free account is told when it tries to start or answer work.
 pub const TASKS_NEED_PRO: &str = "Coding tasks need Keebye Pro.";
@@ -62,14 +64,37 @@ pub(crate) fn need_pro(app: &AppHandle) -> &'static str {
 /// Snapshot only a generation. Never hand a credential to an agent or webview.
 pub(crate) fn signed_in(app: &AppHandle) -> Option<local_agents::Scope> {
     app.try_state::<crate::auth::AuthState>()?
-        .task_session_epoch()
+        .session_epoch()
         .map(local_agents::scope)
 }
 
 pub(crate) fn work_scope(app: &AppHandle) -> Option<local_agents::Scope> {
-    let scope = signed_in(app)?;
     let auth = app.try_state::<crate::auth::AuthState>()?;
-    (auth.capabilities().ai_factory && signed_in(app) == Some(scope)).then_some(scope)
+    let scope = || auth.task_session_epoch().map(local_agents::scope);
+    let before = scope()?;
+    (auth.capabilities().ai_factory && scope() == Some(before)).then_some(before)
+}
+
+/// Whether a task that `scope` started may go on. A login that ran out while
+/// the computer slept, or a Pro that has to be checked again, is no reason to
+/// drop it.
+fn permit(app: &AppHandle, scope: local_agents::Scope) -> Permit {
+    let Some(auth) = app.try_state::<crate::auth::AuthState>() else {
+        return Permit::Closed(SESSION_ENDED);
+    };
+    let usable = auth.task_session_epoch().is_some();
+    let refusal = auth.pro_refusal(TASKS_NEED_PRO);
+    let open = work_scope(app) == Some(scope);
+    permit_for(open, signed_in(app) == Some(scope), usable, refusal)
+}
+
+fn permit_for(open: bool, same: bool, usable: bool, refusal: &'static str) -> Permit {
+    match (open, same) {
+        (true, _) => Permit::Open,
+        (_, false) => Permit::Closed(SESSION_ENDED),
+        _ if usable && refusal == TASKS_NEED_PRO => Permit::Closed(TASKS_NEED_PRO),
+        _ => Permit::Paused,
+    }
 }
 
 pub fn ai_factory_pro(app: &AppHandle) -> bool {
@@ -83,7 +108,7 @@ fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::
     let awake = Mutex::new(None);
     local_agents::Context {
         scope,
-        permitted: Box::new(move || work_scope(&access) == Some(scope)),
+        permit: Box::new(move || permit(&access, scope)),
         changed: Box::new(move || {
             let _ = events.emit("tasks-changed", ());
         }),
@@ -314,7 +339,7 @@ fn poll(app: &AppHandle) {
 
     loop {
         lock(&state.poller).kicked = false;
-        let jobs = if let Some(scope) = work_scope(app) {
+        let jobs = if let Some(scope) = signed_in(app) {
             local_agents::revoke_superseded(scope);
             local_agents::jobs(scope)
         } else {
@@ -631,6 +656,28 @@ pub fn tasks_kept_review(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_is_only_dropped_when_its_session_has_ended() {
+        let paused = keebye_core::account::PRO_PAUSED;
+        for (open, same, usable, refusal, permit) in [
+            (true, true, true, TASKS_NEED_PRO, Permit::Open),
+            // The computer slept for longer than the login lasts.
+            (false, true, false, TASKS_NEED_PRO, Permit::Paused),
+            (false, true, false, paused, Permit::Paused),
+            (false, true, true, paused, Permit::Paused),
+            (
+                false,
+                true,
+                true,
+                TASKS_NEED_PRO,
+                Permit::Closed(TASKS_NEED_PRO),
+            ),
+            (false, false, true, paused, Permit::Closed(SESSION_ENDED)),
+        ] {
+            assert_eq!(permit_for(open, same, usable, refusal), permit);
+        }
+    }
 
     #[test]
     fn only_the_dashboard_and_the_factory_may_work_tasks() {

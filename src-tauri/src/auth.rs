@@ -1458,11 +1458,10 @@ fn publish_auth_state(app: &AppHandle, dto: AuthStateDto) {
     }
     // Includes definitive 401 responses in the background refresh path,
     // which do not go through the explicit sign-out command.
+    // Losing Pro leaves desktop drafts available on Free, and a task that waits
+    // sees for itself whether that is only for now.
     if !dto.authenticated {
         crate::assistant::reset(app);
-    } else if !dto.capabilities.ai_factory {
-        // Losing Pro leaves desktop drafts available on Free.
-        crate::factory_tasks::revoke(app);
     }
     let _ = app.emit("auth-state-changed", dto);
 }
