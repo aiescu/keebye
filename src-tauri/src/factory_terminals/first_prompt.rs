@@ -44,7 +44,7 @@ pub(super) struct Look<'a> {
     pub drafting: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Step {
     /// Since when the input line is there.
     Waiting(Option<Instant>),
@@ -63,7 +63,7 @@ pub(super) enum End {
     Lost,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct FirstPrompt {
     pub text: String,
     /// The screen at the last look, and since when it shows that.

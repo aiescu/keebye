@@ -131,6 +131,12 @@ fn agent(
     if let Some(dir) = std::env::var_os(own) {
         command.env(theirs, dir);
     }
+    Ok(with_prompt(command, prompt))
+}
+
+/// An agent starts on a prompt in its command line at once. Any other prompt is
+/// left to paste.
+pub(super) fn with_prompt(mut command: CommandBuilder, prompt: Option<String>) -> Ready {
     let paste = match prompt {
         Some(prompt) if fits_an_argument(&prompt) => {
             command.args(["--", &prompt]);
@@ -138,7 +144,7 @@ fn agent(
         }
         prompt => prompt,
     };
-    Ok(Ready { command, paste })
+    Ready { command, paste }
 }
 
 /// Always says what the agent may do. Its own settings could have switched the

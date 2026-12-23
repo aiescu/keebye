@@ -7,13 +7,15 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use keebye_core::autonomy::{Agent, Phase, Plan};
 use keebye_core::delivery;
+use keebye_core::owner::Account;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Listener, Manager};
 
 use crate::factory_tasks::{signed_in, work_scope};
 use crate::local_agents::{self, picker, picker::ProjectOption, Scope};
@@ -32,7 +34,7 @@ mod tree;
 
 use clock::{Clock, Moment};
 use launch::{Launch, Place};
-use terminal::{About, Live, Page, Prepare};
+use terminal::{About, Accounts, Live, Page, Prepare};
 
 /// How many terminals can be open side by side.
 const MAX_TERMINALS: usize = 9;
@@ -176,6 +178,12 @@ struct Terminals {
     /// The terminal that has the keyboard, as the page says.
     focused: Mutex<Option<String>>,
     page: Arc<dyn Page>,
+    accounts: Arc<dyn Accounts>,
+    /// Who was signed in when that last changed. Asking can take a while, and
+    /// the window must not wait. Whatever is sent asks again.
+    viewer: Mutex<Option<Account>>,
+    /// Somebody may have signed in or out since.
+    account_changed: AtomicBool,
     clock: Arc<Clock>,
 }
 
@@ -198,23 +206,25 @@ impl Drop for Seat<'_> {
 }
 
 impl Terminals {
-    fn new(page: Arc<dyn Page>) -> Arc<Self> {
+    fn new(page: Arc<dyn Page>, accounts: Arc<dyn Accounts>) -> Arc<Self> {
         Arc::new(Self {
             list: Mutex::default(),
             focused: Mutex::default(),
             page,
+            accounts,
+            viewer: Mutex::default(),
+            account_changed: AtomicBool::new(true),
             clock: Arc::default(),
         })
     }
 
-    /// Looks at the terminals from now on. `permitted` says whether autonomous
-    /// mode may act right now.
-    fn watch(self: &Arc<Self>, permitted: impl Fn() -> bool + Send + 'static) {
+    /// Looks at the terminals from now on.
+    fn watch(self: &Arc<Self>) {
         let clock = self.clock.clone();
         let all = Arc::downgrade(self);
         let watch = std::thread::Builder::new()
             .name("keebye-terminals".into())
-            .spawn(move || clock::run(&clock, &all, &permitted));
+            .spawn(move || clock::run(&clock, &all));
         if let Err(error) = watch {
             eprintln!("keebye: autonomous mode cannot run: {error}");
         }
@@ -228,11 +238,41 @@ impl Terminals {
         self.list().open.clone()
     }
 
+    fn viewer(&self) -> Option<Account> {
+        let viewer = self.viewer.lock().unwrap_or_else(|p| p.into_inner());
+        viewer.clone()
+    }
+
+    fn set_viewer(&self, now: Option<Account>) {
+        *self.viewer.lock().unwrap_or_else(|p| p.into_inner()) = now;
+    }
+
+    /// Somebody signed in or out, or their login was refreshed. Returns at once.
+    fn account_changed(&self) {
+        self.account_changed.store(true, Ordering::Relaxed);
+        self.clock.wake();
+    }
+
+    /// Looks who is signed in, if that may have changed. What another account
+    /// wrote is no longer shown, and every terminal is looked at.
+    fn follow_account(&self) {
+        if !self.account_changed.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        self.set_viewer(self.accounts.who());
+        for live in self.all() {
+            live.look_next();
+        }
+        self.page.changed();
+    }
+
     fn overview(&self) -> Overview {
         let all = self.all();
+        let viewer = self.viewer();
+        let needs = |live: &&Arc<Live>| live.needs_person(viewer.as_ref());
         Overview {
             open: all.len(),
-            needs_you: all.iter().filter(|live| live.needs_person()).count(),
+            needs_you: all.iter().filter(needs).count(),
             waiting: all.iter().filter(|live| live.waits()).count(),
         }
     }
@@ -272,11 +312,13 @@ impl Terminals {
         prepare: Prepare,
         prompt: Option<&str>,
         size: portable_pty::PtySize,
+        owner: Account,
     ) -> Result<Terminal, String> {
         let seat = self.seat()?;
-        let page = self.page.clone();
-        let live = Arc::new(Live::new(about, prepare, page, self.clock.clone()));
-        live.start(size, prompt)?;
+        let (page, accounts) = (self.page.clone(), self.accounts.clone());
+        let live = Live::new(about, prepare, page, accounts, self.clock.clone());
+        let live = Arc::new(live);
+        live.start(size, prompt, owner.clone())?;
         let mut list = self.list();
         if list.quitting {
             drop(list);
@@ -289,7 +331,7 @@ impl Terminals {
         // It may have asked to be looked at before the clock could find it.
         self.clock.wake();
         self.page.changed();
-        Ok(live.view())
+        Ok(live.view(Some(&owner)))
     }
 
     /// Takes the terminal off the list at once and ends its program meanwhile.
@@ -318,8 +360,10 @@ impl Terminals {
 
     fn send(&self, ids: &[String], text: &str) -> Delivery {
         let mut delivery = Delivery::default();
+        let owner = self.viewer();
         for id in ids {
-            let sent = self.find(id).is_ok_and(|live| live.say(text));
+            let live = self.find(id);
+            let sent = live.is_ok_and(|live| live.say(text, owner.as_ref()));
             let list = if sent {
                 &mut delivery.sent
             } else {
@@ -339,11 +383,12 @@ impl Terminals {
 
     /// Looks at every terminal whose time has come. Returns when the next one
     /// is due.
-    fn look(&self, now: &Moment, permitted: &dyn Fn() -> bool) -> Option<Instant> {
+    fn look(&self, now: &Moment) -> Option<Instant> {
+        self.follow_account();
         let look = |live: Arc<Live>| {
             // A panic would end the clock, and autonomous mode in every
             // terminal with it.
-            catch_unwind(AssertUnwindSafe(|| live.look(now, permitted)))
+            catch_unwind(AssertUnwindSafe(|| live.look(now)))
                 .unwrap_or_else(|_| Some(live.look_later(now.instant + AFTER_A_PANIC)))
         };
         self.all().into_iter().filter_map(look).min()
@@ -392,6 +437,27 @@ impl Page for TerminalsWindow {
     }
 }
 
+/// Keebye's account.
+struct SignedIn(AppHandle);
+
+impl Accounts for SignedIn {
+    fn who(&self) -> Option<Account> {
+        let auth = self.0.try_state::<crate::auth::AuthState>()?;
+        loop {
+            let login = auth.session_epoch();
+            let person = auth.account_key()?;
+            // Somebody else can sign in between the two.
+            if auth.session_epoch() == login {
+                return Some(Account::new(person, login));
+            }
+        }
+    }
+
+    fn may_work(&self) -> bool {
+        work_scope(&self.0).is_some()
+    }
+}
+
 static TERMINALS: OnceLock<Arc<Terminals>> = OnceLock::new();
 
 fn overview() -> Overview {
@@ -413,9 +479,15 @@ pub fn terminals_overview(webview: tauri::Webview) -> Result<Overview, String> {
 
 fn terminals(app: &AppHandle) -> &'static Arc<Terminals> {
     TERMINALS.get_or_init(|| {
-        let terminals = Terminals::new(Arc::new(TerminalsWindow(app.clone())));
-        let account = app.clone();
-        terminals.watch(move || work_scope(&account).is_some());
+        let page = Arc::new(TerminalsWindow(app.clone()));
+        let terminals = Terminals::new(page, Arc::new(SignedIn(app.clone())));
+        terminals.watch();
+        let all = Arc::downgrade(&terminals);
+        app.listen("auth-state-changed", move |_| {
+            if let Some(all) = all.upgrade() {
+                all.account_changed();
+            }
+        });
         terminals
     })
 }
@@ -436,6 +508,15 @@ fn admit(webview: &tauri::Webview) -> Result<(), String> {
 fn admit_work(app: &AppHandle, webview: &tauri::Webview) -> Result<Scope, String> {
     admit(webview)?;
     work_scope(app).ok_or_else(|| blocked(signed_in(app).is_some()).into())
+}
+
+/// The same, and whose work it will be. Asked first, so that a change in
+/// between is noticed before anything starts.
+fn admit_owner(app: &AppHandle, webview: &tauri::Webview) -> Result<(Account, Scope), String> {
+    admit(webview)?;
+    let owner = SignedIn(app.clone()).who();
+    let scope = admit_work(app, webview)?;
+    Ok((owner.ok_or(SIGNED_OUT)?, scope))
 }
 
 fn blocked(signed_in: bool) -> &'static str {
@@ -484,8 +565,10 @@ async fn away<T: Send + 'static>(
 #[tauri::command]
 pub fn terminals_list(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Terminal>, String> {
     admit(&webview)?;
-    let all = terminals(&app).all();
-    Ok(all.iter().map(|live| live.view()).collect())
+    let terminals = terminals(&app);
+    let viewer = terminals.viewer();
+    let all = terminals.all();
+    Ok(all.iter().map(|live| live.view(viewer.as_ref())).collect())
 }
 
 #[tauri::command]
@@ -494,7 +577,7 @@ pub async fn terminals_open(
     webview: tauri::Webview,
     request: OpenRequest,
 ) -> Result<Terminal, String> {
-    let scope = admit_work(&app, &webview)?;
+    let (owner, scope) = admit_owner(&app, &webview)?;
     if request.prompt.as_ref().is_some_and(|p| p.len() > MAX_INPUT) {
         return Err(TOO_LONG.into());
     }
@@ -513,7 +596,7 @@ pub async fn terminals_open(
         };
         let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));
         let size = pty::size(request.cols, request.rows);
-        terminals.open(about, prepare, request.prompt.as_deref(), size)
+        terminals.open(about, prepare, request.prompt.as_deref(), size, owner)
     })
     .await
 }
@@ -589,11 +672,13 @@ pub fn terminals_plan(
     let live = terminals(&app).find(&id)?;
     let plan = checked(live.about.agent, plan)?;
     // Switching it off is always possible.
-    if plan != Plan::default() {
-        admit_work(&app, &webview)?;
-    }
-    live.set_plan(plan);
-    Ok(live.view())
+    let planner = if plan == Plan::default() {
+        None
+    } else {
+        Some(admit_owner(&app, &webview)?.0)
+    };
+    live.set_plan(plan, planner.as_ref());
+    Ok(live.view(terminals(&app).viewer().as_ref()))
 }
 
 #[tauri::command]
@@ -604,11 +689,11 @@ pub async fn terminals_restart(
     cols: u16,
     rows: u16,
 ) -> Result<Terminal, String> {
-    admit_work(&app, &webview)?;
+    let (owner, _) = admit_owner(&app, &webview)?;
     let live = terminals(&app).find(&id)?;
     away(move || {
-        live.restart(pty::size(cols, rows))?;
-        Ok(live.view())
+        live.restart(pty::size(cols, rows), owner.clone())?;
+        Ok(live.view(Some(&owner)))
     })
     .await
 }

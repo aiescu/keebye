@@ -162,6 +162,7 @@ impl Pty {
         self.input.push(Typed {
             bytes: message.bytes,
             then_return: message.then_return,
+            may: Some(message.may),
             receipt: Receipt(Some(message.told)),
         })
     }
@@ -240,15 +241,21 @@ pub(super) struct Message {
     pub bytes: Vec<u8>,
     /// Press Return after it. Nothing comes between the two.
     pub then_return: bool,
+    pub may: May,
     pub told: Told,
 }
 
+/// Asked right before the text and again right before its Return, from the
+/// thread that writes.
+pub(super) type May = Box<dyn Fn() -> bool + Send>;
 /// Called once, from the thread that writes.
 pub(super) type Told = Box<dyn FnOnce(Outcome) + Send>;
 
 struct Typed {
     bytes: Vec<u8>,
     then_return: bool,
+    /// `None` for the person's own keys.
+    may: Option<May>,
     receipt: Receipt,
 }
 
@@ -257,8 +264,13 @@ impl Typed {
         Self {
             bytes,
             then_return: false,
+            may: None,
             receipt: Receipt(None),
         }
+    }
+
+    fn may(&self) -> bool {
+        self.may.as_ref().is_none_or(|may| may())
     }
 }
 
@@ -314,24 +326,28 @@ fn write(mut writer: Box<dyn Write + Send>, queue: &Receiver<Typed>, waiting: &A
     for mut typed in queue {
         let written = put_all(writer.as_mut(), &typed);
         waiting.fetch_sub(typed.bytes.len(), Ordering::Relaxed);
-        typed
-            .receipt
-            .tell(written.err().unwrap_or(Outcome::Written));
+        typed.receipt.tell(written.unwrap_or_else(|failed| failed));
         if written.is_err() {
             return;
         }
     }
 }
 
-/// The text and its Return.
-fn put_all(writer: &mut dyn Write, typed: &Typed) -> Result<(), Outcome> {
+/// The text and its Return. An error ends the terminal's input.
+fn put_all(writer: &mut dyn Write, typed: &Typed) -> Result<Outcome, Outcome> {
+    if !typed.may() {
+        return Ok(Outcome::HeldBack);
+    }
     put(writer, &typed.bytes)?;
     if typed.then_return {
         thread::sleep(BEFORE_RETURN);
-        // The text stands there already.
+        // From here on the text stands there without its Return.
+        if !typed.may() {
+            return Ok(Outcome::Uncertain);
+        }
         put(writer, b"\r").map_err(|_| Outcome::Uncertain)?;
     }
-    Ok(())
+    Ok(Outcome::Written)
 }
 
 /// Says after a failure whether anything went in.

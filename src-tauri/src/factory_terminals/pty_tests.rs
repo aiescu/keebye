@@ -130,6 +130,7 @@ fn message(text: &str, then_return: bool) -> (Message, Receiver<Outcome>) {
     let message = Message {
         bytes: text.into(),
         then_return,
+        may: Box::new(|| true),
         told: Box::new(move |outcome| told.send(outcome).unwrap()),
     };
     (message, outcome)
@@ -154,10 +155,20 @@ fn in_memory(
 
 impl Input {
     fn send(&self, text: &str, then_return: bool) -> Receiver<Outcome> {
+        self.send_if(text, then_return, || true)
+    }
+
+    fn send_if(
+        &self,
+        text: &str,
+        then_return: bool,
+        may: impl Fn() -> bool + Send + 'static,
+    ) -> Receiver<Outcome> {
         let (message, outcome) = message(text, then_return);
         self.push(Typed {
             bytes: message.bytes,
             then_return: message.then_return,
+            may: Some(Box::new(may)),
             receipt: Receipt(Some(message.told)),
         })
         .unwrap();
@@ -306,6 +317,28 @@ fn a_writer_that_fails_says_whether_anything_went_in() {
 }
 
 #[test]
+fn a_message_is_asked_about_before_its_text_and_before_its_return() {
+    // How often it is allowed, and what goes in.
+    for (allowed, taken_text, expected) in [
+        (0, "", Outcome::HeldBack),
+        (1, "fix it", Outcome::Uncertain),
+        (2, "fix it\r", Outcome::Written),
+    ] {
+        let (input, taken) = in_memory(|bytes| Ok(bytes.len()));
+        let asked = AtomicUsize::new(0);
+        let may = move || asked.fetch_add(1, Ordering::Relaxed) < allowed;
+        let outcome = input.send_if("fix it", true, may);
+        assert_eq!(outcome.recv_timeout(PATIENCE), Ok(expected));
+        assert_eq!(*lock(&taken), taken_text.as_bytes());
+        // The terminal still takes the keys of the person.
+        input.push(Typed::keys(b"x".to_vec())).unwrap();
+        let after = input.send("", false);
+        assert_eq!(after.recv_timeout(PATIENCE), Ok(Outcome::Written));
+        assert_eq!(*lock(&taken), format!("{taken_text}x").as_bytes());
+    }
+}
+
+#[test]
 fn what_waits_behind_a_failed_write_was_not_sent() {
     let (reached, at_writer) = mpsc::channel();
     let (open, gate) = mpsc::channel::<()>();
@@ -330,6 +363,7 @@ fn what_waits_behind_a_failed_write_was_not_sent() {
         let typed = Typed {
             bytes: message.bytes,
             then_return: true,
+            may: None,
             receipt: Receipt(Some(message.told)),
         };
         if input.push(typed) == Err(NO_INPUT) {

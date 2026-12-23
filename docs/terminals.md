@@ -34,7 +34,7 @@ It stops by itself when:
 
 It never sends such a prompt a second time by itself, because the agent may have received it. Once you get the agent to work again after a limit or such a prompt, it watches again.
 
-It pauses while you are signed out or without Pro, and goes on afterwards. The terminals themselves keep running.
+It pauses while you are signed out or without Pro, and goes on afterwards. When someone else signs in, it is switched off for good, and they cannot read your prompts. The terminals themselves keep running, and what they show stays visible.
 
 While autonomous mode is working or waits up to 12 hours, Keebye keeps the computer from going to sleep on its own, on battery too. Before a longer wait it lets the computer sleep and goes on after it wakes. The screen may turn off at any time, and closing the lid of a laptop still puts it to sleep.
 

@@ -175,6 +175,8 @@ pub struct Autonomy {
     unsure: u32,
     /// The act nobody has told the outcome of yet.
     acting: Option<Acting>,
+    /// How it was before that act.
+    before: Option<Box<Autonomy>>,
     /// Seconds watched so far. Unlike the clock it never goes back.
     time: i64,
     last_look: Option<i64>,
@@ -229,6 +231,7 @@ impl Autonomy {
             repeats: 0,
             unsure: 0,
             acting: None,
+            before: None,
             time: 0,
             last_look: None,
             screen: String::new(),
@@ -277,6 +280,10 @@ impl Autonomy {
         if plan.repeat != self.plan.repeat {
             self.repeats = 0;
             self.unsure = 0;
+            // What is on its way still belongs to the old plan.
+            if self.acting == Some(Acting::Repeat) {
+                self.acting = Some(Acting::Continue);
+            }
             if self.finished && plan.repeat.is_some() {
                 // That was the first of the times it has finished.
                 self.worked = Some(self.time);
@@ -335,6 +342,15 @@ impl Autonomy {
         let Some(act) = self.acting.take() else {
             return;
         };
+        let before = self.before.take();
+        if let (Outcome::HeldBack, Some(before)) = (outcome, before) {
+            // It never happened. The plan can be another one by now.
+            let plan = std::mem::replace(self, *before).plan;
+            if plan != self.plan {
+                self.set_plan(plan);
+            }
+            return;
+        }
         if outcome == Outcome::Written {
             self.sent += u32::from(act != Acting::Key);
             self.repeats += u32::from(act == Acting::Repeat);
@@ -345,14 +361,17 @@ impl Autonomy {
         self.wait = None;
         self.asked = None;
         self.start_turn();
-        self.phase = Phase::Stopped {
-            reason: Stop::NotSent,
-        };
+        if self.is_on() {
+            self.phase = Phase::Stopped {
+                reason: Stop::NotSent,
+            };
+        }
     }
 
     /// The program in the terminal ended.
     pub fn closed(&mut self) {
         self.acting = None;
+        self.before = None;
         self.worked = None;
         self.phase = if self.is_on() {
             Phase::Stopped {
@@ -370,6 +389,13 @@ impl Autonomy {
         if self.agent == Agent::Shell || self.is_acting() {
             return Act::Nothing;
         }
+        let before = Box::new(self.clone());
+        let act = self.decide(seen);
+        self.before = self.is_acting().then_some(before);
+        act
+    }
+
+    fn decide(&mut self, seen: &Seen) -> Act {
         self.pass_time(seen.now);
         // The agent wrote something after Keebye's last prompt.
         let wrote = self
@@ -3525,6 +3551,73 @@ mod tests {
         assert!(!autonomy.is_acting());
         assert_eq!((autonomy.attempts(), autonomy.sent()), (1, 1));
         assert_eq!(autonomy.phase(), &Phase::Watching);
+    }
+
+    #[test]
+    fn an_act_that_was_held_back_never_happened() {
+        for plan in [keep_going(), repeating(1)] {
+            let mut terminal = Terminal::new(plan.clone());
+            terminal.person("fix the login", 60);
+            let text = if plan.keep_going {
+                terminal.limit(THREE);
+                CONTINUE
+            } else {
+                terminal.answer();
+                "Check it again."
+            };
+            terminal.outcome = Outcome::HeldBack;
+            assert_eq!(terminal.next_act().1, say(text));
+            // It tries as often as it takes, and none of it counts.
+            assert_eq!(terminal.next_act().1, say(text));
+            assert_eq!(terminal.autonomy.attempts(), 0);
+            assert_eq!(terminal.autonomy.plan(), &plan);
+            terminal.outcome = Outcome::Written;
+            assert_eq!(terminal.next_act().1, say(text));
+            assert_eq!(terminal.autonomy.attempts(), 1);
+            assert_eq!(terminal.autonomy.sent(), 1);
+            terminal.pass(DAY);
+            assert_eq!(terminal.autonomy.sent(), 1);
+        }
+    }
+
+    #[test]
+    fn a_plan_that_changes_while_an_act_is_on_its_way_is_kept() {
+        for (outcome, sent) in [
+            (Outcome::HeldBack, 0),
+            (Outcome::Unsent, 0),
+            (Outcome::Written, 1),
+        ] {
+            let mut terminal = Terminal::new(repeating(3));
+            terminal.person("fix the login", 60);
+            terminal.answer();
+            let screen = terminal.screen();
+            let mut autonomy = terminal.autonomy.clone();
+            let mut later: i64 = 0;
+            while !autonomy.is_acting() {
+                later += 1;
+                autonomy.observe(&Seen {
+                    now: terminal.now + later,
+                    utc_offset: EET,
+                    screen: &screen,
+                    quiet_ms: 1000 * later.unsigned_abs(),
+                    drafting: false,
+                    sent: false,
+                });
+            }
+            let mut off = autonomy.clone();
+            off.set_plan(Plan::default());
+            off.told(outcome);
+            assert_eq!(off.phase(), &Phase::Off, "{outcome:?}");
+            assert_eq!(off.plan(), &Plan::default());
+            // The new prompt has not been sent yet.
+            let mut other = repeating(3);
+            other.repeat.as_mut().unwrap().prompt = "Something else.".into();
+            autonomy.set_plan(other.clone());
+            autonomy.told(outcome);
+            assert_eq!(autonomy.plan(), &other);
+            assert_eq!(autonomy.repeats(), 0);
+            assert_eq!(autonomy.sent(), sent);
+        }
     }
 
     #[test]

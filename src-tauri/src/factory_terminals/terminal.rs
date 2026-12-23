@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop, CONTINUE};
 use keebye_core::delivery::{Delivery, Outcome};
+use keebye_core::owner::{may_read, Account, Standing};
 use keebye_core::screen::Screen;
 use keebye_core::task_limit::stays_awake;
 use portable_pty::PtySize;
@@ -36,12 +37,35 @@ const LOG_ENTRIES: usize = 50;
 /// A question that is drawn again is still the same one.
 const SAME_NEWS_MS: i64 = 60_000;
 const STILL_RUNNING: &str = "This terminal is still running.";
+const CHANGED: &str = "Your account or its plan has changed meanwhile, so nothing was started.";
 
 /// Where terminals tell the page about themselves.
 pub(super) trait Page: Send + Sync + 'static {
     fn output(&self, id: &str, seq: u64, text: &str);
     /// Something in the list is different.
     fn changed(&self);
+}
+
+/// The account behind the terminals. Both can wait for a question of the
+/// keychain, so nobody asks while holding a terminal.
+pub(super) trait Accounts: Send + Sync + 'static {
+    fn who(&self) -> Option<Account>;
+    /// Whether it may work with agents.
+    fn may_work(&self) -> bool;
+}
+
+/// Whether what `owner` started may go on. Without an owner nobody was signed
+/// in, and that has to be so still.
+fn standing(accounts: &dyn Accounts, owner: Option<&Account>) -> Standing {
+    // In this order: what was true of an account that has left meanwhile does
+    // not count for the next one.
+    let may_work = accounts.may_work();
+    let now = accounts.who();
+    match owner {
+        Some(owner) => owner.standing(now.as_ref(), may_work),
+        None if now.is_none() => Standing::Hold,
+        None => Standing::Other,
+    }
 }
 
 /// Makes the command anew for every start. Takes the first prompt.
@@ -59,6 +83,7 @@ pub(super) struct Live {
     pub about: About,
     prepare: Prepare,
     page: Arc<dyn Page>,
+    accounts: Arc<dyn Accounts>,
     clock: Arc<Clock>,
     state: Mutex<State>,
 }
@@ -79,6 +104,8 @@ struct State {
     title: String,
     bracketed: bool,
     typing: Typing,
+    /// Who started the program. A first prompt is theirs.
+    owner: Option<Account>,
     /// A first prompt that waits until the program can take it.
     first: Option<FirstPrompt>,
     /// What Keebye sent and has not heard of yet. Nothing else goes in
@@ -86,11 +113,13 @@ struct State {
     sending: Option<Sending>,
     /// Prompts that did not arrive, or perhaps not. They stay until the person
     /// sends or discards them.
-    drafts: Vec<Draft>,
+    drafts: Vec<(Draft, Option<Account>)>,
     /// Counts what was sent and what was kept, to tell them apart.
     count: u64,
     /// The person's latest prompt that went through Keebye.
-    prompt: Option<String>,
+    prompt: Option<(String, Option<Account>)>,
+    /// Who switched autonomous mode on.
+    planner: Option<Account>,
     autonomy: Autonomy,
     log: VecDeque<LogEntry>,
     last_output: Instant,
@@ -104,15 +133,19 @@ struct State {
 struct Sending {
     id: u64,
     what: What,
+    /// Who wanted it.
+    owner: Option<Account>,
+    /// Nobody wants it any more.
+    cancelled: bool,
 }
 
 enum What {
-    /// This part of the first prompt.
-    First(Give),
+    /// This part of the first prompt, and how that was before.
+    First(FirstPrompt, Give),
     /// A prompt the person sent from the page.
     Said(String),
-    /// What autonomous mode did, and when.
-    Own(Act, Instant),
+    /// What autonomous mode did, and when. `again` for the prompt of the plan.
+    Own { act: Act, again: bool, at: Instant },
 }
 
 /// Whether autonomous mode is on.
@@ -146,11 +179,13 @@ impl State {
             title: String::new(),
             bracketed: false,
             typing: Typing::default(),
+            owner: None,
             first: None,
             sending: None,
             drafts: Vec::new(),
             count: 0,
             prompt: None,
+            planner: None,
             autonomy: Autonomy::new(agent, Plan::default()),
             log: VecDeque::new(),
             last_output: Instant::now(),
@@ -160,7 +195,13 @@ impl State {
     }
 
     /// Returns the program before.
-    fn begin(&mut self, agent: Agent, size: PtySize, first: Option<String>) -> Option<Arc<Pty>> {
+    fn begin(
+        &mut self,
+        agent: Agent,
+        size: PtySize,
+        first: Option<String>,
+        owner: Account,
+    ) -> Option<Arc<Pty>> {
         self.run += 1;
         self.running = true;
         self.exit_code = None;
@@ -177,13 +218,16 @@ impl State {
         self.first = first.map(FirstPrompt::new);
         self.last_output = Instant::now();
         self.look_at = None;
-        // After a restart, waiting for a limit stays switched on. A prompt is
-        // not repeated in a conversation that never had it.
+        // After a restart, waiting for a limit stays switched on for the person
+        // who wanted it. A prompt is not repeated in a conversation that never
+        // had it.
+        self.planner.take_if(|planner| !planner.is(&owner));
         let plan = Plan {
+            keep_going: self.planner.is_some() && self.autonomy.plan().keep_going,
             repeat: None,
-            ..self.autonomy.plan().clone()
         };
         self.autonomy = Autonomy::new(agent, plan);
+        self.owner = Some(owner);
         old
     }
 
@@ -235,30 +279,48 @@ impl State {
             Act::Say(text) => (keys::paste(text, self.bracketed), true),
             Act::Press(keys) => (keys.as_bytes().to_vec(), false),
         };
-        let what = What::Own(act.clone(), now.instant);
-        if self.send(live, what, bytes, then_return).is_err() {
-            self.told_own(act, now.instant, Outcome::Unsent);
+        let repeat = self.autonomy.plan().repeat.as_ref();
+        let again =
+            matches!(&act, Act::Say(text) if repeat.is_some_and(|repeat| repeat.prompt == *text));
+        let at = now.instant;
+        let what = What::Own {
+            act: act.clone(),
+            again,
+            at,
+        };
+        let owner = self.planner.clone();
+        if self
+            .send(live, what, owner.clone(), bytes, then_return)
+            .is_err()
+        {
+            self.told_own(act, again, at, owner, Outcome::Unsent);
         }
     }
 
     /// Only what the terminal took is written down as done.
-    fn told_own(&mut self, act: Act, at: Instant, outcome: Outcome) {
+    fn told_own(
+        &mut self,
+        act: Act,
+        again: bool,
+        at: Instant,
+        owner: Option<Account>,
+        outcome: Outcome,
+    ) {
         let before = self.autonomy.phase().clone();
-        let repeat = self.autonomy.plan().repeat.as_ref();
-        let again =
-            matches!(&act, Act::Say(text) if repeat.is_some_and(|repeat| repeat.prompt == *text));
         self.autonomy.told(outcome);
         match (outcome, act) {
             (Outcome::Written, Act::Say(text)) => {
                 self.last_said = Some(at);
                 if again {
                     self.note(Event::Repeated, None);
-                    self.prompt = Some(text);
+                    self.prompt = Some((text, owner));
                 } else {
                     self.note(Event::Continued, None);
                 }
             }
             (Outcome::Written, _) => {}
+            // As if it had not been tried.
+            (Outcome::HeldBack, _) => return,
             (Outcome::Unsent, _) => self.note(Event::NotSent, None),
             (Outcome::Uncertain, _) => {
                 self.note(Event::Uncertain, None);
@@ -274,24 +336,39 @@ impl State {
         &mut self,
         live: &Arc<Live>,
         what: What,
+        owner: Option<Account>,
         bytes: Vec<u8>,
         then_return: bool,
     ) -> Result<(), &'static str> {
         let program = self.program()?.clone();
         self.count += 1;
         let id = self.count;
-        let live = Arc::downgrade(live);
+        let weak = Arc::downgrade(live);
         let told = move |outcome| {
-            if let Some(live) = live.upgrade() {
+            if let Some(live) = weak.upgrade() {
                 live.told(id, outcome);
             }
+        };
+        let weak = Arc::downgrade(live);
+        let from = owner.clone();
+        // The person can send a prompt without Pro, as they can type one.
+        let needs_pro = !matches!(what, What::Said(_));
+        let may = move || {
+            weak.upgrade()
+                .is_some_and(|live| live.may_send(id, from.as_ref(), needs_pro))
         };
         program.send(Message {
             bytes,
             then_return,
+            may: Box::new(may),
             told: Box::new(told),
         })?;
-        self.sending = Some(Sending { id, what });
+        self.sending = Some(Sending {
+            id,
+            what,
+            owner,
+            cancelled: false,
+        });
         Ok(())
     }
 
@@ -301,16 +378,19 @@ impl State {
         let Some(sending) = self.sending.take_if(|sending| sending.id == id) else {
             return;
         };
+        let owner = sending.owner;
         match sending.what {
-            What::First(give) => self.told_first(give, outcome),
+            // The next look decides whether it still waits for its moment.
+            What::First(before, _) if outcome == Outcome::HeldBack => self.first = Some(before),
+            What::First(_, give) => self.told_first(give, outcome),
             What::Said(text) => {
                 // "Continue now" is nothing another agent could go on with.
                 if outcome == Outcome::Written && text != CONTINUE {
-                    self.prompt = Some(text.clone());
+                    self.prompt = Some((text.clone(), owner.clone()));
                 }
-                self.settle(text, Delivery::after(outcome, false));
+                self.settle(text, owner, Delivery::after(outcome, false));
             }
-            What::Own(act, at) => self.told_own(act, at, outcome),
+            What::Own { act, again, at } => self.told_own(act, again, at, owner, outcome),
         }
     }
 
@@ -321,8 +401,33 @@ impl State {
         }
         if let Some(first) = self.first.take() {
             let in_line = give == Give::Return;
-            self.settle(first.text, Delivery::after(outcome, in_line));
+            let owner = self.owner.clone();
+            self.settle(first.text, owner, Delivery::after(outcome, in_line));
         }
+    }
+
+    /// Its account is gone. It takes a new yes to send it.
+    fn withdraw_first(&mut self) {
+        if self.sending.is_some() {
+            // That is asked about before anything goes in.
+            return;
+        }
+        if let Some(first) = self.first.take() {
+            let state = Delivery::Waiting.given_up(first.pasted());
+            self.settle(first.text, self.owner.clone(), state);
+        }
+    }
+
+    /// Takes a plan of `planner`.
+    fn set_plan(&mut self, plan: Plan, planner: Option<Account>) {
+        let same = plan.repeat == self.autonomy.plan().repeat && on(&plan);
+        if let Some(sending) = &mut self.sending {
+            // What the old plan wanted is stopped, if there is still time.
+            let own = matches!(sending.what, What::Own { .. });
+            sending.cancelled |= own && !same;
+        }
+        self.planner = planner.filter(|_| on(&plan));
+        self.autonomy.set_plan(plan);
     }
 
     /// The program ended. Whatever was still on its way will not arrive.
@@ -334,13 +439,16 @@ impl State {
                 Some(_) => Delivery::Queued,
                 None => Delivery::Waiting,
             };
-            self.settle(first.text, delivery.given_up(pasted));
+            self.settle(first.text, self.owner.clone(), delivery.given_up(pasted));
             return;
         }
-        match sending.map(|sending| sending.what) {
-            Some(What::Said(text)) => self.settle(text, Delivery::Queued.given_up(false)),
-            Some(What::Own(..)) => self.note(Event::Uncertain, None),
-            Some(What::First(_)) | None => {}
+        let Some(Sending { what, owner, .. }) = sending else {
+            return;
+        };
+        match what {
+            What::Said(text) => self.settle(text, owner, Delivery::Queued.given_up(false)),
+            What::Own { .. } => self.note(Event::Uncertain, None),
+            What::First(..) => {}
         }
     }
 
@@ -351,7 +459,7 @@ impl State {
     }
 
     /// A prompt has come as far as it will by itself.
-    fn settle(&mut self, text: String, state: Delivery) {
+    fn settle(&mut self, text: String, owner: Option<Account>, state: Delivery) {
         if state == Delivery::Written {
             self.typing.sent();
         }
@@ -360,31 +468,58 @@ impl State {
         }
         if state.needs_review() {
             self.count += 1;
-            self.drafts.push(Draft {
+            let draft = Draft {
                 id: self.count,
                 state,
                 text,
-            });
+            };
+            self.drafts.push((draft, owner));
         }
     }
 
-    /// The prompt that is not settled, the newest one first.
-    fn draft(&self) -> Option<Draft> {
-        let on_its_way = |state, text: &str| Draft {
+    /// The prompts of `viewer` that did not arrive, or perhaps not.
+    fn drafts_of<'a>(&'a self, viewer: Option<&'a Account>) -> impl Iterator<Item = &'a Draft> {
+        let own = move |owner: &Option<Account>| may_read(owner.as_ref(), viewer);
+        self.drafts
+            .iter()
+            .filter(move |(_, owner)| own(owner))
+            .map(|(draft, _)| draft)
+    }
+
+    /// The prompt of `viewer` that is not settled, the newest one first.
+    fn draft(&self, viewer: Option<&Account>) -> Option<Draft> {
+        if let Some(known) = self.drafts_of(viewer).last() {
+            return Some(known.clone());
+        }
+        let (state, text, owner) = match (&self.first, &self.sending) {
+            (Some(first), None) => (Delivery::Waiting, &first.text, &self.owner),
+            (Some(first), Some(_)) => (Delivery::Queued, &first.text, &self.owner),
+            (
+                None,
+                Some(Sending {
+                    what: What::Said(text),
+                    owner,
+                    ..
+                }),
+            ) => (Delivery::Queued, text, owner),
+            _ => return None,
+        };
+        may_read(owner.as_ref(), viewer).then(|| Draft {
             id: 0,
             state,
-            text: text.to_owned(),
-        };
-        let known = self.drafts.last().cloned();
-        known.or_else(|| match (&self.first, &self.sending) {
-            (Some(first), None) => Some(on_its_way(Delivery::Waiting, &first.text)),
-            (Some(first), Some(_)) => Some(on_its_way(Delivery::Queued, &first.text)),
-            (None, Some(sending)) => match &sending.what {
-                What::Said(text) => Some(on_its_way(Delivery::Queued, text)),
-                What::First(_) | What::Own(..) => None,
-            },
-            (None, None) => None,
+            text: text.clone(),
         })
+    }
+
+    /// The plan as `viewer` may see it. The prompt in it belongs to its writer.
+    fn plan_for(&self, viewer: Option<&Account>) -> Plan {
+        let mut plan = self.autonomy.plan().clone();
+        if !may_read(self.planner.as_ref(), viewer) {
+            if let Some(repeat) = &mut plan.repeat {
+                repeat.prompt.clear();
+            }
+        }
+        plan
     }
 
     fn line(&self, agent: Agent) -> Line {
@@ -483,6 +618,7 @@ impl State {
         let Some(first) = &mut self.first else {
             return;
         };
+        let before = first.clone();
         let give = first.look(
             agent,
             &Look {
@@ -508,10 +644,9 @@ impl State {
             Give::Return => b"\r".to_vec(),
         };
         let then_return = give == Give::PasteAndReturn;
-        if self
-            .send(live, What::First(give), bytes, then_return)
-            .is_err()
-        {
+        let what = What::First(before, give);
+        let owner = self.owner.clone();
+        if self.send(live, what, owner, bytes, then_return).is_err() {
             self.told_first(give, Outcome::Unsent);
         }
     }
@@ -527,19 +662,27 @@ impl State {
     /// Everything a look can change for the page.
     fn shown(&self) -> (Phase, u32, Option<LogEntry>, Option<Delivery>) {
         let news = self.log.back().cloned();
-        let draft = self.draft().map(|draft| draft.state);
+        let owner = self.owner.as_ref();
+        let draft = self.draft(owner).map(|draft| draft.state);
         (self.phase(), self.autonomy.sent(), news, draft)
     }
 }
 
 impl Live {
-    pub fn new(about: About, prepare: Prepare, page: Arc<dyn Page>, clock: Arc<Clock>) -> Self {
+    pub fn new(
+        about: About,
+        prepare: Prepare,
+        page: Arc<dyn Page>,
+        accounts: Arc<dyn Accounts>,
+        clock: Arc<Clock>,
+    ) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             state: Mutex::new(State::new(about.agent)),
             about,
             prepare,
             page,
+            accounts,
             clock,
         }
     }
@@ -548,21 +691,35 @@ impl Live {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Starts the program, also again after it ended. Blocks while Git checks
-    /// the folder.
-    pub fn start(self: &Arc<Self>, size: PtySize, prompt: Option<&str>) -> Result<(), String> {
+    fn may_start(&self, owner: &Account) -> Result<(), String> {
+        match standing(&*self.accounts, Some(owner)) {
+            Standing::Go => Ok(()),
+            Standing::Hold | Standing::Away | Standing::Other => Err(CHANGED.into()),
+        }
+    }
+
+    /// Starts the program for `owner`, also again after it ended. Blocks while
+    /// Git checks the folder.
+    pub fn start(
+        self: &Arc<Self>,
+        size: PtySize,
+        prompt: Option<&str>,
+        owner: Account,
+    ) -> Result<(), String> {
         if self.running() {
             return Err(STILL_RUNNING.into());
         }
         let ready = (self.prepare)(prompt)?;
+        // That took its time. What the terminal shows is still there now.
+        self.may_start(&owner)?;
         let (run, after, old) = {
             let mut state = self.state();
             if state.running {
                 return Err(STILL_RUNNING.into());
             }
-            let old = state.begin(self.about.agent, size, ready.paste);
+            let old = state.begin(self.about.agent, size, ready.paste, owner.clone());
             if let Some(prompt) = prompt.map(keys::prompt).filter(|text| !text.is_empty()) {
-                state.prompt = Some(prompt);
+                state.prompt = Some((prompt, Some(owner.clone())));
             }
             (state.run, state.seq_before, old)
         };
@@ -574,7 +731,10 @@ impl Live {
             live: Arc::downgrade(self),
             run,
         };
-        let started = Pty::start(ready.command, size, after, Arc::new(feed));
+        // Ending the old one took time as well.
+        let started = self.may_start(&owner).and_then(|()| {
+            Pty::start(ready.command, size, after, Arc::new(feed)).map_err(Into::into)
+        });
         let mut state = self.state();
         let pty = match started {
             Ok(pty) => pty,
@@ -582,7 +742,7 @@ impl Live {
                 state.running = false;
                 state.give_up();
                 state.autonomy.closed();
-                return Err(problem.into());
+                return Err(problem);
             }
         };
         state.pty = Some(pty.clone());
@@ -596,8 +756,8 @@ impl Live {
     }
 
     /// The same agent in the same folder, without its first prompt.
-    pub fn restart(self: &Arc<Self>, size: PtySize) -> Result<(), String> {
-        let started = self.start(size, None);
+    pub fn restart(self: &Arc<Self>, size: PtySize, owner: Account) -> Result<(), String> {
+        let started = self.start(size, None, owner);
         self.page.changed();
         started
     }
@@ -618,10 +778,21 @@ impl Live {
         program.is_some_and(|program| self.about.agent != Agent::Shell || program.busy())
     }
 
-    /// A question is open, or a prompt did not arrive.
-    pub fn needs_person(&self) -> bool {
+    /// A question is open, or a prompt of `viewer` did not arrive.
+    pub fn needs_person(&self, viewer: Option<&Account>) -> bool {
         let state = self.state();
-        !state.drafts.is_empty() || state.running && state.phase() == Phase::NeedsYou
+        let unsent = state.drafts_of(viewer).next().is_some();
+        unsent || state.running && state.phase() == Phase::NeedsYou
+    }
+
+    /// Whether what is on its way may go in now.
+    fn may_send(&self, id: u64, owner: Option<&Account>, needs_pro: bool) -> bool {
+        let standing = standing(&*self.accounts, owner);
+        let allowed = standing == Standing::Go || standing == Standing::Hold && !needs_pro;
+        let state = self.state();
+        let sending = state.sending.as_ref();
+        let wanted = sending.is_some_and(|sending| sending.id == id && !sending.cancelled);
+        allowed && wanted && state.running && !state.closed
     }
 
     /// Hears what became of something it sent, from the thread that writes.
@@ -639,7 +810,8 @@ impl Live {
         Attached { seq, data }
     }
 
-    pub fn view(&self) -> Terminal {
+    /// As the page shows it to `viewer`.
+    pub fn view(&self, viewer: Option<&Account>) -> Terminal {
         let state = self.state();
         Terminal {
             id: self.id.clone(),
@@ -650,11 +822,15 @@ impl Live {
             access: self.about.access,
             running: state.running,
             exit_code: state.exit_code,
-            plan: state.autonomy.plan().clone(),
+            plan: state.plan_for(viewer),
             phase: state.phase(),
             repeats: state.autonomy.repeats(),
-            prompt: state.prompt.clone(),
-            draft: state.draft(),
+            prompt: state
+                .prompt
+                .as_ref()
+                .filter(|(_, owner)| may_read(owner.as_ref(), viewer))
+                .map(|(text, _)| text.clone()),
+            draft: state.draft(viewer),
             log: state.log.iter().cloned().collect(),
         }
     }
@@ -687,10 +863,10 @@ impl Live {
         self.input(String::from_utf8(pasted).unwrap_or_default())
     }
 
-    /// Sends a prompt for the person, but only into an input line. Return would
+    /// Sends a prompt for `owner`, but only into an input line. Return would
     /// answer an open question, and something half typed would go with it.
     /// Says whether it is on its way.
-    pub fn say(self: &Arc<Self>, text: &str) -> bool {
+    pub fn say(self: &Arc<Self>, text: &str, owner: Option<&Account>) -> bool {
         let mut state = self.state();
         let agent = self.about.agent;
         let now = Moment::now();
@@ -718,7 +894,8 @@ impl Live {
             return goes_on;
         }
         let pasted = keys::paste(&prompt, state.bracketed);
-        state.send(self, What::Said(prompt), pasted, true).is_ok()
+        let what = What::Said(prompt);
+        state.send(self, what, owner.cloned(), pasted, true).is_ok()
     }
 
     /// Returns at once. [`Live::apply_size`] may block.
@@ -737,9 +914,9 @@ impl Live {
         }
     }
 
-    pub fn set_plan(&self, plan: Plan) {
+    pub fn set_plan(&self, plan: Plan, planner: Option<&Account>) {
         let mut state = self.state();
-        state.autonomy.set_plan(plan);
+        state.set_plan(plan, planner.cloned());
         state.look_at = state.running.then(Instant::now);
         drop(state);
         self.clock.wake();
@@ -818,42 +995,65 @@ impl Live {
         self.state().sending.is_none()
     }
 
-    /// Lets a test look at a time of its own choice.
-    #[cfg(all(test, target_os = "macos"))]
+    /// Whatever was found at the last look, the next one is due.
     pub fn look_next(&self) {
-        self.state().look_at = Some(Instant::now());
+        let mut state = self.state();
+        state.look_at = state.running.then(Instant::now);
     }
 
     /// Looks at the screen if it is time, and does what autonomous mode asks
     /// for. Returns when to look again.
-    pub fn look(self: &Arc<Self>, now: &Moment, permitted: &dyn Fn() -> bool) -> Option<Instant> {
+    pub fn look(self: &Arc<Self>, now: &Moment) -> Option<Instant> {
         let mut state = self.state();
         let at = state.look_at.filter(|_| state.running)?;
         if at > now.instant {
             return Some(at);
         }
+        let run = state.run;
         let watched = on(state.autonomy.plan()) && self.about.agent != Agent::Shell;
+        let planner = state.planner.clone();
+        let first = state.first.is_some();
+        let owner = state.owner.clone();
         drop(state);
         // Asking the account can take as long as a question of the keychain is
         // open, and every key the person types needs the state.
-        // Without an account that may use it, autonomous mode does not even
-        // count: it goes on where it was.
-        let paused = watched && !permitted();
+        let ask = |needed: bool, owner: &Option<Account>| {
+            needed.then(|| standing(&*self.accounts, owner.as_ref()))
+        };
+        let of_plan = ask(watched, &planner);
+        let of_first = ask(first, &owner);
         state = self.state();
-        if !state.running {
+        if !state.running || state.run != run {
             return None;
         }
         let before = state.shown();
+        if of_plan == Some(Standing::Other) && state.planner == planner {
+            // Nobody else's prompts are sent in the name of this account.
+            state.set_plan(Plan::default(), None);
+            state.note(Event::Stopped, None);
+        }
+        let watched = watched && on(state.autonomy.plan());
+        // Without an account that may use it, autonomous mode does not even
+        // count: it goes on where it was.
+        let paused = watched && of_plan != Some(Standing::Go);
         let too_early = state.read_line(self.about.agent, now.instant);
         if self.about.agent != Agent::Shell && !paused {
             state.observe(self, now);
         }
-        state.give_prompt(self, now);
+        match of_first {
+            Some(Standing::Go) => state.give_prompt(self, now),
+            Some(Standing::Away | Standing::Other) => state.withdraw_first(),
+            Some(Standing::Hold) | None => {}
+        }
         let changed = state.shown() != before;
         let settled = now.instant.duration_since(state.last_output) >= SETTLED;
         let stopped = matches!(state.autonomy.phase(), Phase::Stopped { .. });
-        let waits =
-            state.sending.is_some() || state.first.as_ref().is_some_and(FirstPrompt::look_again);
+        let held = of_first == Some(Standing::Hold);
+        let waits = state.sending.is_some()
+            || state
+                .first
+                .as_ref()
+                .is_some_and(|first| held || first.look_again());
         let idle = settled && !waits && !too_early && (!watched || stopped);
         state.look_at = (!idle).then(|| now.instant + LOOK_EVERY);
         let next = state.look_at;

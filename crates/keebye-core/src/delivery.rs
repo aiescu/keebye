@@ -13,6 +13,8 @@ pub enum Outcome {
     Written,
     /// Nothing went in, and nothing will.
     Unsent,
+    /// Keebye kept it back at the last moment, before anything went in.
+    HeldBack,
     /// Some of it may have gone in, or all of it without its Return.
     Uncertain,
 }
@@ -38,8 +40,8 @@ impl Delivery {
     pub fn after(outcome: Outcome, in_line: bool) -> Self {
         match outcome {
             Outcome::Written => Self::Written,
-            Outcome::Unsent if !in_line => Self::Unsent,
-            Outcome::Unsent | Outcome::Uncertain => Self::Uncertain,
+            Outcome::Unsent | Outcome::HeldBack if !in_line => Self::Unsent,
+            Outcome::Unsent | Outcome::HeldBack | Outcome::Uncertain => Self::Uncertain,
         }
     }
 
@@ -71,6 +73,8 @@ mod tests {
             (Outcome::Unsent, false, Delivery::Unsent),
             // The text stands there without its Return.
             (Outcome::Unsent, true, Delivery::Uncertain),
+            (Outcome::HeldBack, false, Delivery::Unsent),
+            (Outcome::HeldBack, true, Delivery::Uncertain),
             (Outcome::Uncertain, false, Delivery::Uncertain),
             (Outcome::Uncertain, true, Delivery::Uncertain),
         ] {
