@@ -107,7 +107,7 @@
 //! Privacy: the token, the question and the answer are never logged.
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -775,6 +775,15 @@ impl Endpoint {
         }
     }
 
+    /// Whether anyone listens there. After a crash the file stays behind.
+    fn listens(&self) -> bool {
+        const PATIENCE: Duration = Duration::from_millis(200);
+        let address = self.url.strip_prefix("http://");
+        address
+            .and_then(|rest| rest.strip_suffix("/ask")?.parse().ok())
+            .is_some_and(|address| TcpStream::connect_timeout(&address, PATIENCE).is_ok())
+    }
+
     /// Whether `reply` to a `/hello` carrying `nonce` could only have come
     /// from the process that holds this endpoint's token.
     pub fn proves(&self, nonce: &str, reply: &HelloReply) -> bool {
@@ -847,16 +856,23 @@ impl Service {
 
     /// Start (or keep) the listener and rewrite the discovery file when
     /// `enabled`; otherwise stop it, remove the file and end a waiting
-    /// question.
+    /// question. The file of another running copy of Keebye stays.
     pub fn sync(&self, enabled: bool) {
+        if let Some(path) = discovery_path() {
+            self.sync_at(&path, enabled);
+        }
+    }
+
+    fn sync_at(&self, path: &Path, enabled: bool) {
         let mut server = self.server.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(path) = discovery_path() else {
-            return;
-        };
         if !enabled {
-            *server = None;
+            let own = server.take().map(|server| server.token().to_owned());
             self.desk.close();
-            if let Err(e) = local_ipc::remove_discovery(&path) {
+            let others = |file: Endpoint| own.as_ref() != Some(&file.token) && file.listens();
+            if read_discovery(path).is_some_and(others) {
+                return;
+            }
+            if let Err(e) = local_ipc::remove_discovery(path) {
                 eprintln!("keebye: could not remove the ask-by-voice file: {e}");
             }
             return;
@@ -873,7 +889,7 @@ impl Service {
             }
         }
         if let Some(s) = server.as_ref() {
-            if let Err(e) = local_ipc::write_discovery(&path, &s.url(), s.token()) {
+            if let Err(e) = local_ipc::write_discovery(path, &s.url(), s.token()) {
                 eprintln!("keebye: could not write the ask-by-voice file: {e}");
             }
         }
@@ -1165,6 +1181,51 @@ pub fn ask_dismiss(
 mod tests {
     use super::*;
 
+    struct QuietHost;
+    impl Host for QuietHost {
+        fn enabled(&self) -> bool {
+            true
+        }
+        fn question_epoch(&self) -> Option<u64> {
+            Some(1)
+        }
+        fn secure_input(&self) -> bool {
+            false
+        }
+        fn show(&self, _: Option<&str>) {}
+    }
+
+    #[test]
+    fn switching_off_leaves_the_file_of_another_running_copy() {
+        let folder = std::env::temp_dir().join(format!("keebye-ask-{}", uuid::Uuid::new_v4()));
+        let path = folder.join(DISCOVERY_FILE);
+        let (installed, copy) = (
+            Service::new(Arc::new(QuietHost)),
+            Service::new(Arc::new(QuietHost)),
+        );
+        let advertised = || read_discovery(&path).map(|file| file.token);
+        installed.sync_at(&path, true);
+        let own = advertised();
+        assert!(own.is_some());
+        // A copy that never listened, and one whose file was replaced.
+        copy.sync_at(&path, false);
+        assert_eq!(advertised(), own);
+        copy.sync_at(&path, true);
+        assert_ne!(advertised(), own);
+        installed.sync_at(&path, false);
+        assert!(advertised().is_some_and(|token| Some(token) != own));
+        copy.sync_at(&path, false);
+        assert!(!path.exists());
+        // Left by a crash: nobody listens there any more.
+        let gone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = gone.local_addr().unwrap().port();
+        drop(gone);
+        local_ipc::write_discovery(&path, &endpoint_url(port), "old").unwrap();
+        copy.sync_at(&path, false);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn answer_grace_starts_at_paint_and_ends_at_the_real_press() {
         use keebye_core::{
@@ -1172,19 +1233,6 @@ mod tests {
             gesture::Gesture,
         };
         use std::sync::atomic::{AtomicU64, Ordering};
-        struct QuietHost;
-        impl Host for QuietHost {
-            fn enabled(&self) -> bool {
-                true
-            }
-            fn question_epoch(&self) -> Option<u64> {
-                Some(1)
-            }
-            fn secure_input(&self) -> bool {
-                false
-            }
-            fn show(&self, _: Option<&str>) {}
-        }
         let clock = Arc::new(AtomicU64::new(0));
         let now = clock.clone();
         let desk = Desk::with_clock(Arc::new(QuietHost), move || now.load(Ordering::SeqCst));

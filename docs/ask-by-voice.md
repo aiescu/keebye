@@ -217,6 +217,11 @@ cargo run --manifest-path src-tauri/Cargo.toml --example ask_probe -- \
     --question "Which branch should I deploy?" --timeout 60
 ```
 
+A debug build started without `KEEBYE_DEV_PROFILE` shares the settings and the
+`ask.json` of an installed Keebye, so the copy that starts last gets the
+questions. To keep them apart, start your copy with `KEEBYE_DEV_PROFILE`,
+register its executable with the agent and set the same variable in that entry.
+
 With Keebye running and the setting on, the question appears above the pill;
 dictate, and the transcript is printed. `--bin <path>` picks another binary
 (for example the installed app's), `--stateless` speaks revision 2026-07-28
