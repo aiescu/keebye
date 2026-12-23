@@ -4,6 +4,7 @@
 import { deliberateReturn, preventHeldActivation } from "./activation";
 import { doers, type Member } from "./crew";
 import { figure, type FigureId } from "./figures";
+import type { Talk } from "./talk-key";
 import { calls, type Agents, type Project } from "./terminal-calls";
 import { describe, el, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { MOST } from "./terminal-layout";
@@ -40,8 +41,8 @@ function saveLast(last: Last): void {
 /** Remember what was picked on the start screen. What an agent may do is only chosen in the sheet. */
 export const remember = (picked: Partial<Pick<Last, "agent" | "folder">>): void => saveLast({ ...readLast(), ...picked });
 
-/** What this computer has: agents, projects, the crew, and why nothing may open. */
-export interface Offer { agents: Agents; projects: Project[]; crew: Member[]; /** Whether the app knows how to stop a run at a limit. */ limits: boolean }
+/** What this computer has: agents, projects, the crew, the key to speak with, and why nothing may open. */
+export interface Offer { agents: Agents; projects: Project[]; crew: Member[]; /** Whether the app knows how to stop a run at a limit. */ limits: boolean; talk: Talk | null }
 
 export const installed = (offer: Offer, agent: Agent): boolean => agent === "shell" || offer.agents[agent];
 

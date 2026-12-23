@@ -1,11 +1,9 @@
 // The Factory while nothing is open: the crew on a large shelf, and below it,
 // plainly, a terminal or a task in the background. One click starts either.
 
-import { invoke } from "@tauri-apps/api/core";
 import { preventHeldActivation } from "./activation";
-import { formatHotkey } from "./custom-hotkey";
-import type { Settings } from "./settings-types";
 import { doers } from "./crew";
+import { sayTalk } from "./talk-key";
 import { calls, type Project } from "./terminal-calls";
 import { describe, el, hover, make, write } from "./terminal-dom";
 import { installed, projectOptions, remember, usual, type Offer, type Wish } from "./terminal-new";
@@ -39,14 +37,13 @@ export interface Empty {
   draw(): void;
   /** Put the keyboard on the button that stands out. */
   focus(): void;
-  loadKey(): Promise<void>;
 }
 
 export function wireEmpty(owner: EmptyOwner): Empty {
   const project = el<HTMLSelectElement>("empty-project"), browse = el<HTMLButtonElement>("empty-browse");
   const solve = el<HTMLButtonElement>("empty-solve"), more = el<HTMLButtonElement>("empty-more");
-  const text = el("empty-text"), how = make("span", "empty-how"), key = make("span", "", "your dictation key");
-  let listed = "", tap = false;
+  const text = el("empty-text"), how = make("span", "empty-how");
+  let listed = "";
 
   const starters = (Object.keys(AGENTS) as Agent[]).map(agent => {
     const button = make("button", "empty-agent"), words = make("span"), why = make("small");
@@ -90,10 +87,8 @@ export function wireEmpty(owner: EmptyOwner): Empty {
 
   /** "Click one, hold Right ⌘ and speak." The key looks like the one on Home. */
   function drawAbout(): void {
-    const [before, after] = tap ? ["Click one, tap ", " and speak, then tap again."] : ["Click one, hold ", " and speak."];
-    if (text.textContent === `${ABOUT} ${before}${key.textContent}${after}`) return;
-    how.replaceChildren(before, key, after);
-    text.replaceChildren(ABOUT + " ", how);
+    sayTalk(how, "Click one,", owner.offer().talk, "keycap");
+    if (how.parentNode !== text) text.replaceChildren(ABOUT + " ", how);
   }
 
   async function choose(): Promise<Project | null> {
@@ -153,11 +148,5 @@ export function wireEmpty(owner: EmptyOwner): Empty {
       drawStarters();
     },
     focus() { (solve.hidden ? starters.find(({ button }) => button.hasAttribute("data-usual"))!.button : solve).focus(); },
-    async loadKey() {
-      const settings = await invoke<Settings>("get_settings").catch(() => null);
-      write(key, settings ? formatHotkey(settings) : "your dictation key");
-      key.className = settings ? "keycap" : "";
-      tap = settings?.dictation_mode === "tap";
-    },
   };
 }

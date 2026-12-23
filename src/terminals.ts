@@ -31,6 +31,7 @@ import { wireAccount } from "./room-account";
 import { TaskPane } from "./task-pane";
 import { createTasks, DRAFT, type Job } from "./tasks";
 import { enter, leave as goBack, stay } from "./stage";
+import { readTalk } from "./talk-key";
 import { wireVoiceLine } from "./voice-line";
 
 const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
@@ -64,7 +65,7 @@ let offer: Offer | null = null;
 let plan: { pane: Pane; panel: PlanPanel } | null = null;
 let closeMenu: (() => void) | null = null;
 const nobody: Agents = { claude: false, codex: false, blocked: null };
-const offered = (): Offer => offer ?? { agents: nobody, projects: [], crew: crewFrom(null), limits: false };
+const offered = (): Offer => offer ?? { agents: nobody, projects: [], crew: crewFrom(null), limits: false, talk: null };
 /** A phone-sized window shows one terminal whatever was chosen. */
 const room = () => roomFor(window.innerWidth - besides(window.innerWidth), window.innerHeight);
 const atOnce = () => Math.min(shown || MOST, room());
@@ -631,13 +632,13 @@ function take(list: Terminal[]): void {
 function restoreLooks(): void { [shown = 0, before = 0] = lastLooks.map(n => Number(n) < tiles().length ? Number(n) : 0); }
 
 async function loadOffer(): Promise<void> {
-  const [agents, projects, crew] = await Promise.all([
+  const [agents, projects, crew, talk] = await Promise.all([
     calls.agents().catch(error => ({ ...nobody, blocked: uiError(error) })),
     calls.projects().catch(() => offered().projects),
     calls.crew().catch(() => null),
-    empty.loadKey(),
+    readTalk(),
   ]);
-  offer = { agents, projects, crew: crewFrom(crew), limits: crew !== null };
+  offer = { agents, projects, crew: crewFrom(crew), limits: crew !== null, talk };
   drawShelf();
   drawBar();
   sheet.refresh();
