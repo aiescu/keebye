@@ -606,7 +606,8 @@ async function start(): Promise<void> {
     remember(TOLD, "yes");
     notice("These terminals kept running while the window was closed. Quitting Keebye ends them.");
   }
-  current?.focus();
+  if (current) current.focus();
+  else if (!el("term-empty").hidden) el("term-empty").focus();
   setInterval(() => afterPress(tick), 1000);
 }
 void start();

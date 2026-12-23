@@ -91,6 +91,12 @@ test("with nothing open, one click opens the usual agent in the usual project", 
   expect(document.activeElement).toBe(made[0].area);
 });
 
+test("the start screen has the keyboard when it opens, and its first stop is the folder", async () => {
+  await start();
+  expect(document.activeElement).toBe($("#term-empty"));
+  expect($("#term-empty").tabIndex).toBe(-1);
+});
+
 test("another agent and another project are one click each, and are offered first the next time", async () => {
   await start();
   await type("#empty-project", "p2");
