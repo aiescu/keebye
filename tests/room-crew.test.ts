@@ -455,6 +455,16 @@ test("the limits go along to the other agent, and can be changed before it start
   expect(until("#new-plan").checked).toBe(false);
 });
 
+test("another like one of the crew is one of the crew, also in a project that is not in the list", async () => {
+  app.crew = CREW;
+  Object.assign(app.add({ project: "/Users/ada/gone", projectName: "gone" }), { crew: "reader", name: "Second Reader", access: "read" });
+  await start();
+  await click($(".pane [aria-label='More']"));
+  await click(button($(".pane-menu"), "Open another like this"));
+  expect($<HTMLInputElement>("#new-form input[name=agent]:checked").value).toBe("reader");
+  expect($<HTMLSelectElement>("#new-project").value).toBe("");
+});
+
 test("nobody is offered an agent that the member of the crew cannot work with", async () => {
   app.crew = CREW;
   await atLimit({ crew: "designer", name: "Designer" });

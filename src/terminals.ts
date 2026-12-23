@@ -557,7 +557,7 @@ function openMenu(pane: Pane, anchor: HTMLElement): void {
   };
   const again = add("Open another like this", () => {
     const project = offered().projects.find(p => p.detail === terminal.project);
-    if (terminal.project && !project) return sheet.show({ agent: terminal.agent, folder: terminal.project, access: terminal.access, prompt: "" });
+    if (terminal.project && !project) return sheet.show({ agent: terminal.agent, folder: terminal.project, access: terminal.access, prompt: "" }, undefined, terminal.crew ?? undefined);
     void openOne({ agent: terminal.agent, project: project?.id ?? "", projectName: terminal.projectName, access: terminal.access, prompt: "", plan: NO_PLAN, ...(terminal.crew ? { crew: terminal.crew } : {}) });
   });
   hover(again, "Same agent, project and access");
