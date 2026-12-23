@@ -45,6 +45,8 @@ export class Pane {
   /** Null until the program has started. */
   terminal: Terminal | null = null;
   status: Status | "starting" = "starting";
+  /** The word on its chip. */
+  word = "";
   readonly root = make("section", "pane");
   readonly body = make("div", "pane-body");
   readonly view: TerminalView;
@@ -181,7 +183,7 @@ export class Pane {
     this.status = terminal ? statusOf(terminal, this.owner.stands(terminal.id)) : "starting";
     this.root.dataset.status = this.status;
     this.chip.dataset.status = this.status;
-    const label = terminal ? statusLabel(terminal, this.status as Status, now) : "Starting";
+    const label = this.word = terminal ? statusLabel(terminal, this.status as Status, now) : "Starting";
     if (this.chip.textContent !== label) {
       const words = make("span");
       words.append(...label.split(WIDE).filter(Boolean).map(part => WIDE.test(part) ? make("span", "chip-more", part) : part));

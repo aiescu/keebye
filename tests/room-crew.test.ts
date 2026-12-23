@@ -186,11 +186,11 @@ test("Send to several shows one of the crew by its figure and name, and says whe
   await start();
   await click("#send-open");
   const rows = [...document.querySelectorAll<HTMLElement>(".send-row")];
-  expect(rows.map(row => row.textContent)).toEqual(["keebye Claude Code", "Second Reader keebye"]);
+  expect(rows.map(row => row.textContent)).toEqual(["keebye Claude CodeResting", "Second Reader keebyeResting"]);
   expect(rows.map(row => row.querySelector<HTMLElement>(".figure")?.dataset.figure)).toEqual([undefined, "reader"]);
   await type("#send-text", "Run the tests.");
   await click("#send-submit");
-  expect($("#send-result").textContent).toBe("On its way to 1 agent. Second Reader in keebye was skipped: it has half-typed text.");
+  expect($("#send-result").textContent).toBe("On its way to 1 agent. Second Reader in keebye was skipped: its input line is not free.");
 });
 
 test("the panels of a terminal say who works there and with which program", async () => {

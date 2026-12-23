@@ -979,17 +979,33 @@ test("send to several says who was skipped and why", async () => {
   app.drafting.add("t4");
   await start();
   await click("#send-open");
-  expect(all(".send-row small").map(note => note.textContent)).toEqual(["", "Needs you", "Ended", ""]);
+  expect(all(".send-row small").map(note => note.textContent)).toEqual(["Resting", "Needs you", "Ended", "Resting"]);
   await type("#send-text", "Run the tests.");
   expect($("#send-submit").textContent).toBe("Send to 2");
   await click("#send-submit");
   expect(calls("terminals_send")).toEqual([{ ids: ["t1", "t4"], text: "Run the tests." }]);
-  expect($("#send-result").textContent).toBe("On its way to 1 agent. Claude Code in four was skipped: it has half-typed text.");
+  expect($("#send-result").textContent).toBe("On its way to 1 agent. Claude Code in four was skipped: its input line is not free.");
   app.get("t4").draft = { id: 0, state: "queued", text: "Read the guide." };
   app.changed();
   await type("#send-text", "Run the tests.");
   await click("#send-submit");
   expect($("#send-result").textContent).toBe("On its way to 1 agent. Claude Code in four was skipped: another prompt is still on its way.");
+});
+
+test("send to several says the same word about an agent as its pane", async () => {
+  for (const projectName of ["one", "two", "three", "four"]) app.add({ projectName });
+  app.says("t1", "working");
+  app.says("t2", "needs_you", "A prompt may not have arrived");
+  app.get("t3").result = "checked";
+  app.says("t3", "ready");
+  app.phase("t4", { state: "waiting", until: null });
+  await start();
+  await click("#send-open");
+  const notes = () => all(".send-row small").map(note => note.textContent);
+  expect(notes()).toEqual(["Working", "Needs you", "Checked", "Waiting for the reset"]);
+  expect(notes()).toEqual([0, 1, 2, 3].map(chip));
+  // Whoever needs the person gets no common prompt before the person has looked.
+  expect(all<HTMLInputElement>(".send-row input").map(tick => tick.checked)).toEqual([true, false, true, true]);
 });
 
 test("an agent that waits for the person gets a common prompt only when it is ticked", async () => {
