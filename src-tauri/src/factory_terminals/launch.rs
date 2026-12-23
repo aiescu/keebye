@@ -2,6 +2,7 @@
 //! folder, with the person's own surroundings and nothing of Keebye's.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use keebye_core::autonomy::Agent;
 use keebye_core::crew::toml_string;
@@ -84,6 +85,9 @@ pub(super) struct Launch {
     pub place: Place,
     /// What the agent is told besides its own instructions.
     pub instructions: Option<String>,
+    /// The conversation to open again. Only the first start takes it: whoever
+    /// starts the agent anew wants a new one.
+    pub resume: Mutex<Option<String>>,
 }
 
 /// A command, and what else belongs to its start.
@@ -116,6 +120,11 @@ impl Launch {
         ready.command.cwd(self.place.dir());
         Ok(ready)
     }
+
+    fn take_resume(&self) -> Option<String> {
+        let mut resume = self.resume.lock().unwrap_or_else(|p| p.into_inner());
+        resume.take()
+    }
 }
 
 fn agent(
@@ -129,8 +138,14 @@ fn agent(
             agent.label()
         )
     })?;
+    let resume = launch.take_resume();
+    let conversation = match &resume {
+        Some(id) => Conversation::Known(id),
+        None => Conversation::New,
+    };
     let instructions = launch.instructions.as_deref();
-    let options = options(agent, launch.access, instructions).map_err(|_| NO_PAPER)?;
+    let options =
+        options(agent, launch.access, conversation, instructions).map_err(|_| NO_PAPER)?;
     let mut command = CommandBuilder::new(&found.program);
     command.args(&found.args);
     command.args(options.list);
@@ -170,6 +185,14 @@ pub(super) fn with_prompt(mut command: CommandBuilder, prompt: Option<String>) -
     }
 }
 
+/// Which conversation an agent opens.
+#[derive(Clone, Copy)]
+enum Conversation<'a> {
+    New,
+    /// Its ID. An option that takes names as well must never get one.
+    Known(&'a str),
+}
+
 /// What an agent is started with, up to the first prompt.
 struct Options {
     list: Vec<String>,
@@ -182,6 +205,7 @@ struct Options {
 fn options(
     agent: local_agents::Agent,
     access: Access,
+    conversation: Conversation,
     instructions: Option<&str>,
 ) -> std::io::Result<Options> {
     let fixed: &[&str] = match (agent, access) {
@@ -211,7 +235,7 @@ fn options(
     };
     let mut list: Vec<String> = fixed.iter().map(|option| option.to_string()).collect();
     let mut paper = None;
-    let mut conversation = None;
+    let mut known = None;
     match agent {
         local_agents::Agent::Claude => {
             // It adds the text to its own instructions, for this start alone.
@@ -221,11 +245,14 @@ fn options(
                 list.extend(["--append-system-prompt-file".into(), path]);
                 paper = Some(file);
             }
-            let id = uuid::Uuid::new_v4().to_string();
-            list.extend(["--session-id".into(), id.clone()]);
-            conversation = Some(id);
+            let (option, id) = match conversation {
+                Conversation::New => ("--session-id", uuid::Uuid::new_v4().to_string()),
+                Conversation::Known(id) => ("--resume", id.to_owned()),
+            };
+            list.extend([option.into(), id.clone()]);
+            known = Some(id);
         }
-        // It chooses the ID of its conversation itself.
+        // It chooses the ID of a new conversation itself.
         local_agents::Agent::Codex => {
             // It has no option for a file that adds to its own instructions.
             // This setting does, for this start alone, and takes the place of
@@ -234,12 +261,17 @@ fn options(
                 let setting = format!("developer_instructions={}", toml_string(text));
                 list.extend(["-c".into(), setting]);
             }
+            if let Conversation::Known(id) = conversation {
+                list.insert(0, "resume".into());
+                list.push(id.to_owned());
+                known = Some(id.to_owned());
+            }
         }
     }
     Ok(Options {
         list,
         paper,
-        conversation,
+        conversation: known,
     })
 }
 
@@ -304,62 +336,104 @@ fn surroundings(command: &mut CommandBuilder) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use local_agents::Agent::{Claude, Codex};
+
+    const ID: &str = "019fe8f3-e859-7f6d-90fd-b72a079d5050";
+
+    fn list(agent: local_agents::Agent, access: Access, conversation: Conversation) -> String {
+        let options = options(agent, access, conversation, None).unwrap();
+        options.list.join(" ")
+    }
 
     #[test]
     fn an_agent_gets_only_reviewed_options() {
-        for agent in [local_agents::Agent::Claude, local_agents::Agent::Codex] {
+        for agent in [Claude, Codex] {
             for access in [Access::Read, Access::Ask, Access::Auto] {
-                let options = options(agent, access, None).unwrap().list.join(" ");
-                for off in ["bypass", "dangerously", "danger-full-access", "dontAsk"] {
-                    assert!(!options.contains(off), "{options}");
-                }
-                if agent == local_agents::Agent::Claude {
-                    let id = options.split("--session-id ").nth(1).unwrap();
-                    assert!(uuid::Uuid::parse_str(id).is_ok(), "{options}");
+                for conversation in [Conversation::New, Conversation::Known(ID)] {
+                    let options = list(agent, access, conversation);
+                    for off in ["bypass", "dangerously", "danger-full-access", "dontAsk"] {
+                        assert!(!options.contains(off), "{options}");
+                    }
                 }
             }
         }
-        let list = |agent, access| options(agent, access, None).unwrap().list.join(" ");
-        let claude = |access| list(local_agents::Agent::Claude, access);
-        let codex = |access| list(local_agents::Agent::Codex, access);
-        // The option after the list of tools ends it.
-        assert!(claude(Access::Read).starts_with(
-            "--permission-mode default --disallowedTools Edit,Write,NotebookEdit --session-id "
-        ));
-        assert!(claude(Access::Ask).starts_with("--permission-mode default "));
-        assert!(!claude(Access::Ask).contains("Tools"));
-        assert!(claude(Access::Auto).starts_with("--permission-mode auto "));
-        assert_eq!(
-            codex(Access::Read),
-            "--sandbox read-only --ask-for-approval never"
-        );
-        assert_eq!(
-            codex(Access::Ask),
-            "--sandbox read-only --ask-for-approval on-request"
-        );
-        assert_eq!(
-            codex(Access::Auto),
-            "--sandbox workspace-write --ask-for-approval never"
-        );
+        for (access, expected) in [
+            // The option after the list of tools ends it.
+            (
+                Access::Read,
+                "--permission-mode default --disallowedTools Edit,Write,NotebookEdit",
+            ),
+            (Access::Ask, "--permission-mode default"),
+            (Access::Auto, "--permission-mode auto"),
+        ] {
+            let again = list(Claude, access, Conversation::Known(ID));
+            assert_eq!(again, format!("{expected} --resume {ID}"));
+            let new = list(Claude, access, Conversation::New);
+            let id = new.strip_prefix(&format!("{expected} --session-id "));
+            assert!(uuid::Uuid::parse_str(id.unwrap()).is_ok(), "{new}");
+        }
+        for (access, expected) in [
+            (Access::Read, "--sandbox read-only --ask-for-approval never"),
+            (
+                Access::Ask,
+                "--sandbox read-only --ask-for-approval on-request",
+            ),
+            (
+                Access::Auto,
+                "--sandbox workspace-write --ask-for-approval never",
+            ),
+        ] {
+            assert_eq!(list(Codex, access, Conversation::New), expected);
+            let again = list(Codex, access, Conversation::Known(ID));
+            assert_eq!(again, format!("resume {expected} {ID}"));
+        }
+    }
+
+    #[test]
+    fn only_the_first_start_opens_the_old_conversation() {
+        let launch = Launch {
+            agent: Agent::Claude,
+            access: Access::Ask,
+            place: Place::home().unwrap(),
+            instructions: None,
+            resume: Mutex::new(Some(ID.into())),
+        };
+        assert_eq!(launch.take_resume().as_deref(), Some(ID));
+        assert_eq!(launch.take_resume(), None);
+    }
+
+    #[test]
+    fn keebye_knows_the_conversation_it_opened() {
+        let known = |agent, conversation| {
+            let options = options(agent, Access::Ask, conversation, None).unwrap();
+            (options.conversation, options.list.last().cloned())
+        };
+        let (id, last) = known(Claude, Conversation::New);
+        assert!(id.is_some());
+        assert_eq!(id, last);
+        assert_eq!(known(Codex, Conversation::New).0, None);
+        for agent in [Claude, Codex] {
+            let id = known(agent, Conversation::Known(ID)).0;
+            assert_eq!(id.as_deref(), Some(ID));
+        }
     }
 
     #[test]
     fn instructions_reach_each_agent_as_one_argument() {
         let text = "# Reader\n\nSay \"no\" to $(this), `that` and C:\\new.\n";
-        let claude = options(local_agents::Agent::Claude, Access::Read, Some(text)).unwrap();
+        let claude = options(Claude, Access::Read, Conversation::New, Some(text)).unwrap();
         // An option that takes several values must not swallow them.
         assert_eq!(claude.list[3], "Edit,Write,NotebookEdit");
         assert_eq!(claude.list[4], "--append-system-prompt-file");
         assert_eq!(claude.list[6], "--session-id");
-        assert_eq!(claude.conversation.as_ref(), Some(&claude.list[7]));
         let path = PathBuf::from(&claude.list[5]);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         drop(claude);
         assert!(!path.exists());
-        let codex = options(local_agents::Agent::Codex, Access::Read, Some(text)).unwrap();
+        let codex = options(Codex, Access::Read, Conversation::Known(ID), Some(text)).unwrap();
         let setting = r##"developer_instructions="# Reader\n\nSay \"no\" to $(this), `that` and C:\\new.\n""##;
-        assert_eq!(codex.list[4..], ["-c", setting]);
-        assert!(codex.paper.is_none() && codex.conversation.is_none());
+        assert_eq!(codex.list[5..], ["-c", setting, ID]);
+        assert!(codex.paper.is_none());
     }
 
     #[test]
@@ -410,6 +484,7 @@ mod tests {
             access: Access::Ask,
             place: Place::home().unwrap(),
             instructions: None,
+            resume: Mutex::default(),
         };
         let ready = launch.prepare(Some("ls\x1b[201~\n")).unwrap();
         assert_eq!(ready.paste.as_deref(), Some("ls"));
@@ -425,6 +500,7 @@ mod tests {
             access: Access::Ask,
             place: Place::Home("/nowhere/at/all".into()),
             instructions: None,
+            resume: Mutex::default(),
         };
         assert!(launch.prepare(None).is_err());
     }

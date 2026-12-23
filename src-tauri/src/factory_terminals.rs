@@ -584,6 +584,7 @@ pub async fn terminals_open(
             access,
             place: place(scope, request.agent, &request.project)?,
             instructions: request.crew.map(|id| factory_runs::text(&app, id)),
+            resume: Mutex::default(),
         };
         let about = About {
             agent: request.agent,
