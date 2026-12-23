@@ -8,11 +8,16 @@
 //! Dictation and a question by voice come first: while Keebye records or
 //! writes, no card stands there, and what happened meanwhile is shown after.
 //!
+//! How often it may appear follows the rules for questions by voice, see
+//! [`Limiter`]: quiet for a while after "Later",
+//! and six cards in ten minutes.
+//!
 //! Nothing here has a clock. Every time is in milliseconds on one steady clock.
 
 use serde::Serialize;
 
-use crate::run_state::{Report, RunState, Why};
+use crate::ask::{Ending, Limiter, Refusal};
+use crate::run_state::{Report, RunKind, RunState, Why};
 
 /// Most terminals and tasks that a card names. The others are a number.
 const NAMED: usize = 3;
@@ -101,6 +106,7 @@ pub struct Queue {
     looked: u64,
     /// The time of the open card has run since then.
     counts: bool,
+    limiter: Limiter,
 }
 
 fn kind(state: RunState) -> Option<Kind> {
@@ -208,15 +214,50 @@ impl Queue {
         let urgent = next == Some(Kind::NeedsYou);
         let same = self.open.is_some_and(|open| Some(open.kind) == next);
         if let Some(kind) = next.filter(|_| !same && (urgent || self.open.is_none())) {
-            self.cards += 1;
-            self.open = Some(Open {
-                id: self.cards,
-                kind,
-                left: Some(READY_MS),
-            });
+            match self.limiter.check(now) {
+                Ok(()) => self.show(kind),
+                Err(Refusal::CoolingDown { secs } | Refusal::TooMany { secs })
+                    if self.open.is_none() =>
+                {
+                    return Some(now + secs * 1_000);
+                }
+                Err(_) => {}
+            }
         }
         let open = self.open.filter(|open| open.kind != Kind::NeedsYou)?;
         (!around.pointed).then_some(now + open.left?)
+    }
+
+    fn show(&mut self, kind: Kind) {
+        self.cards += 1;
+        self.open = Some(Open {
+            id: self.cards,
+            kind,
+            left: Some(READY_MS),
+        });
+    }
+
+    /// "Later" on this card.
+    pub fn later(&mut self, card: u64, now: u64) {
+        let Some(open) = self.open.filter(|open| open.id == card) else {
+            return;
+        };
+        self.open = None;
+        self.tell(|news| kind(news.state) == Some(open.kind));
+        self.limiter.ended(Ending::Dismissed, now);
+    }
+
+    /// "Open" on this card, for one that it names. Returns where to lead the
+    /// person. The Factory shows them the others.
+    pub fn open(&mut self, card: u64, id: &str, now: u64) -> Option<(RunKind, String)> {
+        let open = self.open.filter(|open| open.id == card)?;
+        let named = |news: &&Report| news.id == id && kind(news.state) == Some(open.kind);
+        let found = self.news.iter().find(named)?;
+        let found = (found.kind, found.id.clone());
+        self.open = None;
+        self.tell(|news| kind(news.state) == Some(open.kind));
+        self.limiter.ended(Ending::Answered, now);
+        Some(found)
     }
 
     /// The card to show right now.
@@ -250,7 +291,6 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::run_state::RunKind;
 
     /// `id` is also the project.
     fn report(id: &str, state: RunState, why: Option<Why>) -> Report {
@@ -470,5 +510,35 @@ mod tests {
         desk.held = false;
         assert!(desk.after(8).is_some());
         assert_eq!(desk.after(1), None);
+    }
+
+    #[test]
+    fn later_puts_it_away_and_keeps_quiet_for_half_a_minute() {
+        let mut desk = Desk::default();
+        desk.news(asks("a"));
+        let open = desk.after(0).unwrap();
+        // A press that was meant for another card.
+        desk.queue.later(open.id + 1, desk.now);
+        assert!(desk.after(0).is_some());
+        desk.queue.later(open.id, desk.now);
+        assert_eq!(desk.after(0), None);
+        desk.news(asks("b"));
+        assert_eq!(desk.after(29), None);
+        assert!(desk.after(1).is_some());
+        assert_eq!(desk.shown(), card(Kind::NeedsYou, &["b"]));
+    }
+
+    #[test]
+    fn open_leads_to_the_one_that_was_pressed() {
+        let mut desk = Desk::default();
+        desk.news(asks("a"));
+        desk.news(asks("b"));
+        let open = desk.after(0).unwrap();
+        assert_eq!(desk.queue.open(open.id, "c", desk.now), None);
+        assert_eq!(desk.queue.open(open.id + 1, "b", desk.now), None);
+        let found = desk.queue.open(open.id, "b", desk.now);
+        assert_eq!(found, Some((RunKind::Terminal, "b".into())));
+        assert_eq!(desk.after(60), None);
+        assert_eq!(desk.queue.open(open.id, "b", desk.now), None);
     }
 }
