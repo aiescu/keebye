@@ -102,6 +102,19 @@ const NO_NEWS: u64 = 4 * MINUTE;
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
 
+/// What Keebye does by itself once the agent has finished.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Then {
+    #[default]
+    Nothing,
+    /// The check of the person runs.
+    Check,
+    /// The next prompt is on its way.
+    Prompt,
+    /// Nothing more: the check has passed.
+    Checked,
+}
+
 /// One look at a terminal.
 #[derive(Clone, Copy, Debug)]
 pub struct Look<'a> {
@@ -113,6 +126,7 @@ pub struct Look<'a> {
     pub screen: &'a str,
     /// A prompt that the person gave to Keebye did not arrive, or perhaps not.
     pub unsent: bool,
+    pub then: Then,
     pub now: u64,
     /// When the program last printed something.
     pub last_output: u64,
@@ -133,8 +147,11 @@ pub enum Why {
     Other,
     /// A task broke off.
     Unfinished,
-    /// A task is done, but a local check still failed.
+    /// A check failed after the work. A terminal does not go on alone then, a
+    /// task is done all the same.
     CheckFailed,
+    /// The check of the person passed.
+    Checked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,8 +283,14 @@ impl Watch {
         }
         let gave_up = Stop::TooManyLimits;
         let unpaid = Stop::AccountProblem;
-        if matches!(look.phase, Phase::Stopped { reason } if [gave_up, unpaid].contains(reason)) {
-            return Standing::needs(Why::Limit);
+        match look.phase {
+            Phase::Stopped { reason } if [gave_up, unpaid].contains(reason) => {
+                return Standing::needs(Why::Limit);
+            }
+            Phase::Stopped {
+                reason: Stop::CheckFailed,
+            } => return Standing::needs(Why::CheckFailed),
+            _ => {}
         }
         if let Some(limit) = signs.limit.filter(|_| quiet >= REST && !signs.working) {
             return if limit.automatic {
@@ -287,9 +310,12 @@ impl Watch {
             };
         }
         if signs.asks {
-            Standing::needs(Why::Question)
-        } else {
-            RunState::Ready.into()
+            return Standing::needs(Why::Question);
+        }
+        match look.then {
+            Then::Nothing => RunState::Ready.into(),
+            Then::Check | Then::Prompt => RunState::Working.into(),
+            Then::Checked => Standing::ends(Why::Checked),
         }
     }
 }
@@ -337,10 +363,15 @@ pub fn line(standing: &Standing, look: &Look, title: &str) -> Option<String> {
             Some(Why::Question) => open_question(look.agent, look.screen),
             Some(Why::Limit) => Some(LIMIT.into()),
             Some(Why::Unsent) => Some("A prompt may not have arrived".into()),
+            Some(Why::CheckFailed) => Some("Stopped at your check".into()),
             _ => None,
         },
+        (RunState::Ready, _) if standing.why == Some(Why::Checked) => {
+            Some("Your check passed".into())
+        }
         (RunState::Waiting, _) => Some(continues(standing.until, look.unix, look.utc_offset)),
         (RunState::Working, Some(silent)) => Some(no_news(silent)),
+        (RunState::Working, None) if look.then == Then::Check => Some("Your check runs".into()),
         _ => Some(title.trim().to_owned()).filter(|title| !title.is_empty()),
     }
 }
@@ -525,6 +556,7 @@ mod tests {
         running: bool,
         screen: String,
         unsent: bool,
+        then: Then,
         now: u64,
         last_output: u64,
     }
@@ -538,6 +570,7 @@ mod tests {
                 running: true,
                 screen: String::new(),
                 unsent: false,
+                then: Then::Nothing,
                 now: 0,
                 last_output: 0,
             }
@@ -550,6 +583,7 @@ mod tests {
                 phase: &self.phase,
                 screen: &self.screen,
                 unsent: self.unsent,
+                then: self.then,
                 now: self.now,
                 last_output: self.last_output,
                 unix: 1_797_940_800 + (self.now / 1_000) as i64,
@@ -787,6 +821,7 @@ mod tests {
                 phase: &self.phase,
                 screen: &self.screen,
                 unsent: self.unsent,
+                then: self.then,
                 now: self.now,
                 last_output: self.last_output,
                 unix: TUESDAY,
@@ -814,6 +849,39 @@ mod tests {
             Terminal::after_work("● Reading\n  ⎿  You've hit your limit · resets 3pm");
         terminal.rests(10);
         assert_eq!(terminal.line().as_deref(), Some(LIMIT));
+    }
+
+    #[test]
+    fn the_check_of_the_person_belongs_to_the_work() {
+        let mut terminal = Terminal::after_work("● Done.");
+        terminal.then = Then::Check;
+        assert_eq!(terminal.rests(600), RunState::Working.into());
+        assert_eq!(terminal.line().as_deref(), Some("Your check runs"));
+        terminal.then = Then::Prompt;
+        assert_eq!(terminal.rests(1), RunState::Working.into());
+        assert_eq!(terminal.line().as_deref(), Some("Fix the login"));
+        terminal.then = Then::Checked;
+        assert_eq!(terminal.rests(1), Standing::ends(Why::Checked));
+        assert_eq!(terminal.line().as_deref(), Some("Your check passed"));
+        // A question is open all the same.
+        let mut terminal = Terminal::after_work("● Two files changed. Should I run the tests?");
+        terminal.then = Then::Check;
+        assert_eq!(terminal.rests(10), Standing::needs(Why::Question));
+    }
+
+    #[test]
+    fn only_a_failed_check_needs_the_person_at_the_end_of_a_run() {
+        let mut terminal = Terminal::after_work("● Done.");
+        for reason in [Stop::TimeUp, Stop::RoundsDone, Stop::RepeatsDone] {
+            terminal.phase = Phase::Stopped { reason };
+            assert_eq!(terminal.rests(10), RunState::Ready.into(), "{reason:?}");
+        }
+        let reason = Stop::CheckFailed;
+        terminal.phase = Phase::Stopped { reason };
+        assert_eq!(terminal.rests(1), Standing::needs(Why::CheckFailed));
+        assert_eq!(terminal.line().as_deref(), Some("Stopped at your check"));
+        // The person sent something, and it works on that.
+        assert_eq!(terminal.works(5), RunState::Working.into());
     }
 
     fn job(state: &str, more: &str) -> Job {

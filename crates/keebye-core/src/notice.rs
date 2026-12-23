@@ -173,7 +173,9 @@ fn says(report: &Report) -> &'static str {
         (_, Some(Why::Question)) => "needs an answer",
         (_, Some(Why::Limit)) => "stopped at its usage limit",
         (_, Some(Why::Unfinished)) => "did not finish",
+        (RunState::NeedsYou, Some(Why::CheckFailed)) => "stopped at your check",
         (_, Some(Why::CheckFailed)) => "is done, but a check failed",
+        (_, Some(Why::Checked)) => "is done, and your check passed",
         (RunState::NeedsYou, _) => "needs you",
         _ => "is ready",
     }
@@ -638,6 +640,16 @@ mod tests {
                 RunState::Ready,
                 Some(Why::CheckFailed),
                 "Claude Code is done, but a check failed",
+            ),
+            (
+                RunState::NeedsYou,
+                Some(Why::CheckFailed),
+                "Claude Code stopped at your check",
+            ),
+            (
+                RunState::Ready,
+                Some(Why::Checked),
+                "Claude Code is done, and your check passed",
             ),
         ] {
             let mut desk = Desk::default();

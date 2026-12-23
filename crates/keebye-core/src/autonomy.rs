@@ -379,6 +379,11 @@ impl Autonomy {
         self.checking
     }
 
+    /// Whether a prompt follows that check, as soon as nothing is in its way.
+    pub fn follows(&self) -> bool {
+        self.follow.is_some()
+    }
+
     pub fn verdict(&self) -> Option<Verdict> {
         if self.checked {
             Some(Verdict::Checked)

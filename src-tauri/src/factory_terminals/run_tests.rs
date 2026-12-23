@@ -535,6 +535,44 @@ fn a_check_that_fails_goes_back_to_the_agent_three_times_at_most() {
 }
 
 #[test]
+fn finished_work_is_ready_only_after_the_check() {
+    let desk = Desk::new();
+    let project = Project::new("first", "until [ -e go ]; do sleep 0.05; done");
+    let about = About {
+        project: project.0.to_string_lossy().into_owned(),
+        ..about(Agent::Claude)
+    };
+    let code = WORKS_AND_ASKS.replace("Two files changed. Should I run the tests?", "Done.");
+    let size = pty::size(80, 24);
+    let opened = desk.terminals.open(about, script(&code), None, size, ana());
+    let id = opened.unwrap().id;
+    desk.limit(&id, checks("./check.sh", true));
+    desk.until("result", &id, |desk| {
+        desk.look(Duration::ZERO);
+        desk.text(&id).contains("Done.")
+    });
+    let stood = || {
+        let stood = desk.notes.stood.lock().unwrap();
+        let last = stood.last().unwrap();
+        (last.state, last.why, last.line.clone())
+    };
+    let line = |line: &str| Some(line.to_owned());
+    desk.look(Duration::from_secs(13));
+    assert!(desk.view(&id).checking);
+    assert_eq!(stood(), (RunState::Working, None, line("Your check runs")));
+    project.write("go", "");
+    desk.until_log(&id, Event::CheckPassed);
+    desk.look(Duration::from_secs(14));
+    let checked = Some(Why::Checked);
+    let passed = (RunState::Ready, checked, line("Your check passed"));
+    assert_eq!(stood(), passed);
+    // Nobody heard of finished work before that.
+    let all = desk.notes.stood.lock().unwrap();
+    let early = |report: &Report| report.state == RunState::Ready && report.why != checked;
+    assert!(!all.iter().any(early));
+}
+
+#[test]
 fn a_check_that_cannot_run_says_why_and_stops() {
     let desk = Desk::new();
     let project = Project::new("missing", "exit 0");

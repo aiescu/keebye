@@ -13,7 +13,7 @@ use keebye_core::delivery::{Delivery, Outcome};
 use keebye_core::owner::{may_read, Account, Standing};
 use keebye_core::run_limits::{self, Work};
 use keebye_core::run_record::{codex_farewell, Record};
-use keebye_core::run_state::{self, Report, RunKind};
+use keebye_core::run_state::{self, Report, RunKind, Then};
 use keebye_core::screen::Screen;
 use keebye_core::task_limit::stays_awake;
 use portable_pty::PtySize;
@@ -858,6 +858,19 @@ impl State {
         self.autonomy.phase().clone()
     }
 
+    /// What Keebye does after the work of the agent.
+    fn then(&self) -> Then {
+        if self.autonomy.checking() {
+            Then::Check
+        } else if self.autonomy.follows() || self.sending.is_some() {
+            Then::Prompt
+        } else if self.autonomy.verdict() == Some(Verdict::Checked) {
+            Then::Checked
+        } else {
+            Then::Nothing
+        }
+    }
+
     /// Everything a look can change for the page.
     fn shown(
         &self,
@@ -1385,6 +1398,7 @@ impl Live {
             phase: &phase,
             screen: &screen,
             unsent: state.drafts_of(viewer).next().is_some(),
+            then: state.then(),
             now: ms,
             last_output,
             unix: now.unix,
