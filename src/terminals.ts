@@ -1,15 +1,16 @@
-// The Terminals window: up to nine terminals side by side. The programs run in
-// the app and outlive this window. This page shows them and passes on keys.
+// The Factory: a list of every run and up to nine terminals side by side. The
+// programs run in the app and outlive this window. This page shows them and
+// passes on keys.
 
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { calls, type Agents } from "./terminal-calls";
 import { describe, el, hover, keys, make, popover, showDialog, symbol, wireDialog, write } from "./terminal-dom";
-import { gridFor, layoutChoices, MOST, neighbour, roomFor, visibleRange, type Direction, type Place } from "./terminal-layout";
+import { besides, gridFor, layoutChoices, MOST, neighbour, roomFor, visibleRange, type Direction, type Place } from "./terminal-layout";
 import { wireEmpty } from "./terminal-empty";
 import { installed, wireNewSheet, type Offer, type Wish } from "./terminal-new";
-import { agentIcon, Pane, type PaneOwner } from "./terminal-pane";
+import { Pane, type PaneOwner } from "./terminal-pane";
 import { openPlanPanel, type PlanPanel } from "./terminal-plan";
 import { wireQuitDialog } from "./terminal-quit";
 import { wireSendSheet } from "./terminal-send";
@@ -21,6 +22,8 @@ import { preventHeldActivation } from "./activation";
 import { afterPress, released } from "./press";
 import { wireHover } from "./hover";
 import { wireThemeChange } from "./motion";
+import { wireList } from "./room-list";
+import { terminalRun } from "./room-state";
 import { enter, leave as goBack, stay } from "./stage";
 import { wireVoiceLine } from "./voice-line";
 
@@ -48,7 +51,8 @@ let closeMenu: (() => void) | null = null;
 const nobody: Agents = { claude: false, codex: false, blocked: null };
 const offered = (): Offer => offer ?? { agents: nobody, projects: [] };
 /** A phone-sized window shows one terminal whatever was chosen. */
-const atOnce = () => Math.min(shown || MOST, roomFor(window.innerWidth, window.innerHeight));
+const room = () => roomFor(window.innerWidth - besides(window.innerWidth), window.innerHeight);
+const atOnce = () => Math.min(shown || MOST, room());
 
 /** Said once. After that a click on a link is only a click. */
 let hinted = false;
@@ -92,8 +96,6 @@ function removePane(pane: Pane): void {
   const held = pane.root.contains(document.activeElement);
   panes.splice(index, 1);
   pane.dispose();
-  tabs.get(pane)?.remove();
-  tabs.delete(pane);
   if (current === pane) current = panes[Math.min(index, panes.length - 1)] ?? null;
   if (shown >= panes.length) shown = 0;
   layout();
@@ -115,12 +117,12 @@ function layout(): void {
     pane.place(on ? places[i - range[0]] : null);
     pane.setCurrent(pane === current && visible > 1);
     pane.setEnlarged(shown === 1);
-    pane.enlargeButton.hidden = panes.length < 2 || roomFor(window.innerWidth, window.innerHeight) === 1;
+    pane.enlargeButton.hidden = panes.length < 2 || room() === 1;
     if (on) pane.view.setFontSize(visible > 4 ? 12 : 13);
   });
   if (current?.terminal) remember(VIEW, [current.terminal.id, shown, before].join(" "));
   spareCell(grid.cols, visible);
-  drawStrip(visible < panes.length);
+  drawList();
   drawChoices();
   drawBar();
 }
@@ -156,47 +158,34 @@ function show(pane: Pane): void {
   pane.focus();
 }
 
-const tabs = new Map<Pane, HTMLButtonElement>();
-/** The terminal whose tab was last brought into view. */
-let followed: Pane | null = null;
+/** The keyboard was on the last row, and nothing is left in the list. */
+const list = wireList(el("runs-list"), { open: run => { showList(false); const pane = panes.find(one => keyOf(one) === run.key); if (pane) show(pane); }, lost: () => barStart().focus() });
+const keyOf = (pane: Pane | null): string | null => pane?.terminal ? "terminal:" + pane.terminal.id : null;
 
-/** With some terminals out of sight, a strip leads to each of them. */
-function drawStrip(on: boolean): void {
-  const strip = el("term-strip");
-  strip.hidden = !on;
-  if (!on) return;
-  panes.forEach((pane, i) => {
-    let tab = tabs.get(pane);
-    if (!tab) {
-      tab = make("button", "term-tab");
-      tab.type = "button";
-      tab.append(agentIcon(pane.agent), make("span", "term-tab-name"), make("span", "term-dot"));
-      tab.onclick = () => show(pane);
-      tabs.set(pane, tab);
-    }
-    if (strip.children[i] !== tab) strip.insertBefore(tab, strip.children[i] ?? null);
-    const name = pane.terminal ? placeName(pane.terminal) : "Starting";
-    write(tab.querySelector<HTMLElement>(".term-tab-name")!, name);
-    tab.querySelector<HTMLElement>(".term-dot")!.dataset.status = pane.status;
-    const label = pane.root.getAttribute("aria-label")!, work = pane.work;
-    describe(tab, label, `${label}${work && ". " + work} (${keys(String(i + 1))})`);
-    if (pane === current) tab.setAttribute("aria-current", "true");
-    else tab.removeAttribute("aria-current");
-    tab.toggleAttribute("data-visible", i >= range[0] && i < range[1]);
-  });
-  // Only when it changes: someone may have scrolled the strip to press another tab.
-  if (followed !== current) tabs.get((followed = current)!)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+function drawList(): void {
+  const now = Date.now(), runs = panes.flatMap((pane, i) => pane.terminal
+    ? [{ ...terminalRun(pane.terminal, pane.status as Status, now), keys: keys(String(i + 1)) }] : []);
+  el("runs").hidden = el("list-open").hidden = !runs.length;
+  list.draw(runs, keyOf(current));
+}
+
+/** In a small window the list lies over the panes while it is asked for. */
+function showList(on: boolean): void {
+  if (on === el("runs").hasAttribute("data-open")) return;
+  el("runs").toggleAttribute("data-open", on);
+  el("list-open").setAttribute("aria-expanded", String(on));
+  if (on) list.focus();
 }
 
 /** Small pictures of the layouts that would change something. */
 function drawChoices(): void {
-  const box = el("term-layout"), room = Math.min(panes.length, roomFor(window.innerWidth, window.innerHeight));
-  const choices = room > 1 ? [...layoutChoices(room), 0] : [];
+  const box = el("term-layout"), most = Math.min(panes.length, room());
+  const choices = most > 1 ? [...layoutChoices(most), 0] : [];
   box.hidden = choices.length < 2;
-  const drawn = choices.join() + "/" + room;
+  const drawn = choices.join() + "/" + most;
   if (box.dataset.drawn !== drawn) {
     box.dataset.drawn = drawn;
-    box.replaceChildren(...choices.map(n => choice(n, room)));
+    box.replaceChildren(...choices.map(n => choice(n, most)));
   }
   const chosen = choices.includes(shown) ? shown : 0;
   for (const button of box.children as Iterable<HTMLElement> & HTMLCollection) {
@@ -240,7 +229,8 @@ const needy = () => panes.filter(pane => pane.status === "needs" || pane.draft);
 
 function drawBar(): void {
   const waiting = needy(), button = el<HTMLButtonElement>("term-needs");
-  write(el("term-summary"), summary(statuses(), panes.length));
+  const now = summary(statuses(), panes.length);
+  describe(el("list-open"), "Show the list", now);
   const held = document.activeElement === button;
   button.hidden = !waiting.length;
   write(button, waiting.length === 1 ? "1 needs you" : waiting.length + " need you");
@@ -494,7 +484,7 @@ function tick(): void {
     if (last && (last.status !== status && ["needs", "ended", "finished"].includes(status) || draft && last.draft !== draft)) write(el("term-announce"), pane.root.getAttribute("aria-label")!);
   }
   for (const pane of said.keys()) if (!panes.includes(pane)) said.delete(pane);
-  if (!el("term-strip").hidden) drawStrip(true);
+  drawList();
   drawBar();
   plan?.panel.update();
   sender.refresh();
@@ -584,7 +574,7 @@ function wireWindow(): void {
 }
 
 let resizing = 0;
-window.addEventListener("resize", () => { cancelAnimationFrame(resizing); followed = null; resizing = requestAnimationFrame(layout); });
+window.addEventListener("resize", () => { cancelAnimationFrame(resizing); list.follow(); resizing = requestAnimationFrame(layout); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => requestAnimationFrame(() => { for (const pane of panes) pane.view.restyle(); }));
 
 const sheet = wireNewSheet(offered, () => MOST - panes.length, open);
@@ -596,6 +586,14 @@ el("new-open").onclick = () => { sheet.show(); void loadOffer(); };
 el("new-open").addEventListener("keydown", preventHeldActivation);
 el("send-open").onclick = () => sender.show();
 el("term-needs").onclick = nextNeedy;
+el("list-open").onclick = () => showList(!el("runs").hasAttribute("data-open"));
+el("runs").addEventListener("keydown", event => {
+  if (event.key !== "Escape" || !el("runs").hasAttribute("data-open")) return;
+  event.stopPropagation();
+  showList(false);
+  el("list-open").focus();
+});
+document.addEventListener("pointerdown", event => { if (!el("runs").contains(event.target as Node) && !el("list-open").contains(event.target as Node)) showList(false); });
 el("term-notice-close").onclick = () => { el("term-notice").hidden = true; };
 hover(el("term-back"), `Go back to the main window. Your terminals keep running. (${isWindows() ? keys("B", true) : keys("[")})`);
 el("term-back").onclick = back;

@@ -548,7 +548,7 @@ test("output that goes on counts as work, and quiet after it as finished", async
   for (let i = 0; i < 4; i++) { app.output("t1", "."); await settle(700); }
   await settle(1000);
   expect(chip()).toBe("Working");
-  expect($("#term-summary").textContent).toBe("1 working");
+  expect($("#list-open").dataset.hover).toBe("1 working");
   await settle(5000);
   expect(chip()).toBe("Finished");
 });
@@ -558,7 +558,7 @@ test("the bar counts shells among the open terminals", async () => {
   app.add({ agent: "shell" });
   app.add({ agent: "shell" });
   await start();
-  expect($("#term-summary").textContent).toBe("3 terminals");
+  expect($("#list-open").dataset.hover).toBe("3 terminals");
 });
 
 test("the app hears which terminal has the keyboard", async () => {
@@ -655,7 +655,47 @@ test("F6 reaches the bar while nine terminals are open too", async () => {
   expect(document.activeElement).toBe(made[0].area);
 });
 
-test("enlarge shows one pane and a strip to the others, and goes back", async () => {
+/** The row in the list of the terminal that was opened as number `i`. */
+const rowOf = (i: number) => $(`button.run[data-run="terminal:t${i + 1}"]`);
+
+test("the list has every terminal by what it needs, and a row leads to its pane", async () => {
+  app.add({ projectName: "app" });
+  app.add({ projectName: "web", phase: { state: "needsYou" } });
+  await start();
+  expect($("#runs").hidden).toBe(false);
+  expect(all("#runs-list h2").map(title => title.textContent)).toEqual(["Needs you", "Resting"]);
+  expect(rowOf(1).textContent).toContain("Waits for your answer");
+  await click(rowOf(1));
+  expect(document.activeElement).toBe(made[1].area);
+  expect(rowOf(1).getAttribute("aria-current")).toBe("true");
+  // Nothing open, nothing to list.
+  await start();
+  for (const id of ["t1", "t2"]) app.exit(id, 0);
+  await settle();
+  for (const pane of panes()) await click(button(pane, "Remove"));
+  expect($("#runs").hidden).toBe(true);
+});
+
+test("in a small window the list opens over the panes, and gives the keyboard back", async () => {
+  app.add();
+  app.add();
+  await start([460, 420]);
+  const open = $("#list-open");
+  await click(open);
+  expect($("#runs").hasAttribute("data-open")).toBe(true);
+  expect(open.getAttribute("aria-expanded")).toBe("true");
+  expect($("#runs").contains(document.activeElement)).toBe(true);
+  await press("Escape");
+  expect($("#runs").hasAttribute("data-open")).toBe(false);
+  expect(document.activeElement).toBe(open);
+  await click(open);
+  await click(rowOf(1));
+  expect($("#runs").hasAttribute("data-open")).toBe(false);
+  expect(visible()).toEqual([panes()[1]]);
+  expect(document.activeElement).toBe(made[1].area);
+});
+
+test("enlarge shows one pane, the list leads to the others, and it goes back", async () => {
   for (let i = 0; i < 5; i++) app.add({ projectName: "p" + i, title: i === 4 ? "✳ Fix the login" : "" });
   await start();
   expect(visible()).toHaveLength(5);
@@ -663,14 +703,13 @@ test("enlarge shows one pane and a strip to the others, and goes back", async ()
   await cmd("2");
   await cmd("Enter", { shiftKey: true });
   expect(visible()).toEqual([panes()[1]]);
-  expect(all(".term-tab")).toHaveLength(5);
-  expect(all(".term-tab")[4].dataset.hover).toMatch(/^Claude Code in p4.*\. Fix the login \(.+5\)$/);
-  expect(all(".term-tab")[0].dataset.hover).toMatch(/^Claude Code in p0[^.]*\(.+1\)$/);
-  await click(all(".term-tab")[4]);
+  expect(all("button.run")).toHaveLength(5);
+  expect(rowOf(4).dataset.hover).toMatch(/^Fix the login in p4\. .+ \(.+5\)$/);
+  expect(rowOf(0).dataset.hover).toMatch(/^Claude Code in p0\. .+ \(.+1\)$/);
+  await click(rowOf(4));
   expect(visible()).toEqual([panes()[4]]);
   await cmd("Enter", { shiftKey: true });
   expect(visible()).toHaveLength(5);
-  expect($("#term-strip").hidden).toBe(true);
 });
 
 test("the next page has the same terminal in use and the same layout as the one before", async () => {
@@ -1064,7 +1103,7 @@ test.each<[string, number, [number, number], () => Promise<unknown>]>([
   ["one terminal", 1, [1280, 800], async () => {}],
   ["four", 4, [1280, 800], async () => {}],
   ["nine", 9, [1280, 800], async () => {}],
-  ["tabs", 4, [460, 420], async () => { expect(all(".term-tab")).toHaveLength(4); }],
+  ["the list over the panes", 4, [460, 420], async () => { await click("#list-open"); expect(all("button.run")).toHaveLength(4); }],
   ["the sheet for a new one", 4, [1280, 800], () => cmd("t")],
   ["the sheet for several", 4, [1280, 800], () => click("#send-open")],
   ["the panel of one that waits", 4, [1280, 800], () => click(panes()[3].querySelector<HTMLElement>("[aria-haspopup=dialog]")!)],
@@ -1124,7 +1163,7 @@ test("a terminal opened while news arrives stays, with the keyboard in it", asyn
   expect(document.activeElement).toBe(made[made.length - 1].area);
 });
 
-test("the current tab stays in sight when the window gets smaller", async () => {
+test("the row in use stays in sight when the window gets smaller", async () => {
   const seen = HTMLElement.prototype.scrollIntoView = vi.fn();
   for (let i = 0; i < 9; i++) app.add();
   await start([700, 420]);
@@ -1133,10 +1172,10 @@ test("the current tab stays in sight when the window gets smaller", async () => 
   window.innerWidth = 460;
   window.dispatchEvent(new Event("resize"));
   await settle(100);
-  expect(seen.mock.contexts).toEqual([all(".term-tab")[8]]);
+  expect(seen.mock.contexts).toEqual([rowOf(8)]);
 });
 
-test("tabs that someone has scrolled stay there while the time goes on", async () => {
+test("a list that someone has scrolled stays there while the time goes on", async () => {
   const seen = HTMLElement.prototype.scrollIntoView = vi.fn();
   for (let i = 0; i < 9; i++) app.add();
   await start([460, 420]);
@@ -1145,7 +1184,7 @@ test("tabs that someone has scrolled stay there while the time goes on", async (
   await settle(5000);
   expect(seen).not.toHaveBeenCalled();
   await cmd("9");
-  expect(seen.mock.contexts).toEqual([all(".term-tab")[8]]);
+  expect(seen.mock.contexts).toEqual([rowOf(8)]);
 });
 
 test("a plan that cannot be saved while its panel closes is told", async () => {

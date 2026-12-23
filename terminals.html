@@ -17,7 +17,7 @@
           <div class="window-controls" role="group" aria-label="Window"><button type="button" id="window-close" class="window-dot close" aria-label="Close window" data-hover="Close this window. Your terminals keep running."><span class="glyph g-close" aria-hidden="true"></span></button><button type="button" id="window-minimize" class="window-dot minimize" aria-label="Minimize window" data-hover="Minimize this window"><span class="glyph g-remove" aria-hidden="true"></span></button><button type="button" id="window-maximize" class="window-dot maximize" aria-label="Maximize window" data-hover="Make this window fill the screen"><span class="glyph g-open-in-full" aria-hidden="true"></span></button></div>
           <button type="button" id="term-back" class="term-back" aria-label="Back to Keebye" data-hover="Go back to the main window. Your terminals keep running."><span class="glyph g-arrow-back" aria-hidden="true"></span><span class="term-back-name">Keebye</span></button>
           <h1 class="visually-hidden">Factory</h1>
-          <p id="term-summary" class="term-summary" data-tauri-drag-region></p>
+          <button type="button" id="list-open" class="term-action list-open" aria-controls="runs" aria-expanded="false" hidden><span class="glyph g-sidebar" aria-hidden="true"></span></button>
           <button type="button" id="term-needs" class="term-needs" data-hover="Go to the terminal that waits for your answer" hidden></button>
           </div>
           <div id="voice-line" class="voice-line"></div>
@@ -27,7 +27,9 @@
           <button type="button" id="new-open" class="term-action primary" aria-label="New terminal" aria-haspopup="dialog" data-hover="Open Claude Code, Codex or a shell"><span class="glyph g-add" aria-hidden="true"></span><span class="term-action-text">New terminal</span></button>
           </div>
         </header>
-        <nav id="term-strip" class="term-strip" aria-label="Open terminals" hidden></nav>
+        <div class="room">
+          <aside id="runs" class="runs" aria-label="What goes on" hidden><nav id="runs-list" class="runs-scroll" aria-label="Terminals"></nav></aside>
+          <div class="room-main">
         <div id="term-grid" class="term-grid"></div>
         <section id="term-empty" class="term-empty" aria-labelledby="empty-title" tabindex="-1" hidden>
           <div class="empty-stage">
@@ -65,6 +67,8 @@
             </ul>
           </div>
         </section>
+          </div>
+        </div>
       </main>
 
       <div id="term-notice" class="term-notice" role="status" aria-live="polite" hidden><p id="term-notice-text"></p><button type="button" class="quiet" id="term-notice-close">Close</button></div>

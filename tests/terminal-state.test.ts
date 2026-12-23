@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { gridFor, layoutChoices, neighbour, roomFor, visibleRange } from "../src/terminal-layout";
+import { besides, gridFor, layoutChoices, neighbour, roomFor, visibleRange } from "../src/terminal-layout";
 import { Activity, NO_PLAN, clock, draftWords, handover, logWords, plainTitle, planHint, planWords, refusal, statusLabel, STATUS_HINT, statusOf, stopWords, summary, unsettled, type Draft, type Phase, type Terminal } from "../src/terminal-state";
 
 const now = new Date(2026, 11, 22, 23, 30).getTime();
@@ -41,7 +41,9 @@ test("the page on screen always holds the focused pane and is full", () => {
 });
 
 test("a small window shows no more panes than one can read", () => {
-  expect([roomFor(1280, 800), roomFor(1280, 520), roomFor(900, 600), roomFor(719, 800), roomFor(460, 420), roomFor(900, 370)]).toEqual([9, 6, 4, 1, 1, 2]);
+  // A window of these sizes, with the list beside the panes.
+  const fits = (width: number, height: number) => roomFor(width - besides(width), height);
+  expect([fits(1280, 800), fits(1280, 520), fits(900, 600), fits(899, 600), fits(680, 800), fits(460, 420), fits(900, 370)]).toEqual([9, 6, 4, 4, 1, 1, 2]);
 });
 
 test("only layouts that hide something are offered", () => {
