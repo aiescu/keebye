@@ -36,6 +36,8 @@ const TAB: usize = 8;
 struct Cell {
     base: char,
     marks: [char; 2],
+    /// Agents write their suggestions like this, and never what a person typed.
+    faint: bool,
 }
 
 /// Fills unused marks, and the second column of a wide character. The parser
@@ -48,6 +50,7 @@ const fn cell(base: char) -> Cell {
     Cell {
         base,
         marks: [NOTHING; 2],
+        faint: false,
     }
 }
 
@@ -61,7 +64,8 @@ struct Grid {
     /// May be one past the last column: the next character wraps first.
     x: usize,
     y: usize,
-    saved: (usize, usize),
+    /// Where the cursor was, and whether it wrote faint text.
+    saved: (usize, usize, bool),
     /// First and last row of the part that scrolls.
     top: usize,
     bottom: usize,
@@ -73,7 +77,7 @@ impl Grid {
             rows: vec![vec![BLANK; cols]; rows],
             x: 0,
             y: 0,
-            saved: (0, 0),
+            saved: (0, 0, false),
             top: 0,
             bottom: rows - 1,
         }
@@ -193,6 +197,7 @@ pub struct Screen {
     insert: bool,
     /// Rows are counted from the top of the scrolling part.
     origin: bool,
+    faint: bool,
 }
 
 impl Screen {
@@ -213,6 +218,7 @@ impl Screen {
             autowrap: true,
             insert: false,
             origin: false,
+            faint: false,
         }
     }
 
@@ -243,13 +249,25 @@ impl Screen {
 
     /// The visible rows, trimmed on the right and joined by line breaks.
     pub fn text(&self) -> String {
+        self.rows(|_| true)
+    }
+
+    /// The same rows with spaces in place of all faint text.
+    pub fn bright_text(&self) -> String {
+        self.rows(|cell| !cell.faint)
+    }
+
+    fn rows(&self, shown: fn(&Cell) -> bool) -> String {
         let mut text = String::new();
         for (i, row) in self.grid.rows.iter().enumerate() {
             if i > 0 {
                 text.push('\n');
             }
             let start = text.len();
-            let chars = row.iter().flat_map(|c| [c.base, c.marks[0], c.marks[1]]);
+            let cells = row
+                .iter()
+                .map(|cell| if shown(cell) { *cell } else { BLANK });
+            let chars = cells.flat_map(|c| [c.base, c.marks[0], c.marks[1]]);
             text.extend(chars.filter(|c| *c != NOTHING));
             let end = start + text[start..].trim_end().len();
             text.truncate(end);
@@ -459,10 +477,30 @@ impl Screen {
                 self.grid.y = (self.grid.y + one).min(self.grid.rows.len() - 1);
             }
             (None, None, 'h' | 'l') if self.sequence.param(0) == 4 => self.insert = c == 'h',
+            (None, None, 'm') => self.set_style(),
             (None, None, 'r') => self.set_scrolling_part(),
             (None, None, 's') => self.save_cursor(),
             (None, None, 'u') => self.restore_cursor(),
             _ => {}
+        }
+    }
+
+    /// Only faint text matters here.
+    fn set_style(&mut self) {
+        let mut params = self.sequence.params.iter();
+        self.faint &= !params.as_slice().is_empty();
+        while let Some(param) = params.next() {
+            match param {
+                0 | 22 => self.faint = false,
+                2 => self.faint = true,
+                // The numbers of a colour follow.
+                38 | 48 | 58 => match params.as_slice().first() {
+                    Some(5) => drop(params.nth(1)),
+                    Some(2) => drop(params.nth(3)),
+                    _ => {}
+                },
+                _ => {}
+            }
         }
     }
 
@@ -515,7 +553,8 @@ impl Screen {
     fn soft_reset(&mut self) {
         self.grid.top = 0;
         self.grid.bottom = self.grid.rows.len() - 1;
-        self.grid.saved = (0, 0);
+        self.grid.saved = (0, 0, false);
+        self.faint = false;
         self.autowrap = true;
         self.insert = false;
         self.origin = false;
@@ -544,9 +583,9 @@ impl Screen {
         if self.insert {
             self.insert_columns(width);
         }
-        let x = self.grid.x;
+        let (x, faint) = (self.grid.x, self.faint);
         let row = self.grid.row();
-        row[x] = cell(c);
+        row[x] = Cell { faint, ..cell(c) };
         if width == 2 {
             row[x + 1] = TAIL;
         }
@@ -658,11 +697,12 @@ impl Screen {
     }
 
     fn save_cursor(&mut self) {
-        self.grid.saved = (self.grid.x, self.grid.y);
+        self.grid.saved = (self.grid.x, self.grid.y, self.faint);
     }
 
     fn restore_cursor(&mut self) {
-        let (x, y) = self.grid.saved;
+        let (x, y, faint) = self.grid.saved;
+        self.faint = faint;
         self.move_to_column(x);
         self.grid.y = y.min(self.grid.rows.len() - 1);
     }
@@ -1182,6 +1222,63 @@ mod tests {
     }
 
     /// A small generator with a fixed start, so that a failure comes back.
+    #[test]
+    fn faint_text_can_be_left_out() {
+        // What the agents drew in December 2026: a suggestion, and a prompt
+        // that was sent.
+        for (output, all, bright) in [
+            (
+                "❯\u{a0}\x1b[2mTry\x1b[7G\"write a test\"\x1b[22m\r\n──",
+                "❯\u{a0}Try \"write a test\"\n──",
+                "❯\n──",
+            ),
+            (
+                "\x1b[1m\x1b[39;49m›\x1b[22m \x1b[2mAsk Codex\x1b[2;1H\x1b[22m──",
+                "› Ask Codex\n──",
+                "›\n──",
+            ),
+            (
+                "\x1b[1m\x1b[2m› \x1b[22mReply with only the word ready.",
+                "› Reply with only the word ready.\n",
+                "  Reply with only the word ready.\n",
+            ),
+        ] {
+            let mut screen = Screen::new(40, 2);
+            screen.feed(output);
+            assert_eq!(screen.text(), all);
+            assert_eq!(screen.bright_text(), bright);
+        }
+        let bright = |output: &str| {
+            let mut screen = Screen::new(40, 1);
+            screen.feed(output);
+            check(&screen);
+            screen.bright_text()
+        };
+        // A two inside a colour is no style of its own.
+        for color in [
+            "38;2;2;2;2",
+            "48;5;2",
+            "58;2;1;2;3",
+            "38:2::1:2:3",
+            "4:2",
+            "39",
+        ] {
+            assert_eq!(bright(&format!("\x1b[{color}mab")), "ab", "{color}");
+            assert_eq!(bright(&format!("\x1b[2;{color}mab")), "", "{color}");
+        }
+        assert_eq!(bright("\x1b[38;2;9;9;9;2mab"), "");
+        for end in ["\x1b[m", "\x1b[0m", "\x1b[22m", "\x1b[!p", "\x1b[1;0m"] {
+            assert_eq!(bright(&format!("\x1b[2mab{end}cd")), "  cd", "{end:?}");
+        }
+        // The cursor takes its style with it.
+        assert_eq!(bright("\x1b7\x1b[2mab\x1b8cd"), "cd");
+        assert_eq!(bright("a\x1b[?1049h\x1b[2mb\x1b[?1049lc"), "ac");
+        // Bright text in place of faint text, and a wide character.
+        assert_eq!(bright("\x1b[2mabcd\x1b[22m\r日"), "日");
+        assert_eq!(bright("\x1b[2m日本\x1b[22mx"), "  x");
+        assert_eq!(bright("\x1b[2mabc\x1b[2K"), "");
+    }
+
     struct Random(u64);
 
     impl Random {
@@ -1293,6 +1390,7 @@ mod tests {
                 }
                 check(&whole);
                 assert_eq!(whole.text(), pieces.text(), "round {round}: {output:?}");
+                assert_eq!(whole.bright_text(), pieces.bright_text());
                 assert_eq!(whole.title(), pieces.title(), "round {round}: {output:?}");
                 assert_eq!(whole.state, pieces.state, "round {round}: {output:?}");
                 assert_eq!(whole.bracketed_paste(), pieces.bracketed_paste());
