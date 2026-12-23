@@ -5,6 +5,9 @@
 //! The card names who and which project. What an agent wrote stays off it
 //! altogether.
 //!
+//! Dictation and a question by voice come first: while Keebye records or
+//! writes, no card stands there, and what happened meanwhile is shown after.
+//!
 //! Nothing here has a clock. Every time is in milliseconds on one steady clock.
 
 use serde::Serialize;
@@ -13,6 +16,8 @@ use crate::run_state::{Report, RunState, Why};
 
 /// Most terminals and tasks that a card names. The others are a number.
 const NAMED: usize = 3;
+/// After a dictation the pill still says what became of the words.
+const AFTER_HOLD: u64 = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +47,34 @@ pub struct Card {
     pub more: usize,
 }
 
+/// What goes on around the card.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Around {
+    /// Keebye records or writes, or a question by voice is open.
+    pub held: bool,
+}
+
+/// Whether the person dictates or speaks, and the moment after it.
+#[derive(Debug, Default)]
+struct Hold {
+    on: bool,
+    until: u64,
+    /// What [`Hold::look`] found last.
+    back: bool,
+}
+
+impl Hold {
+    /// Whether to stand back at `now`.
+    fn look(&mut self, now: u64, on: bool) -> bool {
+        if self.on && !on {
+            self.until = now + AFTER_HOLD;
+        }
+        self.on = on;
+        self.back = on || now < self.until;
+        self.back
+    }
+}
+
 /// The card that is open.
 #[derive(Clone, Copy, Debug)]
 struct Open {
@@ -55,6 +88,7 @@ pub struct Queue {
     news: Vec<Report>,
     open: Option<Open>,
     cards: u64,
+    hold: Hold,
 }
 
 fn kind(state: RunState) -> Option<Kind> {
@@ -113,8 +147,12 @@ impl Queue {
         self.open = self.open.filter(|open| self.count(open.kind) > 0);
     }
 
-    /// Opens the next card, if there is one to open.
-    pub fn look(&mut self) {
+    /// Opens the next card, if there is one to open. Returns when to look again
+    /// although nothing has happened.
+    pub fn look(&mut self, now: u64, around: &Around) -> Option<u64> {
+        if self.hold.look(now, around.held) {
+            return (!around.held).then_some(self.hold.until);
+        }
         let next = [Kind::NeedsYou, Kind::Ready]
             .into_iter()
             .find(|kind| self.count(*kind) > 0);
@@ -127,11 +165,12 @@ impl Queue {
                 kind,
             });
         }
+        None
     }
 
     /// The card to show right now.
     pub fn card(&self) -> Option<Card> {
-        let open = self.open?;
+        let open = self.open.filter(|_| !self.hold.back)?;
         let news = self.news.iter();
         let all: Vec<&Report> = news
             .filter(|news| kind(news.state) == Some(open.kind))
@@ -194,6 +233,7 @@ mod tests {
     struct Desk {
         queue: Queue,
         now: u64,
+        held: bool,
     }
 
     impl Desk {
@@ -204,7 +244,15 @@ mod tests {
         /// Looks at once, and then whenever the queue asks for it, for so long.
         fn after(&mut self, seconds: u64) -> Option<Card> {
             let end = self.now + seconds * 1_000;
-            self.queue.look();
+            loop {
+                let around = Around { held: self.held };
+                let next = self.queue.look(self.now, &around);
+                assert!(next.is_none_or(|at| at > self.now), "it would never sleep");
+                match next.filter(|at| *at <= end) {
+                    Some(at) => self.now = at,
+                    None => break,
+                }
+            }
             self.now = end;
             self.queue.card()
         }
@@ -292,5 +340,24 @@ mod tests {
             let sent = serde_json::to_string(&card).unwrap();
             assert!(!sent.contains("old_users"), "{sent}");
         }
+    }
+
+    #[test]
+    fn no_card_stands_there_while_the_person_dictates() {
+        let mut desk = Desk {
+            held: true,
+            ..Desk::default()
+        };
+        desk.news(asks("a"));
+        assert_eq!(desk.after(60), None);
+        desk.held = false;
+        // The pill still says what became of the words.
+        assert_eq!(desk.after(0), None);
+        let card = desk.after(1).unwrap();
+        // The next dictation takes an open card away for as long.
+        desk.held = true;
+        assert_eq!(desk.after(60), None);
+        desk.held = false;
+        assert_eq!(desk.after(1).map(|again| again.id), Some(card.id));
     }
 }
