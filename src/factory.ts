@@ -32,7 +32,7 @@ const valid = (draft: Draft) => draft && typeof draft.id === "string" && isDesti
 
 /** An explicit desktop handoff always rechecks the persisted target natively.
  * No global Enter key or transcript-bearing event is needed. */
-export function createFactory(apply: Apply, hasWork: () => boolean) {
+export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWork(): boolean }) {
   let current: Settings | undefined;
   let offNote: HTMLElement | null = null;
   let owner: string | null = null;
@@ -278,7 +278,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
 
   // What `typed` has for the chosen app is older than the field.
   const unsent = (): boolean => !!drafts.length || sending || !!prompt().value.trim()
-    || [...typed].some(([to, text]) => to !== mode() && text.trim()) || hasWork();
+    || [...typed].some(([to, text]) => to !== mode() && text.trim()) || tasks.hasDraft();
 
   // Turning off Factory also terminates runs. Require an explicit action
   // if any pending work or private drafts would be lost.
@@ -318,7 +318,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     for (const id of switches) input(id).addEventListener("change", () => {
       const on = input(id).checked;
       if (input(id).disabled || (on && !isDestination(mode()))) return;
-      if (!on && unsent()) {
+      if (!on && (unsent() || tasks.hasWork())) {
         confirmOff(input(id));
         return;
       }
@@ -346,6 +346,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
       option.textContent = factoryKeys({ hotkey: "RightCmd", factory_modifier: option.value as Settings["factory_modifier"] })[0];
     }
     // The terminals take the place of this window. When theirs is closed, the app brings this one back if it holds work.
+    // A task that runs does so without it.
     void listen<boolean>("dashboard-content", ({ payload }) => {
       if (!payload) void invoke("dashboard_unsent", { unsent: unsent() }).catch(() => {});
     }).catch(() => {});

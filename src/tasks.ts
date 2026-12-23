@@ -1639,10 +1639,9 @@ export function createTasks(apply: Apply) {
     else stopPolling();
   }
 
-  function hasWork(): boolean {
-    return !!waitingDraft || card.phase !== "empty" || !!el<HTMLTextAreaElement>("task-input").value.trim()
-      || !!jobs?.some(active);
-  }
+  const hasDraft = (): boolean => !!waitingDraft || card.phase !== "empty"
+    || !!el<HTMLTextAreaElement>("task-input").value.trim();
+  const hasWork = (): boolean => hasDraft() || !!jobs?.some(active);
 
-  return { wire, render, renderShortcut, viewOpened, setAccount, hasWork };
+  return { wire, render, renderShortcut, viewOpened, setAccount, hasDraft, hasWork };
 }

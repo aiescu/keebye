@@ -945,6 +945,16 @@ test("the dashboard says whether it holds unsent work each time it goes for the 
   expect(await goes()).toEqual({ unsent: true });
 });
 
+test("a coding task that runs does not bring the dashboard back when Terminals is closed", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  replies.tasks_list = () => [{ id:"job", label:"Fix parser", project:"parser", task:"Add tests",
+    state:"running", updated_at:new Date().toISOString(), summary:null, question:null }];
+  await boot();
+  events["dashboard-content"]({ payload: false });
+  await settle();
+  expect(calls("dashboard_unsent").at(-1)).toEqual({ unsent: false });
+});
+
 test("the person's own words run in their own direction on Home, in the dictionary, a snippet and an unsent draft", async () => {
   Object.assign(backend, { factory_destination: "chatgpt", dictionary: [["שלום!", "שלום, עולם!"]], voice_snippets: [["החתימה שלי", "תודה, מאיה!"]] });
   replies.history_list = () => [{ id: 1, text: "שלום מאיה, אפשר להיפגש מחר?", created_at: Date.now(), target_bundle: null }];
