@@ -55,6 +55,12 @@ fn step(open: &mut Open, at_work: AtWork, now: Instant) -> Step {
 
 /// "Quit Keebye" in the tray or in the Mac's menu bar.
 pub(crate) fn quit(app: &AppHandle) {
+    crate::windows::show_deferred(app, "terminals", choose);
+}
+
+/// In one turn: a terminals window that closed between the question and its
+/// place on the screen would take the question along.
+fn choose(app: &AppHandle) -> tauri::Result<()> {
     let mut at_work = TERMINALS
         .get()
         .map_or_else(AtWork::default, |t| t.at_work());
@@ -63,12 +69,13 @@ pub(crate) fn quit(app: &AppHandle) {
     match step {
         Step::Quit => app.exit(0),
         Step::Ask => {
-            crate::windows::ask_before_quitting(app);
+            crate::windows::ask_before_quitting(app)?;
             // A window that opens only now asks for the question itself.
             let _ = app.emit_to(WINDOW, "terminals-quit", ());
         }
         Step::Nothing => {}
     }
+    Ok(())
 }
 
 /// The window is gone, and the question with it.

@@ -123,7 +123,8 @@ impl Stage {
             Phase::Open => vec![Step::ShowTerminals],
             Phase::Left { closing } => {
                 self.instead = dashboard;
-                self.again = Some(Again::Open);
+                // A question that waits already brings them too.
+                self.again.get_or_insert(Again::Open);
                 self.close(closing)
             }
             Phase::Entering { .. } | Phase::Leaving => {
@@ -503,6 +504,15 @@ mod tests {
         stage.dashboard_ready();
         assert_eq!(stage.ask(), NOTHING);
         assert_eq!(stage.terminals_gone(), [OpenTerminals]);
+        // Terminals pressed after Quit. The question is still to be answered.
+        let mut stage = open();
+        stage.leave(false);
+        stage.left();
+        stage.dashboard_ready();
+        stage.ask();
+        assert_eq!(stage.open(true), NOTHING);
+        assert_eq!(stage.terminals_gone(), [OpenTerminals, HideDashboard]);
+        assert!(stage.is_instead());
     }
 
     #[test]

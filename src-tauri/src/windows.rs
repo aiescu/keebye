@@ -89,7 +89,11 @@ pub(crate) fn only_from(caller: &str, window: &str, refusal: &str) -> Result<(),
 /// the opposite order. Hopping through the async runtime first gives creation
 /// its own turn. `auth::show_login` documents the same hazard and dodges it the
 /// same way; settings and history never got the guard.
-fn show_deferred(app: &AppHandle, what: &'static str, open: fn(&AppHandle) -> tauri::Result<()>) {
+pub(crate) fn show_deferred(
+    app: &AppHandle,
+    what: &'static str,
+    open: fn(&AppHandle) -> tauri::Result<()>,
+) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let h = handle.clone();
@@ -220,10 +224,8 @@ pub fn show_terminals_from_tray(app: &AppHandle) {
 
 /// Bring up the terminals for the question whether to quit. Without their
 /// window nobody could answer it.
-pub fn ask_before_quitting(app: &AppHandle) {
-    show_deferred(app, "terminals", |app| {
-        stage::ask(app).inspect_err(|_| app.exit(0))
-    });
+pub fn ask_before_quitting(app: &AppHandle) -> tauri::Result<()> {
+    stage::ask(app).inspect_err(|_| app.exit(0))
 }
 
 /// The dashboard's "Open terminals". They take the dashboard's place; see
