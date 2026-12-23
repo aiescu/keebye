@@ -52,10 +52,10 @@ function told(run: Run, news: News | undefined): Run {
   return { ...run, state: news.state, crew: news.crew ?? run.crew, line: news.line ?? (news.state === run.state ? run.line : "") };
 }
 
-export function terminalRun(terminal: Terminal, status: Status, now: number, news?: News): Run {
-  const { agent, phase, plan } = terminal, name = plainTitle(terminal.title) || AGENTS[agent];
+export function terminalRun(terminal: Terminal & Crewed, status: Status, now: number, news?: News): Run {
+  const { agent, phase, plan, crew = null, limits } = terminal, name = terminal.name || plainTitle(terminal.title) || AGENTS[agent];
   const say = (state: RunState, line: string): Run =>
-    ({ key: "terminal:" + terminal.id, kind: "terminal", id: terminal.id, name, project: placeName(terminal), crew: null, agent, state, line });
+    ({ key: "terminal:" + terminal.id, kind: "terminal", id: terminal.id, name, project: placeName(terminal), crew, agent, state, line });
   // A prompt that did not arrive waits for the person, whatever else goes on there.
   if (unsettled(terminal.draft)) return say("needs_you", draftWords(terminal.draft, terminal.running).title);
   if (status === "ended") return say("resting", terminal.exitCode ? "Ended with an error" : "Ended");
@@ -64,13 +64,16 @@ export function terminalRun(terminal: Terminal, status: Status, now: number, new
   const guess: Record<Exclude<Status, "ended">, () => Run> = {
     needs: () => say("needs_you", "Waits for your answer"),
     stopped: () => say("needs_you", stopWords(phase)),
-    finished: () => say("ready", "Finished. Waits for your next prompt."),
-    working: () => say("working", plan.repeat && terminal.repeats ? `Sent the prompt again, ${terminal.repeats} of ${plan.repeat.times}` : first(terminal.prompt ?? "")),
+    finished: () => say("ready", terminal.result === "checked" ? `Checked${limits?.check ? `: ${limits.check} passed` : ""}` : "Finished. Waits for your next prompt."),
+    working: () => say("working", terminal.checking ? "Keebye runs the check" : plan.repeat && terminal.repeats ? `Sent the prompt again, ${terminal.repeats} of ${plan.repeat.times}` : first(terminal.prompt ?? "")),
     waiting: () => say("waiting", until === null ? "Continues after the reset" : "Continues at " + clock(until * 1000, now)),
     ready: () => say("resting", "Waits for a prompt"),
   };
   return told(guess[status](), news);
 }
+
+/** What the app says about a terminal that a member of the crew works in, and about its result. */
+export interface Crewed { crew?: FigureId | null; name?: string | null; result?: "finished" | "checked" | null; checking?: boolean; limits?: { check: string | null } | null }
 
 export interface JobView {
   now: number;
@@ -119,6 +122,14 @@ export function calm(shown: Shown | undefined, next: Run, now: number): Shown {
   const early = shown?.line && next.line !== shown.line && next.state === "working" && shown.state === "working" && now - shown.at < CALM;
   if (early) return { ...next, line: shown.line, at: shown.at };
   return { ...next, at: shown && shown.line === next.line && shown.state === next.state ? shown.at : now };
+}
+
+const ORDER = TITLES.map(([state]) => state);
+/** How the figures on the shelf stand. The Lookout looks at everything, each other one at its own runs. */
+export function crewStates(runs: Run[]): Record<FigureId, RunState> {
+  const of = (found: Run[]): RunState => ORDER.find(state => found.some(run => run.state === state)) ?? "resting";
+  const own = (id: FigureId) => of(runs.filter(run => run.crew === id));
+  return { lookout: of(runs), reader: own("reader"), planner: own("planner"), designer: own("designer"), writer: own("writer") };
 }
 
 export interface Line { state: RunState; text: string; /** The run it leads to. */ key: string | null }

@@ -1,13 +1,16 @@
 // The commands of src-tauri/src/factory_terminals.rs, with their types.
 
 import { invoke } from "@tauri-apps/api/core";
+import type { CrewAnswer } from "./crew";
+import type { FigureId } from "./figures";
 import type { Access, Agent, Plan, Terminal } from "./terminal-state";
 
 /** A folder the person may open a terminal in. `detail` is its full path. */
 export interface Project { id: string; name: string; detail: string }
 /** `blocked` is the sentence why nothing can be opened: signed out, or no Pro. */
 export interface Agents { claude: boolean; codex: boolean; blocked: string | null }
-export interface OpenRequest { agent: Agent; project: string; access: Access; prompt?: string; cols: number; rows: number }
+/** `read`: a member of the crew that changes nothing. */
+export interface OpenRequest { agent: Agent; project: string; access: Access | "read"; prompt?: string; crew?: FigureId; cols: number; rows: number }
 /** What quitting Keebye would end. `waiting` terminals wait for a usage limit. */
 export interface AtWork { working: number; waiting: number; tasks: number }
 export interface Size { cols: number; rows: number }
@@ -31,6 +34,7 @@ export const calls = {
   agents: () => invoke<Agents>("terminals_agents"),
   /** The terminal or task that the person opened from a notice, said once. */
   target: () => invoke<string | null>("notice_target"),
+  crew: () => invoke<CrewAnswer[]>("crew_list"),
   quitQuestion: () => invoke<AtWork | null>("terminals_quit_question"),
   quit: (quit: boolean) => invoke<void>("terminals_quit", { quit }),
 };

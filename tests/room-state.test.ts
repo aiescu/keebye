@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { calm, jobRun, needing, report, sections, terminalRun, type News, type Run } from "../src/room-state";
+import { calm, crewStates, jobRun, needing, report, sections, terminalRun, type News, type Run } from "../src/room-state";
 import type { Job } from "../src/tasks";
 import type { Terminal } from "../src/terminal-state";
 
@@ -108,6 +108,20 @@ test("the sentence of a working run changes at most every fifteen seconds, every
   expect(shown).toMatchObject({ state: "needs_you", line: "Which one?" });
   // Something to say never waits for nothing.
   expect(calm(calm(undefined, says(""), 0), says("Reading"), 1_000).line).toBe("Reading");
+});
+
+test("a figure stands as its most urgent run does, and the Lookout as the most urgent of all", () => {
+  const states = crewStates([run("a", "working", { crew: "planner" }), run("b", "needs_you", { crew: "planner" }), run("c", "ready", { crew: "writer" }), run("d", "waiting")]);
+  expect(states).toEqual({ lookout: "needs_you", reader: "resting", planner: "needs_you", designer: "resting", writer: "ready" });
+  expect(crewStates([]).lookout).toBe("resting");
+});
+
+test("a terminal a member of the crew works in carries its name, and a check that passed is told apart from the end", () => {
+  const crewed = { ...terminal(), crew: "reader", name: "Second Reader" } as const;
+  expect(terminalRun(crewed, "working", NOW)).toMatchObject({ crew: "reader", name: "Second Reader", state: "working" });
+  expect(terminalRun({ ...crewed, result: "finished" }, "finished", NOW).line).toBe("Finished. Waits for your next prompt.");
+  expect(terminalRun({ ...crewed, result: "checked", limits: { check: "npm test" } }, "finished", NOW)).toMatchObject({ state: "ready", line: "Checked: npm test passed" });
+  expect(terminalRun({ ...crewed, checking: true }, "working", NOW).line).toBe("Keebye runs the check");
 });
 
 test("the Lookout says in three lines who needs you, what is ready and what still works", () => {
