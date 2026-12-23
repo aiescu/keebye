@@ -175,6 +175,8 @@ pub(super) mod drawn {
     pub const CODEX_STATUS: &str = "› fix it\n\n■ You’ve hit your usage limit.\n\n\n\
         \x20 >_ Session status      v0.179.0\n\n   Overview   Configuration   Session\n\n\
         \x20 Weekly limit:  0% left\n\n  ←→  ↑/↓/j/k  c all  u usage  esc";
+    pub const CODEX_PERMISSIONS: &str = "  Permissions\n\n› Read Only\n  Ask for approval\n\
+        \x20 Full access\n\n  ↑↓ choose · enter apply · esc back";
     pub const CODEX_OLDER: &str =
         "  >_ OpenAI Codex (v0.159.3)\n\n› Ask Codex to do anything\n\n\n  ? for shortcuts";
     pub const CODEX_UPDATE: &str = "  Update available · 0.159.3 → 0.172.0\n\n\
@@ -309,6 +311,7 @@ mod tests {
             (Agent::Codex, CODEX_HOOKS.to_owned()),
             (Agent::Codex, CODEX_RECAP.to_owned()),
             (Agent::Codex, CODEX_STATUS.to_owned()),
+            (Agent::Codex, CODEX_PERMISSIONS.to_owned()),
             (
                 Agent::Codex,
                 "› fix it\n\n\n• Done.\n\n  Worked for 2s".to_owned(),

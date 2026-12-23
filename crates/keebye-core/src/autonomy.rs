@@ -1059,7 +1059,7 @@ const WORKING: [&str; 3] = [
 ];
 
 /// Hints under a menu that waits for an answer.
-const MENU_HINTS: [&str; 18] = [
+const MENU_HINTS: [&str; 21] = [
     "enter to confirm",
     "enter to select",
     "enter to continue",
@@ -1079,6 +1079,9 @@ const MENU_HINTS: [&str; 18] = [
     "esc skip",
     "esc dismiss",
     "esc close",
+    "esc back",
+    "esc cancel",
+    "esc to close",
 ];
 
 /// Questions of both agents that can stand without a menu.
@@ -1265,8 +1268,11 @@ fn prompt_at(agent: Agent, rows: &[Row]) -> Option<usize> {
     // Codex draws it at the left edge, and indents a further row of the text.
     let inside = |row: &Row| agent == Agent::Codex && row.indented;
     let at = rows.iter().rposition(|row| row.pointer && !inside(row))?;
-    // Codex draws no line around it, but only its status stands below.
-    let last = agent == Agent::Codex && ends_with_status(&rows[at + 1..]);
+    // Codex draws no line around it, but only a gap and its status stand below.
+    // Right below the chosen option of a menu stands the next one.
+    let below = &rows[at + 1..];
+    let alone = below.first().is_none_or(|row| row.apart);
+    let last = agent == Agent::Codex && alone && ends_with_status(below);
     (rows[at].text.is_empty() || rows[at].framed || last).then_some(at)
 }
 
@@ -3394,6 +3400,21 @@ mod tests {
         assert_eq!(autonomy.phase(), &Phase::NeedsYou);
         let sent = acts(&mut autonomy, &ultra(done), NOW + 30 + HOUR, 60);
         assert_eq!(sent, [(10, say("Check it again."))]);
+    }
+
+    /// The next version can have hints that are not known here.
+    #[test]
+    fn a_menu_of_codex_with_new_hints_gets_no_prompt() {
+        for hints in ["enter apply · esc leave", "enter apply · esc back"] {
+            let menu = format!(
+                "{CODEX_LIMITED}\n\n\n  Permissions\n\n› Read Only\n  Ask for approval\n\
+                 \u{20} Full access\n\n  ↑↓ choose · {hints}\n"
+            );
+            let mut autonomy = Autonomy::new(Agent::Codex, keep_going());
+            acts(&mut autonomy, &ultra(CODEX_LIMITED), NOW, 60);
+            assert_eq!(acts(&mut autonomy, &menu, NOW + 60, 6 * HOUR), []);
+            assert_eq!(autonomy.phase(), &Phase::NeedsYou);
+        }
     }
 
     fn claude_says(said: &str) -> String {
