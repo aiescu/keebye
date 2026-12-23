@@ -188,6 +188,17 @@ impl Queue {
         self.settle();
     }
 
+    /// Another account: nothing of the last one is told any more.
+    pub fn clear(&mut self) {
+        let fresh = Self {
+            cards: self.cards,
+            level: self.level,
+            questions: self.questions,
+            ..Self::default()
+        };
+        *self = fresh;
+    }
+
     /// The person chose this in Settings. That also ends a silence.
     pub fn set_level(&mut self, level: Level) {
         if level != self.level {
@@ -757,5 +768,22 @@ mod tests {
         desk.queue.show_questions(true);
         desk.news(report("a", RunState::NeedsYou, Some(Why::Limit)));
         assert_eq!(desk.after(0).unwrap().question, None);
+    }
+
+    #[test]
+    fn another_account_hears_nothing_of_the_last_one() {
+        let mut desk = muted();
+        desk.queue.show_questions(true);
+        desk.queue.set_level(Level::NeedsMe);
+        desk.news(asks("c"));
+        let old = desk.after(0).unwrap();
+        desk.queue.clear();
+        assert_eq!(desk.after(60), None);
+        // Its own begin at once, with the same settings and a card of its own.
+        desk.news(ready("d"));
+        assert_eq!(desk.shown(), None);
+        desk.news(asks("a"));
+        let new = desk.after(0).unwrap();
+        assert!(new.id > old.id && new.question.is_some());
     }
 }
