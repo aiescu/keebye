@@ -24,7 +24,7 @@ export const LARGE: Record<FigureId, (v: Vinyl) => string> = {
     move("head", move("ear-far", v.part("M47 42C36 34 28 21 30 10C31 5 36 4 40 8C49 15 55 28 56 38Z", "shell", { deep: .5 })),
       move("ear", v.part("M53 40C43 29 39 14 44 5C46 1 51 0 55 4C64 12 67 26 66 37C64 43 56 44 53 40Z", "sand", { deep: .6 }), v.part("M55 34C49 26 46 15 48.5 8.5C56 13 61 25 61 34C60 37 57 37 55 34Z", "shell", { deep: .3, warm: .2 })),
       v.part("M39 51C39 38 50 31 62 32C75 33 86 42 86 51.5C86 61 75 66 62 66C48 66 39 61 39 51Z", "sand"), v.gloss(53, 39, 7, 3, -22, .55),
-      eye(69, 48, 3.200), `<path d="M83.500 48.500c2.200 0 3.200 1.500 2.700 3.200c-1.700.6-3.700-.7-3.900-2.200c0-.6.500-1 1.200-1z" fill="#6d4438"/>`),
+      eye(69, 48, 3.200), `<path class="fig-dark" d="M83.500 48.500c2.200 0 3.200 1.500 2.700 3.200c-1.700.6-3.700-.7-3.900-2.200c0-.6.500-1 1.200-1z" fill="#6d4438"/>`),
 
   /** The snail from the margins of old books. It goes along the line and looks through its shell. */
   reader: v => base(v) + v.shine(53, 67, 58) + v.spot(68, 113, 34, 4.500) +
@@ -44,12 +44,12 @@ export const LARGE: Record<FigureId, (v: Vinyl) => string> = {
     move("light", v.lamp(oval(100, 19, 8)), v.gloss(97, 16, 2.400, 1.600, -40, .9)) +
     move("stand", v.part("M66 92h13v15c0 5-13 5-13 0z", "dark", { deep: .4 }), v.part("M42 92h13v15c0 5-13 5-13 0z", "dark", { deep: .4 }),
       v.part("M27 92C23 70 38 58 58 58C77 56 91 62 91 80C91 92 89.500 98 89.500 107C89.500 113 74 113 73 107L72.500 101C64 104 54 104 45.500 101L45 107C44 113 29 113 29 107z", "night"),
-      line("M39 84l10-8 11 4 9 10", "#c4e2ff", .9, .55) + [[39, 84], [49, 76], [60, 80], [69, 90]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="1.900" fill="#eef6ff"/>`).join("")) +
+      line("M39 84l10-8 11 4 9 10", "#c4e2ff", .9, .55) + [[39, 84], [49, 76], [60, 80], [69, 90]].map(([x, y]) => `<circle class="fig-dark" cx="${x}" cy="${y}" r="1.900" fill="#eef6ff"/>`).join("")) +
     move("lie", v.part("M24 98C24 82 39 75 57 75C76 74 90 82 91 97C92 108 87 112 77 112H36C28 112 24 107 24 98z", "night"), v.part("M74 112C74 105 82 103 92 104C102 105 104 112 98 112z", "night", { deep: .5 }),
-      line("M37 95l10-8 11 4 9 10", "#c4e2ff", .9, .55) + [[37, 95], [47, 87], [58, 91], [67, 101]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="1.900" fill="#eef6ff"/>`).join("")) +
+      line("M37 95l10-8 11 4 9 10", "#c4e2ff", .9, .55) + [[37, 95], [47, 87], [58, 91], [67, 101]].map(([x, y]) => `<circle class="fig-dark" cx="${x}" cy="${y}" r="1.900" fill="#eef6ff"/>`).join("")) +
     move("head", v.part(oval(90, 40, 6.500), "night", { deep: .5 }), v.part(oval(65.500, 43, 8), "night", { deep: .5 }), v.part(oval(65.500, 43.500, 4.600), "cobalt", { deep: .3 }),
       v.part("M58 62C56 48 67 40 79 40C90 40 96 47 98 55C99 68 92 78 80 78C68 78 60 73 58 62z", "night"), v.part("M86 64C87 58 93 55 100 55C108 55 112 60 111 66C109 72 101 75 94 74C88 73 85 69 86 64z", "cobalt", { deep: .5 }),
-      v.gloss(72, 48, 6, 2.600, -25, .4), `<ellipse cx="107.800" cy="59.500" rx="3.900" ry="3" fill="${INK}"/><ellipse cx="106.800" cy="58.500" rx="1.200" ry=".7" fill="#fff" opacity=".6"/>`, eye(85, 52, 3)),
+      v.gloss(72, 48, 6, 2.600, -25, .4), `<ellipse class="fig-dark" cx="107.800" cy="59.500" rx="3.900" ry="3" fill="${INK}"/><ellipse cx="106.800" cy="58.500" rx="1.200" ry=".7" fill="#fff" opacity=".6"/>`, eye(85, 52, 3)),
 
   /** The fox whose tail paints the northern lights. */
   designer: v => base(v) + v.spot(76, 113, 27, 4.500) +
@@ -64,7 +64,7 @@ export const LARGE: Record<FigureId, (v: Vinyl) => string> = {
       v.part("M59 46C57 38 72 28 84 30C94 32 99 41 103 47C106 51 112 53.500 114 57C113 62 104 65 96 66C80 70 61 62 59 46z", "cobalt"),
       v.part("M114 57C107 52.500 99 53 93 55.500C85 58.500 74 57 66 58C74 66 86 69 96 67C104 65.500 112 62 114 57z", "moon", { deep: .5 }),
       v.part("M62 42C59 31 59 20 62.500 13.500C63.500 11.500 66 11.500 68 13C76 18 82 26 84 34C80 42 67 46 62 42z", "cobalt", { deep: .7 }), v.part("M66 36C64 29 64 23 65.500 19C71 23 76 29 77.500 34.500C74 38 69 39 66 36z", "moon", { deep: .3, warm: .2 }),
-      eye(92, 46.500, 3), `<ellipse cx="112.700" cy="55.800" rx="3.200" ry="2.700" fill="${INK}"/><circle cx="111.800" cy="54.900" r=".8" fill="#fff" opacity=".6"/>`) +
+      eye(92, 46.500, 3), `<ellipse class="fig-dark" cx="112.700" cy="55.800" rx="3.200" ry="2.700" fill="${INK}"/><circle cx="111.800" cy="54.900" r=".8" fill="#fff" opacity=".6"/>`) +
     move("lie", v.part("M24 100C26 90 36 88 48 95C60 101 76 101 88 94C97 89 106 94 106 101C105 109 90 115 66 115C42 115 24 110 24 100z", "cobalt", { deep: .7 }), v.lamp("M88 94C97 89 106 94 106 101C105 106 98 110 86 112.500C89 106 90 100 88 94z")),
 
   /** The dove that carries a letter. */

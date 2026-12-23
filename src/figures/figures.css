@@ -24,7 +24,7 @@
 .fig-lie { transform: translateY(calc(-5 * var(--u))); }
 .figure[data-state="needs_you"] .fig-on[data-on="needs_you"], .figure[data-state="ready"] .fig-on[data-on="ready"],
 .figure[data-state="working"] .fig-on[data-on="working"], .figure[data-state="waiting"] .fig-on[data-on="waiting"],
-.figure[data-state="resting"] :is(.fig-shut, .fig-lie) { opacity: 1; }
+.figure[data-state="resting"] :is(.fig-shut, .fig-lie) { opacity: 1; --wait: 0ms; }
 .figure[data-state="resting"] :is(.fig-open, .fig-stand) { opacity: 0; }
 .figure[data-state="resting"] .fig-stand { transform: translateY(calc(9 * var(--u))); }
 .figure[data-state="resting"] .fig-lie { transform: none; }
@@ -74,11 +74,13 @@
   .figure { --time: 800ms; --way: cubic-bezier(.3, 1.25, .5, 1); --wait: 0ms; }
   .figure[data-state="needs_you"] { --time: 600ms; --way: cubic-bezier(.3, 1.6, .5, 1); }
   .figure[data-state="resting"] { --time: 1200ms; --way: cubic-bezier(.5, 0, .2, 1); }
-  .figure [class^="fig-"] { transition: transform var(--time) var(--way) var(--wait), opacity 240ms ease var(--wait); }
+  .figure [class^="fig-"] { transition: transform var(--time) var(--way) var(--wait), opacity var(--fade, 240ms) ease var(--wait); }
   .figure :is(.fig-ear, .fig-ear-far, .fig-stalk, .fig-stalk-far, .fig-letter, .fig-wing) { --wait: 120ms; }
-  .fig-on, .fig-shut, .fig-lie, .figure[data-state="resting"] :is(.fig-open, .fig-stand) { --wait: 180ms; }
+  .fig-on, .fig-shut, .fig-lie { --wait: 120ms; }
+  .fig-stand, .fig-lie, .fig-open, .fig-shut { --fade: 140ms; }
+  .figure[data-state="resting"] :is(.fig-open, .fig-stand) { --wait: 120ms; }
   .figure[data-state="resting"] .fig-on { --wait: 700ms; }
-  .figure:not([data-state="resting"]) .fig-lie { --time: 240ms; }
+  .figure:not([data-state="resting"]) .fig-lie { --time: 260ms; }
 }
 
 /* Windows high contrast: outlines in the colours of the system, the light in the colour of a choice. */

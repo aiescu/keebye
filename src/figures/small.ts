@@ -8,7 +8,7 @@ import { eye, move, oval, type Vinyl } from "./vinyl";
 const INK = "#0a1330";
 const base = (v: Vinyl): string => v.side("M5 23.300v1.200c0 1.300 4 2.200 9 2.200s9-.9 9-2.200v-1.200z") + v.flat(oval(14, 23.300, 9, 1.900), "top");
 const line = (d: string, color: string, width: number): string => `<path class="fig-thread" d="${d}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"/>`;
-const dot = (x: number, y: number, r: number): string => `<circle cx="${x}" cy="${y}" r="${r}" fill="${INK}"/>`;
+const dot = (x: number, y: number, r: number): string => `<circle class="fig-dark" cx="${x}" cy="${y}" r="${r}" fill="${INK}"/>`;
 
 export const SMALL: Record<FigureId, (v: Vinyl) => string> = {
   lookout: v => base(v) + move("light", v.shine(22.600, 8.800, 6.500), line("M22.600 11v6", "#b98262", .8), v.lamp(oval(22.600, 8.800, 3))) + line("M22.600 16.500v6.300", "#4a609a", 1.400) +
