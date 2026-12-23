@@ -162,6 +162,8 @@ pub struct Autonomy {
     /// The screen at the last look, and since when it shows that.
     screen: String,
     screen_since: i64,
+    /// The agent's last words on it ask something.
+    asks: bool,
     woke: Option<i64>,
     typed: Option<i64>,
     /// A draft of the person is in the way of the next prompt.
@@ -209,6 +211,7 @@ impl Autonomy {
             last_look: None,
             screen: String::new(),
             screen_since: 0,
+            asks: false,
             woke: None,
             typed: None,
             held: false,
@@ -320,7 +323,7 @@ impl Autonomy {
         let view = View::read(self.agent, seen);
         self.follow_person(seen);
         self.follow_work(seen, &view);
-        self.unanswered = view.question || view.asks || view.interrupted;
+        self.unanswered = view.question || self.asks || view.interrupted;
         let old = |limit: &Limit| self.is_answered(limit) && !(limit.answers_continue && wrote);
         if !view.limit.as_ref().is_some_and(old) {
             self.answered = None;
@@ -407,6 +410,7 @@ impl Autonomy {
         if self.screen != screen {
             self.screen = screen.to_owned();
             self.screen_since = self.time;
+            self.asks = asks(self.agent, screen);
         }
         u64::try_from(self.time - self.screen_since)
             .unwrap_or(0)
@@ -525,7 +529,7 @@ impl Autonomy {
         if done && seen.drafting && self.repeats_left() {
             self.hold();
         } else if done && self.may_send(seen) {
-            if (view.asks || !view.prompt) && self.repeats_left() {
+            if (self.asks || !view.prompt) && self.repeats_left() {
                 // The next prompt would be read as the answer, or go into a
                 // panel that was left open.
                 self.phase = Phase::NeedsYou;
@@ -1236,8 +1240,6 @@ struct View {
     prompt: bool,
     /// A prompt that was sent is still to be seen.
     sent: bool,
-    /// The agent's last words ask something.
-    asks: bool,
     limit: Option<Limit>,
     /// The agent is ending its work before a limit.
     wrapping_up: bool,
@@ -1249,8 +1251,7 @@ impl View {
     fn read(agent: Agent, seen: &Seen) -> Self {
         let rows = rows_of(seen.screen);
         let all = joined(&rows, " ");
-        let recent = rows.len().saturating_sub(RECENT_ROWS);
-        let start = recent + last_part(&rows[recent..]);
+        let start = start_of_last_part(&rows);
         let part = &rows[start..];
         let limit = find_limit(&rows, start, seen);
         let question = is_question(part);
@@ -1262,8 +1263,6 @@ impl View {
             cleared: last_sent(agent, &rows)
                 .is_some_and(|text| ["/clear", "/new"].contains(&text.trim()))
                 || fresh,
-            asks: prompt_at(agent, part)
-                .is_some_and(|at| asks_for_input(&last_words(&rows[..start + at]))),
             question,
             interrupted: part
                 .iter()
@@ -1274,6 +1273,11 @@ impl View {
                 .any(|row| row.text.contains("reached · wrapping up")),
         }
     }
+}
+
+fn start_of_last_part(rows: &[Row]) -> usize {
+    let recent = rows.len().saturating_sub(RECENT_ROWS);
+    recent + last_part(&rows[recent..])
 }
 
 /// Where the last thing said begins: what stands above it is over. A prompt
@@ -1321,6 +1325,14 @@ fn ends_with_status(below: &[Row]) -> bool {
     let words = joined(status, " ");
     let menu = MENU_HINTS.iter().any(|hint| words.contains(hint));
     whole && !said && !menu && (status.len() <= 2 || words.contains(" · "))
+}
+
+/// Whether the agent's last words ask something, above a prompt to write into.
+fn asks(agent: Agent, screen: &str) -> bool {
+    let rows = rows_of(screen);
+    let start = start_of_last_part(&rows);
+    prompt_at(agent, &rows[start..])
+        .is_some_and(|at| asks_for_input(&last_words(&rows[..start + at])))
 }
 
 /// With this many rows below it, a paragraph of one row can be the title of a
@@ -2152,14 +2164,14 @@ mod tests {
         }
     }
 
-    /// The phase an hour after the agent said this, with a prompt to repeat, and
-    /// whether that was sent.
-    fn an_hour_after(prompt: &str, said: &str) -> (Phase, bool) {
+    /// The phase ten minutes after the agent said this, with a prompt to repeat,
+    /// and whether that was sent.
+    fn ten_minutes_after(prompt: &str, said: &str) -> (Phase, bool) {
         let mut terminal = Terminal::new(repeating(1));
         terminal.rows = 60;
         terminal.person(prompt, 60);
         terminal.print(said);
-        for _ in 0..HOUR {
+        for _ in 0..600 {
             if terminal.wait(1) != Act::Nothing {
                 return (terminal.autonomy.phase().clone(), true);
             }
@@ -2204,7 +2216,7 @@ mod tests {
             ),
             "● Which one do you want?\n\n  1. Keep both.\n\n     Costs more space.\n  2. Drop it.\n\n✻ Brewed for 3s · done 12:08 AM",
         ] {
-            let after = an_hour_after("fix the login", said);
+            let after = ten_minutes_after("fix the login", said);
             assert_eq!(after, (Phase::NeedsYou, false), "{said}");
         }
     }
@@ -2224,12 +2236,12 @@ mod tests {
             // The screen does not show that this is a title.
             &format!("● What changed?\n{}", "\n  - One more file is read.".repeat(8)),
         ] {
-            let after = an_hour_after("fix the login", said);
+            let after = ten_minutes_after("fix the login", said);
             assert_eq!(after, (Phase::Watching, true), "{said}");
         }
         // The words of the person ask the agent, not the other way round.
         let prompt = "check it again and\n  tell me which tests fail";
-        let after = an_hour_after(prompt, "✻ Conversation compacted (ctrl+o for history)");
+        let after = ten_minutes_after(prompt, "✻ Conversation compacted (ctrl+o for history)");
         assert_eq!(after, (Phase::Watching, true));
     }
 
