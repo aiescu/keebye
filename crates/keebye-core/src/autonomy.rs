@@ -1091,6 +1091,9 @@ const QUESTIONS: [&str; 10] = [
     "[y/n]",
 ];
 
+/// What the agents call themselves above a new conversation.
+const NAMES: [&str; 2] = ["claude code v", "openai codex (v"];
+
 /// What both agents print when the person stops them.
 const INTERRUPTIONS: [&str; 2] = ["interrupted ·", "conversation interrupted"];
 
@@ -1214,12 +1217,14 @@ impl View {
         let part = &rows[start..];
         let limit = find_limit(&rows, start, seen);
         let question = is_question(part);
+        let fresh = limit.is_none() && seen.quiet_ms >= REST_MS && begins_anew(agent, &rows);
         Self {
             working: WORKING.iter().any(|sign| all.contains(sign)),
             prompt: !question && prompt_at(agent, part).is_some(),
             sent: !question && last_sent(agent, &rows).is_some(),
             cleared: last_sent(agent, &rows)
-                .is_some_and(|text| ["/clear", "/new"].contains(&text.trim())),
+                .is_some_and(|text| ["/clear", "/new"].contains(&text.trim()))
+                || fresh,
             asks: prompt_at(agent, part).is_some_and(|at| ends_with_question(&part[..at])),
             question,
             interrupted: part
@@ -1270,6 +1275,16 @@ fn last_sent(agent: Agent, rows: &[Row]) -> Option<&str> {
     let mut rows = rows.iter().enumerate().rev();
     let (_, row) = rows.find(|(i, row)| sent(*i, row))?;
     Some(&row.text)
+}
+
+/// Whether the agent has drawn its name and waits, with nothing said below.
+fn begins_anew(agent: Agent, rows: &[Row]) -> bool {
+    let named = |row: &Row| NAMES.iter().any(|name| row.text.contains(name));
+    let Some((name, open)) = rows.iter().rposition(named).zip(prompt_at(agent, rows)) else {
+        return false;
+    };
+    let said = |row: &Row| row.pointer || row.entry || row.marked;
+    name < open && !rows[name..open].iter().any(said)
 }
 
 fn is_question(part: &[Row]) -> bool {
@@ -3152,6 +3167,40 @@ mod tests {
         let sent = acts(&mut autonomy, &limit, NOW, 6 * HOUR);
         let after = local(2026, 12, 22, 15, 15) - NOW;
         assert_eq!(sent, [(after, say(CONTINUE))]);
+    }
+
+    /// Both agents take the command away with everything else and draw their
+    /// name again.
+    #[test]
+    fn a_conversation_that_begins_anew_is_not_continued() {
+        let claude = "  Claude Code v2.1.356\n  Opus 5.6 · ~/notes\n\n  Dream even bigger. /model to switch\n\n────────────────\n❯\n────────────────\n  ? for shortcuts · ← 2 agents\n";
+        let limits = [
+            (
+                Agent::Codex,
+                "■ You’ve hit your usage limit. Try again at 3:14 PM.",
+            ),
+            (Agent::Claude, "  ⎿  You've hit your limit · resets 3:14pm"),
+        ];
+        for (agent, limit) in limits {
+            let pointer = if agent == Agent::Codex { '›' } else { '❯' };
+            let fresh = match agent {
+                Agent::Codex => ultra("  Local  ⌃x b cycle"),
+                _ => claude.to_owned(),
+            };
+            let said = format!("{pointer} fix the login\n\n{limit}\n\n────────────────\n");
+            let limited = fresh.replacen("────────────────\n", &said, 1);
+            let mut autonomy = Autonomy::new(agent, keep_going());
+            assert_eq!(acts(&mut autonomy, &limited, NOW, 60), []);
+            let until = Some(local(2026, 12, 22, 15, 14));
+            assert_eq!(autonomy.phase(), &Phase::Waiting { until });
+            // While it draws everything again, the limit is gone for a moment.
+            assert_eq!(acts(&mut autonomy, &fresh, NOW + 60, 2), []);
+            assert_eq!(acts(&mut autonomy, &limited, NOW + 62, 60), []);
+            assert_eq!(autonomy.phase(), &Phase::Waiting { until });
+
+            assert_eq!(acts(&mut autonomy, &fresh, NOW + 122, 6 * HOUR), []);
+            assert_eq!(autonomy.phase(), &Phase::Watching);
+        }
     }
 
     #[test]
