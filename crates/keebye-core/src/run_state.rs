@@ -11,6 +11,8 @@
 use serde::Serialize;
 
 use crate::autonomy::{open_question, Agent, Phase, Seen, Signs, Stop};
+use crate::questions::last_question;
+use crate::tasks::{Job, JobState, Verification};
 
 /// In the order of the Factory's list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -116,7 +118,7 @@ pub struct Look<'a> {
     pub utc_offset: i32,
 }
 
-/// Why it needs the person.
+/// Why it needs the person, or what is wrong with its result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     /// It asks something.
@@ -125,12 +127,16 @@ pub enum Why {
     Limit,
     /// Something else, like a text that was not sent.
     Other,
+    /// A task broke off.
+    Unfinished,
+    /// A task is done, but a local check still failed.
+    CheckFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Standing {
     pub state: RunState,
-    /// Only with [`RunState::NeedsYou`].
+    /// Only with [`RunState::NeedsYou`] and [`RunState::Ready`].
     pub why: Option<Why>,
     /// When it goes on, in Unix seconds. Only with [`RunState::Waiting`].
     pub until: Option<i64>,
@@ -155,6 +161,13 @@ impl Standing {
         Self {
             why: Some(why),
             ..RunState::NeedsYou.into()
+        }
+    }
+
+    fn ends(why: Why) -> Self {
+        Self {
+            why: Some(why),
+            ..RunState::Ready.into()
         }
     }
 
@@ -321,6 +334,37 @@ pub fn line(standing: &Standing, look: &Look, title: &str) -> Option<String> {
         (RunState::Waiting, _) => Some(continues(standing.until, look.unix, look.utc_offset)),
         (RunState::Working, Some(silent)) => Some(no_news(silent)),
         _ => Some(title.trim().to_owned()).filter(|title| !title.is_empty()),
+    }
+}
+
+/// The same for a coding task. `until` is when Keebye continues it.
+pub fn of_task(
+    job: &Job,
+    until: Option<i64>,
+    unix: i64,
+    utc_offset: i32,
+) -> (Standing, Option<String>) {
+    let label = Some(job.label.trim().to_owned()).filter(|label| !label.is_empty());
+    let own = |line: &str| Some(line.to_owned());
+    match job.state {
+        JobState::Running if job.limit.is_some() => {
+            let line = continues(until, unix, utc_offset);
+            (Standing::waits(until), Some(line))
+        }
+        JobState::Queued | JobState::Running => (RunState::Working.into(), label),
+        JobState::NeedsYou => {
+            let question = job.question.as_deref().and_then(last_question);
+            (Standing::needs(Why::Question), question)
+        }
+        JobState::Failed if job.limit.is_some() => (Standing::needs(Why::Limit), own(LIMIT)),
+        // Nothing waits for an answer: it has ended, only not well.
+        JobState::Failed => (Standing::ends(Why::Unfinished), own("It did not finish")),
+        JobState::Done if job.verification == Some(Verification::ChecksFailed) => (
+            Standing::ends(Why::CheckFailed),
+            own("A local check still failed"),
+        ),
+        JobState::Done => (RunState::Ready.into(), label),
+        JobState::Cancelled => (RunState::Resting.into(), label),
     }
 }
 
@@ -663,5 +707,56 @@ mod tests {
             Terminal::after_work("● Reading\n  ⎿  You've hit your limit · resets 3pm");
         terminal.rests(10);
         assert_eq!(terminal.line().as_deref(), Some(LIMIT));
+    }
+
+    fn job(state: &str, more: &str) -> Job {
+        let json = format!(r#"{{"id":"j1","label":"Fix the login","state":"{state}"{more}}}"#);
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn a_task_stands_like_a_terminal() {
+        use RunState::*;
+        let limit = r#","limit":{"resets_at":null,"retry_at":null,"other_agent":null}"#;
+        let failed_check = r#","verification":"checks_failed""#;
+        let question = r#","question":"Two ways are possible.\n\nKeep the old one?""#;
+        for (state, more, stands, why, line) in [
+            ("queued", "", Working, None, "Fix the login"),
+            ("running", "", Working, None, "Fix the login"),
+            ("running", limit, Waiting, None, "Continues at 15:45"),
+            (
+                "needs_you",
+                question,
+                NeedsYou,
+                Some(Why::Question),
+                "Keep the old one?",
+            ),
+            ("done", "", Ready, None, "Fix the login"),
+            (
+                "done",
+                failed_check,
+                Ready,
+                Some(Why::CheckFailed),
+                "A local check still failed",
+            ),
+            (
+                "failed",
+                "",
+                Ready,
+                Some(Why::Unfinished),
+                "It did not finish",
+            ),
+            ("failed", limit, NeedsYou, Some(Why::Limit), LIMIT),
+            ("cancelled", "", Resting, None, "Fix the login"),
+        ] {
+            let until = Some(TUESDAY + 6_300);
+            let (standing, said) = of_task(&job(state, more), until, TUESDAY, 7_200);
+            assert_eq!(
+                (standing.state, standing.why),
+                (stands, why),
+                "{state}{more}"
+            );
+            assert_eq!(said.as_deref(), Some(line), "{state}{more}");
+        }
     }
 }
