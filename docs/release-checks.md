@@ -9,6 +9,8 @@ Some things about a release can only be seen by a person at a real computer. Thi
 3. Put exactly the files of the release into one folder and run `node scripts/check-release.mjs path/to/folder` on a Mac. It compares the version in the code, in the files and in the update feed with the last release, and it checks the signature of the update. It cannot read the version inside an `.msi`: compare that hash with the one `scripts/build-windows.ps1` printed when it built the file. Keep the list of hashes.
 4. Use these files for every check below. Compare the hash first, with `shasum -a 256 <file>` on a Mac or `Get-FileHash <file>` in PowerShell. If a file changes, its checks start again.
 
+You need no knowledge of Keebye. Three words come up often: the **pill** is the small dark bar at the bottom of the main display, the **main window** is the one with **Home** in its sidebar, and the **Factory** is the window with terminals and tasks. The Keebye menu is in the menu bar of a Mac, or behind the Keebye icon in the notification area of Windows.
+
 Use a new user account of the operating system or a clean virtual machine, so that no model and no settings are there yet. Another build on the same account shares its downloaded models. Dictate made-up sentences and keep recordings, names and account details out of the notes.
 
 ## The first dictation
@@ -23,6 +25,17 @@ Several checks use these steps.
 6. Paste once by hand.
 
 Expected: Keebye opens without an error about a missing or damaged file. The sentence appears once at the cursor, and the last page of setup says that it arrived in TextEdit or Notepad. The paste by hand gives "before".
+
+## The Factory
+
+Do this after the first dictation. It needs a Keebye account with Pro and Claude Code, installed, signed in and with some usage to spare. Prepare a small Git project that you can throw away, with one test that passes with one command, such as `npm test`.
+
+1. **Terminal.** Choose **Factory** in the sidebar, then the project and **Claude Code**. Click into the terminal, hold the key, say "List the files of this project" and release it. The words appear there once, and nothing is sent until you press Enter.
+2. **Crew.** Choose **New** and the **Second Reader**. Give it the prompt "Check the last commit" and open it. The pane and the list at the left carry its figure and its name. When it has finished, `git status` shows no changed file.
+3. **Long run.** Choose **New**, **Claude Code** and **Works on its own**, with the prompt "Add one small test. Do not ask me anything." Turn on **Send the prompt again**, 3 times. Turn on **Work until**, with 1 hour, 2 prompts and your test command as the check. Open it. After each round the terminal says **Checking**, then **Checked**. Keebye sends the prompt twice more, not three times, and then stops.
+4. **Notice.** While that run works, write in TextEdit or Notepad. When the run is ready, a small card beside the pill names the agent and the project, and your typing is not interrupted. **Open** leads to that terminal. Ask Claude Code in the first terminal to ask you a question, and go back to the editor: the card now says that it needs you, and **Later** puts it away.
+5. **Restart.** Leave the three terminals open and choose **Quit Keebye** in the Keebye menu. It asks first. Open Keebye and the Factory again. It says **3 runs were open**, and nothing starts by itself. **Continue** opens one of them in the same conversation. **Remove** takes another one off the list.
+6. **Sign out.** Choose your name at the bottom of the sidebar, then **Sign out**. It asks once more. The sign-in window opens, and the key does nothing. Sign in again: history, dictionary and shortcut are as before, and the run that was left on the list is gone.
 
 ## The table
 
@@ -41,6 +54,8 @@ Fill in the version and commit under **Build**, the exact system version and com
 | Two displays, Windows | The same with 100% and 150% scaling. | The same. | | | | |
 | First dictation offline | On a new account, sign in and download the model in setup, then quit Keebye before you dictate. Turn off every network connection, open Keebye and dictate the sentence. | The sentence appears. Keebye asks for no sign-in and downloads nothing. | | | | |
 | Interrupted download | On a new account, turn the network off in the middle of the download and wait about a minute. Read the message, turn the network on and choose **Try again**. | The page says that the download stopped and what to do. Trying again goes on from where it stopped, and the first dictation works. | | | | |
+| The Factory, Mac | Do the steps of the section above. | As written there. | | | | |
+| The Factory, Windows | The same, in PowerShell where a step names a command. Then choose **Shell** under **New**. | The same. PowerShell opens in the project folder. | | | | |
 | Real usage limit | Needs Pro and an agent account whose limit you may use up. Open an agent terminal in a test project, turn on **Keep going at the usage limit** and give it work until it reaches the limit. Leave it alone until after the reset. | The terminal says when it goes on. About a minute after the reset the agent continues in the same conversation, once. Keebye answers no menu and no permission question. | | | | |
 | Upgrade from 0.2.0, Mac | See below. | See below. | | | | |
 | Upgrade from 0.2.0, Windows | See below. | See below. | | | | |
