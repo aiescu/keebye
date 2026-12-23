@@ -119,6 +119,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use keebye_core::ask::{self, Ending, Limiter, Outcome, QuestionId, Slot};
+use keebye_core::gesture::Gesture;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -148,8 +149,9 @@ pub trait Host: Send + Sync + 'static {
     /// The waiting question changed: `Some` to show it, `None` when it ended.
     fn show(&self, question: Option<&str>);
     /// Whether the next dictation goes to the waiting question. It does not
-    /// before the card is seen or while a reply is reviewed. Runs while the
-    /// desk is locked, like [`Host::show`].
+    /// before the card has been seen for a moment ([`ask::MIN_SHOWN_MS`]) or
+    /// while a reply is reviewed. Runs while the desk is locked, like
+    /// [`Host::show`].
     fn takes_dictation(&self, _takes: bool) {}
     /// Only the settings window can read the reply. Never include it in events.
     fn review_changed(&self, _open: bool) {}
@@ -326,16 +328,36 @@ impl Desk {
         })
     }
 
-    fn set_visible(&self, id: QuestionId, visible: bool) -> bool {
+    fn set_visible(self: &Arc<Self>, id: QuestionId, visible: bool) -> bool {
         let mut state = self.current();
         if visible && state.slot.peek().is_some_and(|q| q.review.is_some()) {
             return false;
         }
         let current = state.slot.set_visible(id, visible, self.now_ms());
-        if current {
-            self.host.takes_dictation(visible);
+        if current && !visible {
+            self.host.takes_dictation(false);
+        } else if current {
+            let desk = self.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ask::MIN_SHOWN_MS)).await;
+                // It may have ended by now, or another one is on the screen.
+                let state = desk.current();
+                if desk.answers_now(&state) {
+                    desk.host.takes_dictation(true);
+                }
+            });
         }
         current
+    }
+
+    fn answers_now(&self, state: &Asked) -> bool {
+        let press = ask::route(Gesture::Dictate, state.slot.waiting(), self.now_ms());
+        press != ask::Destination::Paste
+    }
+
+    /// Whether a dictation that starts now answers the waiting question.
+    pub fn takes_dictation(&self) -> bool {
+        self.answers_now(&self.current())
     }
 
     /// A recording that answers `id` has started: `id` does not time out
@@ -1169,7 +1191,7 @@ pub fn ask_pending(
 /// about the question itself, so any window may ask.
 #[tauri::command]
 pub fn question_pending(state: tauri::State<'_, crate::app_state::AppState>) -> bool {
-    state.ask_desk().waiting().is_some()
+    state.ask_desk().takes_dictation()
 }
 
 /// Acknowledge a specific card only after the pill has room to paint it.

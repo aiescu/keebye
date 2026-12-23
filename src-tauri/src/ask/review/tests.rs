@@ -1,6 +1,6 @@
 use super::super::Host;
 use super::*;
-use keebye_core::ask::{Expiry, QuestionId, HOLD_LIMIT_MS};
+use keebye_core::ask::{Expiry, QuestionId, HOLD_LIMIT_MS, MIN_SHOWN_MS};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
@@ -478,15 +478,26 @@ fn the_windows_hear_whether_the_next_dictation_goes_to_the_question() {
     let desk = Desk::new(host.clone());
     let told = |now: bool| {
         assert_eq!(*host.takes.lock().unwrap(), now);
-        assert_eq!(desk.waiting().is_some(), now);
+        assert_eq!(desk.takes_dictation(), now);
+    };
+    // A press right after the card is painted still goes to the cursor.
+    let seen = |id| {
+        let painted = std::time::Instant::now();
+        assert!(desk.set_visible(id, true));
+        told(false);
+        while !*host.takes.lock().unwrap() {
+            assert!(painted.elapsed().as_secs() < 20);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(painted.elapsed().as_millis() >= MIN_SHOWN_MS.into());
+        told(true);
     };
     let (id, _reply) = desk.ask("How many?".into()).unwrap();
     told(false);
-    desk.set_visible(id, true);
-    told(true);
+    seen(id);
     desk.set_visible(id, false);
     told(false);
-    desk.set_visible(id, true);
+    seen(id);
     let draft = translated("Four");
     let review = draft.id.clone();
     assert!(desk.stage_review(id, draft, None, || true).is_ok());
@@ -494,8 +505,9 @@ fn the_windows_hear_whether_the_next_dictation_goes_to_the_question() {
     let again = desk.resolve_review(&review, Action::Retry, None, |_, _| {});
     assert!(again.unwrap());
     told(false);
+    // One that ends too early is never announced.
     desk.set_visible(id, true);
-    told(true);
     assert!(desk.dismiss());
+    std::thread::sleep(std::time::Duration::from_millis(MIN_SHOWN_MS + 200));
     told(false);
 }
