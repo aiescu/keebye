@@ -87,12 +87,15 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 .pane-head { flex: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 4px 0 10px; border-bottom: 1px solid var(--hairline); color: var(--muted); cursor: default; user-select: none; -webkit-user-select: none; }
 .pane[data-current] .pane-head { background: var(--accent-soft); color: var(--ink); }
 .pane-head .app-icon { width: 16px; height: 16px; }
-.pane-names { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 7px; font-size: 12.5px; line-height: 1.4; }
-.pane-names strong { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--ink); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.pane-title { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+/* One line high. A title with no room for a few words wraps out of sight instead of showing one letter. */
+.pane-names { flex: 1; min-width: 0; height: 18px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px; overflow: hidden; font-size: 12.5px; line-height: 18px; }
+.pane-names strong { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; color: var(--ink); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.pane-title { flex: 1 1 56px; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .pane-buttons { flex: none; display: flex; }
 .pane-buttons .icon-button { width: 26px; height: 26px; min-height: 26px; margin: 0; }
 .pane-buttons .glyph { width: 15px; height: 15px; }
+/* Nine rows of buttons are quiet until their pane is the one in use. */
+.pane:not([data-current], :hover, :focus-within) .pane-buttons button:not([data-on], [aria-expanded="true"]) { color: color-mix(in srgb, var(--faint) 76%, var(--term-bg)); }
 .pane-buttons [data-on] { color: var(--accent); background: var(--accent-soft); }
 .pane-buttons [data-on]:hover:not(:disabled) { color: var(--accent); }
 .pane-buttons [aria-expanded="true"] { background: var(--hover); color: var(--ink); }
@@ -114,7 +117,7 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 /* A ring stands still, unlike the full dot of an agent at work. */
 .term-chip[data-status="waiting"]::before { background: none; box-shadow: inset 0 0 0 2px var(--amber); }
 
-.pane-body { position: relative; flex: 1; min-height: 0; padding: 6px 2px 4px 10px; }
+.pane-body { position: relative; flex: 1; min-height: 0; padding: 8px 2px 4px 10px; }
 .term-host { width: 100%; height: 100%; overflow: hidden; }
 .term-host .xterm { height: 100%; }
 .term-host .xterm-viewport { background: transparent !important; }
@@ -338,13 +341,13 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
 @media (max-width: 959px) {
   button.term-action.primary { width: 34px; padding: 0; justify-content: center; }
   .term-action .term-action-text { display: none; }
-  .term-dialog header { padding: 12px 10px 8px 16px; }
-  .term-dialog-body { padding: 4px 16px 14px; }
-  .term-dialog footer { padding: 10px 16px 12px; }
 }
 @media (max-width: 560px) {
   .term-bar, .bar-side { gap: 6px; }
   .term-bar h1 { margin-left: 6px; }
+  .term-dialog header { padding: 12px 10px 8px 16px; }
+  .term-dialog-body { padding: 4px 16px 14px; }
+  .term-dialog footer { padding: 10px 16px 12px; }
   .new-agents .new-card { flex-direction: column; justify-content: center; gap: 4px; padding: 8px 4px; text-align: center; }
 }
 
