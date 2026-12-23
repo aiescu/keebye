@@ -282,6 +282,14 @@ test("output that goes on counts as work, and quiet after it as finished", async
   expect(chip()).toBe("Finished");
 });
 
+test("the bar counts shells among the open terminals", async () => {
+  app.add();
+  app.add({ agent: "shell" });
+  app.add({ agent: "shell" });
+  await start();
+  expect($("#term-summary").textContent).toBe("3 terminals");
+});
+
 test("the app hears which terminal has the keyboard", async () => {
   app.add();
   app.add();

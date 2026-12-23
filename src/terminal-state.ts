@@ -113,14 +113,14 @@ export function statusLabel(terminal: Terminal, status: Status, now: number): st
 }
 
 /** "1 needs you, 3 working": what is worth knowing before looking at the panes. */
-export function summary(statuses: Status[]): string {
+export function summary(statuses: Status[], open = statuses.length): string {
   const count = (status: Status) => statuses.filter(s => s === status).length;
   const parts: string[] = [];
   const add = (n: number, words: string) => { if (n) parts.push(n + " " + words); };
   add(count("working"), "working");
   add(count("waiting"), "waiting");
   add(count("finished"), "finished");
-  if (!parts.length && !count("needs") && statuses.length) return statuses.length === 1 ? "1 terminal" : statuses.length + " terminals";
+  if (!parts.length && !count("needs") && open) return open === 1 ? "1 terminal" : open + " terminals";
   return parts.join(", ");
 }
 

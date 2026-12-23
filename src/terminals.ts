@@ -228,8 +228,7 @@ const needy = () => panes.filter(pane => pane.status === "needs");
 
 function drawBar(): void {
   const waiting = needy(), button = el<HTMLButtonElement>("term-needs");
-  const words = statuses().length ? summary(statuses()) : panes.length ? (panes.length === 1 ? "1 terminal" : panes.length + " terminals") : "";
-  write(el("term-summary"), words);
+  write(el("term-summary"), summary(statuses(), panes.length));
   const held = document.activeElement === button;
   button.hidden = !waiting.length;
   write(button, waiting.length === 1 ? "1 needs you" : waiting.length + " need you");
