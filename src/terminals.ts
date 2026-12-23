@@ -546,6 +546,8 @@ window.addEventListener("keydown", event => {
 // --- The window ---------------------------------------------------------------
 
 function back(): void {
+  // Closing it saves the prompt someone is writing there. The key does not take the focus from it, as a click does.
+  plan?.panel.close();
   void goBack().catch(() => notice("Could not go back to Keebye. Try again."));
 }
 

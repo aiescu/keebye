@@ -1080,6 +1080,21 @@ test("Cmd+[ goes back too, and Ctrl+Shift+B on Windows, where the usual keys bel
   expect(calls("terminals_leave")).toHaveLength(2);
 });
 
+test("a prompt being written for autonomous mode is saved when Cmd+[ goes back", async () => {
+  app.add({ plan: { keepGoing: true, repeat: null } });
+  await start();
+  await click(panes()[0].querySelector<HTMLElement>('[aria-haspopup="dialog"]')!);
+  await click(all(".plan-panel input[role=switch]")[1]);
+  const prompt = $<HTMLTextAreaElement>(".plan-panel textarea");
+  prompt.focus();
+  prompt.value = "Look once more.";
+  prompt.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(await cmd("[")).toBe(true);
+  expect(calls("terminals_plan")).toHaveLength(1);
+  expect(calls("terminals_plan")[0].plan.repeat.prompt).toBe("Look once more.");
+  expect(calls("terminals_leave")).toHaveLength(1);
+});
+
 test("the window does not show the page before its styles are there", async () => {
   app.entrance = { from: { left: 140, top: 30, width: 1000, height: 740 }, nova: false };
   vi.spyOn(document, "readyState", "get").mockReturnValue("interactive");
