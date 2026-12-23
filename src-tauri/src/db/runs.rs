@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use keebye_core::crew::CrewId;
 use keebye_core::run_record::Record;
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 
 use super::{now_ms, rebuild, tidy_log, Db};
 
@@ -41,9 +42,16 @@ fn key(id: CrewId) -> String {
     id.as_str().unwrap_or_default().to_owned()
 }
 
+/// Whose a row is. An account is known by its email address, which has no place
+/// in a file that the person may leave without encryption.
+fn owner(account: &str) -> String {
+    format!("{:x}", Sha256::digest(account))
+}
+
 impl Db {
     /// Keeps a run, in place of what was kept of it before.
     pub fn save_run(&self, account: &str, record: &Record) -> Result<()> {
+        let account = &owner(account);
         let text = serde_json::to_string(record).context("write a run")?;
         let mut conn = self.lock();
         let all = conn.transaction()?;
@@ -66,6 +74,7 @@ impl Db {
     /// The runs of an account, the latest first. One that a newer version of
     /// Keebye wrote differently is left out.
     pub fn runs(&self, account: &str) -> Result<Vec<Record>> {
+        let account = &owner(account);
         let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT record FROM factory_runs
@@ -83,6 +92,7 @@ impl Db {
 
     /// Forgets these runs of an account.
     pub fn remove_runs(&self, account: &str, ids: &[String]) -> Result<()> {
+        let account = &owner(account);
         let mut conn = self.lock();
         let all = conn.transaction()?;
         let mut gone = 0;
@@ -99,11 +109,13 @@ impl Db {
 
     /// Forgets every run of an account.
     pub fn forget_runs(&self, account: &str) -> Result<()> {
+        let account = &owner(account);
         self.forget("DELETE FROM factory_runs WHERE account = ?1", &[&account])
     }
 
     /// The person's own name and notes for a crew member.
     pub fn own_crew(&self, account: &str, id: CrewId) -> Result<OwnCrew> {
+        let account = &owner(account);
         let conn = self.lock();
         let mut stmt =
             conn.prepare("SELECT name, note FROM factory_crew WHERE account = ?1 AND crew = ?2")?;
@@ -117,6 +129,7 @@ impl Db {
     }
 
     pub fn save_own_crew(&self, account: &str, id: CrewId, own: &OwnCrew) -> Result<()> {
+        let account = &owner(account);
         // Nothing of the words before stays in the file.
         self.forget(
             "DELETE FROM factory_crew WHERE account = ?1 AND crew = ?2",
@@ -227,6 +240,27 @@ mod tests {
         db.forget_runs("me").unwrap();
         assert!(ids(&db, "me").is_empty());
         assert_eq!(ids(&db, "other"), ["b"]);
+    }
+
+    /// The file is only encrypted while the person wants that.
+    #[test]
+    fn the_email_address_of_an_account_is_not_in_the_file() {
+        let db = mem_db();
+        let (me, own) = ("me@example.com", OwnCrew::default());
+        db.save_run(me, &run("a", now_ms())).unwrap();
+        let named = OwnCrew {
+            name: "Owl".into(),
+            ..own
+        };
+        db.save_own_crew(me, CrewId::Reader, &named).unwrap();
+        assert_eq!(ids(&db, me), ["a"]);
+        assert_eq!(db.own_crew(me, CrewId::Reader).unwrap(), named);
+        for table in ["factory_runs", "factory_crew"] {
+            let query = format!("SELECT account FROM {table}");
+            let conn = db.lock();
+            let account: String = conn.query_row(&query, [], |row| row.get(0)).unwrap();
+            assert!(!account.contains("me") && !account.contains('@'));
+        }
     }
 
     #[test]
