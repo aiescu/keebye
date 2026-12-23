@@ -956,6 +956,22 @@ fn the_other_agent_takes_a_limited_task_over_only_when_it_is_started() {
 }
 
 #[test]
+fn a_task_that_only_reads_is_handed_over_with_no_more_access() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    sandbox.scenario("limit-always");
+    // The words ask for a change, but the person allowed reading only.
+    let draft = sandbox.compose("Codex, fix this", "auto", false);
+    let mut request = sandbox.request(&draft);
+    request.autonomy = Some("read");
+    let (id, _) = start(sandbox.context(), request).unwrap();
+    assert!(sandbox.settled(&id).limit.is_some());
+    let draft = compose_again(sandbox.scope, &id, true, vec![], sandbox.agents()).unwrap();
+    assert_eq!(draft.specialist.as_deref(), Some("Claude Code"));
+    assert_eq!(draft.autonomy, "read");
+}
+
+#[test]
 fn a_stopped_task_that_was_handed_over_cannot_go_on_beside_the_other_agent() {
     let sandbox = Sandbox::new();
     sandbox.install_fixture();
