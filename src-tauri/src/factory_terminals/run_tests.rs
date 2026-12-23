@@ -634,6 +634,13 @@ fn quitting_ends_a_check_as_well() {
     let id = desk.finished_in(&project, keep_going(), checks("./check.sh", true));
     desk.until("check", &id, |_| runs(&project));
     desk.terminals.quit();
+    // The system may take a moment to clear away a process that has ended.
+    for _ in 0..200 {
+        if !runs(&project) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(!runs(&project));
     assert_eq!(desk.kept(&id).unwrap().state, State::Finished);
 }
