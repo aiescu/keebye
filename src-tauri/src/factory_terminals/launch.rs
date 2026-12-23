@@ -151,8 +151,20 @@ pub(super) fn with_prompt(mut command: CommandBuilder, prompt: Option<String>) -
 /// questions off.
 fn options(agent: local_agents::Agent, access: Access) -> Vec<String> {
     let fixed: &[&str] = match (agent, access) {
+        // Without the tools that edit files. It can still read what Git knows,
+        // and asks before every other command.
+        (local_agents::Agent::Claude, Access::Read) => &[
+            "--permission-mode",
+            "default",
+            "--disallowedTools",
+            "Edit,Write,NotebookEdit",
+        ],
         (local_agents::Agent::Claude, Access::Ask) => &["--permission-mode", "default"],
         (local_agents::Agent::Claude, Access::Auto) => &["--permission-mode", "auto"],
+        // The system itself keeps it from writing, and it cannot ask for more.
+        (local_agents::Agent::Codex, Access::Read) => {
+            &["--sandbox", "read-only", "--ask-for-approval", "never"]
+        }
         (local_agents::Agent::Codex, Access::Ask) => {
             &["--sandbox", "read-only", "--ask-for-approval", "on-request"]
         }
@@ -235,7 +247,7 @@ mod tests {
     #[test]
     fn an_agent_gets_only_reviewed_options() {
         for agent in [local_agents::Agent::Claude, local_agents::Agent::Codex] {
-            for access in [Access::Ask, Access::Auto] {
+            for access in [Access::Read, Access::Ask, Access::Auto] {
                 let options = options(agent, access).join(" ");
                 for off in ["bypass", "dangerously", "danger-full-access", "dontAsk"] {
                     assert!(!options.contains(off), "{options}");
@@ -248,8 +260,17 @@ mod tests {
         }
         let claude = |access| options(local_agents::Agent::Claude, access).join(" ");
         let codex = |access| options(local_agents::Agent::Codex, access).join(" ");
+        // The option after the list of tools ends it.
+        assert!(claude(Access::Read).starts_with(
+            "--permission-mode default --disallowedTools Edit,Write,NotebookEdit --session-id "
+        ));
         assert!(claude(Access::Ask).starts_with("--permission-mode default "));
+        assert!(!claude(Access::Ask).contains("Tools"));
         assert!(claude(Access::Auto).starts_with("--permission-mode auto "));
+        assert_eq!(
+            codex(Access::Read),
+            "--sandbox read-only --ask-for-approval never"
+        );
         assert_eq!(
             codex(Access::Ask),
             "--sandbox read-only --ask-for-approval on-request"

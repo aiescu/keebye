@@ -32,6 +32,8 @@ pub mod quit;
 mod terminal;
 mod tree;
 
+pub use keebye_core::crew::Access;
+
 use clock::{Clock, Moment};
 use launch::{Launch, Place};
 use terminal::{About, Accounts, Live, Page, Prepare};
@@ -53,17 +55,6 @@ const MAX_INPUT: usize = 1024 * 1024;
 const MAX_REPEATS: u32 = 50;
 /// Until the next look at a terminal where one has failed.
 const AFTER_A_PANIC: Duration = Duration::from_secs(10);
-
-/// What an agent may do without asking. Neither switches its own safety rules
-/// off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Access {
-    /// It asks before changes and commands, whatever its own settings say.
-    Ask,
-    /// It works on without asking, inside its own safety rules.
-    Auto,
-}
 
 /// What autonomous mode did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
