@@ -174,6 +174,9 @@ pub struct Autonomy {
     /// When the person sent something after finished work. If that starts
     /// nothing, the work is finished all the same.
     sent_after_work: Option<i64>,
+    /// When the person sent something although there was something to answer.
+    /// If that starts nothing, it is still theirs.
+    left_open: Option<i64>,
     /// At the last look the person had something to answer.
     unanswered: bool,
     /// It did more than run into the next limit.
@@ -209,6 +212,7 @@ impl Autonomy {
             worked: None,
             finished: false,
             sent_after_work: None,
+            left_open: None,
             unanswered: false,
             progress: false,
             asked: None,
@@ -354,7 +358,8 @@ impl Autonomy {
             _ if self.held => Phase::NeedsYou,
             Some(wait) if self.plan.keep_going => Phase::Waiting { until: wait.until },
             Some(_) => Phase::NeedsYou,
-            None if self.asked.is_some_and(|at| self.since(at) >= NO_REACTION) => Phase::NeedsYou,
+            None if self.asked.is_some_and(|at| self.nothing_came(at)) => Phase::NeedsYou,
+            None if self.left_open.is_some_and(|at| self.nothing_came(at)) => Phase::NeedsYou,
             None => Phase::Watching,
         }
     }
@@ -392,16 +397,23 @@ impl Autonomy {
         self.time - moment.max(self.woke.unwrap_or(0))
     }
 
+    /// What was sent at that moment has started no work.
+    fn nothing_came(&self, sent: i64) -> bool {
+        self.since(sent) >= NO_REACTION
+    }
+
     fn follow_person(&mut self, seen: &Seen) {
         if seen.drafting || seen.sent {
             self.typed = Some(self.time);
         }
         self.held &= seen.drafting;
         if seen.sent {
-            let worked = self.worked.is_some() || self.finished;
-            let after_work = worked && !self.unanswered || self.sent_after_work.is_some();
+            let worked = self.worked.is_some() || self.finished || self.sent_after_work.is_some();
+            let open =
+                worked && self.unanswered || self.asked.is_some() || self.left_open.is_some();
             self.start_turn();
-            self.sent_after_work = after_work.then_some(self.time);
+            self.sent_after_work = (worked && !open).then_some(self.time);
+            self.left_open = open.then_some(self.time);
             self.asked = None;
             self.forget_limits();
         }
@@ -428,12 +440,12 @@ impl Autonomy {
                 self.progress |= self.time - began >= REAL_WORK;
             }
             self.sent_after_work = None;
+            self.left_open = None;
             self.asked = None;
             self.wait = None;
             self.held = false;
         }
-        let nothing_came = |at| self.since(at) >= NO_REACTION;
-        if self.sent_after_work.is_some_and(nothing_came) {
+        if self.sent_after_work.is_some_and(|at| self.nothing_came(at)) {
             self.sent_after_work = None;
             self.worked = Some(self.time);
         }
@@ -626,6 +638,7 @@ impl Autonomy {
         self.worked = None;
         self.finished = false;
         self.sent_after_work = None;
+        self.left_open = None;
         self.progress = false;
     }
 
@@ -635,6 +648,7 @@ impl Autonomy {
         self.worked = None;
         self.finished = false;
         self.sent_after_work = None;
+        self.left_open = None;
         // The message may stay on the screen, above what comes next.
         self.answered = Some(limit.place.clone());
         self.phase = Phase::Stopped { reason };
@@ -2209,6 +2223,65 @@ mod tests {
         terminal.pass(60);
         terminal.command();
         terminal.pass(DAY);
+    }
+
+    #[test]
+    fn a_command_leaves_an_open_question_to_the_person() {
+        for (said, on_before) in [
+            ("● Done. Want me to add tests as well?\n", true),
+            ("● Done. Want me to add tests as well?\n", false),
+            ("  ⎿  Interrupted · What should Claude do instead?\n", true),
+        ] {
+            let plan = if on_before {
+                repeating(2)
+            } else {
+                Plan::default()
+            };
+            let mut terminal = Terminal::new(plan);
+            terminal.person("fix the login", 60);
+            terminal.print(said);
+            terminal.pass(60);
+            terminal.command();
+            terminal.autonomy.set_plan(repeating(2));
+            terminal.pass(HOUR);
+            assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou, "{said}");
+            // Once it works again, everything goes on.
+            terminal.person("yes", 60);
+            terminal.answer();
+            assert_eq!(terminal.next_act().1, say("Check it again."), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_command_after_a_prompt_that_started_nothing_leaves_it_open() {
+        let mut terminal = Terminal::new(repeating(2));
+        terminal.person("fix the login", 60);
+        terminal.answer();
+        assert_eq!(terminal.next_act().1, say("Check it again."));
+        terminal.print("❯ Check it again.\n  ⎿  Please run /login\n");
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+        terminal.command();
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+    }
+
+    /// The person stopped it so soon that no look saw it work.
+    #[test]
+    fn a_command_after_a_stop_does_not_bring_the_repeat_back() {
+        let mut terminal = Terminal::new(repeating(2));
+        terminal.person("fix the login", 60);
+        terminal.answer();
+        terminal.drafting = true;
+        terminal.pass(5);
+        terminal.drafting = false;
+        terminal.sent = true;
+        terminal.print("❯ and the logout\n  ⎿  Interrupted · What should Claude do instead?\n");
+        terminal.pass(60);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+        terminal.command();
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
     }
 
     #[test]

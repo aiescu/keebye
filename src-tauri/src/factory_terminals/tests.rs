@@ -1547,3 +1547,17 @@ fn work_is_seen_while_the_person_types_the_next_text() {
     let sent = desk.night(&id, MIDNIGHT + 60);
     assert_eq!(sent.first().map(String::as_str), Some("again"));
 }
+
+/// Two rows are deleted again below the agent's question.
+#[test]
+fn a_text_deleted_below_a_question_leaves_it_open() {
+    let desk = Desk::new();
+    let code = suggesting("").replace("● Done.", "● Which database should I use?");
+    let id = desk.open_at_work(&code, repeating("again"));
+    assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+    desk.key(&id, "SQL");
+    desk.key(&id, "\n");
+    desk.key(&id, &"\x7f".repeat(6));
+    assert_eq!(desk.night(&id, MIDNIGHT + 60), Vec::<String>::new());
+    assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+}
