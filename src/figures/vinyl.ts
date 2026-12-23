@@ -1,5 +1,9 @@
 // What all figures are made of: smooth vinyl with soft light from the upper
 // left, and the last warm light of the evening low on the right.
+//
+// No filter anywhere. WebKit needs about 12 ms for every blur, and five figures
+// would ask for hundreds. What looks soft is a stack of wide, faint strokes
+// along the edge of a part, inside its own outline.
 
 /** Light, own colour, shadow. */
 type Tone = readonly [string, string, string];
@@ -9,8 +13,9 @@ const TONES = {
   sand: ["#fff2df", "#eecba4", "#a06a54"],
   shell: ["#e3b593", "#b98262", "#6a4136"],
   moon: ["#ffffff", "#d9e4f6", "#7a92c0"],
+  mist: ["#f2f7ff", "#b4cbf2", "#5f7dbb"],
   dark: ["#5b72a8", "#26365f", "#0b1330"],
-  top: ["#61789f", "#3a4e80", "#1c2a54"],
+  top: ["#7088b8", "#465b92", "#22326a"],
   glass: ["#8fa3cf", "#42548a", "#16214a"],
 } satisfies Record<string, Tone>;
 /** The colours of the small light. Without one it is dark glass. */
@@ -20,6 +25,7 @@ const LIGHTS = {
   working: ["#f0f8ff", "#86c5ff", "#2f70d8"],
   waiting: ["#efe2d0", "#b79c83", "#6b5852"],
 } satisfies Record<string, Tone>;
+type State = keyof typeof LIGHTS;
 const WARM = "#ffb98c";
 
 export interface Look {
@@ -33,10 +39,16 @@ export interface Look {
 export interface Vinyl {
   /** A solid part from its outline. */
   part(outline: string, tone: keyof typeof TONES, look?: Look): string;
-  /** The small light of the figure, in this outline. With a circle for its shine. */
-  lamp(outline: string, shine: [x: number, y: number, r: number]): string;
+  /** The small light of the figure, in this outline. A mark can be lit in some states only. */
+  lamp(outline: string, states?: State[]): string;
+  /** What the light throws around itself when the figure needs you. It lies behind everything else. */
+  shine(x: number, y: number, r: number): string;
+  /** The side of the round base. */
+  side(outline: string): string;
   /** The same as a flat shape, for the small drawings. */
   flat(outline: string, tone: keyof typeof TONES): string;
+  /** The shadow of the base on the shelf. */
+  ground(x: number, y: number, rx: number, ry: number): string;
   /** A soft dark spot where something stands. */
   spot(x: number, y: number, rx: number, ry: number, strength?: number): string;
   /** A bright spot on the vinyl. */
@@ -57,35 +69,49 @@ export const eye = (x: number, y: number, r: number): string =>
   `<g class="fig-open"><circle cx="${x}" cy="${y}" r="${r}" fill="#0a1330"/><circle cx="${x - r * .32}" cy="${y - r * .4}" r="${r * .34}" fill="#fff"/></g>` +
   `<path class="fig-shut" d="M${x - r * 1.15} ${y - r * .1}q${r * 1.15} ${r * 1.3} ${r * 2.3} 0" fill="none" stroke="#0a1330" stroke-width="${r * .5}" stroke-linecap="round"/>`;
 
+/**
+ * An edge that fades inward: strokes from narrow to `wide`, one for about every
+ * `step`, that together reach `strength`. Thin parts need only a few.
+ */
+function fade(outline: string, color: string, wide: number, step: number, strength: number): string {
+  const count = Math.max(1, Math.round(wide / step)), each = 1 - (1 - strength) ** (1 / count);
+  return Array.from({ length: count }, (_, i) => `<path d="${outline}" stroke="${color}" stroke-width="${+(wide * (i + 1) / count).toFixed(2)}" stroke-opacity="${each.toFixed(3)}"/>`).join("");
+}
+
 let drawings = 0;
 
 /** The SVG of one figure. Every drawing brings its own colours, under names no other drawing has. */
 export function draw(size: number, paint: (vinyl: Vinyl) => string): string {
-  const own = `fig${++drawings}`, tones = new Map<string, Tone>();
-  let parts = 0, soft = false;
-  const tone = (name: string, value: Tone) => { tones.set(name, value); return `url(#${own}-${name})`; };
-  const blur = (name: "near" | "mid" | "far") => { soft = true; return `filter="url(#${own}-${name})"`; };
-  const lit = (outline: string, shine?: [number, number, number]) => Object.entries(LIGHTS).map(([state, colors]) =>
-    `<g class="fig-on" data-on="${state}">${shine && state === "needs_you" ? `<circle cx="${shine[0]}" cy="${shine[1]}" r="${shine[2]}" fill="url(#${own}-halo)"/>` : ""}<path d="${outline}" fill="${tone(state, colors)}"/></g>`).join("");
+  const own = `fig${++drawings}`, defs = new Map<string, string>();
+  let parts = 0;
+  /** Use a gradient, and write it down the first time. */
+  const ink = (name: string, kind: "linear" | "radial", place: string, stops: [number, string, number?][]) => {
+    defs.set(name, `<${kind}Gradient id="${own}-${name}" ${place}>${stops.map(([at, color, opacity]) => `<stop offset="${at}" stop-color="${color}"${opacity === undefined ? "" : ` stop-opacity="${opacity}"`}/>`).join("")}</${kind}Gradient>`);
+    return `url(#${own}-${name})`;
+  };
+  const tone = (name: string, [bright, color, dark]: Tone) => ink(name, "radial", `cx=".32" cy=".2" r="1"`, [[0, bright], [.4, color], [.95, dark]]);
+  const across = (name: string, stops: [number, string, number][]) => ink(name, "linear", `x1=".12" y1=".04" x2=".88" y2=".96"`, stops);
+  const soft = (name: string, color: string) => ink(name, "radial", "", [[0, color, 1], [.4, color, .8], [.72, color, .28], [1, color, 0]]);
+  const on = (state: State, inside: string) => `<g class="fig-on" data-on="${state}">${inside}</g>`;
 
   const vinyl: Vinyl = {
-    part(outline, name, { deep = 1, shade = .85, light = .75, warm = .65 } = {}) {
+    part(outline, name, { deep = 1, shade = 1, light = 1, warm = 1 } = {}) {
       const [bright, , dark] = TONES[name], clip = `${own}-c${++parts}`;
-      // Everything around the part, moved a little and softened, is its shading.
-      const around = (color: string, opacity: number, softness: "near" | "mid" | "far", x: number, y: number) =>
-        `<path d="M-99-99h330v330h-330z${outline}" fill="${color}" fill-rule="evenodd" opacity="${opacity}" ${blur(softness)} transform="translate(${x * deep} ${y * deep})"/>`;
-      return `<clipPath id="${clip}"><path d="${outline}"/></clipPath><path class="fig-line" d="${outline}" fill="${tone(name, TONES[name])}"/><g class="fig-soft" clip-path="url(#${clip})">` +
-        around(dark, shade, "far", -6, -7) + around(bright, light, "mid", 3.2, 3.8) + around(WARM, warm, "near", -1.5, -1) + "</g>";
+      return `<clipPath id="${clip}"><path d="${outline}"/></clipPath><path class="fig-line" d="${outline}" fill="${tone(name, TONES[name])}"/><g class="fig-soft" fill="none" clip-path="url(#${clip})">` +
+        fade(outline, across(name + "-shade", [[.3, dark, 0], [.62, dark, .55], [1, dark, 1]]), 19 * deep, 3.2, .58 * shade) +
+        fade(outline, across(name + "-light", [[0, bright, 1], [.45, bright, .3], [.6, bright, 0]]), 9 * deep, 2.4, .55 * light) +
+        fade(outline, ink("warm", "linear", `x1=".1" y1=".3" x2=".95" y2=".78"`, [[.6, WARM, 0], [1, WARM, 1]]), 5.5 * deep, 1.8, .62 * warm) + "</g>";
     },
-    lamp: (outline, shine) => `<path class="fig-line" d="${outline}" fill="${tone("glass", TONES.glass)}"/>${lit(outline, shine)}`,
+    lamp: (outline, states = Object.keys(LIGHTS) as State[]) => `<path class="fig-line" d="${outline}" fill="${tone("glass", TONES.glass)}"/>` +
+      states.map(state => on(state, `<path d="${outline}" fill="${tone(state, LIGHTS[state])}"/>`)).join(""),
+    shine: (x, y, r) => on("needs_you", `<circle class="fig-soft" cx="${x}" cy="${y}" r="${r}" fill="${ink("halo", "radial", "", [[.25, "#ffc266", .5], [1, "#ffc266", 0]])}"/>`),
+    side: outline => `<path class="fig-line" d="${outline}" fill="${ink("side", "linear", "", [[0, "#1b284d"], [.26, "#4a609a"], [.6, "#1a264b"], [.88, "#151f40"], [1, "#6a5566"]])}"/>`,
     flat: (outline, name) => `<path class="fig-line" d="${outline}" fill="${tone(name, TONES[name])}"/>`,
-    spot: (x, y, rx, ry, strength = .55) => `<ellipse class="fig-soft" cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="#050b1f" opacity="${strength}" ${blur("near")}/>`,
-    gloss: (x, y, rx, ry, turn, strength = .7) => `<ellipse class="fig-soft" cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" transform="rotate(${turn} ${x} ${y})" fill="#fff" opacity="${strength}" ${blur("near")}/>`,
+    ground: (x, y, rx, ry) => `<ellipse class="fig-soft" cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="${ink("ground", "radial", "", [[.3, "#050a18", .5], [.7, "#050a18", .16], [1, "#050a18", 0]])}"/>`,
+    spot: (x, y, rx, ry, strength = .6) => `<ellipse class="fig-soft" cx="${x}" cy="${y}" rx="${+(rx * 1.15).toFixed(1)}" ry="${+(ry * 1.35).toFixed(1)}" fill="${soft("dusk", "#050b1f")}" opacity="${strength}"/>`,
+    gloss: (x, y, rx, ry, turn, strength = .7) => `<ellipse class="fig-soft" cx="${x}" cy="${y}" rx="${+(rx * 1.3).toFixed(1)}" ry="${+(ry * 1.4).toFixed(1)}" transform="rotate(${turn} ${x} ${y})" fill="${soft("gloss", "#fff")}" opacity="${strength}"/>`,
   };
 
   const body = paint(vinyl);
-  const colors = [...tones].map(([name, [light, own_, dark]]) => `<radialGradient id="${own}-${name}" cx=".32" cy=".2" r="1"><stop stop-color="${light}"/><stop offset=".45" stop-color="${own_}"/><stop offset="1" stop-color="${dark}"/></radialGradient>`).join("");
-  const halo = `<radialGradient id="${own}-halo"><stop offset=".25" stop-color="#ffc266" stop-opacity=".5"/><stop offset="1" stop-color="#ffc266" stop-opacity="0"/></radialGradient>`;
-  const blurs = soft ? [["near", 1], ["mid", 3], ["far", 6]].map(([name, by]) => `<filter id="${own}-${name}" filterUnits="userSpaceOnUse" x="-20" y="-20" width="172" height="172"><feGaussianBlur stdDeviation="${by}"/></filter>`).join("") : "";
-  return `<svg viewBox="0 0 ${size} ${size}" aria-hidden="true" focusable="false"><defs>${colors}${halo}${blurs}</defs>${body}</svg>`;
+  return `<svg viewBox="0 0 ${size} ${size}" aria-hidden="true" focusable="false"><defs>${[...defs.values()].join("")}</defs>${body}</svg>`;
 }
