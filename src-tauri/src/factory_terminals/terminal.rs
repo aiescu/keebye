@@ -93,7 +93,6 @@ pub(super) struct About {
     pub agent: Agent,
     pub access: Access,
     pub crew: Option<CrewId>,
-    pub name: Option<String>,
     pub project: String,
     pub project_name: String,
 }
@@ -114,6 +113,8 @@ struct State {
     pty: Option<Arc<Pty>>,
     /// The last output event before the latest start.
     seq_before: u64,
+    /// What the person who started it calls this member of the crew.
+    name: Option<String>,
     /// The instructions that the program reads.
     paper: Option<Paper>,
     /// Counts the starts, so that late news of an earlier program is ignored.
@@ -207,6 +208,7 @@ impl State {
         Self {
             pty: None,
             seq_before: 0,
+            name: None,
             paper: None,
             run: 0,
             running: false,
@@ -925,7 +927,6 @@ impl Live {
     /// yet.
     pub fn again(
         run: Record,
-        name: Option<String>,
         prepare: Prepare,
         page: Arc<dyn Page>,
         accounts: Arc<dyn Accounts>,
@@ -936,7 +937,6 @@ impl Live {
             agent: run.agent,
             access: run.access,
             crew: run.crew,
-            name,
             project: run.project,
             project_name: run.project_name,
         };
@@ -980,6 +980,7 @@ impl Live {
                 return Err(STILL_RUNNING.into());
             }
             let old = state.begin(self.about.agent, size, ready.paste, owner.clone());
+            state.name = ready.name;
             state.paper = ready.paper;
             state.kept.begin(ready.conversation);
             // "Continue" is nothing another agent could go on with.
@@ -1180,7 +1181,7 @@ impl Live {
             id: self.id.clone(),
             agent: self.about.agent,
             crew: self.about.crew,
-            name: self.about.name.clone(),
+            name: state.name.clone(),
             title: state.title.clone(),
             project: self.about.project.clone(),
             project_name: self.about.project_name.clone(),
@@ -1426,7 +1427,7 @@ impl Live {
         let report = Report {
             id: self.id.clone(),
             kind: RunKind::Terminal,
-            name: about
+            name: state
                 .name
                 .clone()
                 .unwrap_or_else(|| name(about.agent).into()),

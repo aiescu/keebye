@@ -332,7 +332,6 @@ impl Terminals {
     fn go_on(
         &self,
         run: Record,
-        name: Option<String>,
         same: bool,
         prepare: Prepare,
         size: portable_pty::PtySize,
@@ -357,7 +356,7 @@ impl Terminals {
             .flatten()
             .map(|limits| Work::resume(limits, Moment::now().unix, used, sent));
         let (page, accounts) = (self.page.clone(), self.accounts.clone());
-        let live = Live::again(run, name, prepare, page, accounts, self.clock.clone());
+        let live = Live::again(run, prepare, page, accounts, self.clock.clone());
         let live = Arc::new(live);
         live.start(size, prompt, owner.clone())?;
         live.set_plan(plan, Some(&owner));
@@ -703,14 +702,13 @@ pub async fn terminals_open(
             agent: request.agent,
             access,
             place: place(scope, request.agent, &request.project)?,
-            instructions: request.crew.map(|id| factory_runs::text(&app, id)),
+            crew: member(&app, request.crew),
             resume: Mutex::default(),
         };
         let about = About {
             agent: request.agent,
             access,
             crew: request.crew,
-            name: request.crew.map(|id| factory_runs::name(&app, id)),
             project: launch.place.dir().to_string_lossy().into_owned(),
             project_name: launch.place.name(),
         };
@@ -730,6 +728,11 @@ pub async fn terminals_open(
         Ok(live.view(Some(&owner)))
     })
     .await
+}
+
+fn member(app: &AppHandle, id: Option<CrewId>) -> Option<launch::FindMember> {
+    let app = app.clone();
+    id.map(|id| Box::new(move || factory_runs::own_member(&app, id)) as launch::FindMember)
 }
 
 /// Opens a run of an earlier Keebye again, the way [`Record::next`] says.
@@ -755,12 +758,11 @@ pub(crate) async fn go_on(
             agent: run.agent,
             access: run.access,
             place: Place::Project(picker::reopen(Path::new(&run.project))?),
-            instructions: run.crew.map(|id| factory_runs::text(&app, id)),
+            crew: member(&app, run.crew),
             resume: Mutex::new(conversation),
         };
-        let name = run.crew.map(|id| factory_runs::name(&app, id));
         let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));
-        terminals.go_on(run, name, same, prepare, pty::size(cols, rows), owner)
+        terminals.go_on(run, same, prepare, pty::size(cols, rows), owner)
     })
     .await
 }

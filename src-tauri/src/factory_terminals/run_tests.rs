@@ -195,7 +195,7 @@ impl Desk {
 
     fn go_on(&self, run: Record, same: bool, prepare: Prepare) -> Result<Terminal, String> {
         let size = pty::size(80, 24);
-        self.terminals.go_on(run, None, same, prepare, size, ana())
+        self.terminals.go_on(run, same, prepare, size, ana())
     }
 }
 

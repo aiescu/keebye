@@ -10,7 +10,7 @@ use portable_pty::CommandBuilder;
 
 use super::keys;
 use super::Access;
-use crate::factory_runs::instructions::Paper;
+use crate::factory_runs::{instructions::Paper, OwnMember};
 use crate::local_agents::{self, command::INHERITED_GIT, picker::Folder};
 
 /// A longer first prompt is pasted. Windows allows 32,767 characters for a
@@ -78,13 +78,16 @@ impl Place {
     }
 }
 
+/// Looks a crew member up.
+pub(super) type FindMember = Box<dyn Fn() -> OwnMember + Send + Sync>;
+
 /// Everything needed to start a terminal, and to start it again.
 pub(super) struct Launch {
     pub agent: Agent,
     pub access: Access,
     pub place: Place,
-    /// What the agent is told besides its own instructions.
-    pub instructions: Option<String>,
+    /// Asked at every start: the notes may be others by then, or the person.
+    pub crew: Option<FindMember>,
     /// The conversation to open again. Only the first start takes it: whoever
     /// starts the agent anew wants a new one.
     pub resume: Mutex<Option<String>>,
@@ -93,6 +96,8 @@ pub(super) struct Launch {
 /// A command, and what else belongs to its start.
 pub(super) struct Ready {
     pub command: CommandBuilder,
+    /// What the person calls this member of the crew.
+    pub name: Option<String>,
     /// The prompt it did not take as an argument.
     pub paste: Option<String>,
     /// Has to stay where it is until the program has ended.
@@ -106,16 +111,20 @@ impl Launch {
     pub fn prepare(&self, prompt: Option<&str>) -> Result<Ready, String> {
         self.place.check()?;
         let prompt = prompt.map(keys::prompt).filter(|text| !text.is_empty());
+        let member = self.crew.as_ref().map(|member| member());
+        let told = member.as_ref().map(|member| member.text.as_str());
         let mut ready = match self.agent {
             Agent::Shell => Ready {
                 command: shell()?,
+                name: None,
                 paste: prompt,
                 paper: None,
                 conversation: None,
             },
-            Agent::Claude => agent(local_agents::Agent::Claude, self, prompt)?,
-            Agent::Codex => agent(local_agents::Agent::Codex, self, prompt)?,
+            Agent::Claude => agent(local_agents::Agent::Claude, self, told, prompt)?,
+            Agent::Codex => agent(local_agents::Agent::Codex, self, told, prompt)?,
         };
+        ready.name = member.map(|member| member.name);
         surroundings(&mut ready.command);
         ready.command.cwd(self.place.dir());
         Ok(ready)
@@ -130,6 +139,7 @@ impl Launch {
 fn agent(
     agent: local_agents::Agent,
     launch: &Launch,
+    instructions: Option<&str>,
     prompt: Option<String>,
 ) -> Result<Ready, String> {
     let found = local_agents::program(agent).ok_or_else(|| {
@@ -143,7 +153,6 @@ fn agent(
         Some(id) => Conversation::Known(id),
         None => Conversation::New,
     };
-    let instructions = launch.instructions.as_deref();
     let options =
         options(agent, launch.access, conversation, instructions).map_err(|_| NO_PAPER)?;
     let mut command = CommandBuilder::new(&found.program);
@@ -179,6 +188,7 @@ pub(super) fn with_prompt(mut command: CommandBuilder, prompt: Option<String>) -
     };
     Ready {
         command,
+        name: None,
         paste,
         paper: None,
         conversation: None,
@@ -395,7 +405,7 @@ mod tests {
             agent: Agent::Claude,
             access: Access::Ask,
             place: Place::home().unwrap(),
-            instructions: None,
+            crew: None,
             resume: Mutex::new(Some(ID.into())),
         };
         assert_eq!(launch.take_resume().as_deref(), Some(ID));
@@ -483,7 +493,7 @@ mod tests {
             agent: Agent::Shell,
             access: Access::Ask,
             place: Place::home().unwrap(),
-            instructions: None,
+            crew: None,
             resume: Mutex::default(),
         };
         let ready = launch.prepare(Some("ls\x1b[201~\n")).unwrap();
@@ -494,12 +504,33 @@ mod tests {
     }
 
     #[test]
+    fn every_start_asks_for_the_member_anew() {
+        let starts = std::sync::atomic::AtomicUsize::new(0);
+        let launch = Launch {
+            agent: Agent::Shell,
+            access: Access::Ask,
+            place: Place::home().unwrap(),
+            crew: Some(Box::new(move || {
+                let start = starts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                OwnMember {
+                    name: format!("Reader {start}"),
+                    text: String::new(),
+                }
+            })),
+            resume: Mutex::default(),
+        };
+        for name in ["Reader 0", "Reader 1"] {
+            assert_eq!(launch.prepare(None).unwrap().name.as_deref(), Some(name));
+        }
+    }
+
+    #[test]
     fn a_folder_that_is_gone_is_refused() {
         let launch = Launch {
             agent: Agent::Shell,
             access: Access::Ask,
             place: Place::Home("/nowhere/at/all".into()),
-            instructions: None,
+            crew: None,
             resume: Mutex::default(),
         };
         assert!(launch.prepare(None).is_err());

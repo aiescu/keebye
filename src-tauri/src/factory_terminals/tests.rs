@@ -131,6 +131,7 @@ fn script(code: &str) -> Prepare {
         command.cwd(std::env::temp_dir());
         Ok(launch::Ready {
             command,
+            name: None,
             paste: prompt.map(keys::prompt),
             paper: None,
             conversation: Some(CONVERSATION.into()),
@@ -143,7 +144,6 @@ fn about(agent: Agent) -> About {
         agent,
         access: Access::Ask,
         crew: None,
-        name: None,
         project: "/somewhere".into(),
         project_name: "somewhere".into(),
     }
@@ -420,6 +420,7 @@ fn instructions_lie_on_the_disk_only_while_the_agent_runs() {
         command.arg(paper.path());
         Ok(launch::Ready {
             command,
+            name: None,
             paste: None,
             paper: Some(paper),
             conversation: None,
@@ -2702,12 +2703,17 @@ fn a_crew_member_stands_there_under_its_own_name() {
     let desk = Desk::new();
     let about = About {
         crew: Some(CrewId::Reader),
-        name: Some("Checks my work".into()),
         ..about(Agent::Claude)
     };
+    let prepare: Prepare = Box::new(|prompt| {
+        Ok(launch::Ready {
+            name: Some("Checks my work".into()),
+            ..script(ECHO)(prompt)?
+        })
+    });
     let size = pty::size(80, 24);
-    let opened = desk.terminals.open(about, script(ECHO), None, size, ana());
-    opened.unwrap();
+    let opened = desk.terminals.open(about, prepare, None, size, ana());
+    assert_eq!(opened.unwrap().name.as_deref(), Some("Checks my work"));
     desk.look(Duration::ZERO);
     let stood = desk.notes.stood.lock().unwrap();
     let report = serde_json::to_value(stood.last().unwrap()).unwrap();

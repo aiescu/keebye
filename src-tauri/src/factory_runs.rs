@@ -172,19 +172,21 @@ fn own(app: &AppHandle, id: CrewId) -> OwnCrew {
     own.unwrap_or_default()
 }
 
-/// What to call a crew member.
-pub(crate) fn name(app: &AppHandle, id: CrewId) -> String {
-    let own = own(app, id).name;
-    if own.is_empty() {
-        crew::member(id).name.into()
-    } else {
-        own
-    }
+/// A crew member as the person wants it.
+pub(crate) struct OwnMember {
+    pub name: String,
+    /// Everything its agent is told, with the person's notes.
+    pub text: String,
 }
 
-/// Everything a member's agent is told, with the person's notes.
-pub(crate) fn text(app: &AppHandle, id: CrewId) -> String {
-    crew::member(id).text(&own(app, id).note)
+/// The member for the account that is signed in.
+pub(crate) fn own_member(app: &AppHandle, id: CrewId) -> OwnMember {
+    let (own, member) = (own(app, id), crew::member(id));
+    let name = Some(own.name).filter(|name| !name.is_empty());
+    OwnMember {
+        name: name.unwrap_or_else(|| member.name.into()),
+        text: member.text(&own.note),
+    }
 }
 
 /// What a member's agent may do, or why this one cannot do its work.
@@ -296,7 +298,7 @@ pub async fn runs_open(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Op
     let look = move || {
         let runs = closed(runs, &crate::factory_terminals::open_ids());
         let view = |run: Record| {
-            let name = run.crew.map(|id| name(&app, id));
+            let name = run.crew.map(|id| own_member(&app, id).name);
             let here = here(&run);
             OpenRun::new(run, name, here)
         };
