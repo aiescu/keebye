@@ -583,7 +583,7 @@ test.each(["free", "pro"] as const)("Windows offers the terminal switches for Ke
   const cats = [...document.querySelectorAll<HTMLButtonElement>(".int-cat")];
   expect(cats.map(cat => cat.textContent!.trim())).toEqual(["Factory", "Terminal mode", "Agent tools", "Developer"]);
   const has = (id: string) => [...el(id).nextElementSibling!.children].map(item => item.textContent);
-  expect(has("plan-extra")).toEqual(["Coding tasks with Claude Code or Codex", "Up to nine terminals side by side", "Terminal mode and voice commands in these terminals", "Answers to your coding agents by voice", "Canary speech and translation into English", "Local AI cleanup"]);
+  expect(has("plan-extra")).toEqual(["Coding tasks with Claude Code or Codex", "Up to nine terminals side by side", "Terminal mode and voice commands in these terminals", "Answers to your coding agents by voice", "Canary speech and translation into English", "Local AI polish"]);
   expect(has("plan-base")).toContain("Parakeet speech recognition on this computer");
   el("tab-home").click();
   for (const query of ["project names", "PowerShell"]) {

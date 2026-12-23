@@ -714,7 +714,7 @@ it("downloads behind Home catch up on opening Settings and after a missed comple
   hidden.mockReturnValue(false);
   document.dispatchEvent(new Event("visibilitychange")); await settle();
   expect(el("engine-hint").textContent).toBe("Model ready.");
-  expect(el("polish-status").textContent).toBe("AI cleanup ready.");
+  expect(el("polish-status").textContent).toBe("AI polish ready.");
   expect(calls("start_model_download")).toHaveLength(0);
   expect(calls("start_llm_download")).toHaveLength(0);
 });

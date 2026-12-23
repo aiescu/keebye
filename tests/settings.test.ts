@@ -912,7 +912,7 @@ test("installed polish can retry a failed load once without a new download or re
   expect(engine).toHaveBeenCalledTimes(reads);
   engine.mockResolvedValue("ready");
   events["llm-polish-changed"](); await settle();
-  expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
+  expect(el("#polish-status").textContent).toBe("AI polish ready.");
   expect(writes).toHaveLength(1);
 });
 
@@ -960,7 +960,7 @@ test("a polish status read failure can be rechecked without downloading", async 
   expect(button.textContent).toBe("Check again");
   button.click(); await settle();
   expect(start).not.toHaveBeenCalled();
-  expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
+  expect(el("#polish-status").textContent).toBe("AI polish ready.");
 });
 
 test("starting a polish retry keeps keyboard focus on a visible control", async () => {
@@ -985,7 +985,7 @@ test("unrelated autosaves leave a ready polish model alone", async () => {
   change("#history-enabled", false); await settle();
   expect(engine).toHaveBeenCalledTimes(1);
   expect(model).toHaveBeenCalledTimes(1);
-  expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
+  expect(el("#polish-status").textContent).toBe("AI polish ready.");
 });
 
 test("a stale readiness answer cannot override a newer failure or standard cleanup selection", async () => {

@@ -442,7 +442,7 @@ async function renderPolishModelState(failure?: string): Promise<void> {
     if (model.status !== "ready") return showPolishStatus("Could not check AI polish.", "check");
     const engine = await invoke<string>("llm_polish_status");
     if (generation !== polishGeneration) return;
-    if (engine === "ready") showPolishStatus("AI cleanup ready.");
+    if (engine === "ready") showPolishStatus("AI polish ready.");
     else if (engine === "loading") showPolishStatus("Loading AI polish… You can keep dictating with standard cleanup.");
     else if (engine === "failed") showPolishStatus(failure ?? "AI polish couldn’t load. Dictation uses standard cleanup.", "load");
     else if (engine === "unsupported") showPolishStatus(POLISH_UNSUPPORTED);
