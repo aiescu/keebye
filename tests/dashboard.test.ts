@@ -40,28 +40,27 @@ test('Home opens first, its Factory hint navigates and keyboard Home returns the
   expect(document.activeElement?.id).toBe('tab-home');expect(el('context-title').textContent).toBe('Home');
   expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
 });
-test('Factory and the sidebar open the terminals window, and a failure is said', async () => {
+test('the sidebar opens the terminals window, and a failure is said', async () => {
   await boot();
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-open-terminals]')) button.click();
   await settle();
-  expect(ipc.invoke.mock.calls.filter(([command]) => command === 'open_terminals')).toHaveLength(2);
-  expect(el('panel-factory').firstElementChild!.textContent).toContain('Open terminals');
+  expect(ipc.invoke.mock.calls.filter(([command]) => command === 'open_terminals')).toHaveLength(1);
   ipc.invoke.mockRejectedValue('no window');
   el('open-terminals').click();
   await settle();
   expect(report).toHaveBeenCalledWith('Could not open the terminals. Try again.');
 });
-test('the terminals buttons say how many are open and what they wait for', async () => {
+test('the terminals entry says how many are open and what they wait for', async () => {
   const answer = ipc.invoke.getMockImplementation()!;
   ipc.invoke.mockImplementation(async (cmd, args) => cmd === 'terminals_overview' ? { open: 1, needsYou: 0, waiting: 0 } : answer(cmd, args));
   await boot();
   const says = () => [...document.querySelectorAll<HTMLElement>('[data-open-terminals]')].map(button => button.dataset.hover);
-  expect(says()).toEqual(Array(2).fill('1 terminal is open.'));
+  expect(says()).toEqual(['1 terminal is open.']);
   const tell = (payload: unknown) => (events['terminals-overview'] as (event: unknown) => void)({ payload });
   tell({ open: 4, needsYou: 1, waiting: 2 });
-  expect(says()).toEqual(Array(2).fill('4 terminals are open, 1 needs you, 2 wait for a usage limit.'));
+  expect(says()).toEqual(['4 terminals are open, 1 needs you, 2 wait for a usage limit.']);
   tell({ open: 0, needsYou: 0, waiting: 0 });
-  expect(says()).toEqual(Array(2).fill('Opens the window for your terminals'));
+  expect(says()).toEqual(['Opens the window for your terminals']);
 });
 test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
   await boot();el('sidebar-toggle').click();
