@@ -35,7 +35,7 @@ import type { CustomHotkey, Settings } from "./settings-types";
 import { checkPermissions } from "./permissions";
 import { uiError } from "./ui-error";
 import { loudness } from "./dictation-words";
-import { appName } from "./app-name";
+import { TROUBLE, troubleText, watchLanding, type Trouble } from "./landing";
 
 // A saved step number outlives a version, so the steps keep their places.
 const STEPS = ["languages", "microphone", "typing", "shortcut", "setup", "download", "try", "done"] as const;
@@ -1189,12 +1189,10 @@ function wireTry(): void {
       practiceStatus("Press Tab again to leave before the text arrives.");
     }
   });
-  for (const name of ["session-error", "inject-refused", "inject-fallback"]) {
-    void listen<{ message?: string; reason?: string; rest?: boolean } | null>(name, ({ payload }) => {
+  for (const name of TROUBLE) {
+    void listen<Trouble>(name, ({ payload }) => {
       if (STEPS[step] !== "try" || field.disabled) return;
-      trouble = name === "inject-fallback"
-        ? `${payload?.rest ? "The rest of your words is" : "Your words are"} on the clipboard. Press ${isWindows() ? "Ctrl+V" : "⌘V"} to paste ${payload?.rest ? "it" : "them"} here.`
-        : payload?.message || payload?.reason || "Your words did not arrive. Try once more.";
+      trouble = troubleText(name, payload, "to paste % here");
       $("try-mic").hidden = !/microphone/i.test(trouble);
       if (!phase) tell();
     }).catch(() => { /* The pill shows the message too. */ });
@@ -2286,44 +2284,14 @@ function renderLanding(trouble = ""): void {
     : landed === "another app" ? "Your words arrived." : `Your words arrived in ${landed}.`);
 }
 
-/** Watch for a dictation that ends in another app. The app reports each step
- * of it to every window, with History on or off. */
-function wireLanding(): void {
-  let watching = false, inserting = false, trouble = "", app: Promise<string | null> = Promise.resolve(null);
-  void listen<{ state: string; destination?: string }>("pill-state", ({ payload }) => {
-    const state = payload?.state;
-    if (state === "recording") {
-      watching = STEPS[step] === "done" && !document.hasFocus() && (!payload.destination || payload.destination === "english");
-      inserting = false;
-      trouble = "";
-      if (watching) app = quiet<string | null>("current_frontmost_bundle", null);
-    } else if (!watching) return;
-    else if (state === "injecting") inserting = true;
-    else if (state === "idle") {
-      watching = false;
-      if (!inserting || trouble) return;
-      void app.then(bundle => {
-        landed = (bundle && appName(bundle)) || "another app";
-        try { localStorage.setItem(FIRST_APP, landed); } catch { /* Home looks into History too. */ }
-        renderLanding();
-        void showSpeechReadiness();
-        renderNav();
-      });
-    }
-  }).catch(() => { /* Open dashboard works without it. */ });
-  for (const name of ["session-error", "inject-refused", "inject-fallback"]) {
-    void listen<{ message?: string; reason?: string; rest?: boolean } | null>(name, ({ payload }) => {
-      if (!watching) return;
-      trouble = name === "inject-fallback"
-        ? `${payload?.rest ? "The rest of your words is" : "Your words are"} on the clipboard. Press ${isWindows() ? "Ctrl+V" : "⌘V"} where you write to paste ${payload?.rest ? "it" : "them"}.`
-        : payload?.message || payload?.reason || "Your words did not arrive. Try once more.";
-      renderLanding(trouble);
-    }).catch(() => { /* The pill shows the message too. */ });
-  }
-}
-
 function wireDone(): void {
-  wireLanding();
+  watchLanding(() => STEPS[step] === "done", app => {
+    landed = app || "another app";
+    try { localStorage.setItem(FIRST_APP, landed); } catch { /* Home looks into History too. */ }
+    renderLanding();
+    void showSpeechReadiness();
+    renderNav();
+  }, (name, payload) => renderLanding(troubleText(name, payload, "where you write to paste %")));
   specs.done = {
     label: () => "Open dashboard",
     passes: () => landedReady && !landed,
