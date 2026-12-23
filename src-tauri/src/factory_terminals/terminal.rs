@@ -484,6 +484,8 @@ impl State {
         // of hours nobody counts them.
         let hours = work.is_some_and(|work| work.ends_at().is_some());
         let (used, sent) = work.map_or((0, 0), |work| work.used(Moment::now().unix));
+        // One that is on its way may arrive after this is written down.
+        let sent = sent + u32::from(work.is_some() && self.autonomy.is_prompting());
         let run = &self.kept;
         let record = Record {
             id: live.id.clone(),
@@ -645,7 +647,10 @@ impl State {
         };
         match what {
             What::Said(text) => self.settle(text, owner, Delivery::Queued.given_up(false)),
-            What::Own { .. } => self.note(Event::Uncertain, None),
+            What::Own { .. } => {
+                self.autonomy.told(Outcome::Uncertain);
+                self.note(Event::Uncertain, None);
+            }
             What::First(..) => {}
         }
     }

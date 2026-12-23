@@ -447,9 +447,10 @@ impl Autonomy {
         self.repeats
     }
 
-    /// Those, and the ones that may have arrived. They do not come again.
+    /// Those, and the ones that may have arrived or are on their way. They do
+    /// not come again.
     pub fn repeats_gone(&self) -> u32 {
-        self.repeats + self.unsure
+        self.repeats + self.unsure + u32::from(matches!(self.acting, Some(Acting::Repeat)))
     }
 
     /// The person does not want to wait for the reset any longer: the next
@@ -470,10 +471,16 @@ impl Autonomy {
         self.acting.is_some()
     }
 
+    /// Whether a prompt that counts towards the limits is on its way.
+    pub fn is_prompting(&self) -> bool {
+        matches!(self.acting, Some(Acting::Repeat | Acting::Prompt))
+    }
+
     /// What became of its last act. One that failed is never tried again by
     /// itself: the agent may have received a part of it, and a terminal that
     /// refused it once needs a look of the person.
     pub fn told(&mut self, outcome: Outcome) {
+        let counts = self.is_prompting();
         let Some(act) = self.acting.take() else {
             return;
         };
@@ -486,7 +493,6 @@ impl Autonomy {
             }
             return;
         }
-        let counts = matches!(act, Acting::Repeat | Acting::Prompt);
         if let Some(work) = self
             .work
             .as_mut()

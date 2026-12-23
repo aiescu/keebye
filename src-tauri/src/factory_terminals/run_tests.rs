@@ -699,3 +699,39 @@ fn quitting_ends_a_check_as_well() {
     assert!(!runs(&project));
     assert_eq!(desk.kept(&id).unwrap().state, State::Finished);
 }
+
+#[test]
+fn a_repeat_on_its_way_does_not_come_again_after_the_end() {
+    // Keebye quits, or the program ends, before the Return has gone in.
+    for ends in [false, true] {
+        let desk = Desk::new();
+        let id = desk.about_to_repeat();
+        desk.limit(&id, rounds(20));
+        let before = desk.kept(&id).unwrap();
+        let live = Arc::downgrade(&desk.live(&id));
+        desk.login.when_writing(1, move || {
+            let live = live.upgrade().unwrap();
+            if ends {
+                live.stop();
+                while live.running() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            } else {
+                live.keep();
+            }
+        });
+        let less = |run: Record| {
+            let times = run.plan.repeat.map(|repeat| repeat.times);
+            (times, run.sent) == (Some(4), before.sent + 1)
+        };
+        let from = MIDNIGHT + 60;
+        for later in (0..HOUR).step_by(20) {
+            desk.look_at(from + later, 600);
+            desk.settle();
+            if desk.text(&id).contains("again") {
+                break;
+            }
+        }
+        desk.until("record", &id, |desk| less(desk.kept(&id).unwrap()));
+    }
+}
