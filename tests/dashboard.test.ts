@@ -138,7 +138,7 @@ test('model and permission gates never show ready from one successful prerequisi
   el('home-status-action').click();expect(el('panel-settings').hidden).toBe(false);expect(document.activeElement?.id).toBe('stt-engine');
   ipc.invoke.mockImplementation(async cmd=>cmd==='dictation_availability'?{available:false,reason:'permissions'}:cmd==='effective_model_status'?{status:'ready'}:[]);
   events['dictation-availability']();await settle();
-  expect(el('home-status').textContent).toBe('Allow access to start dictating');el('home-status-action').click();expect(el('panel-account').hidden).toBe(false);
+  expect(el('home-status').textContent).toBe('Allow access to start dictating');el('home-status-action').click();expect(el('panel-settings').hidden).toBe(false);
   expect(document.activeElement).toBe(el('permissions-retry'));
 });
 
@@ -153,7 +153,7 @@ test('a live keyboard listener with blocked insertion points to access, not anot
   expect(el('home-instruction').hidden).toBe(true);
   expect(el('home-status-action').textContent).toBe('Review permissions');
   el('home-status-action').click();
-  expect(el('panel-account').hidden).toBe(false);
+  expect(el('panel-settings').hidden).toBe(false);
   expect(document.activeElement).toBe(el('permissions-retry'));
 });
 

@@ -273,8 +273,8 @@ async function refreshReadiness(): Promise<void> {
       signed_out: ["Open account", "account", ""],
       disabled: ["Resume dictation", "resume", ""],
       secure_input: ["Check again", "recheck", ""],
-      permissions: ["Review permissions", "account", "permissions-retry"],
-      insertion: ["Review permissions", "account", "permissions-retry"],
+      permissions: ["Review permissions", "settings", "permissions-retry"],
+      insertion: ["Review permissions", "settings", "permissions-retry"],
       shortcut: ["Choose a shortcut", "settings", "hotkey-group"],
       speech: ["Open speech settings", "settings", "stt-engine"],
     };
@@ -287,7 +287,7 @@ async function refreshReadiness(): Promise<void> {
     setHover("home-status-action", {
       ready: "Pick a different dictation key in Settings", busy: "Pick a different dictation key in Settings",
       signed_out: "Sign in on the Account page", disabled: "Switches dictation on again",
-      permissions: "See what is allowed on the Account page", insertion: "See what is allowed on the Account page",
+      permissions: "See what is allowed in Settings", insertion: "See what is allowed in Settings",
       speech: "Choose or download a speech model",
     }[reason]);
     byId("home-paste-hint").hidden = reason !== "insertion";

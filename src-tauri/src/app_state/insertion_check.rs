@@ -26,7 +26,7 @@ fn run(window: tauri::WebviewWindow, typing: bool) -> Result<(), String> {
         .reserve_settings()
         .ok_or("Wait until dictation finishes.")?;
     if crate::paste_key::insertion_access() == "blocked" {
-        return Err("macOS blocked insertion. Review Accessibility in Account.".into());
+        return Err("macOS blocked insertion. Review Accessibility in Settings.".into());
     }
     let ready = || {
         state.auth_ok.load(Ordering::Acquire)

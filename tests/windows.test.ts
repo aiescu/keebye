@@ -86,7 +86,7 @@ test('pill boot loading clears to permissions after init releases with only avai
   expect(document.querySelector('.label')?.textContent).toBe('Preparing dictation…');
   state='idle';events['dictation-availability']({payload:{available:false,reason:'permissions'}});await settle();
   expect(el('pill').dataset.state).toBe('idle');
-  expect(document.querySelector('.label')?.textContent).toBe('Allow access in Account');
+  expect(document.querySelector('.label')?.textContent).toBe('Allow access in Settings');
 });
 
 test('pill availability snapshots cannot overwrite newer pipeline events or restart recording timer', async () => {
@@ -117,7 +117,7 @@ test('pill newest availability snapshot wins over boot and overlapping refreshes
   replies[2].resolve({state:'idle'});await settle();
   replies[1].resolve({state:'loading'});replies[0].resolve({state:'loading'});await settle();
   expect(el('pill').dataset.state).toBe('idle');
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Account');
+  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
 });
 
 test('pill waits for pipeline listener registration before boot snapshots', async () => {
@@ -132,7 +132,7 @@ test('pill waits for pipeline listener registration before boot snapshots', asyn
   expect(ipc.invoke.mock.calls.some(([cmd])=>cmd==='pipeline_snapshot')).toBe(false);
   registered.resolve();await settle();
   expect(ipc.invoke).toHaveBeenCalledWith('pipeline_snapshot');
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Account');
+  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
 });
 
 test('pill failed availability snapshot retries without another event', async () => {
@@ -149,7 +149,7 @@ test('pill failed availability snapshot retries without another event', async ()
   expect(el('pill').dataset.state).toBe('loading');
   await vi.advanceTimersByTimeAsync(1000);await settle();
   expect(el('pill').dataset.state).toBe('idle');
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Account');
+  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
 });
 
 test('pill reconciliation retries stop after a bounded budget', async () => {
@@ -192,7 +192,7 @@ test.each(['dictation-availability','pill-state'])('pill recovers rejected %s re
   expect(document.querySelector('.label')?.textContent).toContain('status unavailable');
   await vi.advanceTimersByTimeAsync(1000);await settle();
   expect(registrations).toBe(2);
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Account');
+  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
   events['pill-state']({payload:'recording'});
   expect(el('pill').dataset.state).toBe('recording');
 });
@@ -224,7 +224,7 @@ test('pill newer availability cancels the failed snapshot retry timer', async ()
   events['dictation-availability']({payload:{available:false,reason:'permissions'}});await settle();
   await vi.advanceTimersByTimeAsync(10000);
   expect(queries).toBe(2);
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Account');
+  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
 });
 
 test('pill listener recovery snapshots cannot undo a newer live recording event', async () => {
@@ -262,5 +262,5 @@ test('pill boot waits for availability registration when init finishes before at
   registered.resolve();await settle();
   expect(ipc.invoke).toHaveBeenCalledWith('pipeline_snapshot');
   expect(el('pill').dataset.state).toBe('idle');
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Account');
+  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
 });

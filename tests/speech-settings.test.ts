@@ -877,7 +877,7 @@ it("reconciles an external language change and ignores an older, slower refresh"
   expect(calls("set_settings")).toHaveLength(0);
 });
 
-it("rechecks Windows microphone access on Account entry and return without asking for Accessibility", async () => {
+it("rechecks Windows microphone access on Settings entry and return without asking for Accessibility", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   let microphone = true;
   replies.permissions_status = () => ({ microphone, accessibility: false });
@@ -888,7 +888,7 @@ it("rechecks Windows microphone access on Account entry and return without askin
   expect(el("permission-mic-state").textContent).toMatch(/on use/i);
   expect(el("permission-mic").hidden).toBe(true);
   microphone = false;
-  el("tab-account").click(); await settle();
+  el("tab-settings").click(); await settle();
   const action = el("permission-mic");
   expect(el("permission-mic-state").textContent).toBe("Blocked");
   expect(el("permissions-status").textContent).toMatch(/desktop apps/i);
@@ -911,7 +911,7 @@ it("recovers if Windows cannot open microphone settings", async () => {
   replies.permissions_status = () => ({ microphone: false, accessibility: true });
   replies.request_microphone = () => { throw "Unavailable"; };
   await boot();
-  el("tab-account").click(); await settle();
+  el("tab-settings").click(); await settle();
   el("permission-mic").click(); await settle();
   expect(el("permissions-status").textContent).toMatch(/Windows Settings.*microphone/i);
   expect(el("permission-mic").hasAttribute("aria-busy")).toBe(false);

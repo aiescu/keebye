@@ -285,7 +285,7 @@ fn availability_label(reason: &str) -> &'static str {
         "disabled" => "Disabled",
         "permissions" => "Permissions required",
         "secure_input" => "Paused for secure input",
-        "insertion" => "Check typing access in Account",
+        "insertion" => "Check typing access in Settings",
         "shortcut" => "Shortcut unavailable",
         _ => "Busy",
     }
@@ -312,7 +312,7 @@ mod tests {
             Disabled => "Disabled",
             Permissions => "Permissions required",
             SecureInput => "Paused for secure input",
-            Insertion => "Check typing access in Account",
+            Insertion => "Check typing access in Settings",
             Shortcut => "Shortcut unavailable",
             Busy => "Busy",
         };

@@ -511,7 +511,7 @@ let refreshPermissions: (() => void) | undefined;
 function wirePermissions(): void {
   const status = document.getElementById("permissions-status")!;
   const retry = document.getElementById("permissions-retry")!;
-  const panel = document.getElementById("panel-account")!;
+  const panel = document.getElementById("panel-settings")!;
   const windows = isWindows();
   if (windows) {
     // Omit this row from Settings search too. Windows has no Accessibility grant.
@@ -1927,8 +1927,7 @@ async function boot(): Promise<void> {
       tasks.viewOpened(id);
       if (id === "tab-factory") factory.viewOpened();
       if (id === "tab-dictionary") refreshDictionary();
-      if (id === "tab-account") refreshPermissions?.();
-      if (id === "tab-settings") resumeModelProgress();
+      if (id === "tab-settings") { refreshPermissions?.(); resumeModelProgress(); }
     })],
     ["updates", wireUpdates],
     ["voice", wireVoice],

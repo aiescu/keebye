@@ -749,7 +749,7 @@ test("Developer gives the exact keebye mcp setup commands to copy", async () => 
 test("Settings keeps General, Speech and Factory as grouped lists", async () => {
   await boot(); el("tab-settings").click();
   const groups = [...document.querySelectorAll("#panel-settings .group-title")].map(node => node.textContent);
-  expect(groups).toEqual(["Dictation", "Speech", "Factory", "History", "Setup"]);
+  expect(groups).toEqual(["Dictation", "Permissions", "Speech", "Factory", "History", "Setup"]);
   for (const id of ["dictation-mode", "insert-mode", "stt-engine", "polish-mode", "task-agent", "history-enabled", "autostart"]) {
     expect(el(id).closest("[role='tabpanel']")?.id).toBe("panel-settings");
   }
