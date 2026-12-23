@@ -15,6 +15,7 @@ pub enum CrewId {
     Reader,
     Planner,
     Designer,
+    Writer,
 }
 
 /// What an agent may do in a terminal. None of them switches its own safety
@@ -85,6 +86,15 @@ pub const CREW: &[Member] = &[
         checked: "Contrast, keyboard, long texts and a narrow window were tried.",
         instructions: include_str!("crew/designer.md"),
     },
+    Member {
+        id: CrewId::Writer,
+        name: "Writer",
+        line: "Drafts a post, a page or a mail and names every source.",
+        agents: BOTH,
+        only_reads: false,
+        checked: "Every claim has a source or a mark for you to look at.",
+        instructions: include_str!("crew/writer.md"),
+    },
 ];
 
 pub fn member(id: CrewId) -> &'static Member {
@@ -119,7 +129,7 @@ mod tests {
             .iter()
             .map(|member| serde_json::to_value(member.id).unwrap())
             .collect();
-        assert_eq!(ids, ["lookout", "reader", "planner", "designer"]);
+        assert_eq!(ids, ["lookout", "reader", "planner", "designer", "writer"]);
     }
 
     #[test]
@@ -136,7 +146,9 @@ mod tests {
             for id in [CrewId::Lookout, CrewId::Reader, CrewId::Planner] {
                 assert_eq!(member(id).access(wanted), Access::Read);
             }
-            assert_eq!(member(CrewId::Designer).access(wanted), wanted);
+            for id in [CrewId::Designer, CrewId::Writer] {
+                assert_eq!(member(id).access(wanted), wanted);
+            }
         }
     }
 
