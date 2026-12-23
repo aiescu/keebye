@@ -18,6 +18,8 @@ use crate::run_state::{Report, RunState, Why};
 const NAMED: usize = 3;
 /// After a dictation the pill still says what became of the words.
 const AFTER_HOLD: u64 = 1_000;
+/// How long a card stays that only says that something is ready.
+const READY_MS: u64 = 8_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +56,8 @@ pub struct Around<'a> {
     pub held: bool,
     /// The terminal or task that has the keyboard.
     pub focused: Option<&'a str>,
+    /// The pointer is over the card.
+    pub pointed: bool,
 }
 
 /// Whether the person dictates or speaks, and the moment after it.
@@ -82,6 +86,9 @@ impl Hold {
 struct Open {
     id: u64,
     kind: Kind,
+    /// How long it still stays, unless something needs the person. `None` is
+    /// its whole time, from the next look on.
+    left: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -91,6 +98,9 @@ pub struct Queue {
     open: Option<Open>,
     cards: u64,
     hold: Hold,
+    looked: u64,
+    /// The time of the open card has run since then.
+    counts: bool,
 }
 
 fn kind(state: RunState) -> Option<Kind> {
@@ -127,6 +137,11 @@ impl Queue {
                 }
                 if wanted.is_some() {
                     self.news.push(report);
+                    if let Some(open) = self.open.as_mut().filter(|open| Some(open.kind) == wanted)
+                    {
+                        // It has one more to read.
+                        open.left = None;
+                    }
                 }
             }
         }
@@ -155,15 +170,38 @@ impl Queue {
         self.open = self.open.filter(|open| self.count(open.kind) > 0);
     }
 
-    /// Opens the next card, if there is one to open. Returns when to look again
-    /// although nothing has happened.
+    /// Opens the next card and closes one whose time is over. Returns when to
+    /// look again although nothing has happened.
     pub fn look(&mut self, now: u64, around: &Around) -> Option<u64> {
+        let passed = now.saturating_sub(std::mem::replace(&mut self.looked, now));
         if let Some(focused) = around.focused {
             self.tell(|news| news.id == focused);
         }
         if self.hold.look(now, around.held) {
+            if let Some(open) = &mut self.open {
+                // Nobody sees it meanwhile.
+                open.left = None;
+            }
             return (!around.held).then_some(self.hold.until);
         }
+        if let Some(open) = self
+            .open
+            .as_mut()
+            .filter(|open| open.kind != Kind::NeedsYou)
+        {
+            let left = match open.left {
+                Some(left) if self.counts => left.saturating_sub(passed),
+                Some(left) => left,
+                None => READY_MS,
+            };
+            open.left = Some(left);
+            if left == 0 {
+                let over = open.kind;
+                self.open = None;
+                self.tell(|news| kind(news.state) == Some(over));
+            }
+        }
+        self.counts = !around.pointed;
         let next = [Kind::NeedsYou, Kind::Ready]
             .into_iter()
             .find(|kind| self.count(*kind) > 0);
@@ -174,9 +212,11 @@ impl Queue {
             self.open = Some(Open {
                 id: self.cards,
                 kind,
+                left: Some(READY_MS),
             });
         }
-        None
+        let open = self.open.filter(|open| open.kind != Kind::NeedsYou)?;
+        (!around.pointed).then_some(now + open.left?)
     }
 
     /// The card to show right now.
@@ -246,6 +286,7 @@ mod tests {
         now: u64,
         held: bool,
         focused: Option<&'static str>,
+        pointed: bool,
     }
 
     impl Desk {
@@ -260,6 +301,7 @@ mod tests {
                 let around = Around {
                     held: self.held,
                     focused: self.focused,
+                    pointed: self.pointed,
                 };
                 let next = self.queue.look(self.now, &around);
                 assert!(next.is_none_or(|at| at > self.now), "it would never sleep");
@@ -391,5 +433,42 @@ mod tests {
         // They saw both, and going elsewhere does not bring them back.
         desk.focused = None;
         assert_eq!(desk.shown(), None);
+    }
+
+    #[test]
+    fn what_is_ready_leaves_by_itself_and_what_needs_the_person_stays() {
+        let mut desk = Desk::default();
+        desk.news(ready("a"));
+        assert!(desk.after(7).is_some());
+        assert_eq!(desk.after(1), None);
+        assert_eq!(desk.after(600), None);
+        desk.news(asks("a"));
+        assert!(desk.after(3_600).is_some());
+    }
+
+    #[test]
+    fn nothing_leaves_under_the_pointer() {
+        let mut desk = Desk::default();
+        desk.news(ready("a"));
+        desk.after(5);
+        desk.pointed = true;
+        assert!(desk.after(60).is_some());
+        desk.pointed = false;
+        assert!(desk.after(2).is_some());
+        assert_eq!(desk.after(1), None);
+    }
+
+    #[test]
+    fn a_card_that_was_held_or_got_another_name_has_its_whole_time() {
+        let mut desk = Desk::default();
+        desk.news(ready("a"));
+        desk.after(6);
+        desk.news(ready("b"));
+        assert_eq!(desk.after(7).unwrap().title, "2 agents are ready");
+        desk.held = true;
+        desk.after(60);
+        desk.held = false;
+        assert!(desk.after(8).is_some());
+        assert_eq!(desk.after(1), None);
     }
 }
