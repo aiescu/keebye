@@ -2382,7 +2382,7 @@ fn speech_engine(
     }
     if settings.translate_to_english && !kind.is_canary() {
         return Err(
-            "English translation needs Pro. Turn off Translate into English in Settings → Speech.",
+            "English translation needs Pro. Check your plan in Account, or turn off Translate into English in Settings → Speech.",
         );
     }
     if kind.is_canary() {
