@@ -49,9 +49,11 @@ pub struct Card {
 
 /// What goes on around the card.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Around {
+pub struct Around<'a> {
     /// Keebye records or writes, or a question by voice is open.
     pub held: bool,
+    /// The terminal or task that has the keyboard.
+    pub focused: Option<&'a str>,
 }
 
 /// Whether the person dictates or speaks, and the moment after it.
@@ -137,6 +139,12 @@ impl Queue {
         self.settle();
     }
 
+    /// Takes off the list what the person knows now.
+    fn tell(&mut self, known: impl Fn(&Report) -> bool) {
+        self.news.retain(|news| !known(news));
+        self.settle();
+    }
+
     fn count(&self, of: Kind) -> usize {
         let same = |news: &&Report| kind(news.state) == Some(of);
         self.news.iter().filter(same).count()
@@ -150,6 +158,9 @@ impl Queue {
     /// Opens the next card, if there is one to open. Returns when to look again
     /// although nothing has happened.
     pub fn look(&mut self, now: u64, around: &Around) -> Option<u64> {
+        if let Some(focused) = around.focused {
+            self.tell(|news| news.id == focused);
+        }
         if self.hold.look(now, around.held) {
             return (!around.held).then_some(self.hold.until);
         }
@@ -234,6 +245,7 @@ mod tests {
         queue: Queue,
         now: u64,
         held: bool,
+        focused: Option<&'static str>,
     }
 
     impl Desk {
@@ -245,7 +257,10 @@ mod tests {
         fn after(&mut self, seconds: u64) -> Option<Card> {
             let end = self.now + seconds * 1_000;
             loop {
-                let around = Around { held: self.held };
+                let around = Around {
+                    held: self.held,
+                    focused: self.focused,
+                };
                 let next = self.queue.look(self.now, &around);
                 assert!(next.is_none_or(|at| at > self.now), "it would never sleep");
                 match next.filter(|at| *at <= end) {
@@ -359,5 +374,22 @@ mod tests {
         assert_eq!(desk.after(60), None);
         desk.held = false;
         assert_eq!(desk.after(1).map(|again| again.id), Some(card.id));
+    }
+
+    #[test]
+    fn what_the_person_looks_at_needs_no_card() {
+        let mut desk = Desk {
+            focused: Some("a"),
+            ..Desk::default()
+        };
+        desk.news(asks("a"));
+        assert_eq!(desk.shown(), None);
+        desk.news(asks("b"));
+        assert_eq!(desk.shown(), card(Kind::NeedsYou, &["b"]));
+        desk.focused = Some("b");
+        assert_eq!(desk.shown(), None);
+        // They saw both, and going elsewhere does not bring them back.
+        desk.focused = None;
+        assert_eq!(desk.shown(), None);
     }
 }
