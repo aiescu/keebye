@@ -41,7 +41,32 @@
         </svg>
       </header>
       <main class="ob-stage" id="ob-stage" data-dir="forward">
-        <!-- 1. Permissions -->
+        <!-- 1. Languages -->
+        <section class="ob-step" data-step="languages" aria-labelledby="t-languages" hidden>
+          <h1 id="t-languages" tabindex="-1">Which languages do <em>you speak?</em></h1>
+          <p class="ob-lede">Choose every language you’ll speak.</p>
+          <p class="ob-fine" id="settings-problem" role="status" data-tone="warn" hidden></p>
+          <fieldset id="languages-controls" class="ob-controls" aria-labelledby="t-languages">
+            <div class="ob-picked" id="lang-picked" role="group" aria-label="Selected languages" aria-describedby="lang-picked-keys"></div>
+            <span class="ob-sr" id="lang-picked-keys">Use left and right arrows to move between selected languages. Enter removes one.</span>
+            <div class="ob-card ob-langs">
+              <label class="ob-search">
+                <span class="glyph g-search" aria-hidden="true"></span>
+                <input type="search" id="lang-search" placeholder="Search languages" aria-label="Search languages" aria-controls="lang-list" aria-describedby="lang-keys" autocomplete="off" spellcheck="false" />
+                <span class="ob-sr" id="lang-keys">Down arrow moves to the results. Enter adds a single match. Escape clears the search.</span>
+                <span class="ob-browse-cue" aria-hidden="true">↓ Browse</span>
+                <span class="ob-select-cue" aria-hidden="true">Arrows move · Space selects</span>
+              </label>
+              <span class="ob-sr" id="lang-list-keys">Arrow keys move through the results. Space toggles a language. Escape returns to search.</span>
+              <ul class="ob-lang-list" id="lang-list" aria-label="Languages" aria-describedby="lang-list-keys"></ul>
+              <p class="ob-empty" id="lang-empty" role="status" hidden>No language matches that search.</p>
+              <span class="ob-sr" id="lang-status" role="status"></span>
+            </div>
+            <p class="ob-fine" id="lang-hint" role="status"></p>
+          </fieldset>
+        </section>
+
+        <!-- 2. Permissions -->
         <section class="ob-step" data-step="permissions" aria-labelledby="t-permissions" hidden>
           <h1 id="t-permissions" tabindex="-1">Let Keebye <em>hear and type</em></h1>
           <p class="ob-lede"><span id="perm-intro">On-device dictation keeps your audio on this computer.</span><span id="perm-cloud" hidden> Cloud dictation sends audio online.</span></p>
@@ -63,37 +88,12 @@
               <span class="ob-pill" id="perm-ax-ok" hidden>Enabled ✓</span>
             </li>
           </ul>
-          <p class="ob-fine" id="settings-problem" role="status" data-tone="warn" hidden></p>
           <p class="ob-fine" id="perm-windows" hidden>In Windows Settings, turn on microphone access and allow desktop apps to use it.</p>
           <details class="ob-fine" id="perm-help">
             <summary>Already allowed Accessibility?</summary>
             In Privacy &amp; Security, look for Accessibility or System &amp; App Protection Override.
             Check which apps <strong id="perm-app-name">Keebye</strong> can control. If it’s missing, check + → Recently Requested or choose the app.
           </details>
-        </section>
-
-        <!-- 2. Languages -->
-        <section class="ob-step" data-step="languages" aria-labelledby="t-languages" hidden>
-          <h1 id="t-languages" tabindex="-1">Which languages do <em>you speak?</em></h1>
-          <p class="ob-lede">Choose every language you’ll speak.</p>
-          <fieldset id="languages-controls" class="ob-controls" aria-labelledby="t-languages">
-            <div class="ob-picked" id="lang-picked" role="group" aria-label="Selected languages" aria-describedby="lang-picked-keys"></div>
-            <span class="ob-sr" id="lang-picked-keys">Use left and right arrows to move between selected languages. Enter removes one.</span>
-            <div class="ob-card ob-langs">
-              <label class="ob-search">
-                <span class="glyph g-search" aria-hidden="true"></span>
-                <input type="search" id="lang-search" placeholder="Search languages" aria-label="Search languages" aria-controls="lang-list" aria-describedby="lang-keys" autocomplete="off" spellcheck="false" />
-                <span class="ob-sr" id="lang-keys">Down arrow moves to the results. Enter adds a single match. Escape clears the search.</span>
-                <span class="ob-browse-cue" aria-hidden="true">↓ Browse</span>
-                <span class="ob-select-cue" aria-hidden="true">Arrows move · Space selects</span>
-              </label>
-              <span class="ob-sr" id="lang-list-keys">Arrow keys move through the results. Space toggles a language. Escape returns to search.</span>
-              <ul class="ob-lang-list" id="lang-list" aria-label="Languages" aria-describedby="lang-list-keys"></ul>
-              <p class="ob-empty" id="lang-empty" role="status" hidden>No language matches that search.</p>
-              <span class="ob-sr" id="lang-status" role="status"></span>
-            </div>
-            <p class="ob-fine" id="lang-hint" role="status"></p>
-          </fieldset>
         </section>
 
         <!-- 3. Use cases -->

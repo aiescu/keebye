@@ -1,6 +1,6 @@
 // First-run onboarding: one focused step per screen.
 //
-//   permissions → languages → use cases → shortcut
+//   languages → permissions → use cases → shortcut
 //   → setup (machine + recommended models) → downloads → first dictation → done
 //
 // First run requires both permissions. Returning users can get back to
@@ -35,12 +35,13 @@ import type { CustomHotkey, Settings } from "./settings-types";
 import { checkPermissions } from "./permissions";
 import { uiError } from "./ui-error";
 
-const STEPS = ["permissions", "languages", "use", "shortcut", "setup", "download", "try", "done"] as const;
+const STEPS = ["languages", "permissions", "use", "shortcut", "setup", "download", "try", "done"] as const;
 type StepId = (typeof STEPS)[number];
 const STEP_NAMES: Record<StepId, string> = {
-  permissions: "Permissions", languages: "Languages", use: "Personalize", shortcut: "Shortcut",
+  languages: "Languages", permissions: "Permissions", use: "Personalize", shortcut: "Shortcut",
   setup: "Speech", download: "Downloads", try: "Practice", done: "Finish",
 };
+const PERMISSIONS = STEPS.indexOf("permissions");
 const STEP_KEY = "keebye.onboarding_step";
 const MB = 1_000_000;
 
@@ -239,7 +240,7 @@ function wireNav(): void {
   backBtn.addEventListener("click", () => { if (step > 0) go(step - 1); });
 }
 
-// --- 1. Permissions ---------------------------------------------------------
+// --- 2. Permissions ---------------------------------------------------------
 
 let micOk = false;
 let axOk = false;
@@ -258,12 +259,12 @@ let repairError = "";
 function reviewPermissions(): void {
   micOk = axOk = false;
   insertion = undefined;
-  show(0);
+  show(PERMISSIONS);
   void pollPermissions();
 }
 
 function returnLabel(target?: number): string {
-  if (target === undefined || STEPS[target] === "languages") return "Continue";
+  if (target === undefined || target === PERMISSIONS + 1) return "Continue";
   if (STEPS[target] === "try") return "Return to practice";
   return STEPS[target] === "done" ? "Finish setup" : "Resume setup";
 }
@@ -351,7 +352,7 @@ function wirePermissions(): void {
         }
         return;
       }
-      const target = permissionReturn ?? 1;
+      const target = permissionReturn ?? PERMISSIONS + 1;
       permissionReturn = undefined;
       go(target);
     },
@@ -379,7 +380,7 @@ function wirePermissions(): void {
     renderPermissions();
     try {
       // Granting Accessibility can restart Keebye. Save the resume step first.
-      if (!repairOnly) await saveStep(permissionReturn ?? 0);
+      if (!repairOnly) await saveStep(permissionReturn ?? PERMISSIONS);
       if (requestTyping) await invoke("request_accessibility", { typing: true });
       else await invoke("request_accessibility");
       axHint = `In Privacy & Security → Accessibility or System & App Protection Override, review ${permissionApp}. Use + if it’s missing.`;
@@ -448,7 +449,7 @@ function profileStep(field: "languages" | "use_cases", selected: () => string[],
   };
 }
 
-// --- 2. Languages -----------------------------------------------------------
+// --- 1. Languages -----------------------------------------------------------
 
 function wireLanguages(): void {
   const codes = current?.languages?.length ? current.languages : ["en"];
@@ -2023,13 +2024,13 @@ async function boot(): Promise<void> {
   let start = savedStep(current);
   // An interrupted check is not a grant. Preserve the exact step even if
   // Accessibility restarts the app before the user can resume.
-  if (start > 0 && !(micOk && axOk)) {
+  if (start > PERMISSIONS && !(micOk && axOk)) {
     // Re-run setup explicitly stores step zero. Only shortcut the repair
     // that follows a previously completed wizard, never a partial setup.
     repairOnly = current?.onboarding_done === true && STEPS[start] === "done";
     if (repairOnly) $("perm-intro").textContent = `Your settings are saved. Dictation needs ${isWindows() ? "microphone access" : "both permissions"}.`;
     permissionReturn = start;
-    start = 0;
+    start = PERMISSIONS;
   }
   show(start);
 }

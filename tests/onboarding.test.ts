@@ -88,6 +88,13 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+/** Where a step is saved. The numbers outlive a version, so they stay fixed. */
+const STEP = { languages: 0, permissions: 1, use: 2, shortcut: 3, setup: 4, download: 5, try: 6, done: 7 };
+async function bootAt(step: keyof typeof STEP) {
+  backend.onboarding_step = STEP[step];
+  await boot();
+}
+
 async function grantAndContinue() {
   perms = { microphone: true, accessibility: true };
   vi.advanceTimersByTime(1600); await settle();
@@ -95,29 +102,37 @@ async function grantAndContinue() {
 }
 
 describe("step navigation", () => {
-  it("starts on permissions with eight progress dots and no Back", async () => {
+  it("starts on the languages with eight progress dots and no Back", async () => {
     await boot();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("languages");
     expect(document.querySelectorAll("#ob-dots li")).toHaveLength(8);
     expect($("#ob-dots li:nth-child(1)").getAttribute("aria-current")).toBe("step");
+    expect($("#ob-back").hidden).toBe(true);
+    // No permission is needed to answer the first question.
+    expect(next().disabled).toBe(false);
+    await clickNext();
+    expect(visibleStep()).toBe("permissions");
+  });
+
+  it("explains each permission beside its button", async () => {
+    await bootAt("permissions");
     expect($("#perm-cloud").hidden).toBe(true);
     expect($("#perm-mic-btn").getAttribute("aria-describedby")).toBe("perm-mic-info");
     expect($("#perm-mic-info").textContent).toContain("before you press the key");
     expect($("#perm-ax-btn").getAttribute("aria-describedby")).toBe("perm-ax-info");
     expect($("#perm-ax-info").textContent).toMatch(/type where your cursor is/);
-    expect($("#ob-back").hidden).toBe(true);
   });
 
   it("says why setup starts again when the saved settings could not be read", async () => {
     const problem = "Keebye could not read your settings, so it is starting with new ones.";
     overrides.settings_problem = () => problem;
     await boot();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("languages");
     expect($("#settings-problem").hidden).toBe(false);
     expect($("#settings-problem").textContent).toBe(problem);
-    // It stays while permissions are checked and granted.
-    $("#perm-mic-btn").click(); await settle();
-    vi.advanceTimersByTime(1600); await settle();
+    // It is still there after a look at the next step.
+    await clickNext();
+    $("#ob-back").click(); await settle();
     expect($("#settings-problem").textContent).toBe(problem);
   });
 
@@ -133,7 +148,7 @@ describe("step navigation", () => {
   });
 
   it("keeps Continue disabled and ignores Escape until both permissions are granted", async () => {
-    await boot();
+    await bootAt("permissions");
     expect(next().disabled).toBe(true);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
     next().click(); await settle();
@@ -141,7 +156,7 @@ describe("step navigation", () => {
   });
 
   it("turns each Enable button into an Enabled pill", async () => {
-    await boot();
+    await bootAt("permissions");
     $<HTMLButtonElement>("#perm-mic-btn").click(); await settle();
     expect($("#perm-mic-btn").hidden).toBe(true);
     expect($("#perm-mic-ok").hidden).toBe(false);
@@ -149,7 +164,7 @@ describe("step navigation", () => {
   });
 
   it("moves keyboard focus to the next requested permission and then Continue", async () => {
-    await boot();
+    await bootAt("permissions");
     $("#perm-mic-btn").focus();
     $("#perm-mic-btn").click(); await settle();
     expect(document.activeElement).toBe($("#perm-ax-btn"));
@@ -160,16 +175,16 @@ describe("step navigation", () => {
   it("explains the current step, keeps illustrative words decorative and resets the scrolling stage", async () => {
     await boot();
     expect($("#ob-sky").getAttribute("aria-hidden")).toBe("true");
-    expect($("#ob-progress").textContent).toMatch(/Permissions.*1 of 8/);
+    expect($("#ob-progress").textContent).toMatch(/Languages.*1 of 8/);
     $("#ob-stage").scrollTop = 265;
-    await grantAndContinue();
-    expect($("#ob-progress").textContent).toMatch(/Languages.*2 of 8/);
+    await clickNext();
+    expect($("#ob-progress").textContent).toMatch(/Permissions.*2 of 8/);
     expect($("#ob-stage").scrollTop).toBe(0);
-    expect(document.activeElement).toBe($("#t-languages"));
+    expect(document.activeElement).toBe($("#t-permissions"));
     $("#ob-stage").scrollTop = 89;
     $("#ob-back").click();
     expect($("#ob-stage").scrollTop).toBe(0);
-    expect(document.activeElement).toBe($("#t-permissions"));
+    expect(document.activeElement).toBe($("#t-languages"));
   });
 
   it("provides an accessible scroll shortcut only for clipped content", async () => {
@@ -214,7 +229,7 @@ describe("step navigation", () => {
   it.each(["silent", "error"])("explains a %s Accessibility request and lets the user retry", async mode => {
     perms.microphone = true;
     overrides.request_accessibility = () => { if (mode === "error") throw Error("Unavailable"); };
-    await boot();
+    await bootAt("permissions");
     const button = $("#perm-ax-btn");
     button.click();
     button.click();
@@ -231,13 +246,13 @@ describe("step navigation", () => {
 
   it("goes forward and back, moving the current dot", async () => {
     await boot();
-    await grantAndContinue();
-    expect(visibleStep()).toBe("languages");
+    await clickNext();
+    expect(visibleStep()).toBe("permissions");
     expect($("#ob-dots li:nth-child(2)").getAttribute("aria-current")).toBe("step");
     expect($("#ob-dots li:nth-child(1)").dataset.state).toBe("done");
     expect($("#ob-back").hidden).toBe(false);
     $<HTMLButtonElement>("#ob-back").click(); await settle();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("languages");
   });
 
   it("slides forward on Continue and back on Back, with the title split into rising words", async () => {
@@ -246,7 +261,7 @@ describe("step navigation", () => {
     const title = $("#t-languages");
     expect(title.textContent).toBe("Which languages do you speak?");
     expect(title.querySelectorAll(".w")).toHaveLength(5);
-    await grantAndContinue();
+    await clickNext();
     expect($(".ob-stage").dataset.dir).toBe("forward");
     $<HTMLButtonElement>("#ob-back").click(); await settle();
     expect($(".ob-stage").dataset.dir).toBe("back");
@@ -254,7 +269,7 @@ describe("step navigation", () => {
 
   it("saves the step it moves to", async () => {
     await boot();
-    await grantAndContinue();
+    await clickNext();
     expect(writes.at(-1)?.onboarding_step).toBe(1);
     expect(localStorage.getItem("keebye.onboarding_step")).toBe("1");
   });
@@ -318,6 +333,7 @@ describe("resume", () => {
 });
 
 describe("permissions polling", () => {
+  beforeEach(() => { backend.onboarding_step = STEP.permissions; });
   const polls = () => calls.filter(name => name === "permissions_status").length;
 
   it("retries a failed insertion probe instead of showing an enabled badge", async () => {
@@ -389,9 +405,10 @@ describe("permissions polling", () => {
     backend.onboarding_step = 0;
     await boot();
     expect($("#ob-dots").hidden).toBe(false);
-    expect(next().disabled).toBe(true);
-    await grantAndContinue();
     expect(visibleStep()).toBe("languages");
+    await clickNext();
+    expect(visibleStep()).toBe("permissions");
+    expect(next().disabled).toBe(true);
   });
 
   it("does not mistake listener access for permission to insert text", async () => {
@@ -491,7 +508,7 @@ describe("permissions polling", () => {
   });
 
   it("checks again when the user comes back to a permission that is missing", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = STEP.use;
     await boot();
     perms = { microphone: true, accessibility: false };
     const before = polls();
@@ -521,16 +538,16 @@ describe("languages and use cases", () => {
 
   it("persists the accepted default language on a new profile with an empty native list", async () => {
     backend.languages = [];
-    await profile(1);
+    await profile(STEP.languages);
     await clickNext();
     expect(backend.languages).toEqual(["en"]);
-    expect(backend.onboarding_step).toBe(2);
+    expect(backend.onboarding_step).toBe(STEP.permissions);
     expect(writes).toHaveLength(1);
   });
 
   it("leaves a language set elsewhere intact when accepting a previously empty profile", async () => {
     backend.languages = [];
-    await profile(1);
+    await profile(STEP.languages);
     backend.languages = ["ro"];
     await clickNext();
     expect(backend.languages).toEqual(["ro"]);
@@ -538,7 +555,7 @@ describe("languages and use cases", () => {
 
   it("keeps chosen languages visible across searches and leaves translation off until configured", async () => {
     backend.languages = ["en", "ro", "zz"];
-    await profile(1);
+    await profile(STEP.languages);
     const search = $<HTMLInputElement>("#lang-search");
     search.value = "French"; search.dispatchEvent(new Event("input"));
     $('#lang-list input[value="fr"]').click();
@@ -550,14 +567,14 @@ describe("languages and use cases", () => {
     expect(backend.languages).toEqual(["ro", "fr", "zz"]);
     expect(backend.translate_to_english).toBe(false);
     expect(backend.stt_language).toBe("en");
-    expect(backend.onboarding_step).toBe(2);
+    expect(backend.onboarding_step).toBe(STEP.permissions);
     expect(writes).toHaveLength(1);
-    expect(localStorage.getItem("keebye.onboarding_step")).toBe("2");
+    expect(localStorage.getItem("keebye.onboarding_step")).toBe("1");
   });
 
   it("keeps chosen order while adding a single search result by keyboard and deduplicating locales", async () => {
     backend.languages = ["ro-RO", "en", "ro", "legacy"];
-    await profile(1);
+    await profile(STEP.languages);
     const search = $<HTMLInputElement>("#lang-search");
     const select = (query: string) => {
       search.value = query;
@@ -577,7 +594,7 @@ describe("languages and use cases", () => {
   });
 
   it("does not submit an ambiguous search or a composition, and reaches a match without a pointer", async () => {
-    await profile(1);
+    await profile(STEP.languages);
     const search = $<HTMLInputElement>("#lang-search");
     const key = (key: string, isComposing = false) => search.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing }));
     search.value = "an"; search.dispatchEvent(new Event("input")); key("Enter");
@@ -595,7 +612,7 @@ describe("languages and use cases", () => {
 
   it("gives selections and search results one tab stop each while keeping the whole grid keyboard accessible", async () => {
     backend.languages = ["en", "ro", "fr"];
-    await profile(1);
+    await profile(STEP.languages);
     const key = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     const tabStop = (group: string) => [...document.querySelectorAll<HTMLElement>(group + " :is(button,input)")].filter(el => el.tabIndex === 0);
     expect(tabStop("#lang-picked")).toEqual([$('#lang-picked button[data-code="en"]')]);
@@ -616,7 +633,7 @@ describe("languages and use cases", () => {
   });
 
   it("keeps arrow navigation inside filtered languages and returns to the search without losing the query", async () => {
-    await profile(1);
+    await profile(STEP.languages);
     const search = $<HTMLInputElement>("#lang-search");
     search.focus();
     search.value = "an"; search.dispatchEvent(new Event("input"));
@@ -638,7 +655,7 @@ describe("languages and use cases", () => {
 
   it("brings focused language chips and their full checkbox labels into the visible area", async () => {
     backend.languages = ["en", "ro", "fr", "it", "de"];
-    await profile(1);
+    await profile(STEP.languages);
     const chip = $('#lang-picked button[data-code="de"]');
     const option = $<HTMLInputElement>('#lang-list input[value="uk"]');
     const label = option.closest("label")!;
@@ -653,7 +670,7 @@ describe("languages and use cases", () => {
   });
 
   it("saves an explicit edit and the resume step together and allows retry", async () => {
-    await profile(1);
+    await profile(STEP.languages);
     $('#lang-list input[value="ro"]').click();
     let fail!: (e: Error) => void;
     overrides.set_settings = () => new Promise((_res, reject) => { fail = reject; });
@@ -667,17 +684,17 @@ describe("languages and use cases", () => {
     expect($("#ob-note").textContent).toContain("disk full");
     expect(next().disabled).toBe(false);
     expect($<HTMLButtonElement>("#ob-back").disabled).toBe(false);
-    expect(backend.onboarding_step).toBe(1);
+    expect(backend.onboarding_step).toBe(STEP.languages);
     delete overrides.set_settings;
     await clickNext();
     expect(backend.languages).toEqual(["en", "ro"]);
-    expect(backend.onboarding_step).toBe(2);
-    expect(visibleStep()).toBe("use");
+    expect(backend.onboarding_step).toBe(STEP.permissions);
+    expect(visibleStep()).toBe("permissions");
   });
 
   it("retains a custom use and unshown preferences saved elsewhere when choosing a new use", async () => {
     backend.use_cases = ["write", "other:Résumé"];
-    await profile(2);
+    await profile(STEP.use);
     expect($<HTMLInputElement>("#use-other").value).toBe("Résumé");
     $('#use-list input[value="agents"]').click();
     backend.use_cases.push("legacy-custom");
@@ -691,7 +708,7 @@ describe("languages and use cases", () => {
 
   it("shows a dictionary count on resume without replaying personal spellings", async () => {
     backend.dictionary = [["dana", "Dana Smith"]];
-    await profile(2);
+    await profile(STEP.use);
     expect($("#spell-count").textContent).toBe("1 saved");
     expect($<HTMLDetailsElement>("#spell").open).toBe(false);
     expect(document.body.textContent).not.toContain("Dana Smith");
@@ -700,15 +717,15 @@ describe("languages and use cases", () => {
 
   it("does not overwrite a newer language setting if the user left it untouched", async () => {
     backend.languages = ["ro"];
-    await profile(1);
+    await profile(STEP.languages);
     backend.languages = ["de"];
     await clickNext();
     expect(backend.languages).toEqual(["de"]);
-    expect(visibleStep()).toBe("use");
+    expect(visibleStep()).toBe("permissions");
   });
 
   it("offers an explicit way to skip a failed optional profile edit", async () => {
-    await profile(2);
+    await profile(STEP.use);
     overrides.set_settings = () => { throw "Cannot save"; };
     $('#use-list input[value="terminal"]').click();
     await clickNext();
@@ -721,7 +738,7 @@ describe("languages and use cases", () => {
   });
 
   it("lists English and Romanian first, filters by search and saves ISO codes", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = STEP.languages;
     await boot();
     const codes = [...document.querySelectorAll<HTMLInputElement>("#lang-list input")].map(input => input.value);
     expect(codes.slice(0, 2)).toEqual(["en", "ro"]);
@@ -734,11 +751,11 @@ describe("languages and use cases", () => {
     $<HTMLInputElement>('#lang-list input[value="fr"]').click();
     await clickNext();
     expect(writes.some(write => JSON.stringify(write.languages) === '["en","fr"]')).toBe(true);
-    expect(visibleStep()).toBe("use");
+    expect(visibleStep()).toBe("permissions");
   });
 
   it("matches languages by their own name", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = STEP.languages;
     await boot();
     const search = $<HTMLInputElement>("#lang-search");
     search.value = "romana"; search.dispatchEvent(new Event("input"));
@@ -747,7 +764,7 @@ describe("languages and use cases", () => {
   });
 
   it("needs at least one language", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = STEP.languages;
     await boot();
     $<HTMLInputElement>('#lang-list input[value="en"]').click(); await settle();
     expect(next().disabled).toBe(true);
@@ -1313,7 +1330,7 @@ describe("platform shortcuts and setup", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("explains the Windows microphone prompt without offering macOS permissions", async () => {
-    await windows(0);
+    await windows(STEP.permissions);
     expect($("#perm-ax").hidden).toBe(true);
     expect($("#perm-help").hidden).toBe(true);
     expect($("#perm-mic-btn").hidden).toBe(true);
@@ -1362,7 +1379,7 @@ describe("platform shortcuts and setup", () => {
 
   it("gives a manual Windows route when opening microphone settings fails", async () => {
     overrides.request_microphone = () => { throw "Unavailable"; };
-    await windows(0, false);
+    await windows(STEP.permissions, false);
     $("#perm-mic-btn").click(); await settle();
     expect($("#ob-note").textContent).toMatch(/Windows Settings.*microphone/i);
     expect($("#perm-mic-btn").hidden).toBe(false);
