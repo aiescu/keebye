@@ -761,6 +761,8 @@ test("closing the window tells once that the terminals go on", async () => {
   store.delete("keebye.terminals.told");
   await click("#window-close");
   expect($<HTMLDialogElement>("#leave-dialog").open).toBe(true);
+  // The main window goes too, so this names the way in that is always there.
+  expect($("#leave-text").textContent).toContain("Choose Terminals in the Keebye menu");
   expect(bridge.window.close).not.toHaveBeenCalled();
   await click("#leave-submit");
   expect(bridge.window.close).toHaveBeenCalledTimes(1);
@@ -991,8 +993,46 @@ test("the line in the bar names the terminal that has the keyboard, and leads to
   expect(bridge.emitted).toEqual(["open-settings"]);
 });
 
+test("the arrow leads back to the main window, and the terminals go on", async () => {
+  app.add();
+  await start();
+  const back = $("#term-back");
+  expect(back.getAttribute("aria-label")).toBe("Back to Keebye");
+  expect(back.textContent).toBe("Keebye");
+  expect($(".window-controls").nextElementSibling).toBe(back);
+  // The page still has a name for those who do not see it.
+  expect($("h1").textContent).toBe("Terminals");
+  await click(back);
+  await settle(500);
+  expect(calls("terminals_leave")).toHaveLength(1);
+  expect(calls("terminals_left")).toHaveLength(1);
+  expect(bridge.window.close).not.toHaveBeenCalled();
+  expect(app.terminals).toHaveLength(1);
+  app.refuse.terminals_leave = "no window";
+  await click(back);
+  expect($("#term-notice-text").textContent).toBe("Could not go back to Keebye. Try again.");
+});
+
+test("Cmd+[ goes back too, and Ctrl+Shift+B on Windows, where the usual keys belong to the programs", async () => {
+  await start();
+  expect($("#term-back").dataset.hover).toBe("Go back to the main window. Your terminals keep running. (⌘[)");
+  expect(await cmd("[")).toBe(true);
+  expect(calls("terminals_leave")).toHaveLength(1);
+  // Escape, for a program.
+  expect(await press("[", { ctrlKey: true })).toBe(false);
+  vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+  await start();
+  expect($("#term-back").dataset.hover).toBe("Go back to the main window. Your terminals keep running. (Ctrl+Shift+B)");
+  expect(await press("ArrowLeft", { altKey: true })).toBe(false);
+  expect(await press("b", { ctrlKey: true, code: "KeyB" })).toBe(false);
+  expect(await press("[", { ctrlKey: true })).toBe(false);
+  expect(calls("terminals_leave")).toHaveLength(1);
+  expect(await press("B", { ctrlKey: true, shiftKey: true, code: "KeyB" })).toBe(true);
+  expect(calls("terminals_leave")).toHaveLength(2);
+});
+
 test("the page opens from the dashboard while it reads its terminals", async () => {
-  app.entrance = { from: { left: 140, top: 30, width: 1000, height: 740 }, nova: false };
+  app.entrance = { from: { left: 140, top: 30, width: 1000, height: 740 }, nova: true };
   app.add();
   await start();
   await settle(300);

@@ -21,8 +21,8 @@ import { preventHeldActivation } from "./activation";
 import { afterPress, released } from "./press";
 import { wireHover } from "./hover";
 import { wireThemeChange } from "./motion";
+import { enter, leave as goBack, stay } from "./stage";
 import { wireVoiceLine } from "./voice-line";
-import { enter, stay } from "./stage";
 
 const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* Asked again next time. */ } };
@@ -516,6 +516,8 @@ function cycle(back: boolean): void {
 function shortcut(event: KeyboardEvent): (() => void) | null {
   if (event.key === "F6" && !event.ctrlKey && !event.metaKey && !event.altKey) return () => cycle(event.shiftKey);
   if (!(isWindows() ? event.ctrlKey && !event.metaKey : event.metaKey && !event.ctrlKey) || event.altKey) return null;
+  // The usual key, or the one without a use in a terminal: on Windows Alt+Left and Ctrl+[ belong to the programs.
+  if (isWindows() ? event.shiftKey && event.code === "KeyB" : !event.shiftKey && event.key === "[") return back;
   if (event.shiftKey) {
     if (event.key === "Enter") return () => { if (current) enlarge(current); };
     return ARROWS[event.key] ? () => move(ARROWS[event.key]) : null;
@@ -536,6 +538,10 @@ window.addEventListener("keydown", event => {
 }, true);
 
 // --- The window ---------------------------------------------------------------
+
+function back(): void {
+  void goBack().catch(() => notice("Could not go back to Keebye. Try again."));
+}
 
 function wireWindow(): void {
   const maximize = el("window-maximize");
@@ -579,6 +585,8 @@ el("new-open").addEventListener("keydown", preventHeldActivation);
 el("send-open").onclick = () => sender.show();
 el("term-needs").onclick = nextNeedy;
 el("term-notice-close").onclick = () => { el("term-notice").hidden = true; };
+hover(el("term-back"), `Go back to the main window. Your terminals keep running. (${isWindows() ? keys("B", true) : keys("[")})`);
+el("term-back").onclick = back;
 wireWindow();
 wireHover();
 wireThemeChange();

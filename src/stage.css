@@ -12,3 +12,12 @@ body[data-away="now"] .dashboard-shell > * { transition: none; }
 
 /* What a control says belongs to a window that stands still. */
 body:is([data-away], [data-stage]) #hover-text { visibility: hidden; }
+
+/* --- The way back, beside the window's dots ------------------------------------- */
+button.term-back { flex: none; display: flex; align-items: center; gap: 5px; min-height: 28px; margin-left: 4px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; }
+button.term-back:hover:not(:disabled) { border: 0; background: var(--hover); color: var(--ink); }
+.term-back .glyph { width: 16px; height: 16px; }
+@media (max-width: 559px) {
+  button.term-back { justify-content: center; width: 28px; padding: 0; }
+  .term-back-name { display: none; }
+}

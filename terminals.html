@@ -15,7 +15,8 @@
         <header id="term-bar" class="term-bar" data-tauri-drag-region>
           <div class="bar-side" data-tauri-drag-region>
           <div class="window-controls" role="group" aria-label="Window"><button type="button" id="window-close" class="window-dot close" aria-label="Close window" data-hover="Close this window. Your terminals keep running."><span class="glyph g-close" aria-hidden="true"></span></button><button type="button" id="window-minimize" class="window-dot minimize" aria-label="Minimize window" data-hover="Minimize this window"><span class="glyph g-remove" aria-hidden="true"></span></button><button type="button" id="window-maximize" class="window-dot maximize" aria-label="Maximize window" data-hover="Make this window fill the screen"><span class="glyph g-open-in-full" aria-hidden="true"></span></button></div>
-          <h1 data-tauri-drag-region>Terminals</h1>
+          <button type="button" id="term-back" class="term-back" aria-label="Back to Keebye" data-hover="Go back to the main window. Your terminals keep running."><span class="glyph g-arrow-back" aria-hidden="true"></span><span class="term-back-name">Keebye</span></button>
+          <h1 class="visually-hidden">Terminals</h1>
           <p id="term-summary" class="term-summary" data-tauri-drag-region></p>
           <button type="button" id="term-needs" class="term-needs" data-hover="Go to the terminal that waits for your answer" hidden></button>
           </div>
@@ -125,7 +126,7 @@
       <dialog id="leave-dialog" class="term-dialog small" aria-labelledby="leave-title" aria-describedby="leave-text">
         <form id="leave-form" method="dialog">
           <header><h2 id="leave-title">Your terminals keep running</h2></header>
-          <div class="term-dialog-body"><p id="leave-text">Closing this window ends nothing. Open it again from Factory to see them as you left them. Quitting Keebye ends them.</p></div>
+          <div class="term-dialog-body"><p id="leave-text">Closing this window ends nothing. Choose Terminals in the Keebye menu to see them as you left them. Quitting Keebye ends them.</p></div>
           <footer><div class="term-dialog-actions"><button type="button" class="quiet" data-dismiss>Stay here</button><button type="submit" class="primary" id="leave-submit">Close window</button></div></footer>
         </form>
       </dialog>

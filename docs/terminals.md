@@ -1,8 +1,8 @@
 # Run several terminals at once
 
-Factory has its own window for terminals. Open up to nine side by side, each in a project folder you pick: Claude Code, Codex or a plain shell. The agents are the ones you already installed, with your own sign-in, usage limits and charges. Opening a terminal needs Pro.
+Keebye has a view for terminals. Open up to nine side by side, each in a project folder you pick: Claude Code, Codex or a plain shell. The agents are the ones you already installed, with your own sign-in, usage limits and charges. Opening a terminal needs Pro.
 
-Open the window with **Open terminals** in **Factory**, from the sidebar or from the tray icon. Closing the window keeps the terminals running. Open it again and they are as you left them. If one is still running when you choose **Quit Keebye** in the menu, or a coding task is still open, it asks you first. On a Mac, a shell that waits for your next command does not count, even if it still has a command in the background. Quitting ends them, with every command they started in the background. Logging out and shutting down end them without a question.
+Open it with **Open terminals** in **Factory**, from the sidebar or from the tray icon. The Keebye window grows into the terminals. The arrow at the top left, or ⌘[ (Ctrl+Shift+B on Windows), takes you back to the main window. Going back or closing the window keeps the terminals running. Open them again and they are as you left them. If one is still running when you choose **Quit Keebye** in the menu, or a coding task is still open, it asks you first. On a Mac, a shell that waits for your next command does not count, even if it still has a command in the background. Quitting ends them, with every command they started in the background. Logging out and shutting down end them without a question.
 
 ## Open a terminal
 
