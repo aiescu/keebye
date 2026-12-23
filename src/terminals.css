@@ -373,7 +373,7 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .report { width: 288px; padding: 14px 8px 8px; }
 .report:focus { outline: none; }
 .report h2 { margin: 0 0 6px; padding: 0 8px; font-size: 14px; font-weight: 650; }
-.report-line { display: flex; align-items: baseline; gap: 9px; width: 100%; min-height: 0; margin: 0; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 450; line-height: 1.4; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.report-line { display: flex; align-items: baseline; gap: 9px; width: 100%; min-height: 0; margin: 0; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 450; line-height: 1.4; text-align: left; white-space: normal; overflow-wrap: anywhere; text-wrap: pretty; }
 button.report-line { color: var(--ink); }
 .report-line strong { font-weight: 650; }
 button.report-line:hover:not(:disabled) { border: 0; background: var(--hover); }
@@ -381,6 +381,8 @@ button.report-line:hover:not(:disabled) { border: 0; background: var(--hover); }
 .report-line[data-state="needs_you"] { --dot: var(--amber); }
 .report-line[data-state="ready"] { --dot: var(--success); }
 .report-line[data-state="working"] { --dot: var(--teal); }
+/* A ring, as in the list and on the chip. */
+.report-line[data-state="waiting"]::before { background: none; box-shadow: inset 0 0 0 2px var(--amber); }
 .pane-menu { width: 268px; padding: 5px; }
 button.menu-item { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 32px; padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; font-size: 13px; font-weight: 500; text-align: left; }
 button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 0; background: var(--hover); }
@@ -453,7 +455,7 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .runs h2::before, .term-chip::before, .layout-picture i { background: CanvasText; }
   button.run[aria-current="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
   .term-chip[data-status="needs"], button.term-needs, .pane .pane-buttons button.pane-draft { border: 1px solid; }
-  .term-chip[data-status="waiting"]::before, .runs [data-state="waiting"] h2::before { border: 2px solid; background: Canvas; }
+  .term-chip[data-status="waiting"]::before, .runs [data-state="waiting"] h2::before, .report-line[data-state="waiting"]::before { border: 2px solid; background: Canvas; }
   .layout-choice[aria-checked="true"] { outline: 2px solid Highlight; }
   .layout-choice[aria-checked="true"] i { background: Highlight; }
   .new-card, .plan-now, .term-popover, .pane-ask, .term-notice, .shelf, .big-shelf::before, .shelf-row::before { border: 1px solid; }
