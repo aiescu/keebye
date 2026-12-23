@@ -163,7 +163,7 @@
             <label data-hover="Puts your words into the Claude desktop app. You press Send."><input type="radio" name="destination" value="claude" /><span class="destination-card">
               <img class="app-icon" src="/icons/apps/claude.png" alt="" draggable="false" />
               <span><strong>Claude</strong><small>Desktop draft</small></span></span></label>
-            <label data-hover="Drafts work for a coding agent. Nothing runs until you press Start."><input type="radio" name="destination" value="tasks" /><span class="destination-card">
+            <label id="coding-mode" data-hover="Drafts work for a coding agent. Nothing runs until you press Start." hidden><input type="radio" name="destination" value="tasks" /><span class="destination-card">
               <span id="coding-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /></span>
               <span><strong>Coding task</strong><small id="coding-agent-name">Claude Code or Codex</small></span></span></label>
           </fieldset>
@@ -191,7 +191,6 @@
             </div>
           </section>
           <div id="coding-setup">
-          <section id="factory-locked" class="locked-note" aria-labelledby="factory-locked-title" hidden><div><h2 id="factory-locked-title">Run a coding agent with Pro</h2><p>Use an installed coding agent with Pro. You can paste drafts into ChatGPT or Claude on the free plan.</p></div><button type="button" id="factory-unlock" class="primary" data-hover="Opens the Keebye price list in your browser">Unlock with Pro</button></section>
           <div class="agent-choice">
             <div><label for="coding-agent">Coding agent</label>
               <p class="hint" id="coding-agent-hint">Choose an installed agent for your next draft.</p></div>

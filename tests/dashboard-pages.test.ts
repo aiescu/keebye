@@ -117,6 +117,7 @@ test.each([
 
 test("search separates desktop drafts from CLI integrations and only focuses a destination", async () => {
   backend.factory_target = false;
+  replies.auth_get_state = () => auth("pro", PRO);
   await boot();
   for (const [query, value] of [["ChatGPT", "chatgpt"], ["Claude", "claude"], ["coding task", "tasks"]]) {
     findSetting(query);
@@ -653,28 +654,22 @@ test("Free users see Pro badges and Unlock with Pro instead of the switches", as
   }
   document.querySelector<HTMLButtonElement>(".int-unlock")!.click(); await settle();
   expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
-  expect(el("factory-locked").hidden).toBe(false);
 });
 
-test("with an overdue Pro check, Factory and Integrations lead to the check in Account and sell nothing", async () => {
+test("with an overdue Pro check, Integrations lead to the check in Account and sell nothing, and drafts go on", async () => {
   Object.assign(backend, { terminal_mode: false, factory_target: true });
   replies.auth_get_state = () => ({ ...auth("pro", Object.fromEntries(Object.keys(PRO).map(key => [key, false]))), premium_verification_required: true, plan_label: "Pro, check needed" });
   await boot(); el("tab-factory").click(); await settle();
-  const note = el("factory-locked");
-  expect(note.hidden).toBe(false);
-  expect(note.textContent).toBe("Coding tasks are pausedKeebye needs to check your Pro access online. You can still paste drafts into ChatGPT or Claude.Check Pro access");
+  expect(visible(el("panel-factory"))).not.toMatch(/\bPro\b|Unlock/);
+  expect(el("factory-lede").textContent).toBe("Choose ChatGPT or Claude for your second shortcut.");
   const offers = [...document.querySelectorAll<HTMLButtonElement>(".int-unlock")];
   expect(offers.map(offer => offer.textContent)).toEqual(offers.map(() => "Check Pro access"));
-  for (const offer of [el("factory-unlock"), offers[0]]) {
-    el("tab-factory").click(); offer.click(); await settle();
-    expect(el("panel-account").hidden).toBe(false);
-    expect(document.activeElement).toBe(el("account-retry"));
-  }
+  offers[0].click(); await settle();
+  expect(el("panel-account").hidden).toBe(false);
+  expect(document.activeElement).toBe(el("account-retry"));
   expect(calls("auth_open_site")).toEqual([]);
   // Once the check is done or the plan is gone, the usual offer is back.
   events["auth-state-changed"]({ payload: auth("free", { aiFactory: false, terminalMode: false }) }); await settle();
-  expect(el("factory-locked-title").textContent).toBe("Run a coding agent with Pro");
-  expect(el("factory-unlock").textContent).toBe("Unlock with Pro");
   expect(offers[0].textContent).toBe("Unlock with Pro");
 });
 
@@ -708,7 +703,6 @@ test("Pro users get the switches, with On/Off and Installed statuses", async () 
   expect(document.querySelector('[data-agent="codex"] .int-status')!.textContent).toBe("Not installed");
   expect([...document.querySelectorAll<HTMLElement>("[data-agent] .int-status")].map(status => status.dataset.hover))
     .toEqual(["Keebye found this command on your computer", "Keebye did not find this command on your computer"]);
-  expect(el("factory-locked").hidden).toBe(true);
 });
 
 test("an older backend without the Pro flags leaves every feature unlocked", async () => {
@@ -898,6 +892,50 @@ test("a free account can draft for either desktop app without a coding runtime o
   expect(el("desktop-paste").disabled).toBe(true);
   chooseDestination("chatgpt"); await settle();
   expect(el("desktop-prompt").value).toBe("");
+});
+
+/** What a person can read or point at in a part of the page. */
+function visible(root: HTMLElement): string {
+  const copy = root.cloneNode(true) as HTMLElement;
+  for (const node of copy.querySelectorAll("[hidden]")) node.remove();
+  const said = [...copy.querySelectorAll<HTMLElement>("[data-hover], [aria-label]")]
+    .map(node => `${node.dataset.hover ?? ""} ${node.getAttribute("aria-label") ?? ""}`);
+  return [copy.textContent, ...said].join(" ");
+}
+
+test("a free account keeps its keys, both apps, unsent and typed drafts, and never meets Pro", async () => {
+  // As a fresh install leaves it: off, with coding tasks as the destination.
+  Object.assign(backend, { factory_target: false, factory_destination: "tasks" });
+  replies.factory_paste = () => "Review in Claude before sending";
+  await boot();
+  el("tab-factory").click(); await settle();
+  const panel = el("panel-factory");
+  const plain = (when: string) => expect(visible(panel), when).not.toMatch(/\bPro\b|Unlock|agent|coding task/i);
+  const offered = () => [...panel.querySelectorAll<HTMLInputElement>("#draft-modes input")]
+    .filter(input => !input.closest("[hidden]")).map(input => input.value);
+  plain("off");
+  expect(offered()).toEqual(["chatgpt", "claude"]);
+  // The switch alone is enough to draft: an app is chosen with it.
+  el("draft-enabled").click(); await settle();
+  expect(backend).toMatchObject({ factory_target: true, factory_destination: "chatgpt" });
+  expect(document.querySelector<HTMLInputElement>("#draft-modes input:checked")?.value).toBe("chatgpt");
+  expect(el("start-shortcut").hidden).toBe(false);
+  plain("on");
+  chooseDestination("claude"); await settle();
+  expect(backend.factory_destination).toBe("claude");
+  expect(el("draft-desktop").hidden).toBe(false);
+  writeDraft("Check this patch.");
+  el("desktop-paste").click(); await settle();
+  replies.factory_drafts = () => [{ id: "held", destination: "claude", reason: "Claude was not open.", text: "Hello" }];
+  events["factory-draft-ready"]({ payload: null }); await settle();
+  expect(el("draft-recovery").hidden).toBe(false);
+  document.querySelector<HTMLButtonElement>("[data-retry-draft]")!.click(); await settle();
+  expect(calls("factory_paste")).toEqual([
+    { destination: "claude", text: "Check this patch.", draftId: null },
+    { destination: "claude", text: "Hello", draftId: "held" },
+  ]);
+  plain("in use");
+  expect(calls("auth_open_site")).toHaveLength(0);
 });
 
 test("the dashboard says whether it holds unsent work each time it goes for the terminals", async () => {

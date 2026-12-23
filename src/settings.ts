@@ -287,9 +287,10 @@ function renderAccount(auth: AuthState): void {
   renderHomeAccount(auth, account.paymentDue(auth));
   const owner = !auth.authenticated ? null : auth.session_revision === undefined
     ? auth.user?.email || "active" : String(auth.session_revision);
-  factory.setAccount(owner);
+  const coding = (auth.capabilities?.aiFactory ?? isPro(auth)) && !auth.premium_verification_required;
+  factory.setAccount(owner, coding);
   invite.setAccount(owner);
-  tasks.setAccount(owner, (auth.capabilities?.aiFactory ?? isPro(auth)) && !auth.premium_verification_required);
+  tasks.setAccount(owner, coding);
   premiumVerificationRequired = auth.authenticated && auth.premium_verification_required === true;
   account.render(auth, isPro(auth));
   document.getElementById("account-storage-error")!.hidden = !auth.storage_error;

@@ -1616,14 +1616,12 @@ test.each([
   expect(document.body.textContent).not.toContain("supported_targets");
 });
 
-test("a Free account's refusal reads as the Pro upsell, not an error", async () => {
+test("a refusal without Pro says what is needed, not an error", async () => {
   replies.tasks_compose = () => { throw "Factory needs Keebye Pro."; };
   await boot();
-  expect(el("factory-locked").hidden).toBe(true);
   await composeFromInput();
   expect(el("task-status").textContent).toBe("Coding tasks require Keebye Pro.");
   expect(el("task-status").dataset.tone).toBe("warn");
-  expect(el("factory-locked").hidden).toBe(false);
 });
 
 test("retries require one more explicit choice for this edit and re-arm Start", async () => {

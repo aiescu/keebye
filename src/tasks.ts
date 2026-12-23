@@ -134,12 +134,9 @@ const noSpecialist = (draft: Draft | null | undefined): boolean => !!draft && dr
 
 /** What a Free account's refusal (`entitlements::NEEDS_PRO` wording) says here. */
 export const NEEDS_PRO_TEXT = "Coding tasks require Keebye Pro.";
-/** Whether the backend refused because the account is not Pro. Shows the page's upsell. */
-function needsPro(error: unknown): boolean {
-  const refused = /(?:needs?|requires?) (?:a Keebye trial or )?Keebye Pro/i.test(String(error instanceof Error ? error.message : error));
-  if (refused) { const banner = document.getElementById("factory-locked"); if (banner) banner.hidden = false; }
-  return refused;
-}
+/** Whether the backend refused because the account is not Pro. */
+const needsPro = (error: unknown): boolean =>
+  /(?:needs?|requires?) (?:a Keebye trial or )?Keebye Pro/i.test(String(error instanceof Error ? error.message : error));
 
 /** A missing or blocked command is not something the user can act on by name. */
 function taskError(error: unknown): string {

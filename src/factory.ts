@@ -36,6 +36,8 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
   let current: Settings | undefined;
   let offNote: HTMLElement | null = null;
   let owner: string | null = null;
+  /** Whether this account can start coding tasks. Without that, the page is only about drafts. */
+  let coding = false;
   let generation = 0;
   let deadline: ReturnType<typeof setTimeout> | null = null;
   let lifetime = 0;
@@ -45,7 +47,11 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
   const prompt = () => el<HTMLTextAreaElement>("desktop-prompt");
   const mode = () => current?.factory_destination;
 
-  function setAccount(account: string | null): void {
+  function setAccount(account: string | null, canCode: boolean): void {
+    if (coding !== canCode) {
+      coding = canCode;
+      if (current) render(current);
+    }
     if (owner === account) return;
     owner = account;
     clearDrafts();
@@ -323,7 +329,11 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
         return;
       }
       dismissOffNote();
-      void change(s => { s.factory_target = on; });
+      void change(s => {
+        s.factory_target = on;
+        // Coding tasks stand in every new settings file. Drafting needs an app.
+        if (on && !coding && s.factory_destination === "tasks") s.factory_destination = "chatgpt";
+      });
     });
     for (const radio of radios()) radio.addEventListener("change", () => {
       const dest = radio.value;
@@ -370,7 +380,8 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
     const dest = next.factory_destination;
     const known = isDestination(dest);
     const desktop = known && dest !== "tasks";
-    const name = known ? destinations[dest] : "Choose a destination";
+    const chosen = desktop || (known && coding);
+    const name = chosen ? destinations[dest!] : "Choose a destination";
     const on = next.factory_target;
     const refused = shortcutFailure(next);
     const usable = !refused && next.hotkey !== "Custom" && !conflictingKeys(next);
@@ -380,14 +391,16 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
     }
     write(el("draft-enabled-label"), on ? "On" : "Off");
     for (const r of radios()) r.checked = dest === r.value;
-    el("coding-setup").hidden = desktop;
-    el("factory-guide").hidden = desktop;
+    el("coding-mode").hidden = !coding;
+    el("coding-setup").hidden = desktop || !coding;
+    el("factory-guide").hidden = desktop || !coding;
     el("draft-desktop").hidden = !desktop;
     el("factory-lede").textContent = !known ? "Update Keebye to select a trusted destination."
+      : !chosen ? "Choose ChatGPT or Claude for your second shortcut."
       : desktop ? "Paste into " + name + ". You press Send."
       : "Review your task before the agent starts.";
     el("int-destination").textContent = name;
-    el("int-destination-icon").replaceChildren(known ? destinationIcon(dest, next.task_agent) : glyph("terminal"));
+    el("int-destination-icon").replaceChildren(chosen ? destinationIcon(dest, next.task_agent) : glyph("terminal"));
     const codingIcon = destinationIcon("tasks", next.task_agent);
     if (!el("coding-icon").firstChild?.isEqualNode(codingIcon)) el("coding-icon").replaceChildren(codingIcon);
     const agent = next.task_agent ?? "auto";
@@ -396,20 +409,21 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
     el("desktop-paste").dataset.hover = isWindows() ? `Pastes this text into the open ${name} window. It does not press Send.`
       : `Brings ${name} forward and pastes this text. It does not press Send.`;
     el("desktop-note").textContent = desktop ? desktopNote(dest) : "";
-    el("draft-output").textContent = on && usable ? name : "Preview";
-    el("draft-output").dataset.hover = on && usable ? "Where your words go with this shortcut" : "Nothing goes anywhere yet. This shortcut is not active.";
+    el("draft-output").textContent = on && usable && chosen ? name : "Preview";
+    el("draft-output").dataset.hover = on && usable && chosen ? "Where your words go with this shortcut" : "Nothing goes anywhere yet. This shortcut is not active.";
     const tap = next.dictation_mode === "tap";
     el("start-shortcut-label").textContent = refused ? "Check shortcut" : !usable ? "Choose two keys" : tap ? "Hold, then tap" : "Hold in order";
     const keys = el("start-shortcut");
     keys.hidden = !usable;
     keys.dataset.hover = usable ? `${factoryKeys(next)[0]} first. The other way round starts a normal dictation.` : "";
-    keys.parentElement!.dataset.active = String(on && usable);
+    keys.parentElement!.dataset.active = String(on && usable && chosen);
     const note = !known ? "Update Keebye before using this shortcut."
       : refused ? "Choose a working dictation shortcut in Settings before drafting by voice."
       : next.hotkey === "Custom" ? "A custom shortcut always dictates. Pick a single key for Factory."
       : reservedForAltGr(next) ? altGrHint
       : !usable ? "Choose different keys for dictation and the Factory modifier."
       : !on ? `Turn on Factory and hold ${shortcutOrder(next)}. Your regular dictation key stays the same.`
+      : !chosen ? "Choose an app above, then draft with this shortcut."
       : (isWindows() && next.hotkey === "RightOption") ? "Right Alt can conflict with AltGr. Right Ctrl works on more keyboards."
       : tap ? draftGesture(next) + (desktop ? " Review the draft before sending." : " Review the task before starting.")
       : draftGesture(next) + (desktop ? " Release to paste your draft." : " Release to review the task.");
@@ -427,7 +441,7 @@ export function createFactory(apply: Apply, tasks: { hasDraft(): boolean; hasWor
     }
     modifier.value = next.factory_modifier;
     modifier.disabled = !on;
-    el("factory-shortcut").textContent = (usable && known ? factoryShortcut(next) + " · " + name + ". " : "") + note + warning;
+    el("factory-shortcut").textContent = (usable && chosen ? factoryShortcut(next) + " · " + name + ". " : "") + note + warning;
     refreshControls();
   }
 

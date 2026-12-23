@@ -17,7 +17,7 @@ function entries(): Entry[] {
   for (const label of document.querySelectorAll<HTMLLabelElement>("#draft-modes label")) {
     const radio = label.querySelector("input");
     const name = label.querySelector("strong")?.textContent;
-    if (!radio || !name) continue;
+    if (!radio || !name || label.hidden) continue;
     label.id ||= `search-destination-${radio.value}`;
     const title = radio.value === "tasks" ? "Review a coding task" : name + " desktop draft";
     list.push({ title, text: fold(title + " assistant"), page: "factory", pageLabel: "Factory", target: label });
