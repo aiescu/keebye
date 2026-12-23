@@ -35,9 +35,9 @@ beforeEach(() => {
     per_app_enhancement: {}, restore_clipboard: true, onboarding_done: true, auto_gain: true,
     stt_engine: "parakeet_int8", polish_mode: "rule_based", stt_language: "en", translate_to_english: false,
     history_enabled: true, history_encrypted: true, insert_mode: "paste", terminal_mode: true,
-    factory_tasks: true, task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
+    factory_destination: "tasks", task_autonomy_cap: "edit", easy_start_tasks: [], agents_can_ask: false,
     dictation_mode: "hold", live_preview: true, recognition_hints: true, factory_target: true,
-    factory_modifier: "Option", factory_transcribe_history: false, voice_commands: false,
+    factory_modifier: "Option", voice_commands: false,
   } as Settings;
   events = {};
   replies = {
@@ -51,12 +51,19 @@ beforeEach(() => {
     effective_model_status: () => ({ status: "ready" }),
     model_status: () => ({ status: "ready" }),
     history_list: () => [],
-    tasks_status: () => ({ available: true, name: "AI Factory" }),
+    tasks_status: () => ({ available: true, name: "Factory" }),
     tasks_projects: () => [],
+    factory_drafts: () => [],
     tasks_list: () => [],
     auth_open_site: () => undefined,
   };
-  ipc.listen.mockImplementation(async (name: string, callback: any) => { events[name] = callback; return () => {}; });
+  // Home and the open shortcut tester both receive the same native event.
+  ipc.listen.mockImplementation(async (name: string, callback: typeof events[string]) => {
+    const previous = events[name];
+    let active = true;
+    events[name] = event => { previous?.(event); if (active) callback(event); };
+    return () => { active = false; };
+  });
   ipc.emit.mockResolvedValue(undefined);
   ipc.invoke.mockImplementation(async (command: string, args: unknown) => {
     if (!replies[command]) throw `Command ${command} not found`;
@@ -67,13 +74,76 @@ afterEach(() => vi.restoreAllMocks());
 
 async function boot() { await import("../src/settings"); await settle(); }
 
+function findSetting(query: string): void {
+  const search = el("dashboard-search");
+  search.focus();
+  search.value = query;
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+}
+
+test.each(["free", "pro"] as const)("search explains Canary on %s without choosing an engine", async plan => {
+  replies.auth_get_state = () => auth(plan, plan === "free" ? FREE : PRO);
+  await boot();
+  for (const query of ["translate", "translati", "translation", "spoken language", "language", "fixed language", "Canary", "Canary Dec 2026", "Canary December"]) {
+    findSetting(query);
+    expect(el("panel-settings").hidden, query).toBe(false);
+    expect(document.activeElement?.id, query).toBe("stt-engine");
+    expect(el("stt-engine").value).toBe("parakeet_int8");
+    expect(el("canary-options").hidden).toBe(true);
+    expect(el("stt-engine").getAttribute("aria-describedby")).toContain("engine-language-hint");
+    expect(el("engine-language-hint").textContent).toMatch(/Canary.*Pro.*one language.*English/);
+    el("tab-home").click();
+  }
+  await settle();
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+test.each([
+  ["en", "stt-language"], ["ro", "translate-english"],
+])("translation search focuses the first usable control when the source is %s", async (language, id) => {
+  Object.assign(backend, { stt_engine: "canary", stt_language: language });
+  replies.auth_get_state = () => auth("pro", PRO);
+  await boot();
+  findSetting("translation");
+  expect(document.activeElement?.id).toBe(id);
+  findSetting("Ask by voice");
+  expect(document.activeElement?.id).toBe("agents-can-ask");
+  findSetting("spoken language");
+  expect(document.activeElement?.id).toBe("stt-language");
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(backend.translate_to_english).toBe(false);
+});
+
+test("search separates desktop drafts from CLI integrations and only focuses a destination", async () => {
+  backend.factory_target = false;
+  await boot();
+  for (const [query, value] of [["ChatGPT", "chatgpt"], ["Claude", "claude"], ["coding task", "tasks"]]) {
+    findSetting(query);
+    expect(el("panel-factory").hidden, query).toBe(false);
+    expect(document.activeElement).toBe(document.querySelector(`#draft-modes input[value="${value}"]`));
+    expect(document.querySelector<HTMLInputElement>("#draft-modes input:checked")?.value).toBe("tasks");
+    el("tab-home").click();
+  }
+  findSetting("Claude Code");
+  expect(el("panel-integrations").hidden).toBe(false);
+  findSetting("Right Option");
+  expect(document.activeElement?.id).toBe("draft-quick");
+  await settle();
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(calls("factory_paste")).toHaveLength(0);
+  expect(calls("tasks_start")).toHaveLength(0);
+});
+
 // --- Sidebar -----------------------------------------------------------------
 
 test("the sidebar lists the six pages in order and each opens alone", async () => {
   await boot();
+  expect(document.querySelector('[role="tabpanel"] [role="tabpanel"]')).toBeNull();
   const tabs = [...document.querySelectorAll<HTMLButtonElement>(".tabs [role='tab']")];
   expect(tabs.map(tab => tab.id)).toEqual(["tab-home", "tab-insights", "tab-factory", "tab-dictionary", "tab-integrations", "tab-settings"]);
-  expect(tabs.map(tab => tab.querySelector(".nav-label")!.textContent)).toEqual(["Home", "Insights", "AI Factory", "Dictionary", "Integrations", "Settings"]);
+  expect(tabs.map(tab => tab.querySelector(".nav-label")!.textContent)).toEqual(["Home", "Insights", "Factory", "Dictionary", "Integrations", "Settings"]);
   expect(el("panel-home").hidden).toBe(false);
   for (const tab of tabs) {
     tab.click();
@@ -92,7 +162,66 @@ test("the brand block and the small window title are gone; the traffic lights st
   }
 });
 
+test.each([
+  ["canary", "Canary"], ["canary_202612", "Canary · Dec 2026"],
+])("Home shows the saved %s languages and focuses translation without changing it", async (engine, name) => {
+  Object.assign(backend, { stt_engine: engine, stt_language: "RO_ro", translate_to_english: true, languages: ["en", "de"] });
+  replies.auth_get_state = () => auth("pro", PRO);
+  replies.effective_model_status = () => ({ status: "ready", model: engine });
+  await boot();
+  const speech = el("home-speech");
+  expect(speech.hidden).toBe(false);
+  expect(speech.textContent).toContain("Romanian → English");
+  expect(el("home-engine").textContent).toBe("Translation on · " + name);
+  expect(speech.getAttribute("aria-label")).toMatch(/Romanian.*to English.*Speech settings/);
+  speech.click();
+  expect(el("panel-settings").hidden).toBe(false);
+  expect(document.activeElement?.id).toBe("translate-english");
+  expect(el("translate-english").checked).toBe(true);
+  expect(calls("set_settings")).toHaveLength(0);
+  el("translate-english").click(); await settle();
+  el("tab-home").click(); await settle();
+  expect(speech.textContent).toContain("Romanian dictation");
+  expect(el("home-engine").textContent).toBe(name + " · On device");
+  expect(backend.stt_engine).toBe(engine);
+  expect(speech.textContent).not.toContain("English");
+  speech.click();
+  expect(document.activeElement?.id).toBe("stt-language");
+  expect(calls("set_settings")).toHaveLength(1);
+  expect(backend.translate_to_english).toBe(false);
+});
+
+test.each([
+  ["parakeet_int8", "Parakeet Standard"],
+  ["parakeet_int8_202612", "Parakeet Dec 2026"],
+  ["parakeet_fp32", "Parakeet Max"],
+])("Home identifies automatic language detection for %s without using the old Canary pin", async (engine, name) => {
+  Object.assign(backend, { stt_engine: engine, stt_language: "ro", languages: ["de"] });
+  replies.effective_model_status = () => ({ status: "ready", model: engine });
+  await boot();
+  expect(el("home-speech").textContent).toContain("Auto-detect language");
+  expect(el("home-speech").textContent).toContain(name);
+  expect(el("home-speech").textContent).toContain("On device");
+  expect(el("home-speech").textContent).not.toMatch(/Romanian|English|German/);
+  el("home-speech").click();
+  expect(document.activeElement?.id).toBe("stt-engine");
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
+test("Home labels remote transcription without exposing a stored source or making a request", async () => {
+  Object.assign(backend, { stt_engine: "cloud", stt_language: "ro", languages: ["de", "en"] });
+  replies.auth_get_state = () => auth("pro", { ...PRO, cloudStt: true });
+  replies.effective_model_status = () => ({ status: "ready", model: "cloud" });
+  await boot();
+  expect(el("home-speech").textContent).toContain("Cloud");
+  expect(el("home-speech").textContent).toContain("Sends audio to Keebye");
+  expect(el("home-speech").textContent).not.toMatch(/On device|Romanian/);
+  expect(calls("set_settings")).toHaveLength(0);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
 test("Home greets the signed-in user by first name and lists only today's dictations", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
   const now = Date.now();
   replies.history_list = () => [
     { id: 1, text: "Ship the release notes", created_at: now },
@@ -103,22 +232,105 @@ test("Home greets the signed-in user by first name and lists only today's dictat
   expect(el("home-greeting").querySelector("em")!.textContent).toBe("Ada");
   expect(el("home-recent").textContent).toContain("Ship the release notes");
   expect(el("home-recent").textContent).not.toContain("From the day before");
-  expect(el("panel-home").textContent).toContain("Talk to AI Factory");
+  expect(el("panel-home").textContent).toContain("Start a coding task");
 });
 
-test("Home's Today list shows each dictation as a card with its time, app and text", async () => {
+test.each([
+  ["christian", "Christian", "Christian"], ["ana-maria pop", "Ana-Maria Pop", "Ana-Maria"],
+  ["Jan de Vries", "Jan de Vries", "Jan"], ["McKenna", "McKenna", "McKenna"],
+])("the sidebar and Home write the account name %s alike", async (stored, shown, first) => {
+  replies.auth_get_state = () => auth("pro", PRO, stored);
+  await boot();
+  expect(el("sidebar-name").textContent).toBe(shown);
+  expect(el("home-greeting").textContent).toBe("Welcome back, " + first);
+});
+
+test("with history off, Home says today is not counted instead of showing zeros", async () => {
+  backend.history_enabled = false;
+  replies.insights_stats = () => ({ words_total: 0, dictations_total: 0, wpm: 74, streak_current: 0, streak_longest: 0, days: [] });
+  await boot();
+  expect(el("home-history-message").textContent).toBe("Today’s dictations are not listed or counted while history is paused.");
+  expect(el("home-words").textContent).toBe("—");
+  expect(el("home-dictations").textContent).toBe("—");
+  expect(el("home-saved").textContent).toBe("—");
+  expect(el("home-wpm").textContent).toBe("74");
+  backend.history_enabled = true;
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(el("home-history-message").textContent).toContain("Nothing dictated yet today.");
+  await vi.waitFor(() => expect(el("home-words").textContent).toBe("0"));
+});
+
+test("signed out, search does not offer the account row that is hidden", async () => {
+  replies.auth_get_state = () => ({ authenticated: false, user: null, entitlement: null });
+  await boot();
+  expect(el("account-signed-in").hidden).toBe(true);
+  el("dashboard-search").value = "signed in";
+  el("dashboard-search").dispatchEvent(new Event("input", { bubbles: true }));
+  expect(el("search-results").textContent).toBe("No setting by that name.");
+});
+
+test("every search result moves the keyboard to the setting it names", async () => {
+  // On Free, some rows start with a locked switch.
+  replies.auth_get_state = () => auth("free", FREE);
+  await boot();
+  const search = el("dashboard-search");
+  const titles = new Set<string>();
+  for (const letter of "aeiou") {
+    search.value = letter; search.dispatchEvent(new Event("input", { bubbles: true }));
+    for (const option of document.querySelectorAll("#search-results li span:first-child")) titles.add(option.textContent!);
+  }
+  for (const node of document.querySelectorAll(".set-row label, .set-row .set-label, .int-row .int-title, .group-title")) titles.add(node.textContent!.trim());
+  let checked = 0;
+  for (const title of titles) {
+    findSetting(title);
+    if (!el("search-results").hidden) continue;
+    ++checked;
+    const focus = document.activeElement as HTMLElement;
+    expect(focus === search || focus === document.body, title + " left the focus behind").toBe(false);
+    expect(focus.closest("[hidden]"), title + " focused something hidden").toBeNull();
+    expect(focus.matches(":disabled"), title + " focused a disabled control").toBe(false);
+  }
+  expect(checked).toBeGreaterThan(30);
+}, 60_000);
+
+test.each(["Plan", "Factory shortcut"])("Return held on the search result %s presses nothing there", async title => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  await boot();
+  findSetting(title);
+  const landed = document.activeElement!;
+  expect(landed.id).not.toBe("sign-out");
+  const enter = (repeat: boolean) => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true });
+    landed.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(enter(true)).toBe(true);
+  landed.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+  expect(enter(false)).toBe(false);
+});
+
+test("each of today's dictations reads time, app, words, then what you can do with it", async () => {
   const now = Date.now();
   replies.history_list = () => [
     { id: 1, text: "Ship the release notes", created_at: now, target_bundle: "com.tinyspeck.slackmacgap" },
-    { id: 2, text: "No app known", created_at: now, target_bundle: null },
+    { id: 2, text: "An app Keebye has no icon for", created_at: now, target_bundle: "com.example.notebook" },
+    { id: 3, text: "No app known", created_at: now, target_bundle: null },
   ];
   await boot();
   const cards = [...el("home-recent").querySelectorAll<HTMLElement>("li.recent-card")];
-  expect(cards).toHaveLength(2);
+  expect(cards).toHaveLength(3);
+  expect([...cards[0].children].map(part => part.className || part.localName)).toEqual(["time", "recent-app", "recent-text", "recent-actions"]);
   expect(cards[0].querySelector("time")!.dateTime).toBe(new Date(now).toISOString());
-  expect(cards[0].querySelector(".recent-app")!.textContent).toBe("Slack");
   expect(cards[0].querySelector(".recent-text")!.textContent).toBe("Ship the release notes");
-  expect(cards[1].querySelector(".recent-app")).toBeNull();
+  expect([...cards[0].querySelectorAll(".recent-actions button")].map(button => button.className)).toEqual(["correct", "recent-copy"]);
+  expect(cards[0].querySelector(".correct")?.textContent).toBe("Correct");
+  expect(cards[0].querySelector(".correct")?.getAttribute("aria-label")).toBe("Correct dictation: Ship the release notes");
+  // Only the icon is drawn. Its name is the tooltip and what a screen reader says.
+  const app = (card: HTMLElement) => card.querySelector<HTMLElement>(".recent-app");
+  expect([app(cards[0])!.textContent, app(cards[0])!.title, app(cards[0])!.dataset.initial]).toEqual(["Slack", "Slack", undefined]);
+  expect(app(cards[0])!.querySelector("img")).not.toBeNull();
+  expect([app(cards[1])!.textContent, app(cards[1])!.title, app(cards[1])!.dataset.initial]).toEqual(["Notebook", "Notebook", "N"]);
+  expect(app(cards[2])).toBeNull();
 });
 
 const todayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -133,6 +345,133 @@ test("Home shows today's words, dictations, pace and time saved from the local c
   expect(el("home-wpm").textContent).toBe("150");
   // 1,200 words typed at 40 wpm is 30 minutes; spoken at 150 wpm, 8.
   expect(el("home-saved").textContent).toBe("22 min");
+});
+
+test("pointing at a number or a dictation on Home says what it is, with its live value", async () => {
+  const now = Date.now();
+  replies.insights_stats = () => ({ words_total: 9000, dictations_total: 300, wpm: 150, streak_current: 2, streak_longest: 5,
+    days: [{ date: todayKey(), words: 1200, dictations: 24 }] });
+  replies.history_list = () => [
+    { id: 1, text: "Ship the release notes", created_at: now, target_bundle: "com.tinyspeck.slackmacgap" },
+    { id: 2, text: "[command] send", created_at: now },
+  ];
+  await boot();
+  const said = (id: string) => el(id).closest<HTMLElement>("[data-hover]")?.dataset.hover;
+  expect(said("home-words")).toBe(`Words spoken today: ${(1200).toLocaleString()}. Counted on this device.`);
+  expect(said("home-dictations")).toBe("Dictations saved today: 24. Spoken commands are not counted.");
+  // All saved dictations, not only today's.
+  expect(said("home-wpm")).toBe("Speaking pace: average of your saved dictations, 150 words per minute");
+  expect(said("home-saved")).toBe("Time saved today: 22 min, compared with typing 40 words per minute");
+  expect(said("home-hotkey")).toBe("Your dictation shortcut. You can change it in Settings.");
+  const [row, command] = el("home-recent").querySelectorAll<HTMLElement>("li");
+  const at = row.querySelector("time")!.textContent;
+  expect([...row.querySelectorAll<HTMLElement>("[data-hover]")].map(node => node.dataset.hover)).toEqual([
+    `Dictated at ${at}: 4 words`, "Dictated into Slack", "Fix a misheard word and teach it to the Dictionary", "Copies this dictation"]);
+  expect(command.querySelector("time")!.dataset.hover).toBe(`Spoken command at ${at}`);
+});
+
+test("Factory says where the words go, in which order the keys count and what paste does", async () => {
+  Object.assign(backend, { factory_target: true, factory_destination: "claude", hotkey: "Fn", factory_modifier: "Option" });
+  await boot();
+  expect(el("draft-enabled").dataset.hover).toBe("On. Turning it off stops active tasks and clears drafts.");
+  expect(el("draft-output").dataset.hover).toBe("Where your words go with this shortcut");
+  expect(el("start-shortcut").dataset.hover).toBe("⌥ Option first. The other way round starts a normal dictation.");
+  expect(el("desktop-paste").dataset.hover).toBe("Brings Claude forward and pastes this text. It does not press Send.");
+  Object.assign(backend, { factory_target: false });
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(el("draft-enabled").dataset.hover).toBe("Off. Turn it on to use the second shortcut.");
+  expect(el("draft-output").dataset.hover).toBe("Nothing goes anywhere yet. This shortcut is not active.");
+});
+
+test("the status on Home says why, and its button what it does", async () => {
+  const said = () => [el("home-status").dataset.hover, el("home-status-action").dataset.hover];
+  await boot();
+  expect(said()).toEqual(["Sign-in, permissions, shortcut and speech model are all in order", "Pick a different dictation key in Settings"]);
+  replies.dictation_availability = () => ({ available: false, reason: "disabled" });
+  events["dictation-availability"]({ payload: undefined }); await settle();
+  expect(said()).toEqual(["Dictation was switched off in the Keebye menu", "Switches dictation on again"]);
+  replies.dictation_availability = () => { throw new Error("offline"); };
+  events["dictation-availability"]({ payload: undefined }); await settle();
+  expect(said()).toEqual([undefined, undefined]);
+});
+
+test("the day's numbers read as words beside Today and stay away when there is nothing to count", async () => {
+  const stats = (words: number, dictations: number, wpm: number | null) => () => ({ words_total: words, dictations_total: dictations, wpm,
+    streak_current: 1, streak_longest: 1, days: [{ date: todayKey(), words, dictations }] });
+  replies.insights_stats = stats(1, 1, null);
+  replies.history_list = () => [{ id: 1, text: "Yes", created_at: Date.now() }];
+  await boot();
+  const line = document.querySelector<HTMLElement>(".today-head .today-stats")!;
+  const read = () => [...line.querySelectorAll<HTMLElement>(".today-stat:not([hidden])")]
+    .map(part => part.querySelector("dd")!.textContent + " " + part.querySelector("dt")!.textContent);
+  // Without measured speech there is no pace, so no dash stands in for one.
+  await vi.waitFor(() => expect(read()).toEqual(["1 word", "1 dictation"]));
+  expect(line.hidden).toBe(false);
+  replies.insights_stats = stats(1200, 24, 150);
+  events["history-updated"]({ payload: null });
+  await vi.waitFor(() => expect(read()).toEqual([(1200).toLocaleString() + " words", "24 dictations", "150 wpm", "22 min saved"]));
+  replies.insights_stats = stats(0, 0, 150);
+  replies.history_list = () => [];
+  events["history-updated"]({ payload: null }); await settle();
+  expect(line.hidden).toBe(true);
+});
+
+test("Insights says when its numbers appear until there is something to count", async () => {
+  replies.insights_stats = () => ({ words_total: 0, dictations_total: 0, wpm: null, streak_current: 0, streak_longest: 0, days: [{ date: todayKey(), words: 0, dictations: 0 }] });
+  await boot();
+  el("tab-insights").click(); await settle();
+  const shown = () => [el("insights-empty").hidden, el("insights-body").hidden];
+  expect(shown()).toEqual([false, true]);
+  replies.insights_stats = () => ({ words_total: 12, dictations_total: 1, wpm: null, streak_current: 1, streak_longest: 1, days: [{ date: todayKey(), words: 12, dictations: 1 }] });
+  events["history-updated"]({ payload: null }); await settle();
+  expect(shown()).toEqual([true, false]);
+});
+
+test("a paused history says so above the list, and the privacy note stays below it", async () => {
+  replies.history_list = () => [{ id: 1, text: "Said before the pause", created_at: Date.now() }];
+  await boot();
+  const note = el("home-history-note");
+  const above = () => !!(note.compareDocumentPosition(el("home-recent")) & Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(above()).toBe(false);
+  backend.history_enabled = false;
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(note.textContent).toContain("History is paused");
+  expect(above()).toBe(true);
+  backend.history_enabled = true;
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(above()).toBe(false);
+});
+
+test("on Free, Home offers drafts only for the apps a Free account can use", async () => {
+  backend.factory_target = false;
+  await boot();
+  const row = el("home-talk-title").closest("aside")!;
+  const logos = () => row.querySelectorAll(".talk-apps > *").length;
+  expect(el("home-talk-text").textContent).toBe("Factory is off. Turn it on to draft for ChatGPT or Claude.");
+  expect(logos()).toBe(2);
+  // Coding task is the destination until another one is chosen.
+  backend.factory_target = true;
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(el("home-talk-title").textContent).toBe("Draft by voice");
+  expect(el("home-talk-text").textContent).toBe("Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Factory to draft by voice.");
+  expect(logos()).toBe(2);
+  chooseDestination("claude"); await settle();
+  expect(el("home-talk-title").textContent).toBe("Draft in Claude");
+  chooseDestination("tasks"); await settle();
+  events["auth-state-changed"]({ payload: { ...auth("pro", PRO), session_revision: 2 } }); await settle();
+  expect(el("home-talk-title").textContent).toBe("Start a coding task");
+});
+
+test("the coding card on Factory names the agent that will do the work", async () => {
+  await boot();
+  const agent = () => document.querySelector('input[name="destination"][value="tasks"] + .destination-card small')!.textContent;
+  expect(agent()).toBe("Claude Code or Codex");
+  backend.task_agent = "codex";
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(agent()).toBe("Codex");
+  backend.task_agent = "claude";
+  events["settings-changed"]({ payload: undefined }); await settle();
+  expect(agent()).toBe("Claude Code");
 });
 
 test("Home counts today from the recent list when the insights command is missing", async () => {
@@ -153,7 +492,7 @@ test("each Today row copies its own text and says so, and a refused clipboard fa
   replies.history_list = () => [{ id: 1, text: "Ship the release notes", created_at: Date.now() }];
   await boot();
   const copy = el("home-recent").querySelector<HTMLButtonElement>("li.recent-card button.recent-copy")!;
-  expect(copy.getAttribute("aria-label")).toBe("Copy dictation");
+  expect(copy.getAttribute("aria-label")).toBe("Copy dictation: Ship the release notes");
   copy.click(); await settle();
   expect(clipboard).toHaveBeenCalledWith("Ship the release notes");
   expect(copy.getAttribute("aria-label")).toBe("Copied");
@@ -176,6 +515,11 @@ test("appName turns a bundle id into a short app name", async () => {
   expect(appName("com.apple.Safari")).toBe("Safari");
   expect(appName("com.microsoft.VSCode")).toBe("VS Code");
   expect(appName("com.googlecode.iterm2")).toBe("iTerm2");
+  expect(appName("com.openai.codex")).toBe("ChatGPT");
+  expect(appName("com.openai.chat")).toBe("ChatGPT");
+  // These ids end in a word that names nothing, such as "Desktop" or "Browser".
+  expect(["com.figma.Desktop", "company.thebrowser.Browser", "com.brave.Browser", "com.microsoft.edgemac", "com.microsoft.teams2", "us.zoom.xos"].map(appName))
+    .toEqual(["Figma", "Arc", "Brave", "Edge", "Teams", "Zoom"]);
   expect(appName("com.example.notes-app")).toBe("Notes app");
   expect(appName("")).toBe("");
 });
@@ -183,7 +527,7 @@ test("appName turns a bundle id into a short app name", async () => {
 test("Free users see the upgrade card; See plans opens pricing; Pro users see a badge instead", async () => {
   await boot();
   expect(el("upgrade-card").hidden).toBe(false); expect(el("sidebar-pro").hidden).toBe(true);
-  for (const item of ["AI Factory on Claude Code and Codex", "Terminal mode", "Agent voice tools", "Autonomous tasks"]) expect(el("upgrade-card").textContent).toContain(item);
+  for (const item of ["Coding tasks with Claude Code or Codex", "Terminals side by side", "Terminal mode", "Agent voice tools", "Canary speech and local AI polish"]) expect(el("upgrade-card").textContent).toContain(item);
   el("upgrade-plans").click(); await settle();
   expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
   expect(el("sidebar-plan").textContent).toBe("Free plan");
@@ -197,9 +541,11 @@ test("Free users see the upgrade card; See plans opens pricing; Pro users see a 
 
 // --- Refer -------------------------------------------------------------------
 
-test("the invite preview promises nothing: it says coming soon, keeps the link to copy and locks the page behind it", async () => {
+test("the invite preview is labelled, allows copying and locks the page behind it", async () => {
   await boot();
-  expect(el("refer-open").textContent).toBe("Invite friends · coming soon");
+  expect(el("refer-open").hidden).toBe(false);
+  expect(el("refer-open").getAttribute("aria-labelledby")).toBe("refer-label");
+  expect(el("refer-label").textContent).toBe("Invite friends · Preview");
   expect(el("refer-dialog").hidden).toBe(true);
   el("refer-open").click(); await settle();
   expect(el("refer-dialog").hidden).toBe(false);
@@ -222,7 +568,8 @@ test("the invite preview promises nothing: it says coming soon, keeps the link t
 test("a live referral programme shows its terms and steps, and the entry hides quietly without the command", async () => {
   replies.referral_info = () => ({ link: "https://keebye.com/r/x", invited: 0, poc: false });
   await boot();
-  expect(el("refer-open").textContent).toBe("Get a free month");
+  expect(el("refer-open").getAttribute("aria-labelledby")).toBe("refer-label");
+  expect(el("refer-label").textContent).toBe("Get a free month");
   el("refer-open").click(); await settle();
   expect(el("refer-preview").hidden).toBe(true);
   expect(el("refer-title").textContent).toBe("Refer and earn");
@@ -242,18 +589,73 @@ test("a live referral programme shows its terms and steps, and the entry hides q
 test("Integrations shows one category at a time from its own list", async () => {
   await boot(); el("tab-integrations").click(); await settle();
   const cats = [...document.querySelectorAll<HTMLButtonElement>(".int-cat")];
-  expect(cats.map(cat => cat.textContent!.trim())).toEqual(["AI Factory", "Terminal mode", "Agent tools", "Developer"]);
+  expect(cats.map(cat => cat.textContent!.trim())).toEqual(["Factory", "Terminal mode", "Agent tools", "Developer"]);
   expect(el("int-factory").hidden).toBe(false); expect(el("int-terminal").hidden).toBe(true);
   cats[1].click();
   expect(el("int-terminal").hidden).toBe(false); expect(el("int-factory").hidden).toBe(true);
   expect(cats[1].getAttribute("aria-current")).toBe("true");
   expect([...document.querySelectorAll("#int-targets .int-row .int-title")].map(node => node.textContent)).toEqual(["Terminal", "iTerm2", "Claude Code", "Codex"]);
+  expect([...document.querySelectorAll("#int-targets .int-row img")].map(node => node.getAttribute("src")?.split("/").pop())).toEqual(["terminal.png", "iterm.png", "claude-code.png", "codex.png"]);
+});
+
+test.each(["free", "pro"] as const)("Windows offers the terminal switches for Keebye's own terminals and nothing that needs a Mac (%s)", async plan => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  Object.assign(backend, { terminal_mode: true, voice_commands: true, recognition_hints: false });
+  replies.auth_get_state = () => auth(plan, plan === "free" ? FREE : PRO);
+  replies.supported_targets = () => ({ terminals: ["Windows Terminal", "Command Prompt", "PowerShell"], agents: ["claude", "codex"] });
+  await boot(); el("tab-integrations").click(); await settle();
+  expect(el("status").textContent).toBe("");
+  for (const id of ["panel-integrations", "upgrade-card", "panel-account", "panel-settings"]) {
+    expect(el(id).textContent, id).not.toMatch(/project names|Where it works|\bReturn\b/i);
+  }
+  expect(el("talk-help-commands").hidden).toBe(false);
+  const cats = [...document.querySelectorAll<HTMLButtonElement>(".int-cat")];
+  expect(cats.map(cat => cat.textContent!.trim())).toEqual(["Factory", "Terminal mode", "Agent tools", "Developer"]);
+  expect([...document.querySelectorAll("#upgrade-card li")].map(item => item.textContent)).toEqual(["Coding tasks with Claude Code or Codex", "Terminals side by side", "Terminal mode", "Agent voice tools", "Canary speech and local AI polish"]);
+  expect(el("plan-extra").nextElementSibling!.textContent).toMatch(/^Coding tasks with Claude Code or Codex, terminals side by side, Terminal mode, agent voice tools, Canary /);
+  expect(el("plan-base").nextElementSibling!.textContent).toContain("quota. Parakeet models, dictionary");
+  el("tab-home").click();
+  for (const query of ["project names", "PowerShell"]) {
+    findSetting(query);
+    expect(el("search-results").textContent, query).toBe("No setting by that name.");
+    expect(el("panel-integrations").hidden, query).toBe(true);
+  }
+  cats[1].click();
+  for (const id of ["terminal-mode", "voice-commands"]) {
+    const row = el(id).closest<HTMLElement>(".int-row")!, hint = el(`${id}-hint`).textContent!;
+    expect(row.dataset.locked, id).toBe(String(plan === "free"));
+    expect(hint).toMatch(/^In a terminal you open in Keebye, /); expect(hint.match(/[.!?](\s|$)/g), id).toHaveLength(1);
+  }
+  expect(document.getElementById("int-targets")).toBeNull();
+  if (plan === "pro") {
+    el("terminal-mode").click(); await settle(); expect(backend.terminal_mode).toBe(false);
+    el("terminal-mode").click(); await settle();
+    el("voice-commands").click(); await settle(); expect(backend.voice_commands).toBe(false);
+    el("voice-commands").click(); await settle();
+  }
+  // Ask by voice works on Windows, and saving it keeps the other choices.
+  cats[2].click();
+  expect(el("int-agents").hidden).toBe(false);
+  expect(el("agents-can-ask").closest<HTMLElement>(".int-row")!.dataset.locked).toBe(String(plan === "free"));
+  el("agents-can-ask").click(); await settle();
+  expect(el("agents-can-ask").checked).toBe(true);
+  expect(backend).toMatchObject({ agents_can_ask: true, terminal_mode: true, voice_commands: true, recognition_hints: false });
+});
+
+test("Windows never names a place or a key that only a Mac has", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  await boot();
+  // A line for the Mac stays in the page, always hidden.
+  expect(el("home-paste-hint").hidden).toBe(true); el("home-paste-hint").remove();
+  expect(document.body.textContent).not.toMatch(/System Settings|[Mm]enu bar|Accessibility|\bReturn\b|Finder|[⌘⌥⌃]|[Kk]eychain|macOS/);
+  expect(el("autostart-hint").textContent).toBe("Starts Keebye in the notification area when you log in.");
+  expect(el("history-encrypted-hint").textContent).toBe("Encrypts saved history with a key in Windows Credential Manager; a change applies after you restart Keebye.");
 });
 
 test("Free users see Pro badges and Unlock with Pro instead of the switches", async () => {
-  Object.assign(backend, { factory_target: false, factory_tasks: false, terminal_mode: false, voice_commands: false, agents_can_ask: false });
+  Object.assign(backend, { factory_target: false, terminal_mode: false, voice_commands: false, agents_can_ask: false });
   await boot(); el("tab-integrations").click(); await settle();
-  for (const id of ["factory-target", "terminal-mode", "voice-commands", "agents-can-ask"]) {
+  for (const id of ["terminal-mode", "voice-commands", "agents-can-ask"]) {
     const row = el(id).closest<HTMLElement>(".int-row")!;
     expect(row.dataset.locked).toBe("true");
     expect(row.querySelector<HTMLElement>(".pro-badge")!.hidden).toBe(false);
@@ -271,14 +673,37 @@ test("Free users see Pro badges and Unlock with Pro instead of the switches", as
   expect(el("factory-locked").hidden).toBe(false);
 });
 
+test("with an overdue Pro check, Factory and Integrations lead to the check in Account and sell nothing", async () => {
+  Object.assign(backend, { terminal_mode: false, factory_target: true });
+  replies.auth_get_state = () => ({ ...auth("pro", Object.fromEntries(Object.keys(PRO).map(key => [key, false]))), premium_verification_required: true, plan_label: "Pro · verification needed" });
+  await boot(); el("tab-factory").click(); await settle();
+  const note = el("factory-locked");
+  expect(note.hidden).toBe(false);
+  expect(note.textContent).toBe("Coding tasks are pausedKeebye needs to check your Pro access online. You can still paste drafts into ChatGPT or Claude.Check Pro access");
+  const offers = [...document.querySelectorAll<HTMLButtonElement>(".int-unlock")];
+  expect(offers.map(offer => offer.textContent)).toEqual(offers.map(() => "Check Pro access"));
+  for (const offer of [el("factory-unlock"), offers[0]]) {
+    el("tab-factory").click(); offer.click(); await settle();
+    expect(el("panel-account").hidden).toBe(false);
+    expect(document.activeElement).toBe(el("account-retry"));
+  }
+  expect(calls("auth_open_site")).toEqual([]);
+  // Once the check is done or the plan is gone, the usual offer is back.
+  events["auth-state-changed"]({ payload: auth("free", { aiFactory: false, terminalMode: false }) }); await settle();
+  expect(el("factory-locked-title").textContent).toBe("Run a coding agent with Pro");
+  expect(el("factory-unlock").textContent).toBe("Unlock with Pro");
+  expect(offers[0].textContent).toBe("Unlock with Pro");
+});
+
 test("a Free user whose Pro setting is still on keeps its switch to turn it off, beside Unlock with Pro", async () => {
-  Object.assign(backend, { terminal_mode: true, factory_target: false, factory_tasks: false });
+  Object.assign(backend, { terminal_mode: true, factory_target: false });
   await boot(); el("tab-integrations").click(); await settle();
   const row = el("terminal-mode").closest<HTMLElement>(".int-row")!;
   expect(row.dataset.locked).toBe("true");
   expect(el("terminal-mode").hidden).toBe(false);
   expect(row.querySelector<HTMLElement>(".int-unlock")!.hidden).toBe(false);
-  expect(el("factory-target").hidden).toBe(true);
+  expect(el("factory-target").hidden).toBe(false);
+  expect(row.querySelector<HTMLElement>(".int-status")!.hidden).toBe(true);
   el("terminal-mode").click(); await settle();
   expect(backend.terminal_mode).toBe(false);
   expect(el("terminal-mode").hidden).toBe(true);
@@ -298,6 +723,8 @@ test("Pro users get the switches, with On/Off and Installed statuses", async () 
   expect(row.querySelector(".int-status")!.textContent).toBe("Off");
   expect(document.querySelector('[data-agent="claude"] .int-status')!.textContent).toBe("Installed");
   expect(document.querySelector('[data-agent="codex"] .int-status')!.textContent).toBe("Not installed");
+  expect([...document.querySelectorAll<HTMLElement>("[data-agent] .int-status")].map(status => status.dataset.hover))
+    .toEqual(["Keebye found this command on your computer", "Keebye did not find this command on your computer"]);
   expect(el("factory-locked").hidden).toBe(true);
 });
 
@@ -308,20 +735,21 @@ test("an older backend without the Pro flags leaves every feature unlocked", asy
 });
 
 test("Developer gives the exact keebye mcp setup commands to copy", async () => {
+  replies.agent_tool_path = () => "/Users/guest/Keebye Dev.app/Contents/MacOS/keebye";
   await boot(); el("tab-integrations").click();
-  document.querySelector<HTMLButtonElement>('.int-cat[data-cat="developer"]')!.click();
-  expect(el("mcp-command-claude").textContent).toBe('claude mcp add --transport stdio --scope user keebye -- "/Applications/Keebye.app/Contents/MacOS/keebye" mcp');
-  expect(el("mcp-command-codex").textContent).toBe('codex mcp add keebye -- "/Applications/Keebye.app/Contents/MacOS/keebye" mcp');
+  document.querySelector<HTMLButtonElement>('.int-cat[data-cat="developer"]')!.click(); await settle();
+  expect(el("mcp-command-claude").textContent).toBe("claude mcp add --transport stdio --scope user keebye -- '/Users/guest/Keebye Dev.app/Contents/MacOS/keebye' mcp");
+  expect(el("mcp-command-codex").textContent).toBe("codex mcp add keebye -- '/Users/guest/Keebye Dev.app/Contents/MacOS/keebye' mcp");
   document.querySelector<HTMLButtonElement>('[data-copy="mcp-command-claude"]')!.click(); await settle();
   expect(clipboard).toHaveBeenCalledWith(el("mcp-command-claude").textContent);
 });
 
 // --- Settings ------------------------------------------------------------------
 
-test("Settings keeps General, Speech and AI Factory as grouped lists", async () => {
+test("Settings keeps General, Speech and Factory as grouped lists", async () => {
   await boot(); el("tab-settings").click();
   const groups = [...document.querySelectorAll("#panel-settings .group-title")].map(node => node.textContent);
-  expect(groups).toEqual(["Dictation", "Speech", "AI Factory", "History", "Setup"]);
+  expect(groups).toEqual(["Dictation", "Speech", "Factory", "History", "Setup"]);
   for (const id of ["dictation-mode", "insert-mode", "stt-engine", "polish-mode", "task-agent", "history-enabled", "autostart"]) {
     expect(el(id).closest("[role='tabpanel']")?.id).toBe("panel-settings");
   }
@@ -359,9 +787,602 @@ test("Speech shows what this Mac is and the engine it suits, and nothing without
   replies.system_profile = () => ({ chip: "Apple M3 Pro", memory_gb: 36, cores: 12, recommended: { engine: "parakeet_fp32", label: "Parakeet Max", size_mb: 2400, reason: "Plenty of memory for the most accurate model." } });
   await boot();
   expect(el("system-profile").hidden).toBe(false);
-  expect(el("system-profile").textContent).toBe("This Mac: Apple M3 Pro, 36 GB. Suggested: Parakeet Max.");
+  expect(el("system-profile").textContent).toBe("This Mac · Apple M3 Pro, 36 GB   /   Suggested model · Parakeet Max");
   vi.resetModules(); document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
   delete replies.system_profile;
   await boot();
   expect(el("system-profile").hidden).toBe(true);
+});
+
+test("model advice follows the chosen languages and work without changing the saved model", async () => {
+  backend.languages = ["ro-RO", "de"];
+  replies.system_profile = () => ({ chip: "Apple M2", memory_gb: 16, recommended: { label:
+    backend.languages?.some(lang => lang.startsWith("ro")) || backend.use_cases?.includes("terminal")
+      ? "December" : "Standard" } });
+  await boot();
+  expect(el("system-profile").textContent).toContain("December");
+  const language = (code: string) => document.querySelector<HTMLButtonElement>('#language-chips [data-lang="' + code + '"]')!;
+  language("en").click(); await settle();
+  expect(backend.languages).toEqual(["ro", "de", "en"]);
+  language("ro").click(); await settle();
+  expect(backend.languages).toEqual(["de", "en"]);
+  expect(el("system-profile").textContent).toContain("Standard");
+  backend.use_cases = ["terminal"];
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(el("system-profile").textContent).toContain("December");
+  expect(backend.stt_engine).toBe("parakeet_int8");
+  expect(calls("start_model_download")).toHaveLength(0);
+  const hits = calls("system_profile").length;
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(calls("system_profile")).toHaveLength(hits);
+});
+
+test("translation keeps hardware information without suggesting a dictation-only model", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  replies.system_profile = () => ({ chip: "M2", memory_gb: 16, recommended: { label: "Parakeet December" } });
+  Object.assign(backend, { languages: ["ro"], stt_language: "ro" });
+  await boot();
+  expect(el("system-profile").textContent).toContain("Parakeet December");
+  const reads = calls("system_profile").length;
+  Object.assign(backend, { stt_engine: "canary", translate_to_english: true });
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(el("system-profile").textContent).toBe("This Mac · M2, 16 GB");
+  expect(el("engine-build-hint").textContent).toBe("");
+  expect(el("translate-english").checked).toBe(true);
+  Object.assign(backend, { stt_engine: "parakeet_int8", translate_to_english: false });
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(el("system-profile").textContent).toContain("Parakeet December");
+  expect(calls("system_profile")).toHaveLength(reads);
+  expect(calls("start_model_download")).toHaveLength(0);
+});
+
+test.each(["canary", "canary_202612"])("translation on %s ignores a delayed recommendation for the previous engine", async engine => {
+  let finish!: (p: unknown) => void;
+  replies.auth_get_state = () => auth("pro", PRO);
+  replies.system_profile = () => new Promise(done => { finish = done; });
+  await boot();
+  Object.assign(backend, { stt_engine: engine, stt_language: "ro", translate_to_english: true });
+  events["settings-changed"]({ payload: null }); await settle();
+  finish({ chip: "Unknown", memory_gb: 0, recommended: { label: "Standard" } }); await settle();
+  expect(el("system-profile").hidden).toBe(true);
+  expect(el("system-profile").textContent).toBe("");
+});
+
+test("a delayed model recommendation cannot overwrite newer advice", async () => {
+  let resolve!: (p: unknown) => void;
+  replies.system_profile = () => new Promise(done => { resolve = done; });
+  await boot();
+  replies.system_profile = () => ({ chip: "Apple M2", memory_gb: 16, recommended: { label: "December" } });
+  backend.languages = ["ro"];
+  events["settings-changed"]({ payload: null }); await settle();
+  resolve({ chip: "Unknown", memory_gb: 0, recommended: { label: "Old" } }); await settle();
+  expect(el("system-profile").textContent).toContain("December");
+});
+
+test("reconciling identical history keeps a user's click and keyboard focus", async () => {
+  const item = { id: 8, text: "Check the spelling", created_at: Date.now(), target_bundle: null };
+  replies.history_list = () => [{ ...item }];
+  await boot();
+  const correct = el("home-recent").querySelector<HTMLButtonElement>(".correct")!;
+  correct.focus();
+  events["history-updated"]({ payload: null });
+  await settle();
+  expect(document.activeElement).toBe(correct);
+  item.text = "Different text at the same id";
+  events["history-updated"]({ payload: null });
+  await settle();
+  expect(el("home-recent").textContent).toContain(item.text);
+  expect(correct.isConnected).toBe(false);
+});
+
+function chooseDestination(to: string) {
+  document.querySelector<HTMLInputElement>('#draft-modes input[value="' + to + '"]')!.click();
+}
+
+function writeDraft(text: string) {
+  el("desktop-prompt").value = text;
+  el("desktop-prompt").dispatchEvent(new Event("input"));
+}
+
+test("a free account can draft for either desktop app without a coding runtime or submission", async () => {
+  replies.factory_paste = () => "Review in Claude before sending";
+  await boot();
+  el("tab-factory").click();
+  chooseDestination("claude"); await settle();
+  expect(backend.factory_destination).toBe("claude");
+  expect(el("draft-desktop").hidden).toBe(false);
+  expect(el("coding-setup").hidden).toBe(true);
+  expect(el("factory-target").hidden).toBe(false);
+  expect(el("draft-enabled").checked).toBe(true);
+  expect(el("desktop-note").textContent).toContain("Claude");
+  writeDraft("Check this patch.\nKeep tabs.");
+  el("desktop-prompt").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true }));
+  expect(calls("factory_paste")).toHaveLength(0);
+  el("desktop-paste").click(); el("desktop-paste").click(); await settle();
+  expect(calls("factory_paste")).toEqual([{ destination: "claude", text: "Check this patch.\nKeep tabs.", draftId: null }]);
+  expect(el("desktop-status").textContent).toContain("Review in Claude");
+  expect(calls("tasks_start")).toHaveLength(0);
+  expect(calls("tasks_respond")).toHaveLength(0);
+  chooseDestination("chatgpt"); await settle();
+  expect(el("desktop-prompt").value).toBe("");
+  expect(el("desktop-paste").disabled).toBe(true);
+  writeDraft("Different draft.");
+  chooseDestination("claude"); await settle();
+  expect(el("desktop-prompt").value).toBe("Check this patch.\nKeep tabs.");
+  events["auth-state-changed"]({ payload: { authenticated: false, user: null, entitlement: null } });
+  await settle();
+  expect(el("desktop-prompt").value).toBe("");
+  expect(el("desktop-paste").disabled).toBe(true);
+  chooseDestination("chatgpt"); await settle();
+  expect(el("desktop-prompt").value).toBe("");
+});
+
+test("the dashboard says whether it holds unsent work each time it goes for the terminals", async () => {
+  backend.factory_destination = "chatgpt";
+  await boot();
+  const goes = async () => {
+    events["dashboard-content"]({ payload: false });
+    await settle();
+    return calls("dashboard_unsent").at(-1);
+  };
+  expect(await goes()).toEqual({ unsent: false });
+  writeDraft("Summarize the release.");
+  expect(await goes()).toEqual({ unsent: true });
+  // Written for the other app, and out of sight now.
+  chooseDestination("claude"); await settle();
+  expect(el("desktop-prompt").value).toBe("");
+  expect(await goes()).toEqual({ unsent: true });
+  chooseDestination("chatgpt"); await settle();
+  writeDraft("");
+  expect(await goes()).toEqual({ unsent: false });
+  chooseDestination("tasks"); await settle();
+  el("task-input").value = "Fix the login test.";
+  expect(await goes()).toEqual({ unsent: true });
+  el("task-input").value = "";
+  expect(await goes()).toEqual({ unsent: false });
+  replies.factory_drafts = () => [{ id: "draft1", destination: "chatgpt", reason: "ChatGPT was not open.", text: "Hello" }];
+  events["factory-draft-ready"]({ payload: null }); await settle();
+  expect(await goes()).toEqual({ unsent: true });
+});
+
+test("a coding task that runs does not bring the dashboard back when Terminals is closed", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  replies.tasks_list = () => [{ id:"job", label:"Fix parser", project:"parser", task:"Add tests",
+    state:"running", updated_at:new Date().toISOString(), summary:null, question:null }];
+  await boot();
+  events["dashboard-content"]({ payload: false });
+  await settle();
+  expect(calls("dashboard_unsent").at(-1)).toEqual({ unsent: false });
+});
+
+test("the person's own words run in their own direction on Home, in the dictionary, a snippet and an unsent draft", async () => {
+  Object.assign(backend, { factory_destination: "chatgpt", dictionary: [["שלום!", "שלום, עולם!"]], voice_snippets: [["החתימה שלי", "תודה, מאיה!"]] });
+  replies.history_list = () => [{ id: 1, text: "שלום מאיה, אפשר להיפגש מחר?", created_at: Date.now(), target_bundle: null }];
+  replies.factory_drafts = () => [{ id: "draft1", destination: "chatgpt", reason: "ChatGPT was not open.", text: "תסכם את זה." }];
+  await boot();
+  events["factory-draft-ready"]({ payload: null }); await settle();
+  const words = [...document.querySelectorAll<HTMLElement>("#home-recent .recent-text, #dict-body td:not(:last-child), #snippet-list li > :not(.row), #draft-text-draft1")];
+  expect(words.map(part => [part.localName, part.dir])).toEqual(
+    [["p", "auto"], ["textarea", "auto"], ["td", "auto"], ["td", "auto"], ["strong", "auto"], ["p", "auto"]]);
+  expect(el("dict-search").getAttribute("dir")).toBe("auto");
+});
+
+test("recovery fetches drafts only from the dashboard command and retries edited text once", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  await boot();
+  let ready = false;
+  replies.factory_drafts = () => [{ id:"draft1", destination:"chatgpt", reason:"Select the message box.", text:"<private> data" }];
+  replies.factory_paste = () => { if (!ready) throw "Try again."; return "Review in ChatGPT before sending"; };
+  events["factory-draft-ready"]({ payload: { text:"ignored" } }); await settle();
+  expect(el("panel-factory").hidden).toBe(false);
+  expect(el("draft-recovery").hidden).toBe(false);
+  const text = el("draft-text-draft1");
+  expect(text.value).toBe("<private> data");
+  expect(el("unsent-list").querySelector("private")).toBeNull();
+  text.value = "Revised"; text.dispatchEvent(new Event("input"));
+  const retry = document.querySelector<HTMLButtonElement>("[data-retry-draft]")!;
+  retry.click(); await settle();
+  expect(el("draft-msg-draft1").textContent).toBe("Try again.");
+  expect(text.value).toBe("Revised");
+  chooseDestination("claude"); await settle();
+  expect(retry.disabled).toBe(true);
+  chooseDestination("chatgpt"); await settle();
+  expect(retry.disabled).toBe(false);
+  ready = true;
+  retry.click(); await settle();
+  expect(calls("factory_paste").at(-1)).toEqual({ destination:"chatgpt", draftId:"draft1", text:"Revised" });
+  expect(el("draft-recovery").hidden).toBe(true);
+});
+
+test("an unsent draft for another destination says what Retry is waiting for", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  replies.factory_drafts = () => ["chatgpt", "claude"].map(destination => ({ id:destination, destination, reason:"Missing field", text:"Hello" }));
+  await boot();
+  const rows = () => [...document.querySelectorAll("#unsent-list article")].map(draft => [
+    draft.querySelector<HTMLButtonElement>("[data-retry-draft]")!.disabled,
+    [...draft.querySelectorAll<HTMLElement>(".row p:not([hidden])")].map(line => line.textContent).join(""),
+  ]);
+  expect(rows()).toEqual([[false, ""], [true, "Choose Claude above to retry."]]);
+  chooseDestination("claude"); await settle();
+  expect(rows()).toEqual([[true, "Choose ChatGPT above to retry."], [false, ""]]);
+});
+
+test("a double-click on Dismiss leaves the next unsent draft alone", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  let drafts = ["first", "second"].map(id => ({ id, destination:"chatgpt", reason:"Missing field", text:id }));
+  replies.factory_drafts = () => drafts;
+  replies.factory_discard = ({ draftId }) => { drafts = drafts.filter(draft => draft.id !== draftId); };
+  await boot();
+  // The second draft moves up under the pointer between the two clicks.
+  for (const detail of [1, 2]) {
+    document.querySelector("[data-dismiss]")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+    await settle();
+  }
+  expect(calls("factory_discard")).toHaveLength(1);
+  expect(el("draft-text-second").value).toBe("second");
+});
+
+test("the keyboard keeps its place in Factory after saving, sending and dismissing", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  replies.factory_drafts = () => ["first", "second"].map(id => ({ id, destination:"chatgpt", reason:"Missing field", text:id }));
+  replies.factory_discard = () => undefined;
+  await boot();
+  el("tab-factory").click();
+  const to = (value: string) => document.querySelector<HTMLInputElement>(`#draft-modes input[value="${value}"]`)!;
+  const inDraft = (id: string, action: string) => document.querySelector<HTMLButtonElement>(`#draft-${id} [data-${action}]`)!;
+  const press = async (control: HTMLElement) => {
+    control.focus(); control.click();
+    // A browser takes the focus from a control that is switched off. jsdom leaves it there.
+    if (control.matches(":disabled")) { const other = document.body.appendChild(document.createElement("button")); other.focus(); other.remove(); }
+    await settle();
+    return document.activeElement;
+  };
+  expect(await press(to("claude"))).toBe(to("claude"));
+  expect(await press(to("chatgpt"))).toBe(to("chatgpt"));
+  replies.factory_paste = () => { throw "Open ChatGPT."; };
+  expect(await press(inDraft("first", "retry-draft"))).toBe(inDraft("first", "retry-draft"));
+  replies.factory_paste = () => "Review in ChatGPT before sending";
+  expect(await press(inDraft("first", "retry-draft"))).toBe(inDraft("second", "retry-draft"));
+  // Enter that is still held down must not act on the control that the focus came to.
+  for (const control of [inDraft("second", "retry-draft"), inDraft("second", "dismiss"), el("desktop-paste")]) {
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    control.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+  }
+  expect(await press(inDraft("second", "dismiss"))).toBe(to("chatgpt"));
+  // Someone who went on is left alone.
+  let finish!: () => void;
+  replies.set_settings = () => new Promise<void>(resolve => { finish = resolve; });
+  await press(to("claude"));
+  el("dashboard-search").focus();
+  finish(); await settle();
+  expect(document.activeElement).toBe(el("dashboard-search"));
+});
+
+test("the native deadline removes even an edited draft without polling or persisting it", async () => {
+  vi.useFakeTimers();
+  try {
+    Object.assign(backend, {factory_destination:"chatgpt"});
+    replies.factory_drafts = () => [{ id:"short", destination:"chatgpt", reason:"Missing field", text:"Original", expires_in_ms: 750 }];
+    await boot();
+    const before = calls("factory_drafts").length;
+    el("draft-text-short").value = "private revision";
+    await vi.advanceTimersByTimeAsync(749);
+    expect(el("draft-text-short").value).toBe("private revision");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(document.getElementById("draft-text-short")).toBeNull();
+    expect(calls("factory_drafts")).toHaveLength(before);
+    expect(el("draft-recovery").hidden).toBe(true);
+  } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+});
+
+test("when a draft expires under the keyboard, the focus goes to the destination and not to another draft", async () => {
+  vi.useFakeTimers();
+  try {
+    Object.assign(backend, {factory_destination:"chatgpt"});
+    replies.factory_drafts = () => [["short", 750], ["long", 5000]].map(([id, expires_in_ms]) => ({ id, destination:"chatgpt", reason:"Missing field", text:id, expires_in_ms }));
+    await boot();
+    el("tab-factory").click();
+    document.querySelector<HTMLElement>("#draft-short [data-dismiss]")!.focus();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(document.getElementById("draft-short")).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('#draft-modes input[value="chatgpt"]'));
+  } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+});
+
+test("a successful retry invalidates a recovery already in flight and keeps edits frozen while sending", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  const draft = { id:"held", destination:"chatgpt", reason:"Select the message box.", text:"Original" };
+  replies.factory_drafts = () => [draft];
+  await boot();
+  let resolve!: (value: unknown) => void;
+  let sent!: (value: string) => void;
+  replies.factory_drafts = () => new Promise(done => { resolve = done; });
+  replies.factory_paste = () => new Promise<string>(done => { sent = done; });
+  events["factory-draft-ready"]({ payload: null }); await settle();
+  const field = el("draft-text-held");
+  field.value = "Only this version"; field.dispatchEvent(new Event("input"));
+  document.querySelector<HTMLButtonElement>("[data-retry-draft]")!.click(); await settle();
+  expect(field.readOnly).toBe(true);
+  sent("Review in ChatGPT"); await settle();
+  resolve([draft]); await settle();
+  expect(el("draft-recovery").hidden).toBe(true);
+  expect(el("unsent-list").childElementCount).toBe(0);
+});
+
+test("disabling Factory removes voice recovery and a new sign-in forgets typed drafts for the same address", async () => {
+  Object.assign(backend, {factory_destination:"chatgpt"});
+  const draft = { id:"held", destination:"chatgpt", reason:"Missing field", text:"For one account" };
+  replies.factory_drafts = () => [draft];
+  await boot();
+  expect(el("draft-recovery").hidden).toBe(false);
+  el("draft-enabled").click(); await settle();
+  expect(backend.factory_target).toBe(true);
+  expect(el("draft-recovery").hidden).toBe(false);
+  el("factory-off-confirm").click(); await settle();
+  expect(backend.factory_target).toBe(false);
+  expect(el("draft-recovery").hidden).toBe(true);
+  expect(el("unsent-list").textContent).not.toContain("For one account");
+  replies.factory_drafts = () => [];
+  events["auth-state-changed"]({ payload: { ...auth("free",FREE), session_revision: 3 } }); await settle();
+  writeDraft("For this login only");
+  events["auth-state-changed"]({ payload: { ...auth("free",FREE), session_revision: 4 } }); await settle();
+  expect(el("desktop-prompt").value).toBe("");
+  writeDraft("Current login");
+  events["auth-state-changed"]({ payload: { authenticated:false, session_revision: 3 } }); await settle();
+  expect(el("desktop-prompt").value).toBe("Current login");
+});
+
+test("a running task requires an explicit stop before disabling Factory from either switch", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  replies.tasks_list = () => [{ id:"job", label:"Fix parser", project:"parser", task:"Add tests",
+    state:"running", updated_at:new Date().toISOString(), summary:null, question:null }];
+  await boot();
+  for (const id of ["factory-target", "draft-enabled"]) {
+    el(id).click(); await settle();
+    expect(el("factory-off-note").textContent).toMatch(/stop|cancel/i);
+    expect(el(id).checked).toBe(true);
+    expect(backend.factory_target).toBe(true);
+    expect(document.activeElement?.id).toBe("factory-off-keep");
+    el("factory-off-keep").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.activeElement?.id).toBe(id);
+    expect(backend.factory_target).toBe(true);
+    expect(el("factory-off-note")).toBeNull();
+  }
+  el("draft-enabled").click(); await settle();
+  el("factory-off-confirm").click(); await settle();
+  expect(backend.factory_target).toBe(false);
+  expect(el("factory-off-note")).toBeNull();
+});
+
+test("a signed-out draft confirmation cannot disable a new user's shortcut", async () => {
+  backend.factory_destination = "chatgpt";
+  await boot();
+  writeDraft("About to leave");
+  el("factory-target").click(); await settle();
+  const confirm = el("factory-off-confirm");
+  events["auth-state-changed"]({ payload: { authenticated:false, session_revision: 3 } }); await settle();
+  expect(el("factory-off-note")).toBeNull();
+  confirm.click(); await settle();
+  expect(backend.factory_target).toBe(true);
+});
+
+test("a signing-out user never sees drafts from a slow recovery response", async () => {
+  let resolve!: (v: unknown) => void;
+  replies.factory_drafts = () => new Promise(done => { resolve = done; });
+  await boot();
+  events["auth-state-changed"]({ payload: { authenticated: false, user: null, entitlement: null } });
+  resolve([{id: "other", destination: "claude", reason:"No field", text: "private"}]);
+  await settle();
+  expect(el("unsent-list").childElementCount).toBe(0);
+  expect(el("draft-recovery").hidden).toBe(true);
+});
+
+test.each(["claude", "chatgpt", "tasks"] as const)("the %s shortcut follows Tap and Hold across Home, Factory and Settings", async destination => {
+  backend.factory_destination = destination;
+  backend.factory_modifier = "RightOption";
+  backend.dictation_mode = "tap";
+  replies.auth_get_state = () => auth("pro", PRO);
+  await boot();
+  expect(el("factory-modifier").querySelector<HTMLOptionElement>('[value="RightOption"]')?.disabled).toBe(false);
+  expect(el("dictation-mode-hint").textContent).toMatch(/quick tap.*recording.*Hold.*Tap again.*Escape.*cancel/i);
+  const stop = "Tap Right Command again";
+  const tap = /Right Option.*then tap Right Command/;
+  expect(el("home-factory-keys").getAttribute("aria-label")).toMatch(tap);
+  expect(el("home-talk-text").textContent).toContain("Hold the first key");
+  expect(el("home-talk-text").textContent).toContain(stop);
+  expect(el("start-shortcut-label").textContent).toMatch(/tap/i);
+  expect(el("start-shortcut").getAttribute("aria-label")).toMatch(tap);
+  for (const id of ["start-shortcut-note", "factory-shortcut"]) {
+    expect(el(id).textContent).toMatch(tap);
+    expect(el(id).textContent).toContain(stop);
+    expect(el(id).textContent).not.toContain("Release");
+    expect(el(id).textContent).toMatch(destination === "tasks" ? /review.*task/i : /draft/i);
+  }
+  if (destination === "tasks") {
+    expect(el("talk-help-hold-text").textContent).toContain(stop);
+    expect(el("talk-help-keys").getAttribute("aria-label")).toMatch(tap);
+  }
+  expect(calls("set_settings")).toHaveLength(0);
+  const mode = el("dictation-mode");
+  mode.value = "hold";
+  mode.dispatchEvent(new Event("change"));
+  await settle();
+  expect(backend.dictation_mode).toBe("hold");
+  expect(backend.factory_destination).toBe(destination);
+  expect(el("start-shortcut-label").textContent).toMatch(/hold/i);
+  expect(el("start-shortcut-note").textContent).toMatch(destination === "tasks" ? /Release to review/ : /Release to paste/);
+  for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut", "talk-help-hold-text"]) {
+    expect(el(id).textContent).not.toContain(stop);
+  }
+  expect(calls("tasks_start")).toHaveLength(0);
+  expect(calls("factory_paste")).toHaveLength(0);
+});
+
+test.each([["Fn", "RightOption"], ["RightOption", "Control"]])("reserves AltGr on Windows without replacing the saved %s and %s", async (hotkey, factory_modifier) => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  Object.assign(backend, { hotkey, factory_modifier });
+  await boot();
+  const select = document.querySelector<HTMLSelectElement>("#factory-modifier")!;
+  expect(select.disabled).toBe(false);
+  expect(select.value).toBe(factory_modifier);
+  expect(select.selectedOptions[0].disabled).toBe(true);
+  expect(el("start-shortcut").hidden).toBe(true);
+  expect(el("talk-help-hold-text").querySelector("kbd")).toBeNull();
+  for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut"]) {
+    expect(el(id).textContent).toMatch(/AltGr/);
+  }
+  expect(el("draft-quick").textContent).toMatch(/Right Shift.*Right Ctrl/);
+  expect(calls("set_settings")).toHaveLength(0);
+  el("draft-quick").click(); await settle();
+  expect(backend.factory_modifier).toBe("RightShift");
+  expect(backend.hotkey).toBe("Fn");
+  expect(el("home-talk-text").textContent).toMatch(/Right Shift.*Right Ctrl/);
+  expect(select.selectedOptions[0].disabled).toBe(false);
+  expect(el("factory-shortcut").textContent).not.toContain("AltGr");
+});
+
+test("Windows keeps Right Alt as a trigger and offers Left Alt as a modifier", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  backend.hotkey = "RightOption";
+  backend.factory_modifier = "RightShift";
+  await boot();
+  expect(el("home-hotkey").textContent).toBe("Right Alt");
+  expect(el("start-shortcut").textContent).toMatch(/Right Shift.*Right Alt/);
+  const select = document.querySelector<HTMLSelectElement>("#factory-modifier")!;
+  const option = (value: string) => select.querySelector<HTMLOptionElement>(`[value="${value}"]`)!;
+  expect(option("RightOption").disabled).toBe(true);
+  expect(option("Control").disabled).toBe(true);
+  expect(option("Option").textContent).toBe("Left Alt");
+  expect(option("Option").disabled).toBe(false);
+  select.value = "Control";
+  select.dispatchEvent(new Event("change")); await settle();
+  expect(calls("set_settings")).toHaveLength(0);
+  select.value = "Option";
+  select.dispatchEvent(new Event("change")); await settle();
+  expect(backend.factory_modifier).toBe("Option");
+  expect(el("home-talk-text").textContent).toMatch(/Left Alt.*Right Alt/);
+  backend.hotkey = "RightCmd";
+  events["settings-changed"]({ payload: null }); await settle();
+  expect(option("Control").disabled).toBe(false);
+  expect(option("RightOption").disabled).toBe(true);
+  expect(calls("set_settings")).toHaveLength(1);
+});
+
+test("the pending Windows shortcut describes its actual tap key before activation", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  backend.factory_target = false;
+  backend.dictation_mode = "tap";
+  await boot();
+  expect(el("draft-quick").getAttribute("aria-label")).toMatch(/Right Shift.*then tap Right Ctrl/);
+  expect(el("start-shortcut-note").textContent).toContain("Turn on Factory");
+  expect(el("talk-help-hold-text").textContent).not.toContain("hold your keys");
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
+test("changing destination or choosing the quick pair leaves drafts off until enabled", async () => {
+  backend.factory_target = false;
+  await boot();
+  chooseDestination("chatgpt"); await settle();
+  el("draft-quick").click(); await settle();
+  expect(backend.hotkey).toBe("RightCmd");
+  expect(backend.factory_modifier).toBe("RightOption");
+  expect(backend.factory_target).toBe(false);
+  expect(el("start-shortcut").textContent).toContain("Right ⌥");
+  expect(el("start-shortcut-note").textContent).toContain("Turn on Factory");
+  writeDraft("Review");
+  expect(el("desktop-paste").disabled).toBe(true);
+  el("draft-enabled").click(); await settle();
+  expect(backend.factory_target).toBe(true);
+  expect(backend.factory_destination).toBe("chatgpt");
+  expect(el("desktop-paste").disabled).toBe(false);
+});
+
+test.each([false, true])("saving the two-key preset keeps keyboard focus and the existing opt-in (%s)", async enabled => {
+  backend.factory_target = enabled;
+  backend.factory_destination = "claude";
+  await boot();
+  el("tab-factory").click();
+  const quick = el("draft-quick");
+  quick.focus();
+  quick.click();
+  await settle();
+  expect(quick.hidden).toBe(true);
+  expect(document.activeElement).toBe(enabled ? document.querySelector("#draft-modes input:checked") : el("draft-enabled"));
+  expect(el("draft-enabled").checked).toBe(enabled);
+  expect(el("start-shortcut-note").textContent).toMatch(/Right Option.*Right Command/);
+  expect(el("start-shortcut").getAttribute("aria-label")).toMatch(/Right Option.*Right Command/);
+  expect(backend.factory_target).toBe(enabled);
+  expect(backend.factory_destination).toBe("claude");
+  expect(calls("set_settings")).toHaveLength(1);
+});
+
+test("a delayed key-pair save does not steal focus after the user leaves Factory", async () => {
+  let finish!: () => void;
+  replies.set_settings = () => new Promise<void>(resolve => { finish = resolve; });
+  await boot();
+  el("tab-factory").click();
+  el("draft-quick").focus();
+  el("draft-quick").click();
+  await settle();
+  el("dashboard-search").focus();
+  finish();
+  await settle();
+  expect(document.activeElement).toBe(el("dashboard-search"));
+});
+
+test("a rejected destination save restores the current recipient and draft", async () => {
+  backend.factory_destination = "claude";
+  await boot();
+  writeDraft("Keep my words.");
+  replies.set_settings = () => { throw "Finish dictating first"; };
+  chooseDestination("chatgpt"); await settle();
+  expect(backend.factory_destination).toBe("claude");
+  expect(document.querySelector<HTMLInputElement>('#draft-modes input:checked')?.value).toBe("claude");
+  expect(el("desktop-prompt").value).toBe("Keep my words.");
+  expect(el("desktop-paste").textContent).toBe("Paste in Claude");
+});
+
+test("Home and Factory never teach an inactive key, and recover when it installs", async () => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  backend.hotkey = "Fn";
+  backend.factory_modifier = "RightShift";
+  replies.hotkey_status = () => ({ requested: "Fn", armed: "RightCmd" });
+  await boot();
+  expect(el("home-hotkey").textContent).toBe("Right Win");
+  expect(el("home-status").textContent).toMatch(/previous shortcut/i);
+  expect(el("home-talk-text").textContent).not.toContain("Right Ctrl");
+  expect(el("start-shortcut").hidden).toBe(true);
+  for (const id of ["start-shortcut-note", "factory-shortcut", "talk-help-hold-text"]) {
+    expect(el(id).textContent).toContain("Settings");
+  }
+  events["hotkey-armed"]({ payload: { requested: "RightOption", armed: "RightOption" } });
+  expect(el("home-hotkey").textContent).toBe("Right Win");
+  events["hotkey-armed"]({ payload: { requested: "Fn", armed: "Fn" } });
+  expect(el("home-hotkey").textContent).toBe("Right Ctrl");
+  expect(el("home-status").textContent).toBe("Ready to dictate");
+  expect(el("start-shortcut").hidden).toBe(false);
+  expect(el("start-shortcut").textContent).toContain("Right Ctrl");
+  expect(el("home-talk-text").textContent).toContain("Right Shift");
+  expect(calls("set_settings")).toHaveLength(0);
+});
+
+test("an old shortcut query cannot override a newer refusal or mask a permission error", async () => {
+  let finish!: (value: unknown) => void;
+  replies.hotkey_status = () => new Promise(resolve => { finish = resolve; });
+  await boot();
+  events["hotkey-armed"]({ payload: { requested: "RightCmd", armed: null } });
+  finish({ requested: "RightCmd", armed: "RightCmd" });
+  await settle();
+  expect(el("home-hotkey").textContent).toBe("—");
+  expect(el("home-status").textContent).toMatch(/shortcut unavailable/i);
+  expect(el("start-shortcut").hidden).toBe(true);
+  replies.dictation_availability = () => ({ available: false, reason: "permissions" });
+  events["dictation-availability"]({ payload: {} });
+  await settle();
+  expect(el("home-status-action").textContent).toBe("Review permissions");
+  expect(el("home-status").textContent).toContain("Allow access");
 });

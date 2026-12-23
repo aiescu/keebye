@@ -662,8 +662,8 @@ impl Host for AlwaysOn {
     fn enabled(&self) -> bool {
         true
     }
-    fn pro(&self) -> bool {
-        true
+    fn question_epoch(&self) -> Option<u64> {
+        Some(1)
     }
     fn secure_input(&self) -> bool {
         false
@@ -703,7 +703,7 @@ async fn the_binary_forwards_a_question_to_the_running_app_and_returns_the_answe
     let server = ask::start("binary-test-token".to_string(), Arc::clone(&desk)).unwrap();
     let dir = scratch("answer");
     let discovery = dir.join("ask.json");
-    keebye_lib::transcriber::write_discovery(&discovery, &server.url(), server.token()).unwrap();
+    keebye_lib::local_ipc::write_discovery(&discovery, &server.url(), server.token()).unwrap();
 
     let mut child = spawn_bridge(&discovery);
     let mut stdin = child.stdin.take().unwrap();
@@ -777,7 +777,7 @@ async fn the_binary_reports_an_app_that_is_not_listening_as_a_tool_error() {
     };
     let dir = scratch("stale");
     let discovery = dir.join("ask.json");
-    keebye_lib::transcriber::write_discovery(
+    keebye_lib::local_ipc::write_discovery(
         &discovery,
         &format!("http://127.0.0.1:{closed}/ask"),
         "stale-token",
@@ -811,12 +811,61 @@ async fn the_binary_reports_an_app_that_is_not_listening_as_a_tool_error() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_answer_still_being_spoken_past_the_deadline_reaches_the_agent() {
+    let desk = Desk::new(Arc::new(AlwaysOn));
+    let server = ask::start("binary-test-token".to_string(), Arc::clone(&desk)).unwrap();
+    let dir = scratch("held");
+    let discovery = dir.join("ask.json");
+    keebye_lib::local_ipc::write_discovery(&discovery, &server.url(), server.token()).unwrap();
+
+    let mut child = spawn_bridge(&discovery);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let session = tokio::task::spawn_blocking(move || {
+        writeln!(stdin, "{}", initialize(1, "2025-11-25")).unwrap();
+        read_reply(&mut stdout);
+        let question = json!({"question": "Which branch?", "timeout_seconds": 10});
+        writeln!(stdin, "{}", call(json!(2), question)).unwrap();
+        read_reply(&mut stdout)
+    });
+
+    let mut asked = None;
+    for _ in 0..2000 {
+        asked = desk.pending();
+        if asked.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let id = asked.expect("the question reached the desk");
+
+    // The user starts talking a second before the deadline, and it takes a
+    // while.
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    assert!(desk.hold(id));
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    let taken = desk.answer(id, "the staging one");
+
+    let answer = session.await.unwrap();
+    assert_eq!(
+        answer["result"],
+        json!({
+            "content": [{"type": "text", "text": "the staging one"}],
+            "isError": false
+        })
+    );
+    assert!(taken);
+    assert!(child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn closing_the_bridge_takes_its_question_off_the_desk() {
     let desk = Desk::new(Arc::new(AlwaysOn));
     let server = ask::start("binary-test-token".to_string(), Arc::clone(&desk)).unwrap();
     let dir = scratch("hangup");
     let discovery = dir.join("ask.json");
-    keebye_lib::transcriber::write_discovery(&discovery, &server.url(), server.token()).unwrap();
+    keebye_lib::local_ipc::write_discovery(&discovery, &server.url(), server.token()).unwrap();
 
     let mut child = spawn_bridge(&discovery);
     let mut stdin = child.stdin.take().unwrap();
@@ -1023,7 +1072,7 @@ async fn a_listener_that_cannot_prove_it_is_keebye_gets_neither_token_nor_questi
     let (port, seen) = squatter();
     let dir = scratch("squatter");
     let discovery = dir.join("ask.json");
-    keebye_lib::transcriber::write_discovery(
+    keebye_lib::local_ipc::write_discovery(
         &discovery,
         &format!("http://127.0.0.1:{port}/ask"),
         "left-behind-token-5f3a",

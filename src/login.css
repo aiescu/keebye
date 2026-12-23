@@ -1,12 +1,78 @@
 @import './theme.css';
-body { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--bg); }
-.page { width: 100%; max-width: 380px; padding: 32px; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--shadow); }
-.brand { margin: 0 0 28px; font: 600 15px/1 var(--font-text); letter-spacing: 0; color: var(--muted); }
-h2 { margin: 0 0 8px; font: 450 32px/1.1 var(--font-display); }
-.tagline { margin: 0 0 24px; color: var(--muted); }
+body { min-height: 100vh; display: grid; background: var(--haze), var(--bg); text-align: center; }
+.page { display: flex; flex-direction: column; min-width: 0; }
+.sky {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  /* Keep room for both providers, a two-line error and the legal links. */
+  height: clamp(118px, min(32vh, 100vh - 340px), 232px);
+  grid-template-rows: 52% 48%;
+  border-radius: 0 0 22px 22px;
+  background: var(--sky);
+  box-shadow: inset 0 -1px 0 #edf3ff18;
+}
+.brand { margin: 0; padding-top: 9px; font-size: clamp(26px, 6vh, 38px); color: white; }
+.example { width: min(100%, 620px); overflow: visible; }
+@media (min-width: 621px), (min-width: 471px) and (max-height: 480px) {
+  .example { mask-image: linear-gradient(90deg, transparent, black 8% 92%, transparent); }
+}
+.spoken { font-size: 15px; font-weight: 525; fill: #cee9ff; }
+.typed { font-size: 15px; font-weight: 675; fill: #0c2142; }
+@keyframes arrive { from { opacity: 0; transform: translateX(-10px); } }
+@keyframes voice { 25% { transform: scaleY(.38); } 55% { transform: scaleY(1.25); } }
+@media (prefers-reduced-motion: no-preference) {
+  .spoken { animation: arrive var(--t-3) var(--ease-out) backwards; }
+  .signal path { transform-box: fill-box; transform-origin: center; animation: voice .64s ease-in-out .18s 2; }
+  .signal path:nth-child(3n) { animation-delay: .32s; }
+  .signal path:nth-child(3n + 1) { animation-delay: .46s; }
+  .typed { animation: arrive var(--t-3) var(--ease-out) backwards; }
+}
+.sign-in { width: min(390px, 100%); margin: auto; padding: 20px 24px; }
+h2 { margin: 0 0 6px; font: 710 27px/1.13 var(--font-display); letter-spacing: -.042em; }
+.tagline { margin: 0 0 24px; color: var(--muted); font-size: 14px; }
 #choices, #waiting { display: flex; flex-direction: column; gap: 10px; }
-#choices button, #retry { min-height: 42px; border-radius: 999px; }
-#waiting p { margin: 0; }
-.status { color: var(--error); margin-top: 16px; }
-.legal { margin: 22px 0 0; padding-top: 18px; border-top: 1px solid var(--hairline); color: var(--faint); font-size: 12px; }
-@media (max-width: 380px) { body { padding: 16px; } .page { padding: 24px; } }
+#choices button, #retry { min-height: 46px; border-radius: 999px; font-weight: 640; font-size: 15px; }
+#choices button { display: flex; align-items: center; justify-content: center; gap: 10px; }
+#google { background: white; color: #0c1323; border-color: #192f6530; box-shadow: var(--shadow); }
+#google:hover:not(:disabled) { background: #e7efff; }
+#email { background: var(--card); }
+@media (prefers-color-scheme: light) {
+  #email { background: var(--accent); color: var(--accent-ink); }
+  #choices #email:hover:not(:disabled) { background: var(--accent-strong); }
+}
+#email:hover:not(:disabled) { background: var(--raised); }
+#waiting h2, #waiting p { margin: 0; }
+#instructions { min-height: 3em; text-wrap: balance; }
+#deadline { display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 13px; }
+#deadline .glyph { width: 16px; height: 16px; color: var(--accent); }
+#retry { margin-top: 6px; background: var(--card); }
+#retry:hover:not(:disabled) { background: var(--raised); }
+.status { color: var(--muted); margin-top: 12px; font-size: 13px; line-height: 1.4; text-wrap: balance; }
+.status[data-tone="error"] { color: var(--error); }
+.status:empty { display: none; }
+.legal { margin: 24px auto 0; max-width: 33ch; color: var(--faint); font-size: 12.5px; text-wrap: balance; }
+.legal a { color: var(--muted); white-space: nowrap; }
+@media (max-height: 480px) {
+  .sky { border-radius: 0 0 16px 16px; }
+  .example { width: min(100%, 470px); }
+  .sign-in { padding-block: 14px; }
+  .tagline { margin-bottom: 14px; }
+  #choices button, #retry { min-height: 42px; }
+  #waiting { gap: 7px; }
+  #retry { margin-top: 4px; }
+  .status { margin-top: 8px; }
+  .legal { margin-top: 14px; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .sky { box-shadow: none; }
+  .sky rect { fill: var(--window); }
+  #google { background: var(--sky-key); color: var(--accent-ink); border-color: transparent; }
+  #google:hover:not(:disabled) { background: #fff; }
+}
+
+/* The spoken words are pale for the sky, which a Windows contrast theme takes away. */
+@media (forced-colors: active) {
+  .spoken { fill: CanvasText; }
+}

@@ -33,7 +33,8 @@ impl RingBuffer {
         }
     }
 
-    /// Monotonic loss counter shared with capture callbacks (including lock contention).
+    /// Loss counter shared with capture callbacks. Audio that is waiting for
+    /// this buffer's lock counts as a loss until it is in the buffer.
     pub fn loss_events(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.loss_events)
     }
@@ -43,36 +44,34 @@ impl RingBuffer {
         Self::new(DEFAULT_CAPACITY)
     }
 
+    /// Discard stale audio and reserve the next recording on the worker
+    /// before the device callback can write. A drain transfers the backing
+    /// storage to the previous utterance.
+    pub fn prepare_capture(&mut self) {
+        self.buf.clear();
+        self.overflowed = false;
+        self.buf.reserve_exact(self.capacity);
+    }
+
     /// Appends `samples`, dropping the oldest data to stay within capacity.
     ///
     /// If any sample is dropped the [`overflowed`](Self::overflowed) flag
     /// latches until the next drain.
     pub fn push_slice(&mut self, samples: &[i16]) {
-        if self.capacity == 0 {
-            if !samples.is_empty() {
-                self.overflowed = true;
-            }
-            return;
+        let drop_count = samples.len().saturating_sub(self.capacity - self.buf.len());
+        if drop_count > 0 {
+            self.overflowed = true;
+            self.buf.drain(..drop_count.min(self.buf.len()));
         }
-
-        for &sample in samples {
-            if self.buf.len() == self.capacity {
-                self.buf.pop_front();
-                self.overflowed = true;
-            }
-            self.buf.push_back(sample);
-        }
+        let start = samples.len().saturating_sub(self.capacity);
+        self.buf.extend(samples[start..].iter().copied());
     }
 
     /// Returns all buffered samples in order, emptying the buffer and clearing
     /// the overflow flag.
     pub fn drain_all(&mut self) -> Vec<i16> {
-        // Detach the backing deque in O(1) so the buffer is empty and reusable
-        // immediately. This matters because the ring's `Mutex` is shared with a
-        // real-time cpal audio callback: a `drain(..).collect()` would hold the
-        // (conceptual) critical section for the whole ~9.6 MB copy. `mem::take`
-        // swaps in an empty deque instantly; the copy to `Vec` then runs on the
-        // detached, owned deque outside that window.
+        // A non-overflowed capture is contiguous. Hand its allocation to
+        // the worker and replenish it in prepare_capture before reopening.
         let taken = std::mem::take(&mut self.buf);
         self.overflowed = false;
         Vec::from(taken)
@@ -84,6 +83,12 @@ impl RingBuffer {
     pub fn copy_from(&self, from: usize) -> Option<Vec<i16>> {
         if self.overflowed {
             return None;
+        }
+        // Normally only appends have occurred. Use a single slice copy
+        // while holding the microphone lock when the deque is contiguous.
+        let (samples, rest) = self.buf.as_slices();
+        if rest.is_empty() {
+            return Some(samples.get(from..).unwrap_or_default().to_vec());
         }
         Some(self.buf.iter().skip(from).copied().collect())
     }
@@ -122,6 +127,51 @@ mod tests {
         assert_eq!(ring.drain_all(), vec![1, 2, 3, 4, 5]);
         assert_eq!(ring.len(), 0);
         assert!(ring.is_empty());
+    }
+
+    #[test]
+    fn rearming_after_a_drain_restores_all_storage_off_the_capture_thread() {
+        let mut ring = RingBuffer::new(1_600);
+        ring.push_slice(&[42; 1_601]);
+        assert!(ring.overflowed());
+        drop(ring.drain_all());
+        ring.push_slice(&[41; 12]); // stale input before the worker arms the mic
+        ring.prepare_capture();
+        assert!(ring.is_empty());
+        assert!(!ring.overflowed());
+        assert!(ring.buf.capacity() >= 1_600);
+        let capacity = ring.buf.capacity();
+        for n in 0..10 {
+            ring.push_slice(&[n; 160]);
+        }
+        assert_eq!(ring.buf.capacity(), capacity);
+        assert!(ring.is_full());
+        assert!(!ring.overflowed());
+        assert_eq!(ring.copy_from(1_590), Some(vec![9; 10]));
+    }
+
+    #[test]
+    fn bulk_input_matches_a_bounded_fifo_at_arbitrary_edges() {
+        for capacity in 0..=17 {
+            let mut ring = RingBuffer::new(capacity);
+            let mut all = Vec::new();
+            for n in [0, 1, 3, 0, 5, 8, 2, 20, 7, 0] {
+                let start = all.len();
+                let next: Vec<i16> = (start..start + n).map(|k| k as i16).collect();
+                all.extend_from_slice(&next);
+                ring.push_slice(&next);
+                let tail = &all[all.len().saturating_sub(capacity)..];
+                assert_eq!(ring.len(), tail.len());
+                assert_eq!(ring.overflowed(), all.len() > capacity);
+                assert!(ring.buf.iter().copied().eq(tail.iter().copied()));
+                if !ring.overflowed() {
+                    for from in 0..=all.len() + 1 {
+                        assert_eq!(ring.copy_from(from).unwrap(), &all[from.min(all.len())..]);
+                    }
+                }
+            }
+            assert_eq!(ring.drain_all(), &all[all.len() - capacity..]);
+        }
     }
 
     #[test]

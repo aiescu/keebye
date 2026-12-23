@@ -1,0 +1,718 @@
+//! Factory's terminals: Claude Code, Codex or a shell, each in a project
+//! folder, shown side by side in a window of their own.
+//!
+//! The programs belong to the app and not to the window, so closing it ends
+//! none of them. The page only draws what they print and passes on the keys.
+//! Every `terminals_*` command answers that window alone.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use keebye_core::autonomy::{Agent, Phase, Plan};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::factory_tasks::{signed_in, work_scope};
+use crate::local_agents::{self, picker, picker::ProjectOption, Scope};
+use crate::windows::TERMINALS as WINDOW;
+
+mod clock;
+mod first_prompt;
+mod input_line;
+mod keys;
+mod launch;
+mod output;
+mod pty;
+pub mod quit;
+mod terminal;
+mod tree;
+
+use clock::{Clock, Moment};
+use launch::{Launch, Place};
+use terminal::{About, Live, Page, Prepare};
+
+/// How many terminals can be open side by side.
+const MAX_TERMINALS: usize = 9;
+
+const WRONG_WINDOW: &str = "Terminals can only be used from their own window";
+const NEED_PRO: &str = "Terminals need Keebye Pro.";
+const SIGNED_OUT: &str = "Sign in to open a terminal. Terminals are part of Keebye Pro.";
+const GONE: &str = "This terminal is already closed.";
+const NO_PROJECT: &str = "Choose a project folder for this agent.";
+const ONLY_AGENTS: &str = "Autonomous mode works with Claude Code and Codex.";
+const EMPTY_PROMPT: &str = "Write a prompt first.";
+const TOO_LONG: &str = "This text is too long for a terminal.";
+/// Most bytes in one call from the page.
+const MAX_INPUT: usize = 1024 * 1024;
+/// How often a prompt can be sent again.
+const MAX_REPEATS: u32 = 50;
+/// Until the next look at a terminal where one has failed.
+const AFTER_A_PANIC: Duration = Duration::from_secs(10);
+
+/// What an agent may do without asking. Neither switches its own safety rules
+/// off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Access {
+    /// It asks before changes and commands, whatever its own settings say.
+    Ask,
+    /// It works on without asking, inside its own safety rules.
+    Auto,
+}
+
+/// What autonomous mode did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Event {
+    Limit,
+    Continued,
+    Repeated,
+    NeedsYou,
+    Finished,
+    Stopped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LogEntry {
+    /// Unix milliseconds.
+    pub at: i64,
+    pub what: Event,
+    /// When the limit resets, in Unix seconds.
+    pub until: Option<i64>,
+}
+
+/// A terminal as the page shows it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Terminal {
+    pub id: String,
+    pub agent: Agent,
+    /// The program's own title, or "".
+    pub title: String,
+    /// The folder's path.
+    pub project: String,
+    pub project_name: String,
+    pub access: Access,
+    pub running: bool,
+    pub exit_code: Option<i32>,
+    pub plan: Plan,
+    pub phase: Phase,
+    /// How often Keebye sent the prompt of the plan.
+    pub repeats: u32,
+    /// The person's latest prompt that went through Keebye, so that the page can
+    /// offer to go on with it in another agent.
+    pub prompt: Option<String>,
+    /// Newest last.
+    pub log: Vec<LogEntry>,
+}
+
+/// What goes on in the terminals, in numbers, for the tray and the dashboard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    pub open: usize,
+    /// Terminals with a question or a text that was not sent.
+    pub needs_you: usize,
+    /// For a usage limit to reset.
+    pub waiting: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRequest {
+    pub agent: Agent,
+    /// The ID or the path of a listed project. "" is the home folder, which
+    /// only a shell may open.
+    pub project: String,
+    pub access: Access,
+    pub prompt: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// Everything kept of a terminal's output. `seq` is the last output event that
+/// is part of `data`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Attached {
+    pub seq: u64,
+    pub data: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Delivery {
+    pub sent: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentsHere {
+    pub claude: bool,
+    pub codex: bool,
+    /// Why nothing can be opened, or `None`.
+    pub blocked: Option<String>,
+}
+
+/// All terminals of the app.
+struct Terminals {
+    list: Mutex<List>,
+    /// The terminal that has the keyboard, as the page says.
+    focused: Mutex<Option<String>>,
+    page: Arc<dyn Page>,
+    clock: Arc<Clock>,
+}
+
+#[derive(Default)]
+struct List {
+    /// In the order they were opened.
+    open: Vec<Arc<Live>>,
+    /// Programs that are starting and not in `open` yet.
+    opening: usize,
+    quitting: bool,
+}
+
+/// A place among the [`MAX_TERMINALS`], given back when the start fails.
+struct Seat<'a>(&'a Terminals);
+
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        self.0.list().opening -= 1;
+    }
+}
+
+impl Terminals {
+    fn new(page: Arc<dyn Page>) -> Arc<Self> {
+        Arc::new(Self {
+            list: Mutex::default(),
+            focused: Mutex::default(),
+            page,
+            clock: Arc::default(),
+        })
+    }
+
+    /// Looks at the terminals from now on. `permitted` says whether autonomous
+    /// mode may act right now.
+    fn watch(self: &Arc<Self>, permitted: impl Fn() -> bool + Send + 'static) {
+        let clock = self.clock.clone();
+        let all = Arc::downgrade(self);
+        let watch = std::thread::Builder::new()
+            .name("keebye-terminals".into())
+            .spawn(move || clock::run(&clock, &all, &permitted));
+        if let Err(error) = watch {
+            eprintln!("keebye: autonomous mode cannot run: {error}");
+        }
+    }
+
+    fn list(&self) -> MutexGuard<'_, List> {
+        self.list.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn all(&self) -> Vec<Arc<Live>> {
+        self.list().open.clone()
+    }
+
+    fn overview(&self) -> Overview {
+        let all = self.all();
+        Overview {
+            open: all.len(),
+            needs_you: all.iter().filter(|live| live.needs_person()).count(),
+            waiting: all.iter().filter(|live| live.waits()).count(),
+        }
+    }
+
+    /// The terminals that quitting would interrupt.
+    fn at_work(&self) -> quit::AtWork {
+        let all = self.all();
+        let (waiting, others): (Vec<_>, Vec<_>) = all.iter().partition(|live| live.waits());
+        quit::AtWork {
+            working: others.iter().filter(|live| live.busy()).count(),
+            waiting: waiting.len(),
+            tasks: 0,
+        }
+    }
+
+    fn find(&self, id: &str) -> Result<Arc<Live>, String> {
+        let list = self.list();
+        let found = list.open.iter().find(|live| live.id == id);
+        found.cloned().ok_or_else(|| GONE.into())
+    }
+
+    fn seat(&self) -> Result<Seat<'_>, String> {
+        let mut list = self.list();
+        if list.open.len() + list.opening >= MAX_TERMINALS {
+            return Err(format!(
+                "{MAX_TERMINALS} terminals are open. Close one of them first."
+            ));
+        }
+        list.opening += 1;
+        Ok(Seat(self))
+    }
+
+    /// Blocks until the program runs.
+    fn open(
+        &self,
+        about: About,
+        prepare: Prepare,
+        prompt: Option<&str>,
+        size: portable_pty::PtySize,
+    ) -> Result<Terminal, String> {
+        let seat = self.seat()?;
+        let page = self.page.clone();
+        let live = Arc::new(Live::new(about, prepare, page, self.clock.clone()));
+        live.start(size, prompt)?;
+        let mut list = self.list();
+        if list.quitting {
+            drop(list);
+            live.stop();
+            return Err(GONE.into());
+        }
+        list.open.push(live.clone());
+        drop(list);
+        drop(seat);
+        // It may have asked to be looked at before the clock could find it.
+        self.clock.wake();
+        self.page.changed();
+        Ok(live.view())
+    }
+
+    /// Takes the terminal off the list at once and ends its program meanwhile.
+    fn close(&self, id: &str) -> Result<(), String> {
+        let live = self.find(id)?;
+        self.list().open.retain(|other| other.id != id);
+        self.focused().take_if(|focused| focused == id);
+        std::thread::spawn(move || live.stop());
+        self.page.changed();
+        Ok(())
+    }
+
+    /// Ends all programs side by side. Blocks for up to a second.
+    fn quit(&self) {
+        let open = {
+            let mut list = self.list();
+            list.quitting = true;
+            std::mem::take(&mut list.open)
+        };
+        std::thread::scope(|scope| {
+            for live in &open {
+                scope.spawn(|| live.stop());
+            }
+        });
+    }
+
+    fn send(&self, ids: &[String], text: &str) -> Delivery {
+        let mut delivery = Delivery::default();
+        for id in ids {
+            let sent = self.find(id).is_ok_and(|live| live.say(text));
+            let list = if sent {
+                &mut delivery.sent
+            } else {
+                &mut delivery.skipped
+            };
+            list.push(id.clone());
+        }
+        if !delivery.sent.is_empty() {
+            self.page.changed();
+        }
+        delivery
+    }
+
+    fn focused(&self) -> MutexGuard<'_, Option<String>> {
+        self.focused.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Looks at every terminal whose time has come. Returns when the next one
+    /// is due.
+    fn look(&self, now: &Moment, permitted: &dyn Fn() -> bool) -> Option<Instant> {
+        let look = |live: Arc<Live>| {
+            // A panic would end the clock, and autonomous mode in every
+            // terminal with it.
+            catch_unwind(AssertUnwindSafe(|| live.look(now, permitted)))
+                .unwrap_or_else(|_| Some(live.look_later(now.instant + AFTER_A_PANIC)))
+        };
+        self.all().into_iter().filter_map(look).min()
+    }
+
+    fn need_computer(&self, now: &Moment) -> bool {
+        self.all().iter().any(|live| live.needs_computer(now))
+    }
+}
+
+impl Drop for Terminals {
+    fn drop(&mut self) {
+        self.clock.wake();
+    }
+}
+
+/// The page, as the terminals know it.
+struct TerminalsWindow(AppHandle);
+
+#[derive(Clone, Serialize)]
+struct Output<'a> {
+    id: &'a str,
+    seq: u64,
+    data: &'a str,
+}
+
+impl Page for TerminalsWindow {
+    fn output(&self, id: &str, seq: u64, text: &str) {
+        let output = Output {
+            id,
+            seq,
+            data: text,
+        };
+        let _ = self.0.emit_to(WINDOW, "terminal-output", output);
+    }
+
+    fn changed(&self) {
+        let _ = self.0.emit_to(WINDOW, "terminals-changed", ());
+        // Nobody holds a terminal while telling this, so all can be asked.
+        let app = self.0.clone();
+        let _ = self.0.run_on_main_thread(move || {
+            let overview = overview();
+            crate::tray::set_terminals_waiting(&app, overview.needs_you);
+            let _ = app.emit_to(crate::windows::SETTINGS, "terminals-overview", overview);
+        });
+    }
+}
+
+static TERMINALS: OnceLock<Arc<Terminals>> = OnceLock::new();
+
+fn overview() -> Overview {
+    TERMINALS
+        .get()
+        .map_or_else(Overview::default, |terminals| terminals.overview())
+}
+
+/// What the dashboard says about the terminals when its window opens.
+#[tauri::command]
+pub fn terminals_overview(webview: tauri::Webview) -> Result<Overview, String> {
+    crate::windows::only_from(
+        webview.label(),
+        crate::windows::SETTINGS,
+        "Only the dashboard can ask for this",
+    )?;
+    Ok(overview())
+}
+
+fn terminals(app: &AppHandle) -> &'static Arc<Terminals> {
+    TERMINALS.get_or_init(|| {
+        let terminals = Terminals::new(Arc::new(TerminalsWindow(app.clone())));
+        let account = app.clone();
+        terminals.watch(move || work_scope(&account).is_some());
+        terminals
+    })
+}
+
+/// Keebye quits: every program ends with it.
+pub(crate) fn end_all() {
+    if let Some(terminals) = TERMINALS.get() {
+        terminals.quit();
+    }
+}
+
+fn admit(webview: &tauri::Webview) -> Result<(), String> {
+    crate::windows::only_from(webview.label(), WINDOW, WRONG_WINDOW)
+}
+
+/// Opening a program takes an account with Pro. The Factory shortcut's switch
+/// has no say here.
+fn admit_work(app: &AppHandle, webview: &tauri::Webview) -> Result<Scope, String> {
+    admit(webview)?;
+    work_scope(app).ok_or_else(|| blocked(signed_in(app).is_some()).into())
+}
+
+fn blocked(signed_in: bool) -> &'static str {
+    if signed_in {
+        NEED_PRO
+    } else {
+        SIGNED_OUT
+    }
+}
+
+fn place(scope: Scope, agent: Agent, project: &str) -> Result<Place, String> {
+    match project {
+        "" if agent == Agent::Shell => Place::home(),
+        "" => Err(NO_PROJECT.into()),
+        project => picker::folder(scope, project).map(Place::Project),
+    }
+}
+
+/// A plan the page may ask for, or what is wrong with it.
+fn checked(agent: Agent, mut plan: Plan) -> Result<Plan, String> {
+    if agent == Agent::Shell && plan != Plan::default() {
+        return Err(ONLY_AGENTS.into());
+    }
+    if let Some(repeat) = &mut plan.repeat {
+        repeat.prompt = keys::prompt(&repeat.prompt);
+        repeat.times = repeat.times.clamp(1, MAX_REPEATS);
+        if repeat.prompt.is_empty() {
+            return Err(EMPTY_PROMPT.into());
+        }
+        if repeat.prompt.len() > MAX_INPUT {
+            return Err(TOO_LONG.into());
+        }
+    }
+    Ok(plan)
+}
+
+/// Runs something that waits for Git or for a program, away from the window.
+async fn away<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| "The terminal could not be opened.".to_string())?
+}
+
+#[tauri::command]
+pub fn terminals_list(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Terminal>, String> {
+    admit(&webview)?;
+    let all = terminals(&app).all();
+    Ok(all.iter().map(|live| live.view()).collect())
+}
+
+#[tauri::command]
+pub async fn terminals_open(
+    app: AppHandle,
+    webview: tauri::Webview,
+    request: OpenRequest,
+) -> Result<Terminal, String> {
+    let scope = admit_work(&app, &webview)?;
+    if request.prompt.as_ref().is_some_and(|p| p.len() > MAX_INPUT) {
+        return Err(TOO_LONG.into());
+    }
+    let terminals = terminals(&app).clone();
+    away(move || {
+        let launch = Launch {
+            agent: request.agent,
+            access: request.access,
+            place: place(scope, request.agent, &request.project)?,
+        };
+        let about = About {
+            agent: request.agent,
+            access: request.access,
+            project: launch.place.dir().to_string_lossy().into_owned(),
+            project_name: launch.place.name(),
+        };
+        let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));
+        let size = pty::size(request.cols, request.rows);
+        terminals.open(about, prepare, request.prompt.as_deref(), size)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn terminals_attach(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+) -> Result<Attached, String> {
+    admit(&webview)?;
+    Ok(terminals(&app).find(&id)?.attach())
+}
+
+/// Not `async`: the runtime would run several calls at once, and keys would
+/// overtake each other. This only puts them into a queue.
+#[tauri::command]
+pub fn terminals_input(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    data: String,
+) -> Result<(), String> {
+    admit(&webview)?;
+    if data.len() > MAX_INPUT {
+        return Err(TOO_LONG.into());
+    }
+    Ok(terminals(&app).find(&id)?.input(data)?)
+}
+
+/// The size is noted in the order of the calls and set away from the window,
+/// because Windows can take its time.
+#[tauri::command]
+pub fn terminals_resize(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    admit(&webview)?;
+    let live = terminals(&app).find(&id)?;
+    live.want_size(pty::size(cols, rows));
+    tauri::async_runtime::spawn_blocking(move || live.apply_size());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn terminals_send(
+    app: AppHandle,
+    webview: tauri::Webview,
+    ids: Vec<String>,
+    text: String,
+) -> Result<Delivery, String> {
+    admit(&webview)?;
+    if text.len() > MAX_INPUT {
+        return Err(TOO_LONG.into());
+    }
+    if keys::prompt(&text).is_empty() {
+        return Err(EMPTY_PROMPT.into());
+    }
+    Ok(terminals(&app).send(&ids, &text))
+}
+
+#[tauri::command]
+pub fn terminals_plan(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    plan: Plan,
+) -> Result<Terminal, String> {
+    admit(&webview)?;
+    let live = terminals(&app).find(&id)?;
+    let plan = checked(live.about.agent, plan)?;
+    // Switching it off is always possible.
+    if plan != Plan::default() {
+        admit_work(&app, &webview)?;
+    }
+    live.set_plan(plan);
+    Ok(live.view())
+}
+
+#[tauri::command]
+pub async fn terminals_restart(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<Terminal, String> {
+    admit_work(&app, &webview)?;
+    let live = terminals(&app).find(&id)?;
+    away(move || {
+        live.restart(pty::size(cols, rows))?;
+        Ok(live.view())
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn terminals_close(app: AppHandle, webview: tauri::Webview, id: String) -> Result<(), String> {
+    admit(&webview)?;
+    terminals(&app).close(&id)
+}
+
+#[tauri::command]
+pub fn terminals_focus(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: Option<String>,
+) -> Result<(), String> {
+    admit(&webview)?;
+    *terminals(&app).focused() = id;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn terminals_projects(
+    app: AppHandle,
+    webview: tauri::Webview,
+) -> Result<Vec<ProjectOption>, String> {
+    admit(&webview)?;
+    Ok(picker::list(work_scope(&app), local_agents::projects()))
+}
+
+#[tauri::command]
+pub async fn terminals_choose_project(
+    app: AppHandle,
+    webview: tauri::Webview,
+) -> Result<Option<ProjectOption>, String> {
+    crate::factory_tasks::choose_project(app, webview, None, admit_work).await
+}
+
+#[tauri::command]
+pub async fn terminals_agents(
+    app: AppHandle,
+    webview: tauri::Webview,
+) -> Result<AgentsHere, String> {
+    admit(&webview)?;
+    let here = local_agents::agents_info("auto");
+    Ok(AgentsHere {
+        claude: here.claude,
+        codex: here.codex,
+        blocked: work_scope(&app)
+            .is_none()
+            .then(|| blocked(signed_in(&app).is_some()).into()),
+    })
+}
+
+// --- Dictation into a terminal ----------------------------------------------
+
+/// The terminal that has the keyboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pane {
+    pub id: String,
+    /// The program in front in this terminal, like "claude" or "zsh".
+    pub process: String,
+    pub cwd: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneKey {
+    Return,
+    Escape,
+}
+
+/// The ID of the pane with the keyboard, while the terminals window is in front.
+pub(crate) fn focused_id(app: &AppHandle) -> Option<String> {
+    let window = app.get_webview_window(WINDOW)?;
+    if !window.is_focused().unwrap_or(false) {
+        return None;
+    }
+    TERMINALS.get()?.focused().clone()
+}
+
+/// The same pane, while its program runs.
+pub(crate) fn focused_pane(app: &AppHandle) -> Option<Pane> {
+    let id = focused_id(app)?;
+    let (process, cwd) = TERMINALS.get()?.find(&id).ok()?.in_front()?;
+    Some(Pane { id, process, cwd })
+}
+
+/// `pane`, if the keyboard is still there.
+fn still_focused(app: &AppHandle, pane: &Pane) -> Option<Arc<Live>> {
+    let now = focused_pane(app)?;
+    (now.id == pane.id && now.process == pane.process).then_some(())?;
+    TERMINALS.get()?.find(&pane.id).ok()
+}
+
+/// Give `text` to the pane's program. A line break never runs a command: it is
+/// marked as pasted, or becomes a space.
+pub(crate) fn type_words(app: &AppHandle, pane: &Pane, text: &str) -> bool {
+    still_focused(app, pane).is_some_and(|live| !live.hides_input() && live.insert(text).is_ok())
+}
+
+pub(crate) fn press(app: &AppHandle, pane: &Pane, key: PaneKey) -> bool {
+    let key = match key {
+        PaneKey::Return => "\r",
+        PaneKey::Escape => "\x1b",
+    };
+    still_focused(app, pane).is_some_and(|live| live.input(key.into()).is_ok())
+}
+
+/// Whether the program hides what is typed, as a password prompt does. Always
+/// `false` on Windows, where this cannot be seen.
+pub(crate) fn hides_input(id: &str) -> bool {
+    let terminal = TERMINALS.get().and_then(|all| all.find(id).ok());
+    terminal.is_some_and(|live| live.hides_input())
+}
+
+pub(crate) fn any_running() -> bool {
+    let all = TERMINALS.get().map(|terminals| terminals.all());
+    all.is_some_and(|all| all.iter().any(|live| live.running()))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "factory_terminals/tests.rs"]
+mod tests;

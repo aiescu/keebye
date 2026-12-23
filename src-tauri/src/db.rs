@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use keebye_core::metrics::DictationMetrics;
+use keebye_core::search::folded;
 use rusqlite::Connection;
 
 /// Retention window: rows older than this are pruned (30 days).
@@ -50,6 +51,8 @@ pub struct NewDictation {
 #[derive(Debug, serde::Serialize)]
 pub struct HistoryStats {
     pub available: bool,
+    /// Why it is unavailable, in words for the user.
+    pub problem: Option<String>,
     pub recording_enabled: bool,
     pub period_days: u32,
     pub measured_sessions: u64,
@@ -61,6 +64,7 @@ impl HistoryStats {
     pub fn unavailable(recording_enabled: bool) -> Self {
         Self {
             available: false,
+            problem: None,
             recording_enabled,
             period_days: 30,
             measured_sessions: 0,
@@ -87,6 +91,8 @@ pub struct ActivityRow {
 /// process; contention is negligible and this keeps `Db` `Send + Sync`).
 pub struct Db {
     conn: Mutex<Connection>,
+    /// Whether the file is encrypted.
+    keyed: bool,
 }
 
 impl Db {
@@ -116,6 +122,8 @@ impl Db {
         }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // Blank deleted text in the file. SQLCipher does so for keyed DBs only.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         migrate(&conn).with_context(|| {
             if key.is_some() {
                 "apply schema to encrypted db (wrong key or not an encrypted db?)"
@@ -125,8 +133,10 @@ impl Db {
         })?;
         let db = Db {
             conn: Mutex::new(conn),
+            keyed: key.is_some(),
         };
         db.prune()?;
+        tidy_log(&db.lock());
         Ok(db)
     }
 
@@ -138,6 +148,7 @@ impl Db {
             [now_ms() - RETENTION_MS], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(HistoryStats {
             available: true,
+            problem: None,
             recording_enabled,
             period_days: 30,
             measured_sessions: sessions,
@@ -196,7 +207,7 @@ impl Db {
             ],
         )?;
         let id = conn.last_insert_rowid();
-        prune_conn(&conn, now)?;
+        prune_conn(&conn, now, self.keyed)?;
         Ok(id)
     }
 
@@ -214,19 +225,24 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Substring (LIKE) search over the transcript text, newest first.
-    pub fn search(&self, query: &str, limit: i64) -> Result<Vec<Dictation>> {
+    /// Substring search over the transcript text, newest first. Letter case does
+    /// not matter in any language; SQLite's LIKE ignores it for English only.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Dictation>> {
+        let query = folded(query);
         let conn = self.lock();
-        let like = format!("%{}%", escape_like(query));
         let mut stmt = conn.prepare(
             "SELECT id, created_at, text, engine, language, translated, target_bundle, char_count
-             FROM dictations WHERE created_at >= ?3 AND text LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC, id DESC LIMIT ?2",
+             FROM dictations WHERE created_at >= ?1 ORDER BY created_at DESC, id DESC",
         )?;
-        let rows = stmt.query_map(
-            rusqlite::params![like, limit, now_ms() - RETENTION_MS],
-            row_to_dictation,
-        )?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut rows = stmt.query([now_ms() - RETENTION_MS])?;
+        let mut found = Vec::new();
+        while found.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            if folded(row.get_ref(2)?.as_str()?).contains(&query) {
+                found.push(row_to_dictation(row)?);
+            }
+        }
+        Ok(found)
     }
 
     /// The most recent dictation, if any (backs "recover last").
@@ -234,34 +250,74 @@ impl Db {
         Ok(self.list(1, 0)?.into_iter().next())
     }
 
-    /// Delete one dictation by id.
-    pub fn delete(&self, id: i64) -> Result<()> {
-        self.lock().execute(
+    /// Delete one dictation by id. An error means that it is still there. The
+    /// answer is whether the file could be cleaned too. If not, its words may
+    /// still be in the file, until a later deletion cleans it.
+    pub fn delete(&self, id: i64) -> Result<bool> {
+        let conn = self.lock();
+        conn.execute(
             "DELETE FROM dictations WHERE id = ?1",
             rusqlite::params![id],
         )?;
-        Ok(())
+        let rebuilt = self.keyed || rebuild(&conn);
+        Ok(tidy_log(&conn) && rebuilt)
     }
 
-    /// Delete all history.
-    pub fn clear(&self) -> Result<()> {
-        self.lock().execute("DELETE FROM dictations", [])?;
-        Ok(())
+    /// Delete all history, with what earlier versions left in free pages.
+    /// Answers like [`Db::delete`].
+    pub fn clear(&self) -> Result<bool> {
+        let conn = self.lock();
+        conn.execute("DELETE FROM dictations", [])?;
+        let rebuilt = rebuild(&conn);
+        Ok(tidy_log(&conn) && rebuilt)
     }
 
     /// Prune rows older than the retention window.
     pub fn prune(&self) -> Result<()> {
         let conn = self.lock();
-        prune_conn(&conn, now_ms())
+        prune_conn(&conn, now_ms(), self.keyed)
     }
 }
 
+/// Move the write-ahead log into the DB file and empty it. Until then the log
+/// still holds the text of rows that were saved and deleted since.
+fn empty_log(conn: &Connection) -> Result<()> {
+    let busy: bool = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+        .context("empty the write-ahead log")?;
+    anyhow::ensure!(!busy, "another program is reading the history");
+    Ok(())
+}
+
+/// [`empty_log`] after the rows are saved or gone: a full disk must not fail
+/// that, or make a working history unavailable. Returns whether it worked.
+fn tidy_log(conn: &Connection) -> bool {
+    empty_log(conn)
+        .inspect_err(|e| eprintln!("keebye: could not empty the history log ({e:#})"))
+        .is_ok()
+}
+
+/// Rebuild an unlocked file after a row is gone. The text can have a second
+/// copy, from when SQLite moved its row to another page. Only a rebuilt file is
+/// certain to have none. Returns whether it worked.
+fn rebuild(conn: &Connection) -> bool {
+    conn.execute("VACUUM", [])
+        .inspect_err(|e| eprintln!("keebye: could not rebuild the history file ({e})"))
+        .is_ok()
+}
+
 /// Delete history rows older than `now - RETENTION_MS`.
-fn prune_conn(conn: &Connection, now: i64) -> Result<()> {
-    conn.execute(
+fn prune_conn(conn: &Connection, now: i64, keyed: bool) -> Result<()> {
+    let expired = conn.execute(
         "DELETE FROM dictations WHERE created_at < ?1",
         rusqlite::params![now - RETENTION_MS],
     )?;
+    if expired > 0 {
+        if !keyed {
+            rebuild(conn);
+        }
+        tidy_log(conn);
+    }
     Ok(())
 }
 
@@ -276,14 +332,6 @@ fn row_to_dictation(row: &rusqlite::Row<'_>) -> rusqlite::Result<Dictation> {
         target_bundle: row.get(6)?,
         char_count: row.get(7)?,
     })
-}
-
-/// Escape LIKE wildcards in a user query so `%`/`_`/`\` are matched literally.
-fn escape_like(query: &str) -> String {
-    query
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 /// Key a SQLCipher connection. The 64-hex key from [`crate::db_key`] is applied
@@ -308,6 +356,15 @@ pub fn is_plaintext_sqlite(path: &Path) -> bool {
         return false;
     }
     &head == b"SQLite format 3\0"
+}
+
+/// True if `path` holds, or may hold, something only its own key can open: any
+/// content that is not a plaintext DB. A file that cannot be read counts too.
+pub fn is_locked(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(file) => file.len() > 0 && !is_plaintext_sqlite(path),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Convert the plaintext DB at `path` into a SQLCipher-encrypted one keyed by
@@ -443,6 +500,7 @@ mod tests {
         migrate(&conn).expect("migrate");
         Db {
             conn: Mutex::new(conn),
+            keyed: false,
         }
     }
 
@@ -497,7 +555,41 @@ mod tests {
         assert_eq!(db.search("list", 10).unwrap().len(), 1);
         // A literal '%' must not act as a wildcard matching everything.
         assert_eq!(db.search("100%", 10).unwrap().len(), 1);
+        assert_eq!(db.search("%", 10).unwrap().len(), 1);
+        assert_eq!(db.search("_", 10).unwrap().len(), 0);
+        assert_eq!(db.search("\\", 10).unwrap().len(), 0);
         assert_eq!(db.search("nonexistent", 10).unwrap().len(), 0);
+        // Newest first, and no more than asked for.
+        let newest = db.search("e", 2).unwrap();
+        assert_eq!(newest.len(), 2);
+        assert_eq!(newest[0].text, "100% done");
+    }
+
+    #[test]
+    fn search_ignores_case_in_every_language() {
+        let db = mem_db();
+        for (text, queries) in [
+            ("Привет, встреча завтра.", ["привет", "ПРИВЕТ", "ЗАВТРА"]),
+            ("Über die Rechnung sprechen.", ["über", "ÜBER", "rechnung"]),
+            (
+                "Știu că Ședința începe la nouă.",
+                ["știu", "ședința", "ÎNCEPE"],
+            ),
+            ("Αύριο στο γραφείο.", ["αύριο", "ΑΎΡΙΟ", "ΓΡΑΦΕΊΟ"]),
+            ("Élodie a payé la facture.", ["élodie", "PAYÉ", "Facture"]),
+            (
+                "Send the INVOICE today.",
+                ["invoice", "Invoice", "send THE"],
+            ),
+        ] {
+            db.record(&sample(text)).unwrap();
+            for query in queries {
+                let found = db.search(query, 10).unwrap();
+                assert_eq!(found.len(), 1, "{query}");
+                assert_eq!(found[0].text, text, "{query}");
+            }
+        }
+        assert!(db.search("übermorgen", 10).unwrap().is_empty());
     }
 
     #[test]
@@ -760,6 +852,216 @@ mod tests {
         assert_eq!(db.latest().unwrap().unwrap().text, "secret transcript");
         // Search still works over the encrypted DB (pages decrypt in memory).
         assert_eq!(db.search("transcript", 10).unwrap().len(), 1);
+    }
+
+    const MARKER: &str = "blue heron at noon";
+
+    /// Copies of the marker in the database and its write-ahead log, read as
+    /// anyone with access to the folder could. The app never closes its
+    /// connection, so neither does a test before it looks.
+    fn readable_copies(path: &Path) -> usize {
+        [path.to_path_buf(), sidecar(path, "-wal")]
+            .iter()
+            .filter_map(|file| std::fs::read(file).ok())
+            .map(|bytes| {
+                bytes
+                    .windows(MARKER.len())
+                    .filter(|window| *window == MARKER.as_bytes())
+                    .count()
+            })
+            .sum()
+    }
+
+    /// An unlocked history with the marker in a short dictation, in one too
+    /// long for a page, in the database file and in the log.
+    fn unlocked_history(path: &Path) -> (Db, Vec<i64>) {
+        let db = Db::open(path).unwrap();
+        let long = format!("{}{MARKER}", "a long dictation. ".repeat(600));
+        let mut ids = vec![
+            db.record(&sample(MARKER)).unwrap(),
+            db.record(&sample(&long)).unwrap(),
+        ];
+        db.lock()
+            .query_row("PRAGMA wal_checkpoint", [], |_| Ok(()))
+            .unwrap();
+        ids.push(db.record(&sample(MARKER)).unwrap());
+        assert!(readable_copies(path) >= 3);
+        (db, ids)
+    }
+
+    #[test]
+    fn deleted_text_is_gone_from_an_unlocked_file() {
+        let path = tmp_db("deleted_text");
+        let (db, ids) = unlocked_history(&path);
+        db.record(&sample("keep me")).unwrap();
+        for id in ids {
+            db.delete(id).unwrap();
+        }
+        assert_eq!(readable_copies(&path), 0);
+        assert_eq!(db.latest().unwrap().unwrap().text, "keep me");
+
+        let path = tmp_db("cleared_text");
+        let (db, _) = unlocked_history(&path);
+        db.clear().unwrap();
+        assert_eq!(readable_copies(&path), 0);
+        // The store is still usable.
+        db.record(&sample("next one")).unwrap();
+        assert_eq!(db.list(10, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_deletion_that_cannot_clean_the_file_says_so_and_can_be_repeated() {
+        let path = tmp_db("not_cleaned");
+        let (db, ids) = unlocked_history(&path);
+        // A full disk stops the rebuild, but not the deletion before it. Here
+        // it stops at a table that cannot be created again.
+        db.lock()
+            .execute_batch(
+                "CREATE TABLE broken (x);
+                 PRAGMA writable_schema = ON;
+                 UPDATE sqlite_master SET sql = 'CREATE nonsense' WHERE name = 'broken';",
+            )
+            .unwrap();
+        assert!(!db.delete(ids[0]).unwrap());
+        assert_eq!(db.list(10, 0).unwrap().len(), 2);
+        assert!(!db.clear().unwrap());
+        assert!(db.list(10, 0).unwrap().is_empty());
+        // Emptying the log does not depend on the rebuild.
+        assert_eq!(std::fs::metadata(sidecar(&path, "-wal")).unwrap().len(), 0);
+
+        db.lock()
+            .execute("DELETE FROM sqlite_master WHERE name = 'broken'", [])
+            .unwrap();
+        assert!(db.clear().unwrap());
+        assert_eq!(readable_copies(&path), 0);
+
+        // Another program that reads the file keeps the log from being emptied.
+        db.record(&sample(MARKER)).unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM dictations;")
+            .unwrap();
+        db.lock().busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert!(!db.clear().unwrap());
+        assert!(readable_copies(&path) > 0);
+        drop(reader);
+        assert!(db.clear().unwrap());
+        assert_eq!(readable_copies(&path), 0);
+    }
+
+    /// SQLite can leave a copy of a row behind when it moves rows to other
+    /// pages, so this history has the lengths and the order that did it.
+    #[test]
+    fn deleted_text_leaves_no_copy_between_the_remaining_rows() {
+        let path = tmp_db("moved_rows");
+        let db = Db::open(&path).unwrap();
+        let mark = |id: i64| format!("<{id:02}>");
+        for (id, letters) in (1..).zip([
+            679, 690, 789, 239, 592, 85, 441, 342, 41, 931, 419, 663, 449, 691, 653, 713,
+        ]) {
+            let text = &mark(id).repeat(letters / 4 + 1)[..letters];
+            assert_eq!(db.record(&sample(text)).unwrap(), id);
+        }
+        let mut deleted = Vec::new();
+        for id in [12, 5, 8, 15, 4, 16, 7, 9, 11, 14] {
+            db.delete(id).unwrap();
+            deleted.push(mark(id));
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            let left: Vec<_> = deleted.iter().filter(|m| text.contains(*m)).collect();
+            assert!(left.is_empty(), "still readable: {left:?}");
+        }
+        assert_eq!(db.list(20, 0).unwrap().len(), 6);
+    }
+
+    /// The same for rows that expire one after another.
+    #[test]
+    fn expired_text_leaves_no_copy_between_the_remaining_rows() {
+        let path = tmp_db("moved_rows_expired");
+        let db = Db::open(&path).unwrap();
+        let mark = |id: i64| format!("<{id:02}>");
+        for (id, letters) in (1..).zip([
+            659, 734, 374, 823, 208, 983, 624, 41, 132, 575, 39, 257, 699, 677, 711, 764,
+        ]) {
+            let text = &mark(id).repeat(letters / 4 + 1)[..letters];
+            assert_eq!(db.record(&sample(text)).unwrap(), id);
+        }
+        for id in 1..=16 {
+            db.lock()
+                .execute(
+                    "UPDATE dictations SET created_at = ?1 WHERE id = ?2",
+                    [now_ms() - RETENTION_MS - 1000, id],
+                )
+                .unwrap();
+            db.prune().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            let left: Vec<_> = (1..=id).map(mark).filter(|m| text.contains(m)).collect();
+            assert!(left.is_empty(), "still readable: {left:?}");
+        }
+    }
+
+    #[test]
+    fn a_locked_history_stays_locked_and_usable_after_clearing() {
+        let path = tmp_db("cleared_locked");
+        let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+        db.record(&sample(MARKER)).unwrap();
+        db.clear().unwrap();
+        db.record(&sample("next one")).unwrap();
+        drop(db);
+        assert!(is_locked(&path));
+        let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+        let all = db.list(10, 0).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].text, "next one");
+    }
+
+    #[test]
+    fn expired_text_is_gone_from_an_unlocked_file() {
+        let expire = |db: &Db| {
+            db.lock()
+                .execute(
+                    "UPDATE dictations SET created_at = ?1",
+                    [now_ms() - RETENTION_MS - 1000],
+                )
+                .unwrap();
+        };
+        // With the next dictation, while the app keeps running.
+        let path = tmp_db("expired_running");
+        let (db, _) = unlocked_history(&path);
+        expire(&db);
+        db.record(&sample("keep me")).unwrap();
+        assert_eq!(readable_copies(&path), 0);
+        assert_eq!(db.latest().unwrap().unwrap().text, "keep me");
+
+        // Or at the next start, after it ended without closing its connection.
+        let path = tmp_db("expired_text");
+        let (db, _) = unlocked_history(&path);
+        expire(&db);
+        std::mem::forget(db);
+        let _db = Db::open(&path).unwrap();
+        assert_eq!(readable_copies(&path), 0);
+    }
+
+    #[test]
+    fn clearing_also_removes_text_an_earlier_version_left_behind() {
+        let path = tmp_db("left_behind");
+        drop(Db::open(&path).unwrap());
+        {
+            // Deleting as earlier versions did leaves the words in free pages.
+            let conn = Connection::open(&path).unwrap();
+            let long = format!("{}{MARKER}", "a long dictation. ".repeat(600));
+            conn.execute(
+                "INSERT INTO dictations (created_at, text, engine, language) VALUES (?1, ?2, 'native', 'en')",
+                rusqlite::params![now_ms(), long],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM dictations", []).unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(readable_copies(&path), 1);
+        db.clear().unwrap();
+        assert_eq!(readable_copies(&path), 0);
     }
 
     #[test]

@@ -15,15 +15,15 @@
 //! - **Idempotency**: files already present with a matching checksum are skipped.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::model_hash;
 use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
 use reqwest::header::RANGE;
 use reqwest::StatusCode;
-use sha2::{Digest, Sha256};
 
 /// One file within a model bundle.
 pub struct ModelFile {
@@ -46,61 +46,65 @@ pub struct ModelManifest {
     pub files: Vec<ModelFile>,
 }
 
-/// STT model precision. Selects which Parakeet ONNX artifact set to fetch and
-/// load: the small quantized default, or the full-precision variant.
+/// Parakeet precision and export. The two int8 bundles have the same file
+/// names but different weights, so they also need distinct identities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Precision {
     /// Quantized (int8) — the shipped default: ~670 MB, fast on CPU.
     Int8,
+    /// Alternative int8 export from December 2026. A separate download
+    /// keeps the original available offline when switching between them.
+    Int8Dec2026,
     /// Full precision (fp32) — ~2.5 GB (external-data weights), slower, may
     /// transcribe more accurately. Opt-in for A/B testing.
     Fp32,
 }
 
 impl Precision {
-    /// Directory-name suffix used to keep the two precision variants side by
+    /// Directory-name suffix used to keep model variants side by
     /// side on disk (`None` for the default int8 layout).
     pub fn dir_suffix(self) -> Option<&'static str> {
         match self {
             Precision::Int8 => None,
+            Precision::Int8Dec2026 => Some("2026-12"),
             Precision::Fp32 => Some("fp32"),
         }
     }
 }
 
 /// The speech engine selected by [`crate::settings::Settings::stt_engine`].
-///
-/// Pass A ships the three Parakeet precisions; `Native` (Apple Speech) is a
-/// reserved slot for Pass B — selecting it downloads nothing and errors cleanly
-/// at transcribe time rather than crashing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SttEngineKind {
-    /// Apple Speech (native macOS). Reserved for Pass B; not yet implemented.
+    /// Apple Speech (native macOS).
     Native,
     /// Local Parakeet-TDT v3 ONNX at the given precision.
     Parakeet(Precision),
-    /// Local Canary 1B v2 ONNX (int8) — multilingual (27 languages) with an
-    /// explicit source-language pin and optional translate-to-English. Slower
-    /// and larger than Parakeet, but does not thrash between languages.
+    /// Local fixed-language dictation and optional translation to English.
     Canary,
+    /// Separate December 2026 export, selected explicitly.
+    CanaryDec2026,
     /// Keebye's cloud transcription (Pro, opt-in): the utterance is sent to the
     /// backend. No model to download. See [`crate::stt::cloud`].
     Cloud,
 }
 
 impl SttEngineKind {
+    pub fn is_canary(self) -> bool {
+        matches!(self, Self::Canary | Self::CanaryDec2026)
+    }
+
     /// Map the persisted `stt_engine` string to an engine kind, defaulting to the
     /// shipped `parakeet_int8` for any unrecognized value.
     ///
-    /// Note: `parakeet_fp16` is accepted for forward-compatibility but maps to
-    /// int8 — the upstream `istupakov/parakeet-tdt-0.6b-v3-onnx` repo does not
-    /// publish fp16 artifacts, so no fp16 menu option is offered.
+    /// `parakeet_fp16` still maps to int8. Mixed precision is not exposed here.
     pub fn parse(s: &str) -> SttEngineKind {
         match s {
             "native" => SttEngineKind::Native,
             "canary" => SttEngineKind::Canary,
+            "canary_202612" => SttEngineKind::CanaryDec2026,
             "cloud" => SttEngineKind::Cloud,
             "parakeet_fp32" => SttEngineKind::Parakeet(Precision::Fp32),
+            "parakeet_int8_202612" => SttEngineKind::Parakeet(Precision::Int8Dec2026),
             _ => SttEngineKind::Parakeet(Precision::Int8),
         }
     }
@@ -113,6 +117,7 @@ impl SttEngineKind {
             SttEngineKind::Native | SttEngineKind::Cloud => None,
             SttEngineKind::Parakeet(precision) => Some(manifest_for(precision)),
             SttEngineKind::Canary => Some(canary_manifest()),
+            SttEngineKind::CanaryDec2026 => Some(canary_december_manifest()),
         }
     }
 }
@@ -187,7 +192,9 @@ pub async fn download_model_with_read_timeout(
 
         // Idempotent: already present and correct → skip.
         if final_path.exists() {
-            if hash_file(&final_path)? == file.sha256 {
+            if std::fs::metadata(&final_path)?.len() == file.size
+                && hash_file(&final_path)? == file.sha256
+            {
                 done_bytes += file.size;
                 emit(done_bytes, false);
                 continue;
@@ -197,7 +204,7 @@ pub async fn download_model_with_read_timeout(
         }
 
         let partial_path = partial_of(&final_path);
-        let mut hasher = Sha256::new();
+        let mut hasher = model_hash::start();
         let mut have: u64 = 0;
 
         if partial_path.exists() {
@@ -213,7 +220,7 @@ pub async fn download_model_with_read_timeout(
                 std::fs::remove_file(&partial_path)?;
             } else if plen < file.size {
                 // Resume: seed the running hash with the bytes already on disk.
-                seed_hasher(&mut hasher, &partial_path)?;
+                hasher = model_hash::read(File::open(&partial_path)?)?;
                 have = plen;
             } else {
                 // Larger than expected → corrupt; start over.
@@ -246,7 +253,7 @@ pub async fn download_model_with_read_timeout(
             // Either a fresh download, or the server ignored our Range (200):
             // restart from scratch.
             if have > 0 {
-                hasher = Sha256::new();
+                hasher = model_hash::start();
                 have = 0;
             }
             fh = File::create(&partial_path)
@@ -257,17 +264,30 @@ pub async fn download_model_with_read_timeout(
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.with_context(|| format!("stream {}", file.url))?;
+            if chunk.len() as u64 > file.size - file_bytes {
+                // A stale export or an invalid Range response must not
+                // overrun the bundle or leave an unusable prefix on retry.
+                drop(fh);
+                std::fs::remove_file(&partial_path)?;
+                return Err(anyhow!("oversized response for {}", file.rel_path));
+            }
             fh.write_all(&chunk)
                 .with_context(|| format!("write {}", partial_path.display()))?;
             hasher.update(&chunk);
             file_bytes += chunk.len() as u64;
             emit(done_bytes + file_bytes, false);
         }
-        fh.flush().ok();
+        fh.flush()
+            .with_context(|| format!("flush {}", partial_path.display()))?;
         drop(fh);
+        if file_bytes < file.size {
+            // Keep the prefix for the next Range request. The final checksum
+            // also covers every byte restored from this interrupted download.
+            return Err(anyhow!("incomplete response for {}", file.rel_path));
+        }
 
         // Verify the completed file.
-        let digest = hex_lower(&hasher.finalize());
+        let digest = model_hash::finish(hasher);
         if digest != file.sha256 {
             std::fs::remove_file(&partial_path).ok();
             std::fs::remove_file(&final_path).ok();
@@ -283,49 +303,83 @@ pub async fn download_model_with_read_timeout(
     Ok(())
 }
 
-/// Manifest for the shipped default CPU/ONNX build: the four
-/// `istupakov/parakeet-tdt-0.6b-v3-onnx` files.
-///
-/// Sizes and SHA-256 hashes were computed from the model checked out under
-/// `models/parakeet-v3/` and the URLs were confirmed to resolve (HTTP 200 with
-/// matching `content-length`) against the live Hugging Face repo on
-/// 2026-07-04. The repo is Xet-backed, so a byte-for-byte hash re-verification
-/// against the served content was not performed — a human should confirm these
-/// hashes against a fresh download before shipping onboarding if the upstream
-/// files may have changed.
+// These revisions and the digests below are one unit. Upstream re-exported
+// both speech models under the same filenames in December 2026. A moving
+// branch URL then broke clean installs while already cached models worked.
+const PARAKEET_BASE: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789";
+const CANARY_BASE: &str = "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/7a5091cce4a32c051058999c6316c2376f81bd08";
+const QWEN_BASE: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/dcb19155b962dbb6389f4691a982043a8e651022";
+
+/// Default CPU model. Both precisions and Canary share the NeMo preprocessor.
 pub fn default_manifest() -> ModelManifest {
-    const BASE: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main";
     ModelManifest {
         name: "parakeet-tdt-0.6b-v3-onnx".to_string(),
         files: vec![
             ModelFile {
-                url: format!("{BASE}/encoder-model.int8.onnx"),
+                url: format!("{PARAKEET_BASE}/encoder-model.int8.onnx"),
                 sha256: "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"
                     .to_string(),
                 size: 652_183_999,
                 rel_path: "encoder-model.int8.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/decoder_joint-model.int8.onnx"),
+                url: format!("{PARAKEET_BASE}/decoder_joint-model.int8.onnx"),
                 sha256: "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"
                     .to_string(),
                 size: 18_202_004,
                 rel_path: "decoder_joint-model.int8.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/nemo128.onnx"),
+                url: format!("{PARAKEET_BASE}/nemo128.onnx"),
                 sha256: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"
                     .to_string(),
                 size: 139_764,
                 rel_path: "nemo128.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/vocab.txt"),
+                url: format!("{PARAKEET_BASE}/vocab.txt"),
                 sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
                     .to_string(),
                 size: 93_939,
                 rel_path: "vocab.txt".to_string(),
             },
+        ],
+    }
+}
+
+/// Keep the entire export together. The encoder, joint decoder and mel
+/// preprocessor all changed in this revision.
+pub fn december_manifest() -> ModelManifest {
+    const BASE: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/2b137ccbd5ba5421c1e1391a227af0ab94a9beb5";
+    let file = |name: &str, size, hash: &str| ModelFile {
+        url: format!("{BASE}/{name}"),
+        rel_path: name.to_string(),
+        sha256: hash.to_string(),
+        size,
+    };
+    ModelManifest {
+        name: "parakeet-tdt-0.6b-v3-onnx-2026-12".into(),
+        files: vec![
+            file(
+                "encoder-model.int8.onnx",
+                636_386_400,
+                "e8d4ad9e39f32d3fa75d7b688bd125fb9e4e471f84ef633254d8407982c80642",
+            ),
+            file(
+                "decoder_joint-model.int8.onnx",
+                23_543_873,
+                "d72f8bc415771d70a03ce0bc5cb4d585ea1affb38d6c8177b44552915e5863b6",
+            ),
+            file(
+                "nemo128.onnx",
+                138_778,
+                "52a876971ab68a567d3654ae5790234601146ca2808381204e00fdc5b99a3c07",
+            ),
+            file(
+                "vocab.txt",
+                93_939,
+                "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            ),
         ],
     }
 }
@@ -340,40 +394,39 @@ pub fn default_manifest() -> ModelManifest {
 /// Sizes/hashes were computed from a fresh download of these files on
 /// 2026-07-06.
 pub fn default_manifest_fp32() -> ModelManifest {
-    const BASE: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main";
     ModelManifest {
         name: "parakeet-tdt-0.6b-v3-onnx-fp32".to_string(),
         files: vec![
             ModelFile {
-                url: format!("{BASE}/encoder-model.onnx"),
+                url: format!("{PARAKEET_BASE}/encoder-model.onnx"),
                 sha256: "98a74b21b4cc0017c1e7030319a4a96f4a9506e50f0708f3a516d02a77c96bb1"
                     .to_string(),
                 size: 41_770_866,
                 rel_path: "encoder-model.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/encoder-model.onnx.data"),
+                url: format!("{PARAKEET_BASE}/encoder-model.onnx.data"),
                 sha256: "9a22d372c51455c34f13405da2520baefb7125bd16981397561423ed32d24f36"
                     .to_string(),
                 size: 2_435_420_160,
                 rel_path: "encoder-model.onnx.data".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/decoder_joint-model.onnx"),
+                url: format!("{PARAKEET_BASE}/decoder_joint-model.onnx"),
                 sha256: "e978ddf6688527182c10fde2eb4b83068421648985ef23f7a86be732be8706c1"
                     .to_string(),
                 size: 72_520_893,
                 rel_path: "decoder_joint-model.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/nemo128.onnx"),
+                url: format!("{PARAKEET_BASE}/nemo128.onnx"),
                 sha256: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"
                     .to_string(),
                 size: 139_764,
                 rel_path: "nemo128.onnx".to_string(),
             },
             ModelFile {
-                url: format!("{BASE}/vocab.txt"),
+                url: format!("{PARAKEET_BASE}/vocab.txt"),
                 sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
                     .to_string(),
                 size: 93_939,
@@ -387,71 +440,102 @@ pub fn default_manifest_fp32() -> ModelManifest {
 pub fn manifest_for(precision: Precision) -> ModelManifest {
     match precision {
         Precision::Int8 => default_manifest(),
+        Precision::Int8Dec2026 => december_manifest(),
         Precision::Fp32 => default_manifest_fp32(),
     }
 }
 
-/// Manifest for the Canary 1B v2 (int8) multilingual model.
-///
-/// Three files come from `istupakov/canary-1b-v2-onnx`; the fourth — the NeMo
-/// 128-mel preprocessor `nemo128.onnx` — is **not** published in the Canary repo
-/// (both istupakov NeMo models share the identical preprocessor), so it is
-/// fetched from the Parakeet repo and reuses that file's hash. The
-/// transcribe-rs Canary loader (`CanaryModel::load`) expects exactly this
-/// four-file layout: `nemo128.onnx`, `encoder-model.int8.onnx`,
-/// `decoder-model.int8.onnx`, `vocab.txt`.
-///
-/// Sizes/hashes were computed from a fresh download of these exact files on
-/// 2026-07-10 (`shasum -a 256` + byte length).
+/// Keep each pair of encoder and decoder digests pinned to its own revision.
+/// Both exports use the same vocabulary and the same NeMo feature extractor.
 pub fn canary_manifest() -> ModelManifest {
-    const CANARY_BASE: &str = "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/main";
-    const PARAKEET_BASE: &str =
-        "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main";
+    canary_bundle(
+        "canary-1b-v2-onnx-int8",
+        CANARY_BASE,
+        (
+            859_078_138,
+            "6d96e9945898e5ace48f4efecd459ca1df81859730be27b8af6b197639403ee1",
+        ),
+        (
+            170_040_374,
+            "52d83aa7aad41fbbe4f9dfcd341d784735a6eb4c6eb0d3290fc27a0d8ac39abf",
+        ),
+    )
+}
+
+/// December 16 INT8 export with a key/value cache. It uses the same filenames
+/// as the previous model but different shapes. Never mix the two directories.
+pub fn canary_december_manifest() -> ModelManifest {
+    canary_bundle(
+        "canary-1b-v2-onnx-int8-2026-12",
+        "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/dde2d9c2f15edb274b8751790c1437e361594838",
+        (859_612_949, "4d3fe1b34237036de8d59f22376a2f769b17db968eb5852b189987fe9e02f436"),
+        (190_306_760, "feb2cf414fd7f791cc54d5921adea8121aa1cf07f1114de604b0ce186891d427"),
+    )
+}
+
+fn canary_bundle(
+    name: &str,
+    base: &str,
+    encoder: (u64, &str),
+    decoder: (u64, &str),
+) -> ModelManifest {
+    let file = |base: &str, path: &str, (size, sha256): (u64, &str)| ModelFile {
+        url: format!("{base}/{path}"),
+        rel_path: path.into(),
+        sha256: sha256.into(),
+        size,
+    };
     ModelManifest {
-        name: "canary-1b-v2-onnx-int8".to_string(),
+        name: name.into(),
         files: vec![
-            ModelFile {
-                url: format!("{CANARY_BASE}/encoder-model.int8.onnx"),
-                sha256: "6d96e9945898e5ace48f4efecd459ca1df81859730be27b8af6b197639403ee1"
-                    .to_string(),
-                size: 859_078_138,
-                rel_path: "encoder-model.int8.onnx".to_string(),
-            },
-            ModelFile {
-                url: format!("{CANARY_BASE}/decoder-model.int8.onnx"),
-                sha256: "52d83aa7aad41fbbe4f9dfcd341d784735a6eb4c6eb0d3290fc27a0d8ac39abf"
-                    .to_string(),
-                size: 170_040_374,
-                rel_path: "decoder-model.int8.onnx".to_string(),
-            },
-            ModelFile {
-                url: format!("{CANARY_BASE}/vocab.txt"),
-                sha256: "2c9efe6104fd29522ea27ce0e3aef5d37c690af4e5a4232e643e23ca403ffea3"
-                    .to_string(),
-                size: 208_022,
-                rel_path: "vocab.txt".to_string(),
-            },
-            // Shared NeMo preprocessor — sourced from the Parakeet repo (the
-            // Canary repo omits it); byte-identical, so the hash is reused.
-            ModelFile {
-                url: format!("{PARAKEET_BASE}/nemo128.onnx"),
-                sha256: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"
-                    .to_string(),
-                size: 139_764,
-                rel_path: "nemo128.onnx".to_string(),
-            },
+            file(base, "encoder-model.int8.onnx", encoder),
+            file(base, "decoder-model.int8.onnx", decoder),
+            file(
+                base,
+                "vocab.txt",
+                (
+                    208_022,
+                    "2c9efe6104fd29522ea27ce0e3aef5d37c690af4e5a4232e643e23ca403ffea3",
+                ),
+            ),
+            // The Canary repository omits the NeMo preprocessor.
+            file(
+                PARAKEET_BASE,
+                "nemo128.onnx",
+                (
+                    139_764,
+                    "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
+                ),
+            ),
         ],
     }
 }
 
-/// Whether every file of `manifest` is present under `dir` (existence-only, no
-/// checksum — mirrors [`model_present`]). Used for engines whose model is not
-/// keyed by [`Precision`] (e.g. Canary).
+/// A metadata-only check for the settings panel and the audio worker.
+/// A missing or truncated model can be downloaded again. The downloader
+/// verifies the checksum before installing each file.
 pub fn manifest_present(dir: &Path, manifest: &ModelManifest) -> bool {
-    manifest
-        .files
-        .iter()
-        .all(|f| dir.join(&f.rel_path).exists())
+    manifest.files.iter().all(|f| {
+        std::fs::metadata(dir.join(&f.rel_path)).is_ok_and(|m| m.is_file() && m.len() == f.size)
+    })
+}
+
+/// Explicit, read-only integrity check. Never do this in the recording path:
+/// an FP32 model alone can take over two gigabytes of reads. Distinguish an
+/// unreadable file from a confirmed mismatch before offering a repair.
+pub fn verify_installed_files(dir: &Path, manifest: &ModelManifest) -> Result<bool> {
+    for file in &manifest.files {
+        let path = dir.join(&file.rel_path);
+        let metadata = match std::fs::metadata(&path) {
+            Ok(info) => info,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        if !metadata.is_file() || metadata.len() != file.size || hash_file(&path)? != file.sha256 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// File name of the local LLM polish model on disk (shared by the manifest and
@@ -469,11 +553,10 @@ pub const LLM_MODEL_FILE: &str = "Qwen_Qwen3-1.7B-Q4_K_M.gguf";
 /// SHA-256 and size were computed from a fresh download of this exact file on
 /// 2026-07-06 (`shasum -a 256` + byte length).
 pub fn default_llm_manifest() -> ModelManifest {
-    const BASE: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/main";
     ModelManifest {
         name: "qwen3-1.7b-q4_k_m".to_string(),
         files: vec![ModelFile {
-            url: format!("{BASE}/{LLM_MODEL_FILE}"),
+            url: format!("{QWEN_BASE}/{LLM_MODEL_FILE}"),
             sha256: "72c5c3cb38fa32d5256e2fe30d03e7a64c6c79e668ad84057e3bd66e250b24fb".to_string(),
             size: 1_282_439_584,
             rel_path: LLM_MODEL_FILE.to_string(),
@@ -481,22 +564,12 @@ pub fn default_llm_manifest() -> ModelManifest {
     }
 }
 
-/// Whether the local LLM polish model file is present under `dir`.
-///
-/// Existence-only (no checksum), mirroring [`model_present`]: a cheap probe used
-/// to decide whether the LLM can load now or a download must run first.
+/// Cheap size and file-type check for the local polish model.
 pub fn llm_model_present(dir: &Path) -> bool {
-    default_llm_manifest()
-        .files
-        .iter()
-        .all(|f| dir.join(&f.rel_path).exists())
+    manifest_present(dir, &default_llm_manifest())
 }
 
-/// Whether every file of the given precision's manifest is present under `dir`.
-///
-/// Existence-only (no checksum) — a cheap probe used to decide whether the STT
-/// engine can load now or a download must run first. A present-but-corrupt file
-/// is caught later by [`download_model`]'s checksum verification, not here.
+/// Cheap size and file-type check for a Parakeet bundle.
 pub fn model_present(dir: &Path, precision: Precision) -> bool {
     manifest_present(dir, &manifest_for(precision))
 }
@@ -516,34 +589,8 @@ fn rename_into_place(partial: &Path, final_path: &Path) -> Result<()> {
 
 /// Stream a file through SHA-256 and return the lowercase hex digest.
 fn hash_file(path: &Path) -> Result<String> {
-    let mut hasher = Sha256::new();
-    seed_hasher(&mut hasher, path)?;
-    Ok(hex_lower(&hasher.finalize()))
-}
-
-/// Feed an existing file's bytes into `hasher` (used to seed a resume).
-fn seed_hasher(hasher: &mut Sha256, path: &Path) -> Result<()> {
-    let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(())
-}
-
-/// Lowercase hex encoding without pulling in an extra crate.
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        s.push(HEX[(b >> 4) as usize] as char);
-        s.push(HEX[(b & 0xf) as usize] as char);
-    }
-    s
+    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    Ok(model_hash::finish(model_hash::read(file)?))
 }
 
 #[cfg(test)]
@@ -573,28 +620,115 @@ mod tests {
     }
 
     #[test]
-    fn model_present_true_only_when_all_manifest_files_exist() {
+    fn canary_versions_are_distinct_but_share_the_input_format_and_vocabulary() {
+        let old = SttEngineKind::parse("canary");
+        let new = SttEngineKind::parse("canary_202612");
+        assert_ne!(old, new);
+        assert!(old.is_canary() && new.is_canary());
+        assert!(!SttEngineKind::parse("canary_other").is_canary());
+        let a = old.download_manifest().unwrap();
+        let b = new.download_manifest().unwrap();
+        assert_ne!(a.name, b.name);
+        assert_eq!(b.files.iter().map(|f| f.size).sum::<u64>(), 1_050_267_495);
+        assert_eq!(b.files.len(), 4);
+        for (old, new) in a.files.iter().zip(&b.files) {
+            assert_eq!(old.rel_path, new.rel_path);
+            let shared = matches!(new.rel_path.as_str(), "vocab.txt" | "nemo128.onnx");
+            assert_eq!(old.sha256 == new.sha256, shared);
+            assert_eq!(old.size == new.size, shared);
+        }
+    }
+
+    #[test]
+    fn model_urls_pin_the_revision_that_matches_the_checksums() {
+        for bundle in [
+            default_manifest(),
+            december_manifest(),
+            default_manifest_fp32(),
+            canary_manifest(),
+            canary_december_manifest(),
+            default_llm_manifest(),
+        ] {
+            for file in bundle.files {
+                let (revision, path) = file
+                    .url
+                    .split_once("/resolve/")
+                    .unwrap()
+                    .1
+                    .split_once('/')
+                    .unwrap();
+                assert_eq!(revision.len(), 40, "expected a commit in {}", file.url);
+                assert!(revision.bytes().all(|c| c.is_ascii_hexdigit()));
+                assert_eq!(path, file.rel_path);
+            }
+        }
+    }
+
+    #[test]
+    fn offline_check_catches_equal_length_damage_in_every_speech_file() {
+        for mut manifest in [
+            default_manifest(),
+            december_manifest(),
+            default_manifest_fp32(),
+            canary_manifest(),
+            canary_december_manifest(),
+        ] {
+            let dir = unique_dir();
+            for entry in &mut manifest.files {
+                entry.size = 1;
+                entry.sha256 = model_hash::bytes(b"x");
+                touch(&dir.join(&entry.rel_path));
+            }
+            assert!(verify_installed_files(&dir, &manifest).unwrap());
+            for entry in &manifest.files {
+                let path = dir.join(&entry.rel_path);
+                std::fs::write(&path, b"y").unwrap();
+                // Routine readiness stays fast. Only an explicit check reads the bytes.
+                assert!(manifest_present(&dir, &manifest));
+                assert!(
+                    !verify_installed_files(&dir, &manifest).unwrap(),
+                    "{}",
+                    entry.rel_path
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), b"y");
+                touch(&path);
+            }
+            assert!(verify_installed_files(&dir, &manifest).unwrap());
+            std::fs::remove_file(dir.join(&manifest.files[0].rel_path)).unwrap();
+            assert!(!verify_installed_files(&dir, &manifest).unwrap());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn model_readiness_rejects_missing_truncated_oversized_and_non_file_entries() {
         let dir = unique_dir();
-        let files = default_manifest().files;
-
-        // Empty dir → not present.
-        assert!(!model_present(&dir, Precision::Int8));
-
-        // All but the first present → still not present.
-        for f in files.iter().skip(1) {
+        let mut bundle = default_manifest();
+        // Exercise the real check without allocating a multi-gigabyte file.
+        for f in &mut bundle.files {
+            f.size = 1;
+        }
+        let path = dir.join(&bundle.files[0].rel_path);
+        for f in &bundle.files[1..] {
             touch(&dir.join(&f.rel_path));
         }
+        assert!(!manifest_present(&dir, &bundle));
+        std::fs::create_dir(&path).unwrap();
+        assert!(!manifest_present(&dir, &bundle));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, []).unwrap();
+        assert!(!manifest_present(&dir, &bundle));
+        std::fs::write(&path, b"xx").unwrap();
+        assert!(!manifest_present(&dir, &bundle));
+        touch(&path);
+        assert!(manifest_present(&dir, &bundle));
         assert!(!model_present(&dir, Precision::Int8));
-
-        // Add the last missing file → present.
-        touch(&dir.join(&files[0].rel_path));
-        assert!(model_present(&dir, Precision::Int8));
 
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn llm_manifest_is_single_file_and_present_probe_matches() {
+    fn llm_manifest_is_single_file_and_rejects_truncation() {
         let dir = unique_dir();
         let m = default_llm_manifest();
         assert_eq!(m.files.len(), 1);
@@ -602,7 +736,7 @@ mod tests {
 
         assert!(!llm_model_present(&dir));
         touch(&dir.join(LLM_MODEL_FILE));
-        assert!(llm_model_present(&dir));
+        assert!(!llm_model_present(&dir));
 
         std::fs::remove_dir_all(&dir).ok();
     }

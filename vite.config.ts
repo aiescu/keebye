@@ -12,12 +12,17 @@ export default defineConfig(async () => ({
   // There is no default/index window — Keebye is tray-only at launch, so we do
   // not build a scaffold entry page.
   build: {
+    // Vite's own list without Firefox and es2020. For those the build rewrites
+    // `||=` in xterm.js and loses a variable, and the terminal draws nothing
+    // after the first question Codex asks it.
+    target: ["chrome87", "edge88", "safari14"],
     rollupOptions: {
       input: {
         pill: fileURLToPath(new URL("./pill.html", import.meta.url)),
         settings: fileURLToPath(new URL("./settings.html", import.meta.url)),
         onboarding: fileURLToPath(new URL("./onboarding.html", import.meta.url)),
         history: fileURLToPath(new URL("./history.html", import.meta.url)),
+        terminals: fileURLToPath(new URL("./terminals.html", import.meta.url)),
         login: fileURLToPath(new URL("./login.html", import.meta.url)),
       },
     },

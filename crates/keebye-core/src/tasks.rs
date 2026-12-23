@@ -1,13 +1,13 @@
-//! Voice tasks: the decisions Keebye makes around a task it hands to the
-//! owner's local Factory. The contract is `docs/voice-tasks.md`; the HTTP side
-//! is `src-tauri/src/factory_tasks.rs`.
+//! Project hints, job state and shared data for coding task review.
+//! The desktop client composes a draft in `src-tauri/src/factory_tasks.rs`.
+//! The local runner validates the chosen checkout and permissions at start.
 //!
 //! Three decisions live here, all pure.
 //!
-//! **Which project was meant** ([`project_hint`]). Before composing, Keebye
-//! offers the Factory a guess, in this order: a project named in the speech,
+//! **Which project was meant** ([`project_hint`]). Keebye suggests a project
+//! for review. In order of preference it uses a project named in the speech,
 //! the folder the focused terminal is in, the last project a task was started
-//! in. The guess is a hint and the Factory decides, so every rule below
+//! in. The user can change it before starting, and every rule below
 //! prefers no hint over a wrong one:
 //!
 //! - Speech is compared on a normalised key (lower case, letters and digits
@@ -17,7 +17,8 @@
 //! - A near miss counts only for keys of six characters or more that start
 //!   with the same letter, within one edit (two from twelve characters). So
 //!   "keeby" finds `keebye`, and "key buy" (three edits away) does not. A
-//!   project's id is matched too, but only exactly.
+//!   project's id is matched too, but only exactly. A short prefix on a
+//!   common noun also requires an exact match ("my note" vs `my-notes`).
 //! - A project whose name is an everyday word ("test", "notes", "docs") is
 //!   only taken as named when the speech points at it: "in notes", "the docs
 //!   project". Otherwise "add a test for the pill" would pick a project called
@@ -31,10 +32,10 @@
 //!   terminal in `~/code/keebye/src-tauri` finds `keebye` without touching the
 //!   disk. Everyday names are tried last: `~/keebye/docs` is `keebye` even
 //!   when a `docs` project exists.
-//! - The last project is offered only while the Factory still lists it.
+//! - The last project is offered only while it is still available.
 //!
-//! **Whether to ask twice** ([`needs_second_confirmation`]): a task that would
-//! do more than the user's cap (`read < edit < edit_pr`).
+//! **Legacy cap comparison** ([`needs_second_confirmation`]) is preserved for
+//! callers of the earlier contract. The desktop runner enforces its own checks.
 //!
 //! **Whether to keep asking for status** ([`should_poll`]): only while a job
 //! is queued, running or waiting for the user.
@@ -48,29 +49,30 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
-/// A project the Factory can start a task in.
+/// A project available for review.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
 }
 
-/// What the Factory composed from a spoken task. Nothing has started.
+/// A draft for review. Nothing has started.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub draft_id: String,
-    /// `None` when the Factory could not choose a project.
+    /// `None` when the user still needs to choose a project.
     pub project: Option<Project>,
-    /// Who would do the task. `None` when the Factory could not pick a
-    /// role (it sends `null`): such a draft cannot be started, and `start`
-    /// answers 409 for it. Sent on to the dashboard as it came.
+    /// The chosen coding agent. Older drafts can omit it or send `null`.
     #[serde(default)]
     pub specialist: Option<String>,
+    /// English text produced by the translation model, awaiting human review.
+    #[serde(default)]
+    pub translated: bool,
     pub task: String,
     #[serde(default)]
     pub label: String,
-    /// `read`, `edit` or `edit_pr`: the most this task would do. Kept as the
-    /// Factory sent it; [`needs_second_confirmation`] ranks it.
+    /// Suggested review level. The desktop runner treats `edit_pr` as an
+    /// edit requiring extra review. It never grants publication rights.
     pub autonomy: String,
     /// A clarifying question, or `None`.
     pub question: Option<String>,
@@ -95,6 +97,33 @@ impl JobState {
     }
 }
 
+/// The optional check and repair stage requested at start. Even a passing
+/// result is the agent's report, never a certification by Keebye.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verification {
+    Pending,
+    Running,
+    ReportedPass,
+    ChecksFailed,
+    Unverified,
+    /// The task finished, but its review broke off. A repair that breaks off
+    /// leaves `ChecksFailed`: the failing check that started it still stands.
+    Unfinished,
+    Skipped,
+}
+
+/// The account's usage limit holding a task up. Both times are ISO 8601, UTC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimit {
+    /// `None` when the agent named no time.
+    pub resets_at: Option<String>,
+    /// When Keebye continues the task by itself, or `None` when it does not.
+    pub retry_at: Option<String>,
+    /// The other agent when it is installed, to continue the task with.
+    pub other_agent: Option<String>,
+}
+
 /// A task started through the tasks scope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
@@ -106,6 +135,22 @@ pub struct Job {
     #[serde(default)]
     pub task: String,
     pub state: JobState,
+    /// The access the task and every reply to it run with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autonomy: Option<String>,
+    /// Omitted for ordinary single-turn tasks and replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
+    /// The task waits for the reset ([`JobState::Running`]) or stopped at the
+    /// limit ([`JobState::Failed`]). The person can continue it either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<UsageLimit>,
+    /// Which time the prompt is sent, of `rounds`. Only when it is sent more
+    /// than once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u32>,
     /// Set only in [`JobState::NeedsYou`].
     #[serde(default)]
     pub question: Option<String>,
@@ -132,8 +177,9 @@ fn autonomy_rank(level: &str) -> u8 {
     }
 }
 
-/// Whether a task that would do `task_autonomy` needs a second confirmation
-/// under the user's `cap` (`read < edit < edit_pr`).
+/// Compare legacy levels under a user's `cap` (`read < edit < edit_pr`).
+/// The desktop runner independently checks both draft and edited prompt,
+/// and requires confirmation for an `edit_pr` request even at the highest cap.
 pub fn needs_second_confirmation(task_autonomy: &str, cap: &str) -> bool {
     autonomy_rank(task_autonomy) > autonomy_rank(cap)
 }
@@ -291,11 +337,22 @@ fn window_score(
     if !loose || max == 0 || is_everyday(project_key) || is_everyday(window) {
         return None;
     }
-    let (w, k): (Vec<char>, Vec<char>) = (window.chars().collect(), project_key.chars().collect());
-    if w.first() != k.first() {
+    if window.chars().next() != project_key.chars().next()
+        || window.chars().count().abs_diff(len) > max
+    {
         return None;
     }
-    edits_within(&w, &k, max).map(|_| (0, len))
+    let (w, k): (Vec<char>, Vec<char>) = (window.chars().collect(), project_key.chars().collect());
+    edits_within(&w, &k, max)?;
+    // With only one or two distinctive letters, a small recognition
+    // error can make an ordinary phrase look like a project. Check the
+    // normalized key so spaces, hyphens and joined spellings agree.
+    let short_prefix = project_key
+        .char_indices()
+        .skip(1)
+        .take(2)
+        .any(|(start, _)| is_everyday(&project_key[start..]));
+    (!short_prefix).then_some((0, len))
 }
 
 /// The one project the speech names, if it names exactly one.
@@ -370,7 +427,7 @@ fn folder_project(cwd: &Path, projects: &[Project]) -> Option<String> {
 /// Keebye's guess at the project a spoken task is for, as a project id: a
 /// project named in `spoken`, else the project `cwd` (the focused terminal's
 /// folder) sits in, else `last` (the project of the last task started) while
-/// the Factory still lists it. `None` when nothing points at one project.
+/// it is still listed. `None` when nothing points at one project.
 pub fn project_hint(
     spoken: &str,
     projects: &[Project],
@@ -416,6 +473,11 @@ mod tests {
             project: None,
             task: String::new(),
             state,
+            autonomy: None,
+            verification: None,
+            limit: None,
+            round: None,
+            rounds: None,
             question: None,
             summary: None,
             updated_at: None,
@@ -508,6 +570,48 @@ mod tests {
             project_hint("deploy the observer app", &list, None, None),
             None
         );
+    }
+
+    #[test]
+    fn short_prefixes_on_common_nouns_need_an_exact_project_name() {
+        let list = vec![project("p1", "AI-Factory"), project("p2", "my-notes")];
+        let hint = |spoken: &str| project_hint(spoken, &list, None, None);
+        for spoken in [
+            "Create a factory method.",
+            "Write tests for a factory.",
+            "The AI factor in hiring matters.",
+            "Look up the Air Factory brand.",
+            "Update my note about the parser.",
+        ] {
+            assert_eq!(hint(spoken), None, "{spoken}");
+        }
+        assert_eq!(hint("Open the AI Factory repo.").as_deref(), Some("p1"));
+        assert_eq!(hint("Review my-notes.").as_deref(), Some("p2"));
+        assert_eq!(
+            project_hint(
+                "Create a factory method.",
+                &list,
+                Some(Path::new("projects/my-notes/src")),
+                None,
+            )
+            .as_deref(),
+            Some("p2"),
+        );
+        // A familiar spoken nickname should win over the generic phrase.
+        let mut list = list;
+        list.extend(projects());
+        for (spoken, expected) in [
+            ("Add a factory in Keeby.", "p-keebye"),
+            ("Check the AI factor in geek bie.", "p-geekbye"),
+            ("Update the geek bye backend.", "p-backend"),
+            ("Review aiescu factori.", "p-factory"),
+        ] {
+            assert_eq!(
+                project_hint(spoken, &list, None, None).as_deref(),
+                Some(expected),
+                "{spoken}"
+            );
+        }
     }
 
     #[test]
@@ -749,6 +853,29 @@ mod tests {
     }
 
     #[test]
+    fn verification_is_opt_in_and_distinct_from_job_completion() {
+        let mut job = job(JobState::Done);
+        assert!(serde_json::to_value(&job)
+            .unwrap()
+            .get("verification")
+            .is_none());
+        for (status, wire) in [
+            (Verification::Pending, "pending"),
+            (Verification::Running, "running"),
+            (Verification::ReportedPass, "reported_pass"),
+            (Verification::ChecksFailed, "checks_failed"),
+            (Verification::Unverified, "unverified"),
+            (Verification::Unfinished, "unfinished"),
+            (Verification::Skipped, "skipped"),
+        ] {
+            job.verification = Some(status);
+            let value = serde_json::to_value(&job).unwrap();
+            assert_eq!(value["verification"], wire);
+            assert_eq!(serde_json::from_value::<Job>(value).unwrap(), job);
+        }
+    }
+
+    #[test]
     fn every_contract_state_parses_and_an_unknown_one_is_refused() {
         for (name, state) in [
             ("queued", JobState::Queued),
@@ -804,8 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_the_factory_could_not_pick_a_specialist_for_still_parses() {
-        // What the real Factory sends when no role fits.
+    fn a_legacy_draft_with_no_specialist_still_parses() {
         let json = r#"{"draft_id": "d3", "project": {"id": "p1", "name": "keebye"},
             "specialist": null, "task": "do the thing", "label": "keebye",
             "autonomy": "read", "question": null}"#;

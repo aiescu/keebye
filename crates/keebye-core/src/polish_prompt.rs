@@ -444,6 +444,661 @@ mod tests {
     }
 
     #[test]
+    fn quoted_speech_and_inline_code_must_survive_the_model() {
+        for (spoken, edited) in [
+            (
+                "keep `git add -p` in the note",
+                "Keep `git add -A` in the note.",
+            ),
+            ("she said “um it works”", "She said “it works”."),
+            (
+                "write „foarte foarte bine” here",
+                "Write „foarte bine” here.",
+            ),
+            ("type 'a' and 'a' in the field", "Type 'a' in the field."),
+            (r#""word for word""#, r#""Word for word.""#),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Err(Rejection::Unfaithful),
+                "{spoken} -> {edited}"
+            );
+        }
+        let kept = "Type `git add -p`, then read the prompt.";
+        assert_eq!(
+            accept("um type `git add -p` then read the prompt", kept, true),
+            Ok(kept.to_string())
+        );
+        assert_eq!(
+            accept("um say hello", r#""Say hello.""#, true),
+            Ok("Say hello.".to_string())
+        );
+    }
+
+    #[test]
+    fn accept_keeps_negations_on_the_same_actions_and_objects() {
+        for (spoken, edited) in [
+            (
+                "please do not delete the archive, delete the draft",
+                "Please delete the archive, do not delete the draft.",
+            ),
+            (
+                "don't replace the old local copy of the report, replace the old local copy of the notes",
+                "Don't replace the old local copy of the notes. Replace the old local copy of the report.",
+            ),
+            ("N-am aprobat această schimbare", "Am aprobat această schimbare."),
+            ("N-a trimis raportul ieri", "A trimis raportul ieri."),
+            ("Nu-l trimite colegilor încă", "Trimite-l colegilor încă."),
+            ("Am văzut mesajul de ieri", "N-am văzut mesajul de ieri."),
+        ] {
+            assert_eq!(accept(spoken, edited, true), Err(Rejection::Unfaithful), "{spoken}");
+        }
+    }
+
+    #[test]
+    fn faithful_negative_instructions_can_still_be_polished() {
+        for (spoken, edited) in [
+            ("do not ship", "Don't ship."),
+            ("don’t ship", "Do not ship."),
+            (
+                "please do not, um, delete the archive, delete the draft",
+                "Please don't delete the archive. Delete the draft.",
+            ),
+            (
+                "N-am aprobat această schimbare",
+                "Nu am aprobat această schimbare.",
+            ),
+            (
+                "nu-l trimite colegilor încă",
+                "Nu-l trimite colegilor încă.",
+            ),
+            ("I cannot send it today", "I can't send it today."),
+            ("it's not ready yet", "It is not ready yet."),
+            ("i am not sure about this", "I'm not sure about this."),
+            ("we're not gonna make it", "We are not going to make it."),
+            ("i dont think so", "I don't think so."),
+            ("don't forget the follow up", "Don't forget the follow-up."),
+            (
+                "Um, I don't, like, think that's, you know, a good idea.",
+                "I don't think that's a good idea.",
+            ),
+            (
+                "Well, there's no reason to wait. So, let's go.",
+                "There's no reason to wait. Let's go.",
+            ),
+            (
+                "Nu cred că, gen, e o idee bună.",
+                "Nu cred că e o idee bună.",
+            ),
+            (
+                "I was, I was not there on Monday.",
+                "I was not there on Monday.",
+            ),
+            (
+                "it is not in the, in the shared folder",
+                "It is not in the shared folder.",
+            ),
+            ("Nu pot să vin la, la ședință.", "Nu pot să vin la ședință."),
+            (
+                "we don't need tools, like, hammers",
+                "We don't need tools like hammers.",
+            ),
+            (
+                "the invoice is three hundred dollars, not two hundred",
+                "The invoice is $300, not 200.",
+            ),
+            (
+                "we don't open before eight am on january fifteenth",
+                "We don't open before 8 AM on January 15.",
+            ),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Ok(edited.to_owned()),
+                "{spoken}"
+            );
+        }
+    }
+
+    #[test]
+    fn negative_sentences_keep_every_word_and_value_in_its_place() {
+        for (spoken, edited) in [
+            (
+                "the invoice is 300 dollars not 200 dollars",
+                "The invoice is not 300 dollars, 200 dollars.",
+            ),
+            ("send five copies not ten", "Don't send 5 copies, send 10."),
+            (
+                "don't raise it by five percent, raise it by ten percent",
+                "Don't raise it by 10%, raise it by 5%.",
+            ),
+            ("i'm not not interested", "I'm not interested."),
+            ("i can't not go", "I can't go."),
+            (
+                "don't commit commit messages are wrong",
+                "Don't commit messages are wrong.",
+            ),
+            ("i don't like the design", "I don't the design."),
+            (
+                "There's no meeting on Thursday, I mean, Friday.",
+                "There's no meeting on Thursday, Friday.",
+            ),
+            ("we're not ready", "We were not ready."),
+            ("it's not ready", "It has not ready."),
+            ("do not send it", "Do not send it. Do not send it."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Err(Rejection::Unfaithful),
+                "{spoken} -> {edited}"
+            );
+        }
+    }
+
+    #[test]
+    fn accept_rejects_missing_or_changed_quantity_modifiers() {
+        for (spoken, edited) in [
+            ("we have 5 million credits left", "We have 5 credits left."),
+            (
+                "the budget is 5 million dollars",
+                "The budget is 5 billion dollars.",
+            ),
+            (
+                "the balance is $5.5 million today",
+                "The balance is $5.5 today.",
+            ),
+            ("the cost was 5 credits", "The cost was 5 thousand credits."),
+            ("set offset to minus five", "Set offset to 5."),
+            ("the offset is negative five", "The offset is +5."),
+            (
+                "move the offset from minus five to five",
+                "Move the offset from 5 to -5.",
+            ),
+            ("set offset to minus 5", "Set offset to 5."),
+            (
+                "the meeting is at five thirty pm",
+                "The meeting is at 5:30 AM.",
+            ),
+            (
+                "the meeting is at five thirty pm",
+                "The meeting is at 5:30.",
+            ),
+            (
+                "the meeting is at five thirty",
+                "The meeting is at 5:30 PM.",
+            ),
+            (
+                "open at 8 AM and close at 8 PM",
+                "Open at 8 PM and close at 8 AM.",
+            ),
+            ("au rămas 5 milioane de credite", "Au rămas 5 credite."),
+            (
+                "temperatura este minus 5 grade",
+                "Temperatura este 5 grade.",
+            ),
+            ("ședința e la 5:30 seara", "Ședința e la 5:30 dimineața."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Err(Rejection::Unfaithful),
+                "{spoken}"
+            );
+        }
+    }
+
+    #[test]
+    fn polish_keeps_each_measurement_and_rate() {
+        for (spoken, edited) in [
+            ("Please wait 5 ms", "Please wait 5 s."),
+            ("Please wait 5 ms", "Please wait 5."),
+            ("Please wait 5 Seconds", "Please wait 5."),
+            ("Please wait 5", "Please wait 5 minutes."),
+            ("set a timeout of five seconds", "Set a timeout of 5 ms."),
+            ("allocate 8 MB", "Allocate 8 Mb."),
+            ("reserve 4 GiB", "Reserve 4 GB."),
+            ("use 48 kHz audio", "Use 48 Hz audio."),
+            ("transfer at 5 MB/s", "Transfer at 5 Mb/s."),
+            (
+                "send 10 requests per second",
+                "Send 10 requests per minute.",
+            ),
+            ("send 10 requests per second", "Send 10 requests."),
+            ("set a 5 Mbps limit", "Set a 5 MBps limit."),
+            ("set a 5 Mbps limit", "Set a 5 Mbps per minute limit."),
+            ("use 2.5 GHz", "Use 2.5 MHz."),
+            ("hold for 5 min", "Hold for 5 h."),
+            ("we reached 70 km/h", "We reached 70 m/s."),
+            ("check config5ms", "Check config5 ms."),
+            ("keep the path tmp/5ms", "Keep the path tmp/5 ms."),
+            (
+                "the caption says \"5 ms\"",
+                "The caption says \"5 milliseconds\".",
+            ),
+            ("așteaptă 5 milisecunde", "Așteaptă 5 secunde."),
+            (
+                "limită de 5 cereri pe secundă",
+                "Limită de 5 cereri pe minut.",
+            ),
+            ("wait 5 ms then 5 s", "Wait 5 s then 5 ms."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Err(Rejection::Unfaithful),
+                "{spoken} -> {edited}"
+            );
+        }
+    }
+
+    #[test]
+    fn polish_keeps_the_direction_of_quantity_changes() {
+        for (spoken, edited) in [
+            (
+                "increase the rate by five percent",
+                "Decrease the rate by 5%.",
+            ),
+            ("lower the cap by 5%", "Raise the cap by 5%."),
+            ("a 5 percent increase", "A 5 percent decrease."),
+            ("ramp up by 5%", "Ramp down by 5%."),
+            ("reduce the delay to 5 ms", "Increase the delay to 5 ms."),
+            (
+                "increase by 5 then decrease by 3",
+                "Decrease by 5 then increase by 3.",
+            ),
+            (
+                "mărește rata cu 5 procente",
+                "Micșorează rata cu 5 procente.",
+            ),
+            ("crește rata cu cinci la sută", "Scade rata cu 5%."),
+            ("redu limita la 8 GB", "Crește limita la 8 GB."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Err(Rejection::Unfaithful),
+                "{spoken} -> {edited}"
+            );
+        }
+        for (spoken, edited) in [
+            (
+                "um increase the delay to five seconds",
+                "Increase the delay to 5 s.",
+            ),
+            (
+                "raise a ticket about task 17",
+                "Open a ticket about task 17.",
+            ),
+            ("please clean up the 5 files", "Please clean the 5 files."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Ok(edited.to_owned()),
+                "{spoken}"
+            );
+        }
+    }
+
+    #[test]
+    fn polish_allows_equivalent_measurements_and_ordinary_prose() {
+        for (spoken, edited) in [
+            ("please wait five milliseconds", "Please wait 5 ms."),
+            ("please wait 5 ms", "Please wait 5ms."),
+            ("set the delay to 5ms", "Set the delay to 5 milliseconds."),
+            (
+                "increase the rate by five percent",
+                "Increase the rate by 5%.",
+            ),
+            ("use 48 kilohertz audio", "Use 48 kHz audio."),
+            ("allocate 8 megabytes", "Allocate 8 MB."),
+            ("transfer at 5 megabytes per second", "Transfer at 5 MB/s."),
+            ("send 10 requests per second", "Send 10 req/s."),
+            ("așteaptă 5 milisecunde", "Așteaptă 5 ms."),
+            ("așteaptă o secundă", "Așteaptă 1 s."),
+            ("așteaptă 25 de secunde", "Așteaptă 25 s."),
+            (
+                "set the rate to 8 megabits per second",
+                "Set the rate to 8 Mbps.",
+            ),
+            ("wait twenty five seconds", "Wait 25 s."),
+            ("wait 3 microseconds", "Wait 3 µs."),
+            ("am o idee nouă", "Am o idee noua."),
+            ("crește rata cu cinci la sută", "Crește rata cu 5%."),
+            ("mărește rata cu 5 procente", "Mărește rata cu 5%."),
+            ("um please clean up the draft", "Please clean the draft."),
+            ("raise the the issue tomorrow", "Raise the issue tomorrow."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Ok(edited.to_owned()),
+                "{spoken} -> {edited}"
+            );
+        }
+    }
+
+    #[test]
+    fn accept_allows_equivalent_quantities() {
+        for (spoken, edited) in [
+            (
+                "we have five million credits left",
+                "We have 5 million credits left.",
+            ),
+            (
+                "we have 5 million credits left",
+                "We have 5 million credits left.",
+            ),
+            ("we owe three hundred dollars", "We owe $300."),
+            ("set offset to minus five", "Set offset to -5."),
+            ("set offset to plus five", "Set offset to +5."),
+            (
+                "the delta is negative twenty five percent",
+                "The delta is -25%.",
+            ),
+            (
+                "the meeting is at five thirty pm",
+                "The meeting is at 5:30 PM.",
+            ),
+            ("we open at eight am", "We open at 8 AM."),
+            (
+                "au rămas 5 milioane de credite",
+                "Au rămas 5 milioane de credite.",
+            ),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Ok(edited.to_owned()),
+                "{spoken}"
+            );
+        }
+    }
+
+    #[test]
+    fn accept_allows_the_standard_written_form_of_values() {
+        for (spoken, edited) in [
+            // Dates.
+            (
+                "the kickoff is on january fifteenth twenty twenty six",
+                "The kickoff is on January 15, 2026.",
+            ),
+            (
+                "The kickoff is on January fifteenth, twenty twenty-six.",
+                "The kickoff is on January 15, 2026.",
+            ),
+            (
+                "The kickoff is on January 15th, 2026.",
+                "The kickoff is on January 15, 2026.",
+            ),
+            ("the deadline is march third", "The deadline is March 3."),
+            (
+                "the deadline is march twenty second",
+                "The deadline is March 22nd.",
+            ),
+            (
+                "it starts on the fifteenth of january",
+                "It starts on January 15.",
+            ),
+            (
+                "it happened on june twelfth nineteen ninety eight",
+                "It happened on June 12, 1998.",
+            ),
+            (
+                "the launch is in january twenty twenty six",
+                "The launch is in January 2026.",
+            ),
+            (
+                "the house was built in nineteen ninety eight",
+                "The house was built in 1998.",
+            ),
+            ("let's meet on the fifteenth", "Let's meet on the 15th."),
+            ("the twenty first century", "The 21st century."),
+            // Money.
+            ("we owe fifteen thousand dollars", "We owe $15,000."),
+            ("the budget is 15000 dollars", "The budget is $15,000."),
+            ("The budget is 15,000 dollars.", "The budget is $15,000."),
+            ("it costs 19.99 dollars", "It costs $19.99."),
+            ("we raised five million dollars", "We raised $5 million."),
+            (
+                "we raised two point five million dollars",
+                "We raised $2.5 million.",
+            ),
+            ("it costs fifty euros", "It costs €50."),
+            ("es kostet 50 Euro", "Es kostet 50 €."),
+            // Counts.
+            ("we need one hundred twenty chairs", "We need 120 chairs."),
+            (
+                "we need one hundred and twenty chairs",
+                "We need 120 chairs.",
+            ),
+            (
+                "around two thousand five hundred people came",
+                "Around 2,500 people came.",
+            ),
+            (
+                "between one hundred and two hundred people",
+                "Between 100 and 200 people.",
+            ),
+            ("it takes two point five hours", "It takes 2.5 hours."),
+            ("the value is two point zero five", "The value is 2.05."),
+            (
+                "it takes one hundred twenty milliseconds",
+                "It takes 120 ms.",
+            ),
+            (
+                "let's take a five minute break",
+                "Let's take a 5-minute break.",
+            ),
+            (
+                "turn on two factor authentication",
+                "Turn on two-factor authentication.",
+            ),
+            // Times.
+            (
+                "Let's meet at 5:30 p.m. tomorrow.",
+                "Let's meet at 5:30 PM tomorrow.",
+            ),
+            (
+                "Let's meet at 5:30pm tomorrow.",
+                "Let's meet at 5:30 PM tomorrow.",
+            ),
+            (
+                "the call is at five thirty five pm",
+                "The call is at 5:35 PM.",
+            ),
+            ("we open at eight am", "We open at 8:00 AM."),
+            (
+                "the train leaves at seven forty five",
+                "The train leaves at 7:45.",
+            ),
+            // "Am" is Romanian for "I have", and a month is not always a date.
+            ("la 5 am o ședință", "La 5, am o ședință."),
+            (
+                "in march five million people voted",
+                "In March, 5 million people voted.",
+            ),
+            ("the review is on 5 May", "The review is on May 5."),
+            ("durează cinci minute", "Durează cinci minute."),
+            ("un cadre de viseur", "Un cadre de viseur."),
+        ] {
+            assert_eq!(
+                accept(spoken, edited, true),
+                Ok(edited.to_owned()),
+                "{spoken} -> {edited}"
+            );
+        }
+    }
+
+    #[test]
+    fn accept_rejects_a_changed_date_amount_count_or_time() {
+        for (spoken, edits) in [
+            (
+                "the kickoff is on january fifteenth twenty twenty six",
+                &[
+                    "The kickoff is on January 16, 2026.",
+                    "The kickoff is on January 5, 2026.",
+                    "The kickoff is on February 15, 2026.",
+                    "The kickoff is on January 15, 2027.",
+                    "The kickoff is on January 15, 2020.",
+                    "The kickoff is on January 15.",
+                    "The kickoff is on January 2026.",
+                ][..],
+            ),
+            (
+                "The deadline is March 3rd.",
+                &[
+                    "The deadline is March 13.",
+                    "The deadline is March 30.",
+                    "The deadline is May 3.",
+                    "The deadline is March.",
+                ],
+            ),
+            (
+                "the deadline is march twenty second",
+                &[
+                    "The deadline is March 20.",
+                    "The deadline is March 2.",
+                    "The deadline is March 20 seconds.",
+                ],
+            ),
+            (
+                "from march third to march tenth",
+                &["From March 10 to March 3.", "From March 3 to March 3."],
+            ),
+            (
+                "let's meet on the fifteenth",
+                &[
+                    "Let's meet on the 16th.",
+                    "Let's meet on the sixteenth.",
+                    "Let's meet on the 5th.",
+                ],
+            ),
+            (
+                "the house was built in nineteen ninety eight",
+                &[
+                    "The house was built in 1989.",
+                    "The house was built in 1990.",
+                    "The house was built in 98.",
+                ],
+            ),
+            ("it costs nineteen ninety nine", &["It costs 1999."]),
+            (
+                "we work in twenty twenty minute blocks",
+                &["We work in 2020 minute blocks."],
+            ),
+            (
+                "we owe fifteen thousand dollars",
+                &[
+                    "We owe $1,500.",
+                    "We owe $150,000.",
+                    "We owe $50,000.",
+                    "We owe $15.",
+                    "We owe $15,00.",
+                    "We owe $15.000.",
+                    "We owe €15,000.",
+                    "We owe 15,000.",
+                ],
+            ),
+            (
+                "the budget is 15000 dollars",
+                &[
+                    "The budget is $1500.",
+                    "The budget is $1,500.",
+                    "The budget is $150,000.",
+                    "The budget is €15,000.",
+                    "The budget is 15,000.",
+                ],
+            ),
+            (
+                "we raised two point five million dollars",
+                &[
+                    "We raised $25 million.",
+                    "We raised $2 million.",
+                    "We raised $2.5 billion.",
+                    "We raised $2.5.",
+                ],
+            ),
+            (
+                "move 20 dollars to anna and 30 euros to bob",
+                &[
+                    "Move $30 to Anna and €20 to Bob.",
+                    "Move $20 to Anna and $30 to Bob.",
+                ],
+            ),
+            ("it costs 300", &["It costs $300."]),
+            (
+                "we need one hundred twenty chairs",
+                &[
+                    "We need 102 chairs.",
+                    "We need 1,020 chairs.",
+                    "We need 100 chairs.",
+                    "We need 12 chairs.",
+                    "We need 100 20 chairs.",
+                ],
+            ),
+            (
+                "around two thousand five hundred people came",
+                &[
+                    "Around 2,005 people came.",
+                    "Around 25,000 people came.",
+                    "Around 2,50 people came.",
+                ],
+            ),
+            (
+                "between one hundred and two hundred people",
+                &[
+                    "Between 200 and 100 people.",
+                    "Between 102 and 200 people.",
+                    "Between 100 and 300 people.",
+                ],
+            ),
+            (
+                "the value is two point zero five",
+                &["The value is 2.5.", "The value is 2.50."],
+            ),
+            ("we grew by point five percent", &["We grew by 5 percent."]),
+            // The comma is a decimal sign in most of the offered languages.
+            ("distanța este 1,234 km", &["Distanța este 1234 km."]),
+            (
+                "let's take a five minute break",
+                &[
+                    "Let's take a 15-minute break.",
+                    "Let's take a five-hour break.",
+                ],
+            ),
+            (
+                "Let's meet at 5:30 p.m. tomorrow.",
+                &[
+                    "Let's meet at 5:30 AM tomorrow.",
+                    "Let's meet at 5:30 tomorrow.",
+                    "Let's meet at 6:30 PM tomorrow.",
+                    "Let's meet at 5:03 PM tomorrow.",
+                ],
+            ),
+            (
+                "we open at eight am and close at six pm",
+                &[
+                    "We open at 6 PM and close at 8 AM.",
+                    "We open at 8 PM and close at 6 AM.",
+                    "We open at 8:30 AM and close at 6 PM.",
+                ],
+            ),
+        ] {
+            for edited in edits {
+                assert_eq!(
+                    accept(spoken, edited, true),
+                    Err(Rejection::Unfaithful),
+                    "{spoken} -> {edited}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_numbered_list_keeps_the_numbers_inside_its_items() {
+        let spoken = "first pick one color then pick two fonts";
+        assert!(accept(spoken, "1. Pick one color.\n2. Pick two fonts.", true).is_ok());
+        assert!(accept(spoken, "1. Pick a color.\n2. Pick fonts.", true).is_err());
+        let numbered = "1 build the app 2 test the app";
+        assert!(accept(numbered, "1. Build the app.\n2. Test the app.", true).is_ok());
+    }
+
+    #[test]
     fn accept_returns_cleaned_text() {
         assert_eq!(
             accept(

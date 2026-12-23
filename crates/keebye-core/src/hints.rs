@@ -3,7 +3,7 @@
 //! A speech model has never seen the name of the project in front of the
 //! user. It writes "geek bye" for `geek-bye` and "Keeby" for `keebye`. The
 //! app does know those names: the folder the focused terminal is working in,
-//! its git branch, and (later) the owner's Factory projects. [`names`] turns
+//! its git branch and any extra project names supplied by the caller. [`names`] turns
 //! them into a short list, and [`apply`] rewrites a run of one to three
 //! spoken words to a name on that list.
 //!
@@ -46,6 +46,8 @@
 //! has no casing to impose, so a single word that already spells it is left
 //! exactly as the model wrote it.
 
+use crate::dictionary::{self, Boundary};
+
 /// Most names one transcript is checked against.
 pub const MAX_NAMES: usize = 24;
 /// Shortest name (by key) that is corrected at all.
@@ -85,7 +87,7 @@ const COMMON: &[&str] = &[
     "stable", "legacy", "backup", "archive", "scratch", "sandbox", "example", "examples",
     "sample", "samples", "demo", "tests", "test", "testing", "notes", "note", "docs",
     "document", "documents", "project", "projects", "code", "source", "sources", "build",
-    "builds", "tools", "tool", "utils", "common", "shared", "config", "settings", "default",
+    "builds", "tools", "tool", "utils", "common", "shared", "config", "settings", "default", "factory",
     "data", "files", "file", "images", "image", "assets", "public", "private", "personal",
     "website", "site", "server", "client", "backend", "frontend", "mobile", "desktop",
     "android", "windows", "linux", "service", "services", "system", "library", "package",
@@ -122,7 +124,7 @@ pub struct Hint {
 }
 
 impl Hint {
-    /// A project's name (a repository folder, a Factory project).
+    /// A project's name, often taken from its repository folder.
     pub fn project(text: &str) -> Hint {
         Hint {
             text: text.to_string(),
@@ -146,10 +148,9 @@ const INFLECTIONS: &[&str] = &["s", "es", "d", "ed", "er", "ly", "ing"];
 /// Lowercase letters and digits of `text`: what two spellings of one name
 /// have in common.
 fn key(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let mut key = dictionary::key(text);
+    key.retain(dictionary::word_character);
+    key
 }
 
 fn is_common(key: &str) -> bool {
@@ -168,22 +169,21 @@ fn eligible(name: &str) -> bool {
 /// `projects` are folder names (the repository the terminal is in, and the
 /// repository a worktree belongs to). `branch` is the current git branch; it
 /// is split into its words, because a branch is spoken a word at a time.
-/// `factory` is where the owner's Factory project names go; the app does not
-/// read them yet and passes an empty slice.
+/// `extra_projects` optionally supplies additional project names.
 ///
 /// Names that are too short or too ordinary are dropped, as are repeats, and
 /// the list stops at [`MAX_NAMES`]. Branch words come last so they are the
 /// first to go.
-pub fn names(projects: &[String], branch: Option<&str>, factory: &[String]) -> Vec<Hint> {
+pub fn names(projects: &[String], branch: Option<&str>, extra_projects: &[String]) -> Vec<Hint> {
     let branch_words = branch
         .into_iter()
-        .flat_map(|b| b.split(|c: char| !c.is_alphanumeric()))
+        .flat_map(|b| b.split(|c| !dictionary::word_character(c)))
         .map(Hint::branch);
     let mut seen: Vec<String> = Vec::new();
     let mut out = Vec::new();
     for hint in projects
         .iter()
-        .chain(factory)
+        .chain(extra_projects)
         .map(|n| Hint::project(n.trim()))
         .chain(branch_words)
     {
@@ -273,18 +273,21 @@ fn close<'a>(spoken: &str, names: &'a [Name<'a>]) -> Option<&'a Name<'a>> {
 /// A run of letters and digits (`word`) or of everything else.
 struct Token<'a> {
     word: bool,
+    personal: bool,
     text: &'a str,
 }
 
-fn tokenize(text: &str) -> Vec<Token<'_>> {
+fn tokenize<'a>(text: &'a str, personal: &dictionary::Protected) -> Vec<Token<'a>> {
+    let literals = dictionary::Protected::literals(text);
     let mut tokens = Vec::new();
     let mut start = 0;
     let mut kind: Option<bool> = None;
     for (at, ch) in text.char_indices() {
-        let word = ch.is_alphanumeric();
+        let word = dictionary::word_character(ch);
         if kind.is_some_and(|k| k != word) {
             tokens.push(Token {
-                word: !word,
+                word: !word && !literals.contains(start),
+                personal: personal.contains(start),
                 text: &text[start..at],
             });
             start = at;
@@ -293,7 +296,8 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
     }
     if let Some(word) = kind {
         tokens.push(Token {
-            word,
+            word: word && !literals.contains(start),
+            personal: personal.contains(start),
             text: &text[start..],
         });
     }
@@ -324,7 +328,7 @@ fn run<'a>(tokens: &[Token<'a>], at: usize, count: usize) -> Option<(Vec<&'a str
     let mut end = at + 1;
     while words.len() < count {
         let (gap, next) = (tokens.get(end)?, tokens.get(end + 1)?);
-        if !gap.text.chars().all(|c| c == ' ' || c == '-' || c == '_') {
+        if !next.word || !gap.text.chars().all(|c| c == ' ' || c == '-' || c == '_') {
             return None;
         }
         words.push(next.text);
@@ -348,7 +352,10 @@ fn judge<'a>(
         if single {
             // The same word. Only a name with casing or punctuation of its
             // own has anything to change.
-            let plain = name.text == name.key;
+            let plain = name
+                .text
+                .chars()
+                .all(|c| dictionary::word_character(c) && !c.is_uppercase());
             return Some(if plain || name.text == words[0] {
                 Verdict::Keep
             } else {
@@ -376,6 +383,17 @@ fn judge<'a>(
 /// spell or nearly spell (see the module docs for what counts). Text is
 /// returned unchanged when `names` is empty or holds nothing usable.
 pub fn apply(text: &str, names: &[Hint]) -> String {
+    apply_with_dictionary(text, names, &[], &mut dictionary::Initial::default())
+}
+
+/// Personal replacements take priority over project names on the same
+/// span. For other recognized names, honor a saved spelling exactly once.
+pub(crate) fn apply_with_dictionary(
+    text: &str,
+    names: &[Hint],
+    user: &[(String, String)],
+    initial: &mut dictionary::Initial,
+) -> String {
     let names: Vec<Name<'_>> = names
         .iter()
         .filter(|n| eligible(&n.text))
@@ -390,10 +408,13 @@ pub fn apply(text: &str, names: &[Hint]) -> String {
         })
         .collect();
     if names.is_empty() {
-        return text.to_string();
+        return dictionary::apply_tracking(text, user, None, initial);
     }
 
-    let tokens = tokenize(text);
+    let mut personal = dictionary::Protected::default();
+    let text = dictionary::apply_tracking(text, user, Some(&mut personal), initial);
+    let tokens = tokenize(&text, &personal);
+    let mut spelling = dictionary::name_spellings(user);
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     'tokens: while at < tokens.len() {
@@ -406,7 +427,32 @@ pub fn apply(text: &str, names: &[Hint]) -> String {
                 };
                 match judge(&tokens, at, &words, &names) {
                     Some(Verdict::Rewrite(name)) => {
-                        out.push_str(name);
+                        let boundary =
+                            dictionary::boundary(&tokens[..at], &tokens[end..], |t| t.text);
+                        if boundary == Boundary::Identifier {
+                            continue;
+                        }
+                        let source = &tokens[at..end];
+                        if source.iter().any(|t| t.personal) {
+                            // "geek buy" + buy → bye can still join as
+                            // geek-bye. Never change a personal word or
+                            // replace a space inside a personal phrase.
+                            if words.len() == 1
+                                || source.iter().any(|t| t.personal && !t.word)
+                                || !name.split(['-', '_']).eq(words.iter().copied())
+                            {
+                                break;
+                            }
+                            out.push_str(name);
+                        } else if boundary == Boundary::Whole {
+                            out.push_str(
+                                spelling(name)
+                                    .map(|s| initial.remember(&out, s))
+                                    .unwrap_or(name),
+                            );
+                        } else {
+                            out.push_str(name);
+                        }
                         at = end;
                         continue 'tokens;
                     }
@@ -424,6 +470,33 @@ pub fn apply(text: &str, names: &[Hint]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_names_avoid_url_queries_and_code() {
+        let text = "Try geekbye, https://example.org?q=geekbye, www.geekbye.dev and `cd geekbye`.";
+        assert_eq!(
+            apply(text, &[Hint::project("GeekBye")]),
+            text.replacen("geekbye", "GeekBye", 1)
+        );
+    }
+
+    #[test]
+    fn a_project_correction_cannot_leak_into_identifiers() {
+        let text = concat!(
+            "Use geekbye. Keep @geekbye, /tmp/geekbye, geekbye@example.org, ",
+            "geekbye.rs, user_geekbye, geekbye-tool and #geekbye."
+        );
+        let user = [("GeekBye".into(), "MyRepo".into())];
+        assert_eq!(
+            apply_with_dictionary(
+                text,
+                &[Hint::project("GeekBye")],
+                &user,
+                &mut dictionary::Initial::default()
+            ),
+            text.replacen("geekbye", "MyRepo", 1)
+        );
+    }
 
     fn list(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
@@ -446,7 +519,7 @@ mod tests {
     // -- which names are hints ----------------------------------------------
 
     #[test]
-    fn names_come_from_the_folder_factory_and_the_words_of_the_branch() {
+    fn names_come_from_folders_extra_projects_and_the_words_of_the_branch() {
         let names = names(
             &list(&["geek-bye"]),
             Some("fix/overlay-click-through-desync"),
@@ -467,7 +540,7 @@ mod tests {
     #[test]
     fn ordinary_short_and_numeric_names_are_not_hints() {
         for name in [
-            "notes", "test", "Tests", "main", "docs", "app", "v2", "2024", "12345",
+            "notes", "test", "Tests", "Factory", "main", "docs", "app", "v2", "2024", "12345",
         ] {
             assert!(
                 names(&list(&[name]), Some(name), &list(&[name])).is_empty(),
@@ -544,6 +617,23 @@ mod tests {
             fix("the eleven labs key", &["ElevenLabs"]),
             "the ElevenLabs key"
         );
+    }
+
+    #[test]
+    fn canonical_project_names_match_without_losing_accents_or_changing_literals() {
+        let mac = "Cafe\u{301}Lab";
+        assert_eq!(fix("Open CaféLab.", &[mac]), format!("Open {mac}."));
+        assert_eq!(fix(&format!("Open {mac}."), &["CaféLab"]), "Open CaféLab.");
+        for unchanged in [
+            "Open cafelab.",
+            "Open `Cafe\u{301}Lab`.",
+            "Keep Cafe\u{301}Lab.ts.",
+            "Try https://example.test/Cafe\u{301}Lab now.",
+        ] {
+            assert_eq!(fix(unchanged, &[mac]), unchanged);
+        }
+        assert_eq!(names(&[mac.into(), "CaféLab".into()], None, &[]).len(), 1);
+        assert_eq!(fix("Open CAFÉLAB.", &["cafe\u{301}lab"]), "Open CAFÉLAB.");
     }
 
     #[test]

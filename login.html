@@ -9,32 +9,63 @@
   </head>
   <body>
     <main class="page">
-      <h1 class="brand">Keebye</h1>
-      <h2>Your voice. <em>Your words.</em></h2><p class="tagline">Sign in to start dictating with Keebye.</p>
+      <header class="sky">
+        <h1 class="brand">Keebye</h1>
+        <svg class="example" viewBox="0 0 420 72" aria-hidden="true" focusable="false">
+          <defs>
+            <path id="spoken" d="M22 43C74 54 116 32 180 34" />
+            <path id="typed" d="M240 34C308 34 347 12 435 24" />
+            <linearGradient id="trace">
+              <stop stop-color="#bde4ff" stop-opacity="0" />
+              <stop offset="1" stop-color="#bde4ff" />
+            </linearGradient>
+          </defs>
+          <path d="M-14 19C5 20 1 43 29 46" fill="none" stroke="url(#trace)" stroke-width="2" />
+          <text class="spoken"><textPath href="#spoken" startOffset="16">see you at ten</textPath></text>
+          <use href="#typed" fill="none" stroke="#e0f2ff" stroke-width="32" />
+          <text class="typed" dy="5"><textPath href="#typed" startOffset="29">See you at ten.</textPath></text>
+          <rect x="162" y="12" width="96" height="44" rx="22" fill="#0b1b38" stroke="#e0f2ff" stroke-width="1.75" />
+          <g class="signal" stroke="#fff" stroke-linecap="round" stroke-width="3.5">
+            <path d="M174 32v4" /><path d="M180 31v6" /><path d="M186 29v10" />
+            <path d="M192 25v18" /><path d="M198 30v8" /><path d="M204 32v4" />
+            <path d="M210 23v22" /><path d="M216 28v12" /><path d="M222 31v6" />
+            <path d="M228 26v16" /><path d="M234 29v10" /><path d="M240 30v8" /><path d="M246 32v4" />
+          </g>
+        </svg>
+      </header>
+      <section class="sign-in" id="sign-in" aria-labelledby="welcome">
+        <h2 id="welcome">You speak. <em>Keebye types.</em></h2>
+        <p class="tagline" id="intro">Sign in through your browser to set up dictation.</p>
 
-      <div id="choices">
-        <button id="google" type="button" class="primary">
-          Continue with Google
-        </button>
-        <button id="email" type="button">Continue with Email</button>
-      </div>
+        <div id="choices">
+          <button id="google" type="button" class="primary" aria-describedby="intro" data-hover="Opens Google in your browser">
+            <img class="app-icon" src="/icons/apps/google.png" alt="" draggable="false" />
+            Continue with Google
+          </button>
+          <button id="email" type="button" aria-describedby="intro" data-hover="Opens a page in your browser to sign in by email">
+            <span class="glyph g-email" aria-hidden="true"></span>
+            Continue with email
+          </button>
+        </div>
 
-      <div id="waiting" hidden>
-        <p>Complete sign-in in your browser…</p>
-        <p class="hint">
-          We opened keebye.com in your browser. You'll be brought back here
-          automatically.
+        <div id="waiting" hidden>
+          <h2 id="finish">Sign in with <em id="provider"></em></h2>
+          <p class="tagline" id="instructions" role="status" aria-atomic="true"></p>
+          <p class="hint" id="deadline">
+            <span class="glyph g-schedule" aria-hidden="true"></span>
+            Each sign-in request lasts 5 minutes.
+          </p>
+          <button id="retry" type="button" aria-describedby="instructions deadline" aria-keyshortcuts="Escape" data-hover="Stops waiting for your browser">Cancel sign-in</button>
+        </div>
+
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+
+        <p class="legal">
+          By continuing, you agree to the
+          <a href="#" id="terms">Terms</a> and
+          <a href="#" id="privacy">Privacy Policy</a>.
         </p>
-        <button id="retry" type="button">Start over</button>
-      </div>
-
-      <p id="status" class="status" role="status" aria-live="polite"></p>
-
-      <p class="legal">
-        By continuing you agree to the
-        <a href="#" id="terms">Terms</a> and
-        <a href="#" id="privacy">Privacy Policy</a>.
-      </p>
+      </section>
     </main>
   </body>
 </html>

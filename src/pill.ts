@@ -12,86 +12,110 @@
 // then revert to the persistent resting state (never to hidden). Pure DOM + CSS.
 //
 // Event contract mirrored from app_state.rs:
-//   pill-state          : "idle" | "loading" | "recording" | "transcribing" | "injecting"
-//                         | "dispatching" | "updating"
+//   pill-state          : { state: PipelineState, destination?: Destination }
+//                         or a bare PipelineState from an older app
 //   audio-level         : number (f32, ~0.0..1.0)
-//   model-status        : { status: "ready" | "downloading" | "error", pct?, message? }
-//   model-progress      : { pct: number, bytes: number, total: number }
-//   model-download-done : ()  (no payload)
-//   model-download-error: { message: string }
+//   model-status        : { model: string, status: "ready" | "downloading" | "error", pct?, message? }
+//   model-progress      : { model: string, pct: number, bytes: number, total: number }
+//   model-download-done : { model: string }
+//   model-download-error: { model: string, message: string }
 //   session-error       : { message: string }
 //   inject-refused      : { reason: string }
-//   inject-fallback     : ()  (no payload)
+//   inject-fallback     : { rest: boolean }  (the beginning has arrived, only the rest is there)
 //   factory-sent        : { message: string }  ("Sent to Factory ✓ · …")
 //   live-preview        : { text: string }  (last words heard; "" clears)
 //   secure-input-active : { culprit: string | null }
-//   ask-question        : { question: string | null }  (an agent's question; null = ended)
+//   ask-question        : recheck the waiting question in the pill only
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { appIcon } from "./app-icons";
+import {
+  CAPTIONS, CHECKING, clockText, isCaption, loudness, NEAR_LIMIT_SECONDS, PILL_REASONS, PIPELINE_LABEL, readPipeline, RECORDING_LIMIT_SECONDS, UNKNOWN,
+  type Availability, type Destination, type PipelinePayload, type PipelineSnapshot, type PipelineState,
+} from "./dictation-words";
 
-type PipelineState =
-  | "idle"
-  | "loading"
-  | "recording"
-  | "transcribing"
-  | "injecting"
-  | "dispatching"
-  | "updating";
 type ModelStatus = "ready" | "downloading" | "error";
 
 const pill = document.getElementById("pill") as HTMLElement;
-const bars = pill.querySelector(".bars") as HTMLElement;
+const status = document.getElementById("pill-status") as HTMLElement;
+const bars = Array.from(pill.querySelectorAll<HTMLElement>(".bars span"));
 const label = pill.querySelector(".label") as HTMLElement;
 const preview = pill.querySelector(".preview") as HTMLElement;
 
-const PIPELINE_LABEL: Record<Exclude<PipelineState, "idle">, string> = {
-  loading: "Preparing dictation…",
-  updating: "Installing update…",
-  recording: "Listening…",
-  transcribing: "Transcribing…",
-  injecting: "Inserting…",
-  dispatching: "Sending to AI Factory…",
-};
+const caption = document.createElement("span");
+caption.className = "recording-caption";
+const elapsed = document.createTextNode("");
 
 /** How long a transient message stays up before reverting to the live state. */
 const MESSAGE_MS = 2600;
+/** Reading time per character for longer messages, about 170 words a minute. */
+const MESSAGE_MS_PER_CHAR = 60;
+const LONGEST_MESSAGE_MS = 10_000;
 
 let pipeline: PipelineState = "idle";
-// Assume the model is still setting up until told otherwise: the boot query
-// (and the launch-time `model-status`) correct this immediately, and streaming
-// `model-progress` refines the percentage.
-let model: ModelStatus = "error";
-let availability = { available: false, reason: "Checking dictation…" };
+let destination: Destination | undefined;
+// Distinguish the initial status check from a failed model load.
+let model: ModelStatus | undefined;
+let modelName: string | undefined;
+let progressGeneration = -1;
+let modelAdvice: string | undefined;
+let questionId: number | undefined;
+let reviewingReply = false;
+const REVIEW_REPLY = "Review your reply in Keebye. Dictation types at the cursor.";
+let availability: Availability = { available: false, reason: CHECKING };
+// Revocation can arrive before an in-flight recognizer finishes. Do not
+// redisplay that recording if the user signs back in while it winds down.
+let previewBlocked = false;
+function blockPreview(): void {
+  previewBlocked = true;
+  preview.textContent = "";
+}
+
+function accessLost(value: Availability): boolean {
+  return !value.available && ["signed_out", "permissions", "secure_input", "disabled", "shortcut"].includes(value.reason);
+}
+
+function applyAvailability(value: Availability): void {
+  availability = value;
+  if (accessLost(value)) blockPreview();
+}
+
 let recordedAt = 0;
+let lastLevelAt: number | undefined;
+let recordingTimer: number | undefined;
+let nextClockAt = Infinity;
 let pipelineGeneration = 0;
+let liveDictation = false;
 let availabilityGeneration = 0;
 let modelGeneration = 0;
 const RETRY_DELAYS = [250, 750];
 let pipelineRetryTimer: number | undefined;
 let pipelineQueryFailed = false;
 const failedListeners = new Set<string>();
-const reasons: Record<string, string> = { signed_out: "Sign in to dictate", disabled: "Dictation is turned off", permissions: "Allow access in Settings", busy: "Dictation is busy" };
 let downloadPct: number | undefined;
 let messageTimer: number | undefined;
 
+function announce(text: string): void {
+  if (status.textContent !== text) status.textContent = text;
+}
+
 /** Render the model resting state (idle pipeline, no active message). */
 function renderResting(): void {
-  pill.dataset.state = "idle";
   pill.dataset.mode = "status";
   delete pill.dataset.tone;
   if (!availability.available) {
     pill.dataset.rest = "error";
-    label.textContent = reasons[availability.reason] ?? availability.reason;
+    label.textContent = PILL_REASONS[availability.reason] ?? availability.reason;
+  } else if (model === undefined) {
+    pill.dataset.rest = "checking";
+    label.textContent = "Checking speech model…";
   } else if (model === "downloading") {
     pill.dataset.rest = "downloading";
     label.textContent = `Downloading speech model…${downloadPct === undefined ? "" : ` ${downloadPct}%`}`;
   } else if (model === "error") {
-    // `error` is emitted only after retries are exhausted (the backend keeps the
-    // status at `downloading` while it retries with backoff), so this final
-    // resting copy must not imply an automatic retry is still in progress.
     pill.dataset.rest = "error";
-    label.textContent = "Speech model unavailable — open Settings to download or retry";
+    label.textContent = modelAdvice ?? "Speech model unavailable — open Settings to download or retry";
   } else {
     // Ready: compact, glanceable mic. No text — the glyph is the whole widget.
     pill.dataset.rest = "mic";
@@ -101,24 +125,61 @@ function renderResting(): void {
 
 /** Render an active pipeline state (recording/transcribing/injecting). */
 function renderPipeline(state: Exclude<PipelineState, "idle">): void {
-  pill.dataset.state = state;
   pill.dataset.mode = "status";
   pill.dataset.rest = "active";
   delete pill.dataset.tone;
-  const seconds = Math.floor((Date.now() - recordedAt) / 1000);
-  label.textContent = state === "recording" ? `Listening ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : PIPELINE_LABEL[state];
+  if (state === "recording") updateClock();
+  else label.textContent = PIPELINE_LABEL[state];
+}
+
+// A newly attached pill can start partway through a second. Recalculate
+// the next boundary after every tick, including late WebKit callbacks.
+function scheduleClock(): void {
+  const withinSecond = Math.max(0, performance.now() - recordedAt) % 1000;
+  recordingTimer = window.setTimeout(() => {
+    if (pipeline !== "recording") return;
+    updateClock();
+    scheduleClock();
+  }, Math.ceil(1000 - withinSecond));
+}
+
+function updateClock(): void {
+  // Flatten a stale waveform if the device stopped producing samples.
+  if (lastLevelAt !== undefined && performance.now() - lastLevelAt > 600) clearMeter();
+  if (messageTimer !== undefined) return;
+  const seconds = Math.min(RECORDING_LIMIT_SECONDS, Math.floor((performance.now() - recordedAt) / 1000));
+  nextClockAt = recordedAt + (seconds + 1) * 1000;
+  const nearLimit = seconds >= NEAR_LIMIT_SECONDS;
+  pill.classList.toggle("near-limit", nearLimit);
+  const limit = nearLimit ? ` / ${clockText(RECORDING_LIMIT_SECONDS)}` : "";
+  const route = destination && CAPTIONS[destination];
+  if (label.lastChild !== elapsed) label.replaceChildren(caption, elapsed);
+  const title = route?.title ?? "Listening";
+  if (caption.textContent !== title) {
+    caption.textContent = title;
+    if (destination === "chatgpt" || destination === "claude") caption.prepend(appIcon(destination));
+  }
+  elapsed.data = ` ${clockText(seconds)}${limit}`;
+  const question = questionId !== undefined && !reviewingReply && destination !== "answer" ? "Agent question open. " : "";
+  const warning = nearLimit ? " Recording stops at five minutes." : "";
+  announce(question + (route?.announcement ?? PIPELINE_LABEL.recording) + warning + " Press Escape to cancel.");
 }
 
 /** Render the current persistent (non-message) state. */
 function render(): void {
   if ((pipeline === "idle" || pipeline === "loading") && (failedListeners.size > 0 || pipelineQueryFailed)) {
-    pill.dataset.state = pipeline;
     pill.dataset.mode = "status";
     pill.dataset.rest = "error";
     pill.dataset.tone = "error";
     label.textContent = "Live dictation status unavailable — reopen Keebye";
   } else if (pipeline === "idle") renderResting();
   else renderPipeline(pipeline);
+  if (pipeline !== "recording") {
+    const resting = pill.dataset.rest === "downloading" ? "Downloading speech model." : label.textContent || "Ready to dictate";
+    announce(questionId !== undefined && pipeline === "idle"
+      ? reviewingReply ? REVIEW_REPLY : "An agent is waiting for a voice answer. Dismiss the question before dictating elsewhere."
+      : resting);
+  }
 }
 
 /** Show a brief message, then revert to whatever the persistent state is. */
@@ -127,10 +188,11 @@ function showMessage(text: string, tone: "error" | "warn" | "ok"): void {
   pill.dataset.mode = "message";
   pill.dataset.tone = tone;
   label.textContent = text;
+  announce(text);
   messageTimer = window.setTimeout(() => {
     messageTimer = undefined;
     render();
-  }, MESSAGE_MS);
+  }, Math.min(LONGEST_MESSAGE_MS, Math.max(MESSAGE_MS, text.length * MESSAGE_MS_PER_CHAR)));
 }
 
 /** Re-render the persistent state unless a transient message is showing. */
@@ -141,24 +203,35 @@ function refresh(): void {
 // --- Pipeline events ------------------------------------------------------
 
 // Resolve after the first registration attempt, even on failure, so snapshots
-// remain usable. Retry registration twice; a recovered listener reconciles any
-// transitions missed while disconnected. Each chain has only one timer.
-async function listenWithRecovery<T>(name: string, handler: (event: { payload: T }) => void, attempt = 0): Promise<void> {
+// remain usable. Losing the meter or preview must not hide a live recording.
+async function listenWithRecovery<T>(
+  name: string,
+  handler: (event: { payload: T }) => void,
+  onRecovered?: () => void,
+  attempt = 0,
+): Promise<void> {
+  const critical = name === "pill-state" || name === "dictation-availability";
   try {
     await listen<T>(name, handler);
+  } catch {
+    if (critical) {
+      failedListeners.add(name);
+      refresh();
+    }
+    if (attempt < RETRY_DELAYS.length) {
+      window.setTimeout(() => void listenWithRecovery(name, handler, onRecovered, attempt + 1), RETRY_DELAYS[attempt]);
+    }
+    return;
+  }
+  if (critical) {
     failedListeners.delete(name);
     if (attempt > 0) {
       void queryAvailability();
       void queryPipeline();
     }
     refresh();
-  } catch {
-    failedListeners.add(name);
-    refresh();
-    if (attempt < RETRY_DELAYS.length) {
-      window.setTimeout(() => void listenWithRecovery(name, handler, attempt + 1), RETRY_DELAYS[attempt]);
-    }
   }
+  if (attempt > 0) onRecovered?.();
 }
 
 function cancelPipelineRetry(): void {
@@ -166,45 +239,72 @@ function cancelPipelineRetry(): void {
   pipelineRetryTimer = undefined;
 }
 
-const pipelineListening = listenWithRecovery<PipelineState>("pill-state", (event) => {
-  ++pipelineGeneration;
-  cancelPipelineRetry(); pipelineQueryFailed = false;
-  if (event.payload === "recording" && pipeline !== "recording") recordedAt = Date.now();
-  pipeline = event.payload;
-  if (pipeline !== "recording") preview.textContent = "";
+/** A new recording must always be visible, even just after a failed paste,
+ * and so must the wait for its microphone. The idle event after an error, on
+ * the other hand, keeps its explanation. */
+function applyPipeline({ state, destination: target, elapsedMs = 0 }: PipelineSnapshot): void {
+  if (state === "connecting" || (state === "recording" && pipeline !== "recording")) {
+    window.clearTimeout(messageTimer);
+    messageTimer = undefined;
+  }
+  if (state === "recording" && pipeline !== "recording") {
+    previewBlocked = accessLost(availability);
+    const offset = Number.isFinite(elapsedMs) ? Math.min(RECORDING_LIMIT_SECONDS * 1000, Math.max(0, elapsedMs)) : 0;
+    recordedAt = performance.now() - offset;
+    scheduleClock();
+  } else if (state !== "recording" && pipeline === "recording") {
+    window.clearTimeout(recordingTimer);
+    recordingTimer = undefined;
+    pill.classList.remove("near-limit");
+    preview.textContent = "";
+    clearMeter();
+  }
+  pipeline = state;
+  destination = state === "recording" && isCaption(target) ? target : undefined;
+  pill.dataset.state = state;
+  pipelineQueryFailed = false;
   refresh();
+}
+
+const pipelineListening = listenWithRecovery<PipelinePayload>("pill-state", (event) => {
+  const next = readPipeline(event.payload);
+  if (!next) return;
+  ++pipelineGeneration;
+  cancelPipelineRetry();
+  liveDictation = next.state !== "idle" && next.state !== "loading" && next.state !== "updating";
+  applyPipeline(next);
 });
 
 // The words heard so far, while recording only. Plain text: a transcript is
 // never markup. Anything arriving outside a recording is dropped, so a late
 // event cannot leave words on an idle pill.
-void listen<{ text: string }>("live-preview", (event) => {
-  preview.textContent = pipeline === "recording" ? event.payload.text : "";
+void listenWithRecovery<{ text: string }>("live-preview", (event) => {
+  preview.textContent = pipeline === "recording" && !previewBlocked ? event.payload.text : "";
 });
 
-// Initialization can release its loading state with only an availability event.
-// Reconcile idle/loading via snapshots, but keep active operations event-driven:
-// an availability notification must not interrupt recording or reset its timer.
+// Initialization, updates and the final release of a busy slot may send only
+// availability events. Resync snapshot-only states on those notifications,
+// while a live dictation's own events always win.
 async function queryPipeline(attempt = 0): Promise<void> {
   const generation = ++pipelineGeneration;
   cancelPipelineRetry();
-  if (pipeline !== "idle" && pipeline !== "loading") return;
+  if (liveDictation) return;
   try {
     // Register the event listener before querying so no live transition is lost.
     await pipelineListening;
     if (generation !== pipelineGeneration) return;
-    const snapshot = await invoke<{ state: PipelineState }>("pipeline_snapshot");
-    if (generation !== pipelineGeneration) return;
-    if (snapshot.state === "recording") recordedAt = Date.now();
-    pipeline = snapshot.state;
-    pipelineQueryFailed = false;
-    refresh();
+    const snapshot = readPipeline(await invoke<PipelinePayload>("pipeline_snapshot"));
+    // An active snapshot without a listener could strand the pill on
+    // Listening forever. Recovery takes a fresh snapshot after it connects.
+    if (generation !== pipelineGeneration || failedListeners.has("pill-state")) return;
+    if (!snapshot) throw new Error("Unrecognized dictation state");
+    applyPipeline(snapshot);
   } catch {
     if (generation !== pipelineGeneration) return;
     if (attempt < RETRY_DELAYS.length) {
       pipelineRetryTimer = window.setTimeout(() => {
         pipelineRetryTimer = undefined;
-        if (generation === pipelineGeneration && (pipeline === "idle" || pipeline === "loading")) {
+        if (generation === pipelineGeneration && !liveDictation) {
           void queryPipeline(attempt + 1);
         }
       }, RETRY_DELAYS[attempt]);
@@ -215,9 +315,22 @@ async function queryPipeline(attempt = 0): Promise<void> {
   }
 }
 
-void listen<number>("audio-level", (event) => {
-  const level = Math.max(0, Math.min(1, event.payload));
-  bars.style.setProperty("--level", String(level));
+function clearMeter(): void {
+  lastLevelAt = undefined;
+  for (const bar of bars) bar.style.removeProperty("transform");
+}
+
+// Each bar represents one input sample (~100 ms), newest on the right.
+void listenWithRecovery<number>("audio-level", ({ payload }) => {
+  if (pipeline !== "recording") return;
+  lastLevelAt = performance.now();
+  // WebKit can delay a timer when the pill is not the active window. Catch
+  // up on the next meter sample without scheduling another callback.
+  if (lastLevelAt >= nextClockAt) updateClock();
+  for (let i = 0; i < bars.length - 1; i++) {
+    bars[i].style.transform = bars[i + 1].style.transform;
+  }
+  bars[bars.length - 1].style.transform = `scaleY(${(0.16 + 0.84 * loudness(payload)).toFixed(2)})`;
 });
 
 // --- Model lifecycle events ----------------------------------------------
@@ -225,39 +338,64 @@ void listen<number>("audio-level", (event) => {
 async function queryModel(): Promise<void> {
   const generation = ++modelGeneration;
   try {
-    const status = await invoke<{ status: ModelStatus; pct?: number }>("effective_model_status");
+    const status = await invoke<{ model?: string; status: ModelStatus; reason?: string; pct?: number }>("effective_model_status");
     if (generation !== modelGeneration) return;
-    model = status.status; downloadPct = status.pct; refresh();
-  } catch { if (generation === modelGeneration) { model = "error"; refresh(); } }
+    modelAdvice = status.model === "cloud"
+      ? "Cloud unavailable. Choose an on-device engine in Settings → Speech."
+      : status.reason === "damaged" ? "Repair your speech model in Settings → Speech."
+      : status.reason === "configuration" ? "Check your model and language in Settings → Speech." : undefined;
+    // A transfer can advance after the native snapshot was taken.
+    if (modelName !== status.model || progressGeneration !== generation) downloadPct = status.pct;
+    modelName = status.model;
+    model = status.status;
+    refresh();
+  } catch { if (generation === modelGeneration) { modelName = undefined; modelAdvice = undefined; model = "error"; refresh(); } }
 }
-for (const name of ["auth-state-changed", "settings-changed", "model-status", "model-progress", "model-download-done", "model-download-error"]) {
-  void listen(name, () => void queryModel());
+
+// Model availability still comes from native lifecycle snapshots. Progress
+// already carries a model ID and percentage, even during parallel downloads.
+function showProgress({ payload }: { payload: { model?: string; pct: number } }): void {
+  if (payload?.model === "local_llm" || (payload?.model && modelName && payload.model !== modelName)) return;
+  if (!payload?.model || !modelName || model !== "downloading" ||
+      !Number.isInteger(payload.pct) || payload.pct < 0 || payload.pct > 100) {
+    void queryModel();
+    return;
+  }
+  progressGeneration = modelGeneration;
+  if (downloadPct === payload.pct) return;
+  downloadPct = payload.pct;
+  if (pipeline === "idle" && availability.available) refresh();
 }
+
+const modelListening = Promise.all([
+  "auth-state-changed", "settings-changed", "model-status",
+  "model-progress", "model-download-done", "model-download-error",
+].map((name) => listenWithRecovery(name, name === "model-progress" ? showProgress : queryModel, queryModel)));
 const availabilityListening = listenWithRecovery<{ available: boolean; reason: string }>("dictation-availability", event => {
-  ++availabilityGeneration; availability = event.payload; refresh();
+  ++availabilityGeneration; applyAvailability(event.payload); refresh();
   void queryPipeline();
 });
-window.setInterval(() => { if (pipeline === "recording") refresh(); }, 1000);
 
 // --- Transient messages ---------------------------------------------------
 
-void listen<{ message: string }>("session-error", (event) => {
+void listenWithRecovery<{ message: string }>("session-error", (event) => {
   showMessage(event.payload.message, "error");
 });
 
-void listen<{ reason: string }>("inject-refused", (event) => {
+void listenWithRecovery<{ reason: string }>("inject-refused", (event) => {
   showMessage(`Couldn't insert: ${event.payload.reason}`, "warn");
 });
 
-void listen<{ message: string }>("factory-sent", (event) => {
+void listenWithRecovery<{ message: string }>("factory-sent", (event) => {
   showMessage(event.payload.message, "ok");
 });
 
-void listen("inject-fallback", () => {
-  showMessage("Text left on clipboard — paste manually", "warn");
+void listenWithRecovery<{ rest: boolean }>("inject-fallback", (event) => {
+  showMessage(`${event.payload.rest ? "The rest is" : "Text left"} on clipboard — paste manually`, "warn");
 });
 
-void listen<{ culprit: string | null }>("secure-input-active", (event) => {
+void listenWithRecovery<{ culprit: string | null }>("secure-input-active", (event) => {
+  blockPreview();
   const who = event.payload.culprit ? ` (${event.payload.culprit})` : "";
   showMessage(`Dictation paused: secure input on${who}`, "warn");
 });
@@ -271,10 +409,10 @@ async function queryAvailability(): Promise<void> {
   const generation = ++availabilityGeneration;
   await availabilityListening;
   try {
-    const value = await invoke<typeof availability>("dictation_availability");
-    if (generation === availabilityGeneration) availability = value;
+    const value = await invoke<Availability>("dictation_availability");
+    if (generation === availabilityGeneration) applyAvailability(value);
   } catch {
-    if (generation === availabilityGeneration) availability = { available: false, reason: "Could not check dictation status" };
+    if (generation === availabilityGeneration) availability = { available: false, reason: UNKNOWN };
   }
   refresh();
 }
@@ -286,7 +424,8 @@ async function boot(): Promise<void> {
   // listeners before taking the boot snapshot; failed attempts resolve too.
   await Promise.all([pipelineListening, availabilityListening]);
   await Promise.all([
-    queryModel(),
+    // Let pipeline and permissions proceed while model listeners attach.
+    modelListening.then(queryModel),
     queryAvailability(),
     queryPipeline(),
   ]);
@@ -296,43 +435,98 @@ void boot();
 
 // --- Agent question (ask_user_by_voice) -----------------------------------
 
-// A local agent may put one question to the user (src-tauri/src/ask.rs); the
-// next plain dictation answers it. The card is its own element with its own
-// event, independent of the pill's state machine above. The question is
-// untrusted text from the agent: it is only ever set with `textContent`.
+// The event is only an invalidation. The native command returns the ID and
+// question together, only to the pill. An agent's text is never markup.
+interface QuestionCard { id: number; question: string; review?: boolean }
 const ask = document.getElementById("ask");
 const askText = ask?.querySelector(".ask-text");
+const askHint = ask?.querySelector(".ask-hint");
 let askGeneration = 0;
+let paintGeneration = 0;
+let graceTimer: number | undefined;
 
-function showQuestion(question: unknown): void {
-  if (!ask || !askText) return;
-  const text = typeof question === "string" ? question.slice(0, 500) : "";
-  askText.textContent = text;
-  ask.hidden = text === "";
+function cardInView(): boolean {
+  if (!ask || ask.hidden || document.hidden) return false;
+  const rect = ask.getBoundingClientRect();
+  return rect.height > 0 && rect.width > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight;
 }
 
-void listen<{ question: string | null }>("ask-question", (event) => {
-  ++askGeneration;
-  showQuestion(event.payload?.question);
-});
-
-ask?.querySelector(".ask-dismiss")?.addEventListener("click", () => {
-  void (async () => {
-    try {
-      await invoke("ask_dismiss");
-    } catch {
-      // The question stays; the next `ask-question` event is the truth.
-    }
-  })();
-});
-
-// A question asked before this webview was listening.
-void (async () => {
-  const generation = askGeneration;
-  try {
-    const question = await invoke<string | null>("ask_pending");
-    if (generation === askGeneration) showQuestion(question);
-  } catch {
-    // No snapshot; events still arrive.
+function reportCard(): void {
+  const id = questionId;
+  const generation = ++paintGeneration;
+  clearTimeout(graceTimer);
+  if (!askHint || id === undefined) return;
+  if (reviewingReply) {
+    askHint.textContent = REVIEW_REPLY;
+    return;
   }
-})();
+  const hint = askHint;
+  const current = () => generation === paintGeneration && questionId === id;
+  hint.textContent = "Wait a moment before answering. Dismiss to dictate elsewhere.";
+  if (!cardInView()) {
+    void invoke("ask_visibility", { id, visible: false }).catch(() => {});
+    return;
+  }
+
+  // The event and the native resize may arrive in either order. Wait for
+  // a complete paint before starting the native minimum display time.
+  requestAnimationFrame(() => requestAnimationFrame(async () => {
+    if (!current() || !cardInView()) return;
+    // Only the card takes clicks. Say where it is as parts of the window,
+    // which hold at any display scale and system text size.
+    const { left, top, right, bottom } = ask!.getBoundingClientRect();
+    const card = [left / innerWidth, top / innerHeight, right / innerWidth, bottom / innerHeight];
+    const grace = await invoke<number | null>("ask_visibility", { id, visible: true, card }).catch(() => null);
+    if (!current()) return;
+    if (typeof grace !== "number") {
+      hint.textContent = "Voice answer unavailable. Dismiss this question.";
+      return;
+    }
+    graceTimer = window.setTimeout(() => {
+      if (current()) hint.textContent = "Your next dictation answers this agent. Dismiss to dictate elsewhere.";
+    }, grace);
+  }));
+}
+
+async function queryQuestion(): Promise<void> {
+  const generation = ++askGeneration;
+  if (!ask || !askText) return;
+  try {
+    const card = await invoke<QuestionCard | null>("ask_pending");
+    if (generation !== askGeneration) return;
+    const text = card && Number.isSafeInteger(card.id) && card.id > 0 && typeof card.question === "string"
+      ? [...card.question].slice(0, 500).join("") : "";
+    const id = text ? card!.id : undefined;
+    const review = id !== undefined && card?.review === true;
+    if (questionId === id && reviewingReply === review) return;
+    questionId = id;
+    reviewingReply = review;
+    askText.textContent = text;
+    ask.hidden = id === undefined;
+    reportCard();
+    refresh();
+  } catch {
+    // No readable snapshot means no new acknowledgment.
+  }
+}
+
+// Register first, then recover anything already pending. Recheck after a
+// retry too, without allowing an older read to replace a newer card.
+void listenWithRecovery("ask-question", queryQuestion, queryQuestion).then(queryQuestion);
+window.addEventListener("resize", reportCard);
+document.addEventListener("visibilitychange", reportCard);
+window.addEventListener("pagehide", () => {
+  ++paintGeneration;
+  if (questionId !== undefined) void invoke("ask_visibility", { id: questionId, visible: false }).catch(() => {});
+});
+
+ask?.querySelector(".ask-dismiss")?.addEventListener("click", async () => {
+  const id = questionId;
+  if (id === undefined) return;
+  try {
+    await invoke("ask_dismiss", { id });
+    await queryQuestion();
+  } catch {
+    if (askHint && questionId === id) askHint.textContent = "Could not dismiss. Try again from the Keebye menu.";
+  }
+});

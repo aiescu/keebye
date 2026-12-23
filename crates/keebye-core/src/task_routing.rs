@@ -1,11 +1,13 @@
-//! Whether a Factory gesture's speech is for a task already running or
-//! waiting, or is a new task.
+//! Compatibility helper for callers that match spoken phrases to a list of jobs.
+//! The desktop client uses [`crate::ask::route`] at key-down. Explicit drafts
+//! always go to the selected destination, and the user reviews a new coding
+//! task before it starts. A reply is tied to a specific question or job.
 //!
 //! Decided in this order by [`route`]:
 //!
 //! 1. "new task …" is always a new task; the two words (and a ",", ":" or
 //!    "." after them) are dropped.
-//! 2. "tell <name> …", where `<name>` is one to three spoken words naming a
+//! 2. `tell <name> …`, where `<name>` is one to three spoken words naming a
 //!    job, goes to that job with the prefix
 //!    and the name (and a "," or ":" after it) dropped. A name is compared
 //!    by its letters and digits only, in lower case (as in
@@ -14,15 +16,13 @@
 //!    recently updated is chosen. Nothing is routed when no text is left.
 //! 3. Otherwise, when exactly one job waits for the user and the speech
 //!    starts like an answer ("yes", "no", "go ahead", "okay", …), it answers
-//!    that job. Jobs live only while the app runs, so a waiting job is never
-//!    older than this session.
-//!
-//! "to …" and "for …" do not address a job: "for geek-bye, add a readme" is
-//! a new task in that project, not a message to its last task.
+//!    that job.
 //! 4. Anything else is a new task.
 //!
-//! A routed job may still be running; the caller refuses that, it does not
-//! queue.
+//! "to …" and "for …" start new tasks. For example, "for geek-bye, add a
+//! readme" starts a new task in that project.
+//!
+//! A matching job may still be running. Callers must check it can accept a reply.
 
 use crate::tasks::JobState;
 

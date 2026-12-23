@@ -1,0 +1,305 @@
+//! No dialogs. Each test uses only the sandbox's synthetic local Git roots.
+use super::*;
+use crate::local_agents::picker;
+
+fn extra(sandbox: &Sandbox, name: &str) -> PathBuf {
+    let path = sandbox.root.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    init(&path);
+    path
+}
+
+#[test]
+fn cancel_reentry_and_access_loss_do_not_authorize_a_folder() {
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let lease = picker::Lease::acquire().unwrap();
+    assert!(picker::Lease::acquire().is_err());
+    assert!(picker::finish(who, None, Ok(None), || Ok(()))
+        .unwrap()
+        .is_none());
+    drop(lease);
+    let _next = picker::Lease::acquire().unwrap();
+    let path = PathBuf::from(&sandbox.project.id);
+    for denied_at in [1, 2] {
+        let mut checks = 0;
+        let denied = picker::finish(who, None, Ok(Some(path.clone())), || {
+            checks += 1;
+            if checks == denied_at {
+                return Err("access changed".into());
+            }
+            Ok(())
+        });
+        assert!(denied.is_err());
+        assert!(picker::list(Some(who), vec![]).is_empty());
+    }
+    let mut checks = 0;
+    let stale = picker::finish(who, None, Ok(Some(path)), || {
+        checks += 1;
+        if checks == 3 {
+            revoke();
+            return Err("access changed".into());
+        }
+        Ok(())
+    });
+    assert!(stale.is_err());
+    assert!(picker::list(Some(scope(71)), vec![]).is_empty());
+    assert!(jobs(who).is_empty());
+}
+
+#[test]
+fn chosen_folder_is_scoped_to_the_reviewed_card_and_not_a_webview_path() {
+    let sandbox = Sandbox::new();
+    let folder = extra(&sandbox, "nested/My Project");
+    let draft = sandbox.compose("Review this", "auto", false);
+    let older = sandbox.compose("Review something else", "auto", false);
+    let who = sandbox.scope;
+    let chosen = picker::remember(
+        who,
+        Some(&draft.draft_id),
+        picker::validate(&folder).unwrap(),
+    )
+    .unwrap();
+    assert!(chosen.project.id.starts_with("chosen:"));
+    assert!(!chosen.project.id.contains("nested"));
+    assert_eq!(chosen.project.name, "My Project");
+    assert_eq!(Path::new(&chosen.detail), folder);
+    assert!(jobs(who).is_empty());
+    // Neither arbitrary paths nor previously issued drafts gain access.
+    let mut request = sandbox.request(&draft);
+    request.project_id = &chosen.detail;
+    assert!(reserve(who, request).is_err());
+    let mut request = sandbox.request(&older);
+    request.project_id = &chosen.project.id;
+    assert!(reserve(who, request).is_err());
+    let mut request = sandbox.request(&draft);
+    request.project_id = &chosen.project.id;
+    let Reserved { id, prompt, .. } = reserve(who, request).unwrap();
+    assert_eq!(prompt, "Review this");
+    let s = store();
+    let run = s.runs.iter().find(|r| r.job.id == id).unwrap();
+    assert_eq!(run.project.dir, folder);
+    assert_eq!(run.autonomy, "read");
+    drop(s);
+    assert!(picker::ready(who, Some(&draft.draft_id)).is_err());
+}
+
+#[test]
+fn duplicate_labels_reuse_only_the_same_native_checkout() {
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let a = extra(&sandbox, "one/shared");
+    let b = extra(&sandbox, "two/shared");
+    let pick = |path| picker::remember(who, None, picker::validate(path).unwrap()).unwrap();
+    let first = pick(&a);
+    let second = pick(&b);
+    assert_eq!(first.project.name, second.project.name);
+    assert_ne!(first.project.id, second.project.id);
+    assert_eq!(first.project.id, pick(&a).project.id);
+    let list = picker::list(Some(who), vec![project_at(&a)]);
+    assert_eq!(list.len(), 2);
+    assert_ne!(list[0].detail, list[1].detail);
+    let row = serde_json::to_value(&list[0]).unwrap();
+    assert_eq!(row["id"], first.project.id);
+    assert_eq!(row["name"], "shared");
+    assert_eq!(row["detail"], first.detail);
+    let projects: Vec<_> = list.into_iter().map(|p| p.project).collect();
+    assert_eq!(
+        keebye_core::tasks::project_hint("Review shared", &projects, None, None),
+        None
+    );
+    let draft = prepare(
+        "Check this",
+        Some(&second.project.id),
+        &projects,
+        "auto",
+        who,
+        None,
+        install::Installed {
+            claude: Some(install::Binary::native(sandbox.root.join("fixture"))),
+            codex: None,
+            path: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(picker::draft_detail(&draft), Some(second.detail));
+    assert_eq!(draft.project.as_ref(), Some(&second.project));
+    assert!(jobs(who).is_empty());
+}
+
+#[test]
+fn account_changes_and_switching_off_invalidate_open_selections() {
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let folder = Path::new(&sandbox.project.id);
+    let valid = || picker::validate(folder).unwrap();
+    assert!(picker::remember(who, Some("missing"), valid()).is_err());
+    assert!(picker::list(Some(who), vec![]).is_empty());
+    picker::remember(who, None, valid()).unwrap();
+    assert!(picker::list(None, vec![]).is_empty());
+    let next = scope(72);
+    assert!(picker::list(Some(next), vec![]).is_empty());
+    let waiting = valid();
+    revoke_superseded(next);
+    assert!(picker::remember(who, None, waiting).is_err());
+    assert!(picker::list(Some(who), vec![]).is_empty());
+    picker::remember(next, None, valid()).unwrap();
+    let waiting = valid();
+    revoke();
+    assert!(picker::remember(next, None, waiting).is_err());
+    assert!(picker::list(Some(scope(72)), vec![]).is_empty());
+}
+
+#[test]
+fn replacement_at_the_same_path_never_reuses_an_approved_id() {
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let path = extra(&sandbox, "replace");
+    let pick = || picker::remember(who, None, picker::validate(&path).unwrap()).unwrap();
+    let old = pick();
+    fs::rename(&path, sandbox.root.join("previous")).unwrap();
+    init(&path);
+    assert!(picker::snapshots(who, std::slice::from_ref(&old.project)).is_empty());
+    assert_ne!(pick().project.id, old.project.id);
+    assert_eq!(picker::list(Some(who), vec![]).len(), 1);
+}
+
+#[test]
+fn replacing_only_the_git_directory_invalidates_an_approved_choice() {
+    let sandbox = Sandbox::new();
+    let path = extra(&sandbox, "checkout");
+    let other = extra(&sandbox, "another");
+    let who = sandbox.scope;
+    let pick = || picker::remember(who, None, picker::validate(&path).unwrap()).unwrap();
+    let old = pick();
+    fs::rename(path.join(".git"), path.join("original")).unwrap();
+    fs::rename(other.join(".git"), path.join(".git")).unwrap();
+    assert!(picker::snapshots(who, std::slice::from_ref(&old.project)).is_empty());
+    assert_ne!(pick().project.id, old.project.id);
+}
+
+#[test]
+fn a_terminal_opens_only_in_a_listed_folder_that_is_still_the_same() {
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let path = extra(&sandbox, "chosen");
+    let chosen = picker::remember(who, None, picker::validate(&path).unwrap()).unwrap();
+    let discovered = || vec![sandbox.project.clone()];
+    let folder = |wanted: &str| picker::folder_in(who, wanted, discovered());
+    for (wanted, dir) in [
+        (&chosen.project.id, &chosen.detail),
+        (&chosen.detail, &chosen.detail),
+        (&sandbox.project.id, &sandbox.project.id),
+    ] {
+        let found = folder(wanted).unwrap();
+        assert_eq!(found.dir(), Path::new(dir));
+        assert!(found.check().is_ok());
+    }
+    assert_eq!(folder(&chosen.detail).unwrap().name(), "chosen");
+    let nested = path.join("nested");
+    fs::create_dir(&nested).unwrap();
+    for other in [&nested, &sandbox.root, Path::new("")] {
+        assert!(folder(&other.to_string_lossy()).is_err());
+    }
+    // Another checkout took its place after the terminal was opened.
+    let open = folder(&chosen.detail).unwrap();
+    fs::rename(&path, sandbox.root.join("previous")).unwrap();
+    init(&path);
+    assert!(open.check().is_err());
+    assert!(folder(&chosen.detail).is_err());
+}
+
+#[test]
+fn require_an_actual_top_level_git_checkout() {
+    let sandbox = Sandbox::new();
+    let nested = Path::new(&sandbox.project.id).join("nested");
+    fs::create_dir(&nested).unwrap();
+    let fake = sandbox.root.join("plain");
+    fs::create_dir_all(fake.join(".git")).unwrap();
+    for path in [sandbox.root.as_path(), &nested, &fake, Path::new(".")] {
+        assert!(picker::validate(path).is_err());
+    }
+    let misleading = extra(&sandbox, "repo\u{202e}txt");
+    assert!(picker::validate(&misleading).is_err());
+    #[cfg(unix)]
+    {
+        let alias = sandbox.root.join("alias");
+        std::os::unix::fs::symlink(&sandbox.project.id, &alias).unwrap();
+        assert!(picker::validate(&alias).is_err());
+    }
+}
+
+#[test]
+fn a_problem_with_git_itself_is_not_blamed_on_the_folder() {
+    let sandbox = Sandbox::new();
+    let path = Path::new(&sandbox.project.id);
+    let repo = Repository::snapshot(path).unwrap();
+    let reason = |git: Option<install::Binary>| {
+        let picked = picker::validate_with(path, git.clone()).err();
+        // A project from the list gives the same reason when the task starts.
+        assert_eq!(repo.check_with(git).err(), picked);
+        picked
+    };
+    assert_eq!(reason(install::git()), None);
+    assert_eq!(reason(None).as_deref(), Some(project::NO_GIT));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The real Git, made to think that the folder has another owner.
+        let git = sandbox.root.join("git");
+        let real = install::git().unwrap().program;
+        let script = format!(
+            "#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '{}' \"$@\"\n",
+            real.display()
+        );
+        fs::write(&git, script).unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        let git = install::Binary::native(git);
+        assert_eq!(reason(Some(git)).as_deref(), Some(project::DISTRUSTED));
+    }
+}
+
+#[test]
+fn linked_worktree_stays_distinct_from_its_main_checkout() {
+    let sandbox = Sandbox::new();
+    let checkout = Path::new(&sandbox.project.id);
+    let linked = sandbox.root.join("linked tree");
+    let git = |args: &[&str]| {
+        let mut git = install::git().unwrap().command();
+        command::isolate_git(&mut git);
+        assert!(git
+            .current_dir(checkout)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", sandbox.root.join("no-config"))
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid"
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["commit", "--quiet", "--allow-empty", "-m", "fixture"]);
+    git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        linked.to_str().unwrap(),
+    ]);
+    assert!(linked.join(".git").is_file());
+    let who = sandbox.scope;
+    let first = picker::remember(who, None, picker::validate(checkout).unwrap()).unwrap();
+    let second = picker::remember(who, None, picker::validate(&linked).unwrap()).unwrap();
+    assert_ne!(first.project.id, second.project.id);
+    assert_eq!(Path::new(&second.detail), linked);
+    // Rewrite the same file without replacing its inode.
+    let marker = linked.join(".git");
+    let mut contents = fs::read(&marker).unwrap();
+    contents.extend_from_slice(b"\n");
+    fs::write(marker, contents).unwrap();
+    assert!(picker::snapshots(who, &[second.project]).is_empty());
+}

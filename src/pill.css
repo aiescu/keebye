@@ -1,11 +1,20 @@
-/* Floating pill overlay. The window itself is transparent and click-through
- * (see src-tauri/src/overlay.rs); everything visible is this one pill element.
- * It starts hidden (opacity 0) so there is no launch flash, then pill.ts adds
- * `.visible` after resolving the initial state and keeps it visible: the widget
- * is persistent (Wispr-Flow style), not a hide-on-idle toast. */
+/* Transparent 560 × 44 click-through window (src-tauri/src/overlay/mod.rs). */
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-normal.woff2") format("woff2");
+  font-weight: 300 900;
+  font-display: swap;
+}
 
 :root {
   color-scheme: dark;
+  /* The night colors of theme.css, by day too: the pill is always dark. */
+  --pill: #212c3cfa;
+  --text: #dbe3ec;
+  --muted: #b4bfcd;
+  --accent: #8fc7f9;
+  --amber: #ebc38c;
+  --ink: #edf0f4;
 }
 
 html,
@@ -23,31 +32,46 @@ body {
   cursor: default;
 }
 
+#pill-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .pill {
   position: absolute;
   left: 50%;
   top: 50%;
   /* Slightly lowered + faded when hidden; settles into place on show. */
-  transform: translate(-50%, calc(-50% + 8px));
+  transform: translate(-50%, calc(-50% + 4px));
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  height: 34px;
+  /* With left: 50%, automatic shrink-to-fit can truncate status text at
+   * half the panel width. Let the full panel hold the live transcript. */
+  width: max-content;
   max-width: calc(100vw - 16px);
-  padding: 0 14px;
+  padding: 0 12px;
   box-sizing: border-box;
-  border-radius: 16px;
-  background: rgba(28, 28, 30, 0.92);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  border-radius: 18px;
+  background: var(--pill);
+  border: 1px solid #ffffff33;
+  font-family: "Figtree", -apple-system, "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 5px #0a101859;
   color: #fff;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
   white-space: nowrap;
   opacity: 0;
   transition:
-    opacity 0.4s ease,
-    transform 0.4s ease;
+    opacity 160ms ease,
+    transform 180ms ease-out;
   pointer-events: none;
 }
 
@@ -63,16 +87,19 @@ body {
   padding: 0 10px;
 }
 .pill.visible[data-state="idle"][data-mode="status"][data-rest="mic"] {
-  opacity: 0.6;
+  opacity: 0.88;
 }
 
 /* Mic glyph — the whole widget when at rest & ready; hidden otherwise. */
 .mic {
   display: none;
+  background: currentColor;
+  -webkit-mask: url("/icons/ui/mic.png") center / contain no-repeat;
+  mask: url("/icons/ui/mic.png") center / contain no-repeat;
   width: 15px;
   height: 15px;
   flex: none;
-  color: #d1d1d6;
+  color: var(--text);
 }
 .pill[data-state="idle"][data-mode="status"][data-rest="mic"] .mic {
   display: block;
@@ -84,30 +111,40 @@ body {
   height: 8px;
   flex: none;
   border-radius: 50%;
-  background: #8e8e93;
+  background: #98a6b8;
 }
 /* The mic glyph replaces the dot in the resting-ready state. */
 .pill[data-state="idle"][data-mode="status"][data-rest="mic"] .dot {
   display: none;
 }
 .pill[data-state="recording"] .dot {
-  background: #ff453a;
+  background: #ff907a;
   animation: pulse 1.2s ease-in-out infinite;
 }
-.pill[data-state="transcribing"] .dot {
-  background: #ffd60a;
+.pill[data-state="transcribing"] .dot,
+.pill[data-state="loading"] .dot,
+.pill[data-state="connecting"] .dot,
+.pill[data-state="updating"] .dot {
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  background: transparent;
+  border: 2px solid #8fc7f960;
+  border-top-color: var(--ink);
+  animation: processing 750ms linear infinite;
 }
+@keyframes processing { to { transform: rotate(1turn); } }
 .pill[data-state="injecting"] .dot,
 .pill[data-state="dispatching"] .dot {
-  background: #30d158;
+  background: #8ed6b6;
 }
 /* Model still setting up: pulsing blue while downloading, amber on error. */
 .pill[data-rest="downloading"] .dot {
-  background: #0a84ff;
+  background: var(--accent);
   animation: pulse 1.2s ease-in-out infinite;
 }
 .pill[data-rest="error"] .dot {
-  background: #ff9f0a;
+  background: var(--amber);
 }
 
 @keyframes pulse {
@@ -117,77 +154,136 @@ body {
     transform: scale(1);
   }
   50% {
-    opacity: 0.4;
-    transform: scale(0.7);
+    opacity: 0.7;
+    transform: scale(0.85);
   }
 }
 
 /* Level meter — only while actively recording (not during messages). */
 .bars {
   display: none;
+  flex: none;
   align-items: center;
-  gap: 3px;
-  height: 16px;
-  --level: 0;
+  gap: 2px;
+  height: 18px;
 }
 .pill[data-state="recording"][data-mode="status"] .bars {
   display: flex;
 }
 .bars span {
   width: 3px;
+  height: 100%;
   border-radius: 2px;
-  background: #ff453a;
-  height: calc(4px + var(--level) * 12px);
-  transition: height 0.08s linear;
+  background: var(--ink);
+  transform: scaleY(0.16);
+  transition: transform 90ms ease-out;
 }
-.bars span:nth-child(1),
-.bars span:nth-child(5) {
-  height: calc(3px + var(--level) * 7px);
-}
-.bars span:nth-child(2),
-.bars span:nth-child(4) {
-  height: calc(3px + var(--level) * 11px);
-}
+.bars span:nth-child(-n+4) { background: var(--accent); }
+.bars span:last-child { background: #f3bd97; }
 
 .label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 260px;
 }
 .label:empty {
   display: none;
 }
+.pill[data-state="recording"][data-mode="status"] .label {
+  flex: none;
+  color: var(--muted);
+}
+.recording-caption {
+  color: #fff;
+  font-weight: 670;
+}
+.recording-caption .app-icon {
+  width: 21px;
+  height: 21px;
+  vertical-align: middle;
+  margin: -2px 4px 0 0;
+}
+@media (max-width: 359px) {
+  .recording-caption .app-icon { display: none; }
+}
+.pill[data-state="recording"][data-mode="status"].near-limit .label {
+  color: var(--amber);
+}
+
+.cancel-hint {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.cancel-hint kbd {
+  padding: 1px 4px;
+  border: 1px solid #d0e2f840;
+  border-radius: 5px;
+  background: #d0e2f810;
+  font: inherit;
+}
+@media (min-width: 320px) {
+  .pill[data-state="recording"][data-mode="status"] .cancel-hint { display: flex; }
+}
+@media (max-width: 480px) {
+  .pill[data-state="recording"][data-mode="status"] { gap: 6px; padding-inline: 9px; font-size: 12px; }
+  .bars span:nth-child(-n+4) { display: none; }
+}
+@media (max-width: 399px) {
+  /* At high zoom keep the Esc key itself and the newest audio samples. */
+  .cancel-hint { gap: 0; font-size: 0; }
+  .cancel-hint kbd { font-size: 11px; }
+  .bars span:nth-child(-n+6) { display: none; }
+}
 
 /* The last words heard while recording: one line, secondary to the label.
  * The text is already cut to its tail; if it is still wider than the box,
- * the end stays visible and the start is clipped. No animation: the text
- * simply changes, so reduced motion needs nothing special. */
+ * the end stays visible and the start is clipped. Flex only the preview so
+ * the timer and keyboard hint remain readable even at the recording limit. */
 .preview {
   display: none;
   justify-content: flex-end;
   min-width: 0;
-  max-width: 400px;
+  max-width: 280px;
   overflow: hidden;
-  padding-left: 8px;
-  border-left: 1px solid rgba(255, 255, 255, 0.18);
-  color: rgba(235, 235, 245, 0.62);
-  font-weight: 400;
+  padding-inline-start: 14px;
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.18);
+  /* Fade the clipped edge of long text. Short previews start beyond the fade. */
+  --fade-start: to right;
+  -webkit-mask-image: linear-gradient(var(--fade-start), #000 1px, transparent 1px, #000 14px);
+  mask-image: linear-gradient(var(--fade-start), #000 1px, transparent 1px, #000 14px);
+  color: var(--text);
+  font-weight: 500;
   white-space: nowrap;
 }
+.preview:dir(rtl) { --fade-start: to left; }
 .pill[data-state="recording"][data-mode="status"] .preview:not(:empty) {
   display: flex;
+  animation: reveal-preview 160ms ease-out;
 }
+@keyframes reveal-preview { from { opacity: 0; } }
 
-/* Transient message mode: hide the meter/dot decoration, tint by tone. */
-.pill[data-mode="message"] .dot,
+/* Keep the recording dot visible if a warning arrives while listening. */
+.pill[data-mode="message"]:not([data-state="recording"]) .dot,
 .pill[data-mode="message"] .bars {
   display: none;
 }
-/* A message is a sentence, not a status word: give it the room the window
- * has, so an error is read whole instead of ending in an ellipsis. */
+.pill.visible[data-mode="message"] { animation: say 120ms ease-out; }
+@keyframes say { from { opacity: .5; scale: .96; } }
+/* Long errors have room for two lines within the native window. */
 .pill[data-mode="message"] .label {
+  display: -webkit-box;
   max-width: 500px;
+  font-size: 12px;
+  line-height: 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .pill[data-mode="message"][data-tone="error"] {
   background: rgba(90, 22, 22, 0.94);
@@ -202,41 +298,46 @@ body {
 /* Agent question card (ask_user_by_voice): sits above the pill while a local
  * agent's question is waiting. The app makes the window taller for that time
  * and lets it take clicks while the cursor is over this card, so the dismiss
- * button works (src-tauri/src/ask.rs). That file mirrors this card's width,
- * its distance above the centre and its tallest height (CARD_*): change them
- * together. */
+ * button works (src-tauri/src/ask.rs). The longest question fits; a test there
+ * reads the sizes below. What very large system text pushes past the window
+ * scrolls. */
 .ask {
   position: absolute;
   left: 50%;
   bottom: calc(50% + 24px);
   transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
   width: min(440px, calc(100vw - 16px));
+  max-height: calc(50% - 24px);
   box-sizing: border-box;
   padding: 8px 32px 8px 12px;
   border-radius: 12px;
-  background: rgba(28, 28, 30, 0.94);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  background: var(--pill);
+  box-shadow: 0 3px 10px #0a101859;
   color: #fff;
+  font-family: "Figtree", -apple-system, "Segoe UI", system-ui, sans-serif;
   font-size: 12px;
   line-height: 1.35;
   pointer-events: auto;
 }
 .ask-hint {
+  flex: none;
   margin-bottom: 3px;
   overflow: hidden;
-  color: #a1a1a6;
+  color: var(--muted);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .ask-text {
-  display: -webkit-box;
-  overflow: hidden;
+  overflow-y: auto;
   overflow-wrap: anywhere;
   white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
 }
+/* The Mac hides its own bar until you scroll. This one shows there is more. */
+.ask-text::-webkit-scrollbar { width: 6px; }
+.ask-text::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--muted); }
 .ask-dismiss {
   position: absolute;
   top: 4px;
@@ -247,7 +348,7 @@ body {
   border: 0;
   border-radius: 11px;
   background: transparent;
-  color: #d1d1d6;
+  color: var(--text);
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
@@ -257,5 +358,17 @@ body {
 }
 
 [hidden] { display: none !important; }
-:focus-visible { outline: 2px solid #33b9d6; outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (prefers-contrast: more) {
+  .pill.visible { border-color: #fff; opacity: 1 !important; }
+  .cancel-hint, .preview, .ask-hint { color: #fff; }
+  .pill[data-state="recording"][data-mode="status"]:not(.near-limit) .label { color: #fff; }
+}
+@media (forced-colors: active) {
+  .pill, .ask { border: 1px solid CanvasText; }
+  .mic, .bars span, .dot, .ask-text::-webkit-scrollbar-thumb {
+    forced-color-adjust: none;
+    background: CanvasText !important;
+  }
+}
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

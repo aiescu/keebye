@@ -10,22 +10,28 @@
 //!
 //! - **macOS** ([`macos`]): full `NSPasteboard` multi-item snapshot with a
 //!   per-write UUID ownership tag and `changeCount` guard.
-//! - **Windows** ([`windows`]): `arboard` plain-text snapshot/restore. Simpler —
-//!   ownership is proven by comparing the current clipboard text to what we
-//!   wrote. Non-text clipboard contents are not preserved (see `docs/WINDOWS.md`).
+//! - **Windows** ([`windows`]): each operation holds the clipboard open.
+//!   Check the OS sequence number and contents before restoring anything.
+//!   A snapshot copies every format that is plain memory and says when that
+//!   is not everything. Directed drafts decline all but plain text.
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    read_plain_text, restore_if_owned, set_plain_text, snapshot, write_tagged, PasteboardSnapshot,
-    WriteSession,
+    draft_snapshot, owns_write, read_plain_text, restore_if_owned, set_plain_text, snapshot,
+    write_draft, write_tagged, PasteboardSnapshot, WriteSession,
 };
 
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{
-    read_plain_text, restore_if_owned, set_plain_text, snapshot, write_tagged, PasteboardSnapshot,
-    WriteSession,
+    draft_snapshot, owns_write, read_plain_text, restore_if_owned, set_plain_text, snapshot,
+    write_draft, write_tagged, PasteboardSnapshot, WriteSession,
 };
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{generation, write_piece};
+#[cfg(target_os = "windows")]
+pub(crate) use windows::{generation, write_piece};

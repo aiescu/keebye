@@ -9,101 +9,171 @@
   </head>
   <body>
     <div class="ob">
+      <header class="ob-header">
+        <div class="ob-wordmark">
+          <span class="brand">Keebye</span>
+          <span id="ob-progress" class="tabular"></span>
+        </div>
+        <svg id="ob-sky" viewBox="0 0 900 156" aria-hidden="true" focusable="false">
+          <defs>
+            <path id="ob-said" d="M197 117C266 135 326 103 450 103" />
+            <path id="ob-typed" d="M450 103C634 103 749 39 926 81" />
+            <linearGradient id="ob-trace">
+              <stop stop-color="#b1d6ff" stop-opacity="0" />
+              <stop offset=".76" stop-color="#b1d6ff" stop-opacity=".85" />
+            </linearGradient>
+          </defs>
+          <g class="ob-script">
+            <path d="M-20 91C57 118 131 103 169 66C197 38 163 19 145 47C124 80 159 108 197 117"
+                  stroke="url(#ob-trace)" stroke-width="2.25" fill="none" />
+            <text class="ob-voice"><textPath id="ob-said-text" href="#ob-said" startOffset="6">can we meet on friday</textPath></text>
+            <use href="#ob-typed" fill="none" stroke="#e0f2ff" stroke-width="34" />
+            <text class="ob-print" dy="5.5"><textPath id="ob-typed-text" href="#ob-typed" startOffset="86">Can we meet on Friday?</textPath></text>
+          </g>
+          <rect x="391" y="76" width="118" height="54" rx="27" fill="#0b1b38" stroke="#e0f2ff" stroke-width="1.75" />
+          <g class="ob-sound" stroke="#fff" stroke-linecap="round" stroke-width="3.9">
+            <path d="M408 101v4" /><path d="M414 99v8" /><path d="M420 100v6" />
+            <path d="M426 96v14" /><path d="M432 92v22" /><path d="M438 98v10" />
+            <path d="M444 95v16" /><path d="M450 89v28" /><path d="M456 94v18" />
+            <path d="M462 99v8" /><path d="M468 101v4" /><path d="M474 96v14" />
+            <path d="M480 93v20" /><path d="M486 99v8" /><path d="M492 101v4" />
+          </g>
+        </svg>
+      </header>
       <main class="ob-stage" id="ob-stage" data-dir="forward">
         <!-- 1. Permissions -->
         <section class="ob-step" data-step="permissions" aria-labelledby="t-permissions" hidden>
-          <h1 id="t-permissions" tabindex="-1">Two quick <em>permissions</em></h1>
-          <p class="ob-lede">Keebye needs these to hear you and to type for you. Your audio stays on your Mac.</p>
+          <h1 id="t-permissions" tabindex="-1">Let Keebye <em>hear and type</em></h1>
+          <p class="ob-lede"><span id="perm-intro">On-device dictation keeps your audio on this computer.</span><span id="perm-cloud" hidden> Cloud dictation sends audio online.</span></p>
           <ul class="ob-card ob-rows">
             <li class="ob-row" id="perm-mic">
               <span class="ob-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" /></svg>
+                <span class="glyph g-mic" aria-hidden="true"></span>
               </span>
-              <span class="ob-row-text"><strong>Microphone</strong><span>Listens only while you hold your key</span></span>
-              <button type="button" class="ob-enable" id="perm-mic-btn">Enable</button>
+              <span class="ob-row-text"><strong>Microphone</strong><span id="perm-mic-info">Local dictation can include up to half a second of audio before you press the key.</span></span>
+              <button type="button" class="ob-enable" id="perm-mic-btn" aria-label="Enable microphone access" aria-describedby="perm-mic-info" data-hover="Asks your computer to let Keebye hear you" data-hover-windows="Opens the microphone page of Windows Settings">Enable</button>
               <span class="ob-pill" id="perm-mic-ok" hidden>Enabled ✓</span>
             </li>
             <li class="ob-row" id="perm-ax">
               <span class="ob-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2.5" /><path d="M7 10h.01M10.5 10h.01M14 10h.01M17 10h.01M8 14h8" /></svg>
+                <span class="glyph g-keyboard" aria-hidden="true"></span>
               </span>
-              <span class="ob-row-text"><strong>Accessibility</strong><span>Types text into any app</span></span>
-              <button type="button" class="ob-enable" id="perm-ax-btn">Enable</button>
+              <span class="ob-row-text"><strong>Accessibility</strong><span id="perm-ax-info">Keebye uses this to type where your cursor is.</span></span>
+              <button type="button" class="ob-enable" id="perm-ax-btn" aria-label="Enable Accessibility" aria-describedby="perm-ax-info" data-hover="Opens the Mac setting that lets Keebye type for you">Enable</button>
               <span class="ob-pill" id="perm-ax-ok" hidden>Enabled ✓</span>
             </li>
           </ul>
-          <p class="ob-fine" id="perm-help">
-            Already on in System Settings but not turning green? Remove Keebye from the Accessibility
-            list with the − button, add it back and switch it on. Keebye may restart; you will land back here.
-          </p>
+          <p class="ob-fine" id="settings-problem" role="status" data-tone="warn" hidden></p>
+          <p class="ob-fine" id="perm-windows" hidden>In Windows Settings, turn on microphone access and allow desktop apps to use it.</p>
+          <details class="ob-fine" id="perm-help">
+            <summary>Already allowed Accessibility?</summary>
+            In Privacy &amp; Security, look for Accessibility or System &amp; App Protection Override.
+            Check which apps <strong id="perm-app-name">Keebye</strong> can control. If it’s missing, check + → Recently Requested or choose the app.
+          </details>
         </section>
 
         <!-- 2. Languages -->
         <section class="ob-step" data-step="languages" aria-labelledby="t-languages" hidden>
           <h1 id="t-languages" tabindex="-1">Which languages do <em>you speak?</em></h1>
-          <p class="ob-lede">Pick every language you will dictate in.</p>
-          <div class="ob-card ob-langs">
-            <label class="ob-search">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
-              <input type="search" id="lang-search" placeholder="Search languages" aria-label="Search languages" autocomplete="off" spellcheck="false" />
-            </label>
-            <ul class="ob-lang-list" id="lang-list" aria-label="Languages"></ul>
-            <p class="ob-empty" id="lang-empty" hidden>No language matches that search.</p>
-          </div>
+          <p class="ob-lede">Choose every language you’ll speak.</p>
+          <fieldset id="languages-controls" class="ob-controls" aria-labelledby="t-languages">
+            <div class="ob-picked" id="lang-picked" role="group" aria-label="Selected languages" aria-describedby="lang-picked-keys"></div>
+            <span class="ob-sr" id="lang-picked-keys">Use left and right arrows to move between selected languages. Enter removes one.</span>
+            <div class="ob-card ob-langs">
+              <label class="ob-search">
+                <span class="glyph g-search" aria-hidden="true"></span>
+                <input type="search" id="lang-search" placeholder="Search languages" aria-label="Search languages" aria-controls="lang-list" aria-describedby="lang-keys" autocomplete="off" spellcheck="false" />
+                <span class="ob-sr" id="lang-keys">Down arrow moves to the results. Enter adds a single match. Escape clears the search.</span>
+                <span class="ob-browse-cue" aria-hidden="true">↓ Browse</span>
+                <span class="ob-select-cue" aria-hidden="true">Arrows move · Space selects</span>
+              </label>
+              <span class="ob-sr" id="lang-list-keys">Arrow keys move through the results. Space toggles a language. Escape returns to search.</span>
+              <ul class="ob-lang-list" id="lang-list" aria-label="Languages" aria-describedby="lang-list-keys"></ul>
+              <p class="ob-empty" id="lang-empty" role="status" hidden>No language matches that search.</p>
+              <span class="ob-sr" id="lang-status" role="status"></span>
+            </div>
+            <p class="ob-fine" id="lang-hint" role="status"></p>
+          </fieldset>
         </section>
 
         <!-- 3. Use cases -->
         <section class="ob-step" data-step="use" aria-labelledby="t-use" hidden>
           <h1 id="t-use" tabindex="-1">How will you use <em>Keebye?</em></h1>
-          <p class="ob-lede">Pick all that apply.</p>
-          <ul class="ob-uses" id="use-list" aria-label="Use cases"></ul>
-          <label class="ob-other">
-            <span>Anything else?</span>
-            <input type="text" id="use-other" maxlength="140" placeholder="Optional" autocomplete="off" />
-          </label>
+          <p class="ob-lede">Choose what you’d like to practice.</p>
+          <fieldset id="use-controls" class="ob-controls" aria-labelledby="t-use">
+            <ul class="ob-uses" id="use-list" aria-label="Use cases"></ul>
+            <label class="ob-other">
+              <span>Anything else?</span>
+              <input type="text" id="use-other" dir="auto" maxlength="140" placeholder="Optional" autocomplete="off" />
+            </label>
+            <details class="ob-spelling" id="spell">
+              <summary>Remember a spelling <span id="spell-count">Optional</span></summary>
+              <p class="ob-fine">Save a name or phrase to Dictionary to use it in future dictations.</p>
+              <div class="ob-spell-fields">
+                <label>Heard as<input type="text" id="spell-heard" placeholder="key by" dir="auto" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>
+                <span aria-hidden="true">→</span>
+                <label>Write instead<input type="text" id="spell-written" placeholder="Keebye" dir="auto" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>
+              </div>
+              <label class="ob-spell-example" id="spell-example-row" hidden>
+                Try it in a sentence <span>Optional · preview only</span>
+                <input type="text" id="spell-example" maxlength="180" placeholder="Include the phrase from “Heard as”" dir="auto" autocomplete="off" spellcheck="false" autocapitalize="off" />
+              </label>
+              <div class="ob-spell-actions">
+                <p id="spell-preview" role="status" aria-atomic="true" dir="auto"></p>
+                <button type="button" class="ob-link" id="spell-clear" hidden>Clear</button>
+                <button type="button" id="spell-save" aria-describedby="spell-preview" disabled data-hover="Keebye then writes it this way in every dictation">Save to Dictionary</button>
+              </div>
+            </details>
+          </fieldset>
         </section>
 
         <!-- 4. Shortcut -->
         <section class="ob-step" data-step="shortcut" aria-labelledby="t-shortcut" hidden>
-          <h1 id="t-shortcut" tabindex="-1">Press the key you <em>want to use</em></h1>
-          <p class="ob-lede">Click the box, then press a key. Right ⌘ works well: it is rarely used for shortcuts.</p>
-          <button type="button" class="ob-capture" id="hk-capture" aria-describedby="hk-status">
+          <h1 id="t-shortcut" tabindex="-1">Choose your <em>dictation key</em></h1>
+          <p class="ob-lede">Pick a key below or select the keycap and press your shortcut.</p>
+          <button type="button" class="ob-capture" id="hk-capture" aria-describedby="hk-status" data-hover="Click, then press the key or keys you want">
             <span class="ob-keys" id="hk-keys"></span>
-            <span class="ob-capture-hint" id="hk-status" role="status">Click to change</span>
+            <span class="ob-capture-hint">
+              <span class="glyph g-check-circle" aria-hidden="true"></span>
+              <span id="hk-status" role="status">Record a shortcut</span>
+            </span>
           </button>
+          <button type="button" class="ob-link" id="hk-access" hidden>Review permissions</button>
           <div class="ob-chips" id="hk-chips" role="group" aria-label="Recommended keys"></div>
-          <div class="ob-mode" role="radiogroup" aria-label="How you dictate">
+          <div class="ob-mode" role="radiogroup" aria-label="How you dictate" aria-describedby="hk-mode-hint">
             <label><input type="radio" name="dictation-mode" value="hold" /><span><strong>Hold</strong> to talk, let go to type</span></label>
             <label><input type="radio" name="dictation-mode" value="tap" /><span><strong>Tap</strong> to start, tap to stop</span></label>
           </div>
-          <p class="ob-fine" id="hk-factory"></p>
-        </section>
-
-        <!-- 5. First dictation -->
-        <section class="ob-step" data-step="try" aria-labelledby="t-try" hidden>
-          <h1 id="t-try" tabindex="-1">Try your first <em>dictation</em></h1>
-          <p class="ob-lede" id="try-how"></p>
-          <div class="ob-chat">
-            <p class="ob-bubble">Hold your shortcut and tell Keebye what you’d like it to do for you.</p>
-            <div class="ob-reply">
-              <textarea id="try-field" rows="3" aria-label="Your first dictation" placeholder="Your words appear here…"></textarea>
-              <span class="ob-burst" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+          <p class="ob-fine" id="hk-mode-hint">A quick tap keeps recording, even in Hold mode. Tap again to stop or press Escape to cancel.</p>
+          <details class="ob-factory" id="hk-routing">
+            <summary>Factory drafts <span id="hk-draft-status" role="status"></span></summary>
+            <p class="ob-fine" id="hk-factory"></p>
+            <button type="button" class="ob-link" id="hk-quick" aria-describedby="hk-factory" hidden></button>
+            <div class="ob-draft-controls">
+              <label for="hk-destination">Destination</label>
+              <select id="hk-destination" aria-describedby="hk-destination-note" disabled>
+                <option value="tasks">Review in Factory</option>
+                <option value="chatgpt">ChatGPT desktop</option>
+                <option value="claude">Claude desktop</option>
+              </select>
+              <label class="ob-draft-switch">Enable drafts
+                <span class="ob-switch"><input type="checkbox" role="switch" id="hk-enabled" aria-describedby="hk-destination-note hk-factory" disabled /><span></span></span>
+              </label>
             </div>
-            <p class="ob-cheer" id="try-cheer" role="status"></p>
-          </div>
-          <p class="ob-fine" id="try-model" hidden>Your speech model downloads in a later step. Skip this for now and try it from anywhere once it is ready.</p>
+            <p class="ob-fine" id="hk-destination-note" role="status"></p>
+          </details>
         </section>
 
-        <!-- 6. Setup -->
+        <!-- 5. Setup -->
         <section class="ob-step" data-step="setup" aria-labelledby="t-setup" hidden>
-          <h1 id="t-setup" tabindex="-1">Your <em>setup</em></h1>
-          <p class="ob-lede">We recommend these settings, picked for your Mac.</p>
+          <h1 id="t-setup" tabindex="-1">Your <em>speech model</em></h1>
+          <p class="ob-lede">It turns your speech into text. Standard cleanup needs no extra download.</p>
           <div class="ob-card ob-mac">
             <span class="ob-mac-glyph" aria-hidden="true">
-              <svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2" /><path d="M8 20h8M12 16.5V20" /></svg>
+              <span class="glyph g-desktop-mac" aria-hidden="true"></span>
             </span>
             <span class="ob-mac-text">
-              <strong id="mac-chip">Your Mac</strong>
+              <strong id="mac-chip">Your computer</strong>
               <span class="ob-mac-specs"><span id="mac-memory"></span><span id="mac-cores"></span></span>
             </span>
           </div>
@@ -112,50 +182,84 @@
               <span class="ob-row-text">
                 <strong>Dictation</strong>
                 <span class="ob-mode ob-where" id="setup-where" role="radiogroup" aria-label="Where dictation runs" hidden>
-                  <label><input type="radio" name="setup-where" value="local" /><span><strong>On this Mac</strong></span></label>
-                  <label><input type="radio" name="setup-where" value="cloud" /><span><strong>In the cloud</strong> · Pro</span></label>
+                  <label data-hover="The speech model runs on this computer"><input type="radio" name="setup-where" value="local" /><span><strong>On this device</strong></span></label>
+                  <label data-hover="Your audio is sent to Keebye and a speech provider"><input type="radio" name="setup-where" value="cloud" /><span><strong>In the cloud</strong> · Pro</span></label>
                 </span>
                 <span id="setup-dictation-label"></span>
                 <span class="ob-reason" id="setup-dictation-reason"></span>
-                <button type="button" class="ob-link" id="setup-use-recommended" hidden></button>
+                <button type="button" class="ob-link" id="setup-use-recommended" aria-describedby="setup-recommended-reason" hidden></button>
+                <span class="ob-reason" id="setup-recommended-reason" hidden></span>
               </span>
               <span class="ob-size" id="setup-dictation-size"></span>
             </li>
             <li class="ob-row" id="setup-cleanup-row">
               <span class="ob-row-text">
-                <strong>Cleanup</strong>
-                <span>Local AI polish fixes punctuation and filler words, on your Mac.</span>
+                <strong>Local AI polish</strong>
+                <span id="setup-cleanup-description">Optional model for punctuation and filler words.</span>
                 <span class="ob-reason" id="setup-cleanup-note"></span>
               </span>
               <span class="ob-size" id="setup-cleanup-size">1.3 GB</span>
-              <label class="ob-switch"><input type="checkbox" id="setup-cleanup" role="switch" aria-label="Download local AI polish" /><span></span></label>
+              <label class="ob-switch"><input type="checkbox" id="setup-cleanup" role="switch" aria-label="Use local AI polish" aria-describedby="setup-cleanup-description setup-cleanup-size setup-cleanup-note" /><span></span></label>
             </li>
           </ul>
         </section>
 
-        <!-- 7. Downloads -->
+        <!-- 6. Downloads -->
         <section class="ob-step" data-step="download" aria-labelledby="t-download" hidden>
           <h1 id="t-download" tabindex="-1">Downloading your <em>models</em></h1>
-          <p class="ob-lede">You can carry on. Downloads continue in the background and turn on when ready.</p>
+          <p class="ob-lede" id="dl-help" role="status">You can continue while your models download.</p>
           <ul class="ob-card ob-downloads" id="dl-list"></ul>
+        </section>
+
+        <!-- 7. First dictation -->
+        <section class="ob-step" data-step="try" aria-labelledby="t-try" hidden>
+          <h1 id="t-try" tabindex="-1">Try your first <em>dictation</em></h1>
+          <p class="ob-lede" id="try-how"></p>
+          <div class="ob-chat" id="try-practice" hidden>
+            <div class="ob-bubble">
+              <div class="ob-prompt">
+                <span id="try-label">Try saying</span>
+                <button class="ob-link" type="button" id="try-another" aria-controls="try-example" data-hover="Shows another sentence to read aloud">
+                  Next example
+                  <span class="glyph g-refresh" aria-hidden="true"></span>
+                </button>
+              </div>
+              <q id="try-example" aria-live="polite"></q>
+            </div>
+            <div class="ob-reply">
+              <textarea id="try-field" dir="auto" rows="3" aria-label="Your first dictation" aria-describedby="try-how try-example" placeholder="Your words appear here…" disabled></textarea>
+              <span class="ob-burst" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+            </div>
+            <p class="ob-cheer" id="try-cheer" role="status"></p>
+          </div>
+          <p class="ob-fine" id="try-model" role="status" hidden></p>
+          <button type="button" class="ob-recover" id="try-recover" aria-describedby="try-model" hidden>Choose a speech model</button>
         </section>
 
         <!-- 8. Done -->
         <section class="ob-step" data-step="done" aria-labelledby="t-done" hidden>
-          <h1 id="t-done" tabindex="-1">You’re <em>set.</em></h1>
-          <p class="ob-lede" id="done-how"></p>
-          <div class="ob-keys ob-keys-done" id="done-keys" aria-hidden="true"></div>
+          <h1 id="t-done" tabindex="-1">Checking <em>dictation</em></h1>
+          <p class="ob-lede" id="done-how" role="status"></p>
+          <button type="button" class="ob-recover" id="done-recover" aria-describedby="done-how" hidden>Choose a speech model</button>
+          <div class="ob-keys ob-keys-done" id="done-keys" aria-hidden="true" hidden></div>
+          <p class="ob-fine" id="done-draft" hidden><strong></strong> <span></span></p>
         </section>
       </main>
 
       <footer class="ob-nav">
-        <button type="button" class="ob-back" id="ob-back" aria-label="Back">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6" /></svg>
-        </button>
+        <div class="ob-nav-start">
+          <button type="button" class="ob-back" id="ob-back" aria-label="Back" data-hover="Go to the step before. Your choices stay.">
+            <span class="glyph g-arrow-back" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="ob-link" id="ob-more" aria-controls="ob-stage" hidden data-hover="This step continues below">More ↓</button>
+        </div>
         <ol class="ob-dots" id="ob-dots" aria-label="Setup progress"></ol>
         <button type="button" class="primary ob-next" id="ob-next">Continue</button>
       </footer>
-      <p class="ob-note" id="ob-note" role="status"></p>
+      <div class="ob-feedback">
+        <p class="ob-note" id="ob-note" role="status"></p>
+        <button type="button" class="ob-link" id="ob-discard" hidden>Continue without saving</button>
+      </div>
     </div>
   </body>
 </html>

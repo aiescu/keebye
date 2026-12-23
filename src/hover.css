@@ -1,0 +1,15 @@
+/* The hover text (hover.ts). One element for the whole window. It never takes
+   the pointer and takes no room, so nothing moves or changes under it. */
+#hover-text {
+  position: fixed; left: 0; top: 0; z-index: 1000; box-sizing: border-box; margin: 0;
+  width: max-content; max-width: min(300px, calc(100vw - 16px)); padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--raised); color: var(--ink); box-shadow: 0 8px 22px -10px #02061799;
+  font: 500 12.5px/1.4 var(--font-text); letter-spacing: 0; text-align: start; text-wrap: pretty;
+  white-space: normal; overflow-wrap: anywhere;
+  pointer-events: none; user-select: none; -webkit-user-select: none;
+  opacity: 0; visibility: hidden; transition: opacity 80ms linear, visibility 0s 80ms;
+}
+/* There at once, in the first frame. Only leaving is a short fade. */
+#hover-text[data-on] { opacity: 1; visibility: visible; transition: none; }
+@media (forced-colors: active) { #hover-text { border-color: CanvasText; background: Canvas; color: CanvasText; box-shadow: none; } }

@@ -11,6 +11,8 @@ test("agent ids read as product names, and unknown ids pass through", async () =
   expect(agentName("claude")).toBe("Claude Code");
   expect(agentName("Codex")).toBe("Codex");
   expect(agentName("gemini")).toBe("gemini");
+  expect(agentName("constructor")).toBe("constructor");
+  expect(agentName("__proto__")).toBe("__proto__");
   expect(agentName(null)).toBeNull();
 });
 

@@ -7,16 +7,17 @@
 //!
 //! - [`route`]: where a recording's transcript goes. It is called once, when
 //!   the recording starts, and the session keeps the result: a plain dictation
-//!   answers the question that was waiting at that moment, a Send to Factory
-//!   gesture never does, and a question that arrives mid-recording has to wait
+//!   answers the question that was waiting at that moment, an explicit draft
+//!   shortcut never does, and a question that arrives mid-recording has to wait
 //!   for the next one. A question takes a recording only once it has been
 //!   showing for [`MIN_SHOWN_MS`]: a key already on its way down when the
 //!   question appeared was a dictation, and must not be captured by it.
 //! - [`Slot`]: the one question that may be waiting. A second is refused while
 //!   the first is there, and an answer or a timeout carrying the identifier of
 //!   an earlier question can never touch a later one. A question whose answer
-//!   is being recorded is held ([`Slot::hold`]): its timeout waits
-//!   ([`Slot::expire`]), up to [`HOLD_LIMIT_MS`] past its deadline.
+//!   is being recorded ([`Slot::hold`]) or reviewed ([`Slot::review`]) is held:
+//!   its timeout waits ([`Slot::expire`]), up to [`HOLD_LIMIT_MS`] past its
+//!   deadline.
 //! - [`orphaned`]: what becomes of an answer whose question went away while
 //!   it was being spoken (dismissed, or the agent hung up). It is not pasted,
 //!   because it was not meant as dictation; it is kept in history when
@@ -25,8 +26,8 @@
 //!   agent could ask again the moment a question timed out and take every
 //!   dictation the user makes.
 //! - [`clean_question`] and [`clamp_timeout`]: what an agent may ask for. The
-//!   question is untrusted text; it is flattened to one line and cut to
-//!   [`MAX_QUESTION_CHARS`] before anything shows it.
+//!   question is untrusted text; it is flattened to one line, and refused
+//!   over [`MAX_QUESTION_CHARS`], before anything shows it.
 //! - [`host_allowed`]: the loopback listener answers only requests addressed
 //!   to `127.0.0.1:<its port>`, which keeps a web page that re-points a DNS
 //!   name at this machine out.
@@ -38,7 +39,8 @@ use crate::gesture::Gesture;
 /// The tool agents call.
 pub const TOOL_NAME: &str = "ask_user_by_voice";
 
-/// Longest question shown, in characters; the rest is cut.
+/// Longest question shown, in characters. A longer one is refused: cut, it
+/// would be answered for a part nobody saw.
 pub const MAX_QUESTION_CHARS: usize = 500;
 
 /// Shortest, longest and default wait for an answer, in seconds.
@@ -59,8 +61,8 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024;
 pub const MIN_SHOWN_MS: u64 = 1_500;
 
 /// How far past its deadline a question waits for an answer that is being
-/// recorded: the longest recording there can be, and a minute to transcribe
-/// it.
+/// recorded or reviewed: the longest recording there can be, and a minute to
+/// transcribe it.
 pub const HOLD_LIMIT_MS: u64 = crate::hotkey::MAX_UTTERANCE.as_millis() as u64 + 60_000;
 
 /// Identifies one question for as long as the app runs.
@@ -81,7 +83,7 @@ pub enum Destination {
     /// Paste into the focused app.
     #[default]
     Paste,
-    /// Hand to the local Factory.
+    /// Hand the draft to the configured desktop app or coding task review.
     Factory,
     /// Return to the agent that asked this question. Nothing is pasted.
     Answer(QuestionId),
@@ -107,36 +109,28 @@ pub fn route(gesture: Gesture, pending: Option<Pending>, now_ms: u64) -> Destina
 pub enum Expiry<T> {
     /// The question already ended.
     Gone,
-    /// An answer to it is being recorded: ask again shortly.
+    /// An answer to it is being recorded or reviewed: ask again shortly.
     Held,
     /// It was waiting and is now ended.
     Expired(T),
 }
 
-/// What to do with a dictated answer whose question is gone.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Orphan {
-    /// Save the text to history, so it can be recovered.
-    pub save: bool,
-    /// What the user is told.
-    pub message: &'static str,
-}
-
 /// An answer was dictated, and by the time it was transcribed its question
 /// had been dismissed or its agent had hung up. It is never pasted: the user
 /// was answering an agent, not typing into the app in front. With history on
-/// (at the recording's start and still) the words are kept there.
-pub fn orphaned(history_at_start: bool, history_now: bool) -> Orphan {
-    if history_at_start && history_now {
-        Orphan {
-            save: true,
-            message: "That question is no longer waiting. Your answer was saved to history.",
-        }
+/// (at the recording's start and still) `save` keeps the words there and
+/// reports whether they were really written. Returns what the user is told.
+pub fn orphaned(
+    history_at_start: bool,
+    history_now: bool,
+    save: impl FnOnce() -> bool,
+) -> &'static str {
+    if !(history_at_start && history_now) {
+        "That question is no longer waiting. Your answer was not sent."
+    } else if save() {
+        "That question is no longer waiting. Your answer was saved to history."
     } else {
-        Orphan {
-            save: false,
-            message: "That question is no longer waiting. Your answer was not sent.",
-        }
+        "That question is no longer waiting. Your answer was not sent and could not be saved."
     }
 }
 
@@ -145,10 +139,12 @@ pub fn orphaned(history_at_start: bool, history_now: bool) -> Orphan {
 pub struct Slot<T> {
     next: u64,
     pending: Option<(QuestionId, T)>,
-    /// When the waiting question was admitted.
-    since_ms: u64,
+    /// First paint of the current card, as acknowledged by the pill.
+    shown_at: Option<u64>,
     /// An answer to the waiting question is being recorded.
     held: bool,
+    /// The user has an answer to it to check before it is sent, or did.
+    in_review: bool,
 }
 
 impl<T> Default for Slot<T> {
@@ -156,32 +152,47 @@ impl<T> Default for Slot<T> {
         Slot {
             next: 1,
             pending: None,
-            since_ms: 0,
+            shown_at: None,
             held: false,
+            in_review: false,
         }
     }
 }
 
 impl<T> Slot<T> {
-    /// Take a new question at `now_ms`, or hand it back when one is already
+    /// Take a new question, or hand it back when one is already
     /// waiting.
-    pub fn admit(&mut self, question: T, now_ms: u64) -> Result<QuestionId, T> {
+    pub fn admit(&mut self, question: T) -> Result<QuestionId, T> {
         if self.pending.is_some() {
             return Err(question);
         }
         let id = QuestionId(self.next);
         self.next += 1;
         self.pending = Some((id, question));
-        self.since_ms = now_ms;
-        self.held = false;
+        self.shown_at = None;
+        (self.held, self.in_review) = (false, false);
         Ok(id)
     }
 
-    /// The waiting question and when it was shown, for [`route`].
+    /// Only the matching card can arm answer routing. Repainting it does
+    /// not move the deadline. After hiding it must earn a new grace period.
+    pub fn set_visible(&mut self, id: QuestionId, visible: bool, now_ms: u64) -> bool {
+        if self.pending() != Some(id) {
+            return false;
+        }
+        if visible {
+            self.shown_at.get_or_insert(now_ms);
+        } else {
+            self.shown_at = None;
+        }
+        true
+    }
+
+    /// An admitted but unseen question can never claim a dictation.
     pub fn waiting(&self) -> Option<Pending> {
-        self.pending().map(|id| Pending {
-            id,
-            since_ms: self.since_ms,
+        Some(Pending {
+            id: self.pending()?,
+            since_ms: self.shown_at?,
         })
     }
 
@@ -204,13 +215,22 @@ impl<T> Slot<T> {
         }
     }
 
+    /// The user has an answer to `id` to check. Its timeout waits for that as
+    /// well: once the recording is over, and also when they discard the answer
+    /// to record another.
+    pub fn review(&mut self, id: QuestionId) {
+        if self.pending() == Some(id) {
+            self.in_review = true;
+        }
+    }
+
     /// `id` is `overdue_ms` past its deadline. It ends, unless an answer is
-    /// being recorded and it is not yet [`HOLD_LIMIT_MS`] over.
+    /// being recorded or reviewed and it is not yet [`HOLD_LIMIT_MS`] over.
     pub fn expire(&mut self, id: QuestionId, overdue_ms: u64) -> Expiry<T> {
         if self.pending() != Some(id) {
             return Expiry::Gone;
         }
-        if self.held && overdue_ms <= HOLD_LIMIT_MS {
+        if (self.held || self.in_review) && overdue_ms <= HOLD_LIMIT_MS {
             return Expiry::Held;
         }
         self.take(id).map_or(Expiry::Gone, Expiry::Expired)
@@ -226,6 +246,14 @@ impl<T> Slot<T> {
         self.pending.as_ref().map(|(_, question)| question)
     }
 
+    /// Edit only the same waiting question, even when a late reply arrives.
+    pub fn get_mut(&mut self, id: QuestionId) -> Option<&mut T> {
+        self.pending
+            .as_mut()
+            .filter(|(current, _)| *current == id)
+            .map(|(_, question)| question)
+    }
+
     /// End the question `id`. `None` when it already ended, including when a
     /// later question has taken its place.
     pub fn take(&mut self, id: QuestionId) -> Option<T> {
@@ -237,7 +265,7 @@ impl<T> Slot<T> {
 
     /// End whichever question is waiting (the user dismissed it).
     pub fn take_any(&mut self) -> Option<T> {
-        self.held = false;
+        (self.held, self.in_review) = (false, false);
         self.pending.take().map(|(_, question)| question)
     }
 }
@@ -251,7 +279,7 @@ pub const MAX_PER_WINDOW: usize = 6;
 
 /// What the user is told when two dismissals turn asking off.
 pub const MUTED_NOTICE: &str = "Agents' questions are off after two dismissals. \
-    To allow them again, switch \"Agents can ask you\" off and on in Controls, or restart Keebye.";
+    To allow them again, switch \"Ask by voice\" off and on in Integrations, or restart Keebye.";
 
 /// How a shown question ended, as far as [`Limiter`] cares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,8 +404,8 @@ impl Limiter {
     }
 }
 
-/// The question as it will be shown: one line, at most
-/// [`MAX_QUESTION_CHARS`] characters. `None` when nothing readable is left.
+/// The question as it will be shown, on one line. `None` when nothing
+/// readable is left or it is longer than [`MAX_QUESTION_CHARS`].
 pub fn clean_question(raw: &str) -> Option<String> {
     let flat: String = raw
         .chars()
@@ -392,9 +420,9 @@ pub fn clean_question(raw: &str) -> Option<String> {
         line.push(' ');
         line.push_str(word);
     }
-    let cut: String = line.chars().take(MAX_QUESTION_CHARS).collect();
-    let cut = cut.trim_end().to_string();
-    (!cut.is_empty()).then_some(cut)
+    (1..=MAX_QUESTION_CHARS)
+        .contains(&line.chars().count())
+        .then_some(line)
 }
 
 /// The wait for an answer, in seconds: the default when not given, otherwise
@@ -538,9 +566,46 @@ mod tests {
     }
 
     #[test]
+    fn only_a_confirmed_card_can_claim_a_recording_after_its_own_grace_period() {
+        let mut slot = Slot::default();
+        let id = slot.admit("first").unwrap();
+        assert_eq!(slot.pending(), Some(id));
+        // A missing event listener, or a pill that never got to draw it.
+        assert_eq!(
+            route(Gesture::Dictate, slot.waiting(), 60_000),
+            Destination::Paste
+        );
+        assert!(slot.set_visible(id, true, 61_000));
+        assert!(slot.set_visible(id, true, 61_100));
+        assert_eq!(
+            route(Gesture::Dictate, slot.waiting(), 61_000 + MIN_SHOWN_MS - 1),
+            Destination::Paste
+        );
+        assert_eq!(
+            route(Gesture::Dictate, slot.waiting(), 61_000 + MIN_SHOWN_MS),
+            Destination::Answer(id)
+        );
+        assert!(slot.set_visible(id, false, 70_000));
+        assert_eq!(slot.waiting(), None);
+        assert!(slot.set_visible(id, true, 75_000));
+        assert_eq!(
+            route(Gesture::Dictate, slot.waiting(), 75_001),
+            Destination::Paste
+        );
+        assert_eq!(slot.take(id), Some("first"));
+        let next = slot.admit("second").unwrap();
+        assert!(!slot.set_visible(id, true, 76_000));
+        assert_eq!(slot.waiting(), None);
+        assert!(slot.set_visible(next, true, 80_000));
+        assert!(!slot.set_visible(id, false, 81_000));
+        assert_eq!(slot.waiting().unwrap().id, next);
+    }
+
+    #[test]
     fn a_question_being_answered_does_not_time_out() {
         let mut slot = Slot::default();
-        let id = slot.admit("q", 5_000).unwrap();
+        let id = slot.admit("q").unwrap();
+        assert!(slot.set_visible(id, true, 5_000));
         assert_eq!(
             slot.waiting(),
             Some(Pending {
@@ -561,7 +626,7 @@ mod tests {
     #[test]
     fn a_cancelled_answer_lets_the_timeout_apply_again() {
         let mut slot = Slot::default();
-        let id = slot.admit("q", 0).unwrap();
+        let id = slot.admit("q").unwrap();
         slot.hold(id);
         slot.release(id);
         assert_eq!(slot.expire(id, 10), Expiry::Expired("q"));
@@ -571,7 +636,7 @@ mod tests {
     #[test]
     fn a_hold_ends_with_the_longest_recording_there_can_be() {
         let mut slot = Slot::default();
-        let id = slot.admit("q", 0).unwrap();
+        let id = slot.admit("q").unwrap();
         slot.hold(id);
         assert_eq!(HOLD_LIMIT_MS, 360_000);
         assert_eq!(slot.expire(id, HOLD_LIMIT_MS), Expiry::Held);
@@ -579,13 +644,29 @@ mod tests {
     }
 
     #[test]
+    fn a_review_holds_the_question_after_the_recording() {
+        let mut slot = Slot::default();
+        let id = slot.admit("q").unwrap();
+        slot.hold(id);
+        slot.review(id);
+        slot.release(id);
+        assert_eq!(slot.expire(id, HOLD_LIMIT_MS), Expiry::Held);
+        assert_eq!(slot.expire(id, HOLD_LIMIT_MS + 1), Expiry::Expired("q"));
+        // Neither a review that ended with its question nor one of an earlier
+        // question holds the next.
+        let next = slot.admit("next").unwrap();
+        slot.review(id);
+        assert_eq!(slot.expire(next, 0), Expiry::Expired("next"));
+    }
+
+    #[test]
     fn a_hold_belongs_to_one_question_only() {
         let mut slot = Slot::default();
-        let first = slot.admit("first", 0).unwrap();
+        let first = slot.admit("first").unwrap();
         slot.hold(first);
         // Dismissed mid-recording, and another question arrives.
         assert_eq!(slot.take_any(), Some("first"));
-        let second = slot.admit("second", 100).unwrap();
+        let second = slot.admit("second").unwrap();
         assert!(!slot.hold(first), "the old recording holds nothing");
         slot.release(first);
         assert_eq!(slot.expire(second, 0), Expiry::Expired("second"));
@@ -594,19 +675,27 @@ mod tests {
 
     #[test]
     fn an_answer_to_a_question_that_went_away_is_kept_only_in_history() {
-        let kept = orphaned(true, true);
-        assert!(kept.save);
-        assert!(kept
-            .message
-            .starts_with("That question is no longer waiting"));
+        const GONE: &str = "That question is no longer waiting. ";
+        let kept = orphaned(true, true, || true);
+        assert_eq!(
+            kept,
+            format!("{GONE}Your answer was saved to history.").as_str()
+        );
         for (at_start, now) in [(true, false), (false, true), (false, false)] {
-            let dropped = orphaned(at_start, now);
-            assert!(!dropped.save, "{at_start} {now}");
-            assert!(dropped
-                .message
-                .starts_with("That question is no longer waiting"));
-            assert_ne!(dropped.message, kept.message);
+            let dropped = orphaned(at_start, now, || panic!("history is off"));
+            assert_eq!(
+                dropped,
+                format!("{GONE}Your answer was not sent.").as_str(),
+                "{at_start} {now}"
+            );
         }
+    }
+
+    #[test]
+    fn an_answer_that_could_not_be_saved_is_not_reported_as_saved() {
+        let lost = orphaned(true, true, || false);
+        assert!(lost.starts_with("That question is no longer waiting. "));
+        assert!(!lost.contains("saved to history"), "{lost}");
     }
 
     // -- how often an agent may ask -------------------------------------------
@@ -710,27 +799,49 @@ mod tests {
             .sentence()
             .contains("6 questions"));
         assert!(Refusal::Muted.sentence().contains("Do not ask again"));
-        assert!(MUTED_NOTICE.contains("Agents can ask you"));
+    }
+
+    #[test]
+    fn the_muted_notice_uses_the_names_on_the_dashboard() {
+        let html = include_str!("../../../settings.html");
+        let named = |before: &str, after: &str| {
+            let (_, rest) = html.split_once(before).expect(before);
+            rest.split_once(after).expect(after).0
+        };
+        let switch = named("for=\"agents-can-ask\">", "</label>");
+        let page = named("id=\"tab-integrations\" role=\"tab\" aria-label=\"", "\"");
+        assert!(
+            MUTED_NOTICE.contains(&format!("switch \"{switch}\" off and on in {page},")),
+            "{switch}, {page}: {MUTED_NOTICE}"
+        );
+    }
+
+    #[test]
+    fn the_page_gives_codex_time_for_the_longest_answer() {
+        let html = include_str!("../../../settings.html");
+        let (_, rest) = html.split_once("tool_timeout_sec = ").unwrap();
+        let secs = MAX_TIMEOUT_SECS + HOLD_LIMIT_MS / 1000 + 20;
+        assert_eq!(rest.split_once('<').unwrap().0, secs.to_string());
     }
 
     #[test]
     fn only_one_question_waits_at_a_time() {
         let mut slot = Slot::default();
-        let first = slot.admit("first", 0).unwrap();
-        assert_eq!(slot.admit("second", 0), Err("second"));
+        let first = slot.admit("first").unwrap();
+        assert_eq!(slot.admit("second"), Err("second"));
         assert_eq!(slot.pending(), Some(first));
         assert_eq!(slot.peek(), Some(&"first"));
         assert_eq!(slot.take(first), Some("first"));
         assert_eq!(slot.pending(), None);
-        assert!(slot.admit("third", 0).is_ok());
+        assert!(slot.admit("third").is_ok());
     }
 
     #[test]
     fn an_earlier_questions_id_cannot_end_a_later_one() {
         let mut slot = Slot::default();
-        let first = slot.admit("first", 0).unwrap();
+        let first = slot.admit("first").unwrap();
         assert_eq!(slot.take_any(), Some("first"));
-        let second = slot.admit("second", 0).unwrap();
+        let second = slot.admit("second").unwrap();
         assert_ne!(first, second);
         assert_eq!(slot.take(first), None, "a late answer or timeout");
         assert_eq!(slot.pending(), Some(second));
@@ -759,12 +870,13 @@ mod tests {
     }
 
     #[test]
-    fn long_questions_are_cut_at_500_characters() {
-        let long = "é".repeat(MAX_QUESTION_CHARS + 40);
-        let cut = clean_question(&long).unwrap();
-        assert_eq!(cut.chars().count(), MAX_QUESTION_CHARS);
-        let exact = "a".repeat(MAX_QUESTION_CHARS);
+    fn a_question_over_500_characters_is_refused_not_cut() {
+        assert_eq!(clean_question(&"é".repeat(MAX_QUESTION_CHARS + 1)), None);
+        let exact = "é".repeat(MAX_QUESTION_CHARS);
         assert_eq!(clean_question(&exact).unwrap(), exact);
+        // Only what would be shown is counted.
+        let spaced = format!("{}\r\n\r\n", "a ".repeat(MAX_QUESTION_CHARS / 2));
+        assert!(clean_question(&spaced).is_some());
     }
 
     #[test]

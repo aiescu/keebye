@@ -1,12 +1,26 @@
-import { factoryShortcut, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
-import { wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
-import { createSnippetEditor } from "./voice-snippets";
+import { wireHover } from "./hover";
+import { wireThemeChange } from "./motion";
+import { deliberateReturn, preventHeldActivation, write } from "./activation";
+import { released } from "./press";
+import { createFactory } from "./factory";
+import type { HotkeyStatus } from "./hotkey-status";
+import { wireTranslatedReply } from "./translated-reply";
+import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
+import { checkPermissions } from "./permissions";
+import { openPage, wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
+import { wireDictationCheck } from "./dictation-check";
+import { historyProblem } from "./history-problem";
+import { FormError, createSnippetEditor } from "./voice-snippets";
 import { createTasks } from "./tasks";
 import { createIntegrations } from "./integrations";
 import { wireRefer } from "./refer";
 import { wireSearch } from "./search";
-import { LANGUAGES } from "./onboarding-data";
+import { LANGUAGES, speechLanguage } from "./onboarding-data";
+import { isCanary, type CanaryEngine } from "./canary";
+import { canTranslate, sameSpeechSelection, selectSpeechEngine } from "./speech-language";
 import { AGENT_NAMES, agentName } from "./targets";
+import { appLabel } from "./app-icons";
+import { appTitle } from "./app-name";
 import { uiError } from "./ui-error";
 // Settings window controller. Every control saves immediately: the change is
 // applied to a freshly-read copy of the settings and persisted via
@@ -67,8 +81,8 @@ const DEFAULT_SETTINGS: Settings = {
   history_encrypted: true,
   insert_mode: "paste",
   terminal_mode: true,
-  factory_tasks: false,
-  task_autonomy_cap: "edit",
+  factory_destination: "tasks",
+  task_autonomy_cap: "read",
   easy_start_tasks: [
     { label: "Review my changes", task: "Review my uncommitted changes and list real problems", project: null, autonomy: "read" },
     { label: "Explain failing tests", task: "Run the tests and explain what fails and why", project: null, autonomy: "read" },
@@ -80,23 +94,26 @@ const DEFAULT_SETTINGS: Settings = {
   recognition_hints: true,
   factory_target: false,
   factory_modifier: "Option",
-  factory_transcribe_history: false,
   task_agent: "auto",
   mic_idle_release: true,
+  task_review_by_default: false,
+  task_keep_going: false,
   task_voice_alerts: true,
   voice_commands: false,
 };
 
 /** What the cloud engine does with audio, shown while it is the selected engine. */
 const CLOUD_HINT =
-  "Each dictation is sent to Keebye's servers and on to a speech provider to be transcribed. Keebye does not keep the audio or the text; the provider handles them under its own terms. It needs an internet connection: with no connection, or once the month's cloud minutes are used, dictation stops until you pick an on-device engine. AI Factory phone recordings always stay on this computer.";
+  "Each dictation is sent to Keebye's servers and on to a speech provider to be transcribed. Keebye does not keep the audio or the text; the provider handles them under its own terms. It needs an internet connection: with no connection, or once the month's cloud minutes are used, dictation stops until you pick an on-device engine.";
 
-/** Approximate download sizes, shown on the engine's Download button. */
-const ENGINE_SIZES: Record<string, string> = {
-  parakeet_int8: "~640 MB",
-  parakeet_fp32: "~2.4 GB",
-  canary: "~1 GB",
-};
+/** Local file actions need a named target, including an effective Free fallback. */
+const SPEECH_MODELS = new Map([
+  ["parakeet_int8", { name: "Parakeet Standard", size: "~671 MB" }],
+  ["parakeet_int8_202612", { name: "Parakeet · Dec 2026", size: "~660 MB" }],
+  ["parakeet_fp32", { name: "Parakeet Max", size: "~2.55 GB" }],
+  ["canary", { name: "Canary Multilingual", size: "~1 GB" }],
+  ["canary_202612", { name: "Canary · Dec 2026", size: "~1.05 GB" }],
+]);
 
 function flash(text: string, error = false): void {
   // Only failures are surfaced. Every control applies on change, so a "Saved"
@@ -145,7 +162,7 @@ function apply(mutate: (s: Settings) => void): Promise<boolean> {
     }
     const before = JSON.stringify(next);
     try { mutate(next); } catch (e) {
-      flash(`Could not save: ${uiError(e)}`, true);
+      if (!(e instanceof FormError)) flash(`Could not save: ${uiError(e)}`, true);
       renderAll();
       return false;
     }
@@ -181,10 +198,18 @@ function apply(mutate: (s: Settings) => void): Promise<boolean> {
 
 const snippets = createSnippetEditor(apply);
 const tasks = createTasks(apply);
+const factory = createFactory(apply, tasks);
 const openPricing = (): void => {
   void invoke("auth_open_site", { path: "/#pricing" }).catch(e => flash(`Could not open Pro: ${uiError(e)}`, true));
 };
-const integrations = createIntegrations(openPricing);
+const integrations = createIntegrations(openPricing, () => void openPage("account", "account-retry"));
+
+// Project names and the list of terminals need what runs in the focused
+// terminal, which only the Mac app can read. Drop them from Settings search too.
+if (isWindows()) {
+  for (const node of document.querySelectorAll("[data-mac-only]")) node.remove();
+  for (const node of document.querySelectorAll<HTMLElement>("[data-hover-windows]")) node.dataset.hover = node.dataset.hoverWindows;
+}
 
 /** Re-sync every control from `pending`. */
 function renderAll(): void {
@@ -194,6 +219,7 @@ function renderAll(): void {
   renderDictionary();
   snippets.render(pending.voice_snippets ?? []);
   renderPerApp();
+  renderPremium();
   renderSttEngine();
   renderHistory();
   renderBehavior();
@@ -201,16 +227,16 @@ function renderAll(): void {
   renderControls();
   tasks.render(pending);
   (document.getElementById("auto-gain") as HTMLInputElement).checked = pending.auto_gain;
-  (document.getElementById("polish-mode") as HTMLSelectElement).value = pending.polish_mode;
-  renderPremium();
+  renderPolishSelection();
   renderLanguages();
+  void renderSystemProfile();
   integrations.render();
-  void renderPolishModelState();
 }
 
 // --- Account ----------------------------------------------------------------
 
 interface AuthState {
+  session_revision?: number;
   authenticated: boolean;
   user: { email: string; name: string | null; plan?: string } | null;
   entitlement: { status: string } | null;
@@ -226,19 +252,46 @@ const cloudOption = document.querySelector('#stt-engine option[value="cloud"]') 
 let premiumVerificationRequired = false;
 let accountGeneration = 0;
 let shownStorageError: string | null = null;
+let accountRevision = -1;
+let accountSignedIn: boolean | undefined;
+let accountEmail: string | undefined;
+let syncReplyAccount: ReturnType<typeof wireTranslatedReply> | undefined;
 function renderAccount(auth: AuthState): void {
+  const revision = auth.session_revision;
+  if (revision !== undefined && revision < accountRevision) return;
+  const email = auth.user?.email;
+  const changed = revision !== undefined && accountRevision >= 0 && revision !== accountRevision;
+  if (!auth.authenticated || accountSignedIn === false || changed || (accountEmail && email && accountEmail !== email)) {
+    // The Settings window can outlive a login. Keep saved preferences, never
+    // an unfinished choice of model waiting for its source language.
+    choosingCanarySource = undefined;
+    setSpeechActions("hidden");
+    speechHint.textContent = "";
+    downloadFailure = null;
+    ++dictionarySession;
+    resetDictionaryDraft(false);
+    dictSearch.value = "";
+    renderDictionary();
+  }
+  if (revision !== undefined) accountRevision = revision;
+  accountSignedIn = auth.authenticated;
+  accountEmail = email;
   renderHomeAccount(auth);
+  const owner = !auth.authenticated ? null : auth.session_revision === undefined
+    ? auth.user?.email || "active" : String(auth.session_revision);
+  factory.setAccount(owner);
+  tasks.setAccount(owner, (auth.capabilities?.aiFactory ?? isPro(auth)) && !auth.premium_verification_required);
   document.getElementById("account-loading")!.hidden = true;
   document.getElementById("account-error")!.hidden = true;
   premiumVerificationRequired = auth.authenticated && auth.premium_verification_required === true;
   document.getElementById("account-verification")!.hidden = !premiumVerificationRequired;
   document.getElementById("account-retry")!.hidden = !premiumVerificationRequired;
-  document.getElementById("account-retry")!.textContent = premiumVerificationRequired ? "Check Pro access online" : "Retry account";
+  write(document.getElementById("account-retry")!, premiumVerificationRequired ? "Check Pro access online" : "Retry account");
   document.getElementById("account-storage-error")!.hidden = !auth.storage_error;
   if (auth.storage_error) {
     console.error("Account storage failed", auth.storage_error);
     document.getElementById("account-storage-message")!.textContent = "Keebye could not access secure sign-in storage. Your sign-in may not be retained correctly after restarting. You can sign out, then sign in again to retry.";
-    document.getElementById("storage-sign-out")!.textContent = "Sign out";
+    write(document.getElementById("storage-sign-out")!, "Sign out");
     if (shownStorageError !== auth.storage_error) document.querySelector<HTMLButtonElement>(".sidebar-account")?.click();
   }
   shownStorageError = auth.storage_error ?? null;
@@ -246,30 +299,37 @@ function renderAccount(auth: AuthState): void {
   document.getElementById("account-signed-in")!.hidden = !auth.authenticated;
   document.getElementById("account-signed-out")!.hidden = auth.authenticated;
   capabilities = auth.authenticated ? (auth.capabilities ?? { canary: false, localLlm: false }) : { canary: false, localLlm: false };
-  integrations.setCapabilities(auth.authenticated ? auth.capabilities : null);
+  integrations.setCapabilities(auth.authenticated ? auth.capabilities : null, premiumVerificationRequired);
   document.getElementById("account-email")!.textContent = auth.user?.email ?? "Signed in";
   document.getElementById("account-plan")!.textContent = auth.plan_label?.trim() || (premiumVerificationRequired ? "Pro · verification needed" : auth.entitlement?.status === "pro" ? "Pro" : "Free");
-  document.getElementById("upgrade")!.hidden = premiumVerificationRequired || isPro(auth);
+  const pro = isPro(auth);
+  document.getElementById("upgrade")!.hidden = premiumVerificationRequired || pro;
+  document.getElementById("plan-base")!.textContent = pro ? "Included" : "Free";
+  document.getElementById("plan-extra")!.textContent = pro ? "Your Pro features" : "Pro adds";
   renderPremium();
   void renderPolishModelState();
   void renderEngineModelState();
 }
+const canUseCanary = () => capabilities.canary && !premiumVerificationRequired;
+const canUsePolish = () => capabilities.localLlm && !premiumVerificationRequired;
 function renderPremium(): void {
-  (document.querySelector('#stt-engine option[value="canary"]') as HTMLOptionElement).disabled = !capabilities.canary;
-  // The cloud engine is listed only for an account that can use it.
   const engines = document.getElementById("stt-engine") as HTMLSelectElement;
-  if (capabilities.cloudStt || pending.stt_engine === "cloud") engines.append(cloudOption);
-  else cloudOption.remove();
+  for (const option of engines.options) {
+    if (isCanary(option.value)) option.disabled = !canUseCanary();
+  }
+  // The cloud engine is listed only for an account that can use it.
+  if (capabilities.cloudStt || pending.stt_engine === "cloud") {
+    if (!engines.contains(cloudOption)) engines.append(cloudOption);
+  } else cloudOption.remove();
   cloudOption.disabled = !capabilities.cloudStt;
-  (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !capabilities.localLlm;
-  (document.getElementById("stt-language") as HTMLSelectElement).disabled = !capabilities.canary;
-  (document.getElementById("translate-english") as HTMLInputElement).disabled = !capabilities.canary;
-  document.getElementById("polish-download")!.hidden = !capabilities.localLlm || pending.polish_mode !== "local_llm";
-  document.getElementById("speech-upgrade")!.hidden = premiumVerificationRequired || (capabilities.canary && capabilities.localLlm);
-  document.getElementById("premium-hint")!.textContent = premiumVerificationRequired
+  (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !canUsePolish();
+  renderCanaryControls();
+  document.getElementById("speech-upgrade")!.hidden = accountSignedIn === false || premiumVerificationRequired || (capabilities.canary && capabilities.localLlm);
+  document.getElementById("premium-hint")!.textContent = accountSignedIn === false
+    ? "Sign in to dictate. Your speech preferences are saved on this device." : premiumVerificationRequired
     ? "Check Pro access online in Account. Free dictation remains available." :
-    (!capabilities.canary && pending.stt_engine === "canary") || (!capabilities.localLlm && pending.polish_mode === "local_llm")
-    ? "Your Pro preferences are kept. Free uses a free engine and standard cleanup. Select Native or download Parakeet if needed."
+    (!capabilities.canary && isCanary(pending.stt_engine)) || (!capabilities.localLlm && pending.polish_mode === "local_llm")
+    ? "Your Pro preferences are kept. You can use a free engine and standard cleanup. Download Parakeet if needed."
     : capabilities.canary && capabilities.localLlm ? ""
     : "Canary multilingual speech and local AI polish require Pro.";
 }
@@ -278,7 +338,10 @@ async function loadAccount(): Promise<void> {
   document.getElementById("account-loading")!.hidden = false;
   try {
     const auth = await invoke<AuthState>("auth_get_state");
-    if (generation === accountGeneration) renderAccount(auth);
+    if (generation === accountGeneration) {
+      syncReplyAccount?.(auth);
+      renderAccount(auth);
+    }
   } catch (e) {
     if (generation !== accountGeneration) return;
     document.getElementById("account-loading")!.hidden = true;
@@ -306,15 +369,20 @@ interface UpdateState { status: string; version: string | null; body: string | n
 function wireUpdates(): void {
   const check = document.getElementById("update-check") as HTMLButtonElement;
   const install = document.getElementById("update-install") as HTMLButtonElement;
+  const site = document.getElementById("update-download") as HTMLButtonElement;
   const status = document.getElementById("update-state")!;
   let generation = 0;
   const render = (value: UpdateState) => {
     if (value.status === "error") console.error("Keebye update failed", value.error);
-    const labels: Record<string, string> = { idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. Install when you have finished dictating.`, up_to_date: "You're up to date.", installing: "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", error: "Could not update Keebye. Check again to retry." };
+    const windows = isWindows();
+    const labels: Record<string, string> = { preview: "Preview build. Install updates manually.", idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. ${windows ? "Keebye closes to install it and then opens again. Finish dictating first." : "Install when you have finished dictating."}`, up_to_date: "You're up to date.", by_hand: "Updates for Windows are installed by hand. Download the latest version from keebye.com.", installing: windows ? "Downloading the update. Keebye closes to install it." : "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", error: "Could not update Keebye. Check again to retry." };
     status.textContent = labels[value.status] ?? "Update status unavailable.";
     document.getElementById("update-notes")!.textContent = value.body ?? "";
-    check.disabled = value.status === "checking" || value.status === "installing";
-    install.hidden = value.status !== "available"; install.disabled = false;
+    const preview = value.status === "preview";
+    check.hidden = preview;
+    check.disabled = preview || value.status === "checking" || value.status === "installing";
+    install.hidden = value.status !== "available"; install.disabled = preview;
+    site.hidden = value.status !== "by_hand";
   };
   const run = async (command: string) => {
     const request = ++generation; check.disabled = true; install.disabled = true;
@@ -323,85 +391,208 @@ function wireUpdates(): void {
   };
   check.addEventListener("click", () => void run("check_for_updates"));
   install.addEventListener("click", () => void run("install_update"));
+  site.addEventListener("click", () => {
+    void invoke("auth_open_site", { path: "/#download" }).catch(e => flash(`Could not open the download page: ${uiError(e)}`, true));
+  });
   void listen<UpdateState>("update-status", event => { ++generation; render(event.payload); }).then(() => run("update_status")).catch(e => { status.textContent = `Update status unavailable: ${uiError(e)}`; });
 }
+
+// Installed weights and a usable in-memory model are separate states.
+const polishMode = document.getElementById("polish-mode") as HTMLSelectElement;
+const polishButton = document.getElementById("polish-download") as HTMLButtonElement;
+const polishStatus = document.getElementById("polish-status")!;
+const downloadPolishLabel = polishButton.textContent;
+const localPolishSelected = () => !loadFailed && canUsePolish()
+  && pending.polish_mode === "local_llm" && polishMode.value === "local_llm";
+type PolishAction = "download" | "load" | "check";
+let polishAction: PolishAction | undefined;
 let polishGeneration = 0;
-async function renderPolishModelState(): Promise<void> {
+let polishStarting = false;
+let polishDownloading = false;
+const polishDownloadText = (pct?: number) =>
+  `Downloading polish model…${pct === undefined ? "" : ` ${pct}%.`} You can keep dictating with standard cleanup.`;
+const POLISH_UNSUPPORTED = "This PC’s processor can’t run AI polish. Dictation uses standard cleanup.";
+let renderedPolishMode: string | undefined;
+
+function renderPolishSelection(): void {
+  polishMode.value = pending.polish_mode;
+  // Unrelated autosaves also redraw Settings. Only a mode change, account
+  // refresh or model notification needs to check the model again.
+  if (renderedPolishMode === pending.polish_mode) return;
+  renderedPolishMode = pending.polish_mode;
+  void renderPolishModelState();
+}
+
+function disablePolishAction(): void {
+  // The button disappears as loading starts. Keep keyboard users on the row.
+  if (document.activeElement === polishButton) polishMode.focus({ preventScroll: true });
+  polishButton.disabled = true;
+}
+
+function showPolishStatus(message: string, action?: PolishAction, downloading = false): void {
+  polishDownloading = downloading;
+  polishStatus.textContent = message;
+  polishAction = action;
+  if (!action || downloading) disablePolishAction();
+  else polishButton.disabled = false;
+  polishButton.hidden = !action;
+  write(polishButton, action === "load" ? "Retry loading" : action === "check" ? "Check again" : downloadPolishLabel);
+}
+
+async function renderPolishModelState(failure?: string): Promise<void> {
   const generation = ++polishGeneration;
-  const status = document.getElementById("polish-status")!;
-  const download = document.getElementById("polish-download") as HTMLButtonElement;
-  if (!capabilities.localLlm || pending.polish_mode !== "local_llm") { status.textContent = "Standard cleanup · Free"; download.hidden = true; return; }
+  if (!localPolishSelected()) return showPolishStatus("Standard cleanup · Free");
+  if (polishStarting) return; // A command rechecks both states when it settles.
+  // A download can finish and loading begin in the same event burst. Someone may be pressing the button.
+  await released();
+  if (generation !== polishGeneration) return;
+  disablePolishAction();
   try {
-    const model = await invoke<{status: string; pct?: number; message?: string}>("llm_model_status");
+    const model = await invoke<{ status: string; pct?: number }>("llm_model_status");
     if (generation !== polishGeneration) return;
-    download.hidden = model.status === "ready";
-    download.disabled = model.status === "downloading";
-    if (model.status === "ready") {
-      // The weights are on disk; say whether they are loaded yet.
-      const engine = await invoke<string>("llm_polish_status").catch(() => "off");
+    if (model.status === "downloading") return showPolishStatus(polishDownloadText(model.pct), "download", true);
+    if (model.status === "error" || model.status === "missing") {
+      // Every Mac can run the model. Do not offer a PC a download it can't use.
+      const engine = isWindows() ? await invoke<string>("llm_polish_status") : "";
       if (generation !== polishGeneration) return;
-      status.textContent = engine === "ready" ? "AI cleanup ready."
-        : engine === "loading" ? "AI cleanup warming up… dictations use standard cleanup until it is ready."
-        : engine === "failed" ? "AI cleanup unavailable, using standard cleanup. Restart Keebye to retry."
-        : "AI cleanup loads with your next dictation.";
-      if (engine === "loading") setTimeout(() => { if (generation === polishGeneration) void renderPolishModelState(); }, 3000);
-      return;
+      if (engine === "unsupported") return showPolishStatus(POLISH_UNSUPPORTED);
+      return showPolishStatus(failure ?? "Polish model unavailable. Download it to use local AI polish. Standard cleanup remains available.", "download");
     }
-    status.textContent = model.status === "downloading"
-      ? `Downloading polish model… ${model.pct === undefined ? "" : `${model.pct}%`}`
-      : "Polish model unavailable. Download to start or retry. Standard cleanup remains available.";
-  } catch (e) {
+    if (model.status !== "ready") return showPolishStatus("Could not check AI polish.", "check");
+    const engine = await invoke<string>("llm_polish_status");
     if (generation !== polishGeneration) return;
-    download.disabled = false; status.textContent = `Could not check polish model: ${uiError(e)}. Try downloading again.`;
+    if (engine === "ready") showPolishStatus("AI cleanup ready.");
+    else if (engine === "loading") showPolishStatus("Loading AI polish… You can keep dictating with standard cleanup.");
+    else if (engine === "failed") showPolishStatus(failure ?? "AI polish couldn’t load. Dictation uses standard cleanup.", "load");
+    else if (engine === "unsupported") showPolishStatus(POLISH_UNSUPPORTED);
+    else if (engine === "off") showPolishStatus("Model installed. Dictation uses standard cleanup.");
+    else showPolishStatus("Could not check AI polish.", "check");
+  } catch (e) {
+    if (generation === polishGeneration) showPolishStatus(`Could not check AI polish. ${uiError(e)}`, "check");
   }
 }
+
 function wireVoice(): void {
-  const download = document.getElementById("polish-download") as HTMLButtonElement;
-  download.addEventListener("click", async () => {
-    download.disabled = true;
-    const status = document.getElementById("polish-status")!;
+  void listen("llm-polish-changed", () => void renderPolishModelState()).catch(() => {
+    // Refocusing Settings also refreshes this status through renderAccount.
+  });
+  polishButton.addEventListener("click", async () => {
+    if (!localPolishSelected() || !polishAction || polishButton.disabled || polishStarting) return;
+    if (polishAction === "check") return renderPolishModelState();
+    const generation = ++polishGeneration;
+    const loadOnly = polishAction === "load";
+    polishStarting = true;
+    disablePolishAction();
+    polishStatus.textContent = loadOnly ? "Retrying AI polish… Standard cleanup remains available." : "Starting download…";
+    let failure: string | undefined;
     try {
-      await invoke("start_llm_download");
-      await renderPolishModelState();
-    } catch (e) { status.textContent = `Could not download polish model: ${uiError(e)}. Try again.`; }
-    finally { if (status.textContent?.startsWith("Could not")) download.disabled = false; }
+      // A retry never grants download consent if the model file disappeared.
+      await invoke("start_llm_download", loadOnly ? { loadOnly: true } : undefined);
+    } catch (e) {
+      if (generation === polishGeneration) failure = `${uiError(e)} Standard cleanup remains available.`;
+    } finally { polishStarting = false; }
+    void renderPolishModelState(failure);
   });
   const gain = document.getElementById("auto-gain") as HTMLInputElement;
   gain.addEventListener("change", () => { const value = gain.checked; void apply(s => { s.auto_gain = value; }); });
-  const polish = document.getElementById("polish-mode") as HTMLSelectElement;
-  polish.addEventListener("change", () => { const value = polish.value; if (value === "local_llm" && !capabilities.localLlm) { renderAll(); return; } void apply(s => { s.polish_mode = value; }); });
+  polishMode.addEventListener("change", () => {
+    const value = polishMode.value;
+    if (value === "local_llm" && !canUsePolish()) { renderAll(); return; }
+    ++polishGeneration;
+    renderedPolishMode = undefined;
+    showPolishStatus("Saving cleanup preference…");
+    void apply(s => {
+      if (value === "local_llm" && !canUsePolish()) throw new Error("Local AI polish requires Pro.");
+      s.polish_mode = value;
+    });
+  });
 }
+let refreshPermissions: (() => void) | undefined;
 function wirePermissions(): void {
   const status = document.getElementById("permissions-status")!;
+  const retry = document.getElementById("permissions-retry")!;
+  const panel = document.getElementById("panel-account")!;
+  const windows = isWindows();
+  if (windows) {
+    // Omit this row from Settings search too. Windows has no Accessibility grant.
+    document.getElementById("permission-ax")!.closest(".permission-row")?.remove();
+    const mic = document.getElementById("permission-mic")!;
+    mic.textContent = "Open settings";
+    mic.setAttribute("aria-label", "Open settings for microphone access");
+    mic.setAttribute("aria-describedby", "permissions-status");
+  }
   let generation = 0;
-  const rows = [["mic", "microphone"], ["ax", "accessibility"]] as const;
+  const rows = ([
+    ["mic", "microphone", "request_microphone"],
+    ["ax", "accessibility", "request_accessibility"],
+  ] as const).filter(([id]) => !windows || id === "mic");
   const check = async () => {
     const request = ++generation;
     status.textContent = "Checking permissions…";
     try {
-      const p = await invoke<{ microphone: boolean; accessibility: boolean }>("permissions_status");
+      const p = await checkPermissions(windows);
+      const { scope, appName } = p;
       if (request !== generation) return;
       for (const [id, key] of rows) {
         const state = document.getElementById(`permission-${id}-state`)!;
-        state.textContent = p[key] ? "Granted" : "Needed";
-        state.dataset.state = p[key] ? "granted" : "needed";
-        document.getElementById(`permission-${id}`)!.hidden = p[key];
+        const action = document.getElementById(`permission-${id}`)!;
+        if (id === "ax") {
+          action.toggleAttribute("data-request-typing", scope === "blocked");
+          write(action, scope === "blocked" ? "Request typing access"
+            : p.accessibility ? "Review access" : "Allow Accessibility");
+          if (p.accessibility && (scope === "selected" || scope === "blocked")) {
+            state.textContent = scope === "selected" ? "Selected apps" : "Insertion blocked";
+            state.dataset.state = "needed";
+            action.hidden = false;
+            continue;
+          }
+        }
+        // Windows reports explicit denials. Otherwise the OS may still ask on use.
+        state.textContent = windows ? (p[key] ? "Checked on use" : "Blocked") : (p[key] ? "Granted" : "Needed");
+        state.dataset.state = p[key] ? (windows ? "on-use" : "granted") : "needed";
+        if (p[key] && action === document.activeElement) retry.focus();
+        action.hidden = p[key];
       }
-      status.textContent = "";
+      status.textContent = !windows && !p.accessibility
+        ? `Choose ${appName} in Privacy & Security → System & App Protection Override or Accessibility. If it’s missing, use + to add it.`
+        : scope === "selected"
+        ? `${appName} can type only in the apps you allow. Check the destination app under System & App Protection Override or Accessibility.`
+        : scope === "blocked"
+        ? `Request typing access to let ${appName} paste at your cursor. Review the apps it can control under System & App Protection Override or Accessibility.`
+        : windows && !p.microphone
+        ? "In Windows Settings, turn on microphone access and allow desktop apps to use it." : "";
     } catch (e) {
       if (request !== generation) return;
       for (const [id] of rows) {
         const state = document.getElementById(`permission-${id}-state`)!;
         state.textContent = "Unknown";
         state.dataset.state = "unknown";
-        document.getElementById(`permission-${id}`)!.hidden = false;
+        const action = document.getElementById(`permission-${id}`)!;
+        action.removeAttribute("data-request-typing");
+        if (id === "ax") write(action, "Review access");
+        action.hidden = false;
       }
       status.textContent = `Could not check permissions: ${uiError(e)}. Check again to retry.`;
     }
   };
-  document.getElementById("permissions-retry")!.addEventListener("click", () => void check());
-  for (const [id, command] of [["permission-mic", "request_microphone"], ["permission-ax", "request_accessibility"]]) {
-    document.getElementById(id)!.addEventListener("click", () => { void invoke(command).then(check).catch(e => { status.textContent = `Could not request permission: ${uiError(e)}`; }); });
+  refreshPermissions = () => { if (panel.isConnected && !panel.hidden) void check(); };
+  window.addEventListener("focus", refreshPermissions);
+  retry.addEventListener("click", () => void check());
+  for (const [id, , command] of rows) {
+    const action = document.getElementById(`permission-${id}`)!;
+    action.addEventListener("click", async () => {
+      if (action.hidden || action.hasAttribute("aria-busy")) return;
+      const request = ++generation;
+      action.setAttribute("aria-busy", "true");
+      try {
+        if (id === "ax" && action.hasAttribute("data-request-typing")) await invoke(command, { typing: true });
+        else await invoke(command);
+        if (request === generation) await check();
+      } catch (e) {
+        if (request === generation) status.textContent = windows
+          ? "Search Windows Settings for microphone privacy." : `Could not request permission: ${uiError(e)}`;
+      } finally { action.removeAttribute("aria-busy"); }
+    });
   }
   void check();
 }
@@ -420,6 +611,12 @@ function renderHotkey(): void {
 
 function wireHotkey(): void {
   for (const radio of hotkeyRadios()) {
+    if (isWindows()) {
+      // The persisted identifiers are shared. Present the physical key that
+      // the Windows hook actually reserves, just as Home and setup do.
+      const key = formatHotkey({ hotkey: radio.value as Settings["hotkey"] });
+      radio.parentElement!.replaceChildren(radio, " " + key);
+    }
     radio.addEventListener("change", () => {
       if (radio.checked) {
         const value = radio.value as Settings["hotkey"];
@@ -427,54 +624,209 @@ function wireHotkey(): void {
       }
     });
   }
+}
 
-  // Persisting the choice is not the same as arming it: the tap can refuse to
-  // install (Accessibility revoked, tap creation denied). The controller
-  // reports what actually happened so a hopeful "Saved" gets corrected.
-  void listen<{ requested: string; armed: string | null }>(
-    "hotkey-armed",
-    (event) => {
-      const { requested, armed } = event.payload;
-      // Custom identifiers and snapshots belong to the custom shortcut module.
-      // Ignore late preset acknowledgements after another selection.
-      if (requested !== pending.hotkey || requested.startsWith("Custom:") || armed === requested) return;
-      flash(
-        armed === null
-          ? `Could not arm ${requested} — grant Keebye Accessibility access, then pick it again.`
-          : `Could not switch to ${requested}; still using ${armed}.`,
-        true,
-      );
-    },
-  );
+let shortcutWarning = "";
+/** Refresh the shortcut cues only. Keep drafts, focus and edits intact. */
+function showShortcutStatus({ requested, armed }: HotkeyStatus, fromEvent: boolean): void {
+  if (loadFailed) return;
+  renderHomeSettings(pending, false);
+  renderFactory();
+  tasks.renderShortcut();
+  if (requested !== pending.hotkey) return;
+  if (armed === requested) {
+    // The shortcut works again. Clear its own warning and no other message.
+    if (shortcutWarning && statusEl.textContent === shortcutWarning) flash("");
+    return;
+  }
+  if (!fromEvent) return;
+  const key = formatHotkey(pending);
+  shortcutWarning = armed ? `Couldn’t switch to ${key}. Still using ${physicalKey(armed)}.`
+    : isWindows() ? `Couldn’t activate ${key}. Choose another shortcut and try again.`
+    : `Couldn’t activate ${key}. Check Accessibility access, then try again.`;
+  flash(shortcutWarning, true);
 }
 
 // --- Dictionary -----------------------------------------------------------
+
+// Match the native phrase comparison for search only. Even visually identical
+// legacy rows keep their original spelling and exact edit/remove identity.
+function dictionarySearchKey(text: string): string {
+  return text.split(/\p{White_Space}+/u).filter(Boolean)
+    .map(word => word.normalize("NFC").toLowerCase().replace(/[’‘ʼ]/gu, "'").replace(/ş/gu, "ș").replace(/ţ/gu, "ț"))
+    .join(" ");
+}
+
+// Older dictionaries can contain identical entries. If one disappears, a
+// different matching row can move into the original index during an edit.
+function copiesOf(dictionary: Settings["dictionary"], from: string, to: string): number {
+  return dictionary.filter(([f, t]) => f === from && t === to).length;
+}
+let editing: { index: number; from: string; to: string; copies: number } | null = null;
+let submitting = false;
+const dictFrom = document.getElementById("dict-from") as HTMLInputElement;
+const dictTo = document.getElementById("dict-to") as HTMLInputElement;
+const dictSearch = document.getElementById("dict-search") as HTMLInputElement;
+const dictAdd = document.getElementById("dict-add") as HTMLButtonElement;
+const dictCancel = document.getElementById("dict-cancel") as HTMLButtonElement;
+const dictTry = document.getElementById("dict-try") as HTMLDetailsElement;
+const dictExample = document.getElementById("dict-example") as HTMLTextAreaElement;
+let previewTimer: ReturnType<typeof setTimeout>;
+let previewRevision = 0;
+let dictionarySession = 0;
+
+// On short windows, reveal the result only when the focused input also
+// fits. At higher zoom keep the cursor visible and let Tab reach the result.
+function revealDictionaryFeedback(output: HTMLElement): void {
+  const active = document.activeElement;
+  if (active !== dictFrom && active !== dictTo && active !== dictExample) return;
+  const panel = document.getElementById("panel-dictionary")!;
+  const height = output.getBoundingClientRect().bottom - active.getBoundingClientRect().top;
+  const target = height + 16 <= panel.clientHeight ? output : active;
+  target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+}
+
+// Test only the draft pair against the user's example. The native matcher
+// supplies untouched fragments between changes, including protected literals.
+function previewDictionaryDraft(composing = false): void {
+  const revision = ++previewRevision;
+  clearTimeout(previewTimer);
+  const result = document.getElementById("dict-preview")!;
+  const status = document.getElementById("dict-preview-status")!;
+  result.replaceChildren();
+  result.hidden = true;
+  status.textContent = "";
+  delete status.dataset.tone;
+  if (!dictTry.open) return;
+  const heard = dictFrom.value.trim(), written = dictTo.value.trim(), text = dictExample.value;
+  if (composing || !text.trim()) return;
+  if (!heard || !written) {
+    status.textContent = "Enter both spellings above to preview this sentence.";
+    return;
+  }
+  const current = () => {
+    if (revision !== previewRevision || !dictTry.open || !dictTry.isConnected) return false;
+    if (text === dictExample.value && heard === dictFrom.value.trim() && written === dictTo.value.trim()) return true;
+    // Autofill can update a value without sending an input event.
+    previewDictionaryDraft();
+    return false;
+  };
+  previewTimer = setTimeout(async () => {
+    if (!current()) return;
+    status.textContent = "Checking…";
+    try {
+      const parts = await invoke<unknown>("preview_correction", { text, heard, written });
+      if (!current()) return;
+      if (!Array.isArray(parts) || parts.length < 2 || !parts.every(part => typeof part === "string")) {
+        throw new Error();
+      }
+      const content = document.createDocumentFragment();
+      parts.forEach((part, index) => {
+        if (index) {
+          const mark = document.createElement("mark");
+          mark.textContent = written;
+          content.append(mark);
+        }
+        content.append(part);
+      });
+      result.replaceChildren(content);
+      result.hidden = false;
+      const first = result.querySelector("mark")!;
+      result.scrollTop = first.offsetTop - result.clientHeight / 3;
+      status.textContent = parts.length === 2 ? "1 change" : `${parts.length - 1} changes`;
+      revealDictionaryFeedback(result);
+    } catch (e) {
+      if (!current()) return;
+      status.dataset.tone = "error";
+      status.textContent = typeof e === "string" ? e : "Preview unavailable. Edit the sentence to try again.";
+      revealDictionaryFeedback(status);
+    }
+  }, 120);
+}
+
+function resetDictionaryDraft(returnFocus = true, sample = dictExample.value): void {
+  editing = null;
+  dictFrom.value = dictTo.value = "";
+  write(dictAdd, "Add");
+  dictCancel.hidden = true;
+  if (dictExample.value === sample) {
+    dictTry.open = false;
+    dictExample.value = "";
+  }
+  previewDictionaryDraft();
+  if (returnFocus) dictFrom.focus();
+}
+
+/**
+ * A removed row takes the keyboard with it. Call the result once the list is drawn again: the focus goes to
+ * Remove on the next row, on the one before or to `empty`, unless the person went on meanwhile.
+ */
+function holdPlace(button: HTMLButtonElement, list: HTMLElement, empty: HTMLElement): () => void {
+  const removes = () => [...list.querySelectorAll<HTMLElement>("[data-remove]")];
+  const place = button.matches(":focus-visible") ? removes().indexOf(button) : -1;
+  return () => {
+    if (place < 0 || (document.activeElement !== button && document.activeElement !== document.body)) return;
+    (removes()[place] ?? removes()[place - 1] ?? empty).focus();
+  };
+}
 
 function renderDictionary(): void {
   const body = document.getElementById("dict-body") as HTMLElement;
   const head = document.getElementById("dict-head") as HTMLElement;
   const empty = document.getElementById("dict-empty") as HTMLElement;
   body.replaceChildren();
-  head.hidden = pending.dictionary.length === 0;
-  empty.hidden = pending.dictionary.length > 0;
-  const rows = pending.dictionary.map(([from, to]) => ({
+  const q = dictionarySearchKey(dictSearch.value);
+  dictSearch.hidden = !pending.dictionary.length && !dictSearch.value;
+  const dictionary = pending.dictionary;
+  const rows = dictionary.map(([from, to]) => ({
     from, to, removed: false,
   }));
   rows.forEach((row, index) => {
     const { from, to } = row;
+    if (q && !dictionarySearchKey(from).includes(q) && !dictionarySearchKey(to).includes(q)) return;
     const tr = document.createElement("tr");
     const fromTd = document.createElement("td");
     fromTd.textContent = from;
     const toTd = document.createElement("td");
     toTd.textContent = to;
+    fromTd.dir = toTd.dir = "auto";
     const rmTd = document.createElement("td");
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.dataset.edit = "";
+    edit.dataset.hover = "Change this replacement";
+    edit.textContent = "Edit";
+    edit.setAttribute("aria-label", `Edit "${from}" → "${to}"`);
+    edit.addEventListener("click", () => {
+      if (submitting) return;
+      if (dictFrom.value || dictTo.value) {
+        dictCancel.hidden = false;
+        flash("Finish or cancel the current replacement first.", true);
+        dictFrom.focus();
+        return;
+      }
+      editing = { index, from, to, copies: copiesOf(dictionary, from, to) };
+      dictFrom.value = from;
+      dictTo.value = to;
+      dictAdd.textContent = "Save";
+      dictCancel.hidden = false;
+      previewDictionaryDraft();
+      dictTo.focus();
+      dictTo.select();
+    });
     const rm = document.createElement("button");
+    rm.dataset.remove = "";
+    rm.dataset.hover = "Removes it. Later dictations keep the word as heard.";
     rm.type = "button";
     rm.textContent = "Remove";
     rm.setAttribute("aria-label", `Remove "${from}" → "${to}"`);
-    rm.addEventListener("click", () => {
-      if (rm.disabled) return;
+    rm.addEventListener("keydown", preventHeldActivation);
+    rm.addEventListener("click", event => {
+      // A double-click must not also remove the row that moves up.
+      if (event.detail > 1 || rm.disabled) return;
+      const moveOn = holdPlace(rm, body, dictFrom);
       rm.disabled = true;
+      let at = -1;
       void apply((s) => {
         const same = rows.filter(
           (r) => !r.removed && r.from === from && r.to === to,
@@ -488,45 +840,120 @@ function renderDictionary(): void {
         const occurrence = rows.slice(0, index).filter(
           (r) => !r.removed && r.from === from && r.to === to,
         ).length;
-        s.dictionary.splice(matches[occurrence], 1);
+        at = matches[occurrence];
+        s.dictionary.splice(at, 1);
       }).then((saved) => {
         row.removed = saved;
         rm.disabled = saved;
+        moveOn();
+        if (!saved || !editing) return;
+        // Keep an open edit on its own row when one above it goes away. When its
+        // own row goes, what was typed can still be added as a new replacement.
+        if (at < editing.index) editing.index--;
+        else if (at === editing.index && editing.copies === 1) {
+          editing = null;
+          dictAdd.textContent = "Add";
+        }
       });
     });
-    rmTd.append(rm);
+    rmTd.append(edit, rm);
     tr.append(fromTd, toTd, rmTd);
     body.append(tr);
+  });
+  head.hidden = !body.childElementCount;
+  empty.hidden = !head.hidden;
+  empty.textContent = q ? "No matching replacements." : "Try “kube control” → “kubectl”, or correct a recent dictation from Home.";
+}
+
+// A correction can be saved on Home or in the separate History window.
+// Serialize reads with writes and leave an in-progress edit alone.
+function refreshDictionary(): void {
+  chain = chain.then(async () => {
+    if (loadFailed) return;
+    try {
+      const latest = await invoke<Settings>("get_settings");
+      if (JSON.stringify(pending.dictionary) !== JSON.stringify(latest.dictionary)) {
+        pending.dictionary = latest.dictionary;
+        renderDictionary();
+      }
+    } catch { flash("Could not refresh Dictionary. Reopen this tab to retry.", true); }
   });
 }
 
 function wireDictionary(): void {
-  const from = document.getElementById("dict-from") as HTMLInputElement;
-  const to = document.getElementById("dict-to") as HTMLInputElement;
-  const add = document.getElementById("dict-add") as HTMLButtonElement;
-  let submitting = false;
+  const panel = document.getElementById("panel-dictionary")!;
+  window.addEventListener("focus", () => { if (!panel.hidden) refreshDictionary(); });
+  dictSearch.addEventListener("input", renderDictionary);
+  dictCancel.addEventListener("click", () => { resetDictionaryDraft(); flash(""); });
+  dictTry.addEventListener("toggle", () => {
+    if (!dictTry.open) dictExample.value = "";
+    previewDictionaryDraft();
+  });
+  dictTry.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || !dictTry.open) return;
+    event.preventDefault();
+    dictTry.open = false;
+    dictExample.value = "";
+    previewDictionaryDraft();
+    dictTry.querySelector("summary")!.focus();
+  });
+  for (const field of [dictFrom, dictTo, dictExample]) {
+    field.addEventListener("input", event => previewDictionaryDraft((event as InputEvent).isComposing));
+    field.addEventListener("compositionend", () => previewDictionaryDraft());
+  }
   const submit = (): void => {
     if (submitting) return;
-    const rawFrom = from.value;
-    const rawTo = to.value;
-    const f = rawFrom.trim();
-    const t = rawTo.trim();
-    if (f === "" || t === "") return;
-    submitting = true;
-    void apply((s) => s.dictionary.push([f, t])).then((saved) => {
-      submitting = false;
-      if (saved && from.value === rawFrom && to.value === rawTo) {
-        from.value = "";
-        to.value = "";
+    const rawFrom = dictFrom.value;
+    const rawTo = dictTo.value;
+    const filter = dictSearch.value;
+    const sample = dictExample.value;
+    const from = rawFrom.trim();
+    const to = rawTo.trim();
+    if (!from || !to) {
+      flash("Enter both spellings to save a replacement.", true);
+      (!from ? dictFrom : dictTo).focus();
+      return;
+    }
+    const edit = editing;
+    if (edit?.from === from && edit.to === to) {
+      resetDictionaryDraft();
+      return;
+    }
+    submitting = dictAdd.disabled = dictCancel.disabled = true;
+    const session = dictionarySession;
+    void apply((s) => {
+      if (session !== dictionarySession) return;
+      if (!edit) {
+        s.dictionary.push([from, to]);
+        return;
       }
+      const row = s.dictionary[edit.index];
+      if (!row || row[0] !== edit.from || row[1] !== edit.to
+          || copiesOf(s.dictionary, edit.from, edit.to) !== edit.copies) {
+        throw new Error("This replacement changed. Cancel and select it again.");
+      }
+      s.dictionary[edit.index] = [from, to];
+    }).then((saved) => {
+      submitting = dictAdd.disabled = dictCancel.disabled = false;
+      if (!saved || session !== dictionarySession) return;
+      // Disabling the submit button can move focus to the body. If the user
+      // started a search or moved on during the write, leave them there.
+      const active = document.activeElement;
+      const inEditor = active === document.body || !!active?.closest(".dict-add");
+      if (inEditor && filter && filter === dictSearch.value) {
+        dictSearch.value = "";
+        renderDictionary();
+      }
+      if (dictFrom.value === rawFrom && dictTo.value === rawTo) resetDictionaryDraft(inEditor, sample);
+      else if (edit) editing = { index: edit.index, from, to, copies: copiesOf(pending.dictionary, from, to) };
     });
   };
-  add.addEventListener("click", submit);
-  // There is no <form>, so Enter would otherwise do nothing and the user would
-  // have to reach for the mouse after typing.
-  for (const field of [from, to]) {
+  dictAdd.addEventListener("click", submit);
+  for (const field of [dictFrom, dictTo]) {
     field.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") submit();
+      if (e.isComposing) return;
+      if (deliberateReturn(e)) submit();
+      if (e.key === "Escape" && editing && !submitting) resetDictionaryDraft();
     });
   }
 }
@@ -552,14 +979,22 @@ function renderPerApp(): void {
       const value = cb.checked;
       void apply((s) => (s.per_app_enhancement[bundle] = value));
     });
-    label.append(cb, document.createTextNode(` ${bundle}`));
+    const app = appLabel(appTitle(bundle));
+    app.title = bundle;
+    app.dataset.hover = `App ID: ${bundle}`;
+    label.append(cb, app);
     const rm = document.createElement("button");
     rm.type = "button";
+    rm.className = "pill-button";
     rm.textContent = "Remove";
-    rm.setAttribute("aria-label", `Remove override for ${bundle}`);
-    rm.addEventListener("click", () =>
-      apply((s) => delete s.per_app_enhancement[bundle]),
-    );
+    rm.setAttribute("aria-label", `Remove override for ${appTitle(bundle)}`);
+    rm.dataset.remove = "";
+    rm.addEventListener("keydown", preventHeldActivation);
+    rm.dataset.hover = "This app then follows your default again";
+    rm.addEventListener("click", event => {
+      if (event.detail > 1) return;
+      void apply((s) => delete s.per_app_enhancement[bundle]).then(holdPlace(rm, list, document.getElementById("enh-default")!));
+    });
     li.append(label, rm);
     list.append(li);
   }
@@ -592,15 +1027,81 @@ function wirePerApp(): void {
 
 // --- Speech engine --------------------------------------------------------
 
+// Choosing a valid source is part of the same edit as choosing the build.
+// A tray change must invalidate the unfinished choice, even between builds.
+let choosingCanarySource: { engine: CanaryEngine; from: Settings } | undefined;
+let savingSpeech = false;
+function renderCanaryControls(): void {
+  const language = document.getElementById("stt-language") as HTMLSelectElement;
+  const translate = document.getElementById("translate-english") as HTMLInputElement;
+  const panel = document.getElementById("canary-options")!;
+  const source = speechLanguage(pending.stt_language);
+  const allowed = canUseCanary();
+  if (choosingCanarySource && (!allowed || !sameSpeechSelection(choosingCanarySource.from, pending))) {
+    choosingCanarySource = undefined;
+  }
+  const hide = !isCanary(pending.stt_engine) && !choosingCanarySource;
+  // Without Pro, a saved translation keeps dictation paused. It can still be
+  // turned off, but not on.
+  const paused = !hide && !allowed && pending.translate_to_english;
+  const active = document.activeElement;
+  if ((hide || !allowed) && panel.contains(active) && !(paused && active === translate)) {
+    document.getElementById("stt-engine")!.focus();
+  }
+  panel.hidden = hide;
+  showSpeechAdvice();
+  renderBuildHint(choosingCanarySource?.engine ?? pending.stt_engine);
+  document.getElementById("languages-hint")!.textContent = languageProfileHint();
+  language.value = source?.code ?? "";
+  language.disabled = panel.hidden || !allowed || savingSpeech || loadFailed;
+  translate.disabled = paused ? savingSpeech || loadFailed : language.disabled || !canTranslate(pending);
+  translate.checked = paused || allowed && canTranslate(pending) && pending.translate_to_english;
+  if (panel.hidden) return;
+  const output = !allowed ? "—" : translate.checked ? "English" : source?.name ?? "—";
+  panel.dataset.mode = !allowed ? "paused" : !source ? "choose" : translate.checked ? "translate" : "dictate";
+  document.getElementById("canary-spoken")!.textContent = source?.name ?? "Choose a language";
+  document.getElementById("canary-written")!.textContent = output;
+  document.getElementById("canary-mode")!.textContent = !allowed ? "Paused" : !source ? "Choose source"
+    : translate.checked ? "Translation" : "Dictation";
+  document.getElementById("canary-cancel")!.hidden = !choosingCanarySource;
+  document.getElementById("source-hint")!.textContent = choosingCanarySource
+    ? choosingCanarySource.engine === "canary_202612"
+      ? "Choose a spoken language for Canary (December 2026)."
+      : "Choose the language you’ll speak to switch to Canary."
+    : !source ? "Pick a supported language to resume dictation."
+    : "Canary listens for one language at a time.";
+  document.getElementById("translate-hint")!.textContent = paused
+    ? "Translation requires Pro access. Turn this off to dictate without it."
+    : !allowed ? "Your Canary preferences are saved. Translation requires Pro access."
+    : !source || source.code === "en" ? "Choose a non-English spoken language to translate."
+    : translate.checked ? `Speak in ${source.name}. Keebye types in English.`
+    : `Keebye types in ${source.name}. Turn this on for English text.`;
+}
+
+function languageProfileHint(): string {
+  const engine = pending.stt_engine;
+  if (choosingCanarySource || (isCanary(engine) && (canUseCanary() || pending.translate_to_english))) {
+    return "Your list is saved for other engines. Canary uses the spoken language above.";
+  }
+  if (engine === "native" && !isWindows()) return "Apple Speech uses the system language. This list is saved for other engines.";
+  if (engine === "cloud") return "Select one language as a hint for cloud dictation, or several for automatic detection.";
+  return "Parakeet detects the language as you speak. Your choices help it use the right writing system.";
+}
+
+function renderBuildHint(engine: string): void {
+  document.getElementById("engine-build-hint")!.textContent = engine === "canary_202612"
+    ? "This model downloads separately, only on request. Switching back keeps both models."
+    : engine === "parakeet_int8_202612"
+      ? "This free on-device model installs separately. Switch back to Standard anytime."
+      : engine === "parakeet_int8" && chosenLanguages().includes("ro")
+        ? "For Romanian, try the optional December build. It made fewer errors on our Romanian speech test."
+        : "";
+}
+
 function renderSttEngine(): void {
-  (document.getElementById("stt-engine") as HTMLSelectElement).value =
-    pending.stt_engine;
-  (document.getElementById("stt-language") as HTMLSelectElement).value =
-    pending.stt_language;
-  (document.getElementById("translate-english") as HTMLInputElement).checked =
-    pending.translate_to_english;
-  (document.getElementById("canary-options") as HTMLElement).hidden =
-    pending.stt_engine !== "canary";
+  const selected = document.getElementById("stt-engine") as HTMLSelectElement;
+  selected.value = isWindows() && pending.stt_engine === "native" ? "" : pending.stt_engine;
+  selected.disabled = savingSpeech || loadFailed;
   void renderEngineModelState();
 }
 
@@ -608,74 +1109,436 @@ function renderSttEngine(): void {
  * Reflect whether the selected engine's model is on disk.
  *
  * Selecting an engine only records the choice — it never starts a download.
- * That separation is what makes saving on every change safe: the Save button
- * existed precisely because a dropdown pick used to kick off a 640 MB–2.4 GB
- * fetch. Downloading is now this button.
+ * The download command targets the saved selection, so wait for both the
+ * settings write and the model status before offering that action.
  */
+const speechHint = document.getElementById("engine-hint")!;
+const download = document.getElementById("engine-download") as HTMLButtonElement;
+const verifyFiles = document.getElementById("engine-verify") as HTMLButtonElement;
 let modelStateGeneration = 0;
+let downloadingEngine: string | undefined;
+// A native check and a download start cannot overlap. Notifications may
+// arrive before either reply. Losing the selected model or account retires
+// the result without letting a second command race the first.
+let fileCommand: { stale: boolean } | undefined;
+let fileCheck: "checking" | "verified" | "damaged" | "failed" | undefined;
+let skippedProgress = false;
+let modelEventsUnavailable = false;
+const speechDownloadText = (pct?: number) => `Downloading speech model…${pct === undefined ? "" : ` ${pct}%`}`;
+
+// A minimized webview can miss the completion event. Reconcile only the
+// active transfers or skipped updates when the controls become visible.
+function resumeModelProgress(): void {
+  if (document.hidden || document.getElementById("panel-settings")!.hidden) return;
+  if (skippedProgress || modelEventsUnavailable || downloadingEngine) void renderEngineModelState();
+  if (skippedProgress || modelEventsUnavailable || polishDownloading) void renderPolishModelState();
+  skippedProgress = false;
+}
+
+// Idle status only describes the missing model. Keep the specific reason for
+// the last failed download until that model is retried or becomes available.
+let downloadFailure: { engine: string; message: string } | null = null;
+// Free dictation may use Standard without overwriting the user's saved
+// Canary preference. A translation request is never eligible for fallback.
+function speechDownloadTarget(): string {
+  return accountSignedIn && isCanary(pending.stt_engine) && !canUseCanary() && !pending.translate_to_english
+    ? "parakeet_int8" : pending.stt_engine;
+}
+
+const fallbackHint = "Canary is paused. Dictation uses Parakeet Standard while Pro access is unavailable.";
+
+function checkableSpeechModel(model: string) {
+  if (loadFailed || !accountSignedIn || choosingCanarySource) return;
+  if (isCanary(model) && (!canUseCanary() || !speechLanguage(pending.stt_language))) return;
+  if (pending.translate_to_english && !canTranslate(pending)) return;
+  return SPEECH_MODELS.get(model);
+}
+
+function setSpeechActions(state: "hidden" | "busy" | "available" | "check"): void {
+  const focused = document.activeElement;
+  if (state === "hidden" && fileCommand) fileCommand.stale = true;
+  if (state !== "check") fileCheck = undefined;
+  download.hidden = state === "hidden" || state === "check";
+  download.disabled = state !== "available" || !!fileCommand;
+  // Keep the initiating button focused through verification. Native disabled
+  // would remove it from the keyboard order while the result is announced.
+  verifyFiles.hidden = state !== "check" || (!!fileCommand && fileCheck !== "checking");
+  verifyFiles.setAttribute("aria-busy", String(fileCheck === "checking"));
+  verifyFiles.setAttribute("aria-disabled", String(!!fileCommand));
+  if ((focused === download && download.disabled) || (focused === verifyFiles && verifyFiles.hidden)) {
+    (download.disabled ? document.getElementById("stt-engine")! : download).focus({ preventScroll: true });
+  }
+}
+
+function showFileCheck(model: string, name: string): void {
+  if (verifyFiles.dataset.model !== model) {
+    verifyFiles.dataset.model = model;
+    verifyFiles.setAttribute("aria-label", `Check files for ${name}`);
+  }
+  const message = fileCheck === "checking" ? `Checking ${name} files on this device…`
+    : fileCheck === "verified" ? `File check passed for ${name}.`
+    : fileCheck === "failed" ? `Could not check ${name} files. Try again after dictation and downloads finish.`
+    : model !== pending.stt_engine ? fallbackHint : "Model ready.";
+  if (speechHint.textContent !== message) speechHint.textContent = message;
+  setSpeechActions("check");
+}
+
 async function renderEngineModelState(): Promise<void> {
   const generation = ++modelStateGeneration;
+  downloadingEngine = undefined;
   const engine = pending.stt_engine;
-  const hint = document.getElementById("engine-hint") as HTMLElement;
-  const btn = document.getElementById("engine-download") as HTMLButtonElement;
+  const select = document.getElementById("stt-engine") as HTMLSelectElement;
+  if (choosingCanarySource) {
+    setSpeechActions("hidden");
+    speechHint.textContent = "";
+    return;
+  }
+  if (engine === "native" && isWindows()) {
+    speechHint.textContent = "Apple Speech requires macOS. Choose Parakeet to dictate on this PC.";
+    setSpeechActions("hidden");
+    return;
+  }
+  if (select.value !== engine) { setSpeechActions("hidden"); return; }
+  const model = speechDownloadTarget();
+  const fallback = model !== engine;
+  if (download.dataset.model !== model || download.dataset.engine !== engine) {
+    setSpeechActions("hidden");
+    if (fallback) speechHint.textContent = fallbackHint;
+  }
+  if (isCanary(engine) && !canUseCanary() && !fallback) {
+    speechHint.textContent = accountSignedIn === false
+      ? "Sign in with Pro to use Canary. Your language preferences are saved."
+      : pending.translate_to_english
+      ? "Translation is paused. Turn off Translate into English or choose Parakeet to dictate, or check Pro access in Account."
+      : fallbackHint;
+    setSpeechActions("hidden");
+    return;
+  }
   if (engine === "native") {
-    hint.textContent = "Uses Apple Speech — nothing to download.";
-    btn.hidden = true;
+    speechHint.textContent = "Uses Apple Speech — nothing to download.";
+    setSpeechActions("hidden");
     return;
   }
   if (engine === "cloud") {
-    hint.textContent = capabilities.cloudStt ? CLOUD_HINT : "Cloud transcription needs Pro. Pick an on-device engine to dictate.";
-    btn.hidden = true;
+    speechHint.textContent = capabilities.cloudStt ? CLOUD_HINT : "Cloud transcription needs Pro. Pick an on-device engine to dictate.";
+    setSpeechActions("hidden");
     return;
   }
-  const status = await invoke<{ status: string; pct?: number; message?: string }>("model_status").catch(
-    () => null,
-  );
-  if (generation !== modelStateGeneration || engine !== pending.stt_engine) return;
+  const status = await invoke<{ status: string; model?: string; pct?: number; reason?: string }>(
+    fallback ? "effective_model_status" : "model_status",
+  ).catch(() => null);
+  if (generation !== modelStateGeneration || engine !== pending.stt_engine || model !== speechDownloadTarget()) return;
+  if (!status && fileCheck) {
+    if (fileCheck === "checking") return;
+    setSpeechActions("hidden");
+    speechHint.textContent = "Could not read the file status. Reload settings to try again.";
+    document.getElementById("settings-retry")!.hidden = false;
+    return;
+  }
   const ready = status?.status === "ready";
   const downloading = status?.status === "downloading";
-  btn.hidden = ready || (engine === "canary" && !capabilities.canary);
-  btn.disabled = downloading;
-  btn.textContent = `${downloading ? "Downloading" : status ? "Download model" : "Retry download"} (${ENGINE_SIZES[engine] ?? "size unknown"})`;
-  hint.textContent = ready ? "Model ready." : downloading
-    ? `Downloading speech model… ${status?.pct === undefined ? "" : `${status.pct}%`}`
-    : status?.message ?? (status ? "Model unavailable. Download to start or retry." : "Could not check model. Retry or select another engine.");
-
+  const damaged = (status?.status === "error" && status.reason === "damaged")
+    || (ready && fileCheck === "damaged");
+  if (fallback) {
+    // Explicit, current native evidence is required for a different model.
+    if (status?.model !== model || (!ready && !downloading && !damaged &&
+        !(status.status === "error" && status.reason === "missing"))) {
+      setSpeechActions("hidden");
+      speechHint.textContent = fallbackHint;
+      return;
+    }
+  } else if (status?.model && status.model !== model) {
+    setSpeechActions("hidden");
+    speechHint.textContent = "The speech engine changed in another window. Reload settings to check the selected model.";
+    document.getElementById("settings-retry")!.hidden = false;
+    return;
+  }
+  if (downloading) downloadingEngine = model;
+  if ((ready || downloading) && downloadFailure?.engine === model) downloadFailure = null;
+  const failure = downloadFailure?.engine === model ? downloadFailure.message : undefined;
+  download.dataset.model = model;
+  download.dataset.engine = engine;
+  const files = status?.model === model ? checkableSpeechModel(model) : undefined;
+  if (damaged) {
+    if (!files) {
+      setSpeechActions("hidden");
+      speechHint.textContent = accountSignedIn ? "Check your speech settings before repairing the model."
+        : "Sign in to repair model files.";
+      return;
+    }
+    // The damage notification may precede the reply. Keep the keyboard on
+    // Check files until the user can actually activate Repair.
+    if (fileCheck === "checking") return;
+    const reason = failure ? "Repair failed. Try again." : `${files.name} files are damaged.`;
+    speechHint.textContent = `${reason} Repair may download ${files.size}.`
+      + (fallback ? " Your Canary preferences will stay saved." : "");
+    download.dataset.repair = "true";
+    write(download, `Repair ${files.name}`);
+    download.dataset.hover = "Downloads the damaged files again. Your settings stay as they are.";
+    setSpeechActions("available");
+    return;
+  }
+  delete download.dataset.repair;
+  if (ready) {
+    if (files) showFileCheck(model, files.name);
+    else {
+      setSpeechActions("hidden");
+      speechHint.textContent = fallback ? fallbackHint : "Model ready.";
+    }
+    return;
+  }
+  const size = SPEECH_MODELS.get(model)?.size ?? "size unknown";
+  download.dataset.hover = downloading ? "" : "Downloads the model once. Your speech then stays on this device.";
+  const action = downloading ? "Downloading" : failure || !status ? "Retry" : "Download";
+  write(download, fallback
+    ? `${action} Parakeet Standard`
+    : `${downloading ? action : action === "Retry" ? "Retry download" : "Download model"} (${size})`);
+  if (downloading) speechHint.textContent = speechDownloadText(status?.pct);
+  else if (failure) speechHint.textContent = failure;
+  else if (fallback) speechHint.textContent = `Download Parakeet Standard (${size}) to dictate on Free. Your Canary preferences will stay saved.`;
+  else speechHint.textContent = status ? "Download once to dictate on this device." : "Could not check the model. Retry or select another engine.";
+  setSpeechActions(downloading ? "busy" : "available");
 }
 
 function wireSttEngine(): void {
   const select = document.getElementById("stt-engine") as HTMLSelectElement;
+  const language = document.getElementById("stt-language") as HTMLSelectElement;
+  const translate = document.getElementById("translate-english") as HTMLInputElement;
+  const cancel = document.getElementById("canary-cancel") as HTMLButtonElement;
+  for (const { code, name, native } of LANGUAGES) {
+    language.add(new Option(name === native ? name : `${name} · ${native}`, code));
+  }
+  if (isWindows()) {
+    document.getElementById("mic-idle-release-hint")!.textContent =
+      "Keebye releases the microphone after five idle minutes. The next time, start speaking when the pill says Listening.";
+    select.querySelector('option[value="native"]')?.remove();
+    const placeholder = new Option("Choose a Windows engine", "");
+    placeholder.hidden = placeholder.disabled = true;
+    select.prepend(placeholder);
+  }
+  // Native and Cloud switches can happen without any model event. Serialize
+  // the read with local writes and leave unrelated controls and drafts alone.
+  let speechRevision = 0;
+  function refreshSpeech(): void {
+    const revision = ++speechRevision;
+    chain = chain.then(async () => {
+      if (loadFailed || revision !== speechRevision) return;
+      let fresh: Settings;
+      try { fresh = await invoke<Settings>("get_settings"); }
+      catch {
+        if (revision === speechRevision) {
+          document.getElementById("settings-retry")!.hidden = false;
+          flash("Could not refresh Speech. Reload settings to try again.", true);
+        }
+        return;
+      }
+      if (revision !== speechRevision) return;
+      if (fresh.stt_engine !== pending.stt_engine) {
+        setSpeechActions("hidden");
+        speechHint.textContent = "Checking speech model…";
+      }
+      const languagesChanged = JSON.stringify(fresh.languages) !== JSON.stringify(pending.languages);
+      const polishChanged = fresh.polish_mode !== pending.polish_mode;
+      const dictionaryChanged = JSON.stringify(fresh.dictionary) !== JSON.stringify(pending.dictionary);
+      // Setup and the tray can change the active shortcut and destination.
+      // Factory needs the previous object intact to park text with its owner.
+      // Avoid reconstructing editable rows while the user is typing in one.
+      const gesturesChanged = fresh.hotkey !== pending.hotkey
+        || JSON.stringify(fresh.custom_hotkey) !== JSON.stringify(pending.custom_hotkey)
+        || fresh.dictation_mode !== pending.dictation_mode
+        || fresh.factory_modifier !== pending.factory_modifier
+        || fresh.factory_target !== pending.factory_target
+        || fresh.factory_destination !== pending.factory_destination
+        || fresh.task_review_by_default !== pending.task_review_by_default
+        || fresh.task_keep_going !== pending.task_keep_going
+        || fresh.task_agent !== pending.task_agent
+        || fresh.task_autonomy_cap !== pending.task_autonomy_cap;
+      pending = fresh;
+      if (gesturesChanged) {
+        renderHotkey();
+        renderCustomHotkey(pending);
+        renderHomeSettings(pending, false);
+        renderControls();
+        tasks.render(pending);
+      }
+      renderPremium();
+      renderSttEngine();
+      renderFactory();
+      if (polishChanged) renderPolishSelection();
+      if (languagesChanged) renderLanguages();
+      if (dictionaryChanged) renderDictionary();
+      void renderSystemProfile();
+    });
+  }
+  void listen("settings-changed", refreshSpeech).catch(() => {
+    document.getElementById("settings-retry")!.hidden = false;
+  });
+  window.addEventListener("focus", () => {
+    if (!select.isConnected) return;
+    refreshSpeech();
+    void loadAccount();
+  });
+  // A queued request must still match the source, engine and access the user
+  // saw. A tray change or downgrade may have landed during the fresh read.
+  function saveSpeech(change: (s: Settings) => void): void {
+    const view = pending;
+    const focused = document.activeElement;
+    ++speechRevision;
+    savingSpeech = select.disabled = language.disabled = translate.disabled = cancel.disabled = true;
+    void apply(s => {
+      if (!sameSpeechSelection(s, view)) {
+        throw new Error("Speech settings changed in another window. Review the current language and try again.");
+      }
+      change(s);
+    }).finally(() => {
+      savingSpeech = cancel.disabled = false;
+      select.disabled = loadFailed;
+      renderCanaryControls();
+      if (focused instanceof HTMLElement && document.activeElement === document.body && !focused.matches(":disabled")) {
+        focused.focus({ preventScroll: true });
+      }
+    });
+  }
   select.addEventListener("change", () => {
     const value = select.value;
-    if (value === "canary" && !capabilities.canary) { renderAll(); return; }
-    if (value === "cloud" && !capabilities.cloudStt) { renderAll(); return; }
-    void apply((s) => (s.stt_engine = value));
+    if (savingSpeech || !value || select.selectedOptions[0]?.disabled || (value === "native" && isWindows())) {
+      renderSttEngine();
+      return;
+    }
+    choosingCanarySource = isCanary(value) && !speechLanguage(pending.stt_language)
+      ? { engine: value, from: pending } : undefined;
+    if (choosingCanarySource) {
+      // A legacy unsupported locale is recoverable without choosing English
+      // on the user's behalf. Commit the new source and engine together.
+      renderCanaryControls();
+      renderSttEngine();
+      language.focus();
+      return;
+    }
+    ++modelStateGeneration;
+    setSpeechActions("hidden");
+    document.getElementById("engine-build-hint")!.textContent = "";
+    speechHint.textContent = "Checking speech model…";
+    saveSpeech(s => {
+      if (isCanary(value) && !canUseCanary()) throw new Error("Canary requires Pro.");
+      if (value === "cloud" && !capabilities.cloudStt) throw new Error("Cloud dictation requires Pro.");
+      selectSpeechEngine(s, value);
+    });
   });
 
-  const download = document.getElementById(
-    "engine-download",
-  ) as HTMLButtonElement;
-  download.addEventListener("click", () => {
-    download.disabled = true;
-    void invoke("start_model_download").then(() => renderEngineModelState()).catch(e => { download.disabled = false; flash(`Could not download: ${uiError(e)}`, true); });
+  // A fast disk check can replace the focused button under a held key or
+  // a double-click. A repair can fetch a large model and needs its own click.
+  for (const button of [verifyFiles, download]) button.addEventListener("keydown", preventHeldActivation);
+  verifyFiles.addEventListener("click", async event => {
+    if (event.detail > 1) return;
+    const model = speechDownloadTarget();
+    const files = checkableSpeechModel(model);
+    if (!files || verifyFiles.hidden || verifyFiles.getAttribute("aria-disabled") === "true"
+        || savingSpeech || fileCommand || select.value !== pending.stt_engine
+        || verifyFiles.dataset.model !== model || download.dataset.engine !== pending.stt_engine) return;
+    ++modelStateGeneration; // An older status read must not undo the user's check.
+    const request = { stale: false };
+    fileCommand = request;
+    fileCheck = "checking";
+    showFileCheck(model, files.name);
+    let result: "verified" | "damaged" | undefined;
+    try { result = await invoke<"verified" | "damaged">("verify_speech_model", { model }); }
+    catch { /* File read errors may contain private paths. Offer a safe retry. */ }
+    if (!request.stale && fileCheck === "checking") {
+      fileCheck = result === "verified" || result === "damaged" ? result : "failed";
+    }
+    fileCommand = undefined;
+    // A transfer, deletion or a different selection may have won the race.
+    void renderEngineModelState();
   });
-  // The pill drives the download; mirror its completion here.
+
+  download.addEventListener("click", async event => {
+    if (event.detail > 1) return;
+    const engine = pending.stt_engine;
+    const model = speechDownloadTarget();
+    const repair = download.dataset.repair === "true";
+    if (download.hidden || download.disabled || savingSpeech || fileCommand || select.value !== engine
+        || download.dataset.model !== model || download.dataset.engine !== engine
+        || (isCanary(model) && !canUseCanary()) || (repair && !checkableSpeechModel(model))) return;
+    ++modelStateGeneration;
+    const request = { stale: false };
+    fileCommand = request;
+    setSpeechActions("busy");
+    downloadFailure = null;
+    try {
+      await invoke(model === engine ? "start_model_download" : "start_effective_model_download", { model });
+    } catch (e) {
+      if (!request.stale) downloadFailure = { engine: model, message: repair ? "Repair failed. Try again." : uiError(e) };
+    } finally { fileCommand = undefined; }
+    void renderEngineModelState();
+  });
+  const panel = document.getElementById("panel-settings")!;
+  document.addEventListener("visibilitychange", () => { if (panel.isConnected) resumeModelProgress(); });
   for (const name of ["model-download-done", "model-download-error", "model-progress", "model-status"]) {
-    void listen(name, () => { void renderEngineModelState(); void renderPolishModelState(); });
+    void listen<{ model?: string; message?: string; pct?: number }>(name, event => {
+      const model = event?.payload?.model;
+      // Only a native status snapshot can begin or finish a transfer.
+      // Tagged intermediate progress needs no repeat filesystem checks.
+      if (name === "model-progress" && model) {
+        if (model !== speechDownloadTarget() && model !== "local_llm") return;
+        if (document.hidden || panel.hidden) { skippedProgress = true; return; }
+        const pct = event.payload.pct;
+        if (pct !== undefined && Number.isInteger(pct) && pct >= 0 && pct < 100) {
+          if (model === downloadingEngine && select.value === pending.stt_engine && download.dataset.model === model) {
+            const text = speechDownloadText(pct);
+            if (speechHint.textContent !== text) speechHint.textContent = text;
+            return;
+          }
+          if (model === "local_llm" && polishDownloading && localPolishSelected() && !polishStarting) {
+            const text = polishDownloadText(pct);
+            if (polishStatus.textContent !== text) polishStatus.textContent = text;
+            return;
+          }
+        }
+      }
+      // Older backends sent untagged events. Always query those.
+      // model-status describes the selection itself, including external changes.
+      if (name === "model-status" || !model || model === speechDownloadTarget()) {
+        if (model && name === "model-download-done") fileCheck = undefined;
+        if (model && name === "model-download-error") {
+          downloadFailure = { engine: model, message: event.payload.message || "Download failed." };
+        }
+        void renderEngineModelState();
+      }
+      if (!model || model === "local_llm") void renderPolishModelState();
+    }).catch(() => {
+      modelEventsUnavailable = true;
+      flash("Live model updates unavailable. Reopen Settings to check progress.", true);
+    });
   }
 
-  const language = document.getElementById("stt-language") as HTMLSelectElement;
-  language.addEventListener("change", () => {
-    const value = language.value;
-    void apply((s) => (s.stt_language = value));
+  cancel.addEventListener("click", () => {
+    choosingCanarySource = undefined;
+    renderCanaryControls();
+    renderSttEngine();
+    select.focus();
   });
-
-  const translate = document.getElementById(
-    "translate-english",
-  ) as HTMLInputElement;
+  language.addEventListener("change", () => {
+    const source = speechLanguage(language.value);
+    const engine = choosingCanarySource?.engine ?? pending.stt_engine;
+    if (language.disabled || !source || !isCanary(engine)) {
+      renderCanaryControls();
+      return;
+    }
+    if (source.code === "en") translate.checked = false;
+    saveSpeech(s => {
+      if (!canUseCanary()) throw new Error("Canary requires Pro.");
+      selectSpeechEngine(s, engine, source.code);
+    });
+  });
   translate.addEventListener("change", () => {
     const value = translate.checked;
-    void apply((s) => (s.translate_to_english = value));
+    if (translate.disabled || (value && !canTranslate(pending))) { renderCanaryControls(); return; }
+    saveSpeech(s => {
+      if (canUseCanary()) selectSpeechEngine(s, s.stt_engine);
+      else if (value) throw new Error("Canary requires Pro.");
+      s.translate_to_english = value;
+    });
   });
 }
 
@@ -698,6 +1561,10 @@ function wireHistory(): void {
   const encrypted = document.getElementById(
     "history-encrypted",
   ) as HTMLInputElement;
+  if (isWindows()) {
+    document.getElementById("history-encrypted-hint")!.textContent =
+      "Encrypts saved history with a key in Windows Credential Manager; a change applies after you restart Keebye.";
+  }
   encrypted.addEventListener("change", () => {
     const value = encrypted.checked;
     void apply((s) => (s.history_encrypted = value));
@@ -708,6 +1575,12 @@ function wireHistory(): void {
     // The global `open-history` listener (lib.rs) creates/focuses the window.
     void emit("open-history");
   });
+
+  void historyProblem().then(problem => {
+    const shown = document.getElementById("history-problem")!;
+    shown.textContent = problem;
+    shown.hidden = !problem;
+  });
 }
 
 // --- Behavior -------------------------------------------------------------
@@ -717,8 +1590,8 @@ function renderBehavior(): void {
     pending.insert_mode;
   (document.getElementById("restore-clipboard") as HTMLInputElement).checked =
     pending.restore_clipboard;
-  (document.getElementById("terminal-mode") as HTMLInputElement).checked =
-    pending.terminal_mode;
+  const terminalMode = document.getElementById("terminal-mode") as HTMLInputElement | null;
+  if (terminalMode) terminalMode.checked = pending.terminal_mode;
 }
 
 function wireBehavior(): void {
@@ -736,10 +1609,17 @@ function wireBehavior(): void {
     void apply((s) => (s.restore_clipboard = value));
   });
 
+  if (isWindows()) {
+    // Keebye can tell what runs in a terminal there only when it opened it.
+    document.getElementById("terminal-mode-hint")!.textContent =
+      "In a terminal you open in Keebye, turns what you say into commands and never presses Enter.";
+    document.getElementById("voice-commands-hint")!.textContent =
+      "In a terminal you open in Keebye, say only “send” to press Enter, which runs the command at a shell prompt, or “approve”, “deny” or “stop” to press the matching key in Claude Code or Codex.";
+  }
   const terminalMode = document.getElementById(
     "terminal-mode",
-  ) as HTMLInputElement;
-  terminalMode.addEventListener("change", () => {
+  ) as HTMLInputElement | null;
+  terminalMode?.addEventListener("change", () => {
     const value = terminalMode.checked;
     void apply((s) => (s.terminal_mode = value));
   });
@@ -748,6 +1628,10 @@ function wireBehavior(): void {
   // not go through `apply`. It has always rolled its own control back on
   // failure — that pattern is now the rule rather than the exception.
   const autostart = document.getElementById("autostart") as HTMLInputElement;
+  if (isWindows()) {
+    document.getElementById("autostart-hint")!.textContent =
+      "Starts Keebye in the notification area when you log in.";
+  }
   autostart.addEventListener("change", async () => {
     try {
       await invoke("set_autostart", { enabled: autostart.checked });
@@ -761,85 +1645,23 @@ function wireBehavior(): void {
     .catch(() => {});
 }
 
-// --- Send to AI Factory ---------------------------------------------------
+// --- Desktop drafts and coding tools ----------------------------------------
 
 function renderFactory(): void {
-  (document.getElementById("factory-target") as HTMLInputElement).checked =
-    pending.factory_target;
-  const modifier = document.getElementById(
-    "factory-modifier",
-  ) as HTMLSelectElement;
-  modifier.value = pending.factory_modifier;
-  modifier.disabled = !pending.factory_target;
-  const phoneHistory = document.getElementById(
-    "factory-transcribe-history",
-  ) as HTMLInputElement;
-  phoneHistory.checked = pending.factory_transcribe_history;
-  phoneHistory.disabled = !pending.factory_target;
-  document.getElementById("factory-open-controls")!.hidden = pending.factory_target;
-  (document.getElementById("factory-shortcut") as HTMLElement).textContent =
-    !pending.factory_target
-      ? "Off: every press of the hotkey dictates as usual. Turn it on in Integrations → AI Factory."
-      : pending.hotkey === "Custom"
-        ? "Send to AI Factory needs one of the preset hotkeys; a custom shortcut always dictates."
-        : `Hold ${factoryShortcut(pending)} and speak a task: AI Factory starts Claude Code or Codex on it in the right project.${pending.stt_engine === "cloud" ? "" : " Audio never leaves this Mac."}`;
+  factory.render(pending);
 }
-
-/** Reflect whether AI Factory can take tasks on this Mac (no network). */
-async function renderFactoryDetection(): Promise<void> {
-  const el = document.getElementById("factory-detect") as HTMLElement;
-  const status = await invoke<{ found: boolean; name: string | null }>(
-    "factory_status",
-  ).catch(() => null);
-  el.textContent = status?.found
-    ? `Found ${status.name ?? "AI Factory"} ✓`
-    : "Not found: install Claude Code or Codex, then check again.";
-}
-
-function wireFactory(): void {
-  const target = document.getElementById("factory-target") as HTMLInputElement;
-  target.addEventListener("change", () => {
-    const value = target.checked;
-    void apply((s) => (s.factory_target = value)).then(
-      () => void renderFactoryDetection(),
-    );
-  });
-  const modifier = document.getElementById(
-    "factory-modifier",
-  ) as HTMLSelectElement;
-  modifier.addEventListener("change", () => {
-    const value = modifier.value as Settings["factory_modifier"];
-    void apply((s) => (s.factory_modifier = value));
-  });
-  const phoneHistory = document.getElementById(
-    "factory-transcribe-history",
-  ) as HTMLInputElement;
-  phoneHistory.addEventListener("change", () => {
-    const value = phoneHistory.checked;
-    void apply((s) => (s.factory_transcribe_history = value));
-  });
-  // `factory keebye on` may run while this window is open.
-  window.addEventListener("focus", () => void renderFactoryDetection());
-  void renderFactoryDetection();
-}
-
-// --- Capability switches ----------------------------------------------------
-//
-// Integrations (AI Factory, Terminal mode, Agent tools) and Settings hold one
-// switch or select per capability. The ones that
-// predate it (terminal mode, clipboard, history, Send to Factory) kept their
-// ids and their own render/wire functions above; these are the rest.
 
 const SWITCHES = [
-  ["factory-tasks", "factory_tasks"],
   ["agents-can-ask", "agents_can_ask"],
   ["live-preview", "live_preview"],
-  ["recognition-hints", "recognition_hints"],
 ] as const;
 
-/** Switches for fields older settings files may lack, with their defaults. */
+/** Switches for fields older settings files may lack, with their defaults, and
+    those that Windows has no row for. */
 const OPTIONAL_SWITCHES = [
+  ["recognition-hints", "recognition_hints", true],
   ["mic-idle-release", "mic_idle_release", true],
+  ["task-review-default", "task_review_by_default", false],
   ["task-voice-alerts", "task_voice_alerts", true],
   ["voice-commands", "voice_commands", false],
 ] as const;
@@ -848,18 +1670,13 @@ function renderControls(): void {
   for (const [id, field] of SWITCHES) {
     (document.getElementById(id) as HTMLInputElement).checked = pending[field];
   }
-  // Voice tasks ride on the AI Factory gesture, so they cannot be on without it.
-  (document.getElementById("factory-tasks") as HTMLInputElement).disabled =
-    !pending.factory_target;
-  document.getElementById("factory-tasks-blocked")!.hidden =
-    pending.factory_target;
   (document.getElementById("task-autonomy-cap") as HTMLSelectElement).value =
     pending.task_autonomy_cap;
   (document.getElementById("dictation-mode") as HTMLSelectElement).value =
     pending.dictation_mode;
   for (const [id, field, fallback] of OPTIONAL_SWITCHES) {
-    (document.getElementById(id) as HTMLInputElement).checked =
-      pending[field] ?? fallback;
+    const input = document.getElementById(id) as HTMLInputElement | null;
+    if (input) input.checked = pending[field] ?? fallback;
   }
   renderTaskAgent();
 }
@@ -872,23 +1689,32 @@ let agents: AgentsStatus | null = null;
 let agentsGeneration = 0;
 
 
+const agentPickers = () => document.querySelectorAll<HTMLSelectElement>("#task-agent, #coding-agent");
+
 function renderTaskAgent(): void {
-  const select = document.getElementById("task-agent") as HTMLSelectElement;
   const choice = pending.task_agent ?? "auto";
-  for (const option of select.options) {
-    const installed = option.value === "auto" || !agents || agents[option.value as "claude" | "codex"] !== false;
-    option.disabled = !installed;
-    const name = option.value === "auto" ? "Automatic" : AGENT_NAMES[option.value];
-    option.textContent = installed ? name : `${name} (not installed)`;
+  for (const select of agentPickers()) {
+    for (const option of select.options) {
+      const installed = option.value === "auto" || !agents || agents[option.value as "claude" | "codex"] !== false;
+      option.disabled = !installed;
+      const name = option.value === "auto" ? "Automatic" : AGENT_NAMES[option.value];
+      option.textContent = installed ? name : name + " (not installed)";
+    }
+    select.value = choice;
   }
-  select.value = choice;
   const hint = document.getElementById("task-agent-hint")!;
   const using = agentName(agents?.using);
+  document.getElementById("factory-detect")!.textContent = agents && (agents.claude || agents.codex)
+    ? "Available agents · " + [agents.claude && "Claude Code", agents.codex && "Codex"].filter(Boolean).join(" and ")
+    : "Desktop drafts work without a coding agent.";
   hint.textContent = agents && !agents.claude && !agents.codex
-    ? "Neither Claude Code nor Codex is installed on this Mac, so tasks cannot run yet."
+    ? "Install Claude Code or Codex to run a coding task on this computer."
+    : agents && choice !== "auto" && !agents[choice]
+      ? AGENT_NAMES[choice] + " is unavailable. Choose an installed agent to continue."
     : choice === "auto"
-      ? using ? `Automatic: uses ${using}, or the agent you name when you speak.` : "Automatic picks the agent you name when you speak, else Claude Code, else Codex."
-      : `AI Factory starts every task on ${AGENT_NAMES[choice]} unless you name the other agent.`;
+      ? using ? `Automatic uses ${using} unless you start with an agent’s name.` : "Start the prompt with an agent’s name, or let Keebye choose an installed agent."
+      : `Keebye uses ${AGENT_NAMES[choice]} unless you explicitly request the other agent.`;
+  document.getElementById("coding-agent-hint")!.textContent = hint.textContent;
 }
 
 async function refreshTaskAgents(): Promise<void> {
@@ -925,17 +1751,19 @@ function wireControls(): void {
     void apply((s) => (s.dictation_mode = value));
   });
   for (const [id, field] of OPTIONAL_SWITCHES) {
-    const input = document.getElementById(id) as HTMLInputElement;
-    input.addEventListener("change", () => {
+    const input = document.getElementById(id) as HTMLInputElement | null;
+    input?.addEventListener("change", () => {
       const value = input.checked;
       void apply((s) => (s[field] = value));
     });
   }
-  const agent = document.getElementById("task-agent") as HTMLSelectElement;
-  agent.addEventListener("change", () => {
-    const value = agent.value as NonNullable<Settings["task_agent"]>;
-    void apply((s) => (s.task_agent = value)).then(() => void refreshTaskAgents());
-  });
+  for (const agent of agentPickers()) {
+    agent.addEventListener("change", () => {
+      const value = agent.value as NonNullable<Settings["task_agent"]>;
+      if (!value || agent.selectedOptions[0]?.disabled) { renderTaskAgent(); return; }
+      void apply(s => { s.task_agent = value; }).then(() => void refreshTaskAgents());
+    });
+  }
   // Installing or removing an agent happens outside Keebye.
   window.addEventListener("focus", () => void refreshTaskAgents());
   void refreshTaskAgents();
@@ -947,13 +1775,14 @@ function wireControls(): void {
 const LANGUAGE_PREVIEW = 6;
 let languagesExpanded = false;
 
-const chosenLanguages = (): string[] => pending.languages?.length ? pending.languages : ["en"];
+const chosenLanguages = (s = pending): string[] =>
+  (s.languages?.length ? s.languages : ["en"]).map(code => speechLanguage(code)?.code ?? code);
 
 function renderLanguages(): void {
   const root = document.getElementById("language-chips");
   if (!root) return;
   const chosen = new Set(chosenLanguages());
-  const known = LANGUAGES.filter(lang => chosen.has(lang.code));
+  const known = Array.from(chosen).flatMap(code => LANGUAGES.filter(lang => lang.code === code));
   const others = LANGUAGES.filter(lang => !chosen.has(lang.code));
   const shown = [...known, ...(languagesExpanded ? others : others.slice(0, LANGUAGE_PREVIEW))];
   const chips = shown.map(lang => {
@@ -964,6 +1793,7 @@ function renderLanguages(): void {
     chip.setAttribute("aria-pressed", String(chosen.has(lang.code)));
     chip.textContent = lang.name;
     chip.title = lang.native;
+    chip.dataset.hover = `${lang.native}. ` + (!chosen.has(lang.code) ? "Click to add it." : chosen.size > 1 ? "Click to remove it." : "Keebye needs at least one language.");
     return chip;
   });
   if (!languagesExpanded && others.length > LANGUAGE_PREVIEW) {
@@ -971,10 +1801,19 @@ function renderLanguages(): void {
     more.type = "button";
     more.className = "lang-more";
     more.dataset.more = "true";
+    more.dataset.hover = "Shows every language you can choose";
     more.textContent = `${others.length - LANGUAGE_PREVIEW} more`;
     chips.push(more);
   }
+  // A save can finish after the user has tabbed to another language or
+  // left the group. Restore only the control that this render replaces.
+  const active = root.querySelector<HTMLButtonElement>("button:focus");
   root.replaceChildren(...chips);
+  if (active) {
+    const next = chips.find(chip => chip.dataset.lang === active.dataset.lang)
+      ?? chips.find(chip => chip.dataset.more) ?? chips[0];
+    next?.focus();
+  }
 }
 
 function wireLanguages(): void {
@@ -993,31 +1832,62 @@ function wireLanguages(): void {
     if (!code) return;
     const on = button.getAttribute("aria-pressed") !== "true";
     void apply(s => {
-      const current = s.languages?.length ? [...s.languages] : ["en"];
+      const current = chosenLanguages(s);
       const next = on ? [...current.filter(c => c !== code), code] : current.filter(c => c !== code);
       // Keebye needs at least one language; the last one stays.
       if (next.length === 0) return;
-      s.languages = LANGUAGES.map(lang => lang.code).filter(c => next.includes(c)).concat(next.filter(c => !LANGUAGES.some(lang => lang.code === c)));
-    }).then(() => root.querySelector<HTMLButtonElement>(`[data-lang="${code}"]`)?.focus());
+      // The first choice also selects the practice language. Keep that
+      // preference when another language is added or removed.
+      s.languages = [...new Set(next)];
+    });
   });
 }
 
 interface SystemProfile { chip: string; memory_gb: number; recommended?: { label?: string } }
-/** "This Mac: …" under the speech engine; hidden when the backend has no answer. */
-async function renderSystemProfile(): Promise<void> {
+let suggestionKey: string | undefined;
+let suggestionRequest = 0;
+let speechAdvice = { device: "", label: "" };
+function showSpeechAdvice(): void {
   const node = document.getElementById("system-profile");
   if (!node) return;
+  // These recommendations compare dictation models. Switching to one during
+  // a translation would turn off the user's English output.
+  const suggest = pending.stt_engine?.startsWith("parakeet_") && !choosingCanarySource;
+  const { device, label } = speechAdvice;
+  const text = [device, suggest && label && `Suggested model · ${label}`].filter(Boolean).join("   /   ");
+  if (node.textContent !== text) node.textContent = text;
+  node.hidden = !text;
+}
+/** Speech suggestions depend on preferences. Avoid a new hardware read for unrelated settings. */
+async function renderSystemProfile(): Promise<void> {
+  const node = document.getElementById("system-profile");
+  if (!node || loadFailed) return;
+  const key = JSON.stringify([pending.languages, pending.use_cases]);
+  if (key === suggestionKey) return;
+  suggestionKey = key;
+  speechAdvice.label = "";
+  showSpeechAdvice();
+  const request = ++suggestionRequest;
   try {
     const profile = await invoke<SystemProfile>("system_profile");
+    if (request !== suggestionRequest) return;
     if (!profile || typeof profile.chip !== "string" || typeof profile.memory_gb !== "number") throw new Error("unreadable");
-    const suggested = typeof profile.recommended?.label === "string" && profile.recommended.label ? ` Suggested: ${profile.recommended.label}.` : "";
-    node.textContent = `This Mac: ${profile.chip}, ${profile.memory_gb} GB.${suggested}`;
-    node.hidden = false;
-  } catch { node.hidden = true; }
+    const { chip, memory_gb, recommended } = profile;
+    const label = typeof recommended?.label === "string" ? recommended.label : "";
+    const hardware = [chip !== "Unknown" && chip, memory_gb > 0 && `${memory_gb} GB`].filter(Boolean).join(", ");
+    const device = isWindows() ? "PC" : "Mac";
+    speechAdvice = { device: hardware && `This ${device} · ${hardware}`, label };
+    showSpeechAdvice();
+  } catch {
+    if (request === suggestionRequest) {
+      speechAdvice = { device: "", label: "" };
+      showSpeechAdvice();
+      suggestionKey = undefined;
+    }
+  }
 }
 
 function wireSetup(): void {
-  void renderSystemProfile();
   const button = document.getElementById("rerun-setup") as HTMLButtonElement;
   button.addEventListener("click", async () => {
     button.disabled = true;
@@ -1053,20 +1923,28 @@ async function boot(): Promise<void> {
   // rest of the page dead, which is how a single throw used to make the whole
   // window inert with nothing on screen to say why.
   const sections: [string, () => void][] = [
-    ["dashboard", () => wireDashboard(message => flash(message, true), tasks.viewOpened)],
+    ["dashboard", () => wireDashboard(message => flash(message, true), id => {
+      tasks.viewOpened(id);
+      if (id === "tab-factory") factory.viewOpened();
+      if (id === "tab-dictionary") refreshDictionary();
+      if (id === "tab-account") refreshPermissions?.();
+      if (id === "tab-settings") resumeModelProgress();
+    })],
     ["updates", wireUpdates],
     ["voice", wireVoice],
     ["permissions", wirePermissions],
+    ["dictation check", () => wireDictationCheck(() => pending)],
+    ["voice answer review", () => { syncReplyAccount = wireTranslatedReply(message => flash(message, true)); }],
     ["account", wireAccount],
     ["hotkey", wireHotkey],
-    ["custom hotkey", () => wireCustomHotkey(apply)],
+    ["custom hotkey", () => wireCustomHotkey(apply, showShortcutStatus)],
     ["dictionary", wireDictionary],
     ["voice snippets", snippets.wire],
     ["per-app", wirePerApp],
     ["speech engine", wireSttEngine],
     ["history", wireHistory],
     ["behavior", wireBehavior],
-    ["send to factory", wireFactory],
+    ["Factory", factory.wire],
     ["controls", wireControls],
     ["tasks", tasks.wire],
     ["integrations", integrations.wire],
@@ -1099,3 +1977,5 @@ void boot().catch((e) => {
   console.error("keebye: settings failed to start", e);
   flash(`Settings failed to start: ${uiError(e)}`, true);
 });
+wireHover();
+wireThemeChange();

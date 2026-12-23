@@ -10,18 +10,24 @@
   <body>
     <main class="page">
       <header class="bar">
-        <h1>Dictation <em>history</em></h1>
+        <h1>Dictation history</h1>
         <div class="bar-actions">
-          <input id="search" aria-label="Search dictation history" type="search" placeholder="Search dictations" />
+          <input id="search" dir="auto" aria-label="Search dictation history" type="search" placeholder="Search dictations" data-hover="Finds a word or phrase in all saved dictations" />
           <button id="clear" type="button" class="danger">Clear all</button>
         </div>
       </header>
       <p class="hint">
-        Saved on this device only — text, never audio. Entries auto-delete after
-        30 days. Turn history off in Settings.
+        While history is on in Settings, text stays on this device for 30 days and audio is discarded.
       </p>
-      <ul id="list" class="cards"></ul>
-      <p id="empty" class="empty" hidden>No saved dictations yet. Your next dictation will appear here when history is enabled.</p>
+      <div id="list"></div>
+      <div aria-live="polite">
+        <p id="empty" class="empty" hidden>No saved dictations yet. Your next dictation will appear here when history is enabled.</p>
+      </div>
+      <div class="end">
+        <p id="note" aria-live="polite"></p>
+        <button id="older" type="button" hidden data-hover="Loads the next 200 dictations">Show older</button>
+        <button id="retry" type="button" hidden data-hover="Reads the saved dictations again">Try again</button>
+      </div>
       <div id="status" class="status" aria-live="polite"></div>
     </main>
   </body>

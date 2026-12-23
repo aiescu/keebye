@@ -5,20 +5,24 @@
 // `docs/WINDOWS.md` for what is implemented vs stubbed on Windows.
 pub mod app_state;
 pub mod ask;
+mod assistant;
 pub mod audio;
 pub mod auth;
 pub mod db;
 pub mod db_key;
-pub mod dispatch;
 pub mod entitlements;
 pub mod factory_tasks;
+pub mod factory_terminals;
 pub mod focus;
 pub mod hotkey_tap;
 pub mod injector;
 pub mod insights;
+pub mod keep_awake;
 pub mod local_agents;
+pub mod local_ipc;
 pub mod mcp_stdio;
 pub mod model_fetch;
+mod model_hash;
 pub mod model_progress;
 pub mod overlay;
 pub mod paste_key;
@@ -28,10 +32,11 @@ pub mod settings;
 pub mod speak;
 pub mod stt;
 pub mod terminal;
-pub mod transcriber;
 pub mod tray;
 pub mod updater;
 pub mod windows;
+#[cfg(all(test, target_os = "windows"))]
+mod windows_factory_ci_fixture;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -43,12 +48,12 @@ pub fn run() {
         // so a second launch can't be redirected to an existing window — instead
         // the plugin makes the second process exit immediately, and this callback
         // (running in the already-live first instance) surfaces the app by opening
-        // the Settings window via the same `open-settings` event the tray emits.
-        // Signature is the plugin's v2 API: `|app, _argv, _cwd|`.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            use tauri::Emitter;
-            if let Err(e) = app.emit("open-settings", ()) {
-                eprintln!("keebye: single-instance open-settings emit failed: {e}");
+        // the window that fits the account. A second launch that only brings the
+        // sign-in link opens nothing: `on_open_url` below continues the sign-in.
+        // Signature is the plugin's v2 API: `|app, argv, _cwd|`.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if !auth::delivers_link(&argv) {
+                auth::reopen(app);
             }
         }))
         .plugin(tauri_plugin_opener::init())
@@ -71,6 +76,11 @@ pub fn run() {
 
     builder
         .setup(|app| {
+            if (app.config().identifier == settings::PREVIEW_ID) != settings::PREVIEW {
+                return Err(
+                    "The preview profile and bundle identifier must be used together.".into(),
+                );
+            }
             let handle = app.handle().clone();
 
             // Sign-in is required for core dictation. Premium capabilities are
@@ -82,6 +92,7 @@ pub fn run() {
 
             app.manage(app_state::launch(&handle, auth_gate));
             app.manage(factory_tasks::TasksState::default());
+            app.manage(assistant::Drafts::default());
 
             // No dock icon on macOS: Keebye lives in the menu bar. Set before the
             // launch finishes so the app never briefly shows in the dock. Windows
@@ -90,6 +101,8 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             tray::create(&handle)?;
+            #[cfg(target_os = "macos")]
+            tray::ask_in_app_menu(&handle)?;
             overlay::create(&handle)?;
 
             // Show the settings window whenever the tray (or anything else) emits
@@ -153,8 +166,13 @@ pub fn run() {
             let availability_handle = handle.clone();
             handle.listen("auth-state-changed", move |_| {
                 app_state::emit_availability(&availability_handle);
+                let state = availability_handle.state::<app_state::AppState>();
+                state.prepare_model();
+                state.prepare_cleanup(false);
             });
-            if !cfg!(debug_assertions) {
+            handle.state::<app_state::AppState>().prepare_model();
+            handle.state::<app_state::AppState>().prepare_cleanup(false);
+            if !cfg!(debug_assertions) && !settings::PREVIEW {
                 let updater_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = updater::check_for_updates(updater_handle).await;
@@ -164,7 +182,17 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             windows::open_onboarding,
+            windows::open_dashboard,
+            windows::open_terminals,
+            windows::stage::terminals_entrance,
+            windows::stage::terminals_show,
+            windows::stage::terminals_settled,
+            windows::stage::terminals_leave,
+            windows::stage::terminals_left,
+            windows::stage::dashboard_ready,
+            windows::stage::dashboard_unsent,
             app_state::dictation_availability,
+            app_state::resume_dictation,
             app_state::pipeline_snapshot,
             app_state::start_llm_download,
             app_state::llm_model_status,
@@ -172,6 +200,8 @@ pub fn run() {
             updater::check_for_updates,
             updater::install_update,
             app_state::get_settings,
+            app_state::settings_problem,
+            app_state::preview_correction,
             app_state::validate_custom_hotkey,
             app_state::hotkey_status,
             app_state::set_hotkey_capture,
@@ -180,23 +210,40 @@ pub fn run() {
             app_state::permissions_status,
             app_state::request_microphone,
             app_state::request_accessibility,
+            #[cfg(target_os = "macos")]
+            app_state::insertion_access,
+            #[cfg(target_os = "macos")]
+            app_state::insertion_check::test_insertion,
+            #[cfg(target_os = "macos")]
+            app_state::shortcut_access,
+            #[cfg(target_os = "macos")]
+            app_state::open_input_monitoring,
             app_state::current_frontmost_bundle,
             app_state::set_autostart,
             app_state::get_autostart,
             app_state::start_model_download,
+            app_state::verify_speech_model,
             app_state::start_effective_model_download,
             app_state::effective_model_status,
             app_state::model_status,
             app_state::llm_polish_status,
-            app_state::factory_status,
             insights::insights_stats,
             insights::system_profile,
             insights::referral_info,
             model_progress::model_download_status,
+            mcp_stdio::agent_tool_path,
             ask::ask_pending,
+            ask::question_pending,
+            ask::ask_visibility,
+            ask::review::ask_review,
+            ask::review::ask_resolve_review,
             ask::ask_dismiss,
+            assistant::factory_drafts,
+            assistant::factory_discard,
+            assistant::factory_paste,
             factory_tasks::tasks_status,
             factory_tasks::tasks_projects,
+            factory_tasks::tasks_choose_project,
             factory_tasks::tasks_compose,
             factory_tasks::tasks_start,
             factory_tasks::tasks_list,
@@ -205,6 +252,22 @@ pub fn run() {
             factory_tasks::tasks_pending_draft,
             factory_tasks::tasks_activity,
             factory_tasks::tasks_agents,
+            factory_terminals::terminals_list,
+            factory_terminals::terminals_open,
+            factory_terminals::terminals_attach,
+            factory_terminals::terminals_input,
+            factory_terminals::terminals_resize,
+            factory_terminals::terminals_send,
+            factory_terminals::terminals_plan,
+            factory_terminals::terminals_restart,
+            factory_terminals::terminals_close,
+            factory_terminals::terminals_focus,
+            factory_terminals::terminals_overview,
+            factory_terminals::terminals_projects,
+            factory_terminals::terminals_choose_project,
+            factory_terminals::terminals_agents,
+            factory_terminals::quit::terminals_quit_question,
+            factory_terminals::quit::terminals_quit,
             terminal::supported_targets,
             app_state::history_list,
             app_state::history_stats,
@@ -221,12 +284,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            // Quitting takes the Factory transcriber down with its discovery
-            // file, so Factory never points at a dead port.
+            // A visible dictation pill also counts as a visible window.
+            // Reopening Keebye must still bring up a usable window.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                auth::reopen(app);
+            }
             if let tauri::RunEvent::Exit = event {
+                assistant::reset(app);
+                factory_terminals::end_all();
                 if let Some(state) = app.try_state::<app_state::AppState>() {
-                    state.stop_factory_transcriber();
-                    state.stop_ask();
+                    state.shutdown();
                 }
             }
         });

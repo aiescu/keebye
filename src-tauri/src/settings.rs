@@ -4,18 +4,26 @@
 //! (`dirs::config_dir()` resolves the platform base). Loading is infallible: a
 //! missing or corrupt file yields [`Settings::default`] so the app always
 //! launches (onboarding — Chunk 5 — fixes real gaps like missing model or
-//! permissions). Saving creates the parent directory as needed.
+//! permissions). Saving creates the parent directory as needed and replaces the
+//! file in one step. A file that cannot be read is renamed, never overwritten.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashMap};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::hotkey_tap::HotKey;
+use crate::model_fetch::SttEngineKind;
 
 /// Application-support subdirectory for this product.
-const APP_DIR: &str = "com.keebye.app";
+const RELEASE_ID: &str = "com.keebye.app";
+pub(crate) const PREVIEW_ID: &str = "com.keebye.app.preview";
+pub(crate) const PREVIEW: bool = cfg!(feature = "preview-profile");
+const APP_DIR: &str = if PREVIEW { PREVIEW_ID } else { RELEASE_ID };
 
 /// Environment variable that gives a debug build its own settings, history
 /// and sign-in, so developing does not touch an installed Keebye. Models stay
@@ -94,6 +102,25 @@ pub fn hotkey_platform() -> keebye_core::custom_hotkey::Platform {
     }
 }
 
+/// Only an explicit desktop choice can move text into another app. Older
+/// profiles always open the task review screen, even with Factory enabled.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FactoryDestination {
+    #[default]
+    Tasks,
+    ChatGpt,
+    Claude,
+}
+
+/// The other half of the two-language switch. Never stores audio, text,
+/// the active application, or a request to change models.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PreviousLanguage {
+    pub source: String,
+    pub translate: bool,
+}
+
 /// User-configurable dictation settings, persisted verbatim as JSON.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -121,12 +148,9 @@ pub struct Settings {
     /// turn off to A/B the raw capture level.
     #[serde(default = "default_true")]
     pub auto_gain: bool,
-    /// STT engine selection: `"native"` (Apple Speech — reserved for Pass B,
-    /// currently stubbed), `"parakeet_int8"` (default, quantized, ~640 MB), or
-    /// `"parakeet_fp32"` (full precision, ~2.4 GB, potentially more accurate).
-    /// Selecting a not-yet-downloaded Parakeet variant triggers a background
-    /// model download; `"native"` downloads nothing. Replaces the legacy
-    /// `stt_precision` setting (migrated on load — see [`migrate_legacy_engine`]).
+    /// `parakeet_int8` is the default. Each local model has its own directory,
+    /// including the separate `canary` and `canary_202612` exports. Saving a
+    /// choice never starts a download. See [`migrate_legacy_engine`].
     #[serde(default = "default_stt_engine")]
     pub stt_engine: String,
     /// Final polish stage: `"rule_based"` (default — the zero-dependency
@@ -146,6 +170,10 @@ pub struct Settings {
     /// ignored by the other engines. Defaults to `false`.
     #[serde(default)]
     pub translate_to_english: bool,
+    /// Not written while unset. Such a field belongs in [`OMITTED_KEYS`], or a
+    /// save would bring its old value back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_canary_language: Option<PreviousLanguage>,
     /// Save each dictation's text to the local, on-device history DB (so a lost
     /// dictation can be recovered / re-copied). Text only — audio is never
     /// stored — and rows auto-expire after 30 days. Defaults to `true`; turn off
@@ -171,14 +199,11 @@ pub struct Settings {
     /// applies when a terminal app is frontmost (see `terminal`). Default on.
     #[serde(default = "default_true")]
     pub terminal_mode: bool,
-    /// Voice tasks: with Send to Factory on, the Factory gesture composes a
-    /// task (project, agent, wording) and shows it for confirmation instead of
-    /// dropping an idea. Needs a Factory that offers the tasks scope; without
-    /// one the gesture falls back to an idea. Default off.
+    /// Routing for the additional shortcut. This never changes ordinary dictation.
     #[serde(default)]
-    pub factory_tasks: bool,
-    /// The most a voice task may do without a second confirmation:
-    /// `"read"`, `"edit"` or `"edit_pr"`. Default `"edit"`.
+    pub factory_destination: FactoryDestination,
+    /// The most a voice task may do without a second confirmation. By
+    /// default, require a second click before allowing local edits.
     #[serde(default = "default_task_autonomy_cap")]
     pub task_autonomy_cap: String,
     /// One-click tasks on the dashboard's Start tab.
@@ -195,37 +220,38 @@ pub struct Settings {
     /// Show the words heard so far in the pill while recording. Default on.
     #[serde(default = "default_true")]
     pub live_preview: bool,
-    /// Correct names in the transcript against the working folder's project,
-    /// git branch and Factory projects. Default on.
+    /// Correct names in the transcript against the working folder's project
+    /// and git branch. Default on.
     #[serde(default = "default_true")]
     pub recognition_hints: bool,
-    /// Send to Factory: when on, holding [`Settings::factory_modifier`] with the
-    /// hotkey sends the transcript to the owner's local Aiescu Factory instead of
-    /// pasting it. Off by default — the modifier is then ignored entirely.
+    /// Enable the separate assistant gesture. Off by default.
     #[serde(default)]
     pub factory_target: bool,
     /// Modifier that selects Send to Factory; one of
     /// [`ACCEPTED_FACTORY_MODIFIERS`]. Defaults to `"Option"`.
     #[serde(default = "default_factory_modifier")]
     pub factory_modifier: String,
-    /// Save transcripts made for Factory's phone recordings (`POST /transcribe`,
-    /// see [`crate::transcriber`]) to history. Off by default; history itself
-    /// ([`Settings::history_enabled`]) must also be on.
-    #[serde(default)]
-    pub factory_transcribe_history: bool,
     /// Release the microphone after five minutes without a recording, so
     /// macOS stops showing it as in use; the next recording opens it again
     /// and may lose its first fraction of a second. Off: the microphone stays
     /// warm for the app's lifetime. Default on. Applies without a restart.
     #[serde(default = "default_true")]
     pub mic_idle_release: bool,
-    /// Which coding agent AI Factory runs a task on when the speech names
+    /// Which installed agent runs a task when the speaker names
     /// none: `"auto"` (Claude Code, else Codex), `"claude"` or `"codex"`.
     /// Anything else is treated as `"auto"`. An agent named in the speech
     /// still wins when it is installed. Default `"auto"`.
     #[serde(default = "default_task_agent")]
     pub task_agent: String,
-    /// Say out loud, with the system's on-device voice, when an AI Factory
+    /// Preselect one review for newly composed tasks. The user can change it
+    /// on the review card before starting a task.
+    #[serde(default)]
+    pub task_review_by_default: bool,
+    /// Preselect waiting for the reset at the account's usage limit for newly
+    /// composed tasks. The task card remembers its last choice here.
+    #[serde(default)]
+    pub task_keep_going: bool,
+    /// Say out loud, with the system's on-device voice, when a coding
     /// task finishes, needs an answer or fails. Default on. Applies without a
     /// restart.
     #[serde(default = "default_true")]
@@ -287,13 +313,13 @@ pub struct EasyTask {
     pub task: String,
     #[serde(default)]
     pub project: Option<String>,
-    /// `"read"`, `"edit"` or `"edit_pr"`.
+    /// The preset can limit the task to reading or let it edit files.
     pub autonomy: String,
 }
 
 /// Serde default for [`Settings::task_autonomy_cap`].
 fn default_task_autonomy_cap() -> String {
-    "edit".to_string()
+    "read".to_string()
 }
 
 /// Serde default for [`Settings::task_agent`].
@@ -355,12 +381,13 @@ impl Default for Settings {
             polish_mode: "rule_based".to_string(),
             stt_language: "en".to_string(),
             translate_to_english: false,
+            previous_canary_language: None,
             history_enabled: true,
             history_encrypted: true,
             insert_mode: "paste".to_string(),
             factory_target: false,
             terminal_mode: true,
-            factory_tasks: false,
+            factory_destination: FactoryDestination::Tasks,
             task_autonomy_cap: default_task_autonomy_cap(),
             easy_start_tasks: default_easy_start_tasks(),
             agents_can_ask: false,
@@ -368,9 +395,10 @@ impl Default for Settings {
             live_preview: true,
             recognition_hints: true,
             factory_modifier: default_factory_modifier(),
-            factory_transcribe_history: false,
             mic_idle_release: true,
             task_agent: default_task_agent(),
+            task_review_by_default: false,
+            task_keep_going: false,
             task_voice_alerts: true,
             voice_commands: false,
             languages: Vec::new(),
@@ -403,7 +431,8 @@ pub const ACCEPTED_HOTKEYS: [&str; 6] = [
 /// Must stay in step with `keebye_core::gesture::Modifier::parse`, the
 /// `FactoryModifier` union in `src/settings-types.ts` and the picker in
 /// `settings.html`.
-pub const ACCEPTED_FACTORY_MODIFIERS: [&str; 3] = ["Option", "Control", "Shift"];
+pub const ACCEPTED_FACTORY_MODIFIERS: [&str; 5] =
+    ["Option", "Control", "Shift", "RightOption", "RightShift"];
 
 impl Settings {
     /// The modifier that selects Send to Factory, or `None` while it is off
@@ -413,6 +442,63 @@ impl Settings {
             return None;
         }
         keebye_core::gesture::Modifier::parse(&self.factory_modifier)
+    }
+
+    /// Legacy profiles sometimes left the translate flag armed for English
+    /// or for a different engine. Never carry that into a later language switch.
+    fn normalize_stored_speech(&mut self) {
+        if let Some(source) = crate::stt::canary::source_language(&self.stt_language) {
+            self.stt_language = source.to_string();
+        }
+        if !SttEngineKind::parse(&self.stt_engine).is_canary() || self.stt_language == "en" {
+            self.translate_to_english = false;
+        }
+    }
+
+    /// Apply a source/engine change and its output language in a single save.
+    /// A malformed legacy source never prevents an unrelated preference edit.
+    pub(crate) fn prepare_speech_change(&mut self, old: &Self) -> Result<(), String> {
+        // The native save path owns this shortcut. Older windows may omit it.
+        self.previous_canary_language
+            .clone_from(&old.previous_canary_language);
+        if self.stt_engine == old.stt_engine
+            && self.stt_language == old.stt_language
+            && self.translate_to_english == old.translate_to_english
+        {
+            return Ok(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        if self.stt_engine == "native" && self.stt_engine != old.stt_engine {
+            return Err("Choose Parakeet or Canary on Windows.".into());
+        }
+        let enabling = self.translate_to_english && !old.translate_to_english;
+        // Turning translation off asks nothing about the spoken language.
+        let disabling = old.translate_to_english
+            && !self.translate_to_english
+            && self.stt_engine == old.stt_engine
+            && self.stt_language == old.stt_language;
+        self.normalize_stored_speech();
+        if enabling && !self.translate_to_english {
+            return Err(
+                "Select Canary and a non-English source language before translating.".into(),
+            );
+        }
+        if SttEngineKind::parse(&self.stt_engine).is_canary() {
+            if !disabling && crate::stt::canary::source_language(&self.stt_language).is_none() {
+                return Err("Choose a supported spoken language for Canary.".into());
+            }
+            if SttEngineKind::parse(&old.stt_engine).is_canary() {
+                if let Some(source) = crate::stt::canary::source_language(&old.stt_language)
+                    .filter(|&source| source != self.stt_language)
+                {
+                    self.previous_canary_language = Some(PreviousLanguage {
+                        source: source.into(),
+                        translate: old.translate_to_english && source != "en",
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn validate_hotkey(&self) -> Result<(), String> {
@@ -456,7 +542,17 @@ fn settings_path() -> Option<PathBuf> {
 /// bundle is meaningless (you never dictate *into* Keebye) and is almost always
 /// the accidental result of the settings window being frontmost when "add
 /// current app" was clicked — so it is stripped on load.
-pub(crate) const OWN_BUNDLE_ID: &str = "com.keebye.app";
+pub(crate) const OWN_BUNDLE_ID: &str = APP_DIR;
+/// Whether `id` names Keebye itself. macOS reports the app in front by its
+/// bundle id, Windows by the file name of its program.
+pub(crate) fn is_own_app(id: &str) -> bool {
+    id == OWN_BUNDLE_ID
+        || std::env::current_exe().is_ok_and(|exe| {
+            exe.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(id))
+        })
+}
+
 /// Superseded bundle ids (product renames). Any per-app override left keyed on
 /// one of these is stale and is stripped on load — e.g. `com.hushsay.app` from
 /// before the HushSay → Keebye rename.
@@ -466,7 +562,9 @@ const LEGACY_BUNDLE_IDS: &[&str] = &["com.hushsay.app"];
 /// id. These can never fire usefully at dictation time (the frontmost app is the
 /// paste target, never Keebye), so dropping them only cleans up dead entries.
 fn strip_self_overrides(settings: &mut Settings) {
-    settings.per_app_enhancement.remove(OWN_BUNDLE_ID);
+    settings.per_app_enhancement.remove(RELEASE_ID);
+    settings.per_app_enhancement.remove(PREVIEW_ID);
+    settings.per_app_enhancement.retain(|id, _| !is_own_app(id));
     for legacy in LEGACY_BUNDLE_IDS {
         settings.per_app_enhancement.remove(*legacy);
     }
@@ -499,18 +597,38 @@ fn migrate_legacy_engine(value: &mut serde_json::Value) {
     );
 }
 
+/// Known fields that a save can leave out, unlike those of a newer version.
+const OMITTED_KEYS: [&str; 2] = ["previous_canary_language", LEGACY_PRECISION_KEY];
+
 /// Parse settings JSON, falling back to [`Settings::default`] on any error.
+fn parse_or_default(bytes: &[u8]) -> Settings {
+    parse(bytes).unwrap_or_default()
+}
+
+/// Parse settings JSON; `None` when this version cannot read it.
 ///
 /// Runs [`migrate_legacy_engine`] between the JSON parse and the struct
 /// deserialize so an older file's `stt_precision` upgrades to `stt_engine`
 /// without resetting the rest of the user's settings.
-fn parse_or_default(bytes: &[u8]) -> Settings {
-    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-        return Settings::default();
-    };
+fn parse(bytes: &[u8]) -> Option<Settings> {
+    let mut value = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
     migrate_legacy_engine(&mut value);
     // A malformed added field must not reset a user's unrelated preferences.
     if let Some(object) = value.as_object_mut() {
+        if object.get("previous_canary_language").is_some_and(|value| {
+            serde_json::from_value::<PreviousLanguage>(value.clone()).map_or(true, |v| {
+                crate::stt::canary::source_language(&v.source)
+                    .is_none_or(|code| code != v.source || (code == "en" && v.translate))
+            })
+        }) {
+            object.remove("previous_canary_language");
+        }
+        if object.get("factory_destination").is_some_and(|value| {
+            serde_json::from_value::<FactoryDestination>(value.clone()).is_err()
+        }) {
+            object.remove("factory_destination");
+            object.insert("factory_target".into(), serde_json::Value::Bool(false));
+        }
         let invalid = object.get("custom_hotkey").is_some_and(|v| {
             !v.is_null()
                 && serde_json::from_value::<CustomHotkey>(v.clone())
@@ -530,38 +648,225 @@ fn parse_or_default(bytes: &[u8]) -> Settings {
             );
         }
     }
-    let mut settings: Settings = serde_json::from_value(value).unwrap_or_default();
+    let mut settings: Settings = serde_json::from_value(value).ok()?;
     strip_self_overrides(&mut settings);
-    settings
+    settings.normalize_stored_speech();
+    // Old profiles could offer publishing. Only local editing survives the
+    // migration. Unknown levels never grant permission to modify a file.
+    for value in std::iter::once(&mut settings.task_autonomy_cap).chain(
+        settings
+            .easy_start_tasks
+            .iter_mut()
+            .map(|task| &mut task.autonomy),
+    ) {
+        match value.as_str() {
+            "read" | "edit" => {}
+            "edit_pr" => *value = "edit".into(),
+            _ => *value = "read".into(),
+        }
+    }
+    if !matches!(settings.task_agent.as_str(), "auto" | "claude" | "codex") {
+        // Do not redirect a saved choice to another provider without review.
+        settings.task_agent = default_task_agent();
+        if settings.factory_destination == FactoryDestination::Tasks {
+            settings.factory_target = false;
+        }
+    }
+    Some(settings)
 }
 
 /// Load settings from disk. A missing or corrupt file yields
 /// [`Settings::default`]; this function never panics and never errors.
 pub fn load() -> Settings {
-    let Some(path) = settings_path() else {
-        return Settings::default();
-    };
-    match std::fs::read(&path) {
+    settings_path().map_or_else(Settings::default, |path| load_from(&path))
+}
+
+fn load_from(path: &Path) -> Settings {
+    match std::fs::read(path) {
         Ok(bytes) => parse_or_default(&bytes),
         Err(_) => Settings::default(),
     }
 }
 
+/// [`load`] for the start of the app: a file that cannot be read is set aside,
+/// and the second value tells the user.
+pub fn load_at_start() -> (Settings, Option<String>) {
+    settings_path().map_or_else(Default::default, |path| load_at_start_from(&path))
+}
+
+/// Settings files that were missing or out of reach at the start. The settings
+/// in use do not come from them, so the first save keeps what it finds there.
+static NOT_LOADED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn load_at_start_from(path: &Path) -> (Settings, Option<String>) {
+    let not_loaded = || {
+        let mut files = NOT_LOADED.lock().unwrap_or_else(|e| e.into_inner());
+        files.insert(path.to_path_buf());
+    };
+    match patiently(Duration::from_secs(1), || std::fs::read(path)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            not_loaded();
+            return Default::default();
+        }
+        Err(e) => eprintln!("keebye: could not read the settings file: {e}"),
+        Ok(bytes) => {
+            if let Some(settings) = parse(&bytes) {
+                return (settings, None);
+            }
+        }
+    }
+    let kept = match set_aside(path) {
+        Ok(kept) => format!(
+            " Nothing was deleted: the old file is now {}.",
+            kept.display()
+        ),
+        Err(e) => {
+            eprintln!("keebye: could not set the unreadable settings file aside: {e}");
+            not_loaded();
+            String::new()
+        }
+    };
+    let problem = format!(
+        "Keebye could not read your settings, so it is starting with new ones.{kept} \
+         Please go through setup again. Dictations are saved in History again; you can \
+         turn that off in Settings."
+    );
+    (Settings::default(), Some(problem))
+}
+
+/// Repeat `step` for up to `limit` while another program, such as a virus
+/// scanner, holds the file.
+fn patiently<T>(
+    limit: Duration,
+    mut step: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let start = Instant::now();
+    loop {
+        match step() {
+            Err(e) if e.kind() != ErrorKind::NotFound && start.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    patiently(Duration::from_millis(200), || std::fs::rename(from, to))
+}
+
+/// Rename a settings file that was not loaded and return its new path. Never
+/// replaces a copy kept earlier.
+fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let mut kept = path.with_extension("json.damaged");
+    let mut copy = 2;
+    while kept.exists() {
+        kept = path.with_extension(format!("json.damaged-{copy}"));
+        copy += 1;
+    }
+    rename(path, &kept)?;
+    Ok(kept)
+}
+
 /// Persist settings to disk, creating the parent directory if needed.
 pub fn save(settings: &Settings) -> anyhow::Result<()> {
-    let path = settings_path().context("resolve platform config directory")?;
+    save_to(
+        &settings_path().context("resolve platform config directory")?,
+        settings,
+    )
+}
+
+/// Save in one step: after a crash the file holds all of the old settings or
+/// all of the new ones. A file that cannot be read is never replaced.
+fn save_to(path: &Path, settings: &Settings) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create settings directory {}", parent.display()))?;
     }
-    let json = serde_json::to_vec_pretty(settings).context("serialize settings")?;
-    std::fs::write(&path, json).with_context(|| format!("write settings to {}", path.display()))?;
+    let stored = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("read settings in {}", path.display())),
+    };
+    let mut not_loaded = NOT_LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    let keep = stored
+        .as_ref()
+        .is_some_and(|bytes| not_loaded.contains(path) || parse(bytes).is_none());
+    let mut json = serde_json::to_value(settings).context("serialize settings")?;
+    // Keep what a newer version added, for when it is installed again.
+    let stored = stored.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    if let (Some(new), Some(serde_json::Value::Object(stored))) = (json.as_object_mut(), stored) {
+        for (key, value) in stored {
+            if !OMITTED_KEYS.contains(&key.as_str()) {
+                new.entry(key).or_insert(value);
+            }
+        }
+    }
+    let json = serde_json::to_vec_pretty(&json).context("serialize settings")?;
+
+    // Through a link, as writing in place did.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tmp = target.with_extension("json.tmp");
+    let replace = || {
+        let mut file = std::fs::File::create(&tmp)?;
+        if let Ok(old) = std::fs::metadata(&target) {
+            let _ = file.set_permissions(old.permissions());
+        }
+        file.write_all(&json)?;
+        file.sync_all()?;
+        drop(file);
+        if keep {
+            set_aside(&target)?;
+        }
+        rename(&tmp, &target)
+    };
+    replace()
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+        .with_context(|| format!("write settings to {}", path.display()))?;
+    not_loaded.remove(path);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_profile_uses_a_separate_data_directory_and_keychain() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.preview.conf.json")).unwrap();
+        assert_eq!(config["identifier"], PREVIEW_ID);
+        assert_ne!(RELEASE_ID, PREVIEW_ID);
+        let id = if cfg!(feature = "preview-profile") {
+            PREVIEW_ID
+        } else {
+            RELEASE_ID
+        };
+        assert_eq!(OWN_BUNDLE_ID, id);
+        assert_eq!(data_dir_name(), profiled_from_env(id));
+        assert_eq!(keychain_service(), profiled_from_env(id));
+        assert_eq!(profiled(id, Some("dev"), false), id);
+        let default_path =
+            crate::ask::discovery_path_from(None, Some(std::path::PathBuf::from("base"))).unwrap();
+        assert_eq!(
+            default_path,
+            std::path::Path::new("base")
+                .join(data_dir_name())
+                .join("integrations")
+                .join("ask.json")
+        );
+        let status = crate::updater::UpdateDto::default().status;
+        assert_eq!(
+            status,
+            if cfg!(feature = "preview-profile") {
+                "preview"
+            } else {
+                "idle"
+            }
+        );
+    }
 
     #[test]
     fn a_dev_profile_separates_data_only_in_a_debug_build() {
@@ -575,8 +880,30 @@ mod tests {
             "com.keebye.app"
         );
         for bad in ["", "../x", "a b", "a/b", &"x".repeat(33)] {
-            assert_eq!(profiled("com.keebye.app", Some(bad), true), "com.keebye.app");
+            assert_eq!(
+                profiled("com.keebye.app", Some(bad), true),
+                "com.keebye.app"
+            );
         }
+    }
+
+    #[test]
+    fn keebye_recognizes_itself_by_bundle_id_and_by_program_name() {
+        let program = std::env::current_exe().unwrap();
+        let program = program.file_name().unwrap().to_str().unwrap();
+        for own in [OWN_BUNDLE_ID, program, &program.to_uppercase()] {
+            assert!(is_own_app(own), "{own}");
+        }
+        for other in ["com.apple.TextEdit", "notepad.exe", ""] {
+            assert!(!is_own_app(other), "{other}");
+        }
+        // An override that an earlier build saved for Keebye itself.
+        let mut settings = Settings::default();
+        for id in [program, "notepad.exe"] {
+            settings.per_app_enhancement.insert(id.into(), false);
+        }
+        strip_self_overrides(&mut settings);
+        assert!(settings.per_app_enhancement.keys().eq(["notepad.exe"]));
     }
 
     fn custom_example() -> CustomHotkey {
@@ -612,6 +939,31 @@ mod tests {
         b.hotkey = "Custom".into();
         assert!(b.validate_hotkey().is_err());
     }
+    #[test]
+    fn migrate_old_task_permissions_without_replacing_saved_words() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.task_autonomy_cap, "read");
+        settings.dictionary = vec![("keep eye".to_string(), "Keebye".to_string())];
+        settings.task_autonomy_cap = "edit_pr".into();
+        settings.easy_start_tasks[0].autonomy = "edit_pr".into();
+        settings.easy_start_tasks[1].autonomy = "something new".into();
+        let load = |s: &Settings| parse_or_default(&serde_json::to_vec(s).unwrap());
+        let next = load(&settings);
+        assert_eq!(next.task_autonomy_cap, "edit");
+        assert_eq!(next.easy_start_tasks[0].autonomy, "edit");
+        assert_eq!(next.easy_start_tasks[1].autonomy, "read");
+        assert_eq!(next.dictionary, settings.dictionary);
+        assert_eq!(next, load(&next));
+        settings.task_autonomy_cap = "unknown".into();
+        settings.task_agent = "unavailable".into();
+        settings.factory_target = true;
+        settings.factory_destination = FactoryDestination::Tasks;
+        let next = load(&settings);
+        assert_eq!(next.task_autonomy_cap, "read");
+        assert_eq!(next.task_agent, "auto");
+        assert!(!next.factory_target);
+    }
+
     #[test]
     fn custom_hotkey_roundtrips_and_presets_preserve_saved_chord() {
         let mut settings = with_hotkey("Custom");
@@ -658,15 +1010,105 @@ mod tests {
     }
 
     #[test]
+    fn stored_speech_cannot_rearm_an_old_translation_after_a_switch() {
+        for (engine, source, expected, enabled) in [
+            ("canary", "rO_RO", "ro", true),
+            ("canary", "en-GB", "en", false),
+            ("canary_202612", "ro-RO", "ro", true),
+            ("canary_202612", "en-US", "en", false),
+            ("canary_202612_extra", "ro", "ro", false),
+            ("parakeet_int8", "ro-RO", "ro", false),
+        ] {
+            let profile = Settings {
+                stt_engine: engine.into(),
+                stt_language: source.into(),
+                translate_to_english: true,
+                ..Settings::default()
+            };
+            let restored = parse_or_default(&serde_json::to_vec(&profile).unwrap());
+            assert_eq!(restored.stt_engine, engine);
+            assert_eq!(restored.stt_language, expected);
+            assert_eq!(restored.translate_to_english, enabled);
+        }
+    }
+
+    #[test]
+    fn speech_changes_are_atomic_across_source_engine_and_output() {
+        let active = Settings {
+            stt_engine: "canary".into(),
+            stt_language: "ro".into(),
+            translate_to_english: true,
+            ..Settings::default()
+        };
+        let mut december = active.clone();
+        december.stt_engine = "canary_202612".into();
+        december.prepare_speech_change(&active).unwrap();
+        assert!(december.translate_to_english);
+        assert_eq!(december.stt_language, "ro");
+        let mut bad = december.clone();
+        bad.stt_language = "ro--RO".into();
+        assert!(bad.prepare_speech_change(&december).is_err());
+        let mut next = active.clone();
+        next.stt_language = "FR-ca".into();
+        next.prepare_speech_change(&active).unwrap();
+        assert_eq!(next.stt_language, "fr");
+        assert!(next.translate_to_english);
+        next.stt_language = "en-GB".into();
+        next.prepare_speech_change(&active).unwrap();
+        assert!(!next.translate_to_english);
+        let mut bad = next.clone();
+        bad.translate_to_english = true;
+        assert!(bad.prepare_speech_change(&next).is_err());
+        let mut leaves = active.clone();
+        leaves.stt_engine = "parakeet_int8".into();
+        leaves.prepare_speech_change(&active).unwrap();
+        assert!(!leaves.translate_to_english);
+        assert_eq!(leaves.stt_language, "ro");
+        let mut bad = active.clone();
+        bad.stt_language = "ro--RO".into();
+        assert!(bad.prepare_speech_change(&active).is_err());
+        let mut unrelated = bad.clone();
+        unrelated.history_enabled = !bad.history_enabled;
+        assert!(unrelated.prepare_speech_change(&bad).is_ok());
+    }
+
+    #[test]
+    fn legacy_factory_and_unknown_routes_never_enable_cross_app_paste() {
+        let mut v = serde_json::to_value(Settings::default()).unwrap();
+        v["factory_target"] = serde_json::json!(true);
+        v["factory_tasks"] = serde_json::json!(false);
+        v["history_enabled"] = serde_json::json!(false);
+        v.as_object_mut().unwrap().remove("factory_destination");
+        let s = parse_or_default(&serde_json::to_vec(&v).unwrap());
+        assert_eq!(s.factory_destination, FactoryDestination::Tasks);
+        assert!(s.factory_target && !s.history_enabled);
+        assert_eq!(
+            serde_json::to_value(s).unwrap()["factory_destination"],
+            "tasks"
+        );
+        for dest in ["chatgpt", "claude", "tasks", "unrecognized"] {
+            v["factory_destination"] = serde_json::json!(dest);
+            let restored = parse_or_default(&serde_json::to_vec(&v).unwrap());
+            assert!(!restored.history_enabled);
+            if dest == "unrecognized" {
+                assert!(!restored.factory_target);
+                assert_eq!(restored.factory_destination, FactoryDestination::Tasks);
+            } else {
+                assert!(restored.factory_target);
+                assert_eq!(
+                    serde_json::to_value(restored).unwrap()["factory_destination"],
+                    dest
+                );
+            }
+        }
+    }
+
+    #[test]
     fn older_settings_file_without_factory_fields_keeps_everything_else() {
         let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
         let s = parse_or_default(base.as_bytes());
         assert!(!s.factory_target, "Send to Factory is off by default");
         assert_eq!(s.factory_modifier, "Option");
-        assert!(
-            !s.factory_transcribe_history,
-            "phone transcripts stay out of history by default"
-        );
         assert_eq!(s.hotkey, "Fn", "the rest of the file survives");
         assert!(s.onboarding_done);
     }
@@ -685,11 +1127,26 @@ mod tests {
         let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
         let s = parse_or_default(base.as_bytes());
         assert!(s.task_voice_alerts);
+        assert!(!s.task_review_by_default);
+        assert!(!s.task_keep_going);
         assert!(!s.voice_commands, "voice commands are opt-in");
         let d = Settings::default();
         assert!(d.task_voice_alerts);
         assert!(!d.voice_commands);
         assert_eq!(s.hotkey, "Fn");
+    }
+
+    #[test]
+    fn preselecting_a_review_or_keep_going_does_not_change_permissions_or_enable_tasks() {
+        let saved = Settings {
+            task_review_by_default: true,
+            task_keep_going: true,
+            ..Default::default()
+        };
+        let reloaded = parse_or_default(&serde_json::to_vec(&saved).unwrap());
+        assert!(reloaded.task_review_by_default && reloaded.task_keep_going);
+        assert_eq!(reloaded.task_autonomy_cap, "read");
+        assert!(!reloaded.factory_target);
     }
 
     #[test]
@@ -741,6 +1198,263 @@ mod tests {
         }
     }
 
+    /// An empty folder of its own, with the path of a settings file in it.
+    fn settings_file(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("keebye-settings-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(SETTINGS_FILE)
+    }
+
+    /// The names of the files next to the settings file, and its own.
+    fn files_beside(path: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn with_a_dictionary(from: &str) -> Settings {
+        Settings {
+            dictionary: vec![(from.into(), "Keebye".into())],
+            onboarding_done: true,
+            ..Settings::default()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_previous_settings_stay_whole_while_new_ones_are_written() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+        let path = settings_file("atomic");
+        let first = with_a_dictionary("first");
+        save_to(&path, &first).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Whoever has the old file open, or loses power now, still has all of it.
+        let mut previous = std::fs::File::open(&path).unwrap();
+        let second = with_a_dictionary("second");
+        save_to(&path, &second).unwrap();
+        let mut bytes = Vec::new();
+        previous.read_to_end(&mut bytes).unwrap();
+        assert_eq!(parse_or_default(&bytes), first);
+
+        assert_eq!(load_from(&path), second);
+        assert_eq!(files_beside(&path), ["settings.json"]);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // A save that cannot finish, or cannot read what it would replace,
+        // changes nothing and says so.
+        for (locked, normal) in [(path.parent().unwrap(), 0o700), (path.as_path(), 0o600)] {
+            let mode = std::fs::Permissions::from_mode;
+            std::fs::set_permissions(locked, mode(normal & 0o100)).unwrap();
+            let failed = save_to(&path, &first);
+            std::fs::set_permissions(locked, mode(normal)).unwrap();
+            assert!(failed.is_err(), "{}", locked.display());
+            assert_eq!(files_beside(&path), ["settings.json"]);
+            assert_eq!(load_from(&path), second);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_follows_a_link_to_the_settings_file() {
+        let path = settings_file("link");
+        let elsewhere = path.with_file_name("synced.json");
+        save_to(&elsewhere, &with_a_dictionary("first")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        let second = with_a_dictionary("second");
+        save_to(&path, &second).unwrap();
+        assert!(path.is_symlink());
+        assert_eq!(load_from(&elsewhere), second);
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_kept_and_reported() {
+        let path = settings_file("damaged");
+        // Nothing to report on a first launch or with a healthy file.
+        assert_eq!(load_at_start_from(&path), (Settings::default(), None));
+        let healthy = with_a_dictionary("healthy");
+        save_to(&path, &healthy).unwrap();
+        assert_eq!(load_at_start_from(&path), (healthy, None));
+
+        // Half written, zeroed and emptied by a power cut, or of another shape.
+        let whole = std::fs::read(&path).unwrap();
+        let damaged: [&[u8]; 4] = [
+            &whole[..whole.len() / 2],
+            &[0; 64],
+            b"",
+            br#"{"hotkey":{"newer":"shape"}}"#,
+        ];
+        for (index, bytes) in damaged.iter().enumerate() {
+            std::fs::write(&path, bytes).unwrap();
+            let (settings, problem) = load_at_start_from(&path);
+            assert_eq!(settings, Settings::default());
+            let kept = path.with_file_name(match index {
+                0 => "settings.json.damaged".to_string(),
+                n => format!("settings.json.damaged-{}", n + 1),
+            });
+            let problem = problem.expect("the user must be told");
+            assert!(problem.contains(&kept.display().to_string()), "{problem}");
+            // Whoever had turned it off has to turn it off again.
+            assert!(problem.contains("saved in History"), "{problem}");
+            save_to(&path, &settings).unwrap();
+            assert_eq!(load_at_start_from(&path), (settings, None));
+        }
+        // Every copy is still there, byte for byte.
+        for (name, bytes) in files_beside(&path)[1..].iter().zip(damaged) {
+            assert_eq!(std::fs::read(path.with_file_name(name)).unwrap(), bytes);
+        }
+        assert_eq!(files_beside(&path).len(), 5);
+
+        // The same when the file may not even be opened.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let (settings, problem) = load_at_start_from(&path);
+            assert_eq!(settings, Settings::default());
+            assert!(problem.unwrap().contains("settings.json.damaged-5"));
+            assert_eq!(files_beside(&path).len(), 5);
+        }
+    }
+
+    #[test]
+    fn a_file_another_program_holds_is_tried_again_for_a_while() {
+        let step = |held: u32, error: ErrorKind| {
+            let mut tries = 0;
+            patiently(Duration::from_millis(100), || {
+                tries += 1;
+                match tries > held {
+                    true => Ok(tries),
+                    false => Err(error.into()),
+                }
+            })
+        };
+        assert_eq!(step(2, ErrorKind::PermissionDenied).unwrap(), 3);
+        // But not for ever, and not when there is no file.
+        assert!(step(u32::MAX, ErrorKind::PermissionDenied).is_err());
+        assert!(step(1, ErrorKind::NotFound).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_is_held_for_a_moment_at_start_is_read_after_all() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = settings_file("held");
+        let healthy = with_a_dictionary("healthy");
+        save_to(&path, &healthy).unwrap();
+        let access =
+            |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        access(0o000);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                access(0o600);
+            });
+            assert_eq!(load_at_start_from(&path), (healthy, None));
+        });
+        assert_eq!(files_beside(&path), [SETTINGS_FILE]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_was_out_of_reach_at_start_survives_the_next_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = settings_file("out_of_reach");
+        save_to(&path, &with_a_dictionary("healthy")).unwrap();
+        let healthy = std::fs::read(&path).unwrap();
+        let access = |file, folder| {
+            let set = |path, mode| {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            set(path.parent().unwrap(), 0o700);
+            set(&path, file);
+            set(path.parent().unwrap(), folder);
+        };
+        // It can neither be read nor renamed.
+        access(0o000, 0o500);
+        let (settings, problem) = load_at_start_from(&path);
+        assert_eq!(settings, Settings::default());
+        assert!(!problem.unwrap().contains("Nothing was deleted"));
+
+        // By the time setup is done, whatever held it has let go.
+        access(0o600, 0o700);
+        for settings in [settings, with_a_dictionary("new")] {
+            save_to(&path, &settings).unwrap();
+            assert_eq!(load_from(&path), settings);
+            // The first save keeps the old file, and only the first.
+            let kept = "settings.json.damaged";
+            assert_eq!(files_beside(&path), [SETTINGS_FILE, kept]);
+            assert_eq!(std::fs::read(path.with_file_name(kept)).unwrap(), healthy);
+        }
+    }
+
+    #[test]
+    fn a_settings_file_that_appears_after_the_start_survives_the_next_save() {
+        // It can be a link to a disk that is connected later.
+        let path = settings_file("appears");
+        save_to(&path, &with_a_dictionary("healthy")).unwrap();
+        let healthy = std::fs::read(&path).unwrap();
+        let away = path.with_file_name("away");
+        std::fs::rename(&path, &away).unwrap();
+        assert_eq!(load_at_start_from(&path), (Settings::default(), None));
+        std::fs::rename(&away, &path).unwrap();
+        let kept = "settings.json.damaged";
+        for settings in [Settings::default(), with_a_dictionary("new")] {
+            save_to(&path, &settings).unwrap();
+            assert_eq!(load_from(&path), settings);
+            assert_eq!(files_beside(&path), [SETTINGS_FILE, kept]);
+            assert_eq!(std::fs::read(path.with_file_name(kept)).unwrap(), healthy);
+        }
+    }
+
+    #[test]
+    fn a_save_never_replaces_a_file_it_cannot_read() {
+        let path = settings_file("damaged_later");
+        std::fs::write(&path, "{ half").unwrap();
+        save_to(&path, &Settings::default()).unwrap();
+        let kept = path.with_file_name("settings.json.damaged");
+        assert_eq!(std::fs::read(kept).unwrap(), b"{ half");
+    }
+
+    #[test]
+    fn saving_keeps_what_a_newer_version_added() {
+        let path = settings_file("newer");
+        let mut file = serde_json::to_value(Settings {
+            previous_canary_language: Some(PreviousLanguage {
+                source: "fr".into(),
+                translate: false,
+            }),
+            ..with_a_dictionary("first")
+        })
+        .unwrap();
+        file["from_a_newer_version"] = serde_json::json!({ "level": 3 });
+        file[LEGACY_PRECISION_KEY] = "int8".into();
+        std::fs::write(&path, file.to_string()).unwrap();
+
+        let mut settings = load_from(&path);
+        settings.previous_canary_language = None;
+        settings.live_preview = false;
+        save_to(&path, &settings).unwrap();
+
+        assert_eq!(load_from(&path), settings);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["from_a_newer_version"],
+            serde_json::json!({ "level": 3 })
+        );
+        // Fields this version knows are not mistaken for newer ones.
+        assert!(saved.get("previous_canary_language").is_none());
+        assert!(saved.get(LEGACY_PRECISION_KEY).is_none());
+    }
+
     #[test]
     fn malformed_json_falls_back_to_default() {
         assert_eq!(parse_or_default(b"{ not valid json "), Settings::default());
@@ -775,6 +1489,59 @@ mod tests {
         let s = parse_or_default(format!("{{{base}}}").as_bytes());
         assert_eq!(s.stt_engine, "parakeet_int8");
         assert!(s.onboarding_done);
+    }
+
+    #[test]
+    fn previous_language_survives_restart_but_never_turns_translation_on_implicitly() {
+        let start = Settings {
+            stt_engine: "canary".into(),
+            stt_language: "ro-RO".into(),
+            translate_to_english: true,
+            ..Settings::default()
+        };
+        let mut english = start.clone();
+        english.stt_language = "en-GB".into();
+        english.prepare_speech_change(&start).unwrap();
+        let data = serde_json::to_vec(&english).unwrap();
+        let restored = parse_or_default(&data);
+        assert_eq!(restored, english);
+        let last = restored.previous_canary_language.as_ref().unwrap();
+        assert_eq!(last.source, "ro");
+        assert!(last.translate);
+        assert!(!restored.translate_to_english);
+        let mut next = restored.clone();
+        next.stt_language = "ro".into();
+        next.prepare_speech_change(&restored).unwrap();
+        assert!(!next.translate_to_english);
+        assert_eq!(next.previous_canary_language.as_ref().unwrap().source, "en");
+        let mut toggle = next.clone();
+        toggle.translate_to_english = true;
+        toggle.previous_canary_language = None;
+        toggle.prepare_speech_change(&next).unwrap();
+        assert_eq!(
+            toggle.previous_canary_language,
+            next.previous_canary_language
+        );
+    }
+
+    #[test]
+    fn invalid_previous_language_does_not_reset_other_preferences() {
+        for invalid in [
+            serde_json::json!(42),
+            serde_json::json!({"source":"en","translate":true}),
+            serde_json::json!({"source":"invalid","translate":false}),
+        ] {
+            let profile = Settings {
+                history_enabled: false,
+                ..Settings::default()
+            };
+            let mut raw = serde_json::to_value(&profile).unwrap();
+            raw["previous_canary_language"] = invalid;
+            assert_eq!(
+                parse_or_default(&serde_json::to_vec(&raw).unwrap()),
+                profile
+            );
+        }
     }
 
     #[test]

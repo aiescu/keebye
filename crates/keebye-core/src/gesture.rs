@@ -1,9 +1,8 @@
 //! Which gesture a hotkey press is.
 //!
-//! The push-to-talk key always records; what happens to the transcript is
-//! decided once, at key-down, from the modifiers held alongside it. Plain press
-//! dictates (paste into the focused app). Holding the configured Factory
-//! modifier sends the transcript to the owner's local Aiescu Factory instead.
+//! Decide the destination once, at push-to-talk key-down. Press the assistant
+//! modifier first to request a handoff. Pressing it during dictation cannot
+//! switch the destination of a recording.
 //!
 //! The platform tap only reports which modifiers were held (already excluding
 //! the hotkey's own key); the choice lives here so it is pure and testable.
@@ -15,7 +14,7 @@ pub enum Gesture {
     /// Paste into the focused app (the original behavior).
     #[default]
     Dictate,
-    /// Hand the text to the local Factory; nothing is pasted.
+    /// Hand the text to the configured assistant.
     SendToFactory,
 }
 
@@ -25,6 +24,8 @@ pub enum Modifier {
     Option,
     Control,
     Shift,
+    RightOption,
+    RightShift,
 }
 
 impl Modifier {
@@ -34,6 +35,8 @@ impl Modifier {
             "Option" => Some(Modifier::Option),
             "Control" => Some(Modifier::Control),
             "Shift" => Some(Modifier::Shift),
+            "RightOption" => Some(Modifier::RightOption),
+            "RightShift" => Some(Modifier::RightShift),
             _ => None,
         }
     }
@@ -45,6 +48,10 @@ pub struct Modifiers {
     pub option: bool,
     pub control: bool,
     pub shift: bool,
+    /// Native taps set these only when the physical right key is confirmed,
+    /// with no left sibling or unrelated Command, Win or Fn key held.
+    pub right_option: bool,
+    pub right_shift: bool,
 }
 
 impl Modifiers {
@@ -53,6 +60,10 @@ impl Modifiers {
             Modifier::Option => self.option,
             Modifier::Control => self.control,
             Modifier::Shift => self.shift,
+            Modifier::RightOption => {
+                self.option && self.right_option && !self.control && !self.shift
+            }
+            Modifier::RightShift => self.shift && self.right_shift && !self.control && !self.option,
         }
     }
 }
@@ -74,6 +85,8 @@ mod tests {
         option: true,
         control: false,
         shift: false,
+        right_option: false,
+        right_shift: false,
     };
 
     #[test]
@@ -105,6 +118,43 @@ mod tests {
     #[test]
     fn turned_off_ignores_the_modifier() {
         assert_eq!(select(OPTION, None), Gesture::Dictate);
+    }
+
+    #[test]
+    fn right_side_choices_require_the_exact_side_and_no_extra_keys() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let right_option = Modifiers {
+            right_option: true,
+            ..OPTION
+        };
+        let right_shift = Modifiers {
+            right_shift: true,
+            ..shift
+        };
+        for (setting, generic, opposite, exact) in [
+            ("RightOption", Modifier::Option, OPTION, right_option),
+            ("RightShift", Modifier::Shift, shift, right_shift),
+        ] {
+            let modifier = Modifier::parse(setting);
+            let extra_control = Modifiers {
+                control: true,
+                ..exact
+            };
+            let both = Modifiers {
+                option: true,
+                shift: true,
+                ..exact
+            };
+            assert_eq!(select(exact, modifier), Gesture::SendToFactory);
+            for wrong in [opposite, extra_control, both] {
+                assert_eq!(select(wrong, modifier), Gesture::Dictate);
+            }
+            assert_eq!(select(exact, None), Gesture::Dictate);
+            assert_eq!(select(exact, Some(generic)), Gesture::SendToFactory);
+        }
     }
 
     #[test]

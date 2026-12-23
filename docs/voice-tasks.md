@@ -1,175 +1,100 @@
-# Voice tasks: the contract between Keebye and the Factory
+# Give a task to the assistant you already use
 
-Send to Factory used to drop an idea and stop. With `factory_tasks` on, the
-Factory gesture becomes a task: Keebye asks the Factory to compose it, shows a
-card, starts it on confirmation, and follows its status.
+Factory is built into Keebye. Use your Keebye sign-in and the chat app or coding tool you already have. Your ordinary dictation key still types at the cursor. The Factory shortcut chooses a separate destination.
 
-This file is the contract. The Factory side implements the routes; Keebye
-implements the client and the card. Either side may be absent: a Factory
-without the tasks scope gets ideas as before.
+| Destination | When you finish speaking | What you decide |
+| --- | --- | --- |
+| ChatGPT or Claude | Keebye tries to paste a draft into the selected desktop app. These destinations work on Free. | Check the conversation and the text. Send it yourself. |
+| Coding task | Keebye opens a task for review. This destination requires Pro and a supported coding CLI on this computer. | Check the project, agent, task and file access. Choose **Start task** to run it. |
 
-## Discovery
+## Set up the shortcut
 
-`<factory state>/integrations/keebye.json` (0600) keeps its version-1 fields
-and may carry a `tasks` object:
+1. Open **Factory** in Keebye, choose a destination and turn Factory on. The shortcut is optional.
+2. Keep the keys shown or choose the right-side preset. The preset also sets your ordinary dictation key.
+3. Press the modifier first. Use the same **Hold** or **Tap** setting as ordinary dictation. The pill shows the destination before you finish.
 
-```json
-{
-  "version": 1,
-  "url": "http://127.0.0.1:8765/api/intake",
-  "token": "<intake token>",
-  "name": "Aiescu Factory",
-  "tasks": {
-    "base": "http://127.0.0.1:8765/api/keebye",
-    "token": "<tasks token>"
-  }
-}
-```
+**Hold to talk.** Hold both keys while you speak. Release the dictation key to finish.
 
-`tasks.base` must be exactly `http://127.0.0.1:<port>/api/keebye`. The tasks
-token is a separate secret from the intake token and from the operator token.
-It is accepted only by the routes below, and those routes accept nothing else.
+**Tap to start.** Hold the modifier, tap the dictation key, then let go of the modifier. Speak hands-free. Tap just the dictation key again to finish. The destination stays the same.
 
-## Rules for every route
+Press **Esc** during recording to cancel.
 
-- Loopback only; `Host` must be `127.0.0.1:<port>`.
-- A request carrying an `Origin` header is refused with 403: a web page must
-  never be able to reach these routes.
-- `Authorization: Bearer <tasks token>`; anything else is 401.
-- JSON in and out, UTF-8, bodies at most 64 KB. Unknown fields are refused
-  with 422.
-- Errors are `{"error": "<one sentence for the user>"}`.
+| Preset | Ordinary dictation | Factory |
+| --- | --- | --- |
+| Mac | Right Command | Hold Right Option, then press Right Command |
+| Windows | Right Ctrl | Hold Right Shift, then press Right Ctrl |
 
-## Routes
+A new Windows installation starts with Right Windows for ordinary dictation. The preset changes it to Right Ctrl. If a different voice app uses the same keys, choose another combination under **Settings**. Pressing a modifier midway through a recording cannot turn that recording into a task.
 
-`GET /api/keebye/projects` → `200 {"projects": [{"id": "...", "name": "..."}]}`
+## Draft a message
 
-`POST /api/keebye/compose`
+Open the desktop app and put the cursor in the message box of the conversation you intend to use. On Windows, use the Microsoft Store app. For example, hold the Factory keys and say “Turn my notes into a short update for the team.” Keebye checks the target before pasting. It never presses Enter for you.
 
-```json
-{"text": "fix the stuck pill in keebye", "spoken_at": "2026-11-23T10:00:00Z",
- "hints": {"project": "keebye", "cwd": "/Users/me/keebye"}}
-```
+If the app is closed, focus is ambiguous, or the clipboard cannot be replaced safely, look under **Factory → Unsent drafts**. Check the message box first, then retry. If the draft says Keebye cannot put back what you last copied, copy some plain text before you retry. If the text already appeared, discard the extra draft. You can also copy the text yourself. The explicit Copy action replaces your clipboard.
 
-`hints` and both its fields are optional. `text` is at most 4000 characters.
+Keebye keeps up to eight unsent drafts in memory for 15 minutes. Turning Factory off, signing out or quitting clears them. Dictation history, clipboard managers and the receiving app have separate retention settings.
 
-```json
-200 {"draft_id": "...",
-     "project": {"id": "...", "name": "keebye"},
-     "specialist": "builder",
-     "task": "Fix the pill staying on Listening after release",
-     "label": "keebye · builder",
-     "autonomy": "edit",
-     "question": null}
-```
+## Start a coding task
 
-`project` is null when the Factory could not choose one. `question` is a
-clarifying question, or null. `autonomy` is `read`, `edit` or `edit_pr`: the
-most this task would do. Nothing runs on compose.
+1. Sign in to your existing Claude Code or Codex CLI. Its provider, usage limits and charges still apply.
+2. Choose **Coding task**. **Automatic** prefers Claude Code when both are available. You can choose a specific agent or address one by name at the start of the task. If you ask for a missing agent, Keebye asks you to resolve that choice.
+3. Dictate a task or type it and select **Draft task**. For a first run, try “Review the changes to the sign-in form and tell me which cases need tests.” You have room for 4,000 characters.
+4. Check the project **path**. Choose **Browse…** to select a local Git checkout or linked worktree. A folder selected this way is available for this session. If the folder or its Git metadata is replaced, choose it again. If you use the Factory shortcut from a Keebye terminal, its folder is the suggested project when it is a Git checkout.
+5. Check the access level before you start. Keebye guesses it from your words and is sometimes wrong. “Can you fix the login test?” is **Edit files** and permits local changes. “Can you explain the login test?” is **Read only** and asks the agent to inspect the project. So does any other task that does not clearly ask for a change in English, or that rules changes out. Clear **Limit to reading** to allow local changes, or select it to narrow a proposed edit to a review. Some changes need a second confirmation. Keebye does not offer a permission to publish, push or create a pull request.
+6. Choose whether to add a review. For an editable task that can run local checks, you can also allow repairs. Select **Start task**. You can follow activity, respond to a question and stop a running task in **Tasks**. The task’s card keeps the agent’s whole final message, up to 64 KB, and a long one scrolls. Stopping cannot undo edits the agent already made.
 
-What the current Factory actually sends:
+If you translate a task into English, check the names, numbers and meaning before you start. Keebye keeps the whole translation and uses the agent you selected in Settings. It can suggest the focused terminal’s verified checkout. Otherwise, choose the project yourself. If the translated task names a different agent, correct the wording or make a new draft with that agent selected.
 
-- `specialist` may be null: the Factory could not pick a role. Such a draft
-  cannot be started (`start` answers 409 for it). Keebye passes the null on;
-  the card says the Factory could not pick who should do this, keeps Start
-  disabled and asks for the task to be reworded.
-- `autonomy` is `read` or `edit`. `edit_pr` is in the contract and Keebye
-  ranks it, but no Factory sends it yet.
-- A plan waiting for approval is a job in `needs_you` with a null
-  `question`. Plans are approved in the Factory itself, so `respond` answers
-  409 for it. The Tasks tab shows "Approve the plan in the Factory" for such
-  a job and offers no answer field; Cancel still works.
+**Easy start** saves a reusable request. Choose a project or leave it open for a suggestion. The resulting task still needs review. Another voice draft waits while you edit the current one.
 
-`POST /api/keebye/start` `{"draft_id": "...", "project_id": "...", "task": "..."}`
-→ `202 {"job_id": "...", "label": "..."}`. `project_id` and `task` are
-optional overrides of the draft. A draft can be started once; drafts expire
-after 15 minutes (410).
+### When your agent reaches its usage limit
 
-`GET /api/keebye/jobs?limit=20` → `200 {"jobs": [Job]}`, newest first, only
-jobs started through this scope.
+A task that ends at your account's usage limit says so, and when the limit resets if the agent gave a time. Its conversation is kept. **Continue now** goes on in the same project, with the same agent and access.
 
-`GET /api/keebye/jobs/<id>` → `200 Job`
+Select **Keep going at the usage limit** on the task to let Keebye wait for you. It is off at first and remembers your last choice. One minute after the reset, Keebye continues the same conversation. The task shows **Waiting** and the time, and you can choose **Continue now** or **Stop**. If the agent gave no time, Keebye tries again after 30 minutes and then every hour.
 
-```json
-{"id": "...", "label": "keebye · builder", "project": "keebye",
- "task": "Fix the pill staying on Listening after release",
- "state": "needs_you", "question": "Should it also cover custom hotkeys?",
- "summary": null, "updated_at": "2026-11-23T10:02:11Z"}
-```
+Keebye stops waiting and tells you why when:
 
-`state` is one of `queued`, `running`, `needs_you`, `done`, `failed`,
-`cancelled`. `question` is set only in `needs_you`; `summary` only in `done`
-or `failed`.
+- you reached a spending limit, which only a purchase or a new billing period lifts
+- one model's limit has no reset time, or the reset is more than 8 days away
+- the limit comes back 3 times in a row with nothing done in between, or 12 times when the agent gave no time
+- it has continued the task 20 times
 
-`POST /api/keebye/jobs/<id>/respond` `{"text": "..."}` → `200 Job`. Only valid
-in `needs_you` (409 otherwise).
+While such a task works, or waits for up to 12 hours, Keebye keeps the computer from going to sleep by itself. Before a longer wait, such as for a weekly limit, it may sleep. Closing the lid or choosing Sleep puts it to sleep at any time. The task goes on after you wake it. Turning Factory off, signing out or quitting Keebye ends the wait. **Quit Keebye** in the menu asks first.
 
-`POST /api/keebye/jobs/<id>/cancel` → `200 Job`. Idempotent.
+If the other agent is installed too, **Continue with Codex** or **Continue with Claude Code** drafts the task for it, with a note to look at the current state first. You review and start that draft. Starting it stops the task that waits.
 
-A job from another scope is 404 here, never 403: this scope cannot learn that
-other work exists.
+### Send a prompt several times, or run a task again
 
-## Keebye's side
+**Send this prompt** repeats the task up to 10 times in the same conversation, for example to find and fix one more problem each round. The task shows the round. A question, a failure or **Stop** ends the rounds early, and a review follows only the last round. Every round uses your provider's limits.
 
-- **Project hint.** Before composing, Keebye matches what was said against
-  `GET /projects` and the working folder of the focused terminal
-  (`keebye_core::tasks`). The order: a project named in the speech, the
-  terminal's folder name, the last project used. A match is a hint; the
-  Factory decides.
-- **Card.** The draft is shown on the dashboard's Start tab. Nothing starts
-  until the user confirms. A task whose `autonomy` is above
-  `task_autonomy_cap` needs a second confirmation.
-- **Status.** Keebye polls `GET /jobs` while any job is `queued`, `running` or
-  `needs_you`, every 3 s, and not at all otherwise.
-- **Privacy.** Audio never reaches the Factory; only text does. Neither token
-  nor task text is logged. The gesture is refused in a secure field.
+**Run again** on a finished, failed or stopped task puts the same text, project, agent and access on the card as a new draft.
 
-## Known limits
+A task that may edit files always needs a second confirmation before it keeps going or repeats. Waiting, repeating and continuing never give an agent more access than you confirmed.
 
-- **A stopped Factory's port can be taken.** The tasks token lives in the
-  discovery file, and Keebye sends it as a bearer token with every request to
-  the port that file names. While the Factory is stopped, that port is free.
-  Another process on this Mac that binds it receives the token from Keebye's
-  next request (the Factory gesture, the dashboard, or a status read), along
-  with whatever that request carried: for a compose, the spoken text. This
-  comes with keeping a token in a discovery file and is not something Keebye
-  can close from its side; the loopback check only says the request stays on
-  this Mac, not who answers it. What you can do: run `factory keebye off`
-  before stopping the Factory for any length of time, which removes the
-  tasks scope from the file, or turn Send to Factory off in Keebye, after
-  which Keebye sends nothing. The token is replaced the next time you run
-  `factory keebye on`.
-- **Responses are read up to 256 KB.** A larger one is refused with "Factory
-  sent more than Keebye will read". The job list keeps 20 jobs.
-- **Only the dashboard can use the commands below**, and all but
-  `tasks_status` only while Send to Factory and Voice tasks are both on. A
-  call from another Keebye window, or with tasks off, is rejected with a
-  sentence saying which.
+### What the extra review means
 
-## Tauri commands (Rust → dashboard)
+The agent receives your request and instructions to check its work and address failures within its permissions. An optional review resumes the same session with the same project, agent and access. **Settings → Review each coding task** preselects one extra review. You can opt out on any draft.
 
-| Command | Arguments | Returns |
-|---|---|---|
-| `tasks_status` | — | `{available: bool, name: string \| null}` |
-| `tasks_projects` | — | `[{id, name}]` |
-| `tasks_compose` | `{text: string}` | the compose response, plus `hint: string \| null` |
-| `tasks_start` | `{draftId, projectId?: string, task?: string, confirmed?: boolean}` | `{job_id, label}` |
-| `tasks_pending_draft` | — | a compose response, or null; clears it |
-| `tasks_list` | — | `[Job]` |
-| `tasks_respond` | `{jobId, text}` | `Job` |
-| `tasks_cancel` | `{jobId}` | `Job` |
+For an editable Codex task, select a project and turn on review to see **If checks fail, allow up to two more fixes and retest**. Each task starts with retries off. Keebye looks for a recognized local check that failed during review. The agent must also report a defect it can fix within the permissions you granted. Only then can Keebye ask that same session to repair the defect and rerun the check. The review and both repairs share **10 minutes total**, in addition to the initial task. Every turn can use provider credits.
 
-Events to the dashboard window: `task-draft` (a compose response, sent when
-the Factory gesture produced a draft; the dashboard opens on Start with it)
-and `tasks-changed` (no payload; re-read `tasks_list`).
+If the review runs out of time or the agent stops early, the task is still **Done**, and its card says **Review did not finish**. If a repair stops early, the card says **A local check still failed**, as it does when the repairs did not help. Open its activity to see why.
 
-Every command rejects with a sentence when it is invoked from a window other
-than the dashboard. Every command but `tasks_status` rejects with "Voice tasks
-are off. Turn on Send to Factory and Voice tasks in Integrations → AI Factory." while they are.
+Keebye stops requesting repairs when the check passes, the agent needs input, access changes or a run is incomplete. It checks for missing tools, connection failures and skipped suites. A failure message without a recorded local check cannot trigger a repair. Replying to a question does not start another review cycle.
 
-`tasks_start` refuses a draft whose `autonomy` is above `task_autonomy_cap`
-unless `confirmed` is true; a draft Keebye no longer remembers is treated as
-the highest level. `tasks_pending_draft` hands over a draft the Factory
-gesture made while the dashboard was closed.
+For a test suite, Keebye looks for a successful exit and a positive test count or individual passing results after the last change. A quiet lint, type or compile check can succeed without printing a count. An unrecognized result stays unverified. A prior failure can only clear when the same command runs successfully.
 
-Every command rejects with a string the user can read.
+| Agent | Access during the run |
+| --- | --- |
+| Claude Code | Restricted file tools. It can inspect files and, when allowed, edit them. It cannot run shell tests in this mode. |
+| Codex | The CLI runs with read-only or workspace-write sandboxing. The agent can run available checks within that sandbox. |
+
+An agent's completion message is not proof of a passing test. Check the activity for actual command results and review the diff before you use it. If the agent needs a decision, cannot continue, or lacks a session to resume, review what it reports. A desktop chat draft does not start a persistent background run.
+
+## Privacy and troubleshooting
+
+- Local speech recognition keeps the audio on the computer. Sending a chat or starting a coding agent may share text, files and project context with the provider. Use only a trusted checkout and CLI. Review what they can access.
+- Keebye starts the CLI in the reviewed project and passes the prompt through standard input. It stops on reported file writes outside the approved scope. CLI permissions and operating system protections still matter.
+- Turning Factory off stops active tasks and clears pending work. The CLI may keep its own logs or sessions.
+- To work with an agent yourself, or with several side by side, open them in [Keebye's terminals](terminals.md).
+- To dictate into a terminal you already have open, focus it and use the ordinary dictation key. In a Keebye terminal, stay in the same pane until the words appear. See [terminal support](compatibility.md). [Ask by voice](ask-by-voice.md) is a separate, optional tool that lets an agent ask you a question.

@@ -43,13 +43,14 @@ fn main() {
         bundle_id: Some(bundle_id),
         secure_input_active: false,
         secure_field_focused: false,
+        focus_unknown: false,
         culprit: None,
     };
 
     println!("Switch to a text field within 3 seconds; the paste lands wherever focus is.");
     sleep(Duration::from_secs(3));
 
-    inject(
+    let outcome = inject(
         &lorem,
         target,
         true,
@@ -58,9 +59,10 @@ fn main() {
             println!("[event] {event:?}");
         },
     );
+    println!("[outcome] {outcome:?}");
 
     // Give the detached restore thread time to run before we exit.
-    sleep(Duration::from_millis(600));
+    sleep(Duration::from_millis(1200));
     println!("[done] inject returned; clipboard should be restored");
 }
 

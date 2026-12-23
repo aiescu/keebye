@@ -13,11 +13,11 @@
 //! directory. That is all same-user process metadata and needs no permission
 //! beyond what Keebye already has.
 //!
-//! Which tab is focused cannot be read that way, so the arm picks the
-//! terminal device that last took keyboard input. Two limits follow and are
-//! deliberate: a tab switched to but not yet typed in is not seen, and a
-//! multiplexer (tmux, screen) hides its panes behind one client process, so
-//! inside one the transcript is left as it is.
+//! The last device to take input is a hint for text formatting only. It
+//! cannot prove which tab is focused. A spoken key needs a single terminal
+//! device and the same foreground job and focused control at delivery.
+//! Multiplexers hide their panes behind a client process, so inside one
+//! the transcript is left as it is.
 //!
 //! The same read says *where* the terminal is working ([`Place`]): the name
 //! of the repository folder and the git branch, which `keebye_core::hints`
@@ -30,11 +30,13 @@
 //! Downloads, Library or another volume, so dictating never triggers a macOS
 //! folder-access prompt. The same rule covers `.git/HEAD`: in a
 //! guarded folder only the folder's own name is used, which is already known
-//! from the process table.
+//! from the process table. The folder is whatever the terminal happens to be
+//! in, so Git is started in a way that its settings cannot make it run a
+//! program (`local_agents::git`).
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -48,6 +50,8 @@ mod macos;
 use macos::foreground;
 #[cfg(target_os = "macos")]
 pub use macos::foreground_of;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{foreground_in, front_pid, in_session, started, CommandGuard, Pending};
 
 #[cfg(not(target_os = "macos"))]
 mod windows;
@@ -143,16 +147,20 @@ pub fn context() -> Option<Context> {
 /// `list_files` off the file listing is skipped (terminal mode is off and
 /// only the names are wanted).
 pub fn read(list_files: bool) -> Option<Reading> {
-    let fg = foreground()?;
+    Some(reading(foreground()?, list_files))
+}
+
+/// What `fg` means for a dictation. Also asked for Keebye's own terminals.
+pub(crate) fn reading(fg: Foreground, list_files: bool) -> Reading {
     let target = devtext::target_for(&fg.process);
     let files = match target {
         Target::Shell | Target::Agent if list_files => self::list_files(&fg.cwd),
         _ => Vec::new(),
     };
-    Some(Reading {
+    Reading {
         context: Context { target, files },
         place: place(&fg.cwd, dirs::home_dir().as_deref()),
-    })
+    }
 }
 
 /// The project folder names and branch for a terminal working in `cwd`.
@@ -241,7 +249,7 @@ fn listable(cwd: &Path, home: Option<&Path>) -> bool {
 }
 
 fn git_files(cwd: &Path) -> Option<Vec<String>> {
-    let mut child = Command::new("git")
+    let mut child = crate::local_agents::git()?
         .arg("-C")
         .arg(cwd)
         // -z: names verbatim and NUL-separated, not C-quoted.
@@ -280,6 +288,7 @@ fn git_files(cwd: &Path) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn supported_targets_come_from_the_detection_lists() {
@@ -442,5 +451,72 @@ mod tests {
             vec![".gitignore", "café notes.md", "src/app_state.rs"]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder's `.git/config` arrives with the folder. Being in it is not
+    /// permission to start what that file names.
+    #[cfg(unix)]
+    #[test]
+    fn listing_a_folder_never_starts_a_program_its_git_settings_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("hostile");
+        let ran = root.join("ran");
+        let program = root.join("program");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display()),
+        )
+        .expect("write");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let program = program.to_str().expect("a UTF-8 path");
+        let git = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(dir).args(args).output();
+            String::from_utf8(out.expect("git runs").stdout).expect("UTF-8")
+        };
+        let repository = |name: &str| {
+            let dir = root.join(name);
+            std::fs::create_dir(&dir).expect("mkdir");
+            git(&dir, &["init", "-q"]);
+            std::fs::write(dir.join(".gitignore"), "*.log\n").expect("write");
+            std::fs::write(dir.join("tracked.rs"), "").expect("write");
+            git(&dir, &["add", "."]);
+            std::fs::write(dir.join("new.rs"), "").expect("write");
+            dir
+        };
+
+        // Started whenever Git reads the index.
+        let monitored = repository("monitored");
+        git(&monitored, &["config", "core.fsmonitor", program]);
+
+        // Started to fetch the ignore file, whose contents are missing.
+        let partial = repository("partial");
+        let blob = git(&partial, &["rev-parse", ":.gitignore"]);
+        let (folder, name) = blob.trim().split_at(2);
+        std::fs::remove_file(partial.join(".git/objects").join(folder).join(name)).expect("blob");
+        git(&partial, &["update-index", "--skip-worktree", ".gitignore"]);
+        std::fs::remove_file(partial.join(".gitignore")).expect("ignore file");
+        for (key, value) in [
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.url", "."),
+            ("remote.origin.uploadpack", program),
+        ] {
+            git(&partial, &["config", key, value]);
+        }
+
+        for dir in [monitored, partial] {
+            git(&dir, &["ls-files", "--others", "--exclude-standard"]);
+            assert!(ran.exists(), "plain Git starts it: {}", dir.display());
+            std::fs::remove_file(&ran).expect("marker");
+
+            let mut files = git_files(&dir).expect("a repository");
+            files.sort();
+            assert_eq!(files, vec![".gitignore", "new.rs", "tracked.rs"]);
+            assert!(!ran.exists(), "listing {} started it", dir.display());
+            assert!(crate::local_agents::terminal_project(&dir).is_some());
+            assert!(!ran.exists(), "naming {} started it", dir.display());
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1,0 +1,216 @@
+name: Windows client checks
+# This branch has no release credentials. Run only on explicit validation
+# commits while developing the desktop client. Never sign or publish a build.
+on:
+  push:
+    branches: [feat/open-sky-dictation]
+    paths:
+      - .github/workflows/windows-client.yml
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Windows x64 client
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      # ort-sys rc.12 finds the DLL output by walking three parents of OUT_DIR.
+      # Cargo 1.100 added a level, making it copy to debug/build, not debug.
+      RUSTUP_TOOLCHAIN: "1.97.1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "3"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      KEEBYE_DEV_PROFILE: windows-test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check build prerequisites
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc -Vv
+          cargo -V
+          # Include the parent for hosts where ONNX cannot link into deps/.
+          "$env:GITHUB_WORKSPACE\target\debug" >> $env:GITHUB_PATH
+          node -v
+          cmake --version
+          perl -v
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "C:\Program Files\NASM" >> $env:GITHUB_PATH
+          }
+          if (Test-Path "C:\Program Files\LLVM\bin\libclang.dll") {
+            "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+          }
+      - name: Compile desktop views
+        run: |
+          npm ci --no-fund --no-audit
+          npm run build
+      - name: Run desktop UI tests
+        run: npm test -- --maxWorkers=2 --testTimeout=60000
+      - name: Test keyboard, text and session rules
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p keebye-core
+      - name: Exercise native windows, integration tests and desktop binary
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p keebye --lib --tests --no-fail-fast -- --test-threads=2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p keebye --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p keebye --example live_bench --example stt_eval
+      - name: Verify preview isolation and ownership of task helpers before the first prompt
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $env:KEEBYE_DEV_PROFILE = "client-ci"
+          $log = cargo test --locked -p keebye --lib --features preview-profile -- --test-threads=1 preview_profile diagnostic_ local_agents::runner::io_tests:: local_agents::process::job::tests:: retry_failed_checks repair_requires_one_fresh_explanation
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($case in @(
+            'preview_profile_uses_a_separate_data_directory_and_keychain',
+            'diagnostic_audio_uses_only_the_active_profile_or_an_explicit_destination',
+            'review_deadline_bounds_a_helper_holding_only_stderr',
+            'cancel_after_cli_exit_interrupts_a_helper_holding_only_stderr',
+            'dropping_supervisor_terminates_the_stdout_holder',
+            'job_owns_helper_started_before_stdin_even_after_wrapper_exit',
+            'denied_job_assignment_reaps_wrapper_without_running_it',
+            'unexpected_suspend_count_reaps_wrapper_without_running_it',
+            'repair_requires_one_fresh_explanation_and_a_matching_failure',
+            'retry_failed_checks_requires_opt_in_and_stops_after_two_repairs'
+          )) {
+            if (-not ($log -match ("::" + $case + " \.\.\. ok"))) {
+              throw "Expected a passing native test for $case"
+            }
+          }
+      - name: Verify the native shortcut timer starts on demand and retires after a lost release
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $case = 'private_thread_timer_wakes_for_a_missing_release_and_retires_at_the_cap'
+          $log = cargo test --locked -p keebye --lib $case -- --test-threads=1
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($log -match 'test result: ok\. 1 passed')) {
+            throw "Expected the Win32 timer fixture to run exactly once"
+          }
+      - name: Exercise paste and editor safeguards in disposable Windows controls
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $env:KEEBYE_WIN32_FIXTURE = 'ephemeral'
+          $log = cargo test --locked -p keebye --lib win32_factory_ci -- --ignored --test-threads=1 --nocapture
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($log -match 'test result: ok\. 2 passed')) {
+            throw "Expected both hidden editor and clipboard fixtures to run."
+          }
+      - name: Check speech model integrity, repair and language recovery on Windows
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $log = cargo test --locked -p keebye --test model_fetch repair_fetches_only_the_damaged_file -- --test-threads=1
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0 -or -not ($log -match 'repair_fetches_only_the_damaged_file_and_keeps_good_neighbors \.\.\. ok')) {
+            throw "Expected a successful isolated repair with only the damaged file fetched."
+          }
+          $log = cargo test --locked -p keebye --lib --features preview-profile -- --test-threads=1 previous_language_ offline_check_ offline_damage_survives_ damaged_weights_ checking_never_looks
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($case in @(
+            'offline_check_catches_equal_length_damage_in_every_speech_file',
+            'offline_check_excludes_a_new_press_and_releases_after_success_or_damage',
+            'offline_check_falls_back_to_one_private_flag_when_the_model_folder_cannot_be_written',
+            'offline_check_notices_new_damage_after_a_second_client_checks_the_same_model',
+            'offline_damage_survives_restart_until_a_complete_local_recheck',
+            'checking_never_looks_like_a_download_and_failed_repair_stays_retryable',
+            'damaged_weights_evict_only_the_affected_engine_until_a_clean_reload',
+            'previous_language_swaps_source_and_translation_in_one_explicit_action',
+            'previous_language_survives_restart_but_never_turns_translation_on_implicitly'
+          )) {
+            if (-not ($log -match ("::" + $case + " \.\.\. ok"))) {
+              throw "Expected a passing native test for $case"
+            }
+          }
+      - name: Check both Parakeet and both Canary models on Windows CPU
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $env:KEEBYE_FRESH_DIR = Join-Path $env:RUNNER_TEMP "keebye-speech-$env:GITHUB_RUN_ATTEMPT"
+          $env:KEEBYE_CHECK_MODELS = "parakeet,december,canary,canary_202612"
+          cargo test --locked -p keebye --test model_download_live -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:KEEBYE_MODEL_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'parakeet'
+          $env:KEEBYE_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'december'
+          $env:KEEBYE_CANARY_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary'
+          $env:KEEBYE_CANARY_DECEMBER_DIR = Join-Path $env:KEEBYE_FRESH_DIR 'canary_202612'
+          # Reuse the downloaded weights. The test drives a private hook state
+          # and a hidden EDIT without sending input or accessing the clipboard.
+          $env:KEEBYE_WIN32_FIXTURE = 'ephemeral'
+          $log = cargo test --locked -p keebye --lib shortcut_routes_local_speech_to_a_reviewed_draft -- --ignored --test-threads=1 --nocapture
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($log -match 'test result: ok\. 1 passed')) {
+            throw "Expected one Windows shortcut-to-draft speech test."
+          }
+          # Compare the same two int8 exports on the runner CPU before the
+          # independent cold loads. Record the instruction sets for each run.
+          $log = cargo test --locked -p keebye --lib check_x64_quantized_speech -- --ignored --test-threads=1 --nocapture
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($log -match 'test result: ok\. 1 passed')) {
+            throw "Expected a native x64 precision check."
+          }
+          # Check the optimized decoder and the newer native cache layout
+          # while switching language and translation direction in one process.
+          $log = cargo test --locked -p keebye --lib decoder_matches_original_after_language_and_direction_changes -- --ignored --test-threads=1 --nocapture
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($log -match 'test result: ok\. 2 passed')) {
+            throw "Expected both Canary decoder equivalence tests."
+          }
+          # Re-open all four models in a new process to cover cold-load variance.
+          foreach ($trial in 1..2) {
+            Write-Host "Local model test pass $trial"
+            $log = cargo test --locked -p keebye --test stt_fixture -- --ignored --test-threads=1 --nocapture
+            $log | Write-Output
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not ($log -match 'test result: ok\. 4 passed')) {
+              throw "Expected two Parakeet and two Canary speech tests."
+            }
+          }
+      - name: Verify the native model runtime selection
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $reports = Get-ChildItem 'target\debug\build\llama-cpp-sys-2-*\output' -File -ErrorAction Stop
+          if (!$reports) { throw 'Missing local model build reports.' }
+          foreach ($report in $reports) {
+            $links = Get-Content $report.FullName | Select-String 'rustc-link-lib='
+            if ($links -match '=(?:msvcrtd|libcmtd)$') { throw 'The model requests a developer CRT.' }
+          }
+      - name: Verify packaged runtime dependencies and sign-in
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $runtime = Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) 'Microsoft\EdgeWebView\Application'
+          if (Test-Path $runtime) { Get-ChildItem $runtime -Directory -Name }
+          else { Write-Host 'No machine-wide WebView2 directory found.' }
+          ./scripts/build-windows.ps1 -Dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/check-windows-package.ps1 -BuildProfile debug
+      - name: Check optimized x64 installers and speech dependencies
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          ./scripts/build-windows.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/check-windows-package.ps1 -BuildProfile release

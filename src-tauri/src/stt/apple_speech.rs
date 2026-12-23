@@ -6,6 +6,12 @@
 //! since macOS 10.15, so it serves the "works on old / weak hardware" goal that
 //! Parakeet's heavier ONNX pipeline can't.
 //!
+//! A request honours that flag only when macOS has a model for the language on
+//! this Mac (`supportsOnDeviceRecognition`). Without one the audio goes to
+//! Apple, and `isAvailable` is true all the same. Such a language is refused:
+//! before the microphone opens ([`check_before_recording`]) and again before
+//! every recognition.
+//!
 //! ## Route: objc2, not a Swift shim
 //!
 //! We bind `SFSpeechRecognizer` via the `objc2-speech` crate (plus
@@ -43,8 +49,11 @@
 //!
 //! Speech recognition needs authorization (separate from the microphone grant).
 //! [`request_speech_authorization`] fires the system prompt when the status is
-//! still undetermined; until the user grants it, [`AppleSpeechEngine::transcribe`]
-//! returns a clear, non-crashing error surfaced to the UI as `session-error`.
+//! still undetermined. That happens on the first press with this engine, before
+//! the microphone opens, so nobody loses a spoken sentence to the prompt. Until
+//! the user grants it, [`check_before_recording`] and
+//! [`AppleSpeechEngine::transcribe`] return a clear, non-crashing error surfaced
+//! to the UI as `session-error`.
 //! The `NSSpeechRecognitionUsageDescription` key in `Info.plist` is what lets the
 //! prompt appear.
 
@@ -73,6 +82,17 @@ const RECOGNITION_TIMEOUT: Duration = Duration::from_secs(15);
 const PERMISSION_HINT: &str = "Speech Recognition permission needed — enable Keebye under \
      System Settings › Privacy & Security › Speech Recognition";
 
+/// Shown while macOS has the permission prompt on the screen.
+const PERMISSION_ASKED: &str = "Allow speech recognition when macOS asks, then dictate again.";
+
+/// Shown when Apple Speech could only work by sending the audio to Apple.
+const NOT_ON_DEVICE: &str = "Apple Speech has no on-device model for your system language. \
+     Choose another engine in Settings → Speech.";
+
+/// Shown when the service is down although this Mac has the language.
+const UNAVAILABLE: &str = "Apple Speech is unavailable right now. \
+     Choose another engine in Settings → Speech.";
+
 /// A resident, reusable on-device `SFSpeechRecognizer` bound to a single locale.
 ///
 /// `!Send` on purpose: it holds a `Retained<SFSpeechRecognizer>` (not marked
@@ -89,9 +109,8 @@ impl AppleSpeechEngine {
     /// Construct an on-device recognizer for `locale` (a BCP-47 identifier such
     /// as `"en-US"`), or the **system default locale** when `None`.
     ///
-    /// Fails when Speech has no recognizer for the locale (unsupported language)
-    /// or the recognizer reports itself unavailable (e.g. the on-device model
-    /// for that language has not been downloaded by the OS yet).
+    /// Fails when Speech has no recognizer for the locale (unsupported language),
+    /// macOS has no model for it on this Mac, or the service is unavailable.
     pub fn new(locale: Option<&str>) -> Result<Self> {
         // Build the target NSLocale: the requested identifier, else the user's
         // current locale so Native "just works" on their installed language.
@@ -105,23 +124,12 @@ impl AppleSpeechEngine {
 
         let recognizer =
             unsafe { SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), &ns_locale) }
-                .ok_or_else(|| {
-                    anyhow!(
-                        "Apple Speech has no recognizer for locale {:?} — this language may be \
-                 unsupported for on-device dictation",
-                        locale.unwrap_or("<system default>")
-                    )
-                })?;
+                .ok_or_else(|| anyhow!(NOT_ON_DEVICE))?;
 
-        // `isAvailable` is false when the service is temporarily unusable (e.g.
-        // the on-device assets aren't installed for this language yet).
-        if !unsafe { recognizer.isAvailable() } {
-            return Err(anyhow!(
-                "Apple Speech recognizer is not available for locale {:?} right now \
-                 (the on-device language model may need to be installed via \
-                 System Settings › Keyboard › Dictation)",
-                locale.unwrap_or("<system default>")
-            ));
+        let available = unsafe { recognizer.isAvailable() };
+        let on_device = unsafe { recognizer.supportsOnDeviceRecognition() };
+        if let Some(reason) = refusal(available, on_device) {
+            return Err(anyhow!(reason));
         }
 
         Ok(AppleSpeechEngine { recognizer })
@@ -141,10 +149,7 @@ impl AppleSpeechEngine {
     /// `session-error` toast — it never crashes the worker.
     pub fn transcribe(&self, samples_16k_mono: &[i16]) -> Result<String> {
         // Gate on authorization first (also fires the prompt when undetermined).
-        let status = request_speech_authorization();
-        if status != SFSpeechRecognizerAuthorizationStatus::Authorized {
-            return Err(anyhow!("{PERMISSION_HINT}"));
-        }
+        ensure_permitted(request_speech_authorization())?;
 
         if samples_16k_mono.is_empty() {
             return Err(anyhow!("Apple Speech: empty audio buffer"));
@@ -190,6 +195,12 @@ impl AppleSpeechEngine {
         let channel0 = unsafe { (*channels).as_ptr() };
         for (i, &sample) in samples_16k_mono.iter().enumerate() {
             unsafe { *channel0.add(i) = f32::from(sample) / 32_768.0_f32 };
+        }
+
+        // macOS can remove a language while this engine is kept. The request
+        // would then ignore `setRequiresOnDeviceRecognition`.
+        if !unsafe { self.recognizer.supportsOnDeviceRecognition() } {
+            return Err(anyhow!(NOT_ON_DEVICE));
         }
 
         let request = unsafe { SFSpeechAudioBufferRecognitionRequest::new() };
@@ -259,6 +270,43 @@ impl AppleSpeechEngine {
     }
 }
 
+/// Why a recognizer that reports this about itself cannot be used, if so.
+fn refusal(available: bool, on_device: bool) -> Option<&'static str> {
+    if !on_device {
+        Some(NOT_ON_DEVICE)
+    } else if !available {
+        Some(UNAVAILABLE)
+    } else {
+        None
+    }
+}
+
+/// Refuse a dictation that could not be recognized on this Mac, before the
+/// microphone opens rather than after the user has spoken. The first press with
+/// this engine is therefore also when macOS asks for the permission.
+pub fn check_before_recording() -> Result<()> {
+    AppleSpeechEngine::new(None)?;
+    ensure_permitted(request_speech_authorization())
+}
+
+/// Wake the system service behind the recognizers, on a thread of its own.
+/// The first recognizer after a launch waits 0.2 seconds or more for it, and
+/// the first dictation would start recording that much later. Unlike
+/// [`check_before_recording`], this never makes macOS ask for the permission.
+pub fn warm_up() {
+    let _ = std::thread::Builder::new()
+        .name("keebye-apple-speech".into())
+        .spawn(|| drop(AppleSpeechEngine::new(None)));
+}
+
+fn ensure_permitted(status: SFSpeechRecognizerAuthorizationStatus) -> Result<()> {
+    match status {
+        SFSpeechRecognizerAuthorizationStatus::Authorized => Ok(()),
+        SFSpeechRecognizerAuthorizationStatus::NotDetermined => Err(anyhow!(PERMISSION_ASKED)),
+        _ => Err(anyhow!(PERMISSION_HINT)),
+    }
+}
+
 /// Return the current Speech Recognition authorization status, firing the system
 /// permission prompt when it is still undetermined.
 ///
@@ -287,5 +335,54 @@ pub fn authorization_status_name(status: SFSpeechRecognizerAuthorizationStatus) 
         SFSpeechRecognizerAuthorizationStatus::Restricted => "restricted",
         SFSpeechRecognizerAuthorizationStatus::Authorized => "authorized",
         _ => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_language_that_needs_the_network_is_refused_and_names_the_choice() {
+        assert_eq!(refusal(true, true), None);
+        for (available, on_device) in [(true, false), (false, false), (false, true)] {
+            let reason = refusal(available, on_device).unwrap_or("allowed");
+            let choice = "Choose another engine in Settings → Speech.";
+            assert!(
+                reason.ends_with(choice),
+                "{available} {on_device}: {reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_press_without_the_permission_is_refused_before_anyone_speaks() {
+        use SFSpeechRecognizerAuthorizationStatus as Status;
+        assert!(ensure_permitted(Status::Authorized).is_ok());
+        for (status, next_step) in [
+            (
+                Status::NotDetermined,
+                "when macOS asks, then dictate again.",
+            ),
+            (Status::Denied, "System Settings"),
+            (Status::Restricted, "System Settings"),
+        ] {
+            let name = authorization_status_name(status);
+            let refusal = ensure_permitted(status).err();
+            let reason = refusal.unwrap_or_else(|| panic!("{name}: the recording starts"));
+            assert!(reason.to_string().contains(next_step), "{name}: {reason}");
+        }
+    }
+
+    /// Whatever languages this Mac has. Only reads properties: no permission
+    /// is asked for and nothing is recorded or recognized.
+    #[test]
+    fn no_engine_is_made_for_a_language_that_needs_the_network() {
+        for locale in ["en-US", "en-GB", "ro-RO", "de-DE", "fr-FR", "ja-JP"] {
+            if let Ok(engine) = AppleSpeechEngine::new(Some(locale)) {
+                let on_device = unsafe { engine.recognizer.supportsOnDeviceRecognition() };
+                assert!(on_device, "{locale} would be sent to Apple");
+            }
+        }
     }
 }

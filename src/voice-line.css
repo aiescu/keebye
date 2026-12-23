@@ -1,0 +1,101 @@
+/* The line in the title bar of Terminals that says whether one can talk
+   (voice-line.ts). It is quiet as long as nobody speaks. Its width belongs to
+   the size of the window, never to the state, so nothing beside it moves. */
+
+.voice-line { position: relative; align-self: stretch; display: flex; align-items: center; min-width: 0; container: voice / inline-size; }
+.voice-line:focus { outline: none; }
+
+/* --y is the color of the wave and the mark. --x keeps the line in the middle of the window (voice-line.ts). */
+.voice-capsule {
+  --y: var(--muted);
+  position: relative; isolation: isolate; display: flex; align-items: center; gap: 9px; min-width: min(100%, 302px); max-width: 100%; height: 30px; padding: 0 12px 0 11px; overflow: hidden;
+  border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 12.5px; line-height: 1; white-space: nowrap; cursor: default; transform: translateX(var(--x, 0));
+}
+/* The sky of Home. It comes and goes by its opacity only. */
+.voice-capsule::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: linear-gradient(#0b1c4755, #0b1c4755), var(--sky); opacity: 0; }
+.voice-capsule > :not(.voice-fix) { pointer-events: none; }
+
+.voice-mark { flex: none; width: 13px; height: 13px; background: var(--y); -webkit-mask: url("/icons/mark.png") center / contain no-repeat; mask: url("/icons/mark.png") center / contain no-repeat; }
+.voice-middle { flex: 1; min-width: 0; display: grid; }
+.voice-words, .voice-size { grid-area: 1 / 1; display: flex; align-items: center; justify-content: center; gap: .27em; min-width: 0; }
+.voice-size { visibility: hidden; }
+/* What has no room for a whole word is left out: first the terminal, then "to talk". The key is the last to give way. */
+[data-look="ready"] .voice-words { flex-wrap: wrap; row-gap: 4px; height: 21px; overflow: hidden; }
+.voice-words > span { min-width: 0; overflow: hidden; line-height: 20px; text-overflow: ellipsis; }
+.voice-key { flex: 0 1 auto; display: block; min-width: 0; max-width: calc(100% - 3em); height: 20px; margin: 0 2px; padding: 0 6px; overflow: hidden; line-height: 18px; text-overflow: ellipsis; }
+.voice-line .voice-rest { flex: none; }
+.voice-line .voice-time { flex: none; margin-left: 4px; font-variant-numeric: tabular-nums; font-weight: 600; }
+
+.voice-wave { flex: none; display: flex; align-items: center; gap: 2px; }
+.voice-wave i { width: 2px; height: 14px; border-radius: 1px; background: var(--y); }
+.voice-wave i:nth-child(1) { transform: scaleY(var(--b0, .16)); }
+.voice-wave i:nth-child(2) { transform: scaleY(var(--b1, .16)); }
+.voice-wave i:nth-child(3) { transform: scaleY(var(--b2, .16)); }
+.voice-wave i:nth-child(4) { transform: scaleY(var(--b3, .16)); }
+.voice-wave i:nth-child(5) { transform: scaleY(var(--b4, .16)); }
+.voice-wave i:nth-child(6) { transform: scaleY(var(--b5, .16)); }
+.voice-wave i:nth-child(7) { transform: scaleY(var(--b6, .16)); }
+
+/* --- States --------------------------------------------------------------------- */
+[data-look="ready"] > .voice-capsule { --y: var(--accent); }
+[data-look="listening"] > .voice-capsule { --y: #fff; color: #fff; }
+[data-look="listening"] > .voice-capsule::before { opacity: 1; }
+[data-look="listening"] .voice-text { font-weight: 600; }
+[data-look="writing"] > .voice-capsule { --y: var(--accent); background: var(--accent-soft); color: var(--ink); }
+[data-look="blocked"] > .voice-capsule { --y: var(--amber); background: color-mix(in srgb, var(--amber) 11%, var(--card)); color: var(--amber); }
+[data-look="blocked"] .voice-words { font-weight: 550; }
+
+/* The whole line is the button. Its arrow takes the place of the wave. */
+button.voice-fix { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end; min-height: 0; padding: 0 10px; border: 0; border-radius: inherit; background: transparent; color: inherit; }
+button.voice-fix:hover:not(:disabled) { border: 0; background: color-mix(in srgb, var(--amber) 10%, transparent); color: inherit; }
+button.voice-fix:focus-visible { outline-offset: -2px; }
+.voice-fix .glyph { width: 15px; height: 15px; }
+.voice-capsule:has(> .voice-fix:not([hidden])) .voice-wave { visibility: hidden; }
+
+/* --- Less room ------------------------------------------------------------------- */
+/* The steps go by the room the bar leaves, not by the window: with one terminal open there is
+   more of it than with three. The bar says how much the line may ask for (terminals.css). */
+
+/* What is said now is worth more than where it goes and than a wave without sound. */
+@container voice (max-width: 301px) {
+  .voice-to, [data-look="wait"] .voice-wave { display: none; }
+  [data-look="blocked"] .voice-wave { width: 12px; }
+  /* Beside a long key the still wave leaves, by the same rule as the words. */
+  [data-look="ready"] > .voice-capsule { flex-wrap: wrap; row-gap: 0; }
+  [data-look="ready"] > .voice-capsule > * { height: 30px; }
+  [data-look="ready"] .voice-middle { flex-basis: auto; max-width: calc(100% - 22px); align-items: center; }
+  [data-look="ready"] .voice-mark { height: 13px; margin: 8.5px 0; }
+}
+/* The longest reasons need the place of the mark too. */
+@container voice (min-width: 200px) and (max-width: 249px) {
+  :is([data-look="wait"], [data-look="blocked"]) > .voice-capsule { gap: 3px; padding: 0 9px; }
+  :is([data-look="wait"], [data-look="blocked"]) .voice-mark { display: none; }
+}
+/* The mark, the wave and the key. While it listens, the time is worth more than the key. */
+@container voice (max-width: 199px) {
+  .voice-capsule { justify-content: center; min-width: min(100%, 150px); }
+  .voice-words > span:not(.voice-time), .voice-size > span, :is([data-look="wait"], [data-look="writing"], [data-look="blocked"]) .voice-middle { display: none; }
+  .voice-key { max-width: 100%; }
+  .voice-line .voice-time { margin: 0; }
+  [data-look="wait"] .voice-wave { display: flex; }
+  .voice-line .voice-fix { justify-content: center; padding: 0 0 0 21px; }
+}
+/* The wave alone. The words are still there for the screen reader and by pointing at it. */
+@container voice (max-width: 139px) {
+  .voice-capsule { min-width: 38px; padding: 0; }
+  .voice-line :is(.voice-mark, .voice-middle) { display: none; }
+  .voice-line .voice-fix { padding: 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .voice-capsule::before { transition: opacity var(--t-2) var(--ease-out); }
+  .voice-wave i { transition: transform 90ms linear; }
+}
+
+@media (forced-colors: active) {
+  .voice-capsule { border: 1px solid; }
+  .voice-capsule::before { display: none; }
+  .voice-mark, .voice-wave i { forced-color-adjust: none; background: CanvasText; }
+  [data-look="listening"] > .voice-capsule { outline: 2px solid Highlight; outline-offset: -2px; }
+  [data-look="listening"] :is(.voice-mark, .voice-wave i) { background: Highlight; }
+}

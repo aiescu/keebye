@@ -1,7 +1,8 @@
 // Static content for onboarding: the languages Keebye's engines speak, the use
 // cases, and how each push-to-talk key is drawn as a keycap.
 
-import { formatCustomHotkey } from "./custom-hotkey";
+import { isCanary } from "./canary";
+import { formatCustomHotkey, formatHotkey, isWindows } from "./custom-hotkey";
 import type { Hotkey, Settings } from "./settings-types";
 
 export interface Language { code: string; name: string; native: string }
@@ -36,6 +37,24 @@ export const LANGUAGES: Language[] = [
   { code: "uk", name: "Ukrainian", native: "Українська" },
 ];
 
+/** Match the native Canary parser, including imported locale preferences.
+ * An unsupported or malformed tag must never silently become English. */
+export function speechLanguage(value?: string): Language | undefined {
+  const [primary, ...subtags] = (value ?? "").trim().split(/[-_]/);
+  if (!/^[a-zA-Z]{2}$/.test(primary) || subtags.some(part => !/^[a-zA-Z0-9]{1,8}$/.test(part))) return;
+  return LANGUAGES.find(lang => lang.code === primary.toLowerCase());
+}
+
+/** Keep the user's order, including after a locale alias is normalized. */
+export function selectedLanguages(codes: string[] = []): Set<Language> {
+  const selected = new Set<Language>();
+  for (const code of codes) {
+    const language = speechLanguage(code);
+    if (language) selected.add(language);
+  }
+  return selected;
+}
+
 const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 
 export function matchesLanguage(language: Language, query: string): boolean {
@@ -46,14 +65,93 @@ export function matchesLanguage(language: Language, query: string): boolean {
 export interface UseCase { id: string; title: string; body: string; soon?: boolean }
 
 export const USE_CASES: UseCase[] = [
-  { id: "write", title: "Write faster", body: "Speak instead of typing, in any app." },
-  { id: "terminal", title: "Terminal and coding agents", body: "Dictate commands and prompts for Claude Code and Codex." },
-  { id: "agents", title: "AI Factory", body: "Say a task, and an agent does it." },
+  { id: "write", title: "Messages", body: "Write a quick reply or capture a thought." },
+  { id: "terminal", title: "Terminal", body: "Speak a prompt and review it before pressing Enter." },
+  { id: "agents", title: "Assistant tasks", body: "Use Factory to draft a task for ChatGPT or Claude." },
   { id: "meetings", title: "Meeting notes", body: "Notes and a summary of your calls.", soon: true },
   { id: "transcribe", title: "Transcribe files", body: "Turn recordings into text.", soon: true },
 ];
 
 export const OTHER_PREFIX = "other:";
+
+// Keep examples local. A profile containing a private free-text answer never
+// needs to be interpolated into a prompt, or sent to a service to create one.
+const examples: Record<string, string> = {
+  en: "Can we meet on Friday?", ro: "Ne putem întâlni vineri?",
+  bg: "Може ли да се срещнем в петък?", hr: "Možemo li se naći u petak?",
+  cs: "Můžeme se sejít v pátek?", da: "Kan vi mødes på fredag?",
+  nl: "Kunnen we vrijdag afspreken?", et: "Kas saame reedel kohtuda?",
+  fi: "Voimmeko tavata perjantaina?", fr: "On peut se voir vendredi ?",
+  de: "Können wir uns am Freitag treffen?", el: "Μπορούμε να συναντηθούμε την Παρασκευή;",
+  hu: "Találkozhatunk pénteken?", it: "Possiamo vederci venerdì?",
+  lv: "Vai varam tikties piektdien?", lt: "Ar galime susitikti penktadienį?",
+  mt: "Nistgħu niltaqgħu l-Ġimgħa?", pl: "Możemy się spotkać w piątek?",
+  pt: "Podemos encontrar-nos na sexta-feira?", ru: "Можем встретиться в пятницу?",
+  sk: "Môžeme sa stretnúť v piatok?", sl: "Se lahko dobimo v petek?",
+  es: "¿Podemos vernos el viernes?", sv: "Kan vi ses på fredag?",
+  uk: "Можемо зустрітися в п’ятницю?",
+};
+
+// These short phrases also fit the decorative speech curve. Never copy a
+// user's dictation, dictionary or free-text profile into this illustration.
+const short: Record<string, [message: string, assistant: string, terminal: string]> = {
+  en: ["See you soon!", "Run the tests.", "Check sign-in."],
+  ro: ["Pe curând!", "Rulează testele.", "Verifică accesul."],
+  bg: ["До скоро!", "Пусни тестовете.", "Провери кода."],
+  hr: ["Vidimo se!", "Pokreni testove.", "Provjeri kod."],
+  cs: ["Brzy na viděnou!", "Spusť testy.", "Zkontroluj kód."],
+  da: ["Vi ses snart!", "Kør testene.", "Tjek koden."],
+  nl: ["Tot snel!", "Voer de tests uit.", "Bekijk de code."],
+  et: ["Kohtumiseni!", "Käivita testid.", "Kontrolli koodi."],
+  fi: ["Nähdään pian!", "Aja testit.", "Tarkista koodi."],
+  fr: ["À bientôt !", "Lance les tests.", "Vérifie le code."],
+  de: ["Bis bald!", "Starte die Tests.", "Prüfe den Code."],
+  el: ["Τα λέμε!", "Τρέξε τα τεστ.", "Δες τον κώδικα."],
+  hu: ["Viszlát!", "Futtasd a tesztet.", "Nézd át a kódot."],
+  it: ["A presto!", "Esegui i test.", "Verifica il codice."],
+  lv: ["Uz drīzu redzēšanos!", "Palaid testus.", "Pārbaudi kodu."],
+  lt: ["Iki greito!", "Paleisk testus.", "Patikrink kodą."],
+  mt: ["Sa dalwaqt!", "Ħaddem it-testijiet.", "Iċċekkja l-kodiċi."],
+  pl: ["Do zobaczenia!", "Uruchom testy.", "Sprawdź kod."],
+  pt: ["Até breve!", "Executa os testes.", "Verifica o código."],
+  ru: ["До встречи!", "Запусти тесты.", "Проверь код."],
+  sk: ["Do skorého videnia!", "Spusti testy.", "Skontroluj kód."],
+  sl: ["Se vidimo!", "Zaženi teste.", "Preveri kodo."],
+  es: ["¡Hasta pronto!", "Haz las pruebas.", "Revisa el código."],
+  sv: ["Vi ses snart!", "Kör testerna.", "Granska koden."],
+  uk: ["До зустрічі!", "Запусти тести.", "Перевір код."],
+};
+
+export interface PracticeExample { lang: string; text: string; ribbon: string }
+
+export function practiceExamples(settings?: Settings, engine?: string): PracticeExample[] {
+  // Canary has one configured source. The multilingual engines can offer
+  // examples in all chosen languages, in the order the user picked them.
+  const canary = isCanary(engine ?? settings?.stt_engine);
+  const languages = selectedLanguages(canary ? [settings?.stt_language ?? ""] : settings?.languages);
+  if (!languages.size) languages.add(LANGUAGES[0]);
+  const tasks: PracticeExample[] = [], messages: PracticeExample[] = [], replies: PracticeExample[] = [];
+  for (const { code: lang } of languages) {
+    const [signOff, agent, terminal] = short[lang];
+    if (settings?.use_cases?.includes("agents")) {
+      const text = lang === "en" ? "Review my changes and run the tests."
+        : lang === "ro" ? "Verifică modificările și rulează testele." : agent;
+      tasks.push({ lang, text, ribbon: agent });
+    }
+    if (settings?.use_cases?.includes("terminal")) {
+      const text = lang === "en" ? "Compare the old and new sign-in flows."
+        : lang === "ro" ? "Compară cele două metode de autentificare." : terminal;
+      tasks.push({ lang, text, ribbon: terminal });
+    }
+    messages.push({ lang, text: examples[lang], ribbon: lang === "en" ? examples.en : signOff });
+    replies.push({ lang, text: signOff, ribbon: signOff });
+  }
+  return tasks.length ? [...tasks, ...messages] : [...messages, ...replies];
+}
+
+export function practiceExample(settings?: Settings, engine?: string): PracticeExample {
+  return practiceExamples(settings, engine)[0];
+}
 
 export type PresetHotkey = Exclude<Hotkey, "Custom">;
 export interface Keycap { glyph: string; label: string }
@@ -68,6 +166,7 @@ export const PRESETS: { id: PresetHotkey; keycap: Keycap; chip: string }[] = [
 
 /** A lone modifier press in the capture box, by `KeyboardEvent.code`. */
 export const MODIFIER_CODES: Record<string, PresetHotkey> = {
+  ...(isWindows() ? { ControlRight: "Fn" } : {}),
   MetaLeft: "LeftCmd", MetaRight: "RightCmd", AltLeft: "LeftOption", AltRight: "RightOption",
 };
 
@@ -76,6 +175,10 @@ export function keycapsFor(settings: Pick<Settings, "hotkey" | "custom_hotkey">)
     return settings.custom_hotkey
       ? formatCustomHotkey(settings.custom_hotkey).split(" + ").map(glyph => ({ glyph, label: "" }))
       : [{ glyph: "?", label: "custom" }];
+  }
+  if (isWindows()) {
+    const [label, glyph] = formatHotkey(settings).split(" ");
+    return [{ glyph, label }];
   }
   const preset = PRESETS.find(item => item.id === settings.hotkey);
   return preset ? [preset.keycap] : [{ glyph: settings.hotkey, label: "" }];

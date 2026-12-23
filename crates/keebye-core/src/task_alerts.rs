@@ -1,26 +1,39 @@
-//! What Keebye says out loud when an AI Factory task settles (the
+//! What Keebye says out loud when a coding task settles (the
 //! `task_voice_alerts` setting).
 //!
 //! Only a run that ends on its own is announced: Running to Done, Needs you
 //! or Failed. A cancelled task was stopped by the user, who needs no telling,
-//! and a job that did not change says nothing. The line names the task by
-//! its label, cut to [`LABEL_WORDS`] words. The agent's question is never
-//! read aloud: it shows on the card, and speech could be picked up by a
-//! microphone that is recording.
+//! and a job that did not change says nothing. A finished task whose extra
+//! review broke off is done, and the line says the review did not finish. It
+//! also says when a local check still failed, as the card does. The line names
+//! the task by its label, cut to [`LABEL_WORDS`] words. The agent's question
+//! is never read aloud: it shows on the card, and speech could be picked up by
+//! a microphone that is recording.
 
-use crate::tasks::JobState;
+use crate::tasks::{JobState, Verification};
 
 /// Most words of the label spoken.
 pub const LABEL_WORDS: usize = 6;
 
 /// The line to speak when a job moves from `before` to `after`, or `None`
 /// when nothing should be said.
-pub fn alert_line(before: JobState, after: JobState, label: &str) -> Option<String> {
+pub fn alert_line(
+    before: JobState,
+    after: JobState,
+    review: Option<Verification>,
+    label: &str,
+) -> Option<String> {
     if before != JobState::Running {
         return None;
     }
     let label = spoken_label(label);
     let line = match after {
+        JobState::Done if review == Some(Verification::Unfinished) => {
+            format!("{label}: done. The extra review did not finish.")
+        }
+        JobState::Done if review == Some(Verification::ChecksFailed) => {
+            format!("{label}: done. A local check still failed.")
+        }
         JobState::Done => format!("{label}: done."),
         JobState::Failed => format!("{label} failed."),
         JobState::NeedsYou => format!("{label} needs you."),
@@ -95,27 +108,56 @@ mod tests {
     #[test]
     fn a_settled_run_is_announced_without_reading_the_question() {
         assert_eq!(
-            alert_line(Running, Done, "Task in demo-repo").as_deref(),
+            alert_line(Running, Done, None, "Task in demo-repo").as_deref(),
             Some("Task in demo-repo: done.")
         );
         assert_eq!(
-            alert_line(Running, Failed, "Fix the add function").as_deref(),
+            alert_line(Running, Failed, None, "Fix the add function").as_deref(),
             Some("Fix the add function failed.")
         );
         assert_eq!(
-            alert_line(Running, NeedsYou, "Task in demo-repo").as_deref(),
+            alert_line(Running, NeedsYou, None, "Task in demo-repo").as_deref(),
             Some("Task in demo-repo needs you.")
         );
     }
 
     #[test]
+    fn a_finished_task_says_when_its_review_broke_off() {
+        let line = |after, review| alert_line(Running, after, Some(review), "Task in demo-repo");
+        assert_eq!(
+            line(Done, Verification::Unfinished).as_deref(),
+            Some("Task in demo-repo: done. The extra review did not finish.")
+        );
+        for review in [
+            Verification::ReportedPass,
+            Verification::Unverified,
+            Verification::Skipped,
+        ] {
+            assert_eq!(
+                line(Done, review).as_deref(),
+                Some("Task in demo-repo: done."),
+                "{review:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_finished_task_says_when_a_local_check_still_failed() {
+        let review = Some(Verification::ChecksFailed);
+        assert_eq!(
+            alert_line(Running, Done, review, "Task in demo-repo").as_deref(),
+            Some("Task in demo-repo: done. A local check still failed.")
+        );
+    }
+
+    #[test]
     fn cancelled_and_unchanged_jobs_are_quiet() {
-        assert_eq!(alert_line(Running, Cancelled, "Fix it"), None);
-        assert_eq!(alert_line(Running, Running, "Fix it"), None);
-        assert_eq!(alert_line(Running, Queued, "Fix it"), None);
+        assert_eq!(alert_line(Running, Cancelled, None, "Fix it"), None);
+        assert_eq!(alert_line(Running, Running, None, "Fix it"), None);
+        assert_eq!(alert_line(Running, Queued, None, "Fix it"), None);
         for before in [Queued, NeedsYou, Done, Failed, Cancelled] {
             for after in [Done, NeedsYou, Failed] {
-                assert_eq!(alert_line(before, after, "Fix it"), None);
+                assert_eq!(alert_line(before, after, None, "Fix it"), None);
             }
         }
     }

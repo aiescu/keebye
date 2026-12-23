@@ -1,4 +1,4 @@
-// The AI Factory page of the dashboard: hand a task to AI Factory by voice
+// The Factory page of the dashboard: hand a task to Factory by voice
 // or by typing, check it on a card, start it on the user's Claude Code or
 // Codex, and follow it, live, in the task list below.
 //
@@ -10,7 +10,7 @@
 // Three rules shape this file:
 //
 //   * Nothing runs without a click on "Start task". Composing only asks
-//     AI Factory to word the task. A task that would do more than the user's
+//     Factory to word the task. A task that would do more than the user's
 //     limit (`task_autonomy_cap`) needs a second, differently worded click.
 //   * Replies are matched to the request that asked. Each kind of read has a
 //     generation counter; a reply from an older generation is dropped, so a
@@ -18,20 +18,32 @@
 //   * What the user typed is theirs. Re-rendering after a settings save or a
 //     list refresh never rewrites a field with text in it.
 
+import { deliberateReturn, preventHeldActivation, preventHeldSubmit, write } from "./activation";
+import { released } from "./press";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
-import { factoryKeys } from "./custom-hotkey";
+import { factoryKeys, isWindows, shortcutFailure } from "./custom-hotkey";
+import { conflictingKeys, shortcutOrder, tapStopHint } from "./factory-route";
 import { uiError } from "./ui-error";
-import { AGENT_NAMES as SHARED_AGENT_NAMES, FACTORY_AGENTS, supportedTargets } from "./targets";
+import { glide } from "./motion";
+import { appLabel, targetIcon } from "./app-icons";
+import { AGENT_NAMES, agentName, FACTORY_AGENTS, supportedTargets } from "./targets";
 
-export interface Project { id: string; name: string }
+export interface Project { id: string; name: string; detail?: string }
+
+const approvedPath = (project: Project): string =>
+  project.detail || (/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(project.id) ? project.id : "");
+const validProject = (p: Project): boolean => !!p && typeof p.id === "string" && !!p.id &&
+  typeof p.name === "string" && (p.detail === undefined || typeof p.detail === "string");
 
 /** The compose response, plus Keebye's own project `hint`. */
 export interface Draft {
   draft_id: string;
+  translated?: boolean;
   project: Project | null;
-  /** Who would do it ("Claude Code", "Codex"). Null: AI Factory could not
+  project_detail?: string;
+  /** Who would do it ("Claude Code", "Codex"). Null: Factory could not
    * pick, and it cannot start. */
   specialist?: string | null;
   task: string;
@@ -59,6 +71,14 @@ export interface Job {
   project: string;
   task: string;
   state: JobState;
+  autonomy?: Autonomy | null;
+  verification?: "pending" | "running" | "reported_pass" | "checks_failed" | "unverified" | "unfinished" | "skipped" | null;
+  /** The account's usage limit holds the task up. `retry_at`: when Keebye continues by itself.
+      `other_agent`: the other agent, when it is installed. */
+  limit?: { resets_at: string | null; retry_at: string | null; other_agent?: string | null } | null;
+  /** Which time the prompt is sent, of `rounds`. Only when it is sent more than once. */
+  round?: number | null;
+  rounds?: number | null;
   question: string | null;
   summary: string | null;
   updated_at: string;
@@ -69,14 +89,22 @@ type Apply = (mutate: (settings: Settings) => void) => Promise<boolean>;
 const AUTONOMY: Record<Autonomy, string> = {
   read: "Read only",
   edit: "Edit files",
-  edit_pr: "Edit and commit",
+  edit_pr: "Edit files · extra review",
 };
-const RANK: Record<string, number> = { read: 0, edit: 1, edit_pr: 2 };
-/** A level this build does not know counts as the highest: it must be confirmed. */
-const rank = (level: string): number => RANK[level] ?? 3;
+const VERIFICATION = {
+  pending: "Review queued",
+  running: "Review in progress",
+  reported_pass: "Agent reported passing checks",
+  checks_failed: "A local check still failed",
+  unverified: "Checks unverified",
+  unfinished: "Review did not finish",
+  skipped: "Review skipped",
+} as const;
 export const autonomyLabel = (level: string): string =>
   AUTONOMY[level as Autonomy] ?? "More than Keebye knows how to describe";
-export const aboveCap = (level: string, cap: string): boolean => rank(level) > rank(cap);
+// Even a legacy permission cannot grant permission to publish.
+export const aboveCap = (level: string, cap: string): boolean =>
+  level !== "read" && (level !== "edit" || (cap !== "edit" && cap !== "edit_pr"));
 
 const STATE: Record<JobState, { label: string; icon: string }> = {
   queued: { label: "Queued", icon: "" },
@@ -84,7 +112,7 @@ const STATE: Record<JobState, { label: string; icon: string }> = {
   needs_you: { label: "Needs you", icon: "?" },
   done: { label: "Done", icon: "✓" },
   failed: { label: "Failed", icon: "!" },
-  cancelled: { label: "Cancelled", icon: "×" },
+  cancelled: { label: "Stopped", icon: "×" },
 };
 const ACTIVE: JobState[] = ["queued", "running", "needs_you"];
 /** How often an open, active feed asks for new lines. */
@@ -94,25 +122,21 @@ const MAX_FEED_NODES = 500;
 /** How close to the bottom still counts as following the feed, in pixels. */
 const STICK_SLACK = 24;
 const MAX_EASY = 12;
-/** Shown for a draft AI Factory composed without picking who does it. */
-const NO_SPECIALIST = "AI Factory could not pick Claude Code or Codex for this, so it cannot be started. Reword the task and compose it again.";
+/** Shown for a draft Factory composed without picking who does it. */
+const NO_SPECIALIST = "Factory could not pick Claude Code or Codex for this, so it cannot be started. Reword the task and compose it again.";
 /** Shown for a task that waits with no question: a plan to approve. */
 const APPROVE_IN_FACTORY = "Approve the plan where the agent runs. It cannot be answered from here.";
-const AGENT_NAMES: Record<string, string> = { ...SHARED_AGENT_NAMES, auto: "Automatic" };
-/** How long a "Sent to …" notice and its card highlight stay. */
-export const ROUTED_NOTICE_MS = 4000;
-
 /** What `supported_targets` answers: where voice commands and tasks work. */
 export type { SupportedTargets } from "./targets";
 
-/** Whether AI Factory said outright that nobody fits this draft. */
+/** Whether Factory said outright that nobody fits this draft. */
 const noSpecialist = (draft: Draft | null | undefined): boolean => !!draft && draft.specialist === null;
 
 /** What a Free account's refusal (`entitlements::NEEDS_PRO` wording) says here. */
-export const NEEDS_PRO_TEXT = "AI Factory is part of Pro. Unlock it to run tasks on Claude Code or Codex.";
+export const NEEDS_PRO_TEXT = "Coding tasks require Keebye Pro.";
 /** Whether the backend refused because the account is not Pro. Shows the page's upsell. */
 function needsPro(error: unknown): boolean {
-  const refused = /needs Keebye Pro/i.test(String(error instanceof Error ? error.message : error));
+  const refused = /(?:needs?|requires?) (?:a Keebye trial or )?Keebye Pro/i.test(String(error instanceof Error ? error.message : error));
   if (refused) { const banner = document.getElementById("factory-locked"); if (banner) banner.hidden = false; }
   return refused;
 }
@@ -142,13 +166,71 @@ export function relativeTime(iso: string, now = Date.now()): string {
   return new Date(then).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/** When a limit resets: the time, and the day too when it is a day or more away. */
+export function resetTime(iso: string, now = Date.now()): string {
+  const at = Date.parse(iso);
+  const day = at - now >= 86_400_000 ? { weekday: "short", month: "short", day: "numeric" } as const : {};
+  return new Date(at).toLocaleString(undefined, { ...day, hour: "numeric", minute: "2-digit" });
+}
+
+/** The same inside a sentence: "at 3:45 AM", or "on" with the day. */
+const atReset = (iso: string, now = Date.now()): string =>
+  `${Date.parse(iso) - now >= 86_400_000 ? "on" : "at"} ${resetTime(iso, now)}`;
+
+/** The sentence after "Codex reached its usage limit." */
+const resetNote = (iso: string): string =>
+  Date.parse(iso) <= Date.now() ? "The limit has reset." : `The limit resets ${atReset(iso)}.`;
+
+/** The task waits for its account's usage limit. Nothing runs meanwhile. */
+const waits = (job: Job): boolean => job.state === "running" && !!job.limit;
+
+/** What goes on in Factory, for its place in the sidebar. */
+function tasksNow(jobs: Job[]): string {
+  const count = (which: (job: Job) => boolean) => jobs.filter(which).length;
+  const work = count(job => (job.state === "queued" || job.state === "running") && !waits(job));
+  const need = count(job => job.state === "needs_you"), wait = count(waits);
+  const parts = [work && `${work} running`, need && `${need} ${need === 1 ? "needs" : "need"} you`,
+    wait && `${wait} ${wait === 1 ? "waits" : "wait"} for a usage limit`].filter(Boolean);
+  return parts.length ? "Coding tasks: " + parts.join(", ") + "." : "Turn speech into drafts and coding tasks";
+}
+
+function waitNote({ resets_at, retry_at }: NonNullable<Job["limit"]>): string {
+  if (resets_at) return `Waiting for your limit to reset ${atReset(resets_at)}.`;
+  return `Waiting for your limit to reset. The agent gave no time, so Keebye tries again${retry_at ? ` ${atReset(retry_at)}` : " later"}.`;
+}
+
+/** What a state means for the person, for the text at the pointer. */
+function stateNote(job: Job): string {
+  if (waits(job)) return "Nothing runs now. Keebye goes on by itself after the reset.";
+  switch (job.state) {
+    case "running": return "The agent is working. Open the live activity to follow it.";
+    case "needs_you": return job.question ? "The agent stopped and waits for your answer" : "The agent waits for you where it runs, not here";
+    case "done": return "The agent has finished";
+    case "failed": return job.limit ? "Stopped at your account’s usage limit. You can continue it." : "The task ended with a problem. The reason stands below.";
+    case "cancelled": return "Stopped before the end. Files it already changed stay changed.";
+    default: return "Waiting to start";
+  }
+}
+
 const sameEasy = (a: EasyTask, b: EasyTask): boolean =>
   a.label === b.label && a.task === b.task && (a.project ?? null) === (b.project ?? null) && a.autonomy === b.autonomy;
+
+/** Too long to show open in a list of tasks. */
+const isLong = (text: string): boolean => text.length > 600 || text.split("\n").length > 12;
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text) node.textContent = text;
+  return node;
+}
+
+/** A paragraph by an agent or the user. Hebrew or Arabic starts at the right. */
+function prose(className: string, text: string): HTMLParagraphElement {
+  const node = make("p", className, text);
+  node.dir = "auto";
+  // A browser pins the text in a list item to the side its list starts on.
+  node.style.textAlign = "start";
   return node;
 }
 
@@ -168,12 +250,17 @@ export function createTasks(apply: Apply) {
   let statusGeneration = 0;
   let projects: Project[] = [];
   let projectsGeneration = 0;
+  let picking: symbol | null = null;
 
-  const turnedOn = (): boolean => !!settings && settings.factory_target && settings.factory_tasks;
+  let account: string | null = null;
+  let accountGeneration = 0;
+  let granted = false;
+  const turnedOn = (): boolean => !!settings?.factory_target && granted;
+  const drafting = (): boolean => turnedOn() && (settings?.factory_destination ?? "tasks") === "tasks";
 
   async function refreshStatus(showLoading = false): Promise<void> {
     const generation = ++statusGeneration;
-    if (!turnedOn()) { availability = { kind: "loading" }; renderStart(); return; }
+    if (!drafting()) { availability = { kind: "loading" }; renderStart(); return; }
     // Keep a working page on screen while re-checking; only a first look or an
     // explicit "Check again" shows the placeholder.
     if (showLoading || availability.kind === "loading") { availability = { kind: "loading" }; renderStart(); }
@@ -182,9 +269,7 @@ export function createTasks(apply: Apply) {
       if (generation !== statusGeneration) return;
       availability = status?.available
         ? { kind: "ok" }
-        : { kind: "down", message: status?.name
-          ? `${status.name} is running but does not take tasks yet. Update it, then check again.`
-          : "AI Factory found neither Claude Code nor Codex on this Mac. Install one, then check again." };
+        : { kind: "down", message: "Install Claude Code or Codex to run a coding task. Drafts for the ChatGPT and Claude desktop apps work without them." };
     } catch (e) {
       if (generation !== statusGeneration) return;
       availability = { kind: "down", message: `Tasks are not ready: ${taskError(e)}` };
@@ -198,12 +283,12 @@ export function createTasks(apply: Apply) {
     try {
       const list = await invoke<Project[]>("tasks_projects");
       if (generation !== projectsGeneration || !Array.isArray(list)) return;
-      projects = list.filter(p => p && typeof p.id === "string");
+      projects = list.filter(validProject);
     } catch (e) {
-      // The card still works with the project AI Factory picked; it reports a
+      // The card still works with the project Factory picked; it reports a
       // missing project itself when the task is started.
       if (generation !== projectsGeneration) return;
-      console.error("Keebye could not list AI Factory projects", taskError(e));
+      console.error("Keebye could not list Factory projects", taskError(e));
     }
     renderProjectOptions();
     renderEasy();
@@ -211,23 +296,22 @@ export function createTasks(apply: Apply) {
   }
 
   function renderStart(): void {
+    el("start-tasks").hidden = !granted;
     const hasCard = card.phase !== "empty";
     const off = !turnedOn();
     const state = hasCard ? "ready" : !settings ? "loading" : off ? "off"
       : availability.kind === "ok" ? "ready" : availability.kind;
     el("start-tasks").dataset.state = state;
+    showJobs();
     el("start-loading").hidden = state !== "loading";
     el("start-workspace").hidden = state !== "ready";
     el("start-notice").hidden = state !== "off" && state !== "down";
     if (state === "off" && settings) {
-      el("start-notice-text").textContent = !settings.factory_target
-        ? "Tasks go to AI Factory, and Send to AI Factory is turned off."
-        : "Voice tasks are turned off.";
-      el("start-notice-action").textContent = !settings.factory_target
-        ? "Turn on Send to AI Factory and voice tasks" : "Turn on voice tasks";
+      el("start-notice-text").textContent = "Turn on Factory to create a coding task and review it here.";
+      write(el("start-notice-action"), "Turn on Factory");
     } else if (state === "down" && availability.kind === "down") {
       el("start-notice-text").textContent = availability.message;
-      el("start-notice-action").textContent = "Check again";
+      write(el("start-notice-action"), "Check again");
     }
   }
 
@@ -244,8 +328,16 @@ export function createTasks(apply: Apply) {
     /** What this code last wrote into the task field, to tell edits apart. */
     written: string;
     projectChosen: boolean;
+    readOnly: boolean;
+    verify: boolean;
+    /** Wait at the usage limit and go on after the reset. */
+    keepGoing: boolean;
+    /** How often the prompt is sent. Chosen anew for every draft. */
+    times: number;
+    /** Permission for extra repair turns is bound to this draft and project only. */
+    retryProject: string | null;
   }
-  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false });
+  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, retryProject: null, verify: settings?.task_review_by_default === true, keepGoing: settings?.task_keep_going === true, times: 1 });
   let card = emptyCard();
   let cardGeneration = 0;
   type Tone = "ok" | "error" | "warn" | "";
@@ -255,30 +347,49 @@ export function createTasks(apply: Apply) {
 
   function findProject(value: string | null | undefined): Project | undefined {
     if (!value) return undefined;
+    const exact = projects.find(p => p.id === value);
+    if (exact) return exact;
     const wanted = value.trim().toLowerCase();
-    return projects.find(p => p.id === value) ?? projects.find(p => (p.name ?? "").toLowerCase() === wanted);
+    const matches = projects.filter(p => p.name.toLowerCase() === wanted);
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
-  /** An easy task's own project, then AI Factory's pick, then Keebye's hint. */
   function preselectedProject(): string {
-    return findProject(card.preset?.project)?.id ?? card.draft?.project?.id ?? findProject(card.draft?.hint)?.id ?? "";
+    if (card.preset?.project) return findProject(card.preset.project)?.id ?? "";
+    return card.draft?.project?.id ?? findProject(card.draft?.hint)?.id ?? "";
   }
 
   function fillOptions(select: HTMLSelectElement, first: string, extra: Project | null, value: string): void {
     const options = [new Option(first, "")];
-    const list = extra && !projects.some(p => p.id === extra.id) ? [extra, ...projects] : projects;
-    for (const project of list) options.push(new Option(project.name || project.id, project.id));
-    select.replaceChildren(...options);
+    // Choose a missing preset explicitly. Session-only handles are never persisted.
+    const available = select.id === "easy-project" ? projects.filter(p => !p.id.startsWith("chosen:")) : projects;
+    const list = extra && !available.some(p => p.id === extra.id) ? [extra, ...available] : available;
+    const counts = new Map<string, number>();
+    for (const project of list) {
+      const key = project.name.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    for (const project of list) {
+      const path = approvedPath(project);
+      const duplicate = counts.get(project.name.toLowerCase())! > 1;
+      const label = duplicate && path ? project.name + " · " + path : project.name || project.id;
+      options.push(new Option(label, project.id));
+    }
+    // The options stay while they are the same: this also runs when the window gets the focus, under a pressed list.
+    if (options.length !== select.length || options.some((option, i) => !option.isEqualNode(select.options[i]))) select.replaceChildren(...options);
     select.value = list.some(p => p.id === value) ? value : "";
   }
 
   function renderProjectOptions(): void {
     const select = el<HTMLSelectElement>("task-project");
-    const value = card.projectChosen ? select.value : preselectedProject();
-    fillOptions(select, "Choose a project…", card.draft?.project ?? null, value);
+    const previous = select.value;
+    const value = card.projectChosen ? previous : preselectedProject();
+    const extra = card.draft?.project;
+    fillOptions(select, "Choose a project…", extra ? { ...extra, detail: card.draft?.project_detail ?? extra.detail } : null, value);
+    if (card.armed && select.value !== previous) { card.armed = false; say(""); }
     const form = el<HTMLSelectElement>("easy-project");
     const kept = form.value;
-    fillOptions(form, "Let AI Factory choose", kept && !findProject(kept) ? { id: kept, name: kept } : null, kept);
+    fillOptions(form, "Suggest a project", kept && !findProject(kept) ? { id: kept, name: kept } : null, kept);
   }
 
   function writeTask(text: string): void {
@@ -288,54 +399,109 @@ export function createTasks(apply: Apply) {
     card.written = text;
   }
 
+  function accessLevel(): Autonomy | null {
+    if (card.readOnly || card.preset?.autonomy === "read") return "read";
+    const level = card.draft?.autonomy ?? card.preset?.autonomy ?? null;
+    // Reading was only Keebye's guess from the words, and the limit is off.
+    return level === "read" ? "edit" : level;
+  }
+
+  /** Whether `level` asks for a second click on this card. */
+  const beyondCap = (level: Autonomy): boolean =>
+    aboveCap(level, settings?.task_autonomy_cap ?? "read") || (level !== "read" && (card.keepGoing || card.times > 1));
+
   function renderCard(): void {
     const { phase, draft, preset } = card;
     const busy = phase === "composing" || phase === "starting";
     const box = el("task-card");
     box.dataset.state = phase;
+    el("task-queued").hidden = !waitingDraft;
+    el<HTMLButtonElement>("task-next").disabled = phase !== "empty";
+    el("task-queued-note").textContent = !waitingDraft ? "" : phase === "empty"
+      ? "A voice draft is ready to review." : "Another voice draft is waiting. Start or discard this one first.";
     box.setAttribute("aria-busy", String(busy));
     el("task-card-empty").hidden = phase !== "empty";
     el("task-card-body").hidden = phase === "empty";
 
     const label = draft?.label ?? preset?.label ?? "";
+    write(el("task-text-label"), draft?.translated ? "English translation · Check names and numbers" : "Task");
     el("task-card-label").textContent = label;
     el("task-card-label").hidden = phase === "empty" || !label;
 
-    const level = draft?.autonomy ?? preset?.autonomy ?? null;
-    const cap = settings?.task_autonomy_cap ?? "read";
-    const beyond = level !== null && aboveCap(level, cap);
+    const level = accessLevel();
+    const beyond = level !== null && beyondCap(level);
     const autonomy = el("task-autonomy");
     autonomy.textContent = level === null ? "…" : autonomyLabel(level);
     autonomy.dataset.beyond = String(beyond);
     autonomy.dataset.level = level ?? "";
+    autonomy.dataset.hover = level === null ? "" : level === "read" ? "The agent may read files, but not change them" : "The agent may change files in this project, but not publish";
     const agent = el("task-card-agent");
-    agent.textContent = agentLabel(draft, phase);
+    const name = agentLabel(draft, phase);
+    if (agent.textContent !== name) agent.replaceChildren(appLabel(name));
     agent.dataset.missing = String(noSpecialist(draft));
-    if (beyond) autonomy.append(make("span", "beyond-note", `Beyond your limit (${autonomyLabel(cap)})`));
-
+    if (beyond) autonomy.append(make("span", "beyond-note", level === "edit_pr"
+      ? "Local edits only" : "Extra confirmation required"));
+    el("task-read-wrap").hidden = !draft || preset?.autonomy === "read";
+    const readOnly = el<HTMLInputElement>("task-read-only");
+    readOnly.checked = card.readOnly;
+    readOnly.disabled = phase !== "ready";
+    const verify = el<HTMLInputElement>("task-verify");
+    verify.checked = card.verify;
+    verify.disabled = phase !== "ready";
+    const keepGoing = el<HTMLInputElement>("task-keep-going");
+    keepGoing.checked = card.keepGoing;
+    keepGoing.disabled = phase !== "ready";
+    const times = el<HTMLSelectElement>("task-times");
+    times.value = String(card.times);
+    times.disabled = phase !== "ready";
+    el("task-repeat").dataset.on = String(card.times > 1);
     const select = el<HTMLSelectElement>("task-project");
-    select.disabled = phase === "starting";
+    const retry = el<HTMLInputElement>("task-retry");
+    const canRetry = card.verify && level !== null && level !== "read"
+      && draft?.specialist?.toLowerCase() === "codex" && Boolean(select.value);
+    if (!canRetry || select.value !== card.retryProject) card.retryProject = null;
+    el("task-retry-wrap").hidden = !canRetry;
+    retry.checked = card.retryProject !== null;
+    retry.disabled = !canRetry || phase !== "ready" || !!picking;
+    write(el("task-verify-title"), level === "read" ? "Review the findings once more"
+      : retry.checked ? "Review and fix" : "Review and fix once more");
+    write(el("task-verify-detail"), agent.textContent === "Claude Code"
+      ? "One extra turn, up to 10 minutes. Claude Code can inspect files but can’t run shell tests."
+      : retry.checked ? "Review and retries share 10 minutes total."
+      : "One extra turn, up to 10 minutes. Same project, agent and permissions.");
+
+    select.disabled = phase === "starting" || !!picking;
+    const browse = el<HTMLButtonElement>("task-browse");
+    browse.disabled = phase !== "ready" || !drafting() || !!picking;
+    write(browse, picking ? "Choosing…" : "Browse…");
     const unchosen = phase === "ready" && select.value === "";
     select.dataset.empty = String(unchosen);
     el("task-project-hint").hidden = !unchosen;
     el("task-project-hint").textContent = select.options.length > 1
       ? "Choose the project this task is for."
-      : "No project chosen. AI Factory will say if it needs one.";
+      : "Choose a local Git project with Browse.";
+    const path = el("task-project-path");
+    const chosen = projects.find(p => p.id === select.value);
+    const suggestion = draft?.project?.id === select.value ? draft.project_detail : "";
+    path.textContent = (chosen && approvedPath(chosen)) || suggestion || (draft?.project && draft.project.id === select.value ? approvedPath(draft.project) : "");
+    path.hidden = !path.textContent;
 
     const question = phase === "ready" ? draft?.question ?? null : null;
     el("task-question").hidden = !question;
     el("task-question-text").textContent = question ?? "";
 
     const start = el<HTMLButtonElement>("task-start");
-    // A draft with nobody to do it cannot be started; AI Factory refuses it.
-    start.disabled = busy || (phase === "ready" && noSpecialist(draft));
+    // A draft with nobody to do it cannot be started; Factory refuses it.
+    start.disabled = busy || !!picking || (phase === "ready" && noSpecialist(draft));
     start.dataset.confirm = String(card.armed);
-    start.textContent = phase === "composing" ? "Composing…" : phase === "starting" ? "Starting…"
+    write(start, phase === "composing" ? "Composing…" : phase === "starting" ? "Starting…"
       : phase === "failed" ? "Try again"
-      : card.armed ? "Start anyway: this goes beyond your limit" : "Start task";
+      : card.armed ? "Confirm local edits" : "Start task");
+    // Armed, the warning stands right below the button. A hover text would cover it.
+    start.dataset.hover = phase !== "ready" || card.armed ? "" : "Starts the agent with the project and access shown above";
     el<HTMLButtonElement>("task-discard").disabled = phase === "starting";
     el<HTMLTextAreaElement>("task-text").disabled = phase === "starting";
-    el<HTMLButtonElement>("task-compose").disabled = phase === "composing";
+    el<HTMLButtonElement>("task-compose").disabled = busy;
 
     const status = el("task-status");
     status.textContent = cardStatus.text;
@@ -347,29 +513,26 @@ export function createTasks(apply: Apply) {
 
   /** Who the card's task runs on, in words. */
   function agentLabel(draft: Draft | null, phase: Card["phase"]): string {
-    if (draft?.specialist) return AGENT_NAMES[draft.specialist.toLowerCase()] ?? draft.specialist;
+    if (draft?.specialist) return draft.specialist.toLowerCase() === "auto" ? "Automatic" : agentName(draft.specialist)!;
     if (noSpecialist(draft)) return "No agent available";
     if (phase === "composing") return "…";
     const choice = settings?.task_agent ?? "auto";
-    return choice === "auto" ? "Claude Code or Codex" : AGENT_NAMES[choice] ?? choice;
+    return choice === "auto" ? "Claude Code or Codex" : agentName(choice)!;
   }
 
-  /** The AI Factory gesture as keycaps on Start, or why there is none. */
+  /** The Factory gesture as keycaps on Start, or why there is none. */
   function renderShortcut(): void {
     const keys = el("start-shortcut");
-    const note = el("start-shortcut-note");
-    if (!keys || !note || !settings) return;
-    const usable = settings.factory_target && settings.hotkey !== "Custom";
+    if (!keys || !settings) return;
+    const usable = !shortcutFailure(settings) && settings.hotkey !== "Custom" && !conflictingKeys(settings);
     keys.hidden = !usable;
     if (usable) {
       const [modifier, hotkey] = factoryKeys(settings);
       keys.replaceChildren(make("kbd", "", modifier), make("span", "plus", "+"), make("kbd", "", hotkey));
-      keys.setAttribute("aria-label", `${modifier} plus ${hotkey}`);
+      keys.setAttribute("aria-label", shortcutOrder(settings));
     } else keys.replaceChildren();
-    note.textContent = !settings.factory_target ? "Turn on Send to AI Factory in Integrations → AI Factory to speak tasks with your hotkey."
-      : settings.hotkey === "Custom" ? "Speaking a task needs one of the preset hotkeys. You can still type it here."
-      : "Hold both keys anywhere on your Mac and say the task.";
-    renderTalkHelp(usable);
+    renderTalkHelp(usable && settings.factory_target);
+    el("task-input-hint").textContent = (isWindows() ? "Ctrl + Enter" : "⌘ + Return") + " drafts it. Nothing runs until you press Start.";
   }
 
   /** The spoken-commands card on Start: the same keycaps as the hero. */
@@ -381,28 +544,35 @@ export function createTasks(apply: Apply) {
     if (!keys || !text || !settings) return;
     if (usable) {
       const [modifier, hotkey] = factoryKeys(settings);
-      keys.replaceChildren(make("kbd", "", modifier), make("span", "plus", "+"), make("kbd", "", hotkey));
-      keys.setAttribute("aria-label", `${modifier} plus ${hotkey}`);
-      text.replaceChildren("Hold ", keys, " and say a task.");
+      const join = settings.dictation_mode === "tap" ? "then tap" : "+";
+      keys.replaceChildren(make("kbd", "", modifier), make("span", "plus", join), make("kbd", "", hotkey));
+      keys.setAttribute("aria-label", shortcutOrder(settings));
+      text.replaceChildren("Hold ", keys, " and say a task.", tapStopHint(settings));
     } else {
-      text.replaceChildren(!settings.factory_target ? "Turn on Send to AI Factory in Integrations → AI Factory, then hold your keys and say a task."
-        : "Type a task above. Speaking one needs a preset hotkey.");
+      text.replaceChildren(shortcutFailure(settings) ? "Choose a working dictation shortcut in Settings, or type the task above."
+        : !settings.factory_target ? "Turn on Factory, then use your shortcut to describe the task."
+        : "Type a task above. Speaking one needs a preset shortcut.");
     }
     el("talk-help-commands").hidden = !(settings.voice_commands ?? false);
   }
 
   // --- Works with -----------------------------------------------------------
 
-  /** The agents AI Factory runs and the terminals it types into, as chips; hidden without the command. */
+  /** The agents Factory runs and the terminals it types into, as chips; hidden without the command. */
   async function refreshTargets(): Promise<void> {
     const panel = el("works-with");
     const targets = await supportedTargets();
     // An older backend has no such command: the panel stays hidden, quietly.
     if (!targets) { panel.hidden = true; return; }
-    const offered = new Set(targets.agents.map(id => id.toLowerCase()));
-    const agentsList = FACTORY_AGENTS.filter(id => offered.has(id)).map(id => AGENT_NAMES[id]);
+    // The app sends the names people know, "Claude Code", not the ids.
+    const offered = new Set(targets.agents.map(agentName));
+    const agentsList = FACTORY_AGENTS.map(id => AGENT_NAMES[id]).filter(name => offered.has(name));
     const fill = (list: string[], id: string) => {
-      el(id).replaceChildren(...list.map(name => make("li", "chip target-chip", name)));
+      el(id).replaceChildren(...list.map(name => {
+        const chip = make("li", "chip target-chip", name);
+        chip.prepend(targetIcon(name, id === "works-with-agents" ? "agent" : "terminal"));
+        return chip;
+      }));
       el(`${id}-group`).hidden = list.length === 0;
     };
     fill(agentsList, "works-with-agents");
@@ -412,16 +582,24 @@ export function createTasks(apply: Apply) {
 
   /** Put a draft on the card. `source` is what composing it was asked with. */
   function adopt(draft: Draft, source: string, preset: EasyTask | null): void {
-    card = { ...card, phase: "ready", source, draft, preset, armed: false };
+    // A task that only seems to ask starts read-only. A limit already set stays.
+    const readOnly = card.readOnly || (draft.autonomy === "read" && preset?.autonomy !== "edit");
+    card = { ...card, phase: "ready", source, draft, preset, armed: false, readOnly };
     writeTask(draft.task);
     el<HTMLInputElement>("task-answer").value = "";
     renderProjectOptions();
     if (noSpecialist(draft)) say(NO_SPECIALIST, false, false, "warn");
-    else say(draft.question ? "AI Factory has a question. Answer it, or start the task as it is." : "Ready. Check it, then start.");
+    else say(draft.question ? "Factory has a question. Answer it, or start the task as it is." : "Ready for review.");
     renderCard();
   }
 
+  function focusReview(): void {
+    el("task-text").focus({ preventScroll: true });
+    el("task-card").scrollIntoView?.({ block: "start" });
+  }
+
   async function compose(text: string, preset: EasyTask | null, from: "input" | "card"): Promise<void> {
+    if (!drafting() || picking || card.phase === "starting") return;
     const source = text.trim();
     if (!source) {
       say("Say or type what should get done first.", true);
@@ -436,11 +614,12 @@ export function createTasks(apply: Apply) {
     renderProjectOptions();
     say("Composing your task…");
     renderCard();
-    el("task-card").scrollIntoView?.({ block: "nearest" });
+    // Move at the user's action, never on a late reply when focus may be elsewhere.
+    if (fresh) focusReview();
     try {
       const draft = await invoke<Draft>("tasks_compose", { text: source });
       if (generation !== cardGeneration) return;
-      if (!draft || typeof draft.draft_id !== "string") throw "AI Factory sent back something Keebye could not read.";
+      if (!draft || typeof draft.draft_id !== "string") throw "Keebye could not read this task.";
       const input = el<HTMLTextAreaElement>("task-input");
       if (from === "input" && input.value.trim() === source) input.value = "";
       adopt(draft, source, preset);
@@ -453,7 +632,35 @@ export function createTasks(apply: Apply) {
     }
   }
 
+  async function chooseProject(): Promise<void> {
+    if (picking || !drafting() || card.phase !== "ready" || !card.draft) return;
+    const request = picking = Symbol();
+    card.armed = false;
+    say("");
+    renderCard();
+    try {
+      const project = await invoke<Project | null>("tasks_choose_project", { draftId: card.draft.draft_id });
+      if (request !== picking || !project) return;
+      if (!validProject(project) || !project.detail) throw new Error("Choose a local Git project.");
+      ++projectsGeneration;
+      projects = [...projects.filter(p => p.id !== project.id), project];
+      card.projectChosen = true;
+      renderProjectOptions();
+      el<HTMLSelectElement>("task-project").value = project.id;
+      say("Project selected. Check the folder before starting.");
+    } catch (e) {
+      if (request === picking) say(taskError(e), true);
+    } finally {
+      if (request === picking) {
+        picking = null;
+        renderCard();
+        el("task-browse").focus({ preventScroll: true });
+      }
+    }
+  }
+
   function discard(): void {
+    picking = null;
     ++cardGeneration;
     card = emptyCard();
     el<HTMLTextAreaElement>("task-text").value = "";
@@ -467,32 +674,41 @@ export function createTasks(apply: Apply) {
     const text = el<HTMLTextAreaElement>("task-text").value.trim();
     if (card.phase === "failed") { await compose(text, card.preset, "card"); return; }
     const draft = card.draft;
-    if (card.phase !== "ready" || !draft || noSpecialist(draft)) return;
+    if (!drafting() || picking || card.phase !== "ready" || !draft || noSpecialist(draft)) return;
     const select = el<HTMLSelectElement>("task-project");
     if (!text) { say("Write the task first.", true); renderCard(); el("task-text").focus(); return; }
-    if (!select.value && select.options.length > 1) {
+    if (!select.value) {
       say("Choose a project first.", true); renderCard(); select.focus(); return;
     }
-    const cap = settings?.task_autonomy_cap ?? "read";
-    if (aboveCap(draft.autonomy, cap)) {
+    const level = accessLevel();
+    const revised = text !== draft.task;
+    if (level && (beyondCap(level) || (revised && level !== "read"))) {
       if (!card.armed) {
         card.armed = true;
-        say(`This task may: ${autonomyLabel(draft.autonomy).toLowerCase()}. Your limit is: ${autonomyLabel(cap).toLowerCase()}. Press again to start it anyway.`, false, false, "warn");
+        say(card.keepGoing || card.times > 1 ? "This agent can change files in the selected project, and may work for hours without you. Confirm to proceed."
+          : "This agent can edit files locally in the selected project. Confirm to proceed.", false, false, "warn");
         renderCard();
+        el("task-status").scrollIntoView?.({ block: "nearest" });
         return;
       }
       // The second half of a double-click is not a second decision.
       if (event.detail > 1) return;
     }
     const generation = ++cardGeneration;
+    const beforeStart = document.activeElement;
     card.phase = "starting";
     say("Starting…");
     renderCard();
-    const args: { draftId: string; projectId?: string; task?: string; confirmed?: boolean } = { draftId: draft.draft_id };
-    // Rust checks the limit too and refuses an unconfirmed start above it.
-    if (card.armed) args.confirmed = true;
-    if (select.value) args.projectId = select.value;
-    if (text !== draft.task) args.task = text;
+    const args = {
+      draftId: draft.draft_id, projectId: select.value,
+      ...(card.armed && { confirmed: true }),
+      ...(level !== draft.autonomy && { autonomy: level }),
+      ...(card.verify && { verify: true }),
+      ...(card.retryProject === select.value && { retryFailedChecks: true }),
+      ...(card.keepGoing && { keepGoing: true }),
+      ...(card.times > 1 && { times: card.times }),
+      ...(revised && { task: text }),
+    };
     try {
       const started = await invoke<{ job_id: string; label: string }>("tasks_start", args);
       void refreshJobs();
@@ -501,14 +717,60 @@ export function createTasks(apply: Apply) {
       el<HTMLTextAreaElement>("task-text").value = "";
       say(`Started${started?.label ? `: ${started.label}` : ""}. Follow it below.`, false, true, "ok");
       renderProjectOptions();
+      renderCard();
+      // Start is gone with the card, so the keyboard goes on at the link beside the message.
+      const lost = document.activeElement === document.body || document.activeElement === beforeStart;
+      if (lost && el("task-card-body").contains(beforeStart)) el("task-view-tasks").focus({ preventScroll: true });
     } catch (e) {
       if (generation !== cardGeneration) return;
       card.phase = "ready";
       card.armed = false;
       if (needsPro(e)) say(NEEDS_PRO_TEXT, false, false, "warn");
       else say(`Could not start the task: ${taskError(e)}`, true);
+      renderCard();
+      const start = el("task-start");
+      if (start.closest("[hidden]") || document.hidden) return;
+      // Disabling Start drops keyboard focus in a webview. Restore it only
+      // if the user hasn't moved to another control while the agent replied.
+      if (document.activeElement === document.body && beforeStart === start) start.focus({ preventScroll: true });
+      if (document.activeElement === beforeStart || document.activeElement === document.body) {
+        el("task-status").scrollIntoView?.({ block: "nearest" });
+      }
     }
-    renderCard();
+  }
+
+  /** Draft a task that has ended once more, or hand one at its usage limit to the other agent. */
+  async function again(job: Job, switchAgent: boolean): Promise<void> {
+    if (!drafting() || working.has(job.id)) return;
+    if (card.phase !== "empty") {
+      // The draft on the card may hold the person's own words.
+      rowErrors.set(job.id, "Start or discard the draft above first.");
+      renderJobs();
+      return;
+    }
+    const role = (document.activeElement as HTMLElement | null)?.dataset.role;
+    const generation = ++cardGeneration;
+    card = { ...emptyCard(), phase: "composing", source: job.task };
+    el<HTMLTextAreaElement>("task-text").value = "";
+    writeTask(job.task);
+    rowErrors.delete(job.id);
+    say("Composing your task…");
+    renderProjectOptions(); renderCard(); renderJobs();
+    focusReview();
+    try {
+      const draft = await invoke<Draft>("tasks_compose", { again: job.id, ...(switchAgent && { switchAgent }) });
+      if (generation !== cardGeneration) return;
+      if (!draft || typeof draft.draft_id !== "string") throw "Keebye could not read this task.";
+      adopt(draft, draft.task, null);
+      if (waits(job)) { say("Ready for review. Starting it stops the task that waits."); renderCard(); }
+    } catch (e) {
+      if (generation !== cardGeneration) return;
+      discard();
+      rowErrors.set(job.id, `Could not draft the task again: ${taskError(e)}`);
+      renderJobs();
+      const focused = document.activeElement;
+      if (role && (focused === document.body || el("task-card-body").contains(focused))) focusControl(job.id, role);
+    }
   }
 
   function answer(): void {
@@ -517,7 +779,7 @@ export function createTasks(apply: Apply) {
     const question = card.draft?.question;
     if (card.phase !== "ready" || !question) return;
     if (!reply) { field.focus(); return; }
-    // The answer changes what the task is, so AI Factory's new wording
+    // The answer changes what the task is, so Factory's new wording
     // replaces the text on the card.
     card.written = el<HTMLTextAreaElement>("task-text").value;
     void compose(`${card.source}\n\nQuestion: ${question}\nAnswer: ${reply}`, card.preset, "card");
@@ -561,11 +823,11 @@ export function createTasks(apply: Apply) {
 
   function renderEasyControls(): void {
     const toggle = el<HTMLButtonElement>("easy-edit");
-    toggle.textContent = editorOpen ? "Done" : easyTasks().length === 0 ? "Add" : "Edit";
+    write(toggle, editorOpen ? "Done" : easyTasks().length === 0 ? "Add" : "Edit");
     toggle.setAttribute("aria-expanded", String(editorOpen));
     el("easy-editor").hidden = !editorOpen;
     el("easy-form-heading").textContent = editing ? "Change this easy task" : "Add an easy task";
-    el("easy-save").textContent = editing ? "Save task" : "Add task";
+    write(el("easy-save"), editing ? "Save task" : "Add task");
     el("easy-cancel").hidden = !editing;
     el<HTMLButtonElement>("easy-save").disabled = easyBusy;
     for (const button of el("easy-manage").querySelectorAll<HTMLButtonElement>("button")) button.disabled = easyBusy;
@@ -574,22 +836,28 @@ export function createTasks(apply: Apply) {
   function loadEasyForm(task: EasyTask | null): void {
     el<HTMLInputElement>("easy-label").value = task?.label ?? "";
     el<HTMLTextAreaElement>("easy-task").value = task?.task ?? "";
-    el<HTMLSelectElement>("easy-autonomy").value = task?.autonomy ?? "read";
+    el<HTMLSelectElement>("easy-autonomy").value = task?.autonomy === "edit_pr" ? "edit" : task?.autonomy ?? "read";
     const project = el<HTMLSelectElement>("easy-project");
     const value = task?.project ?? "";
     if (value && ![...project.options].some(option => option.value === value)) project.add(new Option(value, value));
     project.value = value;
   }
 
+  let renderedEasy = "";
+
   function renderEasy(): void {
     const tasks = easyTasks();
     el("easy-empty").hidden = tasks.length > 0;
+    const drawn = JSON.stringify([tasks, tasks.map(task => findProject(task.project)?.name)]);
+    if (drawn === renderedEasy) { renderEasyControls(); return; }
+    renderedEasy = drawn;
     el("easy-list").replaceChildren(...tasks.map(task => {
       const button = make("button", "easy-button");
       button.type = "button";
       const project = findProject(task.project)?.name;
       button.append(make("strong", "", task.label), make("span", "", [autonomyLabel(task.autonomy), project].filter(Boolean).join(" · ")));
       button.title = task.task;
+      button.dataset.hover = task.task.length > 80 ? `${task.task.slice(0, 79).trimEnd()}…` : task.task;
       button.addEventListener("click", () => void compose(task.task, task, "card"));
       return button;
     }));
@@ -601,6 +869,7 @@ export function createTasks(apply: Apply) {
       const edit = make("button", "quiet", "Change");
       edit.type = "button";
       edit.setAttribute("aria-label", `Change easy task ${task.label}`);
+      edit.dataset.hover = "Edit the name, request, project or access";
       edit.addEventListener("click", () => {
         editing = { index, original: { ...task } };
         loadEasyForm(task); renderEasyControls(); easyStatus("");
@@ -609,11 +878,16 @@ export function createTasks(apply: Apply) {
       const remove = make("button", "quiet danger", "Delete");
       remove.type = "button";
       remove.setAttribute("aria-label", `Delete easy task ${task.label}`);
-      remove.addEventListener("click", () => {
+      remove.dataset.hover = "Removes this button. Tasks it started are not touched.";
+      remove.addEventListener("click", event => {
+        // A double-click must not also delete the task that moves up.
+        if (event.detail > 1) return;
         const target = { index, original: { ...task } };
-        void saveEasy(list => { list.splice(locate(list, target), 1); }).then(saved => {
+        let at = -1;
+        void saveEasy(list => { at = locate(list, target); list.splice(at, 1); }).then(saved => {
           if (!saved) return;
-          if (editing) { editing = null; loadEasyForm(null); }
+          if (editing && at < editing.index) editing.index--;
+          else if (editing?.index === at) { editing = null; loadEasyForm(null); }
           easyStatus("Deleted"); renderEasyControls();
         });
       });
@@ -673,7 +947,7 @@ export function createTasks(apply: Apply) {
     next: number;
     fetches: number;
     inFlight: boolean;
-    /** Read once more after the job settled; nothing more will come. */
+    /** Read once more after the job settled; nothing more comes until it goes on. */
     final: boolean;
     /** The command rejected for this job: the feed is hidden. */
     failed: boolean;
@@ -684,29 +958,22 @@ export function createTasks(apply: Apply) {
     lastRun: HTMLDetailsElement | null;
   }
   const feeds = new Map<string, Feed>();
-  /** The user's own open/closed choice per job; otherwise running is open. */
+  /** The user's own open/closed choice per job; otherwise one that works is open. */
   const opened = new Map<string, boolean>();
   /** No `tasks_activity` in this backend: show no feeds at all. */
   let activityMissing = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** The job a spoken sentence was just sent to, highlighted for a moment. */
-  let routed: string | null = null;
-  let routedTimer: ReturnType<typeof setTimeout> | null = null;
-  let toastTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Bring the routed card into view once, on the first render that has it. */
-  let scrollToRouted = false;
-  const jobNode = (id: string): HTMLElement | undefined =>
-    [...el("tasks-list").children].find((node): node is HTMLElement => node instanceof HTMLElement && node.dataset.job === id);
-
-  const isOpen = (job: Job): boolean => opened.get(job.id) ?? job.state === "running";
+  const isOpen = (job: Job): boolean => opened.get(job.id) ?? (job.state === "running" && !waits(job));
   const active = (job: Job): boolean => ACTIVE.includes(job.state);
+  /** New lines can come at any moment. */
+  const live = (job: Job): boolean => active(job) && !waits(job);
   const feedShown = (job: Job): boolean => !activityMissing && !feeds.get(job.id)?.failed;
 
   function wantsActivity(job: Job): boolean {
-    if (!turnedOn() || !feedShown(job) || !isOpen(job) || el("panel-factory")?.hidden) return false;
+    if (document.hidden || !turnedOn() || !feedShown(job) || !isOpen(job) || el("panel-factory")?.hidden) return false;
     const feed = feeds.get(job.id);
-    return active(job) || !feed?.final;
+    return live(job) || !feed?.final;
   }
 
   function feedFor(id: string): Feed {
@@ -718,6 +985,7 @@ export function createTasks(apply: Apply) {
     const title = make("span", "activity-title");
     const latest = make("button", "activity-latest", "Jump to latest");
     latest.type = "button"; latest.hidden = true;
+    latest.dataset.hover = "Scrolls to the newest step and keeps following";
     bar.append(title, latest);
     const log = make("div", "activity-log");
     log.setAttribute("role", "log");
@@ -780,8 +1048,8 @@ export function createTasks(apply: Apply) {
       }
       case "say": case "plan": case "error": {
         const box = make("div", `act act-${line.kind}`);
-        box.append(make("p", "act-text", line.title));
-        if (detail) box.append(make("p", "act-detail", detail));
+        box.append(prose("act-text", line.title));
+        if (detail) box.append(prose("act-detail", detail));
         feed.lastRun = null;
         return box;
       }
@@ -820,18 +1088,20 @@ export function createTasks(apply: Apply) {
     const feed = feedFor(job.id);
     if (feed.inFlight) return;
     feed.inFlight = true;
-    const settled = !active(job);
+    const settled = !live(job);
     try {
       const page = await invoke<ActivityPage>("tasks_activity", { jobId: job.id, since: feed.next });
+      if (feeds.get(job.id) !== feed) return;
       if (!page || !Array.isArray(page.lines)) throw new Error("unreadable activity");
       const fresh = page.lines.filter(line => line && typeof line.seq === "number" && line.seq >= feed.next && typeof line.title === "string");
       feed.fetches++;
       if (typeof page.next === "number" && page.next > feed.next) feed.next = page.next;
       else if (fresh.length) feed.next = Math.max(...fresh.map(line => line.seq)) + 1;
-      if (settled) feed.final = true;
+      feed.final = settled;
       feed.node.hidden = false;
       appendLines(feed, fresh);
     } catch (error) {
+      if (feeds.get(job.id) !== feed) return;
       // Quietly: an older backend, or a job it no longer remembers.
       if (missingCommand(error)) activityMissing = true; else feed.failed = true;
       stopPolling();
@@ -849,7 +1119,7 @@ export function createTasks(apply: Apply) {
   /** Read every open feed that has not been read yet, then keep polling. */
   function kickActivity(): void {
     // A feed nobody has read yet, or one whose task just settled, is read now.
-    for (const job of jobs ?? []) if (wantsActivity(job) && ((feeds.get(job.id)?.fetches ?? 0) === 0 || !active(job))) void fetchActivity(job);
+    for (const job of jobs ?? []) if (wantsActivity(job) && ((feeds.get(job.id)?.fetches ?? 0) === 0 || !live(job))) void fetchActivity(job);
     schedulePoll();
   }
 
@@ -862,24 +1132,26 @@ export function createTasks(apply: Apply) {
   }
 
   /** The toggle and, when open, the feed of one card. */
-  function activityPart(job: Job, row: HTMLElement, control: <T extends HTMLElement>(node: T, role: string) => T): void {
-    if (!feedShown(job) || job.state === "queued" && !feeds.has(job.id)) return;
+  /** Adds the open activity to the row. While it is closed, its button is returned for the line with the other buttons. */
+  function activityPart(job: Job, row: HTMLElement, control: <T extends HTMLElement>(node: T, role: string) => T): HTMLElement | null {
+    if (!feedShown(job) || job.state === "queued" && !feeds.has(job.id)) return null;
     const open = isOpen(job);
-    const live = active(job);
-    const toggle = control(make("button", "activity-toggle", open ? (live ? "Hide live activity" : "Hide what it did") : live ? "Show live activity" : "Show what it did"), "activity-toggle");
+    const now = live(job);
+    const toggle = control(make("button", "activity-toggle", open ? (now ? "Hide live activity" : "Hide what it did") : now ? "Show live activity" : "Show what it did"), "activity-toggle");
     toggle.type = "button";
+    toggle.dataset.hover = "Commands, files and messages of this run";
     toggle.setAttribute("aria-expanded", String(open));
     toggle.setAttribute("aria-controls", `activity-${job.id}`);
     // renderJobs keeps keyboard focus on the rebuilt toggle by its role.
     toggle.addEventListener("click", () => { opened.set(job.id, !open); renderJobs(true); });
-    row.append(toggle);
-    if (!open) return;
+    if (!open) return toggle;
     const feed = feedFor(job.id);
-    feed.node.dataset.live = String(live);
-    feed.title.textContent = live ? "Live activity" : "What it did";
-    feed.empty.textContent = live ? "Waiting for the first step…" : "Nothing was recorded for this task.";
-    feed.log.setAttribute("aria-label", `${live ? "Live activity" : "What it did"}: ${job.task}`);
-    row.append(feed.node);
+    feed.node.dataset.live = String(now);
+    feed.title.textContent = now ? "Live activity" : "What it did";
+    feed.empty.textContent = now ? "Waiting for the first step…" : "Nothing was recorded for this task.";
+    feed.log.setAttribute("aria-label", `${now ? "Live activity" : "What it did"}: ${job.task}`);
+    row.append(toggle, feed.node);
+    return null;
   }
 
   const newestFirst = (list: Job[]): Job[] => list
@@ -892,8 +1164,9 @@ export function createTasks(apply: Apply) {
     if (!turnedOn()) { renderJobs(force); return; }
     try {
       const list = await invoke<Job[]>("tasks_list");
+      await released();
       if (generation !== jobsGeneration) return;
-      if (!Array.isArray(list)) throw "AI Factory sent back something Keebye could not read.";
+      if (!Array.isArray(list)) throw "Keebye could not read this task.";
       jobs = newestFirst(list.filter(job => job && typeof job.id === "string"));
       jobsError = null;
     } catch (e) {
@@ -911,44 +1184,84 @@ export function createTasks(apply: Apply) {
   }
 
   async function act(id: string, command: "tasks_respond" | "tasks_cancel", failure: string, args: Record<string, string>): Promise<void> {
-    if (working.has(id)) return;
+    if (!turnedOn() || working.has(id)) return;
+    const epoch = accountGeneration;
+    // The pressed control is about to go, so the keyboard waits on the task itself.
+    const pressed = document.activeElement as HTMLElement | null;
+    const role = pressed?.dataset.job === id ? pressed.dataset.role : undefined;
     working.add(id); rowErrors.delete(id); renderJobs();
+    if (role) focusControl(id, "row", { preventScroll: true });
     try {
       const job = await invoke<Job>(command, { jobId: id, ...args });
+      if (epoch !== accountGeneration) return;
       working.delete(id); confirming.delete(id);
       if (command === "tasks_respond") answers.delete(id);
       merge(job);
     } catch (e) {
+      if (epoch !== accountGeneration) return;
       working.delete(id);
       rowErrors.set(id, `${failure}: ${taskError(e)}`);
+      renderJobs();
+      const row = document.activeElement as HTMLElement | null;
+      if (role && row?.dataset.job === id && row.dataset.role === "row") focusControl(id, role, { preventScroll: true });
+      return;
     }
     renderJobs();
   }
 
+  /** Everything a row shows, except how long ago that was. */
+  const rowKey = (job: Job): string => JSON.stringify([job, job.limit?.resets_at && resetNote(job.limit.resets_at), working.has(job.id), confirming.has(job.id), rowErrors.get(job.id),
+    opened.get(job.id), feeds.has(job.id), feeds.get(job.id)?.failed, activityMissing, drafting()]);
+  const drawn = new WeakMap<Element, string>();
+  const tellTimes = (): void => { for (const time of el("tasks-list").querySelectorAll("time")) write(time, relativeTime(time.dateTime)); };
+
   function jobRow(job: Job): HTMLLIElement {
     const state = STATE[job.state] ? job.state : "queued";
     const busy = working.has(job.id);
+    const waiting = waits(job);
+    const shown = waiting ? "waiting" : state;
     const row = make("li", "task-row");
-    row.dataset.state = state;
-    row.dataset.job = job.id;
-    if (routed === job.id) row.dataset.routed = "true";
+    row.dataset.state = shown;
     row.setAttribute("aria-busy", String(busy));
     const control = <T extends HTMLElement>(node: T, role: string): T => { node.dataset.role = role; node.dataset.job = job.id; return node; };
+    const hover = <T extends HTMLElement>(node: T, text: string): T => { node.dataset.hover = text; return node; };
+    control(row, "row").tabIndex = -1;
+    // The agent's words, whole. Long ones scroll in a box the keyboard can reach.
+    const message = (name: string, text: string, className = ""): HTMLElement => {
+      const node = prose(className, text);
+      if (isLong(text)) {
+        control(node, "message").classList.add("task-row-long");
+        node.tabIndex = 0;
+        node.setAttribute("role", "group");
+        node.setAttribute("aria-label", `${name}: ${job.task}`);
+      }
+      return node;
+    };
 
     const head = make("div", "task-row-head");
     const copy = make("div", "task-row-copy");
-    copy.append(make("p", "task-row-title", job.task));
+    // A task handed over ends with a note for the agent (task_limit.rs). The person asked only for what is before it.
+    copy.append(prose("task-row-title", job.task.split("\n\nAnother coding agent worked on this task")[0]));
     const meta = make("p", "task-row-meta");
     const time = make("time", "", relativeTime(job.updated_at));
     time.dateTime = job.updated_at;
-    if (job.project) meta.append(make("span", "", job.project));
+    if (time.textContent) hover(time, `Last change: ${new Date(job.updated_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`);
+    if (job.project) meta.append(hover(make("span", "", job.project), "The project this task works in"));
     meta.append(time);
     copy.append(meta);
+    if (job.round && job.rounds) copy.append(hover(make("p", "review-state", `Round ${job.round} of ${job.rounds}`), `Keebye sends this prompt ${job.rounds} times in the same conversation`));
+    if (job.verification && Object.prototype.hasOwnProperty.call(VERIFICATION, job.verification)) {
+      const review = make("p", "review-state", VERIFICATION[job.verification]);
+      review.dataset.state = job.verification;
+      hover(review, "The extra review turn you asked for");
+      copy.append(review);
+    }
     const pill = make("span", "state-pill");
-    pill.dataset.state = state;
+    pill.dataset.state = shown;
+    hover(pill, stateNote(job));
     const icon = make("span", "state-icon", STATE[state].icon);
     icon.setAttribute("aria-hidden", "true");
-    pill.append(icon, STATE[state].label);
+    pill.append(icon, waiting ? "Waiting" : STATE[state].label);
     const side = make("div", "task-row-side");
     side.append(pill);
     head.append(copy, side);
@@ -962,14 +1275,16 @@ export function createTasks(apply: Apply) {
       row.append(box);
     } else if (state === "needs_you") {
       const box = make("div", "task-row-question");
-      if (job.question) box.append(make("p", "", job.question));
+      if (job.question) box.append(message("Question", job.question));
       const field = control(make("input"), "answer");
       field.value = answers.get(job.id) ?? "";
+      field.dir = "auto";
       field.placeholder = "Type or say your answer";
-      field.setAttribute("aria-label", job.question ? `Answer: ${job.question}` : "Your answer");
+      field.setAttribute("aria-label", job.question && !isLong(job.question) ? `Answer: ${job.question}` : "Your answer");
       field.disabled = busy;
       const send = control(make("button", "primary", "Send answer"), "respond");
       send.type = "button";
+      hover(send, "Sends this answer to the agent, which then goes on");
       send.disabled = busy;
       const respond = () => {
         const text = field.value.trim();
@@ -977,72 +1292,118 @@ export function createTasks(apply: Apply) {
         void act(job.id, "tasks_respond", "Could not send your answer", { text });
       };
       field.addEventListener("input", () => answers.set(job.id, field.value));
-      field.addEventListener("keydown", event => { if (event.key === "Enter") respond(); });
+      field.addEventListener("keydown", event => { if (deliberateReturn(event)) respond(); });
       send.addEventListener("click", respond);
+      // An answer runs with the access the task was started with.
+      if (job.autonomy === "read") box.append(make("p", "hint", "This task can only read files. To change them, draft a new task."));
       const line = make("div", "row");
       line.append(field, send);
       box.append(line);
       row.append(box);
     }
-    if ((state === "done" || state === "failed" || state === "running") && job.summary) row.append(make("p", "task-row-summary", job.summary));
+    if ((state === "done" || state === "failed" || state === "running") && job.summary) {
+      const reset = state === "failed" && job.limit?.resets_at;
+      row.append(message("Result", reset ? `${job.summary} ${resetNote(reset)}` : job.summary, "task-row-summary"));
+    }
+    if (waiting) row.append(make("p", "task-row-summary", waitNote(job.limit!)));
     const problem = rowErrors.get(job.id);
     if (problem) { const alert = make("p", "task-row-error", problem); alert.setAttribute("role", "alert"); row.append(alert); }
-    activityPart(job, row, control);
+    const folded = activityPart(job, row, control);
+
+    const actions = make("div", "row task-row-actions");
+    if (waiting || (state === "failed" && job.limit)) {
+      const go = control(make("button", "pill-button", busy ? "Continuing…" : "Continue now"), "continue");
+      go.type = "button"; go.disabled = busy;
+      go.setAttribute("aria-label", `Continue now: ${job.task}`);
+      hover(go, "Goes on in the same conversation, with the same project and access");
+      go.addEventListener("click", () => void act(job.id, "tasks_respond", "Could not continue the task", {}));
+      actions.append(go);
+      const other = job.limit!.other_agent;
+      if (other && drafting()) {
+        const hand = control(make("button", "pill-button", `Continue with ${other}`), "continue-other");
+        hand.type = "button"; hand.disabled = busy;
+        hand.setAttribute("aria-label", `Continue with ${other}: ${job.task}`);
+        hover(hand, waiting ? `Drafts it for ${other}. Once you start that draft, this task stops.` : `Drafts it for ${other} on the card above. Nothing starts yet.`);
+        hand.addEventListener("click", () => void again(job, true));
+        actions.append(hand);
+      }
+    }
+    if (["done", "failed", "cancelled"].includes(state) && drafting()) {
+      const repeat = control(make("button", "quiet", "Run again"), "again");
+      repeat.type = "button"; repeat.disabled = busy;
+      repeat.setAttribute("aria-label", `Run again: ${job.task}`);
+      hover(repeat, "Puts the same task on the card above. Nothing starts yet.");
+      repeat.addEventListener("click", () => void again(job, false));
+      actions.append(repeat);
+    }
 
     if (ACTIVE.includes(state)) {
-      const actions = make("div", "row task-row-actions");
       if (confirming.has(job.id)) {
-        actions.append(make("span", "", "Stop this task?"));
-        const yes = control(make("button", "danger", busy ? "Stopping…" : "Stop task"), "cancel-confirm");
+        actions.replaceChildren(make("span", "", "Stop this task?"));
+        const yes = control(make("button", "pill-button danger", busy ? "Stopping…" : "Stop task"), "cancel-confirm");
         yes.type = "button"; yes.disabled = busy;
+        hover(yes, "Stops it now. Files it already changed stay changed.");
         yes.addEventListener("click", () => void act(job.id, "tasks_cancel", "Could not stop the task", {}));
-        const no = control(make("button", "quiet", "Keep going"), "cancel-keep");
+        const no = control(make("button", "quiet", waiting ? "Keep waiting" : "Keep going"), "cancel-keep");
         no.type = "button"; no.disabled = busy;
         no.addEventListener("click", () => { confirming.delete(job.id); renderJobs(); focusControl(job.id, "cancel"); });
         actions.append(yes, no);
-        row.append(actions);
       } else {
-        const cancel = control(make("button", "quiet", "Cancel"), "cancel");
+        const cancel = control(make("button", "quiet", "Stop"), "cancel");
         cancel.type = "button";
-        cancel.setAttribute("aria-label", `Cancel task: ${job.task}`);
+        cancel.setAttribute("aria-label", `Stop task: ${job.task}`);
+        hover(cancel, "Stops this task. Keebye asks once more first.");
         cancel.addEventListener("click", () => { confirming.add(job.id); renderJobs(); focusControl(job.id, "cancel-keep"); });
-        side.append(cancel);
+        (waiting ? actions : side).append(cancel);
       }
     }
+    if (folded) actions.prepend(folded);
+    if (actions.childElementCount) row.append(actions);
+    drawn.set(row, rowKey(job));
     return row;
   }
 
-  const focusControl = (job: string, role: string) => {
+  const focusControl = (job: string, role: string, options?: FocusOptions) => {
     for (const node of el("tasks-list").querySelectorAll<HTMLElement>("[data-role]")) {
-      if (node.dataset.job === job && node.dataset.role === role) { node.focus(); return node; }
+      if (node.dataset.job === job && node.dataset.role === role) { node.focus(options); return node; }
     }
     return null;
   };
+
+  /** The box with the tasks stays away while it could only repeat what stands above it. */
+  function showJobs(): void {
+    const state = el("start-tasks").dataset.state;
+    el("factory-jobs").hidden = !granted || state === "off" ||
+      (jobs?.length === 0 && state === "down") || (settings?.factory_destination !== "tasks" && !jobs?.length);
+  }
 
   function renderJobs(force = false): void {
     const list = el("tasks-list");
     const message = el("tasks-message");
     const action = el<HTMLButtonElement>("tasks-message-action");
+    showJobs();
     const waiting = turnedOn() && jobs === null && jobsError === null;
     const needs = (jobs ?? []).filter(job => job.state === "needs_you").length;
     const badge = el("tasks-badge");
     badge.hidden = needs === 0 || !turnedOn();
-    badge.textContent = String(needs);
+    write(badge, String(needs));
     badge.title = needs === 1 ? "1 task needs you" : `${needs} tasks need you`;
     badge.setAttribute("aria-label", badge.title);
+    el("tab-factory").dataset.hover = tasksNow(turnedOn() && jobs || []);
     if (waiting) return; // The placeholder rows from the page stay until the first answer.
 
-    const key = JSON.stringify([turnedOn(), jobs, jobsError, [...confirming], [...working], [...rowErrors], [...opened], activityMissing]);
-    if (!force && key === renderedJobs) { kickActivity(); return; }
+    const key = JSON.stringify([turnedOn(), jobs, jobsError, [...confirming], [...working], [...rowErrors], [...opened], activityMissing,
+      jobs?.map(job => job.limit?.resets_at && resetNote(job.limit.resets_at))]);
+    if (!force && key === renderedJobs) { tellTimes(); kickActivity(); return; }
     renderedJobs = key;
     list.setAttribute("aria-busy", "false");
 
-    const show = (text: string, button: string, target: "retry" | "compose" | "integrations") => {
+    const show = (text: string, button: string, target: "retry" | "compose") => {
       list.replaceChildren(); list.hidden = true; message.hidden = false;
       el("tasks-message-text").textContent = text;
-      action.textContent = button; action.dataset.target = target;
+      write(action, button); action.dataset.target = target;
     };
-    if (!turnedOn()) { stopPolling(); show("Voice tasks are turned off.", "Open Integrations", "integrations"); return; }
+    if (!turnedOn()) { stopPolling(); return; }
     if (jobsError !== null) { show(`Could not load your tasks: ${jobsError}`, "Try again", "retry"); return; }
     if (!jobs || jobs.length === 0) { show("No tasks yet. Draft one above and it will show up here.", "Draft a task", "compose"); return; }
 
@@ -1053,66 +1414,160 @@ export function createTasks(apply: Apply) {
     const live = new Set(jobs.map(job => job.id));
     for (const store of [answers, rowErrors]) for (const id of store.keys()) if (!live.has(id)) store.delete(id);
     for (const id of confirming) if (!live.has(id)) confirming.delete(id);
-    // A routed job may not be in this list yet; keep its card open for when it is.
-    for (const store of [feeds, opened]) for (const id of store.keys()) if (!live.has(id) && id !== routed) store.delete(id);
+    for (const store of [feeds, opened]) for (const id of store.keys()) if (!live.has(id)) store.delete(id);
     message.hidden = true; list.hidden = false;
-    list.replaceChildren(...jobs.map(jobRow));
+    const long = () => list.querySelectorAll<HTMLElement>(".task-row-long");
+    const places = new Map([...long()].map(node => [node.dataset.job, node.scrollTop]));
+    const settle = glide(() => list.children, row => row.dataset.job ?? row);
+    // A row that says the same stays where it is, with the button someone may be pressing.
+    const before = new Map([...list.children].map(row => [drawn.get(row), row]));
+    const rows = jobs.map(job => before.get(rowKey(job)) ?? jobRow(job));
+    for (const row of [...list.children]) if (!rows.includes(row)) row.remove();
+    rows.forEach((row, i) => { if (list.children[i] !== row) list.insertBefore(row, list.children[i] ?? null); });
+    tellTimes();
+    for (const node of long()) node.scrollTop = places.get(node.dataset.job) ?? 0;
     // A moved feed forgets where it was scrolled to.
     for (const feed of feeds.values()) if (list.contains(feed.node)) feed.log.scrollTop = feed.stuck ? feed.log.scrollHeight : feed.top;
+    settle();
     kickActivity();
-    if (routed && scrollToRouted && live.has(routed)) { scrollToRouted = false; jobNode(routed)?.scrollIntoView?.({ block: "nearest" }); }
-    if (held) {
-      const node = focusControl(held.job, held.role);
+    if (held && !active!.isConnected) {
+      // Where the page is scrolled to is the reader's choice too.
+      const node = focusControl(held.job, held.role, { preventScroll: true });
       if (node instanceof HTMLInputElement && held.at !== null) node.setSelectionRange(held.at, held.at);
     }
   }
 
-  /** A spoken sentence went to a running task: say so and show it working. */
-  function showRouted(payload: { job_id?: unknown; label?: unknown } | null | undefined): void {
-    if (!payload || typeof payload.job_id !== "string" || !payload.job_id) return;
-    const id = payload.job_id;
-    const label = typeof payload.label === "string" && payload.label.trim() ? payload.label.trim() : "your running task";
-    const toast = el("tasks-routed");
-    toast.textContent = `Sent to ${label}`;
-    toast.hidden = false;
-    if (toastTimer !== null) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastTimer = null; toast.hidden = true; toast.textContent = ""; }, ROUTED_NOTICE_MS);
-    if (routedTimer !== null) clearTimeout(routedTimer);
-    routed = id;
-    scrollToRouted = true;
-    routedTimer = setTimeout(() => {
-      routedTimer = null;
-      if (routed !== id) return;
-      routed = null;
-      jobNode(id)?.removeAttribute("data-routed");
-    }, ROUTED_NOTICE_MS);
-    // Expanded, so its live feed shows the agent carrying on.
-    opened.set(id, true);
-    go("factory");
-    void refreshJobs(true);
-  }
-
   // --- Wiring -----------------------------------------------------------------
 
+  // Keep just one look-ahead draft. The native FIFO holds the rest. A
+  // second dictation must never replace a review the user is still editing.
+  let waitingDraft: Draft | null = null;
+  let reading = false;
+  let requested = false;
+  function showDraft(draft: Draft): void {
+    cardGeneration++;
+    card = emptyCard();
+    el<HTMLTextAreaElement>("task-text").value = "";
+    adopt(draft, draft.task, null);
+    go("factory");
+    focusReview();
+  }
+
+  async function takeDraft(): Promise<void> {
+    if (!drafting() || waitingDraft) return;
+    if (reading) { requested = true; return; }
+    const epoch = accountGeneration;
+    reading = true;
+    try {
+      do {
+        requested = false;
+        const draft = await invoke<Draft | null>("tasks_pending_draft");
+        if (epoch !== accountGeneration || !draft || typeof draft.draft_id !== "string"
+            || draft.draft_id === card.draft?.draft_id) return;
+        if (card.phase !== "empty" || !drafting() || el<HTMLTextAreaElement>("task-input").value.trim()) {
+          waitingDraft = draft;
+          renderCard();
+          return;
+        }
+        showDraft(draft);
+        requested = true;
+      } while (requested && drafting());
+    } catch {
+      // No details from private tasks belong in the console.
+    } finally {
+      if (epoch === accountGeneration) reading = false;
+    }
+  }
+
+  function clearPrivateState(): void {
+    accountGeneration++; jobsGeneration++; projectsGeneration++; statusGeneration++;
+    stopPolling();
+    waitingDraft = null;
+    reading = requested = false;
+    jobs = null; jobsError = null; renderedJobs = "";
+    projects = [];
+    availability = { kind: "loading" };
+    for (const map of [feeds, opened, confirming, answers, working, rowErrors]) map.clear();
+    activityMissing = false;
+    el("tasks-list").replaceChildren();
+    el("tasks-message").hidden = true;
+    el("tasks-badge").hidden = true;
+    el("tab-factory").dataset.hover = tasksNow([]);
+    el<HTMLTextAreaElement>("task-input").value = "";
+    editorOpen = false;
+    editing = null;
+    loadEasyForm(null);
+    easyStatus("");
+    discard();
+  }
+
+  function setAccount(owner: string | null, canRun: boolean): void {
+    const allowed = !!owner && canRun;
+    if (account === owner && granted === allowed) return;
+    const reset = account !== null;
+    account = owner;
+    granted = allowed;
+    if (reset) clearPrivateState();
+    if (settings) {
+      renderEasy();
+      void refreshStatus();
+      void refreshJobs(true);
+      void takeDraft();
+    }
+  }
+
   function wire(): void {
+    if (isWindows()) el("talk-help-commands").lastElementChild!.textContent = "Voice commands apply only during regular dictation. A Factory draft never presses Enter.";
     el("task-compose").addEventListener("click", () => void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"));
     el("task-input").addEventListener("keydown", event => {
-      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"); }
+      if (deliberateReturn(event) && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"); }
     });
+    el("task-start").addEventListener("keydown", preventHeldActivation);
     el("task-start").addEventListener("click", event => void start(event));
-    el("task-discard").addEventListener("click", discard);
+    el("task-discard").addEventListener("click", () => {
+      discard();
+      el("task-input").focus();
+    });
     el("task-answer-send").addEventListener("click", answer);
-    el("task-answer").addEventListener("keydown", event => { if (event.key === "Enter") answer(); });
-    el("task-project").addEventListener("change", () => {
-      card.projectChosen = true; card.armed = false;
-      if (cardStatus.tone === "error") say("");
+    el("task-answer").addEventListener("keydown", event => { if (deliberateReturn(event)) answer(); });
+    function updateReview(): void {
+      if (card.armed || cardStatus.tone === "error") say("");
+      card.armed = false;
       renderCard();
+    }
+    el("task-browse").addEventListener("click", () => void chooseProject());
+    el("task-project").addEventListener("change", () => {
+      card.projectChosen = true;
+      updateReview();
+    });
+    el("task-read-only").addEventListener("change", () => {
+      card.readOnly = el<HTMLInputElement>("task-read-only").checked;
+      updateReview();
+    });
+    el("task-retry").addEventListener("change", () => {
+      card.retryProject = el<HTMLInputElement>("task-retry").checked
+        ? el<HTMLSelectElement>("task-project").value : null;
+      updateReview();
+    });
+    el("task-verify").addEventListener("change", () => {
+      card.verify = el<HTMLInputElement>("task-verify").checked;
+      updateReview();
+    });
+    el("task-keep-going").addEventListener("change", () => {
+      const on = card.keepGoing = el<HTMLInputElement>("task-keep-going").checked;
+      updateReview();
+      // The next draft starts with the same choice.
+      void apply(next => { next.task_keep_going = on; });
+    });
+    el("task-times").addEventListener("change", () => {
+      card.times = Number(el<HTMLSelectElement>("task-times").value);
+      updateReview();
     });
     el("task-text").addEventListener("input", () => { if (card.armed) { card.armed = false; say(""); renderCard(); } });
 
     el("start-notice-action").addEventListener("click", () => {
       if (turnedOn()) { void refreshStatus(true); return; }
-      void apply(next => { next.factory_target = true; next.factory_tasks = true; });
+      void apply(next => { next.factory_target = true; });
     });
 
     el("easy-edit").addEventListener("click", () => {
@@ -1121,36 +1576,40 @@ export function createTasks(apply: Apply) {
       renderEasyControls();
       if (editorOpen) el("easy-label").focus();
     });
+    preventHeldSubmit(el<HTMLInputElement>("easy-label"));
     el("easy-form").addEventListener("submit", event => { event.preventDefault(); submitEasy(); });
     el("easy-cancel").addEventListener("click", () => { editing = null; loadEasyForm(null); easyStatus(""); renderEasyControls(); });
 
     el("tasks-refresh").addEventListener("click", () => void refreshJobs(true));
-    el("task-view-tasks").addEventListener("click", () => { el("tasks-list").scrollIntoView?.({ block: "start" }); });
+    el("task-view-tasks").addEventListener("click", () => {
+      el("tasks-list").scrollIntoView?.({ block: "start" });
+      if (jobs?.length) focusControl(jobs[0].id, "row", { preventScroll: true });
+    });
     el("tasks-message-action").addEventListener("click", () => {
       const target = el("tasks-message-action").dataset.target;
       if (target === "retry") void refreshJobs(true);
       else if (target === "compose") { el("start-tasks").scrollIntoView?.({ block: "start" }); el("task-input")?.focus(); }
-      else if (target) go(target);
     });
 
-    const showDraft = (draft: Draft | null | undefined) => {
-      if (!draft || typeof draft.draft_id !== "string") return;
-      ++cardGeneration;
-      card = emptyCard();
-      el<HTMLTextAreaElement>("task-text").value = "";
-      adopt(draft, draft.task, null);
-      go("factory");
-      el("task-card").scrollIntoView?.({ block: "nearest" });
-      el("task-start").focus();
-    };
-    void listen<Draft>("task-draft", event => showDraft(event.payload))
-      .catch(e => console.error("Keebye could not listen for task drafts", e));
-    // A task spoken while this window was closed is waiting in Rust.
-    invoke<Draft | null>("tasks_pending_draft").then(showDraft).catch(() => {});
+    el("task-next").addEventListener("click", () => {
+      if (!drafting() || card.phase !== "empty" || !waitingDraft) return;
+      const next = waitingDraft;
+      waitingDraft = null;
+      showDraft(next);
+      void takeDraft();
+    });
+    // Register before draining. Events never carry private text.
+    void listen("task-draft-ready", () => void takeDraft())
+      .then(takeDraft)
+      .catch(() => console.error("Keebye could not listen for task drafts"));
     void listen("tasks-changed", () => void refreshJobs())
       .catch(e => console.error("Keebye could not listen for task updates", e));
-    void listen<{ job_id: string; label: string }>("task-routed", event => showRouted(event.payload))
-      .catch(e => console.error("Keebye could not listen for routed tasks", e));
+    // Keep job notifications live while minimized, but pause the 800 ms
+    // activity loop. Recheck open tasks before resuming their saved cursors.
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stopPolling();
+      else if (jobs?.some(wantsActivity)) void refreshJobs();
+    });
     void refreshTargets();
     window.addEventListener("focus", () => { if (settings) { void refreshStatus(); void refreshJobs(); } });
   }
@@ -1159,13 +1618,19 @@ export function createTasks(apply: Apply) {
   function render(next: Settings): void {
     const first = settings === null;
     const was = turnedOn();
+    const changed = settings?.factory_destination !== next.factory_destination;
+    if (changed) picking = null;
+    if (card.armed && (changed || settings?.task_agent !== next.task_agent || settings?.task_autonomy_cap !== next.task_autonomy_cap)) {
+      card.armed = false;
+      say("");
+    }
     settings = next;
+    if (was && !turnedOn()) clearPrivateState();
     renderShortcut();
     renderProjectOptions();
     renderEasy();
-    if (card.armed && card.draft && !aboveCap(card.draft.autonomy, next.task_autonomy_cap)) { card.armed = false; say(""); }
     renderCard();
-    if (first || was !== turnedOn()) { void refreshStatus(); void refreshJobs(true); }
+    if (changed || first || was !== turnedOn()) { void refreshStatus(); void refreshJobs(true); void takeDraft(); }
   }
 
   function viewOpened(tabId: string): void {
@@ -1174,5 +1639,9 @@ export function createTasks(apply: Apply) {
     else stopPolling();
   }
 
-  return { wire, render, viewOpened };
+  const hasDraft = (): boolean => !!waitingDraft || card.phase !== "empty"
+    || !!el<HTMLTextAreaElement>("task-input").value.trim();
+  const hasWork = (): boolean => hasDraft() || !!jobs?.some(active);
+
+  return { wire, render, renderShortcut, viewOpened, setAccount, hasDraft, hasWork };
 }

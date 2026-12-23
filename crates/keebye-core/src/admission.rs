@@ -10,7 +10,8 @@ const PROCESSING: u8 = 3;
 const UPDATING: u8 = 4;
 const REKEYING: u8 = 0x80;
 const CAPTURING: u8 = 0x40;
-const FLAGS: u8 = REKEYING | CAPTURING;
+const CONFIGURING: u8 = 0x20;
+const FLAGS: u8 = REKEYING | CAPTURING | CONFIGURING;
 const PHASE: u8 = !FLAGS;
 
 pub struct Admission(AtomicU8);
@@ -38,21 +39,22 @@ impl Admission {
             })
             .is_ok()
     }
-    /// A failed start must retain PROCESSING until its already-queued stop is consumed.
-    pub fn finished(&self, cmd: Cmd, idle: bool) {
+    /// True only when this completion released its slot. A failed start must
+    /// retain PROCESSING until its already-queued stop is consumed.
+    pub fn finished(&self, cmd: Cmd, idle: bool) -> bool {
         if !idle {
-            return;
+            return false;
         }
         let expected = match cmd {
             Cmd::StartRecording => RECORDING,
             Cmd::StopAndInsert | Cmd::Cancel => PROCESSING,
-            Cmd::None => return,
+            Cmd::None => return false,
         };
-        let _ = self
-            .0
+        self.0
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 (state & PHASE == expected).then_some(IDLE | (state & FLAGS))
-            });
+            })
+            .is_ok()
     }
     /// Native taps query active gestures separately to discard stale toggles.
     pub fn gesture_allowed(&self, active: bool) -> bool {
@@ -60,6 +62,17 @@ impl Admission {
             self.state() == "recording"
         } else {
             self.state() == "idle"
+        }
+    }
+    /// [`Self::gesture_allowed`] for the Windows hook, which swallows a press
+    /// whose start is refused. A busy Keebye keeps its key there: Windows opens
+    /// the Start menu or a menu bar for a tap it sees on its own. Choosing a
+    /// shortcut in Settings needs the real key, so that press is let through.
+    pub fn gesture_claimed(&self, active: bool) -> bool {
+        if active {
+            self.gesture_allowed(true)
+        } else {
+            self.0.load(Ordering::Acquire) & CAPTURING == 0
         }
     }
     pub fn release(&self) {
@@ -100,6 +113,17 @@ impl Admission {
     pub fn end_hotkey_capture(&self) {
         self.0.fetch_and(!CAPTURING, Ordering::AcqRel);
     }
+    /// First-run choices can be saved while the recognizer warms up. Keep
+    /// this separate from the worker phase so that neither finishing startup
+    /// nor a failed save can admit a key press before both are complete.
+    pub fn reserve_settings(&self) -> Option<SettingsReservation<'_>> {
+        self.0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                matches!(state, LOADING | IDLE).then_some(state | CONFIGURING)
+            })
+            .ok()?;
+        Some(SettingsReservation(self))
+    }
     pub fn reserve_update(&self) -> Option<UpdateReservation<'_>> {
         self.0
             .compare_exchange(IDLE, UPDATING, Ordering::AcqRel, Ordering::Acquire)
@@ -113,6 +137,12 @@ impl Drop for RekeyReservation<'_> {
         self.0 .0.fetch_and(!REKEYING, Ordering::AcqRel);
     }
 }
+pub struct SettingsReservation<'a>(&'a Admission);
+impl Drop for SettingsReservation<'_> {
+    fn drop(&mut self) {
+        self.0 .0.fetch_and(!CONFIGURING, Ordering::AcqRel);
+    }
+}
 pub struct UpdateReservation<'a>(&'a Admission);
 impl Drop for UpdateReservation<'_> {
     fn drop(&mut self) {
@@ -123,6 +153,46 @@ impl Drop for UpdateReservation<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_and_settings_can_finish_in_either_order() {
+        let a = Admission::default();
+        let guard = a.reserve_settings().expect("onboarding during model load");
+        assert!(a.reserve_settings().is_none());
+        drop(guard);
+        assert_eq!(a.state(), "loading");
+        assert!(!a.admit(Cmd::StartRecording));
+
+        let guard = a.reserve_settings().unwrap();
+        a.release();
+        assert!(!a.admit(Cmd::StartRecording));
+        assert!(a.reserve_update().is_none());
+        assert!(!a.begin_hotkey_capture());
+        drop(guard);
+        assert!(a.admit(Cmd::StartRecording));
+    }
+
+    #[test]
+    fn settings_exclude_busy_workers_and_leave_tap_replacement_intact() {
+        let a = Admission::default();
+        a.release();
+        let install = a.reserve_update().unwrap();
+        assert!(a.reserve_settings().is_none());
+        drop(install);
+        assert!(a.begin_hotkey_capture());
+        assert!(a.reserve_settings().is_none());
+        a.end_hotkey_capture();
+        let changes = a.reserve_settings().unwrap();
+        let rekey = a.block_starts_for_rekey();
+        drop(changes);
+        assert!(!a.admit(Cmd::StartRecording));
+        assert!(a.reserve_settings().is_none());
+        drop(rekey);
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(a.reserve_settings().is_none());
+        assert!(a.admit(Cmd::StopAndInsert));
+        assert!(a.reserve_settings().is_none());
+    }
+
     #[test]
     fn capture_reserves_only_idle_and_release_preserves_rekey_and_enabled_admission() {
         let a = Admission::default();
@@ -142,6 +212,35 @@ mod tests {
         assert!(!a.begin_hotkey_capture());
     }
     #[test]
+    fn a_busy_app_claims_the_windows_key_without_starting_and_shortcut_capture_does_not() {
+        let a = Admission::default();
+        let refused = |state: &str| {
+            assert_eq!(a.state(), state);
+            assert!(a.gesture_claimed(false) && !a.gesture_claimed(true));
+            assert!(!a.gesture_allowed(false) && !a.admit(Cmd::StartRecording));
+        };
+        refused("loading");
+        a.release();
+        assert!(a.gesture_claimed(false) && a.gesture_allowed(false));
+        let settings = a.reserve_settings().unwrap();
+        refused("loading");
+        drop(settings);
+        let update = a.reserve_update().unwrap();
+        refused("updating");
+        drop(update);
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(a.gesture_claimed(true));
+        assert!(a.admit(Cmd::StopAndInsert));
+        refused("transcribing");
+        a.release();
+        assert!(a.begin_hotkey_capture());
+        assert!(!a.gesture_claimed(false));
+        let _rekey = a.block_starts_for_rekey();
+        assert!(!a.gesture_claimed(false));
+        a.end_hotkey_capture();
+        assert!(a.gesture_claimed(false));
+    }
+    #[test]
     fn loading_and_processing_reject_gestures_but_accepted_stop_survives() {
         let a = Admission::default();
         assert!(!a.admit(Cmd::StartRecording));
@@ -156,6 +255,24 @@ mod tests {
         assert!(a.admit(Cmd::StartRecording));
         assert!(a.admit(Cmd::Cancel));
     }
+    #[test]
+    fn completion_reports_its_own_release_when_another_producer_reserves_immediately() {
+        let a = Admission::default();
+        a.release();
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(a.admit(Cmd::Cancel));
+        assert!(!a.finished(Cmd::StartRecording, true)); // queued cancel owns the slot
+        let released = a.finished(Cmd::Cancel, true);
+        let next = a.reserve_update().unwrap();
+        // The worker is resuming with another reservation already in place.
+        assert!(released);
+        assert!(!a.cycle_idle());
+        drop(next);
+        assert!(!a.finished(Cmd::Cancel, true)); // already idle, no release
+        assert!(a.admit(Cmd::StartRecording));
+        assert!(a.finished(Cmd::StartRecording, true)); // failed before key-up
+    }
+
     #[test]
     fn update_failure_or_panic_releases_idle() {
         let a = Admission::default();

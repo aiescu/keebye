@@ -10,14 +10,14 @@
 //!
 //! Core dictation is available to every signed-in account. Only a verified
 //! Keebye Pro entitlement unlocks premium models. Cached identity and
-//! entitlement survive offline launches; definitive 401/403 ends the session.
+//! entitlement survive offline launches; only a definitive 401 ends the session.
 
 use crate::entitlements::{
     dev_pro_requested, effective_status, plan_label, Capabilities, PremiumLease,
     PremiumVerification, DEV_PRO_ENV,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,10 @@ const KEYCHAIN_ACCOUNT: &str = "auth";
 const STATE_TTL: Duration = Duration::from_secs(300);
 /// Consider the stored token unusable this close to its expiry.
 const EXPIRY_SLACK_MS: i64 = 60_000;
-/// Refresh the token once it is within this window of expiring.
+/// Renew the token after a day, so the days a computer spends asleep, off or
+/// offline cannot run the session out.
+const RENEW_AFTER_MS: i64 = 86_400_000;
+/// This close to expiring, a renewal no longer waits for the next plan check.
 const REFRESH_AHEAD_MS: i64 = 3_600_000;
 /// Background tick; the profile (plan) re-fetch runs every tenth tick (~10 min).
 const TICK: Duration = Duration::from_secs(60);
@@ -135,6 +138,10 @@ struct StoredSession {
     premium_verified_at_ms: Option<i64>,
     token: String,
     expires_at_ms: i64,
+    /// When the token arrived, by this computer's clock. Only sessions stored
+    /// by older builds lack it.
+    #[serde(default)]
+    received_at_ms: Option<i64>,
     #[serde(default)]
     entitlement: Option<Entitlement>,
     #[serde(default)]
@@ -178,9 +185,71 @@ fn needs_refresh(expires_at_ms: i64, now_ms: i64) -> bool {
     expires_at_ms <= now_ms + REFRESH_AHEAD_MS
 }
 
+/// Whether the token has used up a day of its lifetime, or half of a lifetime
+/// shorter than two days.
+///
+/// The lifetime is the difference between two server times. The age is measured
+/// on this computer's clock alone, so a clock that is set wrong neither hides a
+/// renewal nor repeats it. A session from an older build counts from its issue
+/// time until the first renewal. With neither time, only the last hour counts.
+fn renewal_due(session: &StoredSession, now_ms: i64) -> bool {
+    let issued_at_ms = issued_at_ms(&session.token);
+    let Some(since) = session.received_at_ms.or(issued_at_ms) else {
+        return needs_refresh(session.expires_at_ms, now_ms);
+    };
+    let half_life = session
+        .expires_at_ms
+        .saturating_sub(issued_at_ms.unwrap_or(since))
+        / 2;
+    let wait = if half_life > 0 {
+        half_life.min(RENEW_AFTER_MS)
+    } else {
+        RENEW_AFTER_MS
+    };
+    // A clock that has since been set back counts like one that moved on.
+    now_ms.abs_diff(since) >= wait.unsigned_abs()
+}
+
+/// A due renewal that cannot wait for the next plan check.
+fn renewal_urgent(session: &StoredSession, now_ms: i64) -> bool {
+    needs_refresh(session.expires_at_ms, now_ms) && renewal_due(session, now_ms)
+}
+
+/// When the server issued a token: `iat`, in epoch seconds, from the JWT
+/// payload. Read only to time the renewal. The server judges the signature.
+fn issued_at_ms(token: &str) -> Option<i64> {
+    let payload = base64url(token.split('.').nth(1)?)?;
+    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    claims.get("iat")?.as_i64()?.checked_mul(1000)
+}
+
+fn base64url(text: &str) -> Option<Vec<u8>> {
+    let (mut bits, mut held) = (0u32, 0u32);
+    let mut bytes = Vec::with_capacity(text.len() * 3 / 4);
+    for digit in text.bytes() {
+        let value = match digit {
+            b'A'..=b'Z' => digit - b'A',
+            b'a'..=b'z' => digit - b'a' + 26,
+            b'0'..=b'9' => digit - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(value);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            bytes.push((bits >> held) as u8);
+        }
+    }
+    Some(bytes)
+}
+
 /// Payload of `auth-state-changed` and return of `auth_get_state`.
 #[derive(Clone, Serialize)]
 pub struct AuthStateDto {
+    /// Local monotonic counter, not a credential or account identifier.
+    pub session_revision: u64,
     pub authenticated: bool,
     pub user: Option<UserProfile>,
     /// Last known server entitlement (None ⇒ unknown, treated as entitled).
@@ -214,6 +283,21 @@ struct ErrorPayload {
 // Managed state
 // ---------------------------------------------------------------------------
 
+// Read by the hotkey callback. Never put credentials or storage I/O
+// behind this lock. The session worker checks the generation again under
+// the account lock before opening the microphone and publishing a result.
+#[derive(Default)]
+struct LoginEpoch {
+    generation: u64,
+    started: Option<Instant>,
+}
+
+impl LoginEpoch {
+    fn pending(&self) -> bool {
+        self.started.is_some_and(|at| at.elapsed() < STATE_TTL)
+    }
+}
+
 /// Tauri-managed auth state. `dictation_gate` (signed-in AND entitled) is
 /// shared (as an `Arc` clone) with the hotkey-tap closure so dictation is
 /// inert while signed out.
@@ -229,7 +313,7 @@ pub struct AuthState {
     /// Serializes memory and persistence; every accepted replacement advances it.
     generation: Mutex<u64>,
     storage_error: Mutex<Option<String>>,
-    login_active: Mutex<Option<Instant>>,
+    login: RwLock<LoginEpoch>,
     background_busy: AtomicBool,
     /// Outstanding login `state` nonces: single-use, TTL-bounded.
     pending_states: Mutex<Vec<(String, Instant)>>,
@@ -251,7 +335,7 @@ impl AuthState {
             entitlement: Mutex::new(None),
             generation: Mutex::new(0),
             storage_error: Mutex::new(None),
-            login_active: Mutex::new(None),
+            login: RwLock::new(LoginEpoch::default()),
             background_busy: AtomicBool::new(false),
             pending_states: Mutex::new(Vec::new()),
             dev_pro: AtomicBool::new(false),
@@ -310,12 +394,72 @@ impl AuthState {
         self.authenticated.load(Ordering::Relaxed)
     }
 
+    /// Identifies a sign-in flight without exposing credentials. Refreshes stay
+    /// in the same epoch. Signing out or beginning a fresh login invalidates it.
+    pub(crate) fn session_epoch(&self) -> Option<u64> {
+        let generation = lock(&self.generation);
+        (self.is_authenticated() && !self.login_in_progress()).then_some(*generation)
+    }
+
+    /// A profile read or same-user refresh can hold the account lock.
+    /// Pin the last published identity without delaying or losing the press.
+    pub(crate) fn try_capture_epoch(&self) -> Option<u64> {
+        let login = self.login.try_read().ok()?;
+        (self.is_authenticated() && !login.pending()).then_some(login.generation)
+    }
+
+    /// All changes of identity are serialized by the caller's generation
+    /// lock. A press that raced this change can only carry the old revision,
+    /// which the session worker rejects. A refresh never changes identity.
+    fn change_login(&self, generation: &mut u64, started: Option<Instant>) {
+        let mut login = self.login.write().unwrap_or_else(|e| e.into_inner());
+        *generation += 1;
+        *login = LoginEpoch {
+            generation: *generation,
+            started,
+        };
+    }
+
+    /// Starting a coding task requires a usable session, even if ordinary
+    /// offline dictation is still available. Keep the token inside auth and
+    /// check it under the same generation lock as account replacement.
+    pub(crate) fn task_session_epoch(&self) -> Option<u64> {
+        let generation = lock(&self.generation);
+        if !self.is_authenticated() || self.login_in_progress() {
+            return None;
+        }
+        let usable = lock(&self.session).as_ref().is_some_and(session_usable);
+        usable.then_some(*generation)
+    }
+
     /// Recompute core access; legacy trial deadlines never close this gate.
     fn sync_gate(&self) -> bool {
         let entitled = compute_entitled(lock(&self.entitlement).as_ref(), now_ms());
         self.dictation_gate
             .store(self.is_authenticated() && entitled, Ordering::Relaxed);
         entitled
+    }
+
+    // Account and capability must describe one sign-in, even while a
+    // profile refresh or a replacement login is completing.
+    fn authorized_epoch(&self, allowed: fn(Capabilities) -> bool) -> Option<u64> {
+        let generation = lock(&self.generation);
+        (self.is_authenticated()
+            && !self.login_in_progress()
+            && allowed(self.current_capabilities()))
+        .then_some(*generation)
+    }
+
+    pub(crate) fn question_epoch(&self) -> Option<u64> {
+        self.authorized_epoch(|caps| caps.agent_tools)
+    }
+
+    pub(crate) fn translation_epoch(&self) -> Option<u64> {
+        self.authorized_epoch(|caps| caps.canary)
+    }
+
+    pub(crate) fn cleanup_epoch(&self) -> Option<u64> {
+        self.authorized_epoch(|caps| caps.local_llm)
     }
 
     pub fn capabilities(&self) -> Capabilities {
@@ -362,14 +506,14 @@ impl AuthState {
     }
 
     fn dto(&self) -> AuthStateDto {
-        let _guard = lock(&self.generation);
-        self.dto_locked()
+        let generation = lock(&self.generation);
+        self.dto_locked(*generation)
     }
 
     /// Call under generation so an expiry notification cannot race a fresh login.
     fn event_dto(&self, only_changed: bool) -> Option<AuthStateDto> {
-        let _guard = lock(&self.generation);
-        let dto = self.dto_locked();
+        let generation = lock(&self.generation);
+        let dto = self.dto_locked(*generation);
         let mut published = lock(&self.published_capabilities);
         if only_changed && *published == Some(dto.capabilities) {
             return None;
@@ -378,7 +522,7 @@ impl AuthState {
         Some(dto)
     }
 
-    fn dto_locked(&self) -> AuthStateDto {
+    fn dto_locked(&self, session_revision: u64) -> AuthStateDto {
         // Release each mutex guard into a local *before* building the
         // struct. Reading `self.entitlement` in two fields of one struct
         // literal takes the lock twice in a single expression: the first
@@ -415,6 +559,7 @@ impl AuthState {
             });
         }
         AuthStateDto {
+            session_revision,
             authenticated,
             user,
             capabilities,
@@ -427,16 +572,43 @@ impl AuthState {
         }
     }
 
-    fn issue_state_nonce(&self) -> String {
-        let mut generation = lock(&self.generation);
-        *generation += 1;
-        lock(&self.pending_states).clear();
-        *lock(&self.login_active) = Some(Instant::now());
+    fn issue_login(&self) -> (String, u64) {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let mut pending = lock(&self.pending_states);
-        pending.retain(|(_, at)| at.elapsed() < STATE_TTL);
-        pending.push((nonce.clone(), Instant::now()));
-        nonce
+        let mut generation = lock(&self.generation);
+        let now = Instant::now();
+        self.change_login(&mut generation, Some(now));
+        *lock(&self.pending_states) = vec![(nonce.clone(), now)];
+        (nonce, *generation)
+    }
+
+    #[cfg(test)]
+    fn issue_state_nonce(&self) -> String {
+        self.issue_login().0
+    }
+
+    fn open_login(
+        &self,
+        method: Option<&str>,
+        open: impl FnOnce(String) -> bool,
+    ) -> Result<(), String> {
+        let suffix = match method {
+            Some("otp") => "&method=otp",
+            Some("google") => "&method=google",
+            None => "",
+            Some(_) => return Err("Choose Google or email to sign in.".into()),
+        };
+        let (nonce, generation) = self.issue_login();
+        let url = format!(
+            "{}/auth/desktop?source=desktop&state={nonce}{suffix}",
+            frontend_url()
+        );
+        // Opening a browser may block. Do not hold the auth lock or leak a URL
+        // in an OS error. Only invalidate the attempt that actually failed.
+        if !open(url) {
+            self.cancel_login_generation(Some(generation));
+            return Err("Could not open your browser. Try signing in again.".into());
+        }
+        Ok(())
     }
 
     fn cancel_login(&self) {
@@ -448,9 +620,8 @@ impl AuthState {
         if expected.is_some_and(|expected| expected != *generation) {
             return false;
         }
-        *generation += 1;
+        self.change_login(&mut generation, None);
         lock(&self.pending_states).clear();
-        *lock(&self.login_active) = None;
         true
     }
 
@@ -460,7 +631,10 @@ impl AuthState {
             return None;
         }
         // A nonce accepted near its deadline still owns its verification flight.
-        *lock(&self.login_active) = Some(Instant::now());
+        self.login
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .started = Some(Instant::now());
         Some(*generation)
     }
 
@@ -472,7 +646,10 @@ impl AuthState {
     }
 
     fn login_in_progress(&self) -> bool {
-        lock(&self.login_active).is_some_and(|at| at.elapsed() < STATE_TTL)
+        self.login
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending()
     }
 
     fn background_snapshot(&self) -> Option<(BackgroundFlight<'_>, u64, StoredSession)> {
@@ -499,10 +676,10 @@ impl AuthState {
         let Some((_flight, generation, session)) = self.background_snapshot() else {
             return false;
         };
-        let result = if !self.is_authenticated() || needs_refresh(session.expires_at_ms, now_ms()) {
+        let result = if !self.is_authenticated() || renewal_urgent(&session, now_ms()) {
             recovered_session(base, session).await
         } else {
-            profiled_session(base, session).await
+            checked_session(base, session).await
         };
         self.finish_request(generation, result, persist)
     }
@@ -541,9 +718,8 @@ impl AuthState {
             return false;
         }
         self.write_session(session, authenticated, save);
-        *generation += 1;
+        self.change_login(&mut generation, None);
         lock(&self.pending_states).clear();
-        *lock(&self.login_active) = None;
         true
     }
 
@@ -577,15 +753,14 @@ impl AuthState {
         if expected.is_some_and(|expected| expected != *generation || self.login_in_progress()) {
             return false;
         }
-        *generation += 1;
+        self.authenticated.store(false, Ordering::Release);
+        self.change_login(&mut generation, None);
         lock(&self.pending_states).clear();
-        self.authenticated.store(false, Ordering::Relaxed);
         *lock(&self.session) = None;
         *lock(&self.user) = None;
         *lock(&self.entitlement) = None;
         *lock(&self.premium) = PremiumLease::default();
         self.sync_gate();
-        *lock(&self.login_active) = None;
         self.record_storage_result(clear());
         true
     }
@@ -726,8 +901,9 @@ fn keychain_clear() -> Result<(), String> {
 // Backend HTTP
 // ---------------------------------------------------------------------------
 
-/// Only `Unauthorized` (HTTP 401/403) ends a session; everything else —
-/// rate limits, server errors, no network — is `Transient` and keeps it.
+/// Only `Unauthorized` (HTTP 401) ends a session; everything else — rate
+/// limits, server errors, no network, the 403 of a web filter in between — is
+/// `Transient` and keeps it.
 #[derive(Debug)]
 enum AuthError {
     Unauthorized,
@@ -737,18 +913,24 @@ enum AuthError {
 fn classify_status(status: u16) -> Option<AuthError> {
     match status {
         200..=299 => None,
-        401 | 403 => Some(AuthError::Unauthorized),
+        401 => Some(AuthError::Unauthorized),
         other => Some(AuthError::Transient(format!(
             "backend returned HTTP {other}"
         ))),
     }
 }
 
+const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
+
 fn http() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
+            .timeout(AUTH_TIMEOUT)
+            // Reuse a connection during sign-in, but retire it before a short
+            // server keep-alive expires while the user is dictating. In
+            // particular, a refresh POST must never be replayed on failure.
+            .pool_idle_timeout(Duration::from_secs(2))
             .build()
             .expect("reqwest client")
     })
@@ -764,10 +946,13 @@ fn unwrap_envelope(mut v: serde_json::Value) -> serde_json::Value {
 }
 
 async fn request_json(req: reqwest::RequestBuilder) -> Result<serde_json::Value, AuthError> {
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| AuthError::Transient(format!("network error: {e}")))?;
+    read_response(req.send().await).await
+}
+
+async fn read_response(
+    response: reqwest::Result<reqwest::Response>,
+) -> Result<serde_json::Value, AuthError> {
+    let resp = response.map_err(|e| AuthError::Transient(format!("network error: {e}")))?;
     if let Some(err) = classify_status(resp.status().as_u16()) {
         return Err(err);
     }
@@ -840,6 +1025,7 @@ async fn refresh_token_at(base: &str, token: &str) -> Result<StoredSession, Auth
         premium_verified_at_ms: None,
         token: token.into(),
         expires_at_ms,
+        received_at_ms: Some(now_ms()),
         entitlement: None,
         user: None,
     })
@@ -851,7 +1037,22 @@ async fn fetch_profile_at(
     base: &str,
     token: &str,
 ) -> Result<(UserProfile, Option<Entitlement>), AuthError> {
-    let data = request_json(http().get(format!("{base}/api/user/me")).bearer_auth(token)).await?;
+    // Mobile hotspots and local servers can drop idle keep-alive sockets.
+    // Retry just a failed transport on this idempotent read, once, inside the
+    // existing timeout. HTTP statuses, refresh POSTs and timeouts never replay.
+    let get = || http().get(format!("{base}/api/user/me")).bearer_auth(token);
+    let start = Instant::now();
+    let mut response = get().send().await;
+    if response
+        .as_ref()
+        .is_err_and(|e| e.is_request() && !e.is_timeout() && !e.is_connect())
+    {
+        let remaining = AUTH_TIMEOUT.saturating_sub(start.elapsed());
+        if !remaining.is_zero() {
+            response = get().timeout(remaining).send().await;
+        }
+    }
+    let data = read_response(response).await?;
     let user: UserProfile = serde_json::from_value(data["user"].clone())
         .map_err(|e| AuthError::Transient(format!("profile response missing user: {e}")))?;
     Ok((user, parse_entitlement(&data)))
@@ -870,13 +1071,17 @@ struct AuthCallback {
     state: String,
 }
 
-/// Parse and shape-check the callback URL. Mirrors geek-bye's
-/// `DeepLinkValidator`: required params, three-segment JWT, plausible email.
-fn parse_callback(raw: &str) -> Result<AuthCallback, String> {
+fn callback_url(raw: &str) -> Result<Url, String> {
     let url = Url::parse(raw).map_err(|e| format!("unparseable callback URL: {e}"))?;
     if url.scheme() != "keebye" || url.host_str() != Some("auth") || url.path() != "/callback" {
         return Err("not an auth callback URL".into());
     }
+    Ok(url)
+}
+
+/// Parse and shape-check a hosted sign-in response.
+fn parse_callback(raw: &str) -> Result<AuthCallback, String> {
+    let url = callback_url(raw)?;
     let mut token = None;
     let mut email = None;
     let mut name = None;
@@ -911,24 +1116,43 @@ fn jwt_shaped(token: &str) -> bool {
     segments.len() == 3 && segments.iter().all(|s| !s.is_empty())
 }
 
+/// A malformed response can only end the login that issued its state.
+/// A replay after verification began has no pending nonce to consume.
+fn reject_invalid_callback(state: &AuthState, raw: &str) {
+    let Ok(url) = callback_url(raw) else { return };
+    let mut values = url.query_pairs().filter(|(key, _)| key == "state");
+    if let (Some((_, nonce)), None) = (values.next(), values.next()) {
+        if let Some(generation) = state.begin_login(&nonce) {
+            state.cancel_login_generation(Some(generation));
+        }
+    }
+}
+
 /// Handle a `keebye://` URL delivered by the deep-link plugin. Validates the
 /// CSRF nonce, verifies the token with the backend, then flips the app to the
 /// signed-in state.
 pub fn handle_deep_link(app: &AppHandle, raw: &str) {
+    let state = app.state::<AuthState>();
     let callback = match parse_callback(raw) {
         Ok(cb) => cb,
         Err(e) => {
             eprintln!("keebye: rejected auth callback: {e}");
+            reject_invalid_callback(&state, raw);
             notify_login_error(app, "Sign-in link was invalid. Please try again.");
             return;
         }
     };
-    let state = app.state::<AuthState>();
     let Some(generation) = state.begin_login(&callback.state) else {
         eprintln!("keebye: rejected auth callback: unknown or expired state nonce");
         notify_login_error(app, "Sign-in expired. Please try again.");
         return;
     };
+    // The old session's microphone and question must not stay warm while
+    // a different account is being verified.
+    if let Some(state) = app.try_state::<crate::app_state::AppState>() {
+        state.suspend_capture();
+        state.ask_desk().refresh_access();
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         match verify_token(&callback.token).await {
@@ -937,6 +1161,7 @@ pub fn handle_deep_link(app: &AppHandle, raw: &str) {
                     premium_verified_at_ms: None,
                     token: callback.token,
                     expires_at_ms,
+                    received_at_ms: Some(now_ms()),
                     entitlement,
                     user: Some(user),
                 };
@@ -1000,12 +1225,60 @@ fn auth_destination(dto: &AuthStateDto) -> AuthDestination {
     }
 }
 
+/// The window to bring forward after a background sync, if any. A storage
+/// problem that was there before must not take the keyboard again.
+fn window_after_sync(before: &AuthStateDto, now: &AuthStateDto) -> Option<AuthDestination> {
+    let same_sign_in = before.authenticated == now.authenticated;
+    match auth_destination(now) {
+        AuthDestination::SignedIn if same_sign_in => None,
+        AuthDestination::Settings if same_sign_in && before.storage_error.is_some() => None,
+        destination => Some(destination),
+    }
+}
+
+/// Whether a second start only delivers a sign-in link, as on Windows. The
+/// deep-link plugin has passed the link on by then.
+pub(crate) fn delivers_link(args: &[String]) -> bool {
+    matches!(args, [_, link] if link.starts_with("keebye:"))
+}
+
+fn reopen_target(dto: &AuthStateDto, setup_done: bool, setup_open: bool) -> &'static str {
+    match auth_destination(dto) {
+        AuthDestination::Login => crate::windows::LOGIN,
+        AuthDestination::SignedIn if !setup_done || setup_open => crate::windows::ONBOARDING,
+        _ => crate::windows::SETTINGS,
+    }
+}
+
+/// Finder and the Dock can reopen the existing process without starting a
+/// second instance. Windows starts one, which hands over to this process.
+/// Resume setup in place, including a permissions repair.
+pub(crate) fn reopen(app: &AppHandle) {
+    use crate::windows;
+    let (Some(auth), Some(state)) = (
+        app.try_state::<AuthState>(),
+        app.try_state::<crate::app_state::AppState>(),
+    ) else {
+        return;
+    };
+    match reopen_target(
+        &auth.dto(),
+        state.onboarding_done(),
+        app.get_webview_window(windows::ONBOARDING).is_some(),
+    ) {
+        windows::LOGIN => show_login(app),
+        windows::ONBOARDING => windows::show_onboarding_deferred(app),
+        _ => windows::show_again_deferred(app),
+    }
+}
+
 /// Commit a verified login only while its originating generation is current.
 fn apply_session(app: &AppHandle, generation: u64, session: StoredSession) {
     if app
         .state::<AuthState>()
         .install(generation, session, true, keychain_save)
     {
+        crate::assistant::reset(app);
         emit_auth_state(app);
         on_signed_in(app);
     }
@@ -1085,7 +1358,7 @@ pub(crate) fn repair_permissions_if_needed(app: &AppHandle) {
     });
 }
 
-/// End the session (sign-out or definitive 401/403): clear everything and put
+/// End the session (sign-out or definitive 401): clear everything and put
 /// the login window back up — sign-in is required to use the app.
 fn expire_session(app: &AppHandle) {
     expire_generation(app, None);
@@ -1098,9 +1371,27 @@ fn expire_generation(app: &AppHandle, expected: Option<u64>) {
     }
 }
 
+fn publish_auth_state(app: &AppHandle, dto: AuthStateDto) {
+    if let Some(state) = app.try_state::<crate::app_state::AppState>() {
+        if !dto.authenticated {
+            state.suspend_capture();
+        }
+        state.ask_desk().refresh_access();
+    }
+    // Includes definitive 401 responses in the background refresh path,
+    // which do not go through the explicit sign-out command.
+    if !dto.authenticated {
+        crate::assistant::reset(app);
+    } else if !dto.capabilities.ai_factory {
+        // Losing Pro leaves desktop drafts available on Free.
+        crate::factory_tasks::revoke(app);
+    }
+    let _ = app.emit("auth-state-changed", dto);
+}
+
 fn emit_auth_state(app: &AppHandle) {
     if let Some(dto) = app.state::<AuthState>().event_dto(false) {
-        let _ = app.emit("auth-state-changed", dto);
+        publish_auth_state(app, dto);
     }
 }
 
@@ -1114,7 +1405,10 @@ fn notify_login_error(app: &AppHandle, message: &str) {
     // replayed by the browser on restore, or a stray/malicious URL — must not
     // yank a signed-in user to the login window. The rejection is already
     // logged at the call site; there is nothing for the user to fix.
-    if app.state::<AuthState>().is_authenticated() {
+    let state = app.state::<AuthState>();
+    // A previous browser tab may return during a fresh attempt. Do not send
+    // its unscoped error to a window waiting on the new login.
+    if state.is_authenticated() || state.login_in_progress() {
         return;
     }
     show_login(app);
@@ -1189,10 +1483,10 @@ pub fn start(app: &AppHandle) {
             });
         }
     } else if stored.is_some() {
-        // A stored-but-expired token: show login now, but try a refresh in
-        // the background; on a transient failure the session is kept and the
-        // upkeep loop keeps retrying (offline grace) — the user signs in
-        // automatically once the backend is reachable again.
+        // A stored token that has expired by this computer's clock: show login
+        // now and still try to renew it, since the clock may be wrong. The
+        // server refuses a token that really has expired, and that needs a new
+        // sign-in. While it cannot be reached, the upkeep loop keeps asking.
         let task_app = app.clone();
         tauri::async_runtime::spawn(async move {
             sync_background(&task_app).await;
@@ -1209,7 +1503,12 @@ pub fn start(app: &AppHandle) {
 /// a definitive rejection drops the stored session; a transient failure keeps
 /// it for a later retry (offline grace).
 async fn recovered_session(base: &str, session: StoredSession) -> Result<StoredSession, AuthError> {
-    let mut refreshed = refreshed_session(base, session).await?;
+    let mut refreshed = match refreshed_session(base, session.clone()).await {
+        // The server also answers 401 here when it cannot look the account up.
+        // The profile request tells that apart from a session that is over.
+        Err(AuthError::Unauthorized) => return profiled_session(base, session).await,
+        refreshed => refreshed?,
+    };
     match fetch_profile_at(base, &refreshed.token).await {
         Ok((user, entitlement)) => {
             refreshed.set_verified_profile(user, entitlement);
@@ -1218,6 +1517,23 @@ async fn recovered_session(base: &str, session: StoredSession) -> Result<StoredS
         Err(AuthError::Transient(_)) => {}
     }
     Ok(refreshed)
+}
+
+/// Re-read the plan, then renew the token if it is due. The server has just
+/// accepted the current token, so a renewal that fails for any reason leaves it
+/// in place, and the next plan check tries again.
+async fn checked_session(base: &str, session: StoredSession) -> Result<StoredSession, AuthError> {
+    let session = profiled_session(base, session).await?;
+    if !renewal_due(&session, now_ms()) {
+        return Ok(session);
+    }
+    match refreshed_session(base, session.clone()).await {
+        Ok(renewed) => Ok(renewed),
+        Err(e) => {
+            eprintln!("keebye: session renewal deferred: {e:?}");
+            Ok(session)
+        }
+    }
 }
 
 async fn refreshed_session(base: &str, session: StoredSession) -> Result<StoredSession, AuthError> {
@@ -1246,19 +1562,18 @@ fn persist_session(session: Option<&StoredSession>) -> Result<(), String> {
 }
 
 async fn sync_background(app: &AppHandle) {
-    let was_authenticated = app.state::<AuthState>().is_authenticated();
+    let before = app.state::<AuthState>().dto();
     if app
         .state::<AuthState>()
         .sync_background(&backend_url(), persist_session)
         .await
     {
         emit_auth_state(app);
-        if app.state::<AuthState>().dto().storage_error.is_some() {
-            crate::windows::show_settings_deferred(app);
-        } else if !app.state::<AuthState>().is_authenticated() {
-            show_login(app);
-        } else if !was_authenticated {
-            on_signed_in(app);
+        match window_after_sync(&before, &app.state::<AuthState>().dto()) {
+            Some(AuthDestination::Settings) => crate::windows::show_settings_deferred(app),
+            Some(AuthDestination::Login) => show_login(app),
+            Some(AuthDestination::SignedIn) => on_signed_in(app),
+            None => {}
         }
     }
 }
@@ -1271,12 +1586,12 @@ fn enforce_entitlement(app: &AppHandle) {
     }
     // Expired premium changes effective engines without closing the Free gate.
     if let Some(dto) = state.event_dto(true) {
-        let _ = app.emit("auth-state-changed", dto);
+        publish_auth_state(app, dto);
     }
 }
 
-/// Minute tick: refresh the token ahead of expiry; re-fetch the profile (plan
-/// changes) every ~10 minutes.
+/// Minute tick: every ~10 minutes re-fetch the profile (plan changes) and renew
+/// a token that is due. Close to its expiry, try the renewal every minute.
 fn spawn_upkeep(app: AppHandle) {
     if dev_bypass() {
         return;
@@ -1292,7 +1607,7 @@ fn spawn_upkeep(app: AppHandle) {
                 continue;
             };
             if !app.state::<AuthState>().is_authenticated()
-                || needs_refresh(session.expires_at_ms, now_ms())
+                || renewal_urgent(&session, now_ms())
                 || ticks % PROFILE_REFRESH_TICKS == 0
             {
                 sync_background(&app).await;
@@ -1339,18 +1654,10 @@ pub fn auth_open_login(
     state: tauri::State<'_, AuthState>,
     method: Option<String>,
 ) -> Result<(), String> {
-    let nonce = state.issue_state_nonce();
-    let mut url = format!(
-        "{}/auth/desktop?source=desktop&state={nonce}",
-        frontend_url()
-    );
-    if let Some(method) = method {
-        url.push_str(&format!("&method={method}"));
-    }
     use tauri_plugin_opener::OpenerExt;
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|e| format!("could not open browser: {e}"))
+    state.open_login(method.as_deref(), |url| {
+        app.opener().open_url(url, None::<&str>).is_ok()
+    })
 }
 
 /// Cancel browser login and any in-flight completion, preserving an active session.
@@ -1390,7 +1697,7 @@ mod tests {
             entitlement: Mutex::new(e),
             generation: Mutex::new(0),
             storage_error: Mutex::new(None),
-            login_active: Mutex::new(None),
+            login: RwLock::new(LoginEpoch::default()),
             background_busy: AtomicBool::new(false),
             pending_states: Mutex::new(Vec::new()),
             dev_pro: AtomicBool::new(false),
@@ -1579,11 +1886,120 @@ mod tests {
             entitlement: Mutex::new(None),
             generation: Mutex::new(0),
             storage_error: Mutex::new(None),
-            login_active: Mutex::new(None),
+            login: RwLock::new(LoginEpoch::default()),
             background_busy: AtomicBool::new(false),
             pending_states: Mutex::new(Vec::new()),
             dev_pro: AtomicBool::new(false),
         }
+    }
+
+    #[test]
+    fn old_or_malformed_links_cannot_cancel_a_new_login_or_its_verification() {
+        let state = bare_state();
+        let old = state.issue_state_nonce();
+        let new = state.issue_state_nonce();
+        for url in [
+            format!("keebye://auth/callback?state={old}"),
+            format!("https://auth/callback?state={new}"),
+            format!("keebye://auth/callback?state={old}&state={new}"),
+        ] {
+            reject_invalid_callback(&state, &url);
+            assert!(state.login_in_progress());
+        }
+        let generation = state.begin_login(&new).unwrap();
+        reject_invalid_callback(&state, &format!("keebye://auth/callback?state={new}"));
+        assert!(state.login_in_progress());
+        assert_eq!(*lock(&state.generation), generation);
+
+        let next = state.issue_state_nonce();
+        reject_invalid_callback(&state, &format!("keebye://auth/callback?state={next}"));
+        assert!(!state.login_in_progress());
+        assert!(state.begin_login(&next).is_none());
+    }
+
+    #[test]
+    fn opener_failure_releases_the_login_gate_and_expires_only_that_attempt() {
+        let state = bare_state();
+        let mut pending = String::new();
+        let error = state
+            .open_login(Some("otp"), |url| {
+                assert!(url.ends_with("&method=otp"));
+                pending = lock(&state.pending_states)[0].0.clone();
+                assert!(url.contains(&pending));
+                false
+            })
+            .unwrap_err();
+        assert!(!error.contains(&pending));
+        assert!(state.begin_login(&pending).is_none());
+        assert!(!state.login_in_progress());
+
+        let mut replacement = String::new();
+        let _ = state.open_login(Some("google"), |url| {
+            assert!(url.ends_with("&method=google"));
+            replacement = state.issue_state_nonce();
+            false
+        });
+        assert!(state.login_in_progress());
+        assert!(state.begin_login(&replacement).is_some());
+    }
+
+    #[test]
+    fn login_accepts_only_known_provider_choices_before_creating_a_nonce() {
+        let state = bare_state();
+        assert!(state
+            .open_login(Some("other"), |_| panic!("unexpected browser"))
+            .is_err());
+        assert!(!state.login_in_progress());
+        assert!(lock(&state.pending_states).is_empty());
+        state
+            .open_login(None, |url| !url.contains("&method="))
+            .unwrap();
+        assert!(state.login_in_progress());
+    }
+
+    #[test]
+    fn shortcut_survives_refresh_but_cannot_move_to_the_next_login() {
+        let state = state_with_entitlement(None);
+        let before = state.try_capture_epoch().unwrap();
+        assert!(state.finish_request(before, Ok(cached_session()), |_| {
+            assert_eq!(state.try_capture_epoch(), Some(before));
+            Ok(())
+        }));
+        assert_eq!(state.try_capture_epoch(), state.session_epoch());
+        let (nonce, attempt) = state.issue_login();
+        assert_eq!(state.begin_login(&nonce), Some(attempt));
+        assert!(state.install(attempt, cached_session(), true, |_| {
+            assert!(state.try_capture_epoch().is_none());
+            Ok(())
+        }));
+        assert_ne!(state.try_capture_epoch(), Some(before));
+        assert_eq!(state.try_capture_epoch(), state.session_epoch());
+        assert!(state.clear(None, || {
+            assert!(state.try_capture_epoch().is_none());
+            Ok(())
+        }));
+        assert!(state.try_capture_epoch().is_none());
+    }
+
+    #[test]
+    fn shortcut_pins_the_signed_in_account_without_waiting_on_an_auth_change() {
+        let state = state_with_entitlement(None);
+        assert_eq!(state.try_capture_epoch(), Some(0));
+        {
+            let _reading_profile = lock(&state.generation);
+            let _reading_login = state.login.read().unwrap();
+            assert_eq!(state.try_capture_epoch(), Some(0));
+        }
+        {
+            let _changing = state.login.write().unwrap();
+            assert!(state.try_capture_epoch().is_none());
+        }
+        let _ = state.issue_state_nonce();
+        assert_eq!(state.try_capture_epoch(), None);
+        state.cancel_login_generation(None);
+        assert_eq!(state.try_capture_epoch(), Some(2));
+        state.authenticated.store(false, Ordering::Release);
+        assert_eq!(state.try_capture_epoch(), None);
     }
 
     #[test]
@@ -1709,6 +2125,7 @@ mod tests {
             premium_verified_at_ms: None,
             token: "a.b.c".into(),
             expires_at_ms: 123,
+            received_at_ms: None,
             user: None,
             entitlement: Some(Entitlement {
                 app: Some("keebye".into()),
@@ -1724,15 +2141,16 @@ mod tests {
     }
 
     #[test]
-    fn only_401_and_403_end_the_session() {
+    fn only_401_ends_the_session() {
         assert!(classify_status(200).is_none());
         assert!(matches!(
             classify_status(401),
             Some(AuthError::Unauthorized)
         ));
+        // The server never answers 403. A web filter in between does.
         assert!(matches!(
             classify_status(403),
-            Some(AuthError::Unauthorized)
+            Some(AuthError::Transient(_))
         ));
         assert!(matches!(
             classify_status(429),
@@ -1876,6 +2294,7 @@ mod tests {
             premium_verified_at_ms: Some(now_ms()),
             token: "old.jwt.signature".into(),
             expires_at_ms: 1,
+            received_at_ms: None,
             user: Some(UserProfile {
                 id: None,
                 email: "old@example.test".into(),
@@ -1986,6 +2405,10 @@ mod tests {
                     let _ = seen_tx.send(());
                     release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
                 }
+                // Simulate an idle connection closed by the peer before headers.
+                if status == 0 {
+                    continue;
+                }
                 write!(socket, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
@@ -2005,12 +2428,13 @@ mod tests {
             ]);
             release.send(()).unwrap();
             let state = bare_state();
+            let kept = status != 401;
             let result = recovered_session(&base, cached_session()).await;
-            assert_eq!(result.is_ok(), status == 500);
+            assert_eq!(result.is_ok(), kept);
             state.finish_request(0, result, |_| Ok(()));
             worker.join().unwrap();
-            assert_eq!(state.dto().authenticated, status == 500);
-            if status == 500 {
+            assert_eq!(state.dto().authenticated, kept);
+            if kept {
                 assert_eq!(state.dto().user.unwrap().email, "old@example.test");
                 assert!(state.dto().capabilities.canary);
             } else {
@@ -2018,6 +2442,54 @@ mod tests {
                 assert!(!state.dto().capabilities.canary);
             }
         }
+    }
+
+    /// The server refuses a renewal with 401 both for a token it no longer
+    /// accepts and when it cannot look the account up. The profile request
+    /// tells the two apart.
+    #[tokio::test]
+    async fn a_refused_renewal_ends_the_session_only_when_the_token_is_refused_too() {
+        for (status, signed_in) in [(200, true), (403, true), (500, true), (401, false)] {
+            let state = bare_state();
+            let mut session = cached_session();
+            session.expires_at_ms = now_ms() + HOUR_MS / 2;
+            state.install(0, session, true, |_| Ok(()));
+            let (base, _, release, server) = mock_http_sequence(vec![
+                (401, "{}", "POST /api/geekbye/auth/refresh "),
+                (
+                    status,
+                    r#"{"user":{"email":"old@example.test"}}"#,
+                    "GET /api/user/me ",
+                ),
+            ]);
+            release.send(()).unwrap();
+            state.sync_background(&base, |_| Ok(())).await;
+            assert_eq!(state.is_authenticated(), signed_in, "{status}");
+            assert_eq!(
+                state.snapshot().map(|(_, session)| session.token),
+                signed_in.then(|| "old.jwt.signature".to_string())
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_renewal_never_signs_in_with_an_expired_token() {
+        let state = bare_state();
+        *lock(&state.session) = Some(cached_session());
+        let (base, _, release, server) = mock_http_sequence(vec![
+            (401, "{}", "POST /api/geekbye/auth/refresh "),
+            (500, "{}", "GET /api/user/me "),
+        ]);
+        release.send(()).unwrap();
+        assert!(
+            !state
+                .sync_background(&base, |_| panic!("nothing to store"))
+                .await
+        );
+        server.join().unwrap();
+        assert!(!state.is_authenticated());
+        assert!(state.snapshot().is_some(), "kept for the next attempt");
     }
 
     #[tokio::test]
@@ -2054,6 +2526,7 @@ mod tests {
             premium_verified_at_ms: None,
             token: "old.jwt.signature".into(),
             expires_at_ms,
+            received_at_ms: Some(now_ms()),
             user: Some(user),
             entitlement,
         };
@@ -2079,6 +2552,39 @@ mod tests {
         let serialized = serde_json::to_string(&state.dto()).unwrap();
         assert!(!serialized.contains("signature"));
         assert!(!serialized.contains("token"));
+    }
+
+    #[tokio::test]
+    async fn stale_connection_retries_the_profile_read_once_and_applies_revocation() {
+        let path = "GET /api/user/me ";
+        let (base, _, release, worker) = mock_http_sequence(vec![
+            (0, "", path),
+            (
+                200,
+                r#"{"user":{"email":"old@example.test"},"entitlement":{"app":"keebye","status":"free"}}"#,
+                path,
+            ),
+        ]);
+        release.send(()).unwrap();
+        let state = bare_state();
+        state.install(0, cached_session(), true, |_| Ok(()));
+        assert!(state.capabilities().ai_factory);
+        let (generation, session) = state.snapshot().unwrap();
+        let result = profiled_session(&base, session).await;
+        assert!(state.finish_request(generation, result, |_| Ok(())));
+        assert!(state.is_authenticated());
+        assert!(!state.capabilities().ai_factory);
+        worker.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_returns_unauthorized_cannot_reuse_the_cached_plan() {
+        let path = "GET /api/user/me ";
+        let (base, _, release, worker) = mock_http_sequence(vec![(0, "", path), (401, "{}", path)]);
+        release.send(()).unwrap();
+        let reply = profiled_session(&base, cached_session()).await;
+        assert!(matches!(reply, Err(AuthError::Unauthorized)));
+        worker.join().unwrap();
     }
 
     #[tokio::test]
@@ -2157,6 +2663,7 @@ mod tests {
                                     premium_verified_at_ms: None,
                                     token: "old.jwt.signature".into(),
                                     expires_at_ms,
+                                    received_at_ms: Some(now_ms()),
                                     user: Some(user),
                                     entitlement,
                                 },
@@ -2204,6 +2711,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn premium_actions_survive_refresh_but_not_account_or_plan_changes() {
+        let state = bare_state();
+        assert_eq!(state.question_epoch(), None);
+        let session = cached_session();
+        assert!(state.install(0, session.clone(), true, |_| Ok(())));
+        let first = state.question_epoch().unwrap();
+        assert_eq!(state.cleanup_epoch(), Some(first));
+        assert_eq!(state.translation_epoch(), Some(first));
+        assert!(state.finish_request(first, Ok(session.clone()), |_| Ok(())));
+        assert_eq!(state.question_epoch(), Some(first));
+        assert_eq!(state.cleanup_epoch(), Some(first));
+        assert_eq!(state.translation_epoch(), Some(first));
+
+        let nonce = state.issue_state_nonce();
+        let login = state.begin_login(&nonce).unwrap();
+        assert_eq!(state.question_epoch(), None);
+        assert_eq!(state.cleanup_epoch(), None);
+        assert_eq!(state.translation_epoch(), None);
+        assert!(state.install(login, session.clone(), true, |_| Ok(())));
+        let second = state.question_epoch().unwrap();
+        assert_eq!(state.cleanup_epoch(), Some(second));
+        assert_eq!(state.translation_epoch(), Some(second));
+        assert_ne!(first, second);
+
+        let mut free = session;
+        free.set_verified_profile(free.user.clone().unwrap(), None);
+        assert!(state.finish_request(second, Ok(free), |_| Ok(())));
+        assert_eq!(state.question_epoch(), None);
+        assert_eq!(state.cleanup_epoch(), None);
+        assert_eq!(state.translation_epoch(), None);
+        assert!(state.is_authenticated());
+    }
+
+    #[test]
+    fn coding_tasks_require_a_usable_session_in_the_current_login() {
+        let state = bare_state();
+        assert_eq!(state.task_session_epoch(), None);
+        state.install(0, cached_session(), true, |_| Ok(()));
+        assert_eq!(state.session_epoch(), Some(1));
+        assert_eq!(state.dto().session_revision, 1);
+        assert_eq!(state.task_session_epoch(), None);
+        let mut valid = cached_session();
+        valid.expires_at_ms = now_ms() + EXPIRY_SLACK_MS + 60_000;
+        assert!(state.finish_request(1, Ok(valid.clone()), |_| Ok(())));
+        assert_eq!(state.task_session_epoch(), Some(1));
+        assert_eq!(state.dto().session_revision, 1);
+        let nonce = state.issue_state_nonce();
+        let next = state.begin_login(&nonce).unwrap();
+        assert_eq!(state.task_session_epoch(), None);
+        assert!(state.install(next, valid, true, |_| Ok(())));
+        assert_ne!(state.task_session_epoch().unwrap(), 1);
+        state.clear(None, || Ok(()));
+        assert_eq!(state.task_session_epoch(), None);
     }
 
     #[test]
@@ -2338,6 +2901,132 @@ mod tests {
         server.join().unwrap();
     }
 
+    /// Signed in two days ago with a seven-day token.
+    fn two_day_old_session() -> StoredSession {
+        StoredSession {
+            received_at_ms: Some(now_ms() - 2 * DAY_MS),
+            expires_at_ms: now_ms() + 5 * DAY_MS,
+            ..cached_session()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_two_day_old_session_is_renewed_once_with_the_plan_check() {
+        let state = bare_state();
+        state.install(0, two_day_old_session(), true, |_| Ok(()));
+        let epoch = state.task_session_epoch();
+        assert!(epoch.is_some());
+        let profile = r#"{"user":{"email":"old@example.test","plan":"pro"},"entitlement":{"app":"keebye","status":"free"}}"#;
+        let (base, _, release, server) = mock_http_sequence(vec![
+            (200, profile, "GET /api/user/me "),
+            (
+                200,
+                r#"{"token":"new.jwt.signature","expiresAt":9999999999999}"#,
+                "POST /api/geekbye/auth/refresh ",
+            ),
+            (200, profile, "GET /api/user/me "),
+        ]);
+        release.send(()).unwrap();
+        let mut writes = 0;
+        assert!(
+            state
+                .sync_background(&base, |_| {
+                    writes += 1;
+                    Ok(())
+                })
+                .await
+        );
+        let (_, renewed) = state.snapshot().unwrap();
+        assert_eq!(renewed.token, "new.jwt.signature");
+        assert_eq!(renewed.expires_at_ms, 9_999_999_999_999);
+        // The plan read just before the renewal is the one that is kept.
+        assert_eq!(renewed.entitlement.unwrap().status, "free");
+        assert_eq!(renewed.user.unwrap().email, "old@example.test");
+        assert_eq!(writes, 1);
+        assert_eq!(state.task_session_epoch(), epoch);
+        // Ten minutes later only the plan is read again.
+        assert!(state.sync_background(&base, |_| Ok(())).await);
+        assert_eq!(state.snapshot().unwrap().1.token, "new.jwt.signature");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_renewal_keeps_the_session_and_the_plan_just_read() {
+        for status in [401, 403, 429, 500] {
+            let state = bare_state();
+            state.install(0, two_day_old_session(), true, |_| Ok(()));
+            let (base, _, release, server) = mock_http_sequence(vec![
+                (
+                    200,
+                    r#"{"user":{"email":"old@example.test"},"entitlement":{"app":"keebye","status":"free"}}"#,
+                    "GET /api/user/me ",
+                ),
+                (status, "{}", "POST /api/geekbye/auth/refresh "),
+            ]);
+            release.send(()).unwrap();
+            assert!(
+                state
+                    .sync_background(&base, |session| {
+                        assert_eq!(session.unwrap().token, "old.jwt.signature");
+                        Ok(())
+                    })
+                    .await
+            );
+            server.join().unwrap();
+            assert!(state.is_authenticated());
+            let (_, kept) = state.snapshot().unwrap();
+            assert_eq!(kept.token, "old.jwt.signature");
+            assert_eq!(kept.entitlement.as_ref().unwrap().status, "free");
+            assert!(renewal_due(&kept, now_ms()), "the next check tries again");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_renewal_in_flight_cannot_undo_a_sign_out_or_a_new_account() {
+        for replace in [false, true] {
+            let state = Arc::new(bare_state());
+            state.install(0, two_day_old_session(), true, |_| Ok(()));
+            let (base, seen, release, server) = mock_http_sequence(vec![
+                (
+                    200,
+                    r#"{"user":{"email":"old@example.test"}}"#,
+                    "GET /api/user/me ",
+                ),
+                (
+                    200,
+                    r#"{"token":"new.jwt.signature","expiresAt":9999999999999}"#,
+                    "POST /api/geekbye/auth/refresh ",
+                ),
+            ]);
+            let flight = state.clone();
+            let renewal = tokio::spawn(async move {
+                flight
+                    .sync_background(&base, |_| panic!("stale renewal touched storage"))
+                    .await
+            });
+            tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(5)).unwrap())
+                .await
+                .unwrap();
+            if replace {
+                let mut other = two_day_old_session();
+                other.token = "replacement.jwt.signature".into();
+                let current = *lock(&state.generation);
+                assert!(state.install(current, other, true, |_| Ok(())));
+            } else {
+                state.clear(None, || Ok(()));
+            }
+            let epoch = state.task_session_epoch();
+            release.send(()).unwrap();
+            assert!(!renewal.await.unwrap());
+            server.join().unwrap();
+            assert_eq!(state.task_session_epoch(), epoch);
+            assert_eq!(
+                state.snapshot().map(|(_, session)| session.token),
+                replace.then(|| "replacement.jwt.signature".to_string())
+            );
+        }
+    }
+
     #[tokio::test]
     async fn single_flight_refresh_then_profile_honors_downgrade_and_unauthorized() {
         for status in [200, 401] {
@@ -2399,6 +3088,30 @@ mod tests {
     }
 
     #[test]
+    fn a_second_start_with_a_link_opens_no_window() {
+        let start = |args: &[&str]| args.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let link = "keebye://auth/callback?code=x";
+        assert!(delivers_link(&start(&["keebye.exe", link])));
+        assert!(!delivers_link(&start(&["keebye.exe"])));
+        assert!(!delivers_link(&start(&["keebye.exe", "--hidden"])));
+        // The deep-link plugin takes a link only as the single argument.
+        assert!(!delivers_link(&start(&["keebye.exe", link, "--hidden"])));
+    }
+
+    #[test]
+    fn finder_reopen_respects_login_setup_and_permissions_repair() {
+        use crate::windows::{LOGIN, ONBOARDING, SETTINGS};
+        let state = bare_state();
+        assert_eq!(reopen_target(&state.dto(), true, false), LOGIN);
+        assert!(state.install(0, cached_session(), true, |_| Ok(())));
+        assert_eq!(reopen_target(&state.dto(), false, false), ONBOARDING);
+        assert_eq!(reopen_target(&state.dto(), true, true), ONBOARDING);
+        assert_eq!(reopen_target(&state.dto(), true, false), SETTINGS);
+        state.record_storage_result(Err("storage error".into()));
+        assert_eq!(reopen_target(&state.dto(), false, true), SETTINGS);
+    }
+
+    #[test]
     fn storage_failures_route_to_settings_on_load_and_first_login_save() {
         let state = bare_state();
         state.record_storage_result(Err("Could not read stored session".into()));
@@ -2414,6 +3127,54 @@ mod tests {
         assert_eq!(auth_destination(&state.dto()), AuthDestination::SignedIn);
         state.clear(None, || Ok(()));
         assert_eq!(auth_destination(&state.dto()), AuthDestination::Login);
+    }
+
+    #[test]
+    fn a_storage_problem_brings_the_window_forward_only_when_it_is_new() {
+        let state = bare_state();
+        state.install(0, cached_session(), true, |_| Ok(()));
+        // What a background sync does once the server has answered.
+        let sync = |answer: Result<(), AuthError>, stored: Result<(), &str>| {
+            let before = state.dto();
+            let (generation, session) = state.snapshot().unwrap();
+            let answer = answer.map(|()| session);
+            assert!(state.finish_request(generation, answer, |_| stored.map_err(Into::into)));
+            window_after_sync(&before, &state.dto())
+        };
+        assert_eq!(sync(Ok(()), Ok(())), None);
+        assert_eq!(sync(Ok(()), Err("locked")), Some(AuthDestination::Settings));
+        // While it lasts, every plan check fails to save again.
+        for error in ["locked", "locked", "still locked"] {
+            assert_eq!(sync(Ok(()), Err(error)), None, "{error}");
+            assert_eq!(state.dto().storage_error.as_deref(), Some(error));
+        }
+        // It works again without a word, and a later failure is a new problem.
+        assert_eq!(sync(Ok(()), Ok(())), None);
+        assert_eq!(sync(Ok(()), Err("locked")), Some(AuthDestination::Settings));
+        // The end of the session is news even then.
+        assert_eq!(
+            sync(Err(AuthError::Unauthorized), Err("locked")),
+            Some(AuthDestination::Settings)
+        );
+    }
+
+    #[test]
+    fn a_background_sync_opens_login_or_setup_only_when_the_sign_in_changed() {
+        let state = bare_state();
+        let signed_out = state.dto();
+        state.install(0, cached_session(), true, |_| Ok(()));
+        let signed_in = state.dto();
+        assert_eq!(window_after_sync(&signed_in, &signed_in), None);
+        assert_eq!(
+            window_after_sync(&signed_out, &signed_in),
+            Some(AuthDestination::SignedIn)
+        );
+        for before in [&signed_in, &signed_out] {
+            assert_eq!(
+                window_after_sync(before, &signed_out),
+                Some(AuthDestination::Login)
+            );
+        }
     }
 
     #[test]
@@ -2460,6 +3221,127 @@ mod tests {
         assert!(debug_store_load(&path).unwrap().is_none());
         assert!(debug_store_save(&dir.join("absent/session.json"), &cached_session()).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const MINUTE_MS: i64 = 60_000;
+    const HOUR_MS: i64 = 60 * MINUTE_MS;
+    const DAY_MS: i64 = 24 * HOUR_MS;
+
+    /// The issue time written in [`token_session`]'s token.
+    const ISSUED_AT_MS: i64 = 1_516_239_022_000;
+
+    fn token_session(lifetime_ms: i64, received_at_ms: Option<i64>) -> StoredSession {
+        StoredSession {
+            // {"sub":"1234567890","name":"John Doe","iat":1516239022}
+            token: "header.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.signature".into(),
+            expires_at_ms: ISSUED_AT_MS + lifetime_ms,
+            received_at_ms,
+            ..cached_session()
+        }
+    }
+
+    #[test]
+    fn a_week_long_session_is_renewed_after_a_day() {
+        // With the arrival time, and from the token alone as in older builds.
+        for received in [Some(ISSUED_AT_MS), None] {
+            let session = token_session(7 * DAY_MS, received);
+            let due_after = |age| renewal_due(&session, ISSUED_AT_MS + age);
+            assert!(due_after(2 * DAY_MS), "five days left");
+            assert!(due_after(DAY_MS));
+            assert!(!due_after(DAY_MS - 1));
+            assert!(!due_after(HOUR_MS), "renewed an hour ago");
+            // Only the last hour is worth a request every minute.
+            assert!(!renewal_urgent(&session, ISSUED_AT_MS + 2 * DAY_MS));
+            assert!(renewal_urgent(&session, session.expires_at_ms - HOUR_MS));
+        }
+    }
+
+    #[test]
+    fn renewal_follows_the_lifetime_the_server_chose() {
+        for (lifetime, wait) in [
+            (10 * MINUTE_MS, 5 * MINUTE_MS),
+            (HOUR_MS, 30 * MINUTE_MS),
+            (36 * HOUR_MS, 18 * HOUR_MS),
+            (30 * DAY_MS, DAY_MS),
+            // Times that make no sense must not renew on every check.
+            (0, DAY_MS),
+            (-DAY_MS, DAY_MS),
+        ] {
+            let session = token_session(lifetime, Some(ISSUED_AT_MS));
+            assert!(renewal_due(&session, ISSUED_AT_MS + wait), "{lifetime}");
+            assert!(
+                !renewal_due(&session, ISSUED_AT_MS + wait - 1),
+                "{lifetime}"
+            );
+            assert!(
+                !renewal_urgent(&session, ISSUED_AT_MS + wait - 1),
+                "{lifetime}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrong_clock_neither_hides_nor_repeats_a_renewal() {
+        for skew in [-400 * DAY_MS, -3 * HOUR_MS, 3 * HOUR_MS, 400 * DAY_MS] {
+            let received = ISSUED_AT_MS + skew;
+            let session = token_session(7 * DAY_MS, Some(received));
+            assert!(!renewal_due(&session, received + HOUR_MS), "{skew}");
+            assert!(!renewal_urgent(&session, received + HOUR_MS), "{skew}");
+            assert!(renewal_due(&session, received + DAY_MS), "{skew}");
+        }
+        // Set back by a month after the token arrived.
+        let session = token_session(7 * DAY_MS, Some(ISSUED_AT_MS));
+        assert!(renewal_due(&session, ISSUED_AT_MS - 30 * DAY_MS));
+        // Neither time is known: wait for the last hour, as before.
+        let session = StoredSession {
+            expires_at_ms: ISSUED_AT_MS + 7 * DAY_MS,
+            ..cached_session()
+        };
+        assert!(!renewal_due(&session, ISSUED_AT_MS + 6 * DAY_MS));
+        assert!(renewal_due(&session, session.expires_at_ms - HOUR_MS));
+    }
+
+    #[test]
+    fn issue_time_is_read_from_the_token_or_left_unknown() {
+        let session = token_session(DAY_MS, None);
+        assert_eq!(issued_at_ms(&session.token), Some(ISSUED_AT_MS));
+        // "e30" is {}, "bm90IGpzb24" is not JSON.
+        for token in ["", "one", "a..c", "a.!!.c", "a.e30.c", "a.bm90IGpzb24.c"] {
+            assert_eq!(issued_at_ms(token), None, "{token}");
+        }
+        assert_eq!(base64url("-_8").unwrap(), [0xfb, 0xff]);
+    }
+
+    /// Plan checks every ten minutes for a year, on a computer that is on only
+    /// during the given hours.
+    #[test]
+    fn a_year_of_ordinary_use_stays_signed_in_with_one_renewal_a_day() {
+        let weekdays_nine_to_six = |day: i64, hour: i64| day < 5 && (9..18).contains(&hour);
+        let every_day_until_late = |_: i64, hour: i64| (8..23).contains(&hour);
+        let in_use: [&dyn Fn(i64, i64) -> bool; 2] = [&weekdays_nine_to_six, &every_day_until_late];
+        for in_use in in_use {
+            for minute in (9 * 60..18 * 60).step_by(97) {
+                let mut now = minute * MINUTE_MS;
+                let signed_in = |now| StoredSession {
+                    received_at_ms: Some(now),
+                    expires_at_ms: now + 7 * DAY_MS,
+                    ..cached_session()
+                };
+                let mut session = signed_in(now);
+                while now < 365 * DAY_MS {
+                    now += 10 * MINUTE_MS;
+                    if !in_use((now / DAY_MS) % 7, (now % DAY_MS) / HOUR_MS) {
+                        continue;
+                    }
+                    assert!(now < session.expires_at_ms, "signed out");
+                    if renewal_due(&session, now) {
+                        let since = now - session.received_at_ms.unwrap();
+                        assert!(since >= DAY_MS, "renewed twice in a day");
+                        session = signed_in(now);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

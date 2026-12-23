@@ -1,193 +1,94 @@
-# Windows build guide
+# Windows desktop client
 
-Keebye is macOS-first. This document covers the **Windows platform layer**: a
-cfg-gated port that mirrors the macOS native module interfaces so the app can be
-built, run, and iterated on a Windows VM. The macOS build is unchanged.
+Keebye builds for 64-bit Windows on x86-64. The desktop app uses Tauri and WebView2, WASAPI for microphone input, and ONNX Runtime for local speech recognition. Local AI polish uses llama.cpp on the CPU and needs a processor with AVX2, FMA, F16C and BMI2. Other PCs keep standard cleanup. The Mac and Windows apps share the speech pipeline, dashboard and onboarding.
 
-> Status: **scaffold + core platform layer**. The hotkey hook, paste, focus,
-> overlay, tray, STT, and LLM polish are implemented; secure-input detection and
-> multi-format clipboard restore are stubbed (see below). The layer was written
-> and typechecked on macOS against the real `windows`/`enigo`/`arboard` crates
-> for `x86_64-pc-windows-msvc`; the **first native build happens on the VM**.
+## Build the app
 
-## Prerequisites (Windows VM)
+Install Rust through rustup, Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK, CMake, Node.js LTS, Strawberry Perl and NASM. Make sure `npm`, `cmake`, `perl` and `nasm` are on PATH. The native dependencies include llama.cpp, TLS and SQLCipher with vendored OpenSSL. The encrypted history key uses Windows Credential Manager.
 
-- **Rust (MSVC toolchain):** `rustup default stable-x86_64-pc-windows-msvc`
-- **Visual Studio Build Tools** with the "Desktop development with C++" workload
-  (MSVC compiler + Windows 10/11 SDK). Required to build the native C/C++
-  dependencies: `ring` (TLS, via reqwest/updater), `onnxruntime` (STT, via
-  `transcribe-rs`/`ort`), and `llama.cpp` (LLM polish, via `llama-cpp-2`).
-  CMake is also needed for `llama.cpp` — install it or add it via the VS
-  installer.
-- **Perl + NASM** — required to build the vendored **OpenSSL** that backs
-  SQLCipher (the encrypted history DB, via `rusqlite`'s
-  `bundled-sqlcipher-vendored-openssl` feature). Install **Strawberry Perl**
-  (`perl` on `PATH`) and **NASM** (`nasm` on `PATH`). The macOS build needs
-  neither (Perl ships with the OS; OpenSSL builds without NASM there). The DB
-  key is stored in the **Windows Credential Manager** automatically (the
-  `keyring` crate's `windows-native` backend) — no extra setup.
-- **Node.js** (LTS) for the frontend (`npm`).
-- No BlackHole / virtual audio driver is needed: `cpal` captures the default
-  input device via WASAPI directly.
-
-## Build & run
-
-```bash
-npm install
-npm run tauri dev     # dev: Vite dev server + Tauri, hot reload
-# or
-npm run tauri build   # release installers (NSIS .exe + MSI)
-```
-
-For a one-shot release build with prerequisite checks, run the local build
-script (from the repo root, in PowerShell) — the Windows counterpart to the
-macOS local build, deliberately run on your machine rather than in CI:
+From the repository root in PowerShell, run one of these commands.
 
 ```powershell
+# Debug build with embedded web assets and a separate app identifier
+.\scripts\build-windows.ps1 -Dev
+
+# Local release build
 .\scripts\build-windows.ps1
 ```
 
-It verifies cargo / npm / cmake / perl / nasm are present (with install hints),
-ensures the `x86_64-pc-windows-msvc` target, runs `npm install` + `npm run tauri
-build`, and prints the installer paths under
-`src-tauri\target\release\bundle\`.
+The script selects the 1.97.1 MSVC toolchain for the build. This matters because the pinned version of `ort-sys` looks for the output directory using that version of Cargo's layout. It installs the locked frontend dependencies, builds the binary, discovers any runtime libraries alongside it and passes those resources to the bundler. It adds the Visual C++ runtime from the Visual Studio redistributable folder, because Windows does not include it, and stops if Visual Studio does not have those files. Use the script to avoid leaving dependencies out of the installers.
 
-The bundle `targets` is `"all"`, so on Windows `tauri build` emits both an NSIS
-installer and an MSI. The updater endpoint is shared with macOS (GitHub
-releases); **Windows code-signing is not configured** — the first VM test build
-is unsigned (SmartScreen will warn; that's expected for an unsigned build).
+The workspace keeps the app’s debug checks enabled and compiles the
+`llama-cpp-sys-2` build script with its release runtime selection. This
+avoids linking the Visual Studio debug CRT into the development installer.
+The package check inspects the actual executable and opens it from a clean
+extraction directory.
 
-## What is implemented on Windows
+The output includes an NSIS executable and an MSI. Look in the Cargo target directory under `debug\bundle` or `release\bundle`. The script prints the paths and respects `CARGO_TARGET_DIR`. These local installers are unsigned and do not produce signed updater artifacts. While the update feed lists no Windows build, **Check for updates** in Settings says that updates are installed by hand and offers the download page. Windows may show a SmartScreen warning. Use a disposable machine for installation tests.
 
-| Area | Implementation | File |
-| --- | --- | --- |
-| Global hotkey | `WH_KEYBOARD_LL` low-level keyboard hook on a dedicated message-loop thread, feeding the same `HotkeyMachine`. Swallows the hotkey's own events. ~100 ms `SetTimer` drives the max-utterance tick. | `src/hotkey_tap/windows.rs` |
-| Paste keystroke | Synthetic **Ctrl+V** via `enigo` (SendInput). | `src/paste_key/windows.rs` |
-| Clipboard snapshot/restore | `arboard` plain-text snapshot → tagged write → guarded restore (ownership proven by text comparison). | `src/pasteboard/windows.rs` |
-| Foreground app | `GetForegroundWindow` → `GetWindowThreadProcessId` → `QueryFullProcessImageNameW`, returning the exe name (e.g. `Code.exe`, `WindowsTerminal.exe`) as the bundle-id equivalent. | `src/focus/windows.rs` |
-| Terminal chunking | `WindowsTerminal.exe`, `cmd.exe`, `powershell.exe`, `pwsh.exe` added to the terminal set (chunked paste). | `crates/keebye-core/src/inject_plan.rs` |
-| Pill overlay | Non-activating (`focusable(false)` → `WS_EX_NOACTIVATE`), always-on-top, transparent, skip-taskbar, click-through `WebviewWindow`. | `src/overlay/windows.rs` |
-| Tray, settings, onboarding | Cross-platform Tauri (unchanged). | `src/tray.rs`, `src/windows.rs` |
-| Audio / STT / LLM polish / downloader | Cross-platform crates (`cpal` WASAPI, `transcribe-rs`/ONNX, `llama-cpp-2` CPU, `reqwest`). | `src/audio.rs`, `src/stt/`, `src/polish/`, `src/model_fetch.rs` |
-| Permissions | No macOS Accessibility/mic gate; reported granted so the app runs. Mic access is granted by the OS at capture time. | `src/app_state.rs` |
+On Windows the installer has to close a running Keebye. Settings refuses to install an update while a coding task is running or waiting for an answer, because the task would end with it.
 
-### Hotkey mapping (Fn → Right-Ctrl)
+For frontend development with hot reload, use a separate development profile. Quit any other running copy before testing global shortcuts or sign-in callbacks.
 
-Windows has no Fn/Globe key and no Command key, so the persisted hotkey strings
-map to Windows virtual keys as:
+```powershell
+$env:RUSTUP_TOOLCHAIN = "1.97.1-x86_64-pc-windows-msvc"
+rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+$env:KEEBYE_DEV_PROFILE = "windows-local"
+npm ci
+npm run tauri dev
+```
 
-| Setting (`settings.hotkey`) | Windows key |
+## Dictation and Factory
+
+On first launch, sign in, allow microphone access in Windows and let your chosen local model finish downloading. Use a blank editor to check ordinary dictation first. Hold the selected key, speak and release. Tap mode and a custom key combination are available in Settings.
+
+If Windows blocks access, choose **Open settings** and check **Microphone access** and **Let desktop apps access your microphone**. A policy set by your organization can prevent changes. When Windows has no decision to report, Keebye checks the device when you first record. Windows has no separate macOS Accessibility grant. See [Microsoft’s microphone permissions guide](https://support.microsoft.com/en-us/windows/privacy/turn-on-app-permissions-for-your-microphone-in-windows).
+
+| Saved preset | Windows key |
 | --- | --- |
-| `Fn` | **Right-Ctrl** (`VK_RCONTROL`) |
-| `LeftCmd` | **Left-Win** (`VK_LWIN`) |
-| `RightCmd` | **Right-Win** (`VK_RWIN`) |
-| `LeftOption` | **Left-Alt** (`VK_LMENU`) |
-| `RightOption` | **Right-Alt** (`VK_RMENU`) |
+| `RightCmd` | Right Windows, the initial default |
+| `LeftCmd` | Left Windows |
+| `Fn` | Right Ctrl |
+| `RightOption` | Right Alt |
+| `LeftOption` | Left Alt |
 
-The accepted strings live in one place, `settings::ACCEPTED_HOTKEYS`; adding a
-key means adding a `key_to_vk` arm here too, or the Windows build stops
-compiling (the match is exhaustive by design).
+While dictation is on, the preset key belongs to Keebye. A press that comes while it is still transcribing, loading or updating does nothing. It does not start a recording later, and it does not reach Windows, where a lone tap would open the Start menu or a menu bar. When dictation is off or you are signed out, Windows gets the whole press.
 
-The default install hotkey is `RightCmd` → Right-Win. If Right-Win feels wrong on
-Windows, change the mapping in `src/hotkey_tap/windows.rs::key_to_vk` (Right-Ctrl
-is the safest push-to-talk key).
+Keebye does not notice mouse clicks on Windows. If Alt is your dictation key, a quick Alt+click in Tap mode starts a recording that stays on. Tap again to end it and insert what it heard, or press Escape to discard it. The same happens in Hold mode if the press is shorter than 0.4 seconds.
 
-## What is stubbed / needs owner attention
+The optional [Factory preset](voice-tasks.md) uses **Right Ctrl** for ordinary dictation. For a draft, hold **Right Shift** first and then press **Right Ctrl**. The hook checks the physical side of each key. It ignores AltGr combinations and the keys that Keebye sends itself. Check the keys in your keyboard layout before relying on them.
 
-- **Secure-input detection** (`src/focus/windows.rs`): `secure_input_active`,
-  `secure_field_focused`, and `secure_input_culprit` return `false`/`None`.
-  Windows has no direct analogue of macOS `IsSecureEventInputEnabled` /
-  `AXSecureTextField`, so dictation into a Windows password field currently just
-  pastes. A UI-Automation probe of the focused control (e.g. an `ES_PASSWORD`
-  edit) could refine this.
-- **Ask by voice** (`src/ask.rs`, `src/mcp_stdio.rs`): the loopback listener
-  and the `keebye.exe mcp` stdio bridge are plain cross-platform code and
-  compile unchanged; nothing is stubbed, and nothing has been run on Windows.
-  To check on the VM: release builds use the `windows` subsystem, so
-  `keebye.exe mcp` has no console of its own and must be started by an agent
-  with stdin/stdout piped (as MCP clients do); the discovery file
-  (`%APPDATA%\com.keebye.app\integrations\ask.json`) gets no 0600 mode and
-  relies on the profile folder's ACL; secure input is never reported here (see
-  above), so a question is not refused for it; and enlarging the pill window
-  while a question shows, with clicks reaching its dismiss button, is untested.
-- **Clipboard multi-format restore** (`src/pasteboard/windows.rs`): only plain
-  **text** is snapshotted and restored. If the user's prior clipboard held an
-  image or files, restore falls back to clearing our text. `arboard` has image
-  APIs to extend this.
-- **Overlay click-through / transparency** (`src/overlay/windows.rs`): the
-  `focusable(false)` + `set_ignore_cursor_events(true)` combination is the
-  standard non-activating pattern but is unverified on a real display — check
-  focus-stealing and click pass-through on the VM.
-- **Right-Win as push-to-talk**: swallowed by the hook (returns `1`) so it should
-  not open the Start menu, but confirm in practice; remap if needed.
-- **Terminal mode** (`src/terminal/windows.rs`): stubbed — `foreground` returns
-  `None`, so dictation into Windows Terminal, cmd or PowerShell is plain
-  dictation. The macOS arm reads the tty's foreground process group, which has
-  no Windows equivalent; a Windows arm would walk the console's process list
-  (`GetConsoleProcessList` after `AttachConsole`, or the ConPTY child tree) and
-  read the working directory from the shell process.
-- **Tap mode** (`src/hotkey_tap/windows.rs`): the `dictation_mode = "tap"`
-  trigger is wired like macOS: the hook asks for the trigger before each hotkey
-  event and reports every other physical, non-modifier key-down so a shortcut
-  on the hotkey is not taken for a tap. Injected keys (`LLKHF_INJECTED`) and
-  Shift/Ctrl/Alt/Win do not count. This change could not be compiled from
-  macOS (the cross-check stops in `ring`'s C build without the MSVC SDK);
-  build and try it on the VM, in particular a shortcut such as Right-Win+E
-  during a tap recording. The hook also passes on the machine's notes
-  (`on_note`: the hotkey used as a modifier, the press that may end a tap
-  recording), added from macOS and likewise not compiled here. There is no
-  mouse hook: a click with the hotkey held is not reported, so under the tap
-  trigger a quick Alt-click starts a recording that the next tap or Escape
-  ends; held past 600 ms (`hotkey::TAP_MAX_HOLD`) its release cancels it.
-- **Name hints** (`src/terminal/windows.rs`): no names. The project folder and
-  branch come from the terminal read, which is stubbed, so
-  `recognition_hints` does nothing on Windows yet.
-- **Send to Factory** (`src/dispatch.rs`): stubbed — the gesture is recognised
-  (Alt stands in for Option, read with `GetAsyncKeyState` in
-  `src/hotkey_tap/windows.rs`), but the send reports "Factory works on macOS and
-  Linux" and Settings shows Factory as not found. The Windows tap change was not
-  compiled from macOS; build it on the VM.
-- **Voice tasks** (`src/factory_tasks.rs`): stubbed with Send to Factory. The
-  client and the `tasks_*` commands compile, but `dispatch::tasks_offer`
-  reports "Factory works on macOS and Linux", so `tasks_status` says not
-  available, every other command rejects with that sentence, and no socket is
-  opened. The terminal-folder project hint is absent too (`terminal::focused_cwd`
-  is `None`). Not compiled from macOS; build it on the VM.
-- **Factory transcriber** (`src/transcriber.rs`): the loopback listener and its
-  discovery file work as on macOS, but every authorised `POST /transcribe`
-  answers 503 ("can't transcribe for Factory on this computer yet").
-- **Windows code-signing**: not configured (unsigned first build).
-- **LLM backend**: builds CPU-only llama.cpp (no CUDA/Vulkan). Add the matching
-  `llama-cpp-2` feature in `Cargo.toml` (the `cfg(not(target_os = "macos"))`
-  block) to enable GPU acceleration later.
+A Right Windows or Right Ctrl key that PowerToys, AutoHotkey or the on-screen keyboard sends works like a real one, so you can remap another key if your keyboard has neither. Alt and Left Windows have to be real keys, because other programs send those for their own shortcuts. The Ctrl of such a shortcut can look like Right Ctrl. Keebye knows it by its missing scan code and ignores it. If your remapping tool leaves out the scan code as well, remap to Right Windows instead.
 
-Every stub is marked with a `// TODO(windows): ...` comment in the source.
+When a PC is very busy, Windows can stop passing keys to Keebye, and it does not say so. Keebye notices this while you use the keyboard and sets the shortcut up again. If the shortcut does nothing, keep trying it for up to a minute. That also ends a recording, unless Windows stopped while you held the shortcut down. Then the recording goes on to the five-minute limit, and Keebye inserts what it heard.
 
-## Known first-build gotchas
+- **Desktop drafts** target an open Microsoft Store version of ChatGPT or Claude. Select the conversation and focus its message box. Keebye checks the package, window and focused editor. It leaves an unsent draft in Keebye if it cannot establish a safe target. Sending is up to you.
+- **Coding tasks** use a local Git project and a supported CLI. Choose the project, check its full path and permission level, then start the task. This path is independent of terminal process detection. They need [Git for Windows](https://git-scm.com/), because Keebye does not use the Git inside GitHub Desktop or Visual Studio. Git refuses a project that belongs to another Windows account, or one on a drive that does not record owners. Keebye does not use the exceptions in your Git settings (`safe.directory`). Copy such a project into your own user folder instead.
+- **Terminals** get ordinary dictation and terminal paste handling. In a terminal you open in Keebye, **Terminal mode** turns words into terminal syntax and **Voice commands** can press Enter or answer an agent. Both are under **Integrations** and need Pro. In other terminals Keebye cannot read the active shell project or agent, so neither setting applies there. **Spell project names right** appears only in the Mac app.
+- **Ask by voice** uses the separate [MCP tool](ask-by-voice.md). Run `keebye.exe mcp` with piped input and output. Access to the discovery file relies on your Windows user profile permissions.
 
-- **`ring` / TLS build fails without the Windows SDK.** `ring` (pulled by
-  reqwest/updater) compiles C; it needs the MSVC toolchain + Windows SDK headers.
-  Install the VS "Desktop development with C++" workload. (This is exactly where
-  a cross-compile *from macOS* stops — it is not a code problem.)
-- **`llama.cpp` first build is slow** and needs CMake. Expect a multi-minute
-  compile on the first `cargo build`.
-- **`onnxruntime`** is fetched/built by `transcribe-rs`/`ort` for Windows; ensure
-  network access on the first build.
-- **`windows` crate version**: pinned to `0.61` to match the version already in
-  `Cargo.lock` (avoids a duplicate metapackage). If you bump it, re-verify the
-  `Win32_*` feature names in `src-tauri/Cargo.toml`.
-- **Module name `windows`**: the crate has a local module `windows` (settings /
-  onboarding windows) and, on the Windows target, the extern `windows` crate.
-  The local module is referenced as `crate::windows` in `lib.rs` to disambiguate;
-  the platform arms use the extern crate as bare `windows::...`.
+## Text insertion
 
-## Verification done from macOS
+The default path sends the Ctrl+V shortcut using its Windows virtual key, even when your keyboard layout does not include a Latin V. Windows checks native password controls, queries UI Automation for password fields and refuses insertion if no field has the cursor or if focus changes during the check. Your words are not saved in History then, because the cursor can be in a password field. Ordinary dictation can continue using native checks if UI Automation is unavailable. Some custom editors expose incomplete information. Keep private input out of dictation.
 
-- macOS build/clippy/test/fmt: **green** (the hard gate; macOS behavior
-  unchanged, native modules only cfg-gated).
-- `cargo check --target x86_64-pc-windows-msvc -p keebye`: stops at the `ring`
-  native C build (no Windows SDK on macOS) — expected.
-- The Windows platform arms (`hotkey_tap/windows.rs`, `focus/windows.rs`,
-  `paste_key/windows.rs`, `pasteboard/windows.rs`) were typechecked **and**
-  clippy-linted in isolation against the real `windows` 0.61.3, `enigo` 0.3.0,
-  and `arboard` 3.6.1 for the MSVC target — clean.
+Windows adds the keys that you hold to the ones Keebye sends. With Alt down, Ctrl+V is another shortcut and pastes nothing. Keebye therefore waits until Shift, Ctrl, Alt and the Windows keys are up before it pastes or types. If one of them stays down for a second, your words are left on the clipboard for you to paste, and Keebye says so. If the first lines have already arrived, only the rest is left there. A desktop draft stays in Keebye instead.
+
+Desktop drafts require a writable editor and a restorable clipboard. The Windows clipboard checks the available formats and sequence before replacement. A new copy, even of identical words, cancels restoration. Keebye also checks for new copies before each write and after checking focus, including between chunks of a long terminal paste. Desktop drafts decline rich, ambiguous or oversized clipboard contents.
+
+Ordinary dictation saves what you had copied, including pictures, files and formatted text, and puts it back after the paste. A live link to an Office document is not saved. Some copies cannot be saved at all, such as mail attachments, anything above 64 MB, or a copy that its app takes too long to deliver. Keebye then types a single line instead of pasting it and leaves the clipboard alone. It still pastes text with line breaks or tabs, and tells you that your copied item was replaced. Select typed input if the clipboard must not be touched unless typing fails. A line break is then typed as Enter, which sends the message in many chat apps.
+
+Dictated text and the item that Keebye puts back are marked so that Windows leaves them out of its clipboard history (Windows key+V) and clipboard sync.
+
+## Verification
+
+The [native Windows workflow](../.github/workflows/windows-client.yml) exercises the following on a disposable GitHub-hosted Windows machine.
+
+- Build the web UI, run its tests, and compile and test Rust code for x86-64 MSVC.
+- Run a local helper process that holds the standard error pipe open after the parent exits. Check that the job responds to its deadline and cancellation, and verify that the optional preview stores credentials separately.
+- Open hidden native controls to check editor and password properties, paste text and verify clipboard ownership. The clipboard test is opt-in and reserved for the disposable runner.
+- Drive a simulated Right Shift and Right Ctrl press through the keyboard hook and transcribe a recorded Romanian sentence with Parakeet. Check that the hidden editor receives one draft. Simulate a change of focus or clipboard contents to confirm neither case inserts text. Press Right Ctrl alone or add Shift late and verify that the English fixture stays in ordinary dictation.
+- Download and verify both Parakeet exports and both Canary exports, including a cached second fetch. Compare the CPU's default and precision-preserving int8 arithmetic on the same English recording. Replay speech twice in fresh processes, switch a Romanian phrase to English translation and back, and check the results on the CPU.
+- Run Romanian dictation, English dictation, Romanian-to-English translation and Romanian dictation again on each loaded Canary model. Check the optimized path for the first export and the native 16-slice cache for December. Compare each turn with the corresponding reference decoder.
+- Build unsigned debug and optimized installers. Inspect the NSIS archive and extract the MSI without registering the client. A separate speech test executable runs beside the extracted DLLs, with Cargo output removed from PATH. Both installers must contain every Visual C++ runtime file that the app or a DLL beside it imports. The extracted app itself must list the voice tool over a redirected standard input and output connection and reach the sign-in window without importing a debug runtime.
+
+A native test runner cannot establish how a microphone, overlay or a signed-in third-party editor will behave on a particular PC. On a test desktop, check permissions, physical hotkeys and AltGr, focus during the overlay, the installer and uninstaller, and a draft in each intended chat app. Check that the selected chat receives text once and that the message stays unsent.

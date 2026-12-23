@@ -148,11 +148,47 @@ pub struct KeyEvent {
     pub alt_graph: bool,
     pub now_ms: u64,
 }
-#[derive(Clone, Copy, PartialEq)]
-enum Held {
+/// Who has the current physical press. Decided once, when the key goes down:
+/// its repeats and its release go the same way, so no app sees half a press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
     Up,
+    /// The app in front has it.
     Passed,
+    /// Keebye has it.
     Owned,
+}
+/// Notices that Windows has removed the keyboard hook. Windows does that to a
+/// hook that answers too late, and it tells nobody. A hook that works is left
+/// alone: a fresh one would come before those of other programs, such as a
+/// remote desktop that takes the Windows key for itself.
+#[derive(Default)]
+pub struct HookWatch {
+    /// The hook was not called since the last look.
+    quiet: bool,
+    /// Windows saw a key that the hook was not called for.
+    missed: bool,
+}
+impl HookWatch {
+    pub fn called(&mut self) {
+        self.quiet = false;
+    }
+    /// Look whether to put in a fresh hook now. `pressed` says that Windows saw a
+    /// modifier key go down since the last look. Never during a press, because the
+    /// fresh hook would not know the release. A recording can go on meanwhile if
+    /// the key is up. If its press is still Keebye's, the release may be lost, and
+    /// the next tap would then discard a tap recording.
+    pub fn may_renew(
+        &mut self,
+        pressed: bool,
+        key_down: bool,
+        recording: bool,
+        held: Held,
+    ) -> bool {
+        let quiet = std::mem::replace(&mut self.quiet, true);
+        self.missed = quiet && (self.missed || pressed);
+        self.missed && !key_down && !(recording && held == Held::Owned)
+    }
 }
 /// Called only for the chord's physical terminal key; adapters pass all other keys through.
 pub struct ChordMachine {
@@ -226,6 +262,17 @@ impl ChordMachine {
             false
         }
     }
+    /// The listener was off and can have missed the release. A key that is up
+    /// again owns nothing, or its next press would be taken for a repeat.
+    pub fn resync(&mut self, down: bool) {
+        if !down {
+            self.held = Held::Up;
+        }
+    }
+    /// The physical key can be up while a tap recording is still active.
+    pub fn cap_deadline_ms(&self) -> Option<u64> {
+        self.machine.cap_deadline_ms()
+    }
     pub fn tick(&mut self, now_ms: u64, mut emit: impl FnMut(Cmd) -> bool) {
         let cmd = self.machine.tick(now_ms);
         if cmd != Cmd::None {
@@ -296,6 +343,60 @@ mod tests {
         ));
     }
     #[test]
+    fn a_hook_is_renewed_only_when_it_missed_a_key_and_nothing_depends_on_it() {
+        let mut watch = HookWatch::default();
+        // The first press can be older than the hook, and nobody typed later.
+        assert!(!watch.may_renew(true, false, false, Held::Up));
+        assert!(!watch.may_renew(false, false, false, Held::Up));
+        // Windows saw a key that the hook was not called for. That is not
+        // forgotten while a key is down or a recording waits for its release.
+        assert!(!watch.may_renew(true, true, false, Held::Up));
+        assert!(!watch.may_renew(false, false, true, Held::Owned));
+        // A recording that goes on with the key up needs the next press.
+        assert!(watch.may_renew(false, false, true, Held::Up));
+        // Without a recording, a missed release is no reason to wait.
+        assert!(watch.may_renew(false, false, false, Held::Owned));
+        // There was no new hook to be had, so try again.
+        assert!(watch.may_renew(false, false, false, Held::Up));
+        // It is called after all.
+        watch.called();
+        assert!(!watch.may_renew(true, false, false, Held::Up));
+        assert!(!watch.may_renew(false, false, false, Held::Up));
+        assert!(watch.may_renew(true, false, false, Held::Up));
+    }
+    #[test]
+    fn a_missed_release_does_not_swallow_the_next_press() {
+        let mut m = ChordMachine::new(chord("KeyK", 5), false);
+        let press = |m: &mut ChordMachine, event| {
+            let mut sent = Cmd::None;
+            let owned = m.key_event(
+                event,
+                |_| true,
+                |cmd| {
+                    sent = cmd;
+                    true
+                },
+            );
+            (owned, sent)
+        };
+        assert_eq!(press(&mut m, event(true, 0)), (true, Cmd::StartRecording));
+        // macOS paused the listener. The key is still down at first.
+        assert!(m.cancel(|_| true));
+        m.resync(true);
+        let mut repeat = event(true, 500);
+        repeat.repeat = true;
+        assert_eq!(press(&mut m, repeat), (true, Cmd::None));
+        // This time it was released before the listener was back.
+        m.resync(false);
+        assert_eq!(press(&mut m, event(true, 900)), (true, Cmd::StartRecording));
+        assert!(m.cancel(|_| true));
+        m.resync(false);
+        // A plain K is ordinary typing.
+        let mut letter = event(true, 1500);
+        letter.modifiers = Modifiers::default();
+        assert_eq!(press(&mut m, letter), (false, Cmd::None));
+    }
+    #[test]
     fn disarmed_mismatched_altgr_and_rejected_presses_pass_without_latching() {
         for mode in 0..4 {
             let mut m = ChordMachine::new(chord("KeyK", 5), false);
@@ -314,6 +415,29 @@ mod tests {
             assert!(m.key_event(event(true, 1200), |_| true, |_| true));
         }
     }
+    #[test]
+    fn custom_shortcut_deadline_covers_missing_release_and_tap_recording() {
+        for trigger in [Trigger::Hold, Trigger::Tap] {
+            let mut key = ChordMachine::new(chord("KeyK", 5), false);
+            key.set_trigger(trigger);
+            assert_eq!(key.cap_deadline_ms(), None);
+            assert!(key.key_event(event(true, 900), |_| true, |_| true));
+            if trigger == Trigger::Tap {
+                assert!(key.key_event(event(false, 950), |_| true, |_| panic!("still recording")));
+            }
+            assert_eq!(key.cap_deadline_ms(), Some(300_901));
+            let mut commands = Vec::new();
+            for now in [300_900, 300_901, 300_902] {
+                key.tick(now, |cmd| {
+                    commands.push(cmd);
+                    true
+                });
+            }
+            assert_eq!(commands, [Cmd::StopAndInsert]);
+            assert_eq!(key.cap_deadline_ms(), None);
+        }
+    }
+
     #[test]
     fn toggle_cap_and_fresh_tap_on_already_held_key_preserve_ownership() {
         let mut m = ChordMachine::new(chord("KeyK", 5), true);

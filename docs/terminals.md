@@ -1,0 +1,48 @@
+# Run several terminals at once
+
+Keebye has a view for terminals. Open up to nine side by side, each in a project folder you pick: Claude Code, Codex or a plain shell. The agents are the ones you already installed, with your own sign-in, usage limits and charges. Opening a terminal needs Pro.
+
+Open it with **Open terminals** in **Factory**, from the sidebar or from the tray icon. The Keebye window grows into the terminals. The arrow at the top left, or ⌘[ (Ctrl+Shift+B on Windows), takes you back to the main window. Going back or closing the window keeps the terminals running. Open them again and they are as you left them. If one is still running when you choose **Quit Keebye** in the menu, or a coding task is still open, it asks you first. On a Mac, a shell that waits for your next command does not count, even if it still has a command in the background. Quitting ends them, with every command they started in the background. Logging out and shutting down end them without a question.
+
+## Open a terminal
+
+With nothing open, one click on Claude Code, Codex or a shell starts it in the project folder shown there. For every other choice:
+
+1. Choose **New terminal**, then the agent and the project folder.
+2. Choose the access. **Asks first** makes the agent ask before it changes a file or runs a command, also when your own settings for that agent say otherwise. **Works on its own** lets it continue without asking, inside the agent's own safety rules. Keebye has no switch that turns those rules off.
+3. Add a first prompt if you like, and open it.
+
+Click a terminal and dictate with your ordinary key: the words go into that terminal. The line at the top says which key to hold and where your words go, or why you cannot dictate right now. You press Enter yourself, or say so when **Voice commands** are on. To give several agents the same prompt, choose **Send to several** and pick who receives it.
+
+## Autonomous mode
+
+Autonomous mode is a switch for each agent terminal. It is off until you turn it on.
+
+**Keep going at the usage limit.** When the agent stops at its usage limit, Keebye reads the reset time from the terminal, waits until a minute after it and tells the agent to continue in the same conversation. If the terminal names no time, Keebye tries after 30 minutes and then every hour. You can switch this on after the agent has stopped as well. When you begin a new conversation with `/clear` or `/new` instead, Keebye stops waiting. It sends nothing there, no repeated prompt either, until you have sent a prompt yourself. In a pane so low that the agent's name is out of sight, Keebye cannot tell the two apart. Switch the mode off there first.
+
+**Send the prompt again.** When the agent has finished, Keebye sends the same prompt again, as many more times as you pick (1 to 50). If it has already finished when you switch this on, it gets the prompt right away. After a command such as `/model`, which starts no work, that takes up to three minutes. The panel shows how many it has sent. After the last one this switch goes off, and **Keep going at the usage limit** stays as you set it.
+
+Keebye never answers a menu or a permission prompt. It also does not send the prompt again when it sees that the agent's last words ask you something. The terminal shows **Needs you** and waits. Keebye recognizes most questions, not all. A friendly ending such as "Let me know what you think" does not count as one, unless the answer clearly offers a plan or a choice, or the agent says what it does after your reply. So for long runs, end your prompt with a sentence like "Do not ask me anything, decide yourself and write down what you chose." The terminal also waits when a text you have not sent stands in the input line, so that nothing is added to it. Once you send or delete that text, it goes on. Keebye also waits after you stop the agent with Escape. The list of what autonomous mode did, with the times, is in the same place as its switch.
+
+It stops by itself when:
+
+- the agent reaches its limit three times in a row without finishing work in between (12 times if it names no time),
+- it has continued 20 times without finished work,
+- the agent reports a spending limit, because waiting does not help there,
+- the program ends.
+
+Once you get the agent to work again after a limit, it watches again.
+
+It pauses while you are signed out or without Pro, and goes on afterwards. The terminals themselves keep running.
+
+While autonomous mode is working or waits up to 12 hours, Keebye keeps the computer from going to sleep on its own, on battery too. Before a longer wait it lets the computer sleep and goes on after it wakes. The screen may turn off at any time, and closing the lid of a laptop still puts it to sleep.
+
+Every prompt Keebye sends counts toward your plan or your bill like one you type. Read your provider's terms before you leave agents running for hours.
+
+## When the limit is far away
+
+A waiting terminal offers **Continue with Codex** or **Continue with Claude Code**. It opens a new terminal with the other agent, the same project and access, and your last prompt, for you to check and start. Once it is open, autonomous mode is off in the terminal that waited, so the two do not do the same work. Nothing is handed over by itself. Keebye does not switch between accounts of one provider, because both providers' terms rule out getting around their limits.
+
+## Privacy
+
+Keebye reads the text of its own terminals to notice a limit, a question or the end of the work. That text stays in memory on this computer and is gone when the terminal closes. Keebye never reads an agent's sign-in or keys. A first prompt is handed to the agent as it starts, so other programs on this computer can see it in the list of running programs. What you send to an agent goes to its provider, as in any other terminal.

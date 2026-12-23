@@ -20,9 +20,15 @@
 //! This is the macOS arm; [`super::focus_info`] assembles these into the
 //! platform-agnostic `FocusInfo`.
 
+pub(crate) mod assistant;
+pub(crate) mod recipient;
+
 use accessibility_sys::{
-    kAXErrorSuccess, kAXFocusedUIElementAttribute, kAXSecureTextFieldSubrole, kAXSubroleAttribute,
-    AXUIElementCopyAttributeValue, AXUIElementCreateSystemWide, AXUIElementRef,
+    kAXErrorAttributeUnsupported, kAXErrorFailure, kAXErrorNoValue, kAXErrorSuccess,
+    kAXFocusedUIElementAttribute, kAXRoleAttribute, kAXSearchFieldSubrole,
+    kAXSecureTextFieldSubrole, kAXSubroleAttribute, kAXTextAreaRole, AXError,
+    AXUIElementCopyAttributeValue, AXUIElementCreateApplication, AXUIElementCreateSystemWide,
+    AXUIElementGetPid, AXUIElementGetTypeID, AXUIElementRef, AXUIElementSetMessagingTimeout,
 };
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::CFDictionary;
@@ -30,7 +36,6 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use core_foundation_sys::base::{CFRelease, CFTypeRef};
 use core_foundation_sys::dictionary::CFDictionaryRef;
-use core_foundation_sys::string::CFStringRef;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 
 /// Bundle id of the frontmost application, if any.
@@ -39,6 +44,66 @@ pub fn frontmost_bundle_id() -> Option<String> {
     let app = workspace.frontmostApplication()?;
     let bundle = app.bundleIdentifier()?;
     Some(bundle.to_string())
+}
+
+/// Pin only a terminal's focused text area for an opt-in spoken key. Never
+/// request the value, selection or title. Limit AX waits on these local
+/// references without changing the app-wide timeout.
+pub(crate) fn terminal_area(pid: i32) -> Option<CFType> {
+    if pid <= 0 || secure_input_active() {
+        return None;
+    }
+    // SAFETY: the application and checked AX element are each +1 and held
+    // throughout the metadata queries. No API here requests permission.
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return None;
+        }
+        let _owned = CFType::wrap_under_create_rule(app.cast());
+        if AXUIElementSetMessagingTimeout(app, 0.025) != kAXErrorSuccess {
+            return None;
+        }
+        let field = copy_ax_element(app, kAXFocusedUIElementAttribute)?;
+        let area = CFType::wrap_under_create_rule(field.cast());
+        let mut owner = 0;
+        if AXUIElementSetMessagingTimeout(field, 0.025) != kAXErrorSuccess
+            || AXUIElementGetPid(field, &mut owner) != kAXErrorSuccess
+            || owner != pid
+        {
+            return None;
+        }
+        let metadata = |key| {
+            let attr = CFString::from_static_string(key);
+            let mut raw = std::ptr::null();
+            let status = AXUIElementCopyAttributeValue(field, attr.as_concrete_TypeRef(), &mut raw);
+            if key == kAXSubroleAttribute
+                && [kAXErrorAttributeUnsupported, kAXErrorNoValue].contains(&status)
+            {
+                return Some(String::new());
+            }
+            if status != kAXErrorSuccess || raw.is_null() {
+                return None;
+            }
+            CFType::wrap_under_create_rule(raw)
+                .downcast_into::<CFString>()
+                .map(|s| s.to_string())
+        };
+        let role = metadata(kAXRoleAttribute)?;
+        let subrole = metadata(kAXSubroleAttribute)?;
+        if !terminal_role(&role, &subrole) {
+            return None;
+        }
+        // A tab or search box can take focus during the metadata reads.
+        let current = copy_ax_element(app, kAXFocusedUIElementAttribute)?;
+        let current = CFType::wrap_under_create_rule(current.cast());
+        (current == area).then_some(area)
+    }
+}
+
+fn terminal_role(role: &str, subrole: &str) -> bool {
+    role == kAXTextAreaRole
+        && ![kAXSecureTextFieldSubrole, kAXSearchFieldSubrole].contains(&subrole)
 }
 
 /// Whether some app has enabled secure keyboard entry (fail-closed guard).
@@ -110,15 +175,26 @@ unsafe fn focused_subrole_is_secure(system: AXUIElementRef) -> bool {
         &mut subrole_ref,
     );
     let is_secure = if err == kAXErrorSuccess && !subrole_ref.is_null() {
-        // Adopt the +1 CFString and compare.
-        let subrole = CFString::wrap_under_create_rule(subrole_ref as CFStringRef);
-        subrole == kAXSecureTextFieldSubrole
+        secure_subrole(CFType::wrap_under_create_rule(subrole_ref))
     } else {
         false
     };
 
     CFRelease(focused as CFTypeRef);
     is_secure
+}
+
+// AX attributes are polymorphic CF objects supplied by another application.
+// Check the runtime types before calling any string or element-specific API.
+fn secure_subrole(value: CFType) -> bool {
+    value
+        .downcast_into::<CFString>()
+        .is_some_and(|s| s == kAXSecureTextFieldSubrole)
+}
+
+fn is_ax_element(value: &CFType) -> bool {
+    // SAFETY: this reads the platform's type identifier only.
+    value.type_of() == unsafe { AXUIElementGetTypeID() }
 }
 
 /// Copy an attribute whose value is itself an `AXUIElementRef`, returning the
@@ -130,14 +206,33 @@ unsafe fn copy_ax_element(
     element: AXUIElementRef,
     attribute: &'static str,
 ) -> Option<AXUIElementRef> {
+    read_ax_element(element, attribute).ok()
+}
+
+/// [`copy_ax_element`] for a caller that needs to know why there is none.
+///
+/// # Safety
+/// `element` must be a valid `AXUIElementRef`.
+unsafe fn read_ax_element(
+    element: AXUIElementRef,
+    attribute: &'static str,
+) -> Result<AXUIElementRef, AXError> {
     let attr = CFString::from_static_string(attribute);
     let mut out: CFTypeRef = std::ptr::null_mut();
     let err = AXUIElementCopyAttributeValue(element, attr.as_concrete_TypeRef(), &mut out);
-    if err == kAXErrorSuccess && !out.is_null() {
-        Some(out as AXUIElementRef)
-    } else {
-        None
+    if err != kAXErrorSuccess {
+        return Err(err);
     }
+    if out.is_null() {
+        return Err(kAXErrorFailure);
+    }
+    let value = CFType::wrap_under_create_rule(out);
+    if !is_ax_element(&value) {
+        return Err(kAXErrorFailure);
+    }
+    // Transfer the checked +1 reference to the caller.
+    std::mem::forget(value);
+    Ok(out as AXUIElementRef)
 }
 
 /// Map a process id to its localized application name, if it is a running app.
@@ -160,4 +255,32 @@ extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+
+    #[test]
+    fn spoken_keys_require_a_terminal_text_area() {
+        assert!(terminal_role(kAXTextAreaRole, ""));
+        assert!(!terminal_role(kAXTextAreaRole, kAXSecureTextFieldSubrole));
+        assert!(!terminal_role(kAXTextAreaRole, kAXSearchFieldSubrole));
+        for role in ["AXTextField", "AXGroup", "AXWindow", ""] {
+            assert!(!terminal_role(role, ""));
+        }
+    }
+
+    #[test]
+    fn secure_subroles_and_unexpected_native_types_are_distinguished() {
+        // Local CF values only. No AX query, focus change, or trust request.
+        let secure = CFString::from_static_string(kAXSecureTextFieldSubrole).into_CFType();
+        let other = CFString::from_static_string("AXSearchField").into_CFType();
+        let malformed = CFNumber::from(1_i32).into_CFType();
+        assert!(!is_ax_element(&secure));
+        assert!(!is_ax_element(&malformed));
+        assert!(secure_subrole(secure));
+        assert!(!secure_subrole(other));
+        assert!(!secure_subrole(malformed));
+    }
 }

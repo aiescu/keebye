@@ -25,13 +25,16 @@ const stats = (over: Record<string, unknown> = {}) => ({
   days: days(i => (i === 181 ? 800 : i === 180 ? 20 : i % 9 === 0 ? 400 : 0)), ...over,
 });
 let reply: () => unknown;
+let history: unknown;
 beforeEach(() => {
   vi.resetModules(); vi.resetAllMocks(); localStorage.clear();
   document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
   reply = () => stats();
+  history = null;
   ipc.listen.mockResolvedValue(() => {});
   ipc.invoke.mockImplementation(async (command: string) => {
     if (command === "insights_stats") return reply();
+    if (command === "history_stats" && history) return history;
     if (command === "dictation_availability") return { available: true, reason: "ready" };
     if (command === "effective_model_status") return { status: "ready" };
     if (command === "history_list") return [];
@@ -58,8 +61,7 @@ test("Insights shows four stat cards from insights_stats", async () => {
   expect(el("insights-dictations").textContent).toBe("321");
   expect(el("insights-streak").textContent).toBe("5 days");
   expect(el("insights-streak-longest").textContent).toBe("Longest: 12 days");
-  expect(el("panel-insights").textContent).toContain("Calculated on this device.");
-  expect(el("insights-heat-note").textContent).toBe("Last 30 days are kept on this device.");
+  expect([...document.querySelectorAll("#panel-insights .foot-note")].map(note => note.textContent)).toEqual(["Last 30 days are kept on this device."]);
 });
 
 test("the heatmap shows the 30 days history keeps, aligned to weekdays, in four green intensities", async () => {
@@ -116,6 +118,18 @@ test.each([
   expect(el("insights-empty").hidden).toBe(false);
   expect(document.querySelectorAll(".heat-cell")).toHaveLength(0);
   expect(error).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["it cannot be opened", { problem: "Your saved history is locked.", recording_enabled: true }, "Your saved history is locked."],
+  ["it is switched off", { problem: null, recording_enabled: false }, "History is paused."],
+  ["it has saved nothing yet", { problem: null, recording_enabled: true }, "once History has saved a dictation"],
+])("without numbers, Insights says what History does: %s", async (_, answer, words) => {
+  reply = () => stats({ dictations_total: 0, words_total: 0 });
+  history = answer;
+  await openInsights();
+  expect(el("insights-empty").hidden).toBe(false);
+  expect(el("insights-empty").textContent).toContain(words);
 });
 
 test("a newer read wins over an older one", async () => {

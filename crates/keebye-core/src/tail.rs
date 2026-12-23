@@ -67,7 +67,7 @@
 //! is two atomics written only by the capture; a reader that catches it
 //! between the two is off by one 10 ms step at most.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use crate::segment;
 
@@ -125,10 +125,21 @@ impl Plan {
     }
 }
 
+// The tap can end an armed gesture while the worker is checking the device.
+// A missed gesture must not contribute pre-roll to the next recording.
+const ARMED: u8 = 0;
+const OPEN: u8 = 1;
+const CLOSED: u8 = 2;
+const MISSED: u8 = 3;
+// No capture (even idle pre-roll) until an authorized keypress.
+const SUSPENDED: u8 = 4;
+
 /// The gate between the always-running capture and a recording.
 #[derive(Debug)]
 pub struct MicGate {
-    open: AtomicBool,
+    phase: AtomicU8,
+    /// The callback may only reuse input from this generation.
+    input_epoch: AtomicU64,
     /// When the key came up, plus one; [`NONE`] while it is down.
     released: AtomicU64,
     /// Samples in the recording when the capture first ran after release.
@@ -155,10 +166,11 @@ impl Default for MicGate {
 }
 
 impl MicGate {
-    /// A closed gate.
+    /// A gate ready for its first open. Subsequent gestures call [`Self::begin`].
     pub fn new() -> Self {
         MicGate {
-            open: AtomicBool::new(false),
+            phase: AtomicU8::new(ARMED),
+            input_epoch: AtomicU64::new(0),
             released: AtomicU64::new(NONE),
             mark: AtomicUsize::new(NO_MARK),
             peak: AtomicU32::new(0f32.to_bits()),
@@ -174,7 +186,33 @@ impl MicGate {
     /// is also what reports a chord, so the two cannot arrive out of order
     /// however long the worker takes to open the gate.
     pub fn begin(&self) {
+        self.arm(false);
+    }
+
+    /// Start a gesture whose audio must exclude everything buffered before
+    /// the key press. The capture can still retain speech during mic setup.
+    pub fn begin_fresh(&self) {
+        self.arm(true);
+    }
+
+    fn arm(&self, fresh: bool) {
+        if fresh || matches!(self.phase.load(Ordering::SeqCst), MISSED | SUSPENDED) {
+            self.input_epoch.fetch_add(1, Ordering::SeqCst);
+        }
         self.chorded.store(false, Ordering::SeqCst);
+        self.released.store(NONE, Ordering::SeqCst);
+        self.phase.store(ARMED, Ordering::SeqCst);
+    }
+
+    /// Whether this gesture is still waiting for the worker to open the mic.
+    pub fn is_armed(&self) -> bool {
+        self.phase.load(Ordering::SeqCst) == ARMED
+    }
+
+    /// Changes after each recording and on a fresh gesture, even if the
+    /// callback never observed the gate closed between two presses.
+    pub fn input_epoch(&self) -> u64 {
+        self.input_epoch.load(Ordering::SeqCst)
     }
 
     /// Another key or a mouse button went down with the hotkey held: the
@@ -198,34 +236,72 @@ impl MicGate {
         }
     }
 
-    /// Start a recording: forget the last one and let audio through.
-    pub fn open(&self) {
-        self.released.store(NONE, Ordering::SeqCst);
+    /// Let audio through only if the release or cancel did not arrive first.
+    /// Never publish an open gate while checking for a missed gesture.
+    pub fn open(&self) -> bool {
+        if !self.is_armed() {
+            return false;
+        }
         self.mark.store(NO_MARK, Ordering::SeqCst);
         self.peak.store(0f32.to_bits(), Ordering::SeqCst);
         self.voiced.store(NONE, Ordering::SeqCst);
         self.voiced_bits.store(0, Ordering::SeqCst);
         self.voiced_step.store(NONE, Ordering::SeqCst);
         self.stop_press.store(NONE, Ordering::SeqCst);
-        self.open.store(true, Ordering::SeqCst);
+        self.phase
+            .compare_exchange(ARMED, OPEN, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
     }
 
-    /// End the recording now. Nothing more is accepted.
+    /// End the recording now. Advance the input generation once, whether
+    /// canceled at the keyboard or finalized by the worker. The next local
+    /// press can still use words captured while idle *after* this boundary.
     pub fn close(&self) {
-        self.open.store(false, Ordering::SeqCst);
+        let previous = self
+            .phase
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |phase| match phase {
+                ARMED => Some(MISSED),
+                OPEN => Some(CLOSED),
+                _ => None,
+            });
+        if previous == Ok(OPEN) {
+            self.input_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Drop the device on the capture thread and forget pre-roll on both
+    /// sides of a disabled period, even if no recording was in flight.
+    pub fn suspend(&self) {
+        if self.phase.swap(SUSPENDED, Ordering::SeqCst) != SUSPENDED {
+            self.input_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        self.phase.load(Ordering::SeqCst) == SUSPENDED
     }
 
     /// Whether a recording is in flight (released or not).
     pub fn is_open(&self) -> bool {
-        self.open.load(Ordering::SeqCst)
+        self.phase.load(Ordering::SeqCst) == OPEN
     }
 
     /// The key came up at `now_ms`. The first release of a recording counts;
     /// the gate stays open for the tail and then stops accepting by itself.
     pub fn release(&self, now_ms: u64) {
-        let _ =
-            self.released
-                .compare_exchange(NONE, now_ms + 1, Ordering::SeqCst, Ordering::SeqCst);
+        // Either this wins and the worker cannot open, or open won and the
+        // release timestamp bounds the capture's tail as usual.
+        if let Err(OPEN) =
+            self.phase
+                .compare_exchange(ARMED, MISSED, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            let _ = self.released.compare_exchange(
+                NONE,
+                now_ms + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
     }
 
     fn released_at(&self) -> Option<u64> {
@@ -335,6 +411,14 @@ impl MicGate {
             },
             None => Plan::Now(end),
         }
+    }
+
+    /// Finalize under the capture ring lock, after any tail wait. A callback
+    /// between the initial plan and the lock may have recorded the cut point.
+    pub fn finish(&self, now_ms: u64) -> Plan {
+        let plan = self.plan(now_ms);
+        self.close();
+        plan
     }
 }
 
@@ -648,12 +732,128 @@ mod tests {
     }
 
     #[test]
+    fn a_callback_before_the_final_lock_is_kept_only_for_a_voiced_tail() {
+        for (tap, talking, expected) in [
+            (false, false, 16_000),
+            (true, false, 14_400), // 40 ms stopping press plus 60 ms click lead
+            (false, true, 16_800),
+            (true, true, 16_800),
+        ] {
+            let gate = recording(if talking { 1_000 } else { 500 }, 1_000);
+            let mut pcm = vec![6_000i16; 16_000];
+            if tap {
+                gate.stop_pressed(960);
+            }
+            gate.release(1_000);
+            let initial = gate.plan(1_000);
+            assert_eq!(matches!(initial, Plan::After(200)), talking);
+            // The first post-release callback wins the ring lock.
+            assert!(gate.accepts(1_010, pcm.len()));
+            pcm.extend([-18_000; 800]);
+            let final_plan = gate.finish(if talking { 1_200 } else { 1_011 });
+            pcm.truncate(final_plan.keep(pcm.len()));
+            assert_eq!(pcm.len(), expected);
+            assert_eq!(pcm.contains(&-18_000), talking);
+            assert!(!gate.is_open());
+        }
+    }
+
+    #[test]
+    fn suspension_outlasts_a_delayed_cancel_and_rejects_late_open() {
+        for active in [true, false] {
+            let gate = MicGate::new();
+            if active {
+                gate.open();
+            }
+            let old = gate.input_epoch();
+            gate.suspend();
+            let disabled = gate.input_epoch();
+            assert_ne!(old, disabled);
+            gate.finish(100);
+            gate.close();
+            gate.release(200);
+            assert!(gate.is_suspended());
+            assert!(!gate.open());
+            assert!(!gate.accepts(300, 0));
+            gate.begin();
+            assert_ne!(gate.input_epoch(), disabled);
+            assert!(!gate.is_suspended());
+            assert!(gate.open());
+        }
+    }
+
+    #[test]
+    fn closing_an_open_recording_invalidates_only_that_recording() {
+        for cancel in [false, true] {
+            let gate = MicGate::new();
+            assert!(gate.open());
+            let recording = gate.input_epoch();
+            if cancel {
+                gate.close();
+            } else {
+                gate.release(500);
+                assert_eq!(gate.input_epoch(), recording, "keep the release tail");
+            }
+            gate.finish(800);
+            let idle = gate.input_epoch();
+            assert_ne!(idle, recording);
+            gate.close();
+            gate.begin();
+            assert_eq!(gate.input_epoch(), idle, "keep idle pre-roll");
+            assert!(gate.open());
+        }
+    }
+
+    #[test]
+    fn a_release_or_cancel_before_open_discards_the_gesture() {
+        for cancel in [false, true] {
+            let gate = MicGate::new();
+            gate.begin_fresh();
+            gate.chord();
+            if cancel {
+                gate.close();
+            } else {
+                gate.release(500);
+            }
+            gate.open(); // device check completed late
+            assert!(!gate.is_open());
+            assert!(!gate.accepts(501, 0));
+            assert!(!gate.accepts(1_000, 0));
+            assert!(gate.chorded());
+            gate.close();
+            gate.begin();
+            gate.open();
+            assert!(gate.accepts(1_100, 0));
+            assert!(!gate.chorded());
+        }
+    }
+
+    #[test]
+    fn racing_release_and_open_cannot_admit_unbounded_audio() {
+        for _ in 0..64 {
+            let gate = MicGate::new();
+            gate.begin();
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    gate.release(500);
+                });
+                barrier.wait();
+                gate.open();
+            });
+            assert!(!gate.accepts(500 + TAIL_MS, 0));
+        }
+    }
+
+    #[test]
     fn opening_again_forgets_the_last_recording() {
         let gate = recording(3_000, 3_000);
         gate.release(3_000);
         assert!(!gate.accepts(4_000, 51_200));
         gate.close();
 
+        gate.begin();
         gate.open();
         assert!(gate.accepts(10_000, 0));
         // No release, no speech heard yet in this one.
@@ -667,6 +867,7 @@ mod tests {
     fn a_release_on_a_closed_gate_is_forgotten_by_the_next_recording() {
         let gate = MicGate::new();
         gate.release(500); // a stop that reached no recording
+        gate.begin();
         gate.open();
         assert!(gate.accepts(100_000, 0));
     }

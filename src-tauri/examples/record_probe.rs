@@ -11,7 +11,6 @@
 
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {
-    use std::sync::mpsc;
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
@@ -23,7 +22,7 @@ fn main() -> anyhow::Result<()> {
     println!("== keebye record_probe ==");
 
     let ring = Arc::new(Mutex::new(RingBuffer::with_default_capacity()));
-    let (level_tx, level_rx) = mpsc::channel::<f32>();
+    let (level_tx, level_rx) = keebye_lib::audio::level_channel();
     // Warm mic gate: record immediately for the probe's ~3 s window.
     let gate = Arc::new(MicGate::new());
     gate.open();

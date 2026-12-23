@@ -90,8 +90,8 @@ pub struct Capabilities {
 
 /// Whether the cloud speech engine is offered. The server side is not live
 /// yet, so the app does not show an engine that cannot answer. Turn this on
-/// together with the server route, and restore the cloud sentence in the
-/// onboarding permissions step.
+/// together with the server route. Onboarding explains the transfer when
+/// a cloud engine is selected.
 pub const CLOUD_STT_RELEASED: bool = false;
 
 /// Environment variable that offers the cloud engine in a debug build, for

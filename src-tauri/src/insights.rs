@@ -70,14 +70,26 @@ pub fn compute_stats(
 /// system cannot convert.
 pub fn local_day(ms: i64) -> i64 {
     let secs = ms.div_euclid(1000);
-    match local_date(secs) {
-        Some((y, m, d)) => insights::days_from_civil(y, m, d),
-        None => secs.div_euclid(86_400),
-    }
+    local_seconds(secs).unwrap_or(secs).div_euclid(86_400)
 }
 
+/// How many seconds local time is ahead of UTC at a Unix time in seconds.
+/// Zero when the system cannot convert.
+pub fn utc_offset(secs: i64) -> i32 {
+    local_seconds(secs)
+        .and_then(|local| i32::try_from(local - secs).ok())
+        .unwrap_or(0)
+}
+
+/// The local date and time as seconds, counted as if it were UTC.
+fn local_seconds(secs: i64) -> Option<i64> {
+    let ((y, m, d), clock) = local_time(secs)?;
+    Some(insights::days_from_civil(y, m, d) * 86_400 + clock)
+}
+
+/// The local date and the seconds since midnight on its clock.
 #[cfg(unix)]
-fn local_date(secs: i64) -> Option<(i32, u32, u32)> {
+fn local_time(secs: i64) -> Option<((i32, u32, u32), i64)> {
     use std::os::raw::{c_char, c_int, c_long};
     // `struct tm` as macOS and glibc lay it out.
     #[repr(C)]
@@ -106,11 +118,13 @@ fn local_date(secs: i64) -> Option<(i32, u32, u32)> {
     }
     // SAFETY: zero-initialized and filled in by a successful call.
     let tm = unsafe { tm.assume_init() };
-    Some((tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32))
+    let clock = i64::from(tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec);
+    let date = (tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32);
+    Some((date, clock))
 }
 
 #[cfg(windows)]
-fn local_date(secs: i64) -> Option<(i32, u32, u32)> {
+fn local_time(secs: i64) -> Option<((i32, u32, u32), i64)> {
     use std::os::raw::c_int;
     // `struct tm` as the UCRT lays it out.
     #[repr(C)]
@@ -137,11 +151,13 @@ fn local_date(secs: i64) -> Option<(i32, u32, u32)> {
     }
     // SAFETY: zero-initialized and filled in by a successful call.
     let tm = unsafe { tm.assume_init() };
-    Some((tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32))
+    let clock = i64::from(tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec);
+    let date = (tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32);
+    Some((date, clock))
 }
 
 #[cfg(not(any(unix, windows)))]
-fn local_date(_secs: i64) -> Option<(i32, u32, u32)> {
+fn local_time(_secs: i64) -> Option<((i32, u32, u32), i64)> {
     None
 }
 
@@ -196,11 +212,13 @@ pub struct RecommendedEngine {
     pub reason: String,
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_number(text: &str) -> Option<u64> {
     text.trim().parse().ok()
 }
 
 /// Bytes to whole GB (GiB, as macOS reports memory).
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn gb(bytes: u64) -> u64 {
     (bytes + (1 << 29)) >> 30
 }
@@ -208,25 +226,26 @@ fn gb(bytes: u64) -> u64 {
 fn engine_label(engine: &str) -> &'static str {
     match engine {
         "parakeet_fp32" => "Parakeet — Max (FP32)",
+        "parakeet_int8_202612" => "Parakeet — December 2026 (Int8)",
         "canary" => "Canary — Multilingual (Int8)",
+        "canary_202612" => "Canary — December 2026 (Int8)",
         "native" => "Native (Apple Speech)",
         _ => "Parakeet — Standard (Int8)",
     }
 }
 
-/// The download size of `engine`, in MB (MiB), from its manifest.
+/// The download size of `engine`, in decimal MB, matching the progress meter.
 fn size_mb(engine: &str) -> u64 {
     crate::model_fetch::SttEngineKind::parse(engine)
         .download_manifest()
         .map(|manifest| {
             let bytes: u64 = manifest.files.iter().map(|file| file.size).sum();
-            (bytes + (1 << 19)) >> 20
+            (bytes + 500_000) / 1_000_000
         })
         .unwrap_or(0)
 }
 
-fn recommended(memory_gb: u64, chip: &str) -> RecommendedEngine {
-    let pick = insights::recommend_engine(memory_gb, insights::is_apple_silicon(chip));
+fn recommended(pick: insights::Recommendation) -> RecommendedEngine {
     RecommendedEngine {
         engine: pick.engine.to_string(),
         label: engine_label(pick.engine).to_string(),
@@ -250,7 +269,9 @@ fn sysctl(name: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-fn read_profile() -> SystemProfile {
+/// Only hardware is constant. A changed language or use case must affect
+/// the next suggestion without restarting the desktop client.
+fn hardware() -> (String, u64, u64) {
     #[cfg(target_os = "macos")]
     let (chip, memory_gb, cores) = (
         sysctl("machdep.cpu.brand_string")
@@ -267,24 +288,55 @@ fn read_profile() -> SystemProfile {
     #[cfg(not(target_os = "macos"))]
     let (chip, memory_gb, cores) = (
         "Unknown".to_string(),
-        0u64,
+        installed_memory_gb(),
         std::thread::available_parallelism()
             .map(|n| n.get() as u64)
             .unwrap_or(0),
     );
-    SystemProfile {
-        recommended: recommended(memory_gb, &chip),
-        chip,
-        memory_gb,
-        cores,
+    (chip, memory_gb, cores)
+}
+
+#[cfg(target_os = "windows")]
+fn installed_memory_gb() -> u64 {
+    use windows::Win32::System::SystemInformation::GlobalMemoryStatusEx;
+    use windows::Win32::System::SystemInformation::MEMORYSTATUSEX;
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: status is writable, initialized and has the required structure size.
+    if unsafe { GlobalMemoryStatusEx(&mut status) }.is_ok() {
+        gb(status.ullTotalPhys)
+    } else {
+        0
     }
 }
 
-/// The Mac's chip, memory and cores, and the speech model they suggest.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn installed_memory_gb() -> u64 {
+    0
+}
+
+fn read_profile(pick: insights::Recommendation) -> SystemProfile {
+    static HARDWARE: std::sync::OnceLock<(String, u64, u64)> = std::sync::OnceLock::new();
+    let (chip, memory_gb, cores) = HARDWARE.get_or_init(hardware);
+    SystemProfile {
+        recommended: recommended(pick),
+        chip: chip.clone(),
+        memory_gb: *memory_gb,
+        cores: *cores,
+    }
+}
+
+/// Hardware details and a separate, preference-based speech model suggestion.
 #[tauri::command]
-pub async fn system_profile(webview: tauri::Webview) -> Result<SystemProfile, String> {
+pub async fn system_profile(
+    webview: tauri::Webview,
+    state: tauri::State<'_, crate::app_state::AppState>,
+) -> Result<SystemProfile, String> {
     admit_profile(webview.label())?;
-    tauri::async_runtime::spawn_blocking(read_profile)
+    let pick = state.speech_suggestion();
+    tauri::async_runtime::spawn_blocking(move || read_profile(pick))
         .await
         .map_err(|e| e.to_string())
 }
@@ -414,6 +466,21 @@ mod tests {
                 expected.trim(),
                 "{secs}"
             );
+            let out = std::process::Command::new("date")
+                .args(["-r", &secs.to_string(), "+%z"])
+                .output()
+                .unwrap();
+            // "+0230" is two and a half hours.
+            let zone: i32 = String::from_utf8(out.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert_eq!(
+                utc_offset(secs),
+                zone / 100 * 3600 + zone % 100 * 60,
+                "{secs}"
+            );
         }
     }
 
@@ -429,17 +496,23 @@ mod tests {
 
     #[test]
     fn recommendation_names_a_supported_engine_with_its_size() {
-        let int8 = recommended(8, "Apple M2");
+        let int8 = recommended(insights::recommend_engine(&[], &[]));
         assert_eq!(int8.engine, "parakeet_int8");
         assert_eq!(int8.label, "Parakeet — Standard (Int8)");
-        assert_eq!(int8.size_mb, 640);
+        assert_eq!(int8.size_mb, 671);
+        assert_eq!(size_mb("parakeet_int8_202612"), 660);
+        assert_eq!(size_mb("canary_202612"), 1_050);
+        assert_eq!(
+            engine_label("canary_202612"),
+            "Canary — December 2026 (Int8)"
+        );
         assert!(!int8.reason.is_empty());
-        let fp32 = recommended(64, "Apple M3 Max");
-        assert_eq!(fp32.engine, "parakeet_fp32");
-        assert_eq!(fp32.label, "Parakeet — Max (FP32)");
-        assert!(fp32.size_mb > 2_000, "{}", fp32.size_mb);
-        // Every engine the rule can name is one settings accepts.
-        for engine in [int8.engine, fp32.engine] {
+        let dec = recommended(insights::recommend_engine(&["ro-RO".into()], &[]));
+        assert_eq!(dec.engine, "parakeet_int8_202612");
+        assert_eq!(dec.size_mb, 660);
+        assert!(dec.label.contains("December"));
+        assert!(size_mb("parakeet_fp32") > 2_000);
+        for engine in [int8.engine, dec.engine] {
             assert!(crate::model_fetch::SttEngineKind::parse(&engine)
                 .download_manifest()
                 .is_some());

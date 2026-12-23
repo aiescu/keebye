@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { beforeEach, afterEach, expect, test, vi } from 'vitest';
+import type { Settings } from '../src/settings-types';
+import { lostClicks } from './first-click';
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), emit: vi.fn(), close: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: ipc.listen, emit: ipc.emit }));
@@ -28,7 +30,7 @@ afterEach(()=>{ removeWindowListeners(); vi.restoreAllMocks(); });
 let views: string[];
 async function boot() { views=[]; const module=await import('../src/dashboard'); module.wireDashboard(report, id=>views.push(id)); await settle(); return module; }
 
-test('Home opens first, its AI Factory hint navigates and keyboard Home returns there', async()=>{
+test('Home opens first, its Factory hint navigates and keyboard Home returns there', async()=>{
   await boot(); expect(el('panel-home').hidden).toBe(false); expect(el('panel-settings').hidden).toBe(true);
   expect(el('tab-home').getAttribute('aria-selected')).toBe('true');
   expect(el('home-status').textContent).toBe('Ready to dictate');
@@ -38,6 +40,29 @@ test('Home opens first, its AI Factory hint navigates and keyboard Home returns 
   expect(document.activeElement?.id).toBe('tab-home');expect(el('context-title').textContent).toBe('Home');
   expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
 });
+test('Factory and the sidebar open the terminals window, and a failure is said', async () => {
+  await boot();
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-open-terminals]')) button.click();
+  await settle();
+  expect(ipc.invoke.mock.calls.filter(([command]) => command === 'open_terminals')).toHaveLength(2);
+  expect(el('panel-factory').firstElementChild!.textContent).toContain('Open terminals');
+  ipc.invoke.mockRejectedValue('no window');
+  el('open-terminals').click();
+  await settle();
+  expect(report).toHaveBeenCalledWith('Could not open the terminals. Try again.');
+});
+test('the terminals buttons say how many are open and what they wait for', async () => {
+  const answer = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation(async (cmd, args) => cmd === 'terminals_overview' ? { open: 1, needsYou: 0, waiting: 0 } : answer(cmd, args));
+  await boot();
+  const says = () => [...document.querySelectorAll<HTMLElement>('[data-open-terminals]')].map(button => button.dataset.hover);
+  expect(says()).toEqual(Array(2).fill('1 terminal is open.'));
+  const tell = (payload: unknown) => (events['terminals-overview'] as (event: unknown) => void)({ payload });
+  tell({ open: 4, needsYou: 1, waiting: 2 });
+  expect(says()).toEqual(Array(2).fill('4 terminals are open, 1 needs you, 2 wait for a usage limit.'));
+  tell({ open: 0, needsYou: 0, waiting: 0 });
+  expect(says()).toEqual(Array(2).fill('Opens the window for your terminals'));
+});
 test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
   await boot();el('sidebar-toggle').click();
   expect(document.body.dataset.collapsed).toBe('true');expect(localStorage.getItem('keebye.sidebar.collapsed')).toBe('true');
@@ -45,6 +70,62 @@ test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
   expect(el('tab-settings').getAttribute('aria-label')).toBe('Settings');
   expect(el('sidebar-toggle').getAttribute('aria-label')).toBe('Expand sidebar');
   el('sidebar-toggle').click();expect(document.body.dataset.collapsed).toBe('false');
+});
+test('the marker of the open page is measured again once the styles are there', async()=>{
+  let top=53,height=18;
+  vi.spyOn(HTMLElement.prototype,'offsetTop','get').mockImplementation(()=>top);
+  vi.spyOn(HTMLElement.prototype,'offsetHeight','get').mockImplementation(()=>height);
+  await boot();
+  const marker=()=>['--indicator-y','--indicator-h'].map(name=>document.querySelector<HTMLElement>('.tabs')!.style.getPropertyValue(name));
+  expect(marker()).toEqual(['53px','18px']);
+  top=0;height=38;window.dispatchEvent(new Event('load'));
+  expect(marker()).toEqual(['0px','38px']);
+});
+test('without the names in the sidebar the hover text says which page it is', async()=>{
+  await boot();
+  expect(el('tab-insights').dataset.hover).toBe('Your words, pace and streak from the last 30 days');
+  expect(el('sidebar-toggle').dataset.hover).toBe('Show only icons in the sidebar');
+  el('sidebar-toggle').click();
+  expect(el('tab-insights').dataset.hover).toBe('Insights. Your words, pace and streak from the last 30 days');
+  expect(el('refer-open').dataset.hover).toBe('Invite friends. Shows your personal invite link to copy');
+  expect(el('sidebar-toggle').dataset.hover).toBe('Show the page names');
+  el('sidebar-toggle').click();
+  expect(el('tab-insights').dataset.hover).toBe('Your words, pace and streak from the last 30 days');
+});
+test('a saved rail opens at its final width and only animates deliberate changes', async () => {
+  localStorage.setItem('keebye.sidebar.collapsed', 'true');
+  await boot();
+  expect(document.body.dataset.collapsed).toBe('true');
+  expect(document.body.hasAttribute('data-animate-sidebar')).toBe(false);
+  el('sidebar-toggle').click();
+  expect(document.body.hasAttribute('data-animate-sidebar')).toBe(true);
+  window.dispatchEvent(new Event('resize'));
+  expect(document.body.hasAttribute('data-animate-sidebar')).toBe(false);
+  expect(document.body.dataset.collapsed).toBe('false');
+});
+
+test.each([true, false])('the page slides with the sidebar only on a deliberate change, with motion allowed: %s', async allowed => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('no-preference') === allowed, addEventListener: () => {} }));
+  // jsdom has no layout: the page begins where the sidebar ends.
+  const moved: Array<[string, unknown]> = [];
+  for (const part of [document.querySelector<HTMLElement>('.context-bar')!, el('panel-home')]) {
+    part.getBoundingClientRect = () => ({ left: document.body.dataset.collapsed === 'true' ? 72 : 210 }) as DOMRect;
+    part.animate = ((frames: Keyframe[]) => { moved.push([part.id || part.className, frames[0].transform]); }) as unknown as Element['animate'];
+  }
+  try {
+    localStorage.setItem('keebye.sidebar.collapsed', 'true');
+    await boot();
+    expect(document.body.dataset.collapsed).toBe('true');
+    expect(moved).toEqual([]);
+    el('sidebar-toggle').click();
+    // The new state is there at once, only the picture follows.
+    expect(document.body.dataset.collapsed).toBe('false');
+    expect(moved).toEqual(allowed ? [['context-bar', 'translateX(-138px)'], ['panel-home', 'translateX(-138px)']] : []);
+    moved.length = 0;
+    window.dispatchEvent(new Event('resize'));
+    expect(moved).toEqual([]);
+    expect(document.body.dataset.collapsed).toBe('false');
+  } finally { vi.unstubAllGlobals(); }
 });
 test('sidebar remains usable when storage rejects access', async()=>{
   vi.spyOn(Storage.prototype,'getItem').mockImplementation(()=>{throw Error('blocked');});
@@ -58,7 +139,129 @@ test('model and permission gates never show ready from one successful prerequisi
   ipc.invoke.mockImplementation(async cmd=>cmd==='dictation_availability'?{available:false,reason:'permissions'}:cmd==='effective_model_status'?{status:'ready'}:[]);
   events['dictation-availability']();await settle();
   expect(el('home-status').textContent).toBe('Allow access to start dictating');el('home-status-action').click();expect(el('panel-account').hidden).toBe(false);
+  expect(document.activeElement).toBe(el('permissions-retry'));
 });
+
+test('a live keyboard listener with blocked insertion points to access, not another key', async () => {
+  ipc.invoke.mockImplementation(async cmd => cmd === 'dictation_availability' ? { available: false, reason: 'insertion' }
+    : cmd === 'effective_model_status' ? { status: 'ready' } : []);
+  await boot();
+  expect(el('home-status').dataset.ready).toBe('false');
+  expect(el('home-status').textContent).toMatch(/typing|insertion/i);
+  expect(el('home-paste-hint').hidden).toBe(false);
+  expect(el('home-paste-hint').textContent).toContain('⌘V');
+  expect(el('home-instruction').hidden).toBe(true);
+  expect(el('home-status-action').textContent).toBe('Review permissions');
+  el('home-status-action').click();
+  expect(el('panel-account').hidden).toBe(false);
+  expect(document.activeElement).toBe(el('permissions-retry'));
+});
+
+test('a failed shortcut points directly to key selection even when the OS granted access', async () => {
+  ipc.invoke.mockImplementation(async cmd => cmd === 'dictation_availability' ? { available: false, reason: 'shortcut' }
+    : cmd === 'effective_model_status' ? { status: 'ready' } : []);
+  await boot();
+  expect(el('home-status').textContent).toBe('Dictation shortcut unavailable');
+  expect(el('home-paste-hint').hidden).toBe(true);
+  expect(el('home-status-action').textContent).toBe('Choose a shortcut');
+  el('home-status-action').click();
+  expect(el('panel-settings').hidden).toBe(false);
+  expect(el('hotkey-group').contains(document.activeElement)).toBe(true);
+});
+test('secure input is a temporary pause, not a missing permission or a broken key', async () => {
+  let secure = true;
+  ipc.invoke.mockImplementation(async command => command === 'dictation_availability'
+    ? { available: !secure, reason: secure ? 'secure_input' : 'ready' }
+    : command === 'effective_model_status' ? { status: 'ready' } : []);
+  await boot();
+  expect(el('home-status').textContent).toMatch(/secure input/i);
+  expect(el('home-status').dataset.ready).toBe('false');
+  expect(el('home-status-action').textContent).toBe('Check again');
+  secure = false;
+  el('home-status-action').click();
+  await settle();
+  expect(el('home-status').textContent).toBe('Ready to dictate');
+  expect(el('home-status-action').textContent).toBe('Change shortcut');
+  expect(ipc.invoke).not.toHaveBeenCalledWith('resume_dictation');
+});
+test('a pause can be resumed once from Home without changing the saved hotkey', async () => {
+  const started = deferred<void>();
+  let paused = true;
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'dictation_availability') return { available: !paused, reason: paused ? 'disabled' : 'ready' };
+    if (cmd === 'effective_model_status') return { status: 'ready' };
+    if (cmd === 'resume_dictation') { await started.promise; paused = false; return; }
+    return [];
+  });
+  await boot();
+  const action = el('home-status-action');
+  expect(action.textContent).toBe('Resume dictation');
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === 'resume_dictation')).toHaveLength(0);
+  action.click(); action.click();
+  expect(action.disabled).toBe(true);
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === 'resume_dictation')).toHaveLength(1);
+  started.resolve(); await settle();
+  expect(el('panel-home').hidden).toBe(false);
+  expect(el('home-status').textContent).toBe('Ready to dictate');
+  expect(action.textContent).toBe('Change shortcut');
+  expect(action.disabled).toBe(false);
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === 'set_settings')).toHaveLength(0);
+});
+
+test.each([['Resume dictation', 'disabled'], ['Check again', 'secure_input']])('a double click on %s does not also open Settings', async (label, reason) => {
+  let blocked = true;
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'dictation_availability') return { available: !blocked, reason: blocked ? reason : 'ready' };
+    if (cmd === 'effective_model_status') return { status: 'ready' };
+    return [];
+  });
+  await boot();
+  const action = el('home-status-action');
+  expect(action.textContent).toBe(label);
+  blocked = false;
+  // The second click lands on what the button says by then.
+  for (const detail of [1, 2]) { action.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })); await settle(); }
+  expect(action.textContent).toBe('Change shortcut');
+  expect(el('panel-home').hidden).toBe(false);
+});
+
+test('Resume dictation keeps the keyboard on its button, and a held Enter goes no further', async () => {
+  let paused = true;
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'dictation_availability') return { available: !paused, reason: paused ? 'disabled' : 'ready' };
+    if (cmd === 'effective_model_status') return { status: 'ready' };
+    if (cmd === 'resume_dictation') paused = false;
+    return [];
+  });
+  await boot();
+  const action = el('home-status-action');
+  action.focus(); action.click();
+  // A browser takes the focus from a control that is switched off. jsdom leaves it there.
+  const other = document.body.appendChild(document.createElement('button')); other.focus(); other.remove();
+  await settle();
+  expect(action.textContent).toBe('Change shortcut');
+  expect(document.activeElement).toBe(action);
+  const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  action.dispatchEvent(held);
+  expect(held.defaultPrevented).toBe(true);
+});
+
+test('a failed resume leaves a retry and points to the menu', async () => {
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'dictation_availability') return { available: false, reason: 'disabled' };
+    if (cmd === 'effective_model_status') return { status: 'ready' };
+    if (cmd === 'resume_dictation') throw new Error('test');
+    return [];
+  });
+  await boot();
+  const action = el('home-status-action');
+  action.click(); await settle();
+  expect(report).toHaveBeenCalledWith(expect.stringContaining('Enable Dictation'));
+  expect(el('home-status').textContent).toBe('Dictation is paused');
+  expect(action.disabled).toBe(false);
+  expect(action.textContent).toBe('Resume dictation');
+});
+
 test('later readiness invalidation rejects an older success and failures have retry', async()=>{
   const old=deferred<{available:boolean;reason:string}>();let queries=0;
   ipc.invoke.mockImplementation(async cmd=>cmd==='dictation_availability'?(++queries===1?old.promise:{available:false,reason:'signed_out'}):cmd==='effective_model_status'?{status:'ready'}:[]);
@@ -74,6 +277,93 @@ test('history uses bounded local reads, text content, and truthful error recover
   ipc.invoke.mockRejectedValue(Error('offline'));events['history-updated']();await settle();
   expect(el('home-history-message').textContent).toBe('Could not load recent dictations.');expect(el('home-history-retry').hidden).toBe(false);
   ipc.invoke.mockResolvedValue([]);el('home-history-retry').click();await settle();expect(el('home-history-message').textContent).toContain('Hold your key');
+});
+test('Home does not say it saves history that cannot be opened', async () => {
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'history_list') throw 'Your saved history is locked.';
+    if (cmd === 'history_stats') return { available: false, problem: 'Your saved history is locked.' };
+    return [];
+  });
+  const home = await boot();
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-history-message').textContent).toBe('Saved history is not available. Choose View all to see why.');
+  // It stays this way until Keebye starts again, so trying again cannot help.
+  expect(el('home-history-retry').hidden).toBe(true);
+  expect(el('home-history-note').hidden).toBe(true);
+});
+test('Home chooses corrections per saved row even when history is paused and the speech mode changed', async () => {
+  const item = { id: 8, created_at: Date.now(), text: 'Send the project notes', target_bundle: 'Factory' };
+  let latest = { ...item, translated: false };
+  ipc.invoke.mockImplementation(async command => command === 'history_list'
+    ? [latest, { ...item, id: 7 }, { ...item, id: 6, text: '[command] return' }] : []);
+  const home = await boot();
+  home.renderHomeAccount({ ...signedIn, session_revision: 10 });
+  home.renderHomeSettings({ ...spoken, history_enabled: false }, false);
+  expect(el('home-history-note').textContent).toContain('paused');
+  const buttons = () => el('home-recent').querySelectorAll<HTMLButtonElement>('.correct');
+  expect(buttons()).toHaveLength(2);
+  buttons()[0].click();
+  expect(el('save-correction')).not.toBeNull();
+  el('cancel-correction').click();
+  // Only metadata changes. A cached button must not keep the previous route.
+  latest = { ...latest, translated: true };
+  events['history-updated'](); await settle();
+  home.renderHomeSettings({ ...spoken, translate_to_english: false, history_enabled: false }, false);
+  buttons()[0].click();
+  const draft = el('translation-copy');
+  expect(draft.value).toBe(item.text);
+  expect(el('save-correction')).toBeNull();
+  draft.value = 'Private edit';
+  home.renderHomeAccount({ ...signedIn, session_revision: 10 });
+  expect(draft.isConnected).toBe(true);
+  home.renderHomeAccount({ ...signedIn, session_revision: 11 });
+  expect(draft.isConnected).toBe(false);
+  expect(draft.value).toBe('');
+  buttons()[1].click();
+  expect(el('save-correction')).not.toBeNull();
+  el('cancel-correction').click();
+  expect(el('home-recent').textContent).not.toContain('Private edit');
+  expect(ipc.invoke.mock.calls.some(([cmd]) => /set_settings|preview_correction/.test(cmd))).toBe(false);
+});
+
+test('Home keeps visible totals on focus, animates only the change and cancels stale frames on error', async () => {
+  const pending: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => pending.push(fn));
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const frame = (time: number) => pending.splice(0).forEach(fn => fn(time));
+  const now = new Date();
+  const date = [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
+  const day = { date, words: 1200, dictations: 24 };
+  const stats = { words_total: 5000, dictations_total: 100, wpm: 150, streak_current: 2, streak_longest: 3, days: [day] };
+  const values = () => ['home-words','home-dictations','home-wpm','home-saved'].map(id => el(id).textContent);
+  let failed = false;
+  ipc.invoke.mockImplementation(async cmd => {
+    if (cmd === 'insights_stats') return stats;
+    if (cmd === 'history_list' && failed) throw new Error('unavailable');
+    return [];
+  });
+  try {
+    await boot();
+    frame(0); frame(1000);
+    const first = [(1200).toLocaleString(), '24', '150', '22 min'];
+    expect(values()).toEqual(first);
+    window.dispatchEvent(new Event('focus')); await settle();
+    expect(values()).toEqual(first);
+    expect(pending).toHaveLength(0);
+    day.words += 200; day.dictations++;
+    events['history-updated'](); await settle(); frame(1100);
+    expect(values()).toEqual(first);
+    frame(1250);
+    expect(pending.length).toBeGreaterThan(0);
+    failed = true;
+    events['history-updated'](); await settle();
+    frame(2500); frame(3500);
+    expect(values()).toEqual(['—', '—', '—', '—']);
+    failed = false;
+    el('home-history-retry').click(); await settle();
+    frame(4000); frame(5000);
+    expect(values()).toEqual([(1400).toLocaleString(), '25', '150', '26 min']);
+  } finally { vi.unstubAllGlobals(); }
 });
 test('window buttons call only their intended actions and expose errors', async()=>{
   await boot();el('window-minimize').click();el('window-maximize').click();el('window-close').click();await settle();
@@ -126,11 +416,11 @@ test('Dictionary contains both editors and all tabs target one visible page', as
   }
   expect(el('custom-hotkey-controls').previousElementSibling?.id).toBe('hotkey-group');
 });
-test('traffic lights have decorative drawn glyphs and retain accessible names', async () => {
+test('traffic lights have decorative controls and retain accessible names', async () => {
   await boot();
   for (const id of ['close','minimize','maximize']) {
     const button = el(`window-${id}`);
-    expect(button.querySelector('svg[aria-hidden="true"] path')).not.toBeNull();
+    expect(button.querySelector('.glyph[aria-hidden="true"]')).not.toBeNull();
     expect(button.textContent).toBe('');
     expect(button.type).toBe('button');
     expect(button.getAttribute('aria-label')).toContain('dashboard');
@@ -171,7 +461,7 @@ test('each page tells its owner it was opened, in the order clicked', async () =
 });
 test('every capability switch and select has a label and a one-sentence description', async () => {
   await boot();
-  const ids = ['terminal-mode','factory-target','factory-tasks','task-agent','task-autonomy-cap','agents-can-ask','dictation-mode','live-preview','recognition-hints','history-enabled','history-encrypted','restore-clipboard'];
+  const ids = ['terminal-mode','factory-target','task-agent','task-review-default','task-autonomy-cap','agents-can-ask','dictation-mode','live-preview','recognition-hints','history-enabled','history-encrypted','restore-clipboard'];
   for (const id of ids) {
     expect(document.querySelectorAll(`#${id}`)).toHaveLength(1);
     expect(['panel-settings', 'panel-integrations']).toContain(el(id).closest('[role="tabpanel"]')?.id);
@@ -181,7 +471,7 @@ test('every capability switch and select has a label and a one-sentence descript
     expect(hint.endsWith('.')).toBe(true); expect(hint.slice(0, -1)).not.toMatch(/[.!?] /);
   }
 });
-test('the AI Factory switches for spoken alerts and voice commands are labelled and described', async () => {
+test('the Factory switches for spoken alerts and voice commands are labelled and described', async () => {
   await boot();
   for (const id of ['task-voice-alerts', 'voice-commands']) {
     expect(document.querySelectorAll(`#${id}`)).toHaveLength(1);
@@ -192,4 +482,289 @@ test('the AI Factory switches for spoken alerts and voice commands are labelled 
   }
   expect(document.querySelector('label[for="task-voice-alerts"]')!.textContent).toBe('Speak when a task finishes');
   expect(document.querySelector('label[for="voice-commands"]')!.textContent).toBe('Voice commands');
+});
+
+test('blocked cloud setup opens the engine picker without proposing a download', async () => {
+  ipc.invoke.mockImplementation(async cmd => cmd === 'dictation_availability'
+    ? { available: true, reason: 'ready' }
+    : cmd === 'effective_model_status' ? { model: 'cloud', status: 'error' } : []);
+  await boot();
+  expect(el('home-status').textContent).toContain('Choose an on-device engine');
+  expect(el('home-status').dataset.ready).toBe('false');
+  expect(el('home-status-action').textContent).toBe('Open speech settings');
+  el('home-status-action').click();
+  expect(document.activeElement?.id).toBe('stt-engine');
+});
+
+const spoken = {
+  hotkey: 'RightCmd', stt_engine: 'canary', stt_language: 'ro-RO', translate_to_english: true,
+} as Settings;
+const signedIn = { authenticated: true, user: null, entitlement: { status: 'pro' }, capabilities: { canary: true } };
+function speechReplies(model: () => unknown, settings: () => unknown = () => spoken) {
+  ipc.invoke.mockImplementation(async command => {
+    if (command === 'dictation_availability') return { available: true, reason: 'ready' };
+    if (command === 'effective_model_status') return model();
+    if (command === 'get_settings') return settings();
+    return [];
+  });
+}
+
+test('only the latest read can describe the next dictation, even when model and settings replies arrive out of order', async () => {
+  const oldSettings = deferred<Settings>();
+  const oldModel = deferred<{ model: string; status: string }>();
+  speechReplies(() => ({ model: 'canary', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-speech').textContent).toContain('Romanian → English');
+  speechReplies(() => oldModel.promise, () => oldSettings.promise);
+  events['settings-changed']();
+  expect(el('home-speech').textContent).not.toContain('Romanian');
+  const fresh = { ...spoken, stt_language: 'PT_br', translate_to_english: false };
+  speechReplies(() => ({ model: 'canary', status: 'ready' }), () => fresh);
+  events['settings-changed'](); await settle();
+  expect(el('home-speech').textContent).toContain('Portuguese dictation');
+  oldSettings.resolve(spoken); oldModel.resolve({ model: 'cloud', status: 'ready' }); await settle();
+  expect(el('home-speech').textContent).toContain('Portuguese dictation');
+  expect(ipc.invoke.mock.calls.filter(([name]) => name === 'get_settings')).toHaveLength(2);
+  expect(ipc.invoke).not.toHaveBeenCalledWith('set_settings', expect.anything());
+});
+
+test('news from the app waits while the row that leads to the speech settings is pressed', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  home.renderHomeSettings(spoken, false);
+  const row = el('home-speech'), fresh = { ...spoken, stt_language: 'pt', translate_to_english: false };
+  speechReplies(() => ({ model: 'canary', status: 'ready' }), () => fresh);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    for (const name of ['model-status', 'dictation-availability', 'settings-changed']) {
+      expect(await lostClicks(async () => { events[name](); await settle(); }, row)).toEqual([]);
+      expect(row.hidden).toBe(false);
+    }
+    await vi.advanceTimersByTimeAsync(50); await settle();
+    expect(row.textContent).toContain('Portuguese dictation');
+  } finally { vi.useRealTimers(); }
+});
+
+test('an unverified plan cannot display active translation, even from a cached ready model', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-speech').textContent).not.toContain('English');
+  home.renderHomeAccount(signedIn);
+  expect(el('home-speech').textContent).toContain('Translation on');
+  home.renderHomeAccount({ ...signedIn, premium_verification_required: true });
+  expect(el('home-speech').textContent).not.toContain('English');
+  speechReplies(() => ({ model: 'canary', status: 'error' }));
+  events['auth-state-changed'](); await settle();
+  expect(el('home-status').textContent).toContain('Translation unavailable');
+  expect(el('home-instruction').hidden).toBe(true);
+  expect(el('home-speech').hidden).toBe(true);
+  el('home-status-action').click();
+  expect(document.activeElement?.id).toBe('stt-engine');
+});
+
+test('a damaged model directs Home to Speech for repair even with translation selected', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'error', reason: 'damaged' }));
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-status').textContent).toBe('Repair your speech model');
+  expect(el('home-status').dataset.ready).toBe('false');
+  expect(el('home-status-action').textContent).toBe('Open speech settings');
+  el('home-status-action').click();
+  expect(document.activeElement?.id).toBe('stt-engine');
+});
+
+test('invalid saved language settings do not ask for a new model', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'error', reason: 'configuration' }));
+  const home = await boot();
+  home.renderHomeSettings({ ...spoken, translate_to_english: false }, false);
+  home.renderHomeAccount(signedIn);
+  expect(el('home-status').textContent).toContain('Check speech settings');
+  expect(el('home-status-action').textContent).toBe('Open speech settings');
+});
+
+test('an effective Free fallback describes Standard only when translation is off', async () => {
+  speechReplies(() => ({ model: 'parakeet_int8', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeAccount({ ...signedIn, capabilities: { canary: false } });
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-speech').textContent).not.toMatch(/Romanian|English|Parakeet/);
+  home.renderHomeSettings({ ...spoken, translate_to_english: false }, false);
+  expect(el('home-speech').textContent).toContain('Parakeet Standard');
+  expect(el('home-speech').textContent).not.toMatch(/Romanian|English|Canary/);
+});
+
+test('missing models, failed summary reads, permission loss and unknown source tags clear a previous route', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  for (const tag of ['en', 'auto', 'private-client-string', 'ro-']) {
+    home.renderHomeSettings({ ...spoken, stt_language: tag }, false);
+    expect(el('home-speech').textContent).not.toMatch(/English|private-client-string/);
+  }
+  home.renderHomeSettings(spoken, true);
+  expect(el('home-speech').textContent).not.toContain('Romanian');
+  home.renderHomeSettings(spoken, false);
+  expect(el('home-speech').textContent).toContain('Romanian');
+  speechReplies(() => ({ model: 'canary', status: 'ready' }), () => { throw Error('private-error'); });
+  events['settings-changed'](); await settle();
+  expect(el('home-speech').textContent).not.toMatch(/Romanian|private-error/);
+  home.renderHomeSettings(spoken, false);
+  speechReplies(() => ({ model: 'canary', status: 'downloading' }));
+  events['model-status'](); await settle();
+  expect(el('home-speech').hidden).toBe(true);
+  expect(el('home-speech').textContent).not.toContain('Romanian');
+  ipc.invoke.mockImplementation(async command => command === 'dictation_availability'
+    ? { available: false, reason: 'permissions' } : { model: 'canary', status: 'ready' });
+  events['dictation-availability'](); await settle();
+  expect(el('home-speech').textContent).not.toContain('Romanian');
+});
+
+test('a saved Apple Speech choice can never appear as an active Windows engine', async () => {
+  speechReplies(() => ({ model: 'native', status: 'ready' }));
+  const home = await boot();
+  const settings = { ...spoken, stt_engine: 'native', translate_to_english: false };
+  home.renderHomeSettings(settings, false);
+  expect(el('home-speech').textContent).toContain('System language');
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0; Win64; x64');
+  home.renderHomeSettings(settings, false);
+  expect(el('home-speech').textContent).not.toMatch(/System language|Apple Speech/);
+});
+
+test('a pending refresh keeps keyboard focus and removes stale language claims until readiness is known', async () => {
+  speechReplies(() => ({ model: 'canary', status: 'ready' }));
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  home.renderHomeSettings(spoken, false);
+  const speech = el('home-speech');
+  speech.focus();
+  expect(el('home-instruction').hidden).toBe(false);
+  events['settings-changed']();
+  expect(speech.hidden).toBe(false);
+  expect(speech.textContent).toContain('Speech settings');
+  expect(speech.textContent).not.toContain('English');
+  await settle();
+  expect(document.activeElement).toBe(speech);
+  expect(speech.textContent).toContain('Romanian → English');
+  ipc.invoke.mockRejectedValue(Error('offline'));
+  events['model-status'](); await settle();
+  expect(el('home-instruction').hidden).toBe(true);
+  expect(speech.hidden).toBe(true);
+  expect(document.activeElement).toBe(el('home-status-action'));
+});
+
+test('Today follows the saved gesture and drops the cue if the shortcut or dictation becomes unavailable', async () => {
+  const home = await boot();
+  const message = el('home-history-message');
+  home.renderHomeSettings({ ...spoken, dictation_mode: 'tap' }, false);
+  expect(message.textContent).toContain('Tap your key');
+  expect(message.textContent).not.toContain('Hold');
+  home.renderHomeSettings(spoken, true);
+  expect(message.textContent).toBe('Nothing dictated yet today.');
+  home.renderHomeSettings({ ...spoken, dictation_mode: 'hold' }, false);
+  expect(message.textContent).toContain('Hold your key');
+  speechReplies(() => ({ model: 'canary', status: 'error' }));
+  events['model-status'](); await settle();
+  expect(message.textContent).toBe('Nothing dictated yet today.');
+  expect(el('home-instruction').hidden).toBe(true);
+});
+
+test('busy dictation keeps a stable Home layout and suppresses unconfirmed speech details', async () => {
+  let busy = false;
+  ipc.invoke.mockImplementation(async command => {
+    if (command === 'dictation_availability') return { available: !busy, reason: busy ? 'busy' : 'ready' };
+    if (command === 'effective_model_status') return { model: 'canary', status: 'ready' };
+    return [];
+  });
+  const home = await boot();
+  home.renderHomeAccount(signedIn);
+  home.renderHomeSettings(spoken, false);
+  const button = el('home-speech');
+  button.focus();
+  busy = true;
+  events['dictation-availability'](); await settle();
+  // An update or a check of the model files makes Keebye busy as well.
+  expect(el('home-status').textContent).toBe('Keebye is busy');
+  expect(el('home-status').dataset.ready).toBe('false');
+  // Nothing needs fixing while Keebye listens or transcribes.
+  expect(el('home-status-action').textContent).toBe('Change shortcut');
+  expect(el('home-status-action').dataset.focus).toBe('hotkey-group');
+  expect(button.hidden).toBe(false);
+  expect(button.textContent).toContain('Speech settings');
+  expect(button.textContent).not.toContain('Translation');
+  expect(document.activeElement).toBe(button);
+  expect(el('home-instruction').hidden).toBe(true);
+  busy = false;
+  events['dictation-availability'](); await settle();
+  expect(button.textContent).toContain('Romanian → English');
+});
+
+test('the draft guide distinguishes setup from a working shortcut and explains the key order', async () => {
+  const home = await boot();
+  const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: false };
+  home.renderHomeSettings(prefs, false);
+  // Words spoken now stay in the current app, so say first that Factory is off.
+  expect(el('home-talk-text').textContent).toBe('Factory is off. Turn it on to draft for ChatGPT, Claude, Claude Code or Codex.');
+  expect(el('home-talk-title').textContent).not.toContain('Draft in Claude');
+  home.renderHomeSettings({ ...prefs, factory_target: true }, false);
+  expect(el('home-talk-title').textContent).toBe('Draft in Claude');
+  expect(el('home-factory-keys').getAttribute('aria-label')).toMatch(/Right Option.*then.*Right Command/);
+  expect(el('home-talk-text').textContent).toMatch(/then/i);
+});
+
+test('the Factory row reads as a finished sentence before the settings arrive', () => {
+  expect(el('home-talk-title').textContent).toBe('Draft by voice');
+  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT, Claude, Claude Code or Codex.');
+});
+
+test('settings that cannot be read are no reason to ask for different keys', async () => {
+  const home = await boot();
+  home.renderHomeSettings(spoken, true);
+  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT, Claude, Claude Code or Codex.');
+});
+
+test('the Factory row comes before the list, which can be long', async () => {
+  await boot();
+  const row = el('home-talk-title').closest('aside')!;
+  expect(row.compareDocumentPosition(el('home-recent')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test('an overdue Pro check is named on Home instead of a coding task that would be refused', async () => {
+  const home = await boot();
+  const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'tasks', factory_target: true };
+  const row = () => [el('home-talk-title').textContent, el('home-talk-text').textContent];
+  home.renderHomeSettings(prefs, false);
+  home.renderHomeAccount({ ...signedIn, plan_label: 'Pro · verification needed', premium_verification_required: true });
+  expect(row()).toEqual(['Draft by voice', 'Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude.']);
+  // Drafts for ChatGPT and Claude need no Pro, so nothing else is promised and they still work.
+  home.renderHomeSettings({ ...prefs, factory_target: false }, false);
+  expect(row()[1]).toBe('Factory is off. Turn it on to draft for ChatGPT or Claude.');
+  home.renderHomeSettings({ ...prefs, factory_destination: 'claude' }, false);
+  expect(row()[0]).toBe('Draft in Claude');
+  home.renderHomeSettings(prefs, false);
+  home.renderHomeAccount({ ...signedIn, plan_label: 'Pro' });
+  expect(row()[0]).toBe('Start a coding task');
+});
+
+test('the draft card shows available apps and follows the selected destination', async () => {
+  const home = await boot();
+  const logos = () => [...document.querySelectorAll<HTMLImageElement>('.talk-apps img')]
+    .map(icon => icon.getAttribute('src')?.split('/').pop());
+  const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: true };
+  home.renderHomeSettings({ ...prefs, factory_target: false }, false);
+  expect(logos()).toEqual(['chatgpt.png', 'claude.png', 'terminal.png']);
+  home.renderHomeSettings(prefs, false);
+  expect(logos()).toEqual(['claude.png']);
+  home.renderHomeSettings({ ...prefs, factory_destination: 'chatgpt' }, false);
+  expect(logos()).toEqual(['chatgpt.png']);
+  home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', task_agent: 'codex' }, false);
+  expect(logos()).toEqual(['codex.png']);
+  home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', task_agent: 'claude' }, false);
+  expect(logos()).toEqual(['claude-code.png']);
+  home.renderHomeSettings({ ...prefs, factory_target: false }, false);
+  expect(logos()).toEqual(['chatgpt.png', 'claude.png', 'terminal.png']);
 });

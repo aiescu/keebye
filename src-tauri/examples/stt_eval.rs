@@ -19,8 +19,10 @@
 //! non-Latin tokens masked while decoding (`keebye_core::script`). `-v` prints every transcript of the reference
 //! condition; `--reference` runs only that condition.
 //!
-//! Every row is scored twice: on the engine's text, and after the product
-//! lexicon (`keebye_core::lexicon`) the app applies to every dictation.
+//! Use `shipped-default` to load only the standard local model.
+//! Each row scores the engine, product names, then rule-based cleanup for
+//! prose, with an empty personal dictionary and no per-app overrides.
+//! Timings measure inference only. Terms must match complete words.
 //!
 //! - `KEEBYE_EVAL_CASES` — another directory laid out like the fixture
 //!   (`cases.json` plus `<id>.wav`), e.g. real recordings kept out of the repo.
@@ -49,7 +51,7 @@ mod eval {
     use std::time::Instant;
 
     use anyhow::Context;
-    use keebye_core::{gain, lexicon};
+    use keebye_core::{cleanup, gain, lexicon};
     use keebye_lib::model_fetch::Precision;
     use keebye_lib::stt::parakeet_ort::ParakeetOrt;
     use keebye_lib::stt::{trim, wer, SttEngine};
@@ -405,13 +407,16 @@ mod eval {
                 }
             }
         }
-        if want("shipped") {
+        if want("shipped") || want("shipped-default") {
             if let Ok(dir) = std::env::var("KEEBYE_MODEL_DIR") {
                 for (label, latin, mask) in [
                     ("all scripts", false, false),
                     ("latin: written out", true, false),
                     ("latin: masked decode", false, true),
                 ] {
+                    if !want("shipped") && (latin || mask) {
+                        continue;
+                    }
                     match ParakeetOrt::load(Path::new(&dir), Precision::Int8) {
                         Ok(mut e) => {
                             e.set_latin_only(latin);
@@ -449,14 +454,55 @@ mod eval {
         engines
     }
 
-    struct Score {
+    #[derive(Default)]
+    struct TextScore {
         errors: usize,
         words: usize,
         terms_kept: usize,
+    }
+
+    impl TextScore {
+        fn add(&mut self, refs: &[&str], text: &str, terms: &[String]) -> (usize, usize) {
+            // Different written forms (e.g. digits) can make a different
+            // reference the best one after a correction. Keep its own count.
+            let (errors, words) = wer::best_errors(refs, text);
+            self.errors += errors;
+            self.words += words;
+            let words_out = wer::normalize(text);
+            for name in terms {
+                let term = wer::normalize(name);
+                if !term.is_empty() && words_out.windows(term.len()).any(|w| w == term) {
+                    self.terms_kept += 1;
+                }
+            }
+            (errors, words)
+        }
+
+        fn percent(&self) -> f64 {
+            100.0 * self.errors as f64 / self.words.max(1) as f64
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn score_uses_whole_terms_and_each_stages_best_reference() {
+        let terms = ["git".into(), "unit test".into(), "...".into()];
+        let refs = ["GitHub unit test one two", "GitHub unit test 12"];
+        let mut raw = TextScore::default();
+        let mut clean = TextScore::default();
+        raw.add(&refs, refs[0], &terms);
+        clean.add(&refs, refs[1], &terms);
+        assert_eq!((raw.words, clean.words), (5, 4));
+        assert_eq!((raw.terms_kept, clean.terms_kept), (1, 1));
+        assert_eq!(clean.percent(), 0.0);
+    }
+
+    #[derive(Default)]
+    struct Score {
+        raw: TextScore,
+        lex: TextScore,
+        clean: TextScore,
         terms: usize,
-        /// The same after the product lexicon.
-        lex_errors: usize,
-        lex_terms_kept: usize,
         latency_ms: Vec<f64>,
         rtf: Vec<f64>,
         failures: usize,
@@ -479,18 +525,7 @@ mod eval {
         runs: usize,
         verbose: bool,
     ) -> Score {
-        let mut score = Score {
-            errors: 0,
-            words: 0,
-            terms_kept: 0,
-            terms: 0,
-            lex_errors: 0,
-            lex_terms_kept: 0,
-            latency_ms: Vec::new(),
-            rtf: Vec::new(),
-            failures: 0,
-            clipped: 0,
-        };
+        let mut score = Score::default();
         for (i, case) in cases.iter().filter(|c| c.lang == lang).enumerate() {
             let pcm = build(case, scenario.audio, i as u64 + 1);
             score.clipped += clipped(&pcm);
@@ -519,23 +554,19 @@ mod eval {
                 + case.speech.len() as f64 / RATE as f64;
             score.rtf.push(ms / 1000.0 / recorded);
             let refs: Vec<&str> = case.references.iter().map(String::as_str).collect();
-            let (errors, words) = wer::best_errors(&refs, &text);
-            score.errors += errors;
-            score.words += words;
+            let (errors, words) = score.raw.add(&refs, &text, &case.terms);
             let fixed = lexicon::apply(&text, &[], false);
-            score.lex_errors += wer::best_errors(&refs, &fixed).0;
-            let hyp = wer::normalize(&text).join(" ");
-            let lex_hyp = wer::normalize(&fixed).join(" ");
-            for term in &case.terms {
-                let term = wer::normalize(term).join(" ");
-                score.terms += 1;
-                score.terms_kept += usize::from(hyp.contains(&term));
-                score.lex_terms_kept += usize::from(lex_hyp.contains(&term));
-            }
+            let cleaned = cleanup::cleanup(&fixed);
+            score.lex.add(&refs, &fixed, &case.terms);
+            score.clean.add(&refs, &cleaned, &case.terms);
+            score.terms += case.terms.len();
             if verbose {
                 println!("    {} [{errors}/{words}] {text}", case.id);
                 if fixed != text {
                     println!("    {} lexicon: {fixed}", case.id);
+                }
+                if fixed != cleaned {
+                    println!("    {} cleanup: {cleaned}", case.id);
                 }
             }
         }
@@ -571,13 +602,15 @@ mod eval {
             let _ = engine.run(&build(&cases[0], APP_LIKE, 0), "en", DEFAULT_PADS);
             println!("\n== {} ==", engine.label());
             println!(
-                "{:<46} {:>4} {:>7} {:>8} {:>7} {:>8} {:>9} {:>6} {:>5} {:>7}",
+                "{:<46} {:>4} {:>7} {:>8} {:>7} {:>8} {:>8} {:>8} {:>9} {:>6} {:>5} {:>7}",
                 "condition",
                 "lang",
                 "WER %",
                 "terms",
                 "+lex %",
                 "+lex",
+                "+clean %",
+                "+clean",
                 "median ms",
                 "RTF",
                 "fail",
@@ -597,17 +630,19 @@ mod eval {
                         println!("  -- {lang} transcripts --");
                     }
                     let mut s = evaluate(engine, &cases, lang, &scenario, runs, show);
-                    if s.words == 0 {
+                    if s.raw.words == 0 {
                         continue;
                     }
                     println!(
-                        "{:<46} {:>4} {:>7.1} {:>8} {:>7.1} {:>8} {:>9.0} {:>6.3} {:>5} {:>7}",
+                        "{:<46} {:>4} {:>7.1} {:>8} {:>7.1} {:>8} {:>8.1} {:>8} {:>9.0} {:>6.3} {:>5} {:>7}",
                         scenario.name,
                         lang,
-                        100.0 * s.errors as f64 / s.words.max(1) as f64,
-                        format!("{}/{}", s.terms_kept, s.terms),
-                        100.0 * s.lex_errors as f64 / s.words.max(1) as f64,
-                        format!("{}/{}", s.lex_terms_kept, s.terms),
+                        s.raw.percent(),
+                        format!("{}/{}", s.raw.terms_kept, s.terms),
+                        s.lex.percent(),
+                        format!("{}/{}", s.lex.terms_kept, s.terms),
+                        s.clean.percent(),
+                        format!("{}/{}", s.clean.terms_kept, s.terms),
                         median(&mut s.latency_ms),
                         median(&mut s.rtf),
                         s.failures,

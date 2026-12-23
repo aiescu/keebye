@@ -19,10 +19,17 @@
 //! pause [`Session::tick`] looks at the audio so far (decisions in
 //! [`crate::segment`]). Finished sentences are kept for good, and if the
 //! speaker says nothing more before release the look is already the answer.
-//! Release then waits for the last sentence or two, or for nothing. Any doubt
-//! about the audio a look read — lost or overflowed samples, a panic in the
-//! engine — discards it and the whole capture is transcribed in one pass,
-//! exactly as before.
+//! Release then waits for the last sentence or two, or for nothing. A panic or
+//! lost samples discard the preview. Only a same-language draft at the cursor
+//! may recover the remaining audio when the capture is incomplete. Translations,
+//! tasks and replies require a complete recording.
+//!
+//! A complete recording whose first words only *may* be missing
+//! ([`Start::InDoubt`]) is never thrown away. It goes where it was meant to
+//! go, and unless that is a plain dictation, the user is told. No key is
+//! pressed and no snippet expanded. Whenever the start had to wait for its
+//! microphone, even if nothing seems to be missing, a reply to an agent waits
+//! for the user's approval and no key is pressed.
 //!
 //! Each look also gives the words heard so far, which go to [`Ui::preview`]
 //! for the pill to show. Nothing is inserted before release; the preview is
@@ -34,9 +41,9 @@
 //!
 //! A recording that gives nothing to insert says why, through [`Ui::error`]:
 //! the microphone delivered only silence ([`NO_SOUND`]), there was sound but
-//! the engine recognised no words ([`NO_WORDS`]), or the engine failed. A
-//! recording that was not meant as a dictation is the exception and shows
-//! no error ([`meant`]): one too short to hold an utterance, or one made
+//! the engine recognised no words ([`NO_WORDS`]), cleanup left no text,
+//! or the engine failed. A recording that was not meant as a dictation
+//! shows no error ([`meant`]): one too short to hold an utterance, or one made
 //! while the hotkey was being used as a modifier for a shortcut.
 //!
 //! Side effects are expressed through PORT traits (implemented natively in the
@@ -44,11 +51,13 @@
 //! It runs synchronously: `handle` drives one command to completion. Threading
 //! is a concern of the host, not of this pure machine.
 
+use std::time::Duration;
+
 use crate::ask::{self, Destination, QuestionId};
 use crate::gesture::Gesture;
 use crate::hotkey;
 use crate::{
-    cleanup, devtext, dictionary, gain, hints, lexicon,
+    cleanup, devtext, gain, hints, lexicon,
     metrics::{self, DictationMetrics},
     segment, snippets, voice_command,
 };
@@ -56,6 +65,15 @@ use crate::{
 /// The most audio from before the key went down that a capture starts with:
 /// 500 ms. The microphone is kept running so the first word is not clipped.
 pub const PREROLL_SAMPLES: usize = 8_000;
+
+/// How long nothing was heard after the key press, for
+/// [`CapturedAudio::check_start`]. The recording began `since_press` after it
+/// and `waited` for its microphone. One that is already running makes up for
+/// a late beginning, but only as far as its pre-roll reaches.
+pub fn unheard(waited: Duration, since_press: Duration) -> Duration {
+    let preroll = Duration::from_millis(PREROLL_SAMPLES as u64 / 16);
+    waited.max(since_press.saturating_sub(preroll))
+}
 
 /// Audio after the key press below which a recording was not meant as a
 /// dictation: 1.2 s. The pre-roll is not counted, since it was recorded
@@ -69,8 +87,7 @@ pub const PREROLL_SAMPLES: usize = 8_000;
 /// this only decides whether one that gave nothing shows an error.
 pub const ACCIDENT_SAMPLES: usize = 16_000 * 12 / 10;
 
-/// The same length on the recorder's clock, for a capture that holds no
-/// audio at all to measure.
+/// The same length on the recorder's clock, excluding pre-roll and release tail.
 pub const ACCIDENT_MS: u64 = 1_200;
 
 /// Shown when every part of the capture was below the silence floor
@@ -81,19 +98,62 @@ pub const NO_SOUND: &str =
 /// Shown when there was sound but the engine wrote nothing.
 pub const NO_WORDS: &str = "No words recognised. Try again, closer to the microphone.";
 
+/// A blank translation is not evidence that the speaker was too far away.
+const NO_TRANSLATION: &str =
+    "No English translation. Check the source language or try a shorter phrase.";
+
+/// Speech was recognised, but all of it was removed during cleanup.
+const NO_TEXT: &str = "No words left after cleanup. Try dictating again.";
+
+/// Said about a recording that was kept with [`Start::InDoubt`].
+const FIRST_WORDS: &str = "The first words may be missing.";
+
 /// What the user is told when the speech engine fails on a capture.
 pub fn engine_failed(error: &anyhow::Error) -> String {
     format!("Couldn't transcribe: {error}")
 }
 
+/// What the user is told when a model could not be downloaded. The error
+/// itself names web addresses and files, so it belongs in the log.
+pub fn download_failed(error: &anyhow::Error) -> &'static str {
+    let disk_full = error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::StorageFull)
+    });
+    if disk_full {
+        "Not enough disk space. Free some space and try again."
+    } else {
+        "The download stopped. Check your internet connection and try again."
+    }
+}
+
+/// What is known about the first words of a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// The microphone was running, so they are all there.
+    Whole,
+    /// The recording had to wait for its microphone. What was said meanwhile
+    /// is lost. Nothing suggests that anything was, but [`segment`] does not
+    /// notice every start that was cut.
+    Waited,
+    /// It had to wait and begins in the middle of a voice. That proves
+    /// nothing: a whole sentence that began at once looks the same. So the
+    /// words are kept, but nothing may act on them before the user has seen
+    /// them.
+    InDoubt,
+}
+
 /// One capture; privacy eligibility is snapshotted when the microphone gate opens.
 pub struct CapturedAudio {
     pub samples: Vec<i16>,
+    /// No chunk was dropped and the buffer never ran full. What is left of a
+    /// recording that did lose something can say the opposite of what was said.
     pub complete: bool,
+    pub start: Start,
     pub history_enabled_at_start: bool,
     /// How long the recording ran, from its start to the key coming up, by
-    /// the recorder's clock. Only read when `samples` is empty: a stream
-    /// that delivered nothing has no audio to measure the recording by.
+    /// the recorder's clock. Used for empty streams and short pre-rolls.
     pub open_ms: u64,
     /// The hotkey was used as a modifier for another key or a mouse button
     /// while this was recorded (see [`crate::hotkey::Note::Chord`]).
@@ -101,9 +161,7 @@ pub struct CapturedAudio {
 }
 
 /// Whether a capture was meant as a dictation, so that one which gave
-/// nothing deserves an error. Not if the hotkey served as a modifier during
-/// it; otherwise by the audio after the key press ([`ACCIDENT_SAMPLES`]), or
-/// by the clock when there is no audio at all ([`ACCIDENT_MS`]).
+/// nothing deserves an error. A modifier shortcut never qualifies.
 pub fn meant(capture: &CapturedAudio) -> bool {
     if capture.chorded {
         return false;
@@ -111,7 +169,12 @@ pub fn meant(capture: &CapturedAudio) -> bool {
     if capture.samples.is_empty() {
         return capture.open_ms >= ACCIDENT_MS;
     }
-    capture.samples.len().saturating_sub(PREROLL_SAMPLES) >= ACCIDENT_SAMPLES
+    // A cold device, recent cancellation or a resume can leave less than
+    // 500 ms in the pre-roll. A deliberate hold can still qualify when the
+    // clock and the captured audio both cover the full threshold.
+    let len = capture.samples.len();
+    len >= PREROLL_SAMPLES + ACCIDENT_SAMPLES
+        || (len >= ACCIDENT_SAMPLES && capture.open_ms >= ACCIDENT_MS)
 }
 
 impl CapturedAudio {
@@ -127,10 +190,23 @@ impl CapturedAudio {
         Self {
             samples: ring.drain_all(),
             complete,
+            start: Start::Whole,
             history_enabled_at_start,
             open_ms: 0,
             chorded: false,
         }
+    }
+
+    /// What was said while the start `waited` for its microphone may be
+    /// missing, although no chunk was dropped. For the finished recording.
+    pub fn check_start(&mut self, waited: Duration) {
+        self.start = if segment::missed_the_start(waited, &self.samples) {
+            Start::InDoubt
+        } else if waited > segment::RUNNING {
+            Start::Waited
+        } else {
+            Start::Whole
+        };
     }
 }
 
@@ -149,6 +225,13 @@ pub fn spaced_for_paste(text: &str) -> String {
 pub trait Recorder {
     fn start(&mut self) -> anyhow::Result<()>;
     fn stop_and_take(&mut self) -> CapturedAudio;
+
+    /// Called once after start. Hosts can opt out when the selected engine
+    /// only recognizes a complete recording. Preview visibility is separate.
+    fn supports_live_parts(&self) -> bool {
+        true
+    }
+
     /// The audio of the recording in flight from sample `from` onward, without
     /// ending it. `None` when that audio can no longer be addressed by position
     /// (the buffer overflowed) or the recorder cannot look ahead at all.
@@ -169,6 +252,12 @@ pub trait Stt {
     /// Whether the last transcription used translation.
     fn translated(&self) -> bool {
         false
+    }
+    /// Also queried before inference on incomplete audio. Engines that
+    /// switch modes or only flag successful translations must report the
+    /// current capture's request here, even when no words were produced.
+    fn translation_requested(&self) -> bool {
+        self.translated()
     }
 }
 
@@ -199,11 +288,10 @@ pub trait Injector {
     fn press(&mut self, _command: voice_command::VoiceCommand, _history_enabled_at_start: bool) {}
 }
 
-/// Hands a finished transcript to somewhere other than the focused app (the
-/// owner's local Factory). `Ok` carries the confirmation to show; `Err` carries
-/// a plain, user-visible reason. Nothing is pasted either way.
+/// Routes a finished draft only to the explicitly selected destination.
+/// Capture-time history consent must still hold when delivery completes.
 pub trait Dispatcher {
-    fn dispatch(&mut self, text: &str) -> Result<String, String>;
+    fn dispatch(&mut self, text: &str, history_enabled_at_start: bool) -> Result<String, String>;
 }
 
 /// The dispatcher a [`Session`] starts with: refuses every send, so a
@@ -211,8 +299,8 @@ pub trait Dispatcher {
 struct NoDispatcher;
 
 impl Dispatcher for NoDispatcher {
-    fn dispatch(&mut self, _text: &str) -> Result<String, String> {
-        Err("Send to Factory is not available".to_string())
+    fn dispatch(&mut self, _text: &str, _history_enabled_at_start: bool) -> Result<String, String> {
+        Err("Draft handoff is unavailable. Check your destination in Settings.".to_string())
     }
 }
 
@@ -232,11 +320,16 @@ pub trait Answerer {
     /// Deliver `text` as the answer to `question`. `Ok` carries the
     /// confirmation to show; `Err` carries a plain, user-visible reason (the
     /// question is gone, or nothing was heard). Nothing is pasted either way.
+    ///
+    /// Unless its `start` is [`Start::Whole`], the text can say the opposite
+    /// of what was said. It must not reach the agent before the user has
+    /// approved it.
     fn answer(
         &mut self,
         question: QuestionId,
         text: &str,
         history_enabled_at_start: bool,
+        start: Start,
     ) -> Result<String, String>;
 }
 
@@ -250,7 +343,7 @@ impl Answerer for NoAnswerer {
     fn now_ms(&mut self) -> u64 {
         0
     }
-    fn answer(&mut self, _: QuestionId, _: &str, _: bool) -> Result<String, String> {
+    fn answer(&mut self, _: QuestionId, _: &str, _: bool, _: Start) -> Result<String, String> {
         Err("No question is waiting for an answer".to_string())
     }
 }
@@ -258,8 +351,13 @@ impl Answerer for NoAnswerer {
 /// Drives the pill/overlay UI.
 pub trait Ui {
     fn set_state(&mut self, s: PillState);
+    /// The actual destination was latched when this recording was accepted.
+    /// A pending question or a modifier pressed later cannot change it.
+    fn recording(&mut self, _destination: Destination) {
+        self.set_state(PillState::Recording);
+    }
     fn error(&mut self, msg: &str);
-    /// A brief, non-error confirmation (e.g. "Sent to Factory ✓").
+    /// A brief confirmation such as "Review your draft in Keebye".
     fn notice(&mut self, _msg: &str) {}
     /// The end of what has been heard so far in the recording in flight, to
     /// show while it goes on. An empty `text` takes the preview away.
@@ -333,6 +431,27 @@ pub struct PipelineContext {
     pub names: Vec<hints::Hint>,
 }
 
+/// A History selection can span a name we corrected or words joined by
+/// removing a filler. Retry phrase rules only when the entire displayed
+/// draft is reproducible without any user replacements or model rewrites.
+/// This keeps one rule's output from feeding another and never reruns AI.
+fn displayed_phrases(raw: &str, displayed: String, ctx: &PipelineContext) -> String {
+    if raw == displayed
+        || !ctx
+            .dictionary
+            .iter()
+            .any(|(heard, _)| heard.split_whitespace().nth(1).is_some())
+    {
+        return displayed;
+    }
+    let names = hints::apply(raw, &ctx.names);
+    let automatic = lexicon::apply(&names, &[], ctx.terminal.is_some());
+    if RuleBasedPolisher.polish(&automatic, ctx.enhancement_enabled) != displayed {
+        return displayed;
+    }
+    crate::dictionary::apply_phrases(&displayed, &ctx.dictionary)
+}
+
 /// Visible pipeline state, mirrored to the UI.
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum PillState {
@@ -375,6 +494,8 @@ struct LiveParts {
     consumed: usize,
     /// Audio seen since the last cut.
     pending: Vec<i16>,
+    /// RMS measurements of complete frames from the start of `pending`.
+    levels: Vec<f32>,
     /// How much of `pending` the last look covered. A pause inside it has
     /// already been looked at; only a later one is worth another look.
     examined: usize,
@@ -480,8 +601,9 @@ where
         if !ok {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.reset()));
         }
-        admission.finished(cmd, self.state == PillState::Idle);
-        if admission.cycle_idle() {
+        // A new gesture or settings change may reserve the slot immediately.
+        // Use the completion's own transition, never a later idle snapshot.
+        if admission.finished(cmd, self.state == PillState::Idle) {
             self.admitted_start_seen = false;
         }
         ok
@@ -501,6 +623,12 @@ where
             hotkey::Cmd::Cancel => self.on_cancel(),
             hotkey::Cmd::None => {}
         }
+    }
+
+    /// Hosts can sleep until the next command unless a recording can still
+    /// yield timed words or an existing preview may need to be hidden.
+    pub fn needs_tick(&self) -> bool {
+        self.state == PillState::Recording && (!self.live.stopped || self.live.previewed)
     }
 
     /// Look at the recording in flight if a pause has made it worth it. The
@@ -523,17 +651,22 @@ where
             live.stopped = true;
             return;
         };
+        if fresh.is_empty() {
+            return;
+        }
+        if live.pending.len() + fresh.len() > segment::MAX_PART {
+            // Check before scanning for pauses: uninterrupted speech would
+            // otherwise copy and rescan the entire capture on every tick.
+            // Release can still check the last look against the recorder.
+            live.stopped = true;
+            live.pending = Vec::new();
+            live.levels = Vec::new();
+            return;
+        }
         live.pending.extend_from_slice(&fresh);
-        match segment::pause_start(&live.pending) {
+        match segment::pause_start_cached(&live.pending, &mut live.levels) {
             Some(pause) if pause >= live.examined => {}
             _ => return,
-        }
-        if live.pending.len() > segment::MAX_PART {
-            // Too much speech without a sentence end to keep re-reading it.
-            // What is already kept stays; the rest waits for release.
-            live.stopped = true;
-            live.ahead = None;
-            return;
         }
         let words = match self.stt.transcribe_words(&live.pending) {
             Ok(Some(words)) => words,
@@ -548,6 +681,7 @@ where
             live.texts.push(segment::text(&words[..count]));
             live.consumed += cut;
             live.pending.drain(..cut);
+            live.levels.clear();
             kept = count;
         }
         live.examined = live.pending.len();
@@ -588,11 +722,14 @@ where
         let now_ms = self.answerer.now_ms();
         self.destination = ask::route(gesture, self.answerer.pending(), now_ms);
         self.live = LiveParts::default();
+        // Before the microphone opens: that can take seconds, and the
+        // question's time must not run out under a reply already begun.
+        if let Destination::Answer(question) = self.destination {
+            self.answerer.hold(question);
+        }
         match self.recorder.start() {
             Ok(()) => {
-                if let Destination::Answer(question) = self.destination {
-                    self.answerer.hold(question);
-                }
+                self.live.stopped = !self.recorder.supports_live_parts();
                 self.policy.begin();
                 self.set_state(PillState::Recording);
             }
@@ -612,7 +749,11 @@ where
                 self.answerer.release(question);
             }
         }
-        self.ui.set_state(s);
+        if s == PillState::Recording {
+            self.ui.recording(self.destination);
+        } else {
+            self.ui.set_state(s);
+        }
     }
 
     fn on_start(&mut self, gesture: Gesture) {
@@ -623,6 +764,26 @@ where
             // Busy gestures are rejected, never replayed.
             PillState::Transcribing | PillState::Injecting | PillState::Dispatching => {}
         }
+    }
+
+    /// Keep the user's words if an optional polisher produces a blank
+    /// response. A recording containing only fillers can still clean to
+    /// nothing, which the session handles before routing the result.
+    fn polish(&mut self, text: &str, enabled: bool) -> String {
+        let polished = self.polisher.polish(text, enabled);
+        if polished.trim().is_empty() {
+            RuleBasedPolisher.polish(text, enabled)
+        } else {
+            polished
+        }
+    }
+
+    fn reject_incomplete_audio(&mut self) {
+        self.ui.error(match self.destination {
+            Destination::Paste => "Audio cut out. No translation was pasted. Try again.",
+            _ => "Audio cut out. Nothing was sent. Try again.",
+        });
+        self.set_state(PillState::Idle);
     }
 
     fn on_stop_and_insert(&mut self) {
@@ -647,9 +808,22 @@ where
             return;
         }
 
-        // Parts are positions into the capture, so they are only trusted when
-        // the capture is whole. Otherwise transcribe everything in one pass.
-        let (mut texts, rest) = if capture.complete && live.consumed <= samples.len() {
+        // A dropped chunk can turn "do not approve" into "approve".
+        // Keep recoverable same-language drafts at the cursor. A fluent
+        // translation can hide the gap, and tasks and replies go to an agent.
+        // A start that is only in doubt is no reason to lose the words.
+        if !capture.complete
+            && (self.destination != Destination::Paste || self.stt.translation_requested())
+        {
+            return self.reject_incomplete_audio();
+        }
+
+        // A stopping tap can trim its click *after* a look has heard it.
+        // Trust neither the kept sentences nor the preview unless the
+        // entire look is still in the final, lossless capture. A start in
+        // doubt moves nothing in it.
+        let keep_live = capture.complete && live.consumed + live.examined <= samples.len();
+        let (mut texts, rest) = if keep_live {
             (live.texts, &samples[live.consumed..])
         } else {
             (Vec::new(), &samples[..])
@@ -660,12 +834,22 @@ where
         // stayed quiet after it.
         let ahead = live
             .ahead
-            .filter(|_| capture.complete && segment::quiet_after(rest, live.examined));
+            .filter(|_| keep_live && segment::quiet_after(rest, live.examined));
+        // The timed preview is always a transcription. Only a new batch
+        // result may carry the engine's translation flag on this gesture.
+        let mut translated = false;
         if let Some(text) = ahead {
             texts.push(text);
         } else if texts.is_empty() || rest.iter().any(|&s| s != 0) {
             match self.stt.transcribe(rest) {
-                Ok(text) => texts.push(text),
+                Ok(text) => {
+                    translated = self.stt.translated();
+                    // Some engines identify translated output only at this point.
+                    if !capture.complete && translated {
+                        return self.reject_incomplete_audio();
+                    }
+                    texts.push(text);
+                }
                 Err(err) => {
                     self.ui.error(&engine_failed(&err));
                     self.set_state(PillState::Idle);
@@ -677,25 +861,49 @@ where
         if raw.is_empty() {
             // Sound, but no words in it. Nothing to insert or send.
             if meant {
-                self.ui.error(NO_WORDS);
+                self.ui.error(if self.stt.translation_requested() {
+                    NO_TRANSLATION
+                } else {
+                    NO_WORDS
+                });
             }
             self.set_state(PillState::Idle);
             return;
         }
 
+        // The translation is already written prose. Its wording was chosen
+        // by the model, so "approve" cannot authorize Return, expand a
+        // snippet, or be interpreted as spoken shell syntax.
+        if translated {
+            if capture.start == Start::InDoubt && self.destination == Destination::Paste {
+                // Before the insertion: the pill keeps the last message, and
+                // that must be what went wrong there, if anything does.
+                self.ui.notice(FIRST_WORDS);
+            }
+            self.deliver(&raw, true, None, &capture);
+            return;
+        }
+
         let ctx = self.policy.context();
-        let snippet = snippets::expand(&raw, &ctx.voice_snippets);
-        let metrics = metrics::measure(
-            &raw,
-            samples.len(),
-            capture.complete,
-            snippet.is_some(),
-            self.stt.translated(),
-        );
+        // A dropped chunk or a late start can leave only "send" from a
+        // longer sentence. Keep recoverable dictation, but only an intact
+        // utterance can trigger a snippet.
+        let intact = capture.complete && capture.start != Start::InDoubt;
+        let snippet = if intact {
+            snippets::expand(&raw, &ctx.voice_snippets)
+        } else {
+            None
+        };
+        let metrics = metrics::measure(&raw, samples.len(), intact, snippet.is_some(), translated);
         // A dictation that is only a command word, into a terminal program
         // that takes it, presses its key instead. A snippet the user defined
         // for the same word wins; an idea or an answer is never a command.
-        if snippet.is_none()
+        // Nobody sees a key press before it acts, and not every cut start is
+        // noticed. So a start that had to wait never presses one, even if
+        // nothing seems to be missing: the word is typed instead.
+        if capture.complete
+            && capture.start == Start::Whole
+            && snippet.is_none()
             && self.gesture == Gesture::Dictate
             && self.destination == Destination::Paste
         {
@@ -716,42 +924,76 @@ where
         let text = match snippet {
             Some(literal) => literal.to_string(),
             None => {
-                let dictionaried = dictionary::apply(&raw, &ctx.dictionary);
-                let dictionaried = hints::apply(&dictionaried, &ctx.names);
+                let mut initial = crate::dictionary::Initial::default();
+                let dictionaried =
+                    hints::apply_with_dictionary(&raw, &ctx.names, &ctx.dictionary, &mut initial);
                 // Product and agent names the model has never seen; after
                 // the user's own entries, which win.
-                let dictionaried =
-                    lexicon::apply(&dictionaried, &ctx.dictionary, ctx.terminal.is_some());
-                // Only a dictation is typed into the terminal; an idea sent to
-                // Factory, or an answer to an agent, stays the sentence it was
-                // spoken as.
-                match ctx
+                let dictionaried = lexicon::apply_with_initial(
+                    &dictionaried,
+                    &ctx.dictionary,
+                    ctx.terminal.is_some(),
+                    &mut initial,
+                );
+                // Only a plain dictation can become a terminal command.
+                // Drafts and answers keep their original wording.
+                let mut text = match ctx
                     .terminal
+                    .as_ref()
                     .filter(|_| self.destination == Destination::Paste)
                 {
                     Some(terminal) => {
-                        let (shaped, still_prose) = devtext::apply(&dictionaried, &terminal);
+                        let (shaped, still_prose) = devtext::apply(&dictionaried, terminal);
                         if still_prose {
-                            let polished = self.polisher.polish(&shaped, ctx.enhancement_enabled);
-                            devtext::finish(&polished, &terminal)
+                            let polished = self.polish(&shaped, ctx.enhancement_enabled);
+                            devtext::finish(&polished, terminal)
                         } else {
                             prose = false;
                             shaped
                         }
                     }
-                    None => self.polisher.polish(&dictionaried, ctx.enhancement_enabled),
+                    None => self.polish(&dictionaried, ctx.enhancement_enabled),
+                };
+                if ctx.enhancement_enabled || !prose {
+                    initial.restore(&mut text);
                 }
+                text
             }
         };
 
+        // A History correction is for editable prose only. It must not
+        // change a snippet, a shell command, or anything sent immediately.
+        let text = if prose && self.destination == Destination::Paste {
+            displayed_phrases(&raw, text, &ctx)
+        } else {
+            text
+        };
+
+        if text.trim().is_empty() {
+            if meant {
+                self.ui.error(NO_TEXT);
+            }
+            self.set_state(PillState::Idle);
+            return;
+        }
+
+        self.deliver(&text, prose, metrics, &capture);
+    }
+
+    fn deliver(
+        &mut self,
+        text: &str,
+        prose: bool,
+        metrics: Option<DictationMetrics>,
+        capture: &CapturedAudio,
+    ) {
+        let history_enabled_at_start = capture.history_enabled_at_start;
+        let start = capture.start;
         if let Destination::Answer(question) = self.destination {
             let delivered = self
                 .answerer
-                .answer(question, &text, capture.history_enabled_at_start);
-            match delivered {
-                Ok(confirmation) => self.ui.notice(&confirmation),
-                Err(reason) => self.ui.error(&reason),
-            }
+                .answer(question, text, history_enabled_at_start, start);
+            self.report(delivered, start);
             self.set_state(PillState::Idle);
             return;
         }
@@ -761,22 +1003,32 @@ where
                 self.set_state(PillState::Injecting);
                 if prose {
                     self.injector
-                        .inject_prose(&text, metrics, capture.history_enabled_at_start);
+                        .inject_prose(text, metrics, history_enabled_at_start);
                 } else {
                     self.injector
-                        .inject(&text, metrics, capture.history_enabled_at_start);
+                        .inject(text, metrics, history_enabled_at_start);
                 }
             }
             Gesture::SendToFactory => {
                 self.set_state(PillState::Dispatching);
-                match self.dispatcher.dispatch(&text) {
-                    Ok(confirmation) => self.ui.notice(&confirmation),
-                    Err(reason) => self.ui.error(&reason),
-                }
+                let dispatched = self.dispatcher.dispatch(text, history_enabled_at_start);
+                self.report(dispatched, start);
             }
         }
 
         self.set_state(PillState::Idle);
+    }
+
+    /// Say where the words went, and whether the first may be missing, or
+    /// why they went nowhere.
+    fn report(&mut self, outcome: Result<String, String>, start: Start) {
+        match outcome {
+            Ok(confirmation) if start == Start::InDoubt => {
+                self.ui.notice(&format!("{confirmation}. {FIRST_WORDS}"));
+            }
+            Ok(confirmation) => self.ui.notice(&confirmation),
+            Err(reason) => self.ui.error(&reason),
+        }
     }
 
     fn on_cancel(&mut self) {
@@ -811,6 +1063,24 @@ mod tests {
     use crate::hotkey::Cmd;
 
     #[test]
+    fn a_failed_download_says_what_to_do_and_never_names_an_address() {
+        let offline = anyhow::anyhow!("error sending request for url (https://models.example/a)")
+            .context("GET https://models.example/a");
+        let text = download_failed(&offline);
+        assert!(text.contains("internet connection"), "{text}");
+        assert!(!text.contains("http") && !text.contains("GET"), "{text}");
+
+        let full = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            .context("write /models/encoder.partial");
+        let text = download_failed(&full);
+        assert!(text.contains("disk space"), "{text}");
+        assert!(
+            !text.contains("internet") && !text.contains("/models"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn captured_duration_includes_actual_preroll_and_overflow_is_not_forgotten() {
         let mut ring = crate::ring::RingBuffer::new(24000);
         ring.push_slice(&loud(8000)); // actual 500 ms pre-roll
@@ -831,6 +1101,34 @@ mod tests {
         assert!(CapturedAudio::take(&mut ring, 1, true).complete);
     }
 
+    #[test]
+    fn words_said_while_the_microphone_was_opening_may_be_missing_from_a_recording() {
+        let at_once: Vec<_> = (0..16_000).map(tone).chain((0..8_000).map(hush)).collect();
+        let after_a_moment: Vec<_> = (0..8_000).map(hush).chain((0..16_000).map(tone)).collect();
+        for (said, waited, losses_at_start, start) in [
+            (&at_once, 600, 0, Start::InDoubt),
+            (&after_a_moment, 600, 0, Start::Waited),
+            (&after_a_moment, 101, 0, Start::Waited),
+            // It was already running and also has what came before the press.
+            (&after_a_moment, 100, 0, Start::Whole),
+            (&at_once, 100, 0, Start::Whole),
+            (&at_once, 2, 0, Start::Whole),
+            // A chunk was dropped later on. That is certain, and says
+            // nothing about the start.
+            (&at_once, 600, 1, Start::InDoubt),
+            (&after_a_moment, 600, 1, Start::Waited),
+            (&at_once, 2, 1, Start::Whole),
+        ] {
+            let mut ring = crate::ring::RingBuffer::new(24_000);
+            ring.push_slice(said);
+            let mut capture = CapturedAudio::take(&mut ring, losses_at_start, true);
+            capture.check_start(Duration::from_millis(waited));
+            let case = format!("{waited} ms, {losses_at_start}");
+            assert_eq!(capture.start, start, "{case}");
+            assert_eq!(capture.complete, losses_at_start == 0, "{case}");
+        }
+    }
+
     /// `n` samples well above the silence floor: a capture with sound in it.
     fn loud(n: usize) -> Vec<i16> {
         vec![900; n]
@@ -845,11 +1143,18 @@ mod tests {
         incomplete: bool,
         history_off: bool,
         peekable: bool,
+        release_only: bool,
+        peek_calls: usize,
         open_ms: u64,
         chorded: bool,
+        waited: Duration,
     }
     impl Recorder for FakeRecorder {
+        fn supports_live_parts(&self) -> bool {
+            !self.release_only
+        }
         fn peek(&mut self, from: usize) -> Option<Vec<i16>> {
+            self.peek_calls += 1;
             self.peekable.then(|| self.samples[from..].to_vec())
         }
         fn start(&mut self) -> anyhow::Result<()> {
@@ -859,13 +1164,16 @@ mod tests {
         }
         fn stop_and_take(&mut self) -> CapturedAudio {
             self.stop_calls += 1;
-            CapturedAudio {
+            let mut capture = CapturedAudio {
                 samples: std::mem::take(&mut self.samples),
                 complete: !self.incomplete,
+                start: Start::Whole,
                 history_enabled_at_start: !self.history_off,
                 open_ms: self.open_ms,
                 chorded: self.chorded,
-            }
+            };
+            capture.check_start(self.waited);
+            capture
         }
     }
 
@@ -874,6 +1182,7 @@ mod tests {
         transcribe_calls: usize,
         during_transcribe: Option<Box<dyn FnMut()>>,
         translated: bool,
+        requested: Option<bool>,
         seen_lens: Vec<usize>,
         words: Option<Vec<segment::Word>>,
         words_fail: bool,
@@ -885,6 +1194,7 @@ mod tests {
                 transcribe_calls: 0,
                 during_transcribe: None,
                 translated: false,
+                requested: None,
                 seen_lens: Vec::new(),
                 words: None,
                 words_fail: false,
@@ -896,6 +1206,7 @@ mod tests {
                 transcribe_calls: 0,
                 during_transcribe: None,
                 translated: false,
+                requested: None,
                 seen_lens: Vec::new(),
                 words: None,
                 words_fail: false,
@@ -905,6 +1216,9 @@ mod tests {
     impl Stt for FakeStt {
         fn translated(&self) -> bool {
             self.translated
+        }
+        fn translation_requested(&self) -> bool {
+            self.requested.unwrap_or(self.translated)
         }
         fn transcribe_words(
             &mut self,
@@ -953,11 +1267,17 @@ mod tests {
     #[derive(Default)]
     struct FakeUi {
         states: Vec<PillState>,
+        routes: Vec<Destination>,
         errors: Vec<String>,
         notices: Vec<String>,
+        noticed_while: Option<PillState>,
         previews: Vec<String>,
     }
     impl Ui for FakeUi {
+        fn recording(&mut self, destination: Destination) {
+            self.routes.push(destination);
+            self.set_state(PillState::Recording);
+        }
         fn set_state(&mut self, s: PillState) {
             self.states.push(s);
         }
@@ -966,6 +1286,7 @@ mod tests {
         }
         fn notice(&mut self, msg: &str) {
             self.notices.push(msg.to_string());
+            self.noticed_while = self.states.last().copied();
         }
         fn preview(&mut self, text: &str) {
             self.previews.push(text.to_string());
@@ -978,7 +1299,11 @@ mod tests {
         reply: Result<String, String>,
     }
     impl Dispatcher for FakeDispatcher {
-        fn dispatch(&mut self, text: &str) -> Result<String, String> {
+        fn dispatch(
+            &mut self,
+            text: &str,
+            _history_enabled_at_start: bool,
+        ) -> Result<String, String> {
             self.sent.lock().expect("sent lock").push(text.to_string());
             self.reply.clone()
         }
@@ -1143,6 +1468,115 @@ mod tests {
     }
 
     #[test]
+    fn a_translation_cannot_authorize_a_key_or_expand_a_spoken_shortcut() {
+        for word in ["Approve!", "Send."] {
+            let mut stt = FakeStt::ok(word);
+            stt.translated = true;
+            let mut s = session(loud(16_000), stt, true, vec![]);
+            s.policy.command_target = Some(devtext::Target::Agent);
+            s.policy.snippets = dict("send", "git status\n");
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.injector.pressed.is_empty());
+            assert_eq!(s.injector.injected, [word]);
+            assert_eq!(s.injector.metrics, [None]);
+        }
+    }
+
+    #[test]
+    fn translations_preserve_the_models_prose_even_in_a_shell() {
+        let text = "Save dash one dot two.";
+        let mut stt = FakeStt::ok(text);
+        stt.translated = true;
+        let spy = SpyPolisher::default();
+        let seen = spy.seen.clone();
+        let mut s = session_with(loud(16_000), stt, true, dict("Save", "Replace"), spy);
+        s.policy.terminal = terminal(devtext::Target::Shell);
+        s.recorder.history_off = true;
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, [text]);
+        assert_eq!(s.injector.history, [false]);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn canonical_user_spellings_survive_switching_translation_on_and_off() {
+        let phrase = "don’t edit i\u{302}nca\u{306} 71, not 17.";
+        let mut s = session(
+            loud(16_000),
+            FakeStt::ok(phrase),
+            true,
+            dict("don't edit încă", "keepText"),
+        );
+        for translated in [false, true, false] {
+            s.recorder.samples = loud(16_000);
+            s.stt.translated = translated;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+        }
+        let corrected = "keepText 71, not 17.";
+        assert_eq!(s.injector.injected, [corrected, phrase, corrected]);
+        assert!(s.injector.pressed.is_empty());
+    }
+
+    #[test]
+    fn an_explicit_factory_gesture_keeps_the_translation_as_its_draft() {
+        let mut stt = FakeStt::ok("Send.");
+        stt.translated = true;
+        let (mut s, sent) = factory_session(stt, dict("Send", "changed"), Ok("Ready".into()));
+        s.policy.snippets = dict("send", "shortcut");
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(*sent.lock().unwrap(), ["Send."]);
+        assert!(s.injector.injected.is_empty());
+    }
+
+    #[test]
+    fn a_quiet_release_reusing_a_timed_preview_does_not_inherit_translation() {
+        let mut s = live_session(FakeStt::ok("unused"));
+        s.stt.translated = true; // Previous batch transcription.
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.transcribe_calls, 0);
+        assert_eq!(s.injector.injected, ["First one. Second one."]);
+        assert!(s.injector.metrics[0].is_some());
+    }
+
+    #[test]
+    fn incomplete_translation_never_reaches_the_cursor_or_history() {
+        for requested in [true, false] {
+            let mut stt = FakeStt::ok("Approve!");
+            stt.requested = Some(requested);
+            stt.translated = !requested; // Some engines report translation only on success.
+            let mut s = session(loud(16_000), stt, true, vec![]);
+            s.policy.command_target = Some(devtext::Target::Agent);
+            s.recorder.incomplete = true;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.stt.transcribe_calls, usize::from(!requested));
+            assert!(s.injector.injected.is_empty());
+            assert!(s.injector.history.is_empty());
+            assert!(s.injector.pressed.is_empty());
+            assert_eq!(
+                s.ui.errors,
+                ["Audio cut out. No translation was pasted. Try again."]
+            );
+            assert_eq!(s.state(), PillState::Idle);
+
+            s.recorder.incomplete = false;
+            s.recorder.samples = loud(16_000);
+            s.stt.translated = true;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.injector.injected, ["Approve!"]);
+            assert_eq!(s.injector.history, [true]);
+            assert!(s.injector.pressed.is_empty());
+        }
+    }
+
+    #[test]
     fn incomplete_capture_still_inserts_without_metrics_and_cancel_never_reuses_metrics() {
         let mut s = session(loud(16000), FakeStt::ok("hello"), false, vec![]);
         s.recorder.incomplete = true;
@@ -1155,6 +1589,239 @@ mod tests {
         assert_eq!(s.injector.metrics.len(), 1);
     }
 
+    /// Record something that begins in the middle of a voice, after a start
+    /// that had to wait for its microphone.
+    fn begin_late(s: &mut TestSession, gesture: Gesture) {
+        s.recorder.samples = (0..16_000).map(tone).chain((0..8_000).map(hush)).collect();
+        s.recorder.waited = Duration::from_millis(600);
+        s.handle_for(Cmd::StartRecording, gesture);
+    }
+
+    #[test]
+    fn a_draft_that_may_lack_its_first_words_is_kept_and_says_so() {
+        for translated in [false, true] {
+            let mut stt = FakeStt::ok("Approve the change.");
+            stt.translated = translated;
+            let (mut s, sent) =
+                factory_session(stt, vec![], Ok("Review your task in Keebye".into()));
+            begin_late(&mut s, Gesture::SendToFactory);
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.ui.errors.is_empty(), "{:?}", s.ui.errors);
+            assert_eq!(*sent.lock().unwrap(), ["Approve the change."]);
+            assert_eq!(
+                s.ui.notices,
+                ["Review your task in Keebye. The first words may be missing."]
+            );
+            assert!(s.injector.injected.is_empty());
+
+            // The microphone is running by now.
+            begin_late(&mut s, Gesture::SendToFactory);
+            s.recorder.waited = Duration::ZERO;
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.ui.notices[1..], ["Review your task in Keebye"]);
+        }
+    }
+
+    #[test]
+    fn a_draft_that_was_refused_says_only_why() {
+        let reason = "Factory is off. Nothing was sent.";
+        let (mut s, _) = factory_session(FakeStt::ok("add a test"), vec![], Err(reason.into()));
+        begin_late(&mut s, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.ui.errors, [reason]);
+        assert!(s.ui.notices.is_empty());
+    }
+
+    #[test]
+    fn a_translation_that_may_lack_its_first_words_is_inserted_and_says_so_first() {
+        for requested in [true, false] {
+            let mut stt = FakeStt::ok("Approve!");
+            stt.requested = Some(requested); // Some engines report translation only on success.
+            stt.translated = true;
+            let mut s = session(vec![], stt, true, vec![]);
+            s.policy.command_target = Some(devtext::Target::Agent);
+            begin_late(&mut s, Gesture::Dictate);
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.ui.errors.is_empty(), "{:?}", s.ui.errors);
+            assert_eq!(s.injector.injected, ["Approve!"]);
+            assert_eq!(s.injector.metrics, [None]);
+            assert_eq!(s.injector.history, [true]);
+            assert!(s.injector.pressed.is_empty());
+            assert_eq!(s.ui.notices, ["The first words may be missing."]);
+            // The pill keeps the last message. What goes wrong while
+            // inserting must be the one that stays.
+            assert_eq!(s.ui.noticed_while, Some(PillState::Transcribing));
+        }
+    }
+
+    #[test]
+    fn a_dictation_that_may_lack_its_first_words_is_inserted_without_a_word_about_it() {
+        let mut s = session(vec![], FakeStt::ok("approve the change"), false, vec![]);
+        begin_late(&mut s, Gesture::Dictate);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, ["approve the change"]);
+        assert_eq!(s.injector.metrics, [None]);
+        assert_eq!(s.injector.history, [true]);
+        assert!(s.ui.errors.is_empty());
+        assert!(s.ui.notices.is_empty());
+    }
+
+    #[test]
+    fn a_recording_that_may_lack_its_first_words_presses_no_key_and_expands_no_snippet() {
+        for (target, heard) in [
+            (devtext::Target::Shell, "send"),
+            (devtext::Target::Agent, "approve"),
+            (devtext::Target::Agent, "stop"),
+        ] {
+            for snippets in [vec![], dict(heard, "git status\n")] {
+                let mut s = session(vec![], FakeStt::ok(heard), false, vec![]);
+                s.policy.command_target = Some(target);
+                s.policy.terminal = terminal(target);
+                s.policy.snippets = snippets.clone();
+                begin_late(&mut s, Gesture::Dictate);
+                s.handle(Cmd::StopAndInsert);
+                assert!(s.injector.pressed.is_empty(), "{heard}");
+                assert_eq!(s.injector.injected, [heard]);
+                assert_eq!(s.injector.metrics, [None]);
+
+                let (mut s, sent) = factory_session(FakeStt::ok(heard), vec![], Ok("Ok".into()));
+                s.policy.enhancement_enabled = false;
+                s.policy.snippets = snippets;
+                begin_late(&mut s, Gesture::SendToFactory);
+                s.handle(Cmd::StopAndInsert);
+                assert_eq!(*sent.lock().unwrap(), [heard]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_wait_that_seems_to_have_cost_nothing_changes_no_translation_and_no_task() {
+        let quiet_start = |s: &mut TestSession, gesture| {
+            begin_late(s, gesture);
+            s.recorder.samples = (0..8_000).map(hush).chain((0..16_000).map(tone)).collect();
+        };
+        let mut stt = FakeStt::ok("Approve!");
+        stt.translated = true;
+        let mut s = session(vec![], stt, true, vec![]);
+        quiet_start(&mut s, Gesture::Dictate);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, ["Approve!"]);
+        assert!(s.ui.notices.is_empty());
+
+        let ready = Ok("Review your task in Keebye".into());
+        let (mut s, sent) = factory_session(FakeStt::ok("approve"), vec![], ready);
+        s.policy.snippets = dict("approve", "Ship it.");
+        quiet_start(&mut s, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(*sent.lock().unwrap(), ["Ship it."]);
+        assert_eq!(s.ui.notices, ["Review your task in Keebye"]);
+    }
+
+    #[test]
+    fn a_recording_that_had_to_wait_for_its_microphone_never_presses_a_key() {
+        for (target, heard) in [
+            (devtext::Target::Shell, "send"),
+            (devtext::Target::Agent, "send"),
+            (devtext::Target::Agent, "approve"),
+            (devtext::Target::Agent, "stop"),
+        ] {
+            // Up to 100 ms is no wait. Nothing sounds cut in any of these.
+            for (waited, pressed) in [(600, false), (101, false), (100, true), (0, true)] {
+                let case = format!("{heard}, {waited} ms");
+                let mut s = session(vec![], FakeStt::ok(heard), false, vec![]);
+                s.policy.command_target = Some(target);
+                s.recorder.samples = (0..8_000).map(hush).chain((0..16_000).map(tone)).collect();
+                s.recorder.waited = Duration::from_millis(waited);
+                s.handle(Cmd::StartRecording);
+                s.handle(Cmd::StopAndInsert);
+                assert_eq!(s.injector.pressed.len(), usize::from(pressed), "{case}");
+                // Not lost either: the word is typed, for the user to see.
+                let typed: &[&str] = if pressed { &[] } else { &[heard] };
+                assert_eq!(s.injector.injected, typed, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_recording_that_begins_later_than_its_pre_roll_reaches_is_not_whole() {
+        let ms = Duration::from_millis;
+        for (waited, since_press, whole) in [
+            // A microphone that is running, and the time its pre-roll covers.
+            (0, 5, true),
+            (1, 300, true),
+            (1, 600, true),
+            // Something else held up the start for too long.
+            (1, 650, false),
+            (1, 2_000, false),
+            // The microphone was slow, as before.
+            (400, 410, false),
+            // The press was not seen on this clock.
+            (1, 0, true),
+        ] {
+            let mut capture = CapturedAudio {
+                samples: vec![900; 16_000],
+                complete: true,
+                start: Start::Whole,
+                history_enabled_at_start: true,
+                open_ms: 1_000,
+                chorded: false,
+            };
+            capture.check_start(unheard(ms(waited), ms(since_press)));
+            let case = format!("waited {waited} ms, pressed {since_press} ms ago");
+            assert_eq!(capture.start == Start::Whole, whole, "{case}");
+        }
+    }
+
+    #[test]
+    fn what_was_heard_ahead_is_kept_when_only_the_start_is_in_doubt() {
+        // Nothing was dropped since the recording began, so the sentences
+        // heard ahead are where the finished recording has them.
+        let mut s = live_session(FakeStt::ok("unused"));
+        s.recorder.waited = Duration::from_millis(600);
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, [LOOK]);
+        assert_eq!(s.injector.injected, ["First one. Second one."]);
+        assert_eq!(s.injector.metrics, [None]);
+    }
+
+    #[test]
+    fn a_dropped_chunk_is_treated_the_same_whatever_the_start_was_like() {
+        let no_translation = Some("Audio cut out. No translation was pasted. Try again.");
+        for (gesture, requested, translated, refusal) in [
+            (
+                Gesture::SendToFactory,
+                false,
+                false,
+                Some("Audio cut out. Nothing was sent. Try again."),
+            ),
+            (Gesture::Dictate, true, true, no_translation),
+            // Some engines report translation only on success.
+            (Gesture::Dictate, false, true, no_translation),
+            (Gesture::Dictate, false, false, None),
+        ] {
+            let mut stt = FakeStt::ok("approve");
+            stt.requested = Some(requested);
+            stt.translated = translated;
+            let (mut s, sent) = factory_session(stt, vec![], Ok("Ready".into()));
+            s.policy.enhancement_enabled = false;
+            s.policy.command_target = Some(devtext::Target::Agent);
+            s.policy.snippets = dict("approve", "git push\n");
+            s.recorder.incomplete = true;
+            begin_late(&mut s, gesture);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.ui.errors, Vec::from_iter(refusal));
+            let heard = gesture == Gesture::Dictate && !requested;
+            assert_eq!(s.stt.transcribe_calls, usize::from(heard));
+            let typed: &[&str] = if refusal.is_none() { &["approve"] } else { &[] };
+            assert_eq!(s.injector.injected, typed);
+            assert!(s.injector.pressed.is_empty());
+            assert!(sent.lock().unwrap().is_empty());
+            assert!(s.ui.notices.is_empty());
+        }
+    }
+
     fn tone(n: usize) -> i16 {
         if n % 40 < 20 {
             6_000
@@ -1163,7 +1830,7 @@ mod tests {
         }
     }
     fn hush(n: usize) -> i16 {
-        if n % 2 == 0 {
+        if n.is_multiple_of(2) {
             40
         } else {
             -40
@@ -1253,6 +1920,69 @@ mod tests {
             s.injector.injected,
             vec!["First one. Second one and more.".to_string()]
         );
+    }
+
+    #[test]
+    fn a_sentence_cut_restarts_the_scan_at_the_first_uncommitted_sample() {
+        let mut s = live_session(FakeStt::ok("unused"));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        // CUT is halfway through a 20 ms frame. The next look is shorter
+        // than the first, so no complete frame from that scan is reusable.
+        keep_talking(&mut s);
+        s.recorder.samples.extend((0..12_800).map(hush));
+        s.stt.words = Some(timed(&[("Second one and more.", 0, TOTAL - CUT)]));
+        s.tick();
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, [LOOK, TOTAL + 12_800 - CUT]);
+        assert_eq!(s.injector.injected, ["First one. Second one and more."]);
+    }
+
+    #[test]
+    fn release_in_a_partial_frame_rechecks_even_a_short_speech_ending() {
+        let mut s = live_session(FakeStt::ok("Send it."));
+        s.stt.words = Some(timed(&[("Send.", 0, 112_000)]));
+        s.policy.command_target = Some(devtext::Target::Agent);
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.recorder.samples.extend((0..160).map(tone));
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, [LOOK, LOOK + 160]);
+        assert!(s.injector.pressed.is_empty());
+        assert_eq!(s.injector.injected, ["Send it."]);
+    }
+
+    #[test]
+    fn a_quiet_correction_after_a_pause_cannot_submit_a_stale_approval() {
+        let mut s = live_session(FakeStt::ok("Approve? Nu."));
+        s.policy.command_target = Some(devtext::Target::Agent);
+        s.stt.words = Some(timed(&[("Approve.", 0, 112_000)]));
+        for _ in 0..2 {
+            s.recorder.samples = at_the_look();
+            s.handle(Cmd::StartRecording);
+            s.tick();
+            s.recorder.samples.extend((0..3_200).map(|i| tone(i) / 20));
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.injector.pressed.is_empty());
+        }
+        assert_eq!(s.stt.transcribe_calls, 2);
+        assert_eq!(s.injector.injected, ["Approve? Nu.", "Approve? Nu."]);
+    }
+
+    #[test]
+    fn a_quiet_final_constraint_reaches_the_reviewed_task() {
+        let final_text = "Use 15, not 50.";
+        let (mut s, sent) = factory_session(FakeStt::ok(final_text), vec![], Ok("Ready".into()));
+        s.recorder.peekable = true;
+        s.recorder.samples = at_the_look();
+        s.stt.words = Some(timed(&[("Use 15.", 0, 112_000)]));
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.tick();
+        s.recorder.samples.extend((0..7_360).map(|i| tone(i) / 20));
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, [LOOK, LOOK + 7_360]);
+        assert_eq!(*sent.lock().unwrap(), [final_text]);
+        assert!(s.injector.injected.is_empty());
     }
 
     #[test]
@@ -1356,8 +2086,10 @@ mod tests {
         s.handle(Cmd::StartRecording);
         s.tick();
         s.live.stopped = true;
+        assert!(s.needs_tick(), "a visible preview may need to be redacted");
         s.policy.no_preview = true;
         s.tick();
+        assert!(!s.needs_tick());
         assert_eq!(s.ui.previews.last().map(String::as_str), Some(""));
     }
 
@@ -1409,6 +2141,41 @@ mod tests {
     }
 
     #[test]
+    fn a_stopping_tap_that_cuts_into_a_look_never_pastes_discarded_audio() {
+        // The stopping press can arrive while a look is due. It cuts back
+        // through its own click even though the capture reports no losses.
+        let mut s = live_session(FakeStt::ok("First one."));
+        let keep = crate::tail::Plan::Back { end: None, ms: 160 }.keep(LOOK);
+        s.recorder.samples[keep..].fill(6_000);
+        s.stt.words = Some(timed(&[
+            ("First", 0, 56_000),
+            ("one.", 56_000, keep),
+            ("Extra.", keep, LOOK),
+        ]));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.recorder.samples.truncate(keep);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, vec![LOOK, keep]);
+        assert_eq!(s.injector.injected, ["First one."]);
+        assert_eq!(s.injector.metrics[0].unwrap().capture_samples, keep as u64);
+    }
+
+    #[test]
+    fn a_trimmed_preview_cannot_trigger_a_voice_command() {
+        let mut s = live_session(FakeStt::ok("Review the plan."));
+        s.policy.command_target = Some(devtext::Target::Shell);
+        s.recorder.samples[LOOK - 960..].fill(6_000);
+        s.stt.words = Some(timed(&[("Enter.", LOOK - 900, LOOK)]));
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        s.recorder.samples.truncate(LOOK - 960);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.pressed.is_empty());
+        assert_eq!(s.injector.injected, ["Review the plan."]);
+    }
+
+    #[test]
     fn cancel_discards_what_was_heard_and_tick_is_inert_outside_a_recording() {
         let mut s = live_session(FakeStt::ok("hello"));
         s.tick();
@@ -1426,11 +2193,41 @@ mod tests {
     }
 
     #[test]
+    fn release_only_recordings_skip_all_audio_peeks_without_disabling_the_next_preview() {
+        let mut s = live_session(FakeStt::ok("hello"));
+        s.recorder.release_only = true;
+        assert!(!s.needs_tick());
+        s.handle(Cmd::StartRecording);
+        assert!(!s.needs_tick());
+        // Even a host that unconditionally ticks cannot spend time copying
+        // samples or running a recognizer that cannot emit word timestamps.
+        for _ in 0..1200 {
+            s.tick();
+        }
+        assert_eq!(s.recorder.peek_calls, 0);
+        assert!(s.stt.seen_lens.is_empty());
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, vec![LOOK]);
+        assert_eq!(s.stt.transcribe_calls, 1);
+        assert_eq!(s.injector.injected, vec!["hello"]);
+        s.recorder.release_only = false;
+        s.recorder.samples = at_the_look();
+        s.handle(Cmd::StartRecording);
+        assert!(s.needs_tick());
+        s.tick();
+        assert_eq!(s.recorder.peek_calls, 1);
+        assert_eq!(s.stt.seen_lens, vec![LOOK, LOOK]);
+        s.handle(Cmd::Cancel);
+    }
+
+    #[test]
     fn a_recorder_that_cannot_look_ahead_keeps_the_single_pass() {
         let mut s = live_session(FakeStt::ok("hello"));
         s.recorder.peekable = false;
         s.handle(Cmd::StartRecording);
+        assert!(s.needs_tick());
         s.tick();
+        assert!(!s.needs_tick());
         s.handle(Cmd::StopAndInsert);
         assert_eq!(s.stt.seen_lens, vec![LOOK]);
         assert_eq!(s.stt.transcribe_calls, 1);
@@ -1461,6 +2258,50 @@ mod tests {
         assert!(s.stt.seen_lens.is_empty());
         s.handle(Cmd::StopAndInsert);
         assert_eq!(s.stt.transcribe_calls, 1);
+    }
+
+    #[test]
+    fn uninterrupted_speech_stops_copying_and_scanning_at_the_look_limit() {
+        let mut s = live_session(FakeStt::ok("Full transcript."));
+        s.recorder.samples = (0..segment::MAX_PART).map(tone).collect();
+        s.handle(Cmd::StartRecording);
+        s.tick();
+        assert!(!s.live.stopped);
+        s.recorder.samples.extend((0..4_000).map(tone));
+        s.tick();
+        assert!(s.live.stopped);
+        assert_eq!(s.live.pending.capacity(), 0);
+        keep_talking(&mut s);
+        s.tick();
+        let total = s.recorder.samples.len();
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.stt.seen_lens, [total]);
+        assert_eq!(s.injector.injected, ["Full transcript."]);
+    }
+
+    #[test]
+    fn a_long_hold_after_a_look_still_checks_for_new_speech_on_release() {
+        for resumed in [false, true] {
+            let mut s = live_session(FakeStt::ok("Second one and more."));
+            s.handle(Cmd::StartRecording);
+            s.tick();
+            s.recorder
+                .samples
+                .resize(CUT + segment::MAX_PART + 4_000, 40);
+            s.tick();
+            assert!(s.live.stopped);
+            if resumed {
+                keep_talking(&mut s);
+            }
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.stt.transcribe_calls, usize::from(resumed));
+            let expected = if resumed {
+                "First one. Second one and more."
+            } else {
+                "First one. Second one."
+            };
+            assert_eq!(s.injector.injected, [expected]);
+        }
     }
 
     fn terminal(target: devtext::Target) -> Option<devtext::Context> {
@@ -1522,6 +2363,43 @@ mod tests {
         s.handle(Cmd::StopAndInsert);
         assert!(s.injector.pressed.is_empty());
         assert_eq!(s.injector.injected, vec!["Send it to bob.".to_string()]);
+    }
+
+    #[test]
+    fn an_incomplete_capture_never_presses_a_terminal_key() {
+        for (target, heard) in [
+            (devtext::Target::Shell, "send"),
+            (devtext::Target::Agent, "approve"),
+            (devtext::Target::Agent, "stop"),
+        ] {
+            let mut s = session(loud(16_000), FakeStt::ok(heard), false, vec![]);
+            s.policy.command_target = Some(target);
+            s.policy.terminal = terminal(target);
+            s.recorder.incomplete = true;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.injector.pressed.is_empty(), "{heard}");
+            assert_eq!(s.injector.injected, [heard]);
+            assert_eq!(s.injector.metrics, [None]);
+        }
+    }
+
+    #[test]
+    fn a_voice_snippet_needs_an_intact_recording_even_if_it_overrides_send() {
+        for complete in [false, true] {
+            let mut s = session(loud(16_000), FakeStt::ok("send"), false, vec![]);
+            s.policy.command_target = Some(devtext::Target::Shell);
+            s.policy.terminal = terminal(devtext::Target::Shell);
+            s.policy.snippets = dict("send", "git status\n");
+            s.recorder.incomplete = !complete;
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.injector.pressed.is_empty());
+            assert_eq!(
+                s.injector.injected,
+                [if complete { "git status\n" } else { "send" }]
+            );
+        }
     }
 
     #[test]
@@ -1598,6 +2476,45 @@ mod tests {
         assert_eq!(
             *seen.lock().expect("spy lock"),
             vec![("open the geek-bye repo".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn history_spellings_survive_project_hints_without_chaining() {
+        let raw = "Open shortcut and geek bye, then see `geek bye`.";
+        let mut s = session(
+            loud(3),
+            FakeStt::ok(raw),
+            false,
+            vec![
+                ("shortcut".into(), "geekbye".into()),
+                ("GeekBye".into(), "MyRepo".into()),
+                ("MyRepo".into(), "wrong".into()),
+            ],
+        );
+        s.policy.names = vec![hints::Hint::project("GeekBye")];
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(
+            s.injector.injected,
+            ["Open geekbye and MyRepo, then see `geek bye`."]
+        );
+    }
+
+    #[test]
+    fn project_hints_respect_a_personal_phrase_and_its_spacing() {
+        let mut s = session(
+            loud(3),
+            FakeStt::ok("Open the shortcut repo, then geek bye."),
+            true,
+            dict("shortcut", "geek bye"),
+        );
+        s.policy.names = vec![hints::Hint::project("geek-bye")];
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(
+            s.injector.injected,
+            ["Open the geek bye repo, then geek-bye."]
         );
     }
 
@@ -1704,6 +2621,190 @@ mod tests {
         assert_eq!(s.recorder.start_calls, 1);
         assert_eq!(s.state(), PillState::Recording);
         assert_eq!(s.ui.states, vec![PillState::Recording]);
+        assert_eq!(s.ui.routes, [Destination::Paste]);
+    }
+
+    #[test]
+    fn recording_reports_the_selected_recipient_even_with_a_pending_question() {
+        struct Waiting;
+        impl Answerer for Waiting {
+            fn pending(&mut self) -> Option<ask::Pending> {
+                Some(ask::Pending {
+                    id: QuestionId(7),
+                    since_ms: 0,
+                })
+            }
+            fn now_ms(&mut self) -> u64 {
+                60_000
+            }
+            fn answer(
+                &mut self,
+                _: QuestionId,
+                _: &str,
+                _: bool,
+                _: Start,
+            ) -> Result<String, String> {
+                unreachable!()
+            }
+        }
+        for (gesture, expected) in [
+            (Gesture::SendToFactory, Destination::Factory),
+            (Gesture::Dictate, Destination::Answer(QuestionId(7))),
+        ] {
+            let mut s = session(loud(3), FakeStt::ok(""), false, vec![]).with_answerer(Waiting);
+            s.handle_for(Cmd::StartRecording, gesture);
+            assert_eq!(s.ui.routes, [expected]);
+            s.handle(Cmd::Cancel);
+            assert_eq!(s.ui.states, [PillState::Recording, PillState::Idle]);
+        }
+    }
+
+    #[test]
+    fn a_phrase_preview_from_history_replays_across_cleaned_words() {
+        for (speech, heard, written) in [
+            ("Deploy to CubaNeets today.", "Kubernetes today", "K8s now"),
+            ("repeat um this", "repeat this", "Repeat the test"),
+        ] {
+            let run = |entries| {
+                let mut s = session(loud(3), FakeStt::ok(speech), true, entries);
+                s.handle(Cmd::StartRecording);
+                s.handle(Cmd::StopAndInsert);
+                assert_eq!(s.stt.transcribe_calls, 1);
+                s.injector.injected.remove(0)
+            };
+            let displayed = run(vec![]);
+            let preview = crate::dictionary::preview(&displayed, heard.into(), written.into())
+                .unwrap()
+                .join(written);
+            let entries = dict(heard, written);
+            crate::dictionary::validate_update(&[], &entries).unwrap();
+            assert_eq!(run(entries), preview);
+        }
+    }
+
+    #[test]
+    fn displayed_phrase_matching_never_chains_an_earlier_replacement() {
+        for (speech, original, spelled, next, expected) in [
+            (
+                "Call Even today.",
+                "even",
+                "Evin",
+                "Evin today",
+                "Call Evin today.",
+            ),
+            (
+                "Deploy to CubaNeets today.",
+                "Kubernetes",
+                "K8s",
+                "K8s today",
+                "Deploy to K8s today.",
+            ),
+            (
+                "repeat um this",
+                "repeat this",
+                "Repeat the test",
+                "repeat the test",
+                "Repeat the test.",
+            ),
+        ] {
+            let mut entries = dict(original, spelled);
+            entries.extend(dict(next, "Wrong"));
+            let mut s = session(loud(3), FakeStt::ok(speech), true, entries);
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.injector.injected, [expected]);
+        }
+    }
+
+    #[test]
+    fn an_applied_leading_alias_keeps_the_spelling_shown_in_history() {
+        for (speech, heard, written) in [
+            ("Jay queue can filter 25 rows, not 52.", "Jay queue", "jq"),
+            (
+                "Um, package runner is still slow.",
+                "package runner",
+                "pnpm",
+            ),
+            (
+                "Start tool, then start tool again.",
+                "start tool",
+                "cargo-audit",
+            ),
+            ("Our compiler nu trebuie schimbat.", "our compiler", "rustc"),
+            (
+                "Formatter flag must stay off.",
+                "formatter flag",
+                "--no-format",
+            ),
+            ("CubaNeets cluster settings.", "Kubernetes", "kube"),
+            ("Kibi is offline.", "Keebye", "kb"),
+            ("Start tool, not start tool.", "start tool", "șir"),
+        ] {
+            for target in [None, terminal(devtext::Target::Agent)] {
+                let run = |entries| {
+                    let mut s = session(loud(3), FakeStt::ok(speech), true, entries);
+                    s.policy.terminal = target.clone();
+                    s.handle(Cmd::StartRecording);
+                    s.handle(Cmd::StopAndInsert);
+                    s.injector.injected.remove(0)
+                };
+                let expected =
+                    crate::dictionary::preview(&run(vec![]), heard.into(), written.into())
+                        .unwrap()
+                        .join(written);
+                assert_eq!(run(dict(heard, written)), expected, "{speech}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_leading_project_alias_wins_over_a_later_personal_match() {
+        let mut s = session(
+            loud(3),
+            FakeStt::ok("Geek bye needs package runner, not version 7."),
+            true,
+            vec![
+                ("GeekBye".into(), "myrepo".into()),
+                ("package runner".into(), "pnpm".into()),
+                ("myrepo".into(), "wrong".into()),
+            ],
+        );
+        s.policy.names = vec![hints::Hint::project("GeekBye")];
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, ["myrepo needs pnpm, not version 7."]);
+    }
+
+    #[test]
+    fn alias_casing_belongs_to_the_actual_match_only() {
+        for (raw, expected) in [
+            ("go to the park", "Go to the park."),
+            ("go to the park with team alias", "Go to the park with go."),
+            ("team alias must run twice", "go must run twice."),
+            ("a teammate said team alias", "A teammate said go."),
+            ("go, never change 15 to 50", "Go, never change 15 to 50."),
+            ("nu modifica numerele", "Nu modifica numerele."),
+        ] {
+            let mut s = session(loud(3), FakeStt::ok(raw), true, dict("team alias", "go"));
+            s.handle(Cmd::StartRecording);
+            s.handle(Cmd::StopAndInsert);
+            assert_eq!(s.injector.injected, [expected]);
+        }
+    }
+
+    #[test]
+    fn mixed_case_shell_executable_aliases_survive_command_normalization() {
+        let mut s = session(
+            loud(3),
+            FakeStt::ok("Trade tool --no-cache -P 52."),
+            true,
+            dict("trade tool", "tradeCLI"),
+        );
+        s.policy.terminal = terminal(devtext::Target::Shell);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, ["tradeCLI --no-cache -P 52"]);
+        assert!(s.injector.pressed.is_empty());
     }
 
     #[test]
@@ -1757,7 +2858,7 @@ mod tests {
         s.handle(Cmd::StopAndInsert);
         assert_eq!(
             s.injector.injected,
-            vec!["review the fixes that Claude Code did on AI Factory".to_string()]
+            vec!["review the fixes that Claude Code did on A factory".to_string()]
         );
     }
 
@@ -1768,6 +2869,18 @@ mod tests {
         s.handle(Cmd::StartRecording);
         s.handle(Cmd::StopAndInsert);
         assert_eq!(s.injector.injected, vec!["my cat Kibi".to_string()]);
+    }
+
+    #[test]
+    fn a_personal_factory_name_only_changes_the_phrase_the_user_chose() {
+        let stt = FakeStt::ok("Ask the agent to add a factory method in shop floor.");
+        let mut s = session(loud(3), stt, false, dict("shop floor", "Air Factory"));
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(
+            s.injector.injected,
+            vec!["Ask the agent to add a factory method in Air Factory."]
+        );
     }
 
     #[test]
@@ -1877,6 +2990,31 @@ mod tests {
         assert!(a.admit(Cmd::StartRecording));
         assert!(s.handle_admitted(Cmd::StartRecording, &a));
         assert_eq!(s.state(), PillState::Recording);
+    }
+
+    #[test]
+    fn cancel_before_next_start_is_deferred_after_both_failed_and_completed_cycles() {
+        for fail_start in [false, true] {
+            let a = crate::admission::Admission::default();
+            a.release();
+            let mut s = session(loud(1), FakeStt::ok("hello"), false, vec![]);
+            s.recorder.fail_start = fail_start;
+            assert!(a.admit(Cmd::StartRecording));
+            assert!(s.handle_admitted(Cmd::StartRecording, &a));
+            if !fail_start {
+                assert!(a.admit(Cmd::StopAndInsert));
+                assert!(s.handle_admitted(Cmd::StopAndInsert, &a));
+            }
+            s.recorder.fail_start = false;
+            assert!(a.admit(Cmd::StartRecording));
+            assert!(a.admit(Cmd::Cancel));
+            assert!(s.handle_admitted(Cmd::Cancel, &a));
+            assert!(a.reserve_update().is_none());
+            assert!(s.handle_admitted(Cmd::StartRecording, &a));
+            assert_eq!(s.recorder.start_calls, 1);
+            assert_eq!(s.stt.transcribe_calls, usize::from(!fail_start));
+            assert!(a.cycle_idle());
+        }
     }
 
     #[test]
@@ -1994,6 +3132,70 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_polisher_result_falls_back_to_the_users_words() {
+        struct Blank;
+        impl Polisher for Blank {
+            fn polish(&mut self, _: &str, _: bool) -> String {
+                " \t\n".into()
+            }
+        }
+        let mut s = session_with(
+            loud(16_000),
+            FakeStt::ok("review the project file"),
+            true,
+            dict("project file", "appstate.rs"),
+            Blank,
+        );
+        s.policy.terminal = terminal(devtext::Target::Agent);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert_eq!(s.injector.injected, ["Review the @src/app_state.rs"]);
+        assert!(s.ui.errors.is_empty());
+    }
+
+    #[test]
+    fn only_fillers_do_not_paste_press_keys_or_answer_an_agent() {
+        for destination in [Destination::Paste, Destination::Answer(QuestionId(1))] {
+            let mut s = session(three_seconds(900), FakeStt::ok("um"), true, vec![]);
+            s.policy.command_target = Some(devtext::Target::Agent);
+            s.handle(Cmd::StartRecording);
+            s.destination = destination;
+            s.handle(Cmd::StopAndInsert);
+            assert!(s.injector.injected.is_empty());
+            assert!(s.injector.pressed.is_empty());
+            assert_eq!(s.ui.errors, [NO_TEXT]);
+            assert_eq!(s.state(), PillState::Idle);
+        }
+    }
+
+    #[test]
+    fn only_fillers_do_not_dispatch_an_empty_idea() {
+        let (mut s, sent) = factory_session(FakeStt::ok("um"), vec![], Ok("Sent".into()));
+        s.recorder.samples = three_seconds(900);
+        s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
+        s.handle(Cmd::StopAndInsert);
+        assert!(sent.lock().unwrap().is_empty());
+        assert!(s.ui.notices.is_empty());
+        assert!(!s.ui.states.contains(&PillState::Dispatching));
+        assert_eq!(s.state(), PillState::Idle);
+    }
+
+    #[test]
+    fn a_blank_replacement_does_not_paste_whitespace_into_a_shell() {
+        let mut s = session(
+            three_seconds(900),
+            FakeStt::ok("omit"),
+            false,
+            dict("omit", "  "),
+        );
+        s.policy.terminal = terminal(devtext::Target::Shell);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(s.ui.errors, [NO_TEXT]);
+    }
+
+    #[test]
     fn disabled_enhancement_leaves_dictionary_text_unchanged() {
         // With enhancement off, RuleBasedPolisher must return the dictionary
         // output verbatim (no cleanup capitalization/punctuation).
@@ -2015,14 +3217,14 @@ mod tests {
         let (mut s, sent) = factory_session(
             FakeStt::ok("hello world"),
             dict("world", "World"),
-            Ok("Sent to Factory ✓".to_string()),
+            Ok("Review your draft in Keebye".to_string()),
         );
         s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
         s.handle_for(Cmd::StopAndInsert, Gesture::Dictate);
 
         assert_eq!(*sent.lock().unwrap(), vec!["Hello World.".to_string()]);
         assert!(s.injector.injected.is_empty(), "nothing is pasted");
-        assert_eq!(s.ui.notices, vec!["Sent to Factory ✓".to_string()]);
+        assert_eq!(s.ui.notices, vec!["Review your draft in Keebye"]);
         assert!(s.ui.errors.is_empty());
         assert_eq!(
             s.ui.states,
@@ -2040,7 +3242,7 @@ mod tests {
         let (mut s, sent) = factory_session(
             FakeStt::ok("an idea"),
             vec![],
-            Err("Factory isn't running. Start it with: factory start".to_string()),
+            Err("Factory is off or its destination changed.".to_string()),
         );
         s.handle_for(Cmd::StartRecording, Gesture::SendToFactory);
         s.handle(Cmd::StopAndInsert);
@@ -2049,7 +3251,7 @@ mod tests {
         assert!(s.injector.injected.is_empty());
         assert_eq!(
             s.ui.errors,
-            vec!["Factory isn't running. Start it with: factory start".to_string()]
+            vec!["Factory is off or its destination changed."]
         );
         assert!(s.ui.notices.is_empty());
         assert_eq!(s.state(), PillState::Idle);
@@ -2171,6 +3373,20 @@ mod tests {
     }
 
     #[test]
+    fn blank_translation_suggests_checking_the_source_and_never_inserts() {
+        let mut stt = FakeStt::ok("   ");
+        stt.translated = true;
+        let mut s = session(three_seconds(900), stt, true, vec![]);
+        s.handle(Cmd::StartRecording);
+        s.handle(Cmd::StopAndInsert);
+        assert!(s.injector.injected.is_empty());
+        assert_eq!(s.ui.errors.len(), 1);
+        assert!(s.ui.errors[0].contains("English translation"));
+        assert!(s.ui.errors[0].contains("source language"));
+        assert_eq!(s.ui.states.last(), Some(&PillState::Idle));
+    }
+
+    #[test]
     fn sound_without_words_says_nothing_was_recognised() {
         for heard in ["", "   "] {
             let mut s = session(three_seconds(900), FakeStt::ok(heard), true, vec![]);
@@ -2231,6 +3447,7 @@ mod tests {
         CapturedAudio {
             samples: vec![900; samples],
             complete: true,
+            start: Start::Whole,
             history_enabled_at_start: true,
             open_ms,
             chorded,
@@ -2263,8 +3480,26 @@ mod tests {
             0,
             false
         )));
-        // The clock is not consulted while there is audio to go by.
+        // The clock alone cannot turn a tiny fragment into a full recording.
         assert!(!meant(&capture(100, 60_000, false)));
+    }
+
+    #[test]
+    fn deliberate_holds_after_a_cold_start_or_cancel_still_explain_empty_results() {
+        for gap_ms in [0, 100, 500] {
+            for (sample, message) in [(0, NO_SOUND), (900, NO_WORDS)] {
+                let samples = vec![sample; (gap_ms + 1_500) * 16];
+                let mut s = session(samples, FakeStt::ok(""), true, vec![]);
+                s.recorder.open_ms = 1_500;
+                s.handle(Cmd::StartRecording);
+                s.handle(Cmd::StopAndInsert);
+                assert_eq!(s.ui.errors, [message], "gap {gap_ms}");
+                assert!(s.injector.injected.is_empty());
+            }
+        }
+        assert!(!meant(&capture(ACCIDENT_SAMPLES, ACCIDENT_MS - 1, false)));
+        assert!(meant(&capture(ACCIDENT_SAMPLES, ACCIDENT_MS, false)));
+        assert!(!meant(&capture(ACCIDENT_SAMPLES, ACCIDENT_MS, true)));
     }
 
     #[test]

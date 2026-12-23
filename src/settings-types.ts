@@ -20,7 +20,7 @@ export interface CustomHotkey {
 }
 
 /** Must match `ACCEPTED_FACTORY_MODIFIERS` in src-tauri/src/settings.rs. */
-export type FactoryModifier = "Option" | "Control" | "Shift";
+export type FactoryModifier = "Option" | "Control" | "Shift" | "RightOption" | "RightShift";
 
 export interface Settings {
   hotkey: Hotkey;
@@ -38,10 +38,12 @@ export interface Settings {
   /** RMS gain normalization before STT (boosts quiet/whispered speech). */
   auto_gain: boolean;
   /** STT engine: `"native"` (Apple Speech — free, on-device, no download;
-   * single system-locale language only), `"parakeet_int8"` (default, ~640 MB),
-   * `"parakeet_fp32"` (~2.4 GB), or `"canary"` (~1 GB, multilingual with an
-   * explicit language pin + optional translate-to-English). A missing
-   * model requires the explicit Download button; `native` never downloads. */
+   * single system-locale language only), `"parakeet_int8"` (default, ~671 MB),
+   * `"parakeet_int8_202612"` (optional December 2026 build, ~660 MB),
+   * `"parakeet_fp32"` (~2.55 GB), `"cloud"`, `"canary"` (~1 GB) or
+   * `"canary_202612"` (optional December 2026 build, ~1.05 GB). Both Canary
+   * builds use one spoken language with optional translation to English.
+   * A missing model requires the Download button. `native` never downloads. */
   stt_engine: string;
   /** Final polish stage: `"rule_based"` (default) or `"local_llm"` (on-device
    * Qwen3-1.7B via llama.cpp; opt-in, explicit ~1.28 GB model download). */
@@ -51,6 +53,8 @@ export interface Settings {
   stt_language: string;
   /** Translate speech to English before insertion — Canary only. */
   translate_to_english: boolean;
+  /** Native menu history. Changed only by an explicit spoken language switch. */
+  previous_canary_language?: { source: string; translate: boolean };
   /** Save each dictation's text to the local history DB (text only, 30-day
    * retention). Off = store nothing. */
   history_enabled: boolean;
@@ -64,9 +68,6 @@ export interface Settings {
   /** Shape dictation for the focused terminal: commands and real paths at a
    * shell prompt, `@path` mentions inside a coding agent. Default on. */
   terminal_mode: boolean;
-  /** Voice tasks: the Factory gesture composes a task for confirmation
-   * instead of dropping an idea. Default off. */
-  factory_tasks: boolean;
   /** The most a voice task may do without a second confirmation. */
   task_autonomy_cap: Autonomy;
   /** One-click tasks on the dashboard's Start tab. */
@@ -77,17 +78,15 @@ export interface Settings {
   dictation_mode: "hold" | "tap";
   /** Show the words heard so far in the pill while recording. */
   live_preview: boolean;
-  /** Correct names against the project, git branch and Factory projects. */
+  /** Correct names against the project and git branch. */
   recognition_hints: boolean;
-  /** Send to AI Factory: holding `factory_modifier` with the hotkey sends the
-   * transcript to AI Factory instead of pasting. Default off. */
+  /** Enables the optional draft shortcut and reviewed local coding tasks. */
   factory_target: boolean;
+  /** Desktop destinations receive a draft only. Older profiles open review. */
+  factory_destination?: "tasks" | "chatgpt" | "claude";
   /** Modifier that selects Send to Factory. Default `"Option"`. */
   factory_modifier: FactoryModifier;
-  /** Save transcripts of Factory's phone recordings to history (history must
-   * also be on). Default off. */
-  factory_transcribe_history: boolean;
-  /** Which local agent AI Factory runs tasks on: `"auto"` (default: the one
+  /** Which local agent Keebye runs tasks on: `"auto"` (default: the one
    * named in the speech, else Claude Code, else Codex), `"claude"` or
    * `"codex"`. Optional: older settings files predate it. */
   task_agent?: TaskAgent;
@@ -97,6 +96,11 @@ export interface Settings {
   /** Say out loud when a task finishes or fails, and "Task in X needs you"
    * when it waits (never the question), with the system voice. Default on. Optional: older settings files predate it. */
   task_voice_alerts?: boolean;
+  /** Preselect a single follow-up review in new coding drafts, off by default. */
+  task_review_by_default?: boolean;
+  /** Preselect waiting for the reset at the usage limit in new coding drafts,
+   * off by default. The card's switch saves its last choice here. */
+  task_keep_going?: boolean;
   /** A dictation of only "send" presses Return (at a shell prompt it runs the
    * typed command); in Claude Code or Codex "approve", "deny" or "stop" press
    * the matching key. Default off.

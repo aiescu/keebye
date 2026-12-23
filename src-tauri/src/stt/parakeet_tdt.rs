@@ -1,8 +1,9 @@
 //! Parakeet-TDT v3 on ONNX Runtime with duration-following greedy decoding.
 //!
-//! The three ONNX graphs are the ones transcribe-rs loads (same files, same
-//! session builder, so the `accel` CoreML choice still applies). Only the
-//! decoding loop differs: see [`super::tdt`] for why.
+//! The three ONNX graphs are the ones transcribe-rs loads. The default CPU
+//! path on Apple silicon and Windows schedules them separately. Other builds, including
+//! `accel`, retain the transcribe-rs session builder. See [`super::tdt`] for
+//! the decoding rules.
 //!
 //! The loop can also be kept to the Latin tokens of the vocabulary
 //! ([`TdtParakeet::set_latin_only`]), for a speaker whose languages are all
@@ -12,9 +13,9 @@
 use std::path::Path;
 
 use anyhow::{anyhow, Context};
-use ndarray::{Array1, Array2, Array3, ArrayD, Axis, IxDyn};
+use ndarray::{Array2, Array3, Axis, Ix3};
 use ort::session::Session;
-use ort::value::TensorRef;
+use ort::value::{Tensor, TensorRef, TensorValueType};
 use transcribe_rs::onnx::session::{create_session, resolve_model_path};
 use transcribe_rs::onnx::Quantization;
 
@@ -23,6 +24,65 @@ use super::tdt::{self, Token};
 /// Silence put in front of the audio, as transcribe-rs does for Parakeet:
 /// the mel front end attenuates the first frames.
 pub const LEAD_PAD_MS: usize = 250;
+
+#[derive(Clone, Copy)]
+enum Graph {
+    Mel,
+    Encoder,
+    Decoder,
+}
+
+impl Graph {
+    fn threads(self, available: usize) -> usize {
+        match self {
+            Self::Mel | Self::Decoder => 1,
+            Self::Encoder => super::encoder_threads(available),
+        }
+    }
+
+    fn load(self, path: &Path, int8: bool) -> ort::Result<Session> {
+        let shared = super::shared_cpu_pool();
+        if !int8
+            || !cfg!(all(
+                any(
+                    all(target_os = "macos", target_arch = "aarch64"),
+                    all(target_os = "windows", target_arch = "x86_64")
+                ),
+                not(feature = "accel")
+            ))
+        {
+            return create_session(path);
+        }
+
+        // Avoid three independent pools for parallel graph execution. Only the
+        // encoder has large enough operations to spread across many cores.
+        // Bound its worker count as well. A wider pool with dynamic work
+        // blocks increased tail latency on mixed performance/efficiency cores.
+        self.load_cpu(path, shared, cfg!(target_arch = "x86_64"))
+    }
+
+    fn load_cpu(self, path: &Path, shared: bool, precise_int8: bool) -> ort::Result<Session> {
+        let available = std::thread::available_parallelism().map_or(1, usize::from);
+        let mut builder = Session::builder()?;
+        // U8 × S8 matrix products can saturate on x64 without VNNI and
+        // collapse a voiced clip to blanks. ORT's transformer checks the
+        // CPU dispatch and uses U8 × U8 only on affected hardware.
+        if precise_int8 && !matches!(self, Self::Mel) {
+            builder = builder.with_config_entry("session.x64quantprecision", "1")?;
+        }
+        // A global pool overrides per-session intra-op limits. Keep these
+        // small, frequently invoked graphs single-threaded.
+        if shared && matches!(self, Self::Mel | Self::Decoder) {
+            builder = builder.with_independent_thread_pool()?;
+        }
+        builder
+            .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)?
+            .with_parallel_execution(false)?
+            .with_intra_threads(self.threads(available))?
+            .with_execution_providers([ort::ep::CPU::default().build()])?
+            .commit_from_file(path)
+    }
+}
 
 pub struct TdtParakeet {
     preprocessor: Session,
@@ -36,7 +96,9 @@ pub struct TdtParakeet {
     latin_only: bool,
 }
 
-type State = (Array3<f32>, Array3<f32>);
+// Keep the recurrent state in ORT between steps. A blank keeps the previous
+// state, so we must not overwrite it before deciding which token won.
+type State = (Tensor<f32>, Tensor<f32>);
 
 impl TdtParakeet {
     /// Load from `dir`; `int8` picks the `.int8.onnx` encoder and decoder.
@@ -46,8 +108,10 @@ impl TdtParakeet {
         } else {
             Quantization::FP32
         };
-        let session = |path: std::path::PathBuf| {
-            create_session(&path).with_context(|| format!("loading {}", path.display()))
+        let session = |graph: Graph, path: std::path::PathBuf| {
+            graph
+                .load(&path, int8)
+                .with_context(|| format!("loading {}", path.display()))
         };
         let mut vocab: Vec<String> = Vec::new();
         let mut blank = None;
@@ -71,9 +135,12 @@ impl TdtParakeet {
         Ok(Self {
             latin: tdt::latin_mask(&vocab, blank),
             latin_only: false,
-            preprocessor: session(dir.join("nemo128.onnx"))?,
-            encoder: session(resolve_model_path(dir, "encoder-model", &q))?,
-            decoder_joint: session(resolve_model_path(dir, "decoder_joint-model", &q))?,
+            preprocessor: session(Graph::Mel, dir.join("nemo128.onnx"))?,
+            encoder: session(Graph::Encoder, resolve_model_path(dir, "encoder-model", &q))?,
+            decoder_joint: session(
+                Graph::Decoder,
+                resolve_model_path(dir, "decoder_joint-model", &q),
+            )?,
             blank,
             vocab,
         })
@@ -92,7 +159,8 @@ impl TdtParakeet {
     /// Decode 16 kHz mono samples in [-1, 1]. [`LEAD_PAD_MS`] of silence is
     /// prepended here; token frames count from the start of the padded audio.
     pub fn decode(&mut self, samples: &[f32]) -> anyhow::Result<Vec<Token>> {
-        let mut padded = vec![0f32; LEAD_PAD_MS * 16];
+        let mut padded = Vec::with_capacity(LEAD_PAD_MS * 16 + samples.len());
+        padded.resize(LEAD_PAD_MS * 16, 0.0);
         padded.extend_from_slice(samples);
         let (encodings, frames) = self.encode(&padded)?;
         self.greedy(&encodings, frames)
@@ -118,32 +186,21 @@ impl TdtParakeet {
     }
 
     /// Mel features then encoder: `[frames, dim]` and the valid frame count.
-    fn encode(&mut self, samples: &[f32]) -> anyhow::Result<(ArrayD<f32>, usize)> {
-        let waveforms = Array2::from_shape_vec((1, samples.len()), samples.to_vec())?;
-        let lens = Array1::from_vec(vec![samples.len() as i64]);
-        let out = self.preprocessor.run(ort::inputs![
-            "waveforms" => TensorRef::from_array_view(waveforms.view())?,
-            "waveforms_lens" => TensorRef::from_array_view(lens.view())?,
+    fn encode(&mut self, samples: &[f32]) -> anyhow::Result<(Array2<f32>, usize)> {
+        let mel = self.preprocessor.run(ort::inputs![
+            "waveforms" => TensorRef::from_array_view(([1, samples.len()], samples))?,
+            "waveforms_lens" => TensorRef::from_array_view(([1], &[samples.len() as i64][..]))?,
         ])?;
-        let features = out
-            .get("features")
-            .context("missing features")?
-            .try_extract_array::<f32>()?
-            .to_owned();
-        let features_lens = out
-            .get("features_lens")
-            .context("missing features_lens")?
-            .try_extract_array::<i64>()?
-            .to_owned();
-        drop(out);
+        // The encoder consumes exactly the tensors the mel graph produced.
         let out = self.encoder.run(ort::inputs![
-            "audio_signal" => TensorRef::from_array_view(features.view())?,
-            "length" => TensorRef::from_array_view(features_lens.view())?,
+            "audio_signal" => mel.get("features").context("missing features")?,
+            "length" => mel.get("features_lens").context("missing features_lens")?,
         ])?;
         let encoded = out
             .get("outputs")
             .context("missing outputs")?
-            .try_extract_array::<f32>()?;
+            .try_extract_array::<f32>()?
+            .into_dimensionality::<Ix3>()?;
         let frames = out
             .get("encoded_lengths")
             .context("missing encoded_lengths")?
@@ -152,12 +209,14 @@ impl TdtParakeet {
             .next()
             .copied()
             .context("empty encoded_lengths")? as usize;
-        // [1, dim, frames] -> [frames, dim]
+        // [1, dim, frames] -> [frames, dim]. Lay out each frame contiguously
+        // once, so every decoder call can borrow a row, even on repeated frames.
         let encoded = encoded
-            .permuted_axes(IxDyn(&[0, 2, 1]))
             .index_axis(Axis(0), 0)
-            .to_owned();
-        let frames = frames.min(encoded.shape().first().copied().unwrap_or(0));
+            .reversed_axes()
+            .as_standard_layout()
+            .into_owned();
+        let frames = frames.min(encoded.nrows());
         Ok((encoded, frames))
     }
 
@@ -176,64 +235,57 @@ impl TdtParakeet {
             Ok((s[0] as usize, 1, s[2] as usize))
         };
         Ok((
-            Array3::zeros(shape("input_states_1")?),
-            Array3::zeros(shape("input_states_2")?),
+            Tensor::from_array(Array3::zeros(shape("input_states_1")?))?,
+            Tensor::from_array(Array3::zeros(shape("input_states_2")?))?,
         ))
     }
 
-    /// One prediction + joint step: logits (vocabulary, then durations) and
+    /// One prediction + joint step: token, duration and
     /// the state after feeding `last`.
     fn step(
         &mut self,
         last: usize,
         state: &State,
-        frame: ndarray::ArrayViewD<f32>,
-    ) -> anyhow::Result<(Vec<f32>, State)> {
-        let encoder_outputs = frame.to_owned().insert_axis(Axis(0)).insert_axis(Axis(2));
-        let targets = Array2::from_shape_vec((1, 1), vec![last as i32])?;
-        let target_length = Array1::from_vec(vec![1i32]);
-        let out = self.decoder_joint.run(ort::inputs![
-            "encoder_outputs" => TensorRef::from_array_view(encoder_outputs.view())?,
-            "targets" => TensorRef::from_array_view(targets.view())?,
-            "target_length" => TensorRef::from_array_view(target_length.view())?,
-            "input_states_1" => TensorRef::from_array_view(state.0.view())?,
-            "input_states_2" => TensorRef::from_array_view(state.1.view())?,
+        frame: &[f32],
+    ) -> anyhow::Result<(usize, usize, State)> {
+        let mut out = self.decoder_joint.run(ort::inputs![
+            "encoder_outputs" => TensorRef::from_array_view(([1, frame.len(), 1], frame))?,
+            "targets" => TensorRef::from_array_view(([1, 1], &[last as i32][..]))?,
+            "target_length" => TensorRef::from_array_view(([1], &[1i32][..]))?,
+            "input_states_1" => &state.0,
+            "input_states_2" => &state.1,
         ])?;
-        let logits = out
+        let (_, logits) = out
             .get("outputs")
             .context("missing outputs")?
-            .try_extract_array::<f32>()?
-            .iter()
-            .copied()
-            .collect();
+            .try_extract_tensor::<f32>()?;
+        let vocab_size = self.vocab.len();
+        let allowed = self.latin_only.then_some(self.latin.as_slice());
+        let token = tdt::best_token(&logits[..vocab_size.min(logits.len())], allowed, self.blank);
+        let duration = logits.get(vocab_size..).map_or(0, argmax);
         let s1 = out
-            .get("output_states_1")
+            .remove("output_states_1")
             .context("missing output_states_1")?
-            .try_extract_array::<f32>()?
-            .to_owned()
-            .into_dimensionality()?;
+            .downcast::<TensorValueType<f32>>()?;
         let s2 = out
-            .get("output_states_2")
+            .remove("output_states_2")
             .context("missing output_states_2")?
-            .try_extract_array::<f32>()?
-            .to_owned()
-            .into_dimensionality()?;
-        Ok((logits, (s1, s2)))
+            .downcast::<TensorValueType<f32>>()?;
+        Ok((token, duration, (s1, s2)))
     }
 
-    fn greedy(&mut self, encodings: &ArrayD<f32>, frames: usize) -> anyhow::Result<Vec<Token>> {
-        let vocab_size = self.vocab.len();
+    fn greedy(&mut self, encodings: &Array2<f32>, frames: usize) -> anyhow::Result<Vec<Token>> {
         let mut state = self.initial_state()?;
         let mut tokens: Vec<Token> = Vec::new();
         let mut last = self.blank;
         let (mut t, mut emitted) = (0usize, 0usize);
         while t < frames {
-            let frame = encodings.index_axis(Axis(0), t).into_dyn();
-            let (logits, next_state) = self.step(last, &state, frame)?;
-            let allowed = self.latin_only.then_some(self.latin.as_slice());
-            let token =
-                tdt::best_token(&logits[..vocab_size.min(logits.len())], allowed, self.blank);
-            let duration = logits.get(vocab_size..).map_or(0, argmax);
+            let frame = encodings.row(t);
+            let (token, duration, next_state) = self.step(
+                last,
+                &state,
+                frame.as_slice().context("non-contiguous frame")?,
+            )?;
             let blank = token == self.blank;
             if !blank {
                 state = next_state;
@@ -255,4 +307,79 @@ fn argmax(v: &[f32]) -> usize {
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(b.1))
         .map_or(0, |(i, _)| i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_workers_fit_the_available_cores() {
+        for cores in [1, 2, 4, 8, 12, 24] {
+            assert_eq!(Graph::Mel.threads(cores), 1);
+            assert_eq!(Graph::Decoder.threads(cores), 1);
+            assert!((1..=cores.min(4)).contains(&Graph::Encoder.threads(cores)));
+        }
+        assert_eq!(Graph::Encoder.threads(8), 4);
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    #[ignore = "requires both int8 model folders and x64 CPU execution"]
+    fn check_x64_quantized_speech() -> anyhow::Result<()> {
+        println!(
+            "AVX2 {} AVX-VNNI {} AVX512-VNNI {}",
+            is_x86_feature_detected!("avx2"),
+            is_x86_feature_detected!("avxvnni"),
+            is_x86_feature_detected!("avx512vnni")
+        );
+        let wav = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/harvard_16k.wav");
+        let samples = hound::WavReader::open(wav)?
+            .samples::<i16>()
+            .map(|s| s.map(|x| f32::from(x) / 32768.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        for key in ["KEEBYE_DECEMBER_DIR", "KEEBYE_MODEL_DIR"] {
+            let dir = std::path::PathBuf::from(std::env::var(key)?);
+            let mut engine = TdtParakeet::load(&dir, true)?;
+            // Compare the same audio, weights, threads and decoder on this
+            // particular CPU. The default may also work on VNNI hardware.
+            let fixed = engine.transcribe(&samples)?.to_lowercase();
+            engine.encoder =
+                Graph::Encoder.load_cpu(&dir.join("encoder-model.int8.onnx"), false, false)?;
+            engine.decoder_joint = Graph::Decoder.load_cpu(
+                &dir.join("decoder_joint-model.int8.onnx"),
+                false,
+                false,
+            )?;
+            let previous = engine.transcribe(&samples)?.to_lowercase();
+            println!("{key} default: {previous:?}, precision: {fixed:?}");
+            assert!(fixed.contains("fox") && fixed.contains("dog"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires downloaded Parakeet int8 model in KEEBYE_MODEL_DIR"]
+    fn scheduling_preserves_tokens_and_frame_positions() -> anyhow::Result<()> {
+        let dir = std::env::var("KEEBYE_MODEL_DIR")?;
+        let dir = Path::new(&dir);
+        let wav = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/harvard_16k.wav");
+        let samples = hound::WavReader::open(wav)?
+            .samples::<i16>()
+            .map(|s| s.map(|x| f32::from(x) / 32768.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut engine = TdtParakeet::load(dir, true)?;
+        let scheduled = engine.decode(&samples)?;
+        assert!(!scheduled.is_empty());
+        // A second dictation must start with fresh recurrent state.
+        assert_eq!(engine.decode(&samples)?, scheduled);
+
+        // Keep the files and decoding loop identical. Only the ORT session
+        // settings differ from the default transcribe-rs configuration.
+        engine.preprocessor = create_session(&dir.join("nemo128.onnx"))?;
+        engine.encoder = create_session(&dir.join("encoder-model.int8.onnx"))?;
+        engine.decoder_joint = create_session(&dir.join("decoder_joint-model.int8.onnx"))?;
+        assert_eq!(engine.decode(&samples)?, scheduled);
+        Ok(())
+    }
 }

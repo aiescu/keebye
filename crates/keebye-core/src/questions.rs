@@ -1,0 +1,568 @@
+//! Whether an agent stopped to ask the user something.
+
+/// Most words after a question that is still open: a remark on its options, a
+/// sign-off. The options themselves, in a list, do not count.
+const REMARKS: usize = 100;
+
+/// Pause when an agent stops to ask, even with options or a sign-off after it.
+/// What it quotes or shows as code is what the work is about, and a question
+/// further up in a finished report is not waiting for anyone.
+pub fn asks_for_input(text: &str) -> bool {
+    let mut words: Vec<Word> = Vec::new();
+    let mut listed = false;
+    let own = own_words(text);
+    let end = own.trim_end().trim_end_matches('*');
+    for line in own.lines() {
+        let (item, blank) = (marks_list(line), line.trim().is_empty());
+        if item || blank {
+            words.push(Word::new("", true));
+        }
+        // An indented line still belongs to the item above it.
+        listed = item || listed && (blank || line.starts_with(char::is_whitespace));
+        let answered =
+            own_question(line).filter(|title| !item && !end.ends_with(title.trim_end_matches('*')));
+        let line = match answered {
+            Some(title) => line.replacen(title, &title.replace('?', ""), 1),
+            None => line.to_string(),
+        };
+        words.extend(line.split_whitespace().map(|word| Word::new(word, listed)));
+    }
+    let mut after = 0;
+    (0..words.len())
+        .rev()
+        .take_while(|&i| {
+            after += usize::from(!words[i].listed);
+            after <= REMARKS
+        })
+        .any(|i| asks(&words, i))
+}
+
+/// `text` with "…" in place of its code and of each thing it quotes.
+fn own_words(text: &str) -> String {
+    let parts: Vec<&str> = text.split("```").collect();
+    let mut own = String::new();
+    for (n, part) in parts.iter().enumerate() {
+        // The last part is never code: nothing closes it.
+        if n % 2 == 1 && n + 1 < parts.len() {
+            own.push('…');
+            continue;
+        }
+        for line in part.split_inclusive('\n') {
+            let mut rest = line;
+            while let Some((start, end)) = quotation(rest) {
+                own.push_str(&rest[..start]);
+                let mark = |c: char| c.is_ascii_punctuation() && c != '?' || c == '”' || c == '’';
+                let ends = rest[..end].trim_end_matches(mark).ends_with('?')
+                    && rest[end..].trim_matches(mark).trim().is_empty();
+                let asks = ends && opens_question(&own);
+                own.push_str(if asks { "…?" } else { "…" });
+                rest = &rest[end..];
+            }
+            own.push_str(rest);
+        }
+    }
+    own
+}
+
+/// Whether the last sentence of `text` begins like a question to the user: in
+/// "Should I run `rm -rf old?`" the mark stands inside the code.
+fn opens_question(text: &str) -> bool {
+    let sentence = text.rsplit(['.', '!', '?', ':', '\n']).next();
+    let sentence = sentence.unwrap_or_default().to_lowercase();
+    let sentence = sentence.trim_start_matches(|c: char| !c.is_alphanumeric());
+    [
+        "should i ",
+        "shall i ",
+        "may i ",
+        "can i ",
+        "do you want ",
+        "would you like ",
+        "want me ",
+    ]
+    .iter()
+    .any(|start| sentence.starts_with(start))
+}
+
+/// The first quotation or inline code in `line`, of ordinary length.
+fn quotation(line: &str) -> Option<(usize, usize)> {
+    // Beside a letter, these are an apostrophe or an inch mark.
+    let apostrophe = |mark: char, beside: Option<char>| {
+        matches!(mark, '"' | '\'' | '’') && beside.is_some_and(char::is_alphanumeric)
+    };
+    line.char_indices().find_map(|(start, open)| {
+        let close: &[char] = match open {
+            '`' | '"' | '\'' => &[open],
+            '‘' => &['’'],
+            '“' | '„' => &['”', '“'],
+            '«' => &['»'],
+            _ => return None,
+        };
+        if apostrophe(open, line[..start].chars().next_back()) {
+            return None;
+        }
+        let inner = start + open.len_utf8();
+        line[inner..]
+            .char_indices()
+            .take(500)
+            .filter(|(_, mark)| close.contains(mark))
+            .map(|(at, mark)| (inner + at + mark.len_utf8(), mark))
+            .find(|&(end, mark)| !apostrophe(mark, line[end..].chars().next()))
+            .map(|(end, _)| (start, end))
+    })
+}
+
+/// "-", "2.", "b)" or a table row.
+pub(crate) fn marks_list(line: &str) -> bool {
+    let first = line.split_whitespace().next().unwrap_or_default();
+    let number = first.trim_matches(['*', '_', '(']).strip_suffix(['.', ')']);
+    first.starts_with('|')
+        || matches!(first, "-" | "*" | "+" | "•" | "–")
+        || number.is_some_and(|n| n.len() == 1 || n.parse::<u16>().is_ok())
+}
+
+/// A heading, or bold words at the start of a line, with a question that the
+/// report answers right after it, like "What changed?" or "Why did it fail?":
+/// it asks about what has happened. Any other question waits for the user, as
+/// does "What did you mean?".
+fn own_question(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let title = match line.strip_prefix("**") {
+        Some(bold) => bold.split_once("**")?.0,
+        None => line.strip_prefix('#')?,
+    };
+    let lower = title.to_lowercase();
+    let mut words = lower.split(|c: char| !c.is_alphanumeric());
+    let first = words.find(|word| word.starts_with(char::is_alphabetic));
+    (matches!(first?, "what" | "why" | "how" | "when" | "where")
+        && words.clone().all(|word| word != "you")
+        && words.any(|word| matches!(word, "changed" | "did" | "was" | "were")))
+    .then_some(title)
+}
+
+/// One word of a message, or an empty one where a paragraph or an item starts.
+struct Word {
+    /// As written. A provider can emphasize any part of a request.
+    text: String,
+    /// In lower case, without punctuation.
+    plain: String,
+    listed: bool,
+}
+
+impl Word {
+    fn new(word: &str, listed: bool) -> Self {
+        let text = word.replace(['*', '_', '~'], "");
+        let plain = text
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+            .replace('’', "'");
+        Self {
+            text,
+            plain,
+            listed,
+        }
+    }
+}
+
+/// Whether the word at `i` ends a question or starts a request.
+fn asks(words: &[Word], i: usize) -> bool {
+    let word = words[i]
+        .text
+        .trim_end_matches([')', ']', '"', '\'', '”', '»', '`']);
+    if word.contains(['？', '؟']) {
+        return true;
+    }
+    if word.ends_with('?') {
+        // "a ? b : c" is code.
+        let next = words.get(i + 1).map_or("", |next| &next.text);
+        return word.len() > 1 || !next.starts_with(char::is_lowercase);
+    }
+    let here = words_at(words, i);
+    let says = |phrases: &[&str]| phrases.iter().any(|phrase| here.starts_with(phrase));
+    let before = |skip: &[&str]| {
+        let mut earlier = words[..i].iter().rev().map(|w| w.plain.as_str());
+        earlier
+            .find(|word| !skip.contains(word))
+            .unwrap_or_default()
+    };
+    if says(REQUESTS) && !signs_off(words, i) {
+        // "Set the label to: Please select a file" repeats what a screen says.
+        return !word.starts_with(['L', 'P', 'T', 'W'])
+            || !matches!(
+                before(&[]),
+                "to" | "as" | "says" | "reads" | "shows" | "message" | "label" | "text"
+            );
+    }
+    // Visitors can pick one too, and so can the steps of a manual.
+    let begins = i == 0 || words[i - 1].text.is_empty() || words[i - 1].text.ends_with(['.', '!']);
+    if says(ORDERS) && begins && !words[i].listed {
+        return true;
+    }
+    // "- Waiting for approval" can be the state of an order.
+    let state = here.starts_with("waiting for approval")
+        && (words[i].listed || i > 0 && words[i - 1].text.ends_with(':'));
+    // Users can need approval too, and a queue can be blocked.
+    !state
+        && says(OWN_NEEDS)
+        && (matches!(
+            before(&["am", "also", "currently", "now", "still", "will", "would"]),
+            "" | "i" | "i'll" | "i'd" | "i'm" | "we" | "we're"
+        ) || words[i - 1].text.ends_with(['.', '!', '?', ':'])
+            // "If you agree, reply with yes"
+            || word == "reply" && words[i - 1].text.ends_with(','))
+}
+
+/// The next words, as many as the longest phrase below has.
+fn words_at(words: &[Word], i: usize) -> String {
+    let next = words[i..].iter().take(9).map(|word| word.plain.as_str());
+    next.collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the sentence at `i` ends a finished report. A prompt to repeat must
+/// not wait for an answer to it.
+fn signs_off(words: &[Word], i: usize) -> bool {
+    let here = words_at(words, i);
+    let Some(what) = here.strip_prefix("let me know ") else {
+        return false;
+    };
+    // The agent goes on only after the answer.
+    let rest = words[i..].iter().take(40).map(|word| word.plain.as_str());
+    let rest = rest.collect::<Vec<_>>().join(" ") + " ";
+    let next = ["i'll", "i will", "and i can", "so i can", "before i"];
+    if next.iter().any(|next| rest.contains(&format!(" {next} "))) {
+        return false;
+    }
+    let opinion = ["what you think", "your thoughts"]
+        .iter()
+        .any(|start| what.starts_with(start));
+    let more = [" also", " anything else", " change anything"];
+    let more = what.starts_with("if i should") && more.iter().any(|more| what.contains(more));
+    more || SIGN_OFFS.iter().any(|start| what.starts_with(start)) || opinion && !offers(words)
+}
+
+/// Whether the message offers a plan or a choice. Only what is sure counts.
+fn offers(words: &[Word]) -> bool {
+    let empty = |word: Option<&Word>| word.is_none_or(|word| word.plain.is_empty());
+    (0..words.len()).any(|i| {
+        let title = matches!(words[i].plain.as_str(), "plan" | "options")
+            && empty(words[..i].last())
+            && empty(words.get(i + 1));
+        let here = words_at(words, i) + " ";
+        // "There are two options", "Here are a few ways"
+        let several = SHOWN.iter().any(|shown| {
+            here.strip_prefix(shown).is_some_and(|what| {
+                let mut what = what.split(' ').take(3);
+                what.any(|word| matches!(word, "ways" | "options" | "approaches"))
+            })
+        });
+        title || several || OFFERS.iter().any(|offer| here.starts_with(offer))
+    })
+}
+
+/// After "let me know".
+const SIGN_OFFS: &[&str] = &[
+    "how it goes",
+    "how it went",
+    "how it looks",
+    "how it works for you",
+    "how that goes",
+    "how that looks",
+    "how that works for you",
+    "when you want the next",
+    "when you'd like the next",
+    "when you're ready for the next",
+    "when you are ready for the next",
+    "whether you'd like anything",
+    "whether you want anything",
+    "whether you need anything",
+];
+
+/// Before the ways or options that an answer offers.
+const SHOWN: &[&str] = &["there are ", "here are ", "i see ", "i found ", "i have "];
+
+const OFFERS: &[&str] = &[
+    "i suggest ",
+    "i'd suggest ",
+    "i recommend ",
+    "i'd recommend ",
+    "i propose ",
+    "i'd propose ",
+    "i would ",
+    "my plan ",
+    "here's the plan ",
+    "here is the plan ",
+    "the plan is ",
+    "of the plan ",
+    "about the plan ",
+    "option 1 ",
+    "option a ",
+];
+
+const REQUESTS: &[&str] = &[
+    "please confirm",
+    "please authorize",
+    "please grant",
+    "please provide",
+    "please allow",
+    "please select",
+    "please respond",
+    "please reply with",
+    "please tell me",
+    "please specify",
+    "please advise",
+    "please choose",
+    "please pick",
+    "please approve",
+    "please clarify",
+    // Not every "let me know if": a finished report signs off with it.
+    "let me know if i should",
+    "let me know which",
+    "let me know how",
+    "let me know what",
+    "let me know when",
+    "let me know where",
+    "let me know whether",
+    "let me know once",
+    "let me know your",
+    "tell me which",
+    "tell me your",
+    "i need to know",
+    "once you approve",
+    "once you confirm",
+    "need you to approve",
+    "need you to confirm",
+    "need your input",
+    "need your approval",
+    "need your permission",
+    "need your confirmation",
+    "need your go-ahead",
+    "want your go-ahead",
+    "like your go-ahead",
+    "waiting for your",
+    "waiting on your",
+    "awaiting your",
+    "blocked until you",
+    "i'm blocked",
+    "i am blocked",
+    "i cannot continue",
+    "i can't continue",
+    "i cannot proceed",
+    "i can't proceed",
+    "am nevoie de confirmarea",
+    "am nevoie de acordul",
+    "nu pot continua",
+    "aștept confirmarea",
+    "spune-mi care",
+    "bitte bestätige",
+    "sag mir welche",
+];
+
+/// Requests only as a sentence of their own.
+const ORDERS: &[&str] = &["pick one", "say go"];
+
+/// Requests only when the agent speaks of itself, or at the start of a
+/// sentence: two routes can reply with JSON.
+const OWN_NEEDS: &[&str] = &[
+    "reply with",
+    "need permission",
+    "need approval",
+    "need confirmation",
+    "waiting for approval",
+    "blocked until",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_requests_and_questions_with_signoffs_wait_for_the_user() {
+        for text in [
+            "I need your confirmation before I can continue.",
+            "I need permission to update the fixture.",
+            "Please **confirm** before I edit the project.",
+            "I need **your approval** to change this file.",
+            "Please\nconfirm before I continue.",
+            "I need\u{a0}__your__\tpermission to edit.",
+            "Please **con**firm before editing.",
+            "I’m waiting for\nyour approval.",
+            "I need *your permission* for this step.",
+            "Please confirm.\n\nThank you.",
+            "Which setting should I use? Let me know.",
+            "Please choose one of the two files.",
+            "I cannot continue because credentials are missing.",
+            "Am nevoie de confirmarea ta pentru a continua.",
+            "I’m blocked until you choose.",
+            "The tests failed. Please approve this change.",
+            "会继续吗？请选择。",
+            "Voulez-vous continuer ?",
+            "I still need approval for the migration.",
+            "Tests pass.\n- Need permission to push the branch.",
+            "Blocked until the signing key is here.",
+            "The release is blocked until you approve it.",
+            "**Decision needed**\nPlease confirm the label.",
+            "Action needed: Please provide the API key.",
+            "The policy says I cannot continue without approval.",
+            "Should the title be \"Delete this project?\" or \"Remove project\"?",
+            "Do you want the users' table or the teams' table?",
+            "**Should I drop the old table?** That signs everyone out.",
+            "Before I start:\n1. **Which database?** Both are configured.\n2. **Which port?** 5432 is taken.",
+            "Which one do you want?\n\n1. Keep both tables.\n2. Drop the old one, which signs everyone out.\n\nI would keep both for one release.",
+            &format!("Which one do you want?\n\n{}", "- One more option.\n".repeat(60)),
+            "```npm test``` passes.\n\nShould I continue?",
+            "```\nnpm test\n\nShould I continue?",
+            // Without a question mark.
+            "I found two ways.\n\n1. Refresh early.\n2. Retry once.\n\nLet me know which one you prefer and I'll implement it.",
+            "The limit is set in three places. Let me know how you'd like to proceed.",
+            "Please let me know whether the old helper can go.",
+            "Both ways keep the old table. Please let me know your choice.",
+            "The staging key is missing. Let me know once you have added it.",
+            "The project configures two databases. Tell me which one to use and I'll write the migration.",
+            "Please tell me which of the two files is the right one.",
+            "Please specify the folder you want me to clean up.",
+            "Please advise on how to handle the duplicates.",
+            "I have not changed anything yet. Reply with 1 or 2 and I'll make the change.",
+            "Both ways keep the old table. If you agree, reply with yes and I'll go on.",
+            "Once you approve, I'll start with step 1.",
+            "I'll delete the table once you confirm.",
+            "I need to know which of the two login screens you mean.",
+            "Aștept confirmarea ta înainte să șterg fișierele.",
+            "Bitte bestätige, dass ich die alte Tabelle löschen soll.",
+            "Es gibt zwei Dateien. Sag mir, welche die richtige ist.",
+            "Sunt două variante. Spune-mi care îți convine.",
+            "Please let me know if I should drop the table.",
+            "I can rewrite the reader or keep it. Tell me your pick.",
+            "Two files match. Pick one:\n\n1. src/a.ts\n2. src/b.ts",
+            "Two files match. Please pick one.",
+            "I have not run the migration. Say go and I will.",
+            "Ready to delete 14 branches. Waiting on your OK.",
+            "Waiting for approval to push.",
+            "I'm still waiting for approval.",
+            "I'd like your go-ahead before I drop the table.",
+            "I need your **go-ahead** for the push.",
+            // Headings that offer a choice or turn to the user, and one that
+            // nothing answers.
+            "### Which one do you prefer?\n\n1. Keep both tables.\n2. Drop the old one.",
+            "### Ce variantă preferi?\n\n1. Păstrez ambele tabele.\n2. O șterg pe cea veche.",
+            "**Which database?**\nBoth are configured, and 5432 is taken.",
+            "**What should happen to the old table?** Nothing reads it.",
+            "## What changed?\n\nNothing yet.\n\n## **What now?**",
+            "I stopped before changing anything.\n\n**What is the right API URL?** The config names two: staging.example.com and api.example.com.",
+            "### Where does the new file belong?\n\nBoth folders hold parsers.",
+            "Should I run `rm -rf old?`",
+            "Should I run `rm -rf old`?`",
+            "The old build is still there. **Do you want to run \"npm run clean?\"**",
+            "**How many retries are allowed?**\nThe docs say three, the code says five.",
+            "**What did you mean by the old folder?** There are two of them.",
+            "## Which tests were you thinking of?\n\nBoth suites cover it.",
+        ] {
+            assert!(asks_for_input(text), "{text}");
+        }
+        for text in [
+            "Checks passed.",
+            "I removed the permission request. Done.",
+            "Updated the route /check?name=joe and verified it.",
+            "The previously blocked test passed.",
+        ] {
+            assert!(!asks_for_input(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_report_that_only_mentions_a_question_is_finished() {
+        let answered = "The refresh now runs a minute before the token expires. ".repeat(12);
+        for text in [
+            "Changed the dialog title to \"Delete this project?\" and updated its test.",
+            "The dialog now asks “Delete this project? You can’t undo this.” before removing it.",
+            "Added the prompt 'Don't you want to save?' to the editor.",
+            "标题改为“删除此项目？”，并更新了测试。",
+            "The settings page returns 403 because editors need permission to publish. I documented that.",
+            "Set the empty field message to: Please provide a valid email address.",
+            "The card now shows Waiting for your answer.",
+            "The upload queue is blocked until the worker drains it, so I raised the worker count.",
+            "Used a ternary: const label = count > 1 ? many : one. Tests pass.",
+            "Made the field optional with `name?` and documented it.",
+            "Added the check.\n\n```sh\nread -p \"Continue?\" answer\necho Which one?\n```\n\nTests pass.",
+            &format!("Why did it fail? The token had expired.\n\n{answered}"),
+            "The button says Save now. Let me know if you want me to change anything else.",
+            "The rename is complete. Please let me know if you have any questions.",
+            "## What was wrong?\n\nThe token had expired.\n\n## What changed?\n\nThe refresh now runs earlier.",
+            "### What changed?\n- The refresh runs earlier.\n- A test covers it.",
+            "**What changed?**\nThe refresh now runs earlier.",
+            "**Why did it fail?** The token had expired. All tests pass now.",
+            "If something looks off, please let me know.",
+            "Both routes reply with JSON now.",
+            "I fixed it. The test 'is it empty?' passes now.",
+            "The dialog now asks \"Delete this project?\"",
+            "The hint below the field now reads: Let me know what you are looking for.",
+            "All tests pass. Let me know if I missed anything.",
+            "All tests pass. Let me know if I should change anything else.",
+            "Visitors can now pick one of three colors.",
+            "The empty menu now says Pick one.",
+            "How it works:\n\n1. Pick one file.\n2. Rename it.",
+            "Orders waiting for approval now show a badge.",
+            "An order now has one of three states:\n\n- New\n- Waiting for approval\n- Paid",
+            "All tests pass. PR 45: waiting for approval from the team.",
+            "All tests pass. Let me know if I should also update the docs.",
+            "With your go-ahead I dropped the old table. All tests pass.",
+        ] {
+            assert!(!asks_for_input(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sign_off_that_something_waits_for_is_a_question() {
+        for text in [
+            "I've deployed to staging. Let me know how it looks and I'll push it to production.",
+            "The migration is written but not run. Let me know how it looks before I run it.",
+            "The PR is ready. Let me know whether you want anything changed before I merge it.",
+            "Phase 1 is complete. Let me know when you're ready for the next phase and I'll drop the old table.",
+            "Let me know if I should change anything before I push.",
+            "Let me know your thoughts, then I'll start.",
+            "Let me know what you think. Once you're happy, I will push.",
+            "I've paused before deleting the production table. Let me know when you want to continue.",
+        ] {
+            assert!(asks_for_input(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_report_can_sign_off_in_many_ways() {
+        for text in [
+            "All tests pass. Let me know how it goes.",
+            "Deployed to staging. Let me know how it looks on your phone!",
+            "Fixed. Let me know how that works for you.",
+            "Step 2 is done. Let me know when you want the next step.",
+            "Step 2 is done. Let me know when you're ready for the next one.",
+            "The fix is in. Let me know whether you'd like anything else.",
+            "The fix is in. Please let me know whether you need anything else changed.",
+            "All done, the login works. Let me know what you think.",
+            "**Done.** Let me know what you think 🙂",
+            "I added the --dry-run option.\n\n- The old names still work.\n- A test covers both.\n\nLet me know what you think of the new colors.",
+            "The plan page now shows both prices. Let me know your thoughts.",
+        ] {
+            assert!(!asks_for_input(text), "{text}");
+        }
+        for text in [
+            // The answer offers a plan or a choice.
+            "Here's the plan:\n\n1. Refresh early.\n2. Retry once.\n\nLet me know what you think.",
+            "## Plan\n\n1. Refresh early.\n2. Retry once.\n\nLet me know what you think.",
+            "I see two ways: refresh early, or retry once. Let me know what you think.",
+            "There are two options:\n\n1. Refresh early.\n2. Retry once.\n\nLet me know what you think.",
+            "Here are the options:\n\n1. Refresh early.\n2. Retry once.\n\nLet me know what you think.",
+            "There are a few ways to fix this. Refresh early, or retry once. Let me know your thoughts.",
+            "I found three possible approaches. Let me know what you think.",
+            "I'd suggest to drop the old table. Let me know what you think.",
+            "I recommend option B. Let me know your thoughts.",
+            "The old table is still there. Let me know what you think and I'll go on.",
+            "The old table is still there. Let me know what you think before I drop it.",
+            // More than a sign-off.
+            "The limit is set in three places. Let me know how it should behave.",
+            "The staging key is missing. Let me know when you have added it.",
+            "Let me know when you want me to run the migration.",
+            "Please let me know whether the old helper can go.",
+            "Which table should go? Let me know what you think.",
+        ] {
+            assert!(asks_for_input(text), "{text}");
+        }
+    }
+}

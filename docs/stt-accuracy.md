@@ -1,11 +1,12 @@
 # Speech recognition: speed and accuracy
 
-How the numbers in the README were measured, and what they do and do not show.
+This is the original short-clip benchmark behind the README. For the later
+comparison of the local engines on human recordings, see [Dictation quality](dictation-quality.md).
 
 ## Setup
 
 - MacBook Air, Apple M2, 16 GB.
-- Default engine: NVIDIA Parakeet-TDT 0.6B v3, int8, on the CPU. About 640 MB
+- Default engine: NVIDIA Parakeet-TDT 0.6B v3, int8, on the CPU. About 671 MB
   on disk.
 - 25 short clips (2.5 to 4.5 seconds): 15 English, 10 Romanian. They mix
   ordinary sentences with developer speech such as "git push dash dash
@@ -59,7 +60,7 @@ room tone at the end.
 - **Romanian has one voice**, and most of its errors are English technical
   words inside Romanian sentences.
 - Parakeet in full precision, Canary and Apple's speech engine were not
-  measured.
+  measured in this run.
 
 A custom dictionary entry for the names you use is the most direct way to
 bring your own error rate down.
@@ -73,3 +74,15 @@ sh src-tauri/tests/fixtures/stt_eval/generate.sh
 KEEBYE_MODEL_DIR="$HOME/Library/Application Support/com.keebye.app/models/parakeet-v3" \
   cargo run --manifest-path src-tauri/Cargo.toml -p keebye --release --example stt_eval -- shipped
 ```
+
+To inspect one pass of the current rule-based path with the default engine,
+run the following after generating the clips. Each stage reports its own
+word count and whole-term matches. The accepted reference can differ by stage.
+
+```bash
+KEEBYE_MODEL_DIR="$PWD/models/smoke/parakeet" KEEBYE_EVAL_RUNS=1 \
+  cargo run --locked -p keebye --release --example stt_eval -- shipped-default --reference -v
+```
+
+See [model setup](../src-tauri/README-models.md) for the smoke-test directory.
+Use only clips you intend to display with `-v`.

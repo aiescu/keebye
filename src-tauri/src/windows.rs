@@ -8,9 +8,15 @@
 //! revert to Accessory once the last one closes. The pill overlay is an
 //! `NSPanel` and is unaffected by the policy change.
 
+mod frames;
+pub(crate) mod stage;
+mod steps;
+
+use frames::Frame;
+use keebye_core::hotkey_capture::CaptureOwner;
 #[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 /// Window label for the settings window.
 pub(crate) const SETTINGS: &str = "settings";
@@ -18,11 +24,43 @@ pub(crate) const SETTINGS: &str = "settings";
 pub(crate) const ONBOARDING: &str = "onboarding";
 /// Window label for the dictation-history window.
 const HISTORY: &str = "history";
+/// Window label for Factory's terminals.
+pub(crate) const TERMINALS: &str = "terminals";
 /// Window label for the sign-in window (pub: auth.rs closes it on success).
 pub const LOGIN: &str = "login";
 
 /// Window label of the pill overlay (created in `overlay`).
 pub(crate) const PILL: &str = "pill";
+
+/// What a window shows, and its first size.
+struct Page {
+    label: &'static str,
+    url: &'static str,
+    title: &'static str,
+    size: (f64, f64),
+}
+
+const DASHBOARD_PAGE: Page = Page {
+    label: SETTINGS,
+    url: "settings.html",
+    title: "Keebye",
+    size: frames::DASHBOARD_SIZE,
+};
+
+const TERMINALS_PAGE: Page = Page {
+    label: TERMINALS,
+    url: "terminals.html",
+    title: "Keebye Terminals",
+    size: frames::TERMINALS_SIZE,
+};
+
+pub(crate) fn capture_owner(label: &str) -> Option<CaptureOwner> {
+    match label {
+        SETTINGS => Some(CaptureOwner::Settings),
+        ONBOARDING => Some(CaptureOwner::Onboarding),
+        _ => None,
+    }
+}
 
 /// Whether a command invoked from the webview labelled `caller` may run,
 /// when it is meant for the window labelled `window` alone. `Err` carries
@@ -51,7 +89,11 @@ pub(crate) fn only_from(caller: &str, window: &str, refusal: &str) -> Result<(),
 /// the opposite order. Hopping through the async runtime first gives creation
 /// its own turn. `auth::show_login` documents the same hazard and dodges it the
 /// same way; settings and history never got the guard.
-fn show_deferred(app: &AppHandle, what: &'static str, open: fn(&AppHandle) -> tauri::Result<()>) {
+pub(crate) fn show_deferred(
+    app: &AppHandle,
+    what: &'static str,
+    open: fn(&AppHandle) -> tauri::Result<()>,
+) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let h = handle.clone();
@@ -61,6 +103,22 @@ fn show_deferred(app: &AppHandle, what: &'static str, open: fn(&AppHandle) -> ta
             }
         });
     });
+}
+
+/// Runs `task` on the main thread in a turn of its own (see [`show_deferred`])
+/// and waits for its answer. Only for async commands and tasks, and never with
+/// a lock held.
+async fn on_main<T: Send + 'static>(
+    app: &AppHandle,
+    task: impl FnOnce(&AppHandle) -> T + Send + 'static,
+) -> Result<T, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = send.send(task(&handle));
+    })
+    .map_err(|e| e.to_string())?;
+    receive.await.map_err(|_| "Keebye is closing".to_string())
 }
 
 /// Show the settings window from an event-emit context. See [`show_deferred`].
@@ -77,7 +135,18 @@ pub fn show_history_deferred(app: &AppHandle) {
 ///
 /// Dashboard layout: sidebar navigation stays visible beside the active page.
 pub fn show_settings(app: &AppHandle) -> tauri::Result<()> {
-    show(app, SETTINGS, "settings.html", "Keebye", 1000.0, 740.0)
+    stage::dashboard_shown(app);
+    show(app, &DASHBOARD_PAGE)
+}
+
+/// Keebye was opened again, from the Dock or by a second start: the dashboard,
+/// or the terminals if they stand in its place or alone.
+pub fn show_again_deferred(app: &AppHandle) {
+    if stage::terminals_come_forward(app) {
+        show_terminals_deferred(app);
+    } else {
+        show_settings_deferred(app);
+    }
 }
 
 /// Show the onboarding window from an event-emit context. See [`show_deferred`].
@@ -98,15 +167,31 @@ pub fn open_onboarding(app: AppHandle, webview: tauri::Webview) -> Result<(), St
     Ok(())
 }
 
+/// Finish setup only after the dashboard has actually opened. An emitted
+/// event acknowledges delivery before the window is built, so the wizard
+/// used to tear down its webview even if creation failed.
+#[tauri::command]
+pub async fn open_dashboard(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    only_from(
+        webview.label(),
+        ONBOARDING,
+        "Finish setup from its own window",
+    )?;
+    on_main(&app, show_settings)
+        .await?
+        .map_err(|e| e.to_string())
+}
+
 /// Show (creating if needed) and focus the onboarding wizard window.
 pub fn show_onboarding(app: &AppHandle) -> tauri::Result<()> {
     show(
         app,
-        ONBOARDING,
-        "onboarding.html",
-        "Welcome to Keebye",
-        900.0,
-        720.0,
+        &Page {
+            label: ONBOARDING,
+            url: "onboarding.html",
+            title: "Welcome to Keebye",
+            size: (900.0, 720.0),
+        },
     )
 }
 
@@ -114,51 +199,104 @@ pub fn show_onboarding(app: &AppHandle) -> tauri::Result<()> {
 pub fn show_history(app: &AppHandle) -> tauri::Result<()> {
     show(
         app,
-        HISTORY,
-        "history.html",
-        "Keebye — Dictation History",
-        900.0,
-        720.0,
+        &Page {
+            label: HISTORY,
+            url: "history.html",
+            title: "Keebye — Dictation History",
+            size: (900.0, 720.0),
+        },
     )
+}
+
+/// Show Factory's terminals from an event-emit context. See [`show_deferred`].
+pub fn show_terminals_deferred(app: &AppHandle) {
+    show_deferred(app, "terminals", stage::open);
+}
+
+/// The tray's "Terminals…". An unfinished setup comes first.
+pub fn show_terminals_from_tray(app: &AppHandle) {
+    if app.get_webview_window(ONBOARDING).is_some() {
+        show_onboarding_deferred(app);
+    } else {
+        show_terminals_deferred(app);
+    }
+}
+
+/// Bring up the terminals for the question whether to quit. Without their
+/// window nobody could answer it.
+pub fn ask_before_quitting(app: &AppHandle) -> tauri::Result<()> {
+    stage::ask(app).inspect_err(|_| app.exit(0))
+}
+
+/// The dashboard's "Open terminals". They take the dashboard's place; see
+/// [`stage`]. The programs belong to the app, so closing their window ends none
+/// of them.
+#[tauri::command]
+pub async fn open_terminals(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    only_from(
+        webview.label(),
+        SETTINGS,
+        "Terminals can only be opened from the dashboard",
+    )?;
+    on_main(&app, stage::open).await?.map_err(|e| e.to_string())
 }
 
 /// Show (creating if needed) and focus the sign-in window.
 pub fn show_login(app: &AppHandle) -> tauri::Result<()> {
-    show(app, LOGIN, "login.html", "Sign in to Keebye", 420.0, 520.0)
+    show(
+        app,
+        &Page {
+            label: LOGIN,
+            url: "login.html",
+            title: "Sign in to Keebye",
+            size: (420.0, 520.0),
+        },
+    )
 }
 
 /// Create-or-focus a labelled window, activating the app so it takes focus.
-fn show(
+fn show(app: &AppHandle, page: &Page) -> tauri::Result<()> {
+    if let Some(win) = app.get_webview_window(page.label) {
+        #[cfg(target_os = "macos")]
+        let _ = app.set_activation_policy(ActivationPolicy::Regular);
+        return bring_forward(&win);
+    }
+    build(app, page, None)?.set_focus()
+}
+
+fn bring_forward(win: &WebviewWindow) -> tauri::Result<()> {
+    if win.is_minimized().unwrap_or(false) {
+        win.unminimize()?;
+    }
+    win.show()?;
+    win.set_focus()
+}
+
+/// Creates a window. `hidden`: it stays out of sight, at this place on a
+/// display with this scale, until something shows it.
+fn build(
     app: &AppHandle,
-    label: &str,
-    url: &str,
-    title: &str,
-    width: f64,
-    height: f64,
-) -> tauri::Result<()> {
+    page: &Page,
+    hidden: Option<(Frame, f64)>,
+) -> tauri::Result<WebviewWindow> {
     // macOS: become a regular app so the window activates and can receive
     // keystrokes (the accessory policy would otherwise deny focus). Windows
     // windows already activate normally, so this is macOS-only.
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(ActivationPolicy::Regular);
 
-    if let Some(win) = app.get_webview_window(label) {
-        win.show()?;
-        win.set_focus()?;
-        return Ok(());
-    }
-
-    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
-        .theme(Some(tauri::Theme::Dark))
-        .title(title)
+    let label = page.label;
+    let (width, height) = page.size;
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.url.into()))
+        .title(page.title)
         .inner_size(width, height)
         // A floor, so the flex rows (the five hotkey radios, the dictionary
         // From/To/Add row) cannot be squeezed into an unreadable stack.
-        .min_inner_size(460.0, 420.0)
+        .min_inner_size(width.min(460.0), 420.0)
         .resizable(true);
-    // The dashboard draws its own rounded chrome and window controls.
-    // Other windows retain their native title bars.
-    let builder = if label == SETTINGS {
+    // The dashboard and the terminals draw their own rounded chrome and window
+    // controls. Other windows retain their native title bars.
+    let builder = if matches!(label, SETTINGS | TERMINALS) {
         builder
             .decorations(false)
             .transparent(true)
@@ -166,34 +304,59 @@ fn show(
     } else {
         builder
     };
+    let builder = match hidden {
+        Some((frame, scale)) => {
+            let ((x, y), (width, height)) = (frame.origin(), frame.css_size(scale));
+            builder
+                .visible(false)
+                // The terminals page opens from a part of its window, and a
+                // shadow would show the rest.
+                .shadow(label != TERMINALS)
+                .position(x / scale, y / scale)
+                .inner_size(width, height)
+        }
+        None => builder,
+    };
     let win = builder.build()?;
+    // Only a Mac places a new window exactly.
+    #[cfg(not(target_os = "macos"))]
+    if let Some((frame, _)) = hidden {
+        let _ = stage::place(&win, frame);
+    }
 
     #[cfg(target_os = "macos")]
     set_move_to_active_space(&win);
 
     // When the last of these windows closes, drop back to the dock-less policy.
     let app_for_close = app.clone();
-    let is_settings = label == SETTINGS;
+    let owner = capture_owner(label);
     win.on_window_event(move |event| {
-        if is_settings
-            && matches!(
-                event,
-                WindowEvent::Focused(false)
-                    | WindowEvent::Destroyed
-                    | WindowEvent::CloseRequested { .. }
-            )
-        {
-            if let Some(state) = app_for_close.try_state::<crate::app_state::AppState>() {
-                state.end_hotkey_capture();
+        if matches!(
+            event,
+            WindowEvent::Focused(false)
+                | WindowEvent::Destroyed
+                | WindowEvent::CloseRequested { .. }
+        ) {
+            if let (Some(owner), Some(state)) = (
+                owner,
+                app_for_close.try_state::<crate::app_state::AppState>(),
+            ) {
+                state.end_hotkey_capture(owner);
             }
+        }
+        match (event, label) {
+            (WindowEvent::CloseRequested { .. }, TERMINALS) => {
+                stage::remember_size(&app_for_close);
+            }
+            (WindowEvent::Destroyed, TERMINALS) => stage::terminals_gone(&app_for_close),
+            (WindowEvent::Destroyed, SETTINGS) => stage::dashboard_gone(),
+            _ => {}
         }
         if matches!(event, WindowEvent::Destroyed) {
             revert_policy_if_idle(&app_for_close);
         }
     });
-
-    win.set_focus()?;
-    Ok(())
+    Ok(win)
 }
 
 /// Pin a freshly built window to *whatever Space the user is on* instead of the
@@ -242,6 +405,7 @@ fn revert_policy_if_idle(app: &AppHandle) {
         let still_open = app.get_webview_window(SETTINGS).is_some()
             || app.get_webview_window(ONBOARDING).is_some()
             || app.get_webview_window(HISTORY).is_some()
+            || app.get_webview_window(TERMINALS).is_some()
             || app.get_webview_window(LOGIN).is_some();
         if !still_open {
             let _ = app.set_activation_policy(ActivationPolicy::Accessory);
@@ -256,9 +420,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_shortcut_editors_can_reserve_capture() {
+        assert_eq!(capture_owner(SETTINGS), Some(CaptureOwner::Settings));
+        assert_eq!(capture_owner(ONBOARDING), Some(CaptureOwner::Onboarding));
+        for label in [
+            PILL,
+            HISTORY,
+            TERMINALS,
+            LOGIN,
+            "",
+            "onboarding ",
+            "SETTINGS",
+        ] {
+            assert_eq!(capture_owner(label), None);
+        }
+    }
+
+    #[test]
+    fn every_window_may_call_the_app_and_drawn_title_bars_may_move_it() {
+        let windows = |capability: &str| -> Vec<String> {
+            let capability: serde_json::Value = serde_json::from_str(capability).unwrap();
+            serde_json::from_value(capability["windows"].clone()).unwrap()
+        };
+        let mut all = windows(include_str!("../capabilities/default.json"));
+        all.sort();
+        let mut labels = [PILL, SETTINGS, ONBOARDING, HISTORY, TERMINALS, LOGIN];
+        labels.sort();
+        assert_eq!(all, labels);
+        assert_eq!(
+            windows(include_str!("../capabilities/dashboard.json")),
+            [SETTINGS, TERMINALS]
+        );
+    }
+
+    #[test]
     fn a_command_for_one_window_refuses_every_other_label() {
         assert_eq!(only_from(SETTINGS, SETTINGS, "no"), Ok(()));
         assert_eq!(only_from(PILL, PILL, "no"), Ok(()));
+        assert_eq!(only_from(ONBOARDING, ONBOARDING, "no"), Ok(()));
+        for caller in [PILL, SETTINGS, HISTORY, LOGIN, "onboarding "] {
+            assert!(only_from(caller, ONBOARDING, "no").is_err(), "{caller:?}");
+        }
         for caller in [
             PILL,
             ONBOARDING,

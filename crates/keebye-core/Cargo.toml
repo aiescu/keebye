@@ -5,8 +5,8 @@ edition = "2021"
 
 [dependencies]
 anyhow = "1"
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
 # Contract types shared with the Factory (`tasks.rs`). Derive only; no I/O.
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
+# The events in which a coding agent reports its usage limit (`task_limit.rs`).
 serde_json = "1"

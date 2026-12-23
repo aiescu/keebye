@@ -2,14 +2,14 @@
 //!
 //! Carbon hotkey APIs cannot observe Fn or distinguish right-side modifiers;
 //! only a `CGEventTap` watching `flagsChanged` can. This module spawns a
-//! dedicated thread running its own `CFRunLoop` with an *active* HID-level
+//! dedicated thread running its own `CFRunLoop` with an *active* session-level
 //! tap (rides Accessibility permission, can swallow events). Key events are
 //! fed into `keebye_core::hotkey::HotkeyMachine`, and resulting commands are
 //! forwarded to the caller via `on_cmd` (invoked on the tap thread).
 //!
 //! Machine state lives entirely inside the tap thread (`Rc<RefCell<..>>`, no
-//! cross-thread mutability). A repeating ~100 ms `CFRunLoopTimer` on the same
-//! run loop drives `HotkeyMachine::tick` for the max-utterance cap.
+//! cross-thread mutability). The run loop's existing shutdown checks also
+//! enforce the maximum recording length without a separate timer.
 //!
 //! The machine is told before every hotkey event whether the key is worked
 //! by holding or by tapping (`trigger`, read live from settings). It also
@@ -39,17 +39,14 @@
 //! ([`super`]); this file is the macOS arm behind `#[cfg(target_os = "macos")]`.
 
 use std::cell::RefCell;
-use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use core_foundation::date::CFDate;
 use core_foundation::runloop::{
-    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext,
-    CFRunLoopTimerRef,
+    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopRunResult,
 };
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
@@ -72,11 +69,11 @@ fn physical_key_down(keycode: u16) -> bool {
 
 /// Virtual keycode for the Escape key (kVK_Escape).
 const ESCAPE_KEYCODE: i64 = 53;
+/// The key press of its own that macOS adds when Fn is tapped, for Globe.
+const GLOBE_KEYCODE: i64 = 179;
 /// `kCGScrollWheelEventMomentumPhase`: non-zero while a scroll coasts on
 /// after the fingers have left the trackpad.
 const SCROLL_MOMENTUM_PHASE: u32 = 123;
-/// Tick interval for the max-utterance cap timer, in seconds.
-const TICK_INTERVAL_S: f64 = 0.1;
 /// How long each `CFRunLoopRunInMode` slice runs before the tap thread
 /// re-checks its stop flag.
 const RUNLOOP_SLICE: Duration = Duration::from_millis(250);
@@ -84,6 +81,8 @@ const RUNLOOP_SLICE: Duration = Duration::from_millis(250);
 /// Device-specific modifier bits carried in the raw `CGEventFlags` value.
 /// Values are NX_DEVICE*KEYMASK from IOKit's IOLLEvent.h; they distinguish
 /// left/right siblings that share one generic CG flag.
+const NX_DEVICELSHIFTKEYMASK: u64 = 0x0000_0002;
+const NX_DEVICERSHIFTKEYMASK: u64 = 0x0000_0004;
 const NX_DEVICELCMDKEYMASK: u64 = 0x0000_0008;
 const NX_DEVICERCMDKEYMASK: u64 = 0x0000_0010;
 const NX_DEVICELALTKEYMASK: u64 = 0x0000_0020;
@@ -105,9 +104,8 @@ impl HotKey {
     }
 }
 
-/// Pure down/up decision for a `flagsChanged` event whose keycode already
-/// matched the hotkey. Modifier keys have no key-up events; down/up is
-/// derived from whether the key's bit is still present after the event.
+/// Inspect the flags alone. Only explicit side bits may select a Factory
+/// modifier. An ambiguous Option must never count as Right Option.
 ///
 /// The generic CG flags (`CGEventFlagCommand`, `CGEventFlagAlternate`) stay
 /// set while *either* sibling is held, so releasing one side under a held
@@ -125,6 +123,25 @@ fn is_key_down(key: HotKey, flags_raw: u64) -> bool {
     }
 }
 
+/// Only used for a flagsChanged event whose *keycode* matched the preset.
+/// Some keyboards send the family flag without either device-specific bit.
+/// The changed key's virtual keycode still identifies the actual side. When
+/// a sibling bit is present, trust the device bits even on a release.
+fn preset_pressed(key: HotKey, flags: u64) -> bool {
+    let (sides, family) = match key {
+        HotKey::LeftCmd | HotKey::RightCmd => (
+            NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK,
+            CGEventFlags::CGEventFlagCommand,
+        ),
+        HotKey::LeftOption | HotKey::RightOption => (
+            NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK,
+            CGEventFlags::CGEventFlagAlternate,
+        ),
+        _ => return is_key_down(key, flags),
+    };
+    is_key_down(key, flags) || (flags & sides == 0 && flags & family.bits() != 0)
+}
+
 /// Modifiers held alongside the hotkey, read from the same event's raw flags
 /// (so they are exactly what was down at key-down, with no second query).
 ///
@@ -137,10 +154,25 @@ fn held_modifiers(key: HotKey, flags_raw: u64) -> HeldModifiers {
         HotKey::RightOption => flags_raw & NX_DEVICELALTKEYMASK != 0,
         _ => flags_raw & CGEventFlags::CGEventFlagAlternate.bits() != 0,
     };
+    // Generic choices keep their old meaning. Side-specific choices also
+    // exclude another Command or Fn key, such as a system shortcut.
+    let other_command = match key {
+        HotKey::LeftCmd => is_key_down(HotKey::RightCmd, flags_raw),
+        HotKey::RightCmd => is_key_down(HotKey::LeftCmd, flags_raw),
+        _ => flags_raw & CGEventFlags::CGEventFlagCommand.bits() != 0,
+    };
+    let exact = !other_command && (key == HotKey::Fn || !is_key_down(HotKey::Fn, flags_raw));
     HeldModifiers {
         option,
         control: flags_raw & CGEventFlags::CGEventFlagControl.bits() != 0,
         shift: flags_raw & CGEventFlags::CGEventFlagShift.bits() != 0,
+        right_option: exact
+            && key != HotKey::RightOption
+            && is_key_down(HotKey::RightOption, flags_raw)
+            && (key == HotKey::LeftOption || !is_key_down(HotKey::LeftOption, flags_raw)),
+        right_shift: exact
+            && flags_raw & (NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK)
+                == NX_DEVICERSHIFTKEYMASK,
     }
 }
 
@@ -175,10 +207,34 @@ impl Shared {
         self.anchor.elapsed().as_millis() as u64
     }
 
+    /// The recording limit exceeds one shutdown slice, so a new press
+    /// cannot expire within the current slice. Shorten only the last one.
+    fn next_slice(&self, now: u64) -> Duration {
+        let deadline = match &self.custom {
+            Some(custom) => custom.borrow().cap_deadline_ms(),
+            None => self.machine.borrow().cap_deadline_ms(),
+        };
+        let Some(deadline) = deadline else {
+            return RUNLOOP_SLICE;
+        };
+        if deadline > now {
+            return RUNLOOP_SLICE.min(Duration::from_millis(deadline - now));
+        }
+        if let Some(custom) = &self.custom {
+            custom
+                .borrow_mut()
+                .tick(now, |cmd| (self.on_cmd)(cmd, HeldModifiers::default()));
+        } else {
+            let cmd = self.machine.borrow_mut().tick(now);
+            self.emit(cmd, HeldModifiers::default());
+        }
+        RUNLOOP_SLICE
+    }
+
     /// Feed one hotkey down/up to the machine; `held` are the other modifiers
     /// down with it (see [`held_modifiers`]). Returns whether to swallow it.
     fn gesture(&self, down: bool, now: u64, held: HeldModifiers) -> bool {
-        let (was_active, cmd, note, is_active) = {
+        let (was_active, cmd, note) = {
             let mut machine = self.machine.borrow_mut();
             if machine.is_active() && !(self.armed)(true) {
                 machine.escape();
@@ -189,11 +245,11 @@ impl Shared {
             }
             machine.set_trigger((self.trigger)());
             let cmd = if down {
-                machine.key_down(now)
+                machine.preset_down(now, held != HeldModifiers::default())
             } else {
                 machine.key_up(now)
             };
-            (was_active, cmd, machine.take_note(), machine.is_active())
+            (was_active, cmd, machine.take_note())
         };
         // The note first: a stopping press has to be known before the stop
         // it leads to.
@@ -201,7 +257,7 @@ impl Shared {
             (self.on_note)(note);
         }
         self.emit(cmd, held);
-        was_active || is_active
+        was_active || self.machine.borrow().is_active()
     }
 
     /// A key other than the hotkey and Escape went down, or a mouse button,
@@ -218,11 +274,23 @@ impl Shared {
     }
 
     fn emit(&self, cmd: Cmd, held: HeldModifiers) {
-        if cmd != Cmd::None {
-            if !(self.on_cmd)(cmd, held) && cmd == Cmd::StartRecording {
-                self.machine.borrow_mut().escape();
-            }
+        if cmd == Cmd::None {
+            return;
         }
+        if !(self.on_cmd)(cmd, held) && cmd == Cmd::StartRecording {
+            self.machine.borrow_mut().escape();
+        }
+    }
+
+    fn cancel(&self) -> bool {
+        if let Some(custom) = &self.custom {
+            return custom
+                .borrow_mut()
+                .cancel(|cmd| (self.on_cmd)(cmd, HeldModifiers::default()));
+        }
+        let cmd = self.machine.borrow_mut().escape();
+        self.emit(cmd, HeldModifiers::default());
+        cmd == Cmd::Cancel
     }
 }
 
@@ -235,6 +303,12 @@ pub struct TapHandle {
 }
 
 impl TapHandle {
+    pub(crate) fn is_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+
     pub fn stop(self) {
         // Drop impl does the work.
     }
@@ -317,9 +391,8 @@ pub fn spawn_tap(
 }
 
 /// Clears the tap cell on drop, breaking the `tap_cell` ↔ tap-callback `Rc`
-/// cycle even if the run phase unwinds (e.g. a panic in the event callback
-/// or timer). Without it, an unwind would skip the cycle break and leak the
-/// tap and everything its callback captures.
+/// cycle even if the run phase unwinds. Otherwise the tap and everything
+/// captured by its callback would leak.
 struct TapCellClearGuard {
     cell: Rc<RefCell<Option<CGEventTap<'static>>>>,
 }
@@ -369,9 +442,10 @@ fn tap_thread(
     // thread's run loop" — which is exactly what we do below. The tap (and the
     // callback) are dropped before this thread exits, and the callback only
     // ever runs on this thread while the run loop spins.
+    // The HID insertion point is reserved for root. Listen in the signed-in user’s session.
     let tap = unsafe {
         CGEventTap::new_unchecked(
-            CGEventTapLocation::HID,
+            CGEventTapLocation::Session,
             CGEventTapPlacement::HeadInsertEventTap,
             // Active tap (not ListenOnly): rides Accessibility, can swallow.
             CGEventTapOptions::Default,
@@ -422,7 +496,7 @@ fn tap_thread(
         // this thread's run loop only, dropped before the thread exits.
         let mouse = unsafe {
             CGEventTap::new_unchecked(
-                CGEventTapLocation::HID,
+                CGEventTapLocation::Session,
                 CGEventTapPlacement::TailAppendEventTap,
                 CGEventTapOptions::ListenOnly,
                 vec![
@@ -446,52 +520,23 @@ fn tap_thread(
         }
     }
 
-    // Repeating ~100 ms timer driving HotkeyMachine::tick (max-utterance cap).
-    // `info` points at the Shared kept alive by `shared` on this stack frame,
-    // which outlives the run loop (and therefore every timer fire).
-    let mut timer_context = CFRunLoopTimerContext {
-        version: 0,
-        info: Rc::as_ptr(&shared) as *mut c_void,
-        retain: None,
-        release: None,
-        copyDescription: None,
-    };
-    let timer = CFRunLoopTimer::new(
-        CFDate::now().abs_time() + TICK_INTERVAL_S,
-        TICK_INTERVAL_S,
-        0,
-        0,
-        tick_timer_fired,
-        &mut timer_context,
-    );
-    runloop.add_timer(&timer, unsafe { kCFRunLoopCommonModes });
-
     let _ = ready_tx.send(Ok(runloop));
 
-    // Run in bounded slices, re-checking the stop flag between them. The
-    // default mode is a member of the common modes the source and timer were
-    // added to, so both are serviced. See `TapHandle::drop` for why a plain
-    // `CFRunLoopRun` + `CFRunLoopStop` pair is not enough.
+    // Re-check the stop flag between bounded slices. See `TapHandle::drop`
+    // for why a plain `CFRunLoopRun` + `CFRunLoopStop` pair is not enough.
     while !stop.load(Ordering::Acquire) {
-        CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, RUNLOOP_SLICE, false);
+        let slice = shared.next_slice(shared.now_ms());
+        if CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, slice, false)
+            == CFRunLoopRunResult::Finished
+        {
+            // No sources left. Do not spin or submit an interrupted recording.
+            shared.cancel();
+            break;
+        }
     }
 
     // `_tap_guard` (dropped after this frame ends, even on unwind) tears the
     // tap down before the Rcs captured by its callback go away.
-}
-
-extern "C" fn tick_timer_fired(_timer: CFRunLoopTimerRef, info: *mut c_void) {
-    // SAFETY: `info` points at the `Shared` owned by `tap_thread`'s stack
-    // frame; the timer only fires while that frame's run loop is running.
-    let shared = unsafe { &*(info as *const Shared) };
-    if let Some(custom) = &shared.custom {
-        custom.borrow_mut().tick(shared.now_ms(), |cmd| {
-            (shared.on_cmd)(cmd, HeldModifiers::default())
-        });
-        return;
-    }
-    let cmd = shared.machine.borrow_mut().tick(shared.now_ms());
-    shared.emit(cmd, HeldModifiers::default());
 }
 
 /// Whether a mouse event counts as the hotkey being used as a modifier: a
@@ -543,14 +588,6 @@ fn handle_event(
     event: &core_graphics::event::CGEvent,
 ) -> CallbackResult {
     if let Some(custom) = &shared.custom {
-        if matches!(
-            etype,
-            CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
-        ) {
-            custom
-                .borrow_mut()
-                .cancel(|cmd| (shared.on_cmd)(cmd, HeldModifiers::default()));
-        }
         if matches!(etype, CGEventType::KeyDown | CGEventType::KeyUp) {
             // Events synthesized by a process are not physical shortcut input.
             if event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) != 0 {
@@ -588,10 +625,7 @@ fn handle_event(
                 };
             }
             if matches!(etype, CGEventType::KeyDown) && code == ESCAPE_KEYCODE {
-                return if custom
-                    .borrow_mut()
-                    .cancel(|cmd| (shared.on_cmd)(cmd, HeldModifiers::default()))
-                {
+                return if shared.cancel() {
                     CallbackResult::Drop
                 } else {
                     CallbackResult::Keep
@@ -607,8 +641,16 @@ fn handle_event(
         // The system disables taps that stall or (for active taps) on user
         // input events it deems protected. Never let the tap die silently.
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
+            // A disabled tap can miss the release. Never leave a partial
+            // recording running until the automatic insertion deadline.
+            shared.cancel();
             if let Some(tap) = tap_cell.borrow().as_ref() {
                 tap.enable();
+            }
+            // Look after the tap is back, so no release falls in between.
+            if let (HotKey::Custom(chord), Some(custom)) = (key, &shared.custom) {
+                let down = physical_key_down(chord.code.mac_keycode());
+                custom.borrow_mut().resync(down);
             }
             CallbackResult::Keep
         }
@@ -618,7 +660,7 @@ fn handle_event(
                 return CallbackResult::Keep;
             }
             let flags = event.get_flags().bits();
-            let down = is_key_down(key, flags);
+            let down = preset_pressed(key, flags);
             // Swallow our hotkey whenever it is part of a gesture (machine
             // non-idle before or after the event) so apps never see it.
             if shared.gesture(down, shared.now_ms(), held_modifiers(key, flags)) {
@@ -632,23 +674,20 @@ fn handle_event(
             if keycode != ESCAPE_KEYCODE {
                 // A physical key pressed while the hotkey is down makes that
                 // press a shortcut, not a tap. Keys Keebye itself posts (the
-                // paste) are not the user's and do not count.
-                if event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) == 0 {
+                // paste) are not the user's and do not count. Neither does
+                // Globe when Fn is the hotkey, since they are one key.
+                let posted =
+                    event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) != 0;
+                if !posted && (key, keycode) != (HotKey::Fn, GLOBE_KEYCODE) {
                     shared.other_key();
                 }
                 return CallbackResult::Keep;
             }
-            let cmd = {
-                let mut machine = shared.machine.borrow_mut();
-                if !machine.is_active() {
-                    // Escape outside a gesture is none of our business.
-                    return CallbackResult::Keep;
-                }
-                machine.escape()
-            };
-            shared.emit(cmd, HeldModifiers::default());
-            // This Escape cancelled a recording; swallow it.
-            CallbackResult::Drop
+            if shared.cancel() {
+                CallbackResult::Drop
+            } else {
+                CallbackResult::Keep
+            }
         }
         _ => CallbackResult::Keep,
     }
@@ -682,6 +721,77 @@ mod tests {
             }),
         };
         (shared, admission, rx)
+    }
+
+    // Real CGEvent field encoding, fed to the callback in-process. No event is
+    // posted to the user's keyboard stream and no microphone is opened.
+    #[test]
+    fn preset_events_start_and_finish_on_all_five_keys() {
+        use core_graphics::event::CGEvent;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        let command = CGEventFlags::CGEventFlagCommand.bits();
+        let option = CGEventFlags::CGEventFlagAlternate.bits();
+        for (key, family, side) in [
+            (HotKey::Fn, CGEventFlags::CGEventFlagSecondaryFn.bits(), 0),
+            (HotKey::LeftCmd, command, NX_DEVICELCMDKEYMASK),
+            (HotKey::RightCmd, command, NX_DEVICERCMDKEYMASK),
+            (HotKey::LeftOption, option, NX_DEVICELALTKEYMASK),
+            (HotKey::RightOption, option, NX_DEVICERALTKEYMASK),
+        ] {
+            for flags in [family | side, family] {
+                for trigger in [Trigger::Hold, Trigger::Tap] {
+                    let (mut shared, admission, rx) = harness();
+                    shared.trigger = Box::new(move || trigger);
+                    let mut shared = Rc::new(shared);
+                    let cell = Rc::new(RefCell::new(None));
+                    admission.release();
+                    let edge = |shared: &Rc<Shared>, down| {
+                        let event =
+                            CGEvent::new_keyboard_event(source.clone(), key.keycode() as u16, down)
+                                .unwrap();
+                        event.set_type(CGEventType::FlagsChanged);
+                        event.set_flags(CGEventFlags::from_bits_retain(if down {
+                            flags
+                        } else {
+                            0
+                        }));
+                        handle_event(shared, &cell, key, CGEventType::FlagsChanged, &event)
+                    };
+                    assert!(
+                        matches!(edge(&shared, true), CallbackResult::Drop),
+                        "{key:?} {flags:x}"
+                    );
+                    assert_eq!(rx.try_recv().unwrap(), Cmd::StartRecording);
+                    if trigger == Trigger::Hold {
+                        Rc::get_mut(&mut shared).unwrap().anchor -= Duration::from_secs(1);
+                    } else {
+                        edge(&shared, false);
+                        assert!(rx.try_recv().is_err());
+                        edge(&shared, true);
+                    }
+                    edge(&shared, false);
+                    assert_eq!(rx.try_recv().unwrap(), Cmd::StopAndInsert);
+                    assert!(!shared.machine.borrow().is_active());
+                    assert!(rx.try_recv().is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sibling_held_on_release_never_rearms_the_preset() {
+        let command = CGEventFlags::CGEventFlagCommand.bits();
+        let option = CGEventFlags::CGEventFlagAlternate.bits();
+        for (key, flags) in [
+            (HotKey::LeftCmd, command | NX_DEVICERCMDKEYMASK),
+            (HotKey::RightCmd, command | NX_DEVICELCMDKEYMASK),
+            (HotKey::LeftOption, option | NX_DEVICERALTKEYMASK),
+            (HotKey::RightOption, option | NX_DEVICELALTKEYMASK),
+        ] {
+            assert!(!preset_pressed(key, flags));
+        }
+        assert!(!held_modifiers(HotKey::RightCmd, command | option).right_option);
     }
 
     #[test]
@@ -730,10 +840,164 @@ mod tests {
             armed: Box::new(|_| true),
             on_cmd: Box::new(|_, _| false),
         };
-        shared.gesture(true, 0, HeldModifiers::default());
+        assert!(!shared.gesture(true, 0, HeldModifiers::default()));
         assert!(!shared.machine.borrow().is_active());
-        shared.gesture(false, 100, HeldModifiers::default());
+        assert!(!shared.gesture(false, 100, HeldModifiers::default()));
         assert!(!shared.machine.borrow().is_active());
+    }
+
+    #[test]
+    fn a_keyboard_shortcut_on_a_modified_hold_cancels_before_release() {
+        let (tap, admission, rx) = harness();
+        admission.release();
+        let held = held_modifiers(
+            HotKey::RightCmd,
+            NX_DEVICERCMDKEYMASK | NX_DEVICERALTKEYMASK | CGEventFlags::CGEventFlagAlternate.bits(),
+        );
+        assert!(tap.gesture(true, 0, held));
+        tap.other_key();
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        assert_eq!(rx.try_recv(), Ok(Cmd::Cancel));
+        admission.finished(Cmd::Cancel, true);
+        assert!(!tap.gesture(false, 900, HeldModifiers::default()));
+        assert!(rx.try_recv().is_err());
+    }
+
+    // Command-C with Left Command as the hotkey, as the system reports it. The
+    // events are fed to the callback in-process and never posted.
+    #[test]
+    fn a_quick_copy_with_the_hotkey_stops_the_recording_and_still_copies() {
+        use core_graphics::event::CGEvent;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+        const KEY_C: u16 = 8; // kVK_ANSI_C
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        let (shared, admission, rx) = harness();
+        admission.release();
+        let shared = Rc::new(shared);
+        let cell = Rc::new(RefCell::new(None));
+        let send = |etype: CGEventType, code: u16, down: bool, flags: u64| {
+            let event = CGEvent::new_keyboard_event(source.clone(), code, down).unwrap();
+            event.set_type(etype);
+            event.set_flags(CGEventFlags::from_bits_retain(flags));
+            event.set_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID, 0);
+            handle_event(&shared, &cell, HotKey::LeftCmd, etype, &event)
+        };
+        let command = CGEventFlags::CGEventFlagCommand.bits() | NX_DEVICELCMDKEYMASK;
+        let hotkey = HotKey::LeftCmd.keycode() as u16;
+        let press = || send(CGEventType::FlagsChanged, hotkey, true, command);
+        let release = || send(CGEventType::FlagsChanged, hotkey, false, 0);
+
+        assert!(matches!(press(), CallbackResult::Drop));
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        // The app in front still gets the key it needs to copy.
+        let copy = send(CGEventType::KeyDown, KEY_C, true, command);
+        assert!(matches!(copy, CallbackResult::Keep));
+        send(CGEventType::KeyUp, KEY_C, false, command);
+        assert!(rx.try_recv().is_err());
+        assert!(matches!(release(), CallbackResult::Drop));
+        assert_eq!(rx.try_recv(), Ok(Cmd::Cancel));
+        assert!(!shared.machine.borrow().is_active());
+
+        // A plain short press afterwards keeps recording, as it always has.
+        admission.finished(Cmd::Cancel, true);
+        press();
+        release();
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        assert!(rx.try_recv().is_err());
+        assert!(shared.machine.borrow().is_active());
+    }
+
+    // macOS 27 adds the Globe press right after the Fn release. Here it comes
+    // before, the order that could turn a quick tap into a shortcut.
+    #[test]
+    fn the_globe_press_macos_adds_to_a_quick_fn_tap_is_not_another_key() {
+        use core_graphics::event::CGEvent;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        for (key, keeps_recording) in [(HotKey::Fn, true), (HotKey::LeftCmd, false)] {
+            let (shared, admission, _rx) = harness();
+            admission.release();
+            let shared = Rc::new(shared);
+            let cell = Rc::new(RefCell::new(None));
+            let globe =
+                CGEvent::new_keyboard_event(source.clone(), GLOBE_KEYCODE as u16, true).unwrap();
+            globe.set_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID, 0);
+            shared.gesture(true, 0, HeldModifiers::default());
+            let seen = handle_event(&shared, &cell, key, CGEventType::KeyDown, &globe);
+            assert!(matches!(seen, CallbackResult::Keep));
+            shared.gesture(false, 100, HeldModifiers::default());
+            assert_eq!(shared.machine.borrow().is_active(), keeps_recording);
+        }
+    }
+
+    #[test]
+    fn only_a_near_deadline_shortens_the_shutdown_slice() {
+        let (tap, admission, rx) = harness();
+        admission.release();
+        assert_eq!(tap.next_slice(0), RUNLOOP_SLICE);
+        assert!(tap.gesture(true, 400, HeldModifiers::default()));
+        assert_eq!(tap.next_slice(1_000), RUNLOOP_SLICE);
+        assert_eq!(tap.next_slice(300_375), Duration::from_millis(26));
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(tap.next_slice(300_401), RUNLOOP_SLICE);
+        assert_eq!(rx.try_recv(), Ok(Cmd::StopAndInsert));
+        assert!(!tap.gesture(false, 300_450, HeldModifiers::default()));
+        assert_eq!(tap.next_slice(300_500), RUNLOOP_SLICE);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn custom_tap_released_before_deadline_still_times_out_once() {
+        use keebye_core::custom_hotkey::{Chord, KeyCode};
+        let (mut tap, admission, rx) = harness();
+        admission.release();
+        let chord = Chord {
+            code: KeyCode::parse("KeyK").unwrap(),
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        };
+        let mut custom = ChordMachine::new(chord, false);
+        custom.set_trigger(Trigger::Tap);
+        for (down, now_ms) in [(true, 20), (false, 90)] {
+            assert!(custom.key_event(
+                KeyEvent {
+                    down,
+                    now_ms,
+                    repeat: false,
+                    alt_graph: false,
+                    modifiers: chord.modifiers
+                },
+                |_| true,
+                |cmd| (tap.on_cmd)(cmd, HeldModifiers::default()),
+            ));
+        }
+        tap.custom = Some(RefCell::new(custom));
+        assert_eq!(tap.next_slice(300_020), Duration::from_millis(1));
+        assert_eq!(tap.next_slice(300_050), RUNLOOP_SLICE);
+        assert_eq!(tap.next_slice(300_100), RUNLOOP_SLICE);
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        assert_eq!(rx.try_recv(), Ok(Cmd::StopAndInsert));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn interrupted_preset_never_submits_on_a_late_release_or_timer() {
+        let (tap, admission, rx) = harness();
+        admission.release();
+        assert!(tap.gesture(true, 0, HeldModifiers::default()));
+        assert!(tap.cancel());
+        assert!(!tap.cancel());
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+        assert_eq!(rx.try_recv(), Ok(Cmd::Cancel));
+        admission.finished(Cmd::Cancel, true);
+        assert_eq!(tap.next_slice(300_001), RUNLOOP_SLICE);
+        assert!(!tap.gesture(false, 300_002, HeldModifiers::default()));
+        assert!(tap.gesture(true, 300_003, HeldModifiers::default()));
+        assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
     }
 
     /// A tap on a hotkey worked by tapping, recording every command sent on.
@@ -1055,6 +1319,51 @@ mod tests {
             held_modifiers(HotKey::RightCmd, NX_DEVICERCMDKEYMASK),
             HeldModifiers::default()
         );
+    }
+
+    #[test]
+    fn right_option_before_right_command_requires_a_clean_right_pair() {
+        use keebye_core::gesture::{select, Gesture, Modifier};
+        let command = CGEventFlags::CGEventFlagCommand.bits() | NX_DEVICERCMDKEYMASK;
+        let alternate = CGEventFlags::CGEventFlagAlternate.bits();
+        let right = command | alternate | NX_DEVICERALTKEYMASK;
+        let pick = |flags| {
+            select(
+                held_modifiers(HotKey::RightCmd, flags),
+                Some(Modifier::RightOption),
+            )
+        };
+        assert_eq!(pick(right), Gesture::SendToFactory);
+        for flags in [
+            command,
+            command | alternate,
+            command | alternate | NX_DEVICELALTKEYMASK,
+            right | NX_DEVICELALTKEYMASK,
+            right | NX_DEVICELCMDKEYMASK,
+            right | CGEventFlags::CGEventFlagShift.bits(),
+            right | CGEventFlags::CGEventFlagSecondaryFn.bits(),
+        ] {
+            assert_eq!(pick(flags), Gesture::Dictate);
+        }
+        assert!(
+            !held_modifiers(HotKey::RightOption, alternate | NX_DEVICERALTKEYMASK).right_option
+        );
+        // The second modifier being released first must not simulate releasing Command.
+        assert!(is_key_down(HotKey::RightCmd, command));
+        assert!(!is_key_down(
+            HotKey::RightCmd,
+            alternate | NX_DEVICERALTKEYMASK
+        ));
+    }
+
+    #[test]
+    fn right_shift_ignores_a_generic_shift_or_a_held_left_sibling() {
+        let shift = CGEventFlags::CGEventFlagShift.bits() | NX_DEVICERCMDKEYMASK;
+        let held = |extra| held_modifiers(HotKey::RightCmd, shift | extra);
+        assert!(held(NX_DEVICERSHIFTKEYMASK).right_shift);
+        assert!(!held(NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK).right_shift);
+        assert!(!held(0).right_shift);
+        assert!(held(0).shift);
     }
 
     #[test]

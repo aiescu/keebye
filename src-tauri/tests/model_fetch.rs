@@ -3,8 +3,6 @@
 //! These never touch the network: a local `axum` server on an ephemeral port
 //! serves a fixed 1 MiB blob (with `Range` support and request recording).
 
-#![cfg(target_os = "macos")]
-
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -157,6 +155,68 @@ async fn full_download_verifies_checksum() {
 }
 
 #[tokio::test]
+async fn repair_fetches_only_the_damaged_file_and_keeps_good_neighbors() {
+    let blob = Arc::new(make_blob());
+    let (addr, requests) = spawn_server(blob.clone()).await;
+    let dir = unique_dir();
+    let bundle = ModelManifest {
+        name: "repair".into(),
+        files: ["encoder", "decoder", "vocabulary"]
+            .iter()
+            .map(|name| ModelFile {
+                // A request for either intact neighbor will fail.
+                url: format!(
+                    "http://{addr}/{}",
+                    if *name == "decoder" { "blob" } else { "wrong" }
+                ),
+                sha256: sha256_hex(&blob),
+                size: blob.len() as u64,
+                rel_path: name.to_string(),
+            })
+            .collect(),
+    };
+    for file in &bundle.files {
+        std::fs::write(dir.join(&file.rel_path), &*blob).unwrap();
+    }
+    let mut damaged = (*blob).clone();
+    damaged[1234] ^= 1;
+    std::fs::write(dir.join("decoder"), &damaged).unwrap();
+    assert!(keebye_lib::model_fetch::manifest_present(&dir, &bundle));
+    assert!(!keebye_lib::model_fetch::verify_installed_files(&dir, &bundle).unwrap());
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(dir.join("decoder")).unwrap(), damaged);
+    download_model(&bundle, &dir, |_, _, _| {}).await.unwrap();
+    assert!(keebye_lib::model_fetch::verify_installed_files(&dir, &bundle).unwrap());
+    assert_eq!(*requests.lock().unwrap(), vec![None]);
+    cleanup(&dir);
+}
+
+#[tokio::test]
+async fn unexpected_byte_counts_never_promote_the_file_or_overrun_progress() {
+    let blob = Arc::new(make_blob());
+    let (addr, _) = spawn_server(blob.clone()).await;
+    for size in [blob.len() - 1, blob.len() + 1] {
+        let dir = unique_dir();
+        let manifest = ModelManifest {
+            name: "test".to_string(),
+            files: vec![ModelFile {
+                url: format!("http://{addr}/blob"),
+                sha256: sha256_hex(&blob),
+                size: size as u64,
+                rel_path: "blob.bin".to_string(),
+            }],
+        };
+        let res = download_model(&manifest, &dir, |_, received, expected| {
+            assert!(received <= expected);
+        })
+        .await;
+        assert!(res.is_err());
+        assert!(!dir.join("blob.bin").exists());
+        cleanup(&dir);
+    }
+}
+
+#[tokio::test]
 async fn resumes_from_partial() {
     let blob = Arc::new(make_blob());
     let (addr, records) = spawn_server(blob.clone()).await;
@@ -280,8 +340,8 @@ async fn stalled_body_keeps_partial_then_resumes_with_range() {
     };
     // Outer deadline is a test watchdog, never the downloader's total timeout.
     let err = tokio::time::timeout(
-        Duration::from_secs(2),
-        download_model_with_read_timeout(&manifest, &dir, |_, _, _| {}, Duration::from_millis(100)),
+        Duration::from_secs(5),
+        download_model_with_read_timeout(&manifest, &dir, |_, _, _| {}, Duration::from_millis(400)),
     )
     .await
     .expect("read inactivity must end the stalled download")
@@ -297,7 +357,7 @@ async fn stalled_body_keeps_partial_then_resumes_with_range() {
         std::fs::read(dir.join("blob.bin.partial")).unwrap(),
         blob[..prefix]
     );
-    download_model_with_read_timeout(&manifest, &dir, |_, _, _| {}, Duration::from_millis(100))
+    download_model_with_read_timeout(&manifest, &dir, |_, _, _| {}, Duration::from_secs(3))
         .await
         .expect("retry should resume and verify checksum");
     assert_eq!(

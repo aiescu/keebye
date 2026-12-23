@@ -3,7 +3,7 @@
 // older backend, so any failure empties the page quietly instead of erroring.
 
 import { invoke } from "@tauri-apps/api/core";
-import { countUp } from "./motion";
+import { countChange } from "./motion";
 
 export interface InsightsDay { date: string; words: number; dictations: number }
 export interface InsightsStats {
@@ -63,6 +63,8 @@ function renderHeatmap(all: InsightsDay[]): void {
     blank.setAttribute("aria-hidden", "true");
     cells.push(blank);
   }
+  const dayFormat = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
+  const monthFormat = new Intl.DateTimeFormat(undefined, { month: "short" });
   const labels: HTMLElement[] = [];
   let lastLabelColumn = -3;
   list.forEach((day, index) => {
@@ -71,7 +73,7 @@ function renderHeatmap(all: InsightsDay[]): void {
     cell.className = "heat-cell";
     cell.dataset.level = String(heatLevel(day.words, max));
     if (day.date === today) cell.dataset.today = "true";
-    const when = date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    const when = dayFormat.format(date);
     cell.title = `${when}: ${day.words.toLocaleString()} words, ${day.dictations.toLocaleString()} ${day.dictations === 1 ? "dictation" : "dictations"}`;
     cell.setAttribute("role", "listitem");
     cell.setAttribute("aria-label", cell.title);
@@ -81,7 +83,7 @@ function renderHeatmap(all: InsightsDay[]): void {
     if (date.getDate() === 1 && labels.length === 1 && labels[0].dataset.first && column - lastLabelColumn < 3) { labels.pop(); lastLabelColumn = -3; }
     if ((date.getDate() === 1 || index === 0) && column - lastLabelColumn >= 3) {
       const label = document.createElement("span");
-      label.textContent = date.toLocaleDateString(undefined, { month: "short" });
+      label.textContent = monthFormat.format(date);
       label.style.gridColumn = String(column + 1);
       if (index === 0) label.dataset.first = "true";
       labels.push(label);
@@ -95,19 +97,26 @@ function renderHeatmap(all: InsightsDay[]): void {
   months.replaceChildren(...labels);
 }
 
-/** Draw the stats, or the quiet empty state for `null`. */
+/** Draw the stats, or the quiet empty state while there is nothing to count. */
 export function renderInsights(stats: InsightsStats | null): void {
-  byId("insights-body").hidden = stats === null;
-  byId("insights-empty").hidden = stats !== null;
-  if (stats === null) { renderHeatmap([]); return; }
-  const plain = (n: number) => n.toLocaleString();
-  countUp(byId("insights-words"), stats.words_total, plain);
-  if (stats.wpm === null) countUp(byId("insights-wpm"), 0, () => "—");
-  else countUp(byId("insights-wpm"), Math.round(stats.wpm), plain);
-  countUp(byId("insights-dictations"), stats.dictations_total, plain);
-  countUp(byId("insights-streak"), stats.streak_current, days);
+  const empty = !stats?.dictations_total;
+  byId("insights-body").hidden = empty;
+  byId("insights-empty").hidden = !empty;
+  if (!stats || empty) { renderHeatmap([]); return; }
+  countChange(byId("insights-words"), stats.words_total);
+  countChange(byId("insights-wpm"), stats.wpm === null ? null : Math.round(stats.wpm));
+  countChange(byId("insights-dictations"), stats.dictations_total);
+  countChange(byId("insights-streak"), stats.streak_current, days);
   byId("insights-streak-longest").textContent = `Longest: ${days(stats.streak_longest)}`;
   renderHeatmap(stats.days);
+}
+
+/** Why there is nothing to count: History cannot be opened, is off, or has saved nothing yet. */
+async function emptyNote(): Promise<string> {
+  const history = await invoke<{ problem?: string | null; recording_enabled?: boolean } | null>("history_stats").catch(() => null);
+  if (history?.problem) return history.problem;
+  if (history?.recording_enabled === false) return "History is paused. Turn on “Save dictation history” in Settings to see your stats here.";
+  return "Your stats appear here once History has saved a dictation on this device.";
 }
 
 let generation = 0;
@@ -117,5 +126,8 @@ export async function refreshInsights(): Promise<void> {
   let stats: InsightsStats | null = null;
   try { stats = readStats(await invoke<unknown>("insights_stats")); }
   catch { stats = null; }
-  if (request === generation) renderInsights(stats);
+  const note = stats?.dictations_total ? null : await emptyNote();
+  if (request !== generation) return;
+  if (note) byId("insights-empty").textContent = note;
+  renderInsights(stats);
 }

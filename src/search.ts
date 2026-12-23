@@ -2,29 +2,54 @@
 // It searches what the page already shows (labels and their one-line
 // descriptions), so there is no index to keep in step with the markup.
 
+import { preventHeldActivation } from "./activation";
 import { openPage } from "./dashboard";
+import { isWindows } from "./custom-hotkey";
 
-interface Entry { title: string; text: string; page: string; pageLabel: string; target: HTMLElement; category?: string }
+interface Entry { title: string; alias?: string; text: string; page: string; pageLabel: string; target: HTMLElement; category?: string }
 
 const PAGES: Record<string, string> = { "panel-settings": "settings", "panel-integrations": "integrations", "panel-account": "account", "panel-dictionary": "dictionary" };
 const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 
 function entries(): Entry[] {
   const list: Entry[] = [];
+  // Only public destination names. Never index a draft, job or project.
+  for (const label of document.querySelectorAll<HTMLLabelElement>("#draft-modes label")) {
+    const radio = label.querySelector("input");
+    const name = label.querySelector("strong")?.textContent;
+    if (!radio || !name) continue;
+    label.id ||= `search-destination-${radio.value}`;
+    const title = radio.value === "tasks" ? "Review a coding task" : name + " desktop draft";
+    list.push({ title, text: fold(title + " assistant"), page: "factory", pageLabel: "Factory", target: label });
+  }
+  const keys = isWindows() ? "right shift right ctrl" : "right option right command";
+  list.push({ title: "Factory shortcut", text: keys, page: "factory", pageLabel: "Factory", target: document.getElementById("draft-quick")! });
   let counter = 0;
   for (const row of document.querySelectorAll<HTMLElement>(".set-row, .int-row, .group")) {
     const panel = row.closest<HTMLElement>("[role='tabpanel']");
     const page = panel ? PAGES[panel.id] : undefined;
-    if (!page || !panel) continue;
+    if (!page || !panel || row.hidden) continue;
     const titleNode = row.matches(".group") ? row.querySelector(".group-title") : row.querySelector("label, .set-label, .int-title");
     const title = titleNode?.textContent?.trim();
     if (!title) continue;
     if (!row.id) row.id = `search-target-${++counter}`;
     const section = row.closest<HTMLElement>(".int-section");
     const tab = document.querySelector<HTMLElement>(`[aria-controls="${panel.id}"]`);
-    list.push({ title, text: fold(`${title} ${row.querySelector(".hint")?.textContent ?? ""}`), page, pageLabel: tab?.getAttribute("aria-label") ?? page, target: row, category: section?.id });
+    const alias = row.matches(".engine-row") ? "canary december 2026 canary dec 2026" : row.matches(".canary-source") ? "fixed language"
+      : titleNode?.getAttribute("for") === "translate-english" ? "translation" : "";
+    list.push({ title, alias, text: fold(row.querySelector(".hint")?.textContent ?? ""), page, pageLabel: tab?.getAttribute("aria-label") ?? page, target: row, category: section?.id });
   }
   return list;
+}
+
+// Recheck at activation. A tray change can hide a result while search is open.
+function destination(target: HTMLElement): HTMLElement {
+  if (target.id === "draft-quick" && target.hidden) return document.getElementById("draft-enabled")!;
+  const panel = target.closest<HTMLElement>("#canary-options");
+  if (!panel) return target;
+  const source = document.getElementById("stt-language") as HTMLSelectElement;
+  if (panel.hidden || source.disabled) return document.querySelector<HTMLElement>(".engine-row")!;
+  return target.querySelector("#translate-english:disabled") ? source.closest<HTMLElement>(".set-row")! : target;
 }
 
 export function wireSearch(): void {
@@ -36,9 +61,10 @@ export function wireSearch(): void {
   const close = () => { results.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
   const go = (entry: Entry) => {
     if (entry.category) document.querySelector<HTMLButtonElement>(`.int-cat[aria-controls="${entry.category}"]`)?.click();
-    openPage(entry.page, entry.target.id);
-    entry.target.dataset.found = "true";
-    setTimeout(() => { delete entry.target.dataset.found; }, 1600);
+    const target = destination(entry.target);
+    openPage(entry.page, target.id);
+    target.dataset.found = "true";
+    setTimeout(() => { delete target.dataset.found; }, 1600);
     input.value = ""; close();
   };
   const render = () => {
@@ -65,19 +91,31 @@ export function wireSearch(): void {
   input.addEventListener("input", () => {
     const query = fold(input.value.trim());
     const all = query ? entries() : [];
-    // Titles that match come before rows that only mention the words.
-    matches = [...all.filter(entry => fold(entry.title).includes(query)), ...all.filter(entry => !fold(entry.title).includes(query) && entry.text.includes(query))].slice(0, 7);
+    // A named setting or its alias comes before a mention in another setting's hint.
+    const named: Entry[] = [];
+    const mentioned: Entry[] = [];
+    for (const entry of all) {
+      if (fold(entry.title).includes(query) || entry.alias?.includes(query)) named.push(entry);
+      else if (entry.text.includes(query)) mentioned.push(entry);
+    }
+    matches = [...named, ...mentioned].slice(0, 7);
     active = 0;
     render();
   });
   input.addEventListener("keydown", event => {
     if (event.key === "Escape") { input.value = ""; close(); return; }
-    if (!matches.length) return;
+    if (results.hidden || !matches.length) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       active = (active + (event.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length;
       render();
-    } else if (event.key === "Enter") { event.preventDefault(); go(matches[active]); }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      go(matches[active]);
+      // The keyboard is on a button now, which Return would press while it is still down.
+      document.addEventListener("keydown", preventHeldActivation, true);
+      document.addEventListener("keyup", () => document.removeEventListener("keydown", preventHeldActivation, true), { capture: true, once: true });
+    }
   });
   input.addEventListener("blur", close);
 }

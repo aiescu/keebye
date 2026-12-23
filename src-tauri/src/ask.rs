@@ -6,7 +6,7 @@
 //! each `ask_user_by_voice` call here. While the `agents_can_ask` setting is
 //! on, Keebye listens on `127.0.0.1` at a random free port and advertises it in
 //! `<app support>/com.keebye.app/integrations/ask.json`, written 0600 inside a
-//! 0700 folder, in the same shape as the Factory transcriber's file:
+//! 0700 folder. Its payload looks like this.
 //!
 //! ```json
 //! {"version": 1, "url": "http://127.0.0.1:<port>/ask", "token": "…"}
@@ -59,10 +59,12 @@
 //! The waiting question is state of the app, not of a webview. [`Desk`] holds
 //! at most one, with the channel back to the request that asked it, so an
 //! answer can only ever reach its own caller. The session worker asks the desk
-//! whether a question is waiting each time a recording starts and, if so,
-//! hands that recording's transcript to [`Desk::answer`] instead of pasting it
+//! whether a card had been displayed long enough at key-down and, if so,
+//! returns ordinary transcripts with [`Desk::answer`]. Translated replies,
+//! and those whose start had to wait for the microphone, remain drafts until
+//! approved in the dashboard
 //! (see `Answerer` in `keebye_core::session`). A question ends when it is
-//! answered, dismissed from the pill, timed out, or when its caller hangs up;
+//! answered, dismissed from the pill or tray, timed out, or when its caller hangs up;
 //! cancelling a recording does not end it.
 //!
 //! **An answer in flight.** The destination is fixed when the recording
@@ -72,38 +74,40 @@
 //! recorded the session holds the question ([`Desk::hold`]) and the timeout
 //! waits ([`Desk::time_out`]), checking again every [`HOLD_POLL`], for at
 //! most the longest recording and a minute to transcribe it
-//! (`keebye_core::ask::HOLD_LIMIT_MS`). A hold does not stop the user
+//! (`keebye_core::ask::HOLD_LIMIT_MS`). An answer the user has to approve
+//! first holds it as well (`review`). A hold does not stop the user
 //! dismissing the question, or the agent hanging up; the answer then finds
 //! no question, is saved to history if history is on, is not pasted, and the
 //! user is told (`keebye_core::ask::orphaned`, carried out by `AppAnswerer`).
+//! The same goes for a draft whose question times out or whose agent hangs up
+//! ([`Host::unsent`]). One the user dismisses is dropped.
 //!
 //! What the user sees goes through [`Host`]: the app's implementation emits
 //! `ask-question` to the pill and, while a question waits, enlarges the pill
-//! window so the question can be read. The question is untrusted text from
-//! an agent. It is cut to 500 characters on one line before it gets here and
-//! the pill sets it with `textContent`.
+//! window so all of the question can be read. The question is untrusted text
+//! from an agent. It is on one line of at most 500 characters when it gets
+//! here and the pill sets it with `textContent`.
 //!
 //! **Clicks.** The pill window is click-through, and the question card needs
 //! one click: its dismiss button. The window API in use (Tauri's
 //! `set_ignore_cursor_events`) is all or nothing for a window; there is no
-//! per-region hit testing. Letting the whole enlarged window take clicks
-//! meant a 460 by 236 point patch of mostly transparent screen swallowed
-//! them for as long as a question waited, up to ten minutes. So while a
-//! question shows, a `keebye-ask-hit` thread reads the cursor position
-//! every [`HIT_POLL`] and the window takes clicks only while the cursor is
-//! over the card's own rectangle ([`over_card`]); everywhere else it stays
-//! click-through. The rectangle is the card's full width and its tallest
-//! height, since the app does not know how many lines the text wrapped to,
-//! so a strip a line or two high above a short question also takes clicks.
-//! If the cursor cannot be read the whole window takes clicks, as before:
-//! being able to dismiss matters more. The enlarged window is never narrower
-//! than the pill's own (`overlay::PILL_WIDTH`), which shows the live preview
-//! and error sentences and would otherwise be clipped by a question.
+//! per-region hit testing. If the whole enlarged window took clicks, a large
+//! patch of mostly transparent screen would swallow them for as long as a
+//! question waited, up to ten minutes. So while a question shows, a
+//! `keebye-ask-hit` thread reads the cursor position every [`HIT_POLL`] and
+//! the window takes clicks only while the cursor is over the card's own
+//! rectangle ([`over_card`]); everywhere else it stays click-through. The
+//! pill says where that is once it has painted the card; until then it may
+//! be anywhere above the pill ([`ABOVE_PILL`]). If the cursor cannot be read
+//! the whole window takes clicks: being able to dismiss matters more. The
+//! enlarged window is never narrower than the pill's own
+//! (`overlay::PILL_WIDTH`), which shows the live preview and error sentences
+//! and would otherwise be clipped by a question.
 //!
 //! Privacy: the token, the question and the answer are never logged.
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -115,20 +119,22 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use keebye_core::ask::{self, Ending, Limiter, Outcome, QuestionId, Slot};
-use keebye_core::transcribe_request;
+use keebye_core::gesture::Gesture;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use crate::transcriber;
+use crate::local_ipc;
 
-/// Application-support subdirectory for this product (mirrors `settings.rs`).
-const APP_DIR: &str = "com.keebye.app";
-/// Discovery file name inside `<app support>/com.keebye.app/integrations/`.
+pub(crate) mod review;
+
+/// Discovery file inside the current profile’s integrations folder.
 pub const DISCOVERY_FILE: &str = "ask.json";
 /// Overrides the discovery file's path, for tests and probes.
 pub const DISCOVERY_ENV: &str = "KEEBYE_ASK_FILE";
 /// Event the pill listens to: `{ question: string | null }`.
 pub const QUESTION_EVENT: &str = "ask-question";
+/// Event for every window: whether the next dictation goes to a question.
+const PENDING_EVENT: &str = "question-pending";
 
 /// What the desk needs from the app around it. Implementations must not call
 /// back into the [`Desk`]: [`Host::show`] runs while the desk is locked, so
@@ -136,12 +142,22 @@ pub const QUESTION_EVENT: &str = "ask-question";
 pub trait Host: Send + Sync + 'static {
     /// Whether the `agents_can_ask` setting is on right now.
     fn enabled(&self) -> bool;
-    /// Whether the account may use agent tools (`agentTools`, Keebye Pro).
-    fn pro(&self) -> bool;
+    /// Current session generation, only while this account may use agent tools.
+    fn question_epoch(&self) -> Option<u64>;
     /// Whether secure input is active (the hotkey cannot be heard).
     fn secure_input(&self) -> bool;
     /// The waiting question changed: `Some` to show it, `None` when it ended.
     fn show(&self, question: Option<&str>);
+    /// Whether the next dictation goes to the waiting question. It does not
+    /// before the card has been seen for a moment ([`ask::MIN_SHOWN_MS`]) or
+    /// while a reply is reviewed. Runs while the desk is locked, like
+    /// [`Host::show`].
+    fn takes_dictation(&self, _takes: bool) {}
+    /// Only the settings window can read the reply. Never include it in events.
+    fn review_changed(&self, _open: bool) {}
+    /// The question ended before the user approved this reply: its time ran
+    /// out or the agent hung up. Called with the desk unlocked.
+    fn unsent(&self, _review: review::Review) {}
     /// Something the user should be told about asking itself (it was just
     /// switched off for the session).
     fn notice(&self, _message: &str) {}
@@ -152,8 +168,10 @@ pub const NEEDS_PRO: &str = "Asking by voice needs Keebye Pro.";
 
 /// A question and the way back to the request that asked it.
 struct Waiting {
+    owner: u64,
     question: String,
     reply: oneshot::Sender<Outcome>,
+    review: Option<review::Review>,
 }
 
 /// How often a timeout that found its question held looks again.
@@ -173,6 +191,9 @@ pub struct Desk {
     state: Mutex<Asked>,
     /// The desk's clock ([`Desk::now_ms`]).
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// Admission allows one gesture at a time. Stamp the real key-down
+    /// before the recording worker can be delayed by other work.
+    pressed_ms: std::sync::atomic::AtomicU64,
 }
 
 impl Desk {
@@ -191,6 +212,7 @@ impl Desk {
             host,
             state: Mutex::new(Asked::default()),
             clock: Box::new(clock),
+            pressed_ms: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -199,8 +221,45 @@ impl Desk {
         (self.clock)()
     }
 
+    pub(crate) fn key_down(&self) {
+        self.pressed_ms
+            .store(self.now_ms(), std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn pressed_ms(&self) -> u64 {
+        self.pressed_ms.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, Asked> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn allowed(&self, owner: u64) -> bool {
+        self.host.enabled() && self.host.question_epoch() == Some(owner)
+    }
+
+    // A card can outlive a login or plan change. Check at the point of use,
+    // even if the notification hasn't arrived or the webview is asleep.
+    fn current(&self) -> std::sync::MutexGuard<'_, Asked> {
+        let mut state = self.state();
+        if state.slot.peek().is_some_and(|q| !self.allowed(q.owner)) {
+            if let Some(waiting) = state.slot.take_any() {
+                state.limiter.ended(Ending::Withdrawn, self.now_ms());
+                self.ended();
+                let _ = waiting.reply.send(Outcome::TurnedOff);
+            }
+        }
+        state
+    }
+
+    /// Runs while the desk is locked.
+    fn ended(&self) {
+        self.host.show(None);
+        self.host.takes_dictation(false);
+    }
+
+    pub(crate) fn refresh_access(&self) {
+        drop(self.current());
     }
 
     /// Put a question (already cleaned) to the user. `Err` is the reason it
@@ -210,9 +269,10 @@ impl Desk {
         question: String,
     ) -> Result<(QuestionId, oneshot::Receiver<Outcome>), Outcome> {
         // Before the setting: switching it on would not help a Free account.
-        if !self.host.pro() {
-            return Err(Outcome::Failed(NEEDS_PRO.to_string()));
-        }
+        let owner = self
+            .host
+            .question_epoch()
+            .ok_or_else(|| Outcome::Failed(NEEDS_PRO.to_string()))?;
         if !self.host.enabled() {
             return Err(Outcome::TurnedOff);
         }
@@ -221,7 +281,10 @@ impl Desk {
         }
         let (reply, answer) = oneshot::channel();
         let now = self.now_ms();
-        let mut state = self.state();
+        let mut state = self.current();
+        if !self.allowed(owner) {
+            return Err(Outcome::TurnedOff);
+        }
         if state.slot.pending().is_some() {
             return Err(Outcome::Busy);
         }
@@ -232,7 +295,12 @@ impl Desk {
             .map_err(|refusal| Outcome::Failed(refusal.sentence()))?;
         let id = state
             .slot
-            .admit(Waiting { question, reply }, now)
+            .admit(Waiting {
+                owner,
+                question,
+                reply,
+                review: None,
+            })
             .map_err(|_| Outcome::Busy)?;
         state.limiter.shown(now);
         self.host
@@ -242,19 +310,61 @@ impl Desk {
 
     /// The waiting question's identifier (asked when a recording starts).
     pub fn pending(&self) -> Option<QuestionId> {
-        self.state().slot.pending()
+        self.current().slot.pending()
     }
 
     /// The waiting question and when it was shown (asked when a recording
     /// starts, to decide whether that recording answers it).
     pub fn waiting(&self) -> Option<ask::Pending> {
-        self.state().slot.waiting()
+        self.current().slot.waiting()
+    }
+
+    fn card(&self) -> Option<QuestionCard> {
+        let state = self.current();
+        Some(QuestionCard {
+            id: state.slot.pending()?.0,
+            question: state.slot.peek()?.question.clone(),
+            review: state.slot.peek()?.review.is_some(),
+        })
+    }
+
+    fn set_visible(self: &Arc<Self>, id: QuestionId, visible: bool) -> bool {
+        let mut state = self.current();
+        if visible && state.slot.peek().is_some_and(|q| q.review.is_some()) {
+            return false;
+        }
+        let current = state.slot.set_visible(id, visible, self.now_ms());
+        if current && !visible {
+            self.host.takes_dictation(false);
+        } else if current {
+            let desk = self.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ask::MIN_SHOWN_MS)).await;
+                // It may have ended by now, or another one is on the screen.
+                let state = desk.current();
+                if desk.answers_now(&state) {
+                    desk.host.takes_dictation(true);
+                }
+            });
+        }
+        current
+    }
+
+    fn answers_now(&self, state: &Asked) -> bool {
+        let press = ask::route(Gesture::Dictate, state.slot.waiting(), self.now_ms());
+        press != ask::Destination::Paste
+    }
+
+    /// Whether a dictation that starts now answers the waiting question.
+    pub fn takes_dictation(&self) -> bool {
+        self.answers_now(&self.current())
     }
 
     /// A recording that answers `id` has started: `id` does not time out
     /// until [`Desk::release`].
     pub fn hold(&self, id: QuestionId) -> bool {
-        self.state().slot.hold(id)
+        let mut state = self.current();
+        !state.slot.peek().is_some_and(|q| q.review.is_some()) && state.slot.hold(id)
     }
 
     /// The recording that was answering `id` is over.
@@ -264,52 +374,55 @@ impl Desk {
 
     /// The waiting question's text (for a pill that booted late).
     pub fn question(&self) -> Option<String> {
-        self.state()
+        self.current()
             .slot
             .peek()
             .map(|waiting| waiting.question.clone())
     }
 
-    /// End `id` with `outcome`; false when that question already ended.
-    fn end(&self, id: QuestionId, outcome: Option<Outcome>) -> bool {
-        let mut state = self.state();
-        let Some(waiting) = state.slot.take(id) else {
-            return false;
-        };
-        let ending = match outcome {
-            Some(Outcome::Answered(_)) => Ending::Answered,
-            _ => Ending::Withdrawn,
-        };
-        state.limiter.ended(ending, self.now_ms());
-        self.host.show(None);
-        if let Some(outcome) = outcome {
-            // A caller that already hung up is fine: nobody is left to tell.
-            let _ = waiting.reply.send(outcome);
-        }
-        true
-    }
-
-    /// Deliver the dictated answer to `id`'s caller.
+    /// Deliver the dictated answer to `id`'s caller; false when that question
+    /// already ended, or has a draft to approve first.
     pub fn answer(&self, id: QuestionId, text: &str) -> bool {
-        self.end(id, Some(Outcome::Answered(text.to_string())))
+        let mut state = self.current();
+        if state.slot.get_mut(id).is_none_or(|q| q.review.is_some()) {
+            return false;
+        }
+        let answered = Outcome::Answered(text.to_string());
+        self.finish_locked(&mut state, Some(answered), Ending::Answered)
     }
 
     /// `id`'s caller hung up. Held or not: nobody is left to answer.
     pub fn expire(&self, id: QuestionId) -> bool {
-        self.end(id, None)
+        let mut state = self.current();
+        let Some(waiting) = state.slot.get_mut(id) else {
+            return false;
+        };
+        let review = waiting.review.take();
+        self.finish_locked(&mut state, None, Ending::Withdrawn);
+        drop(state);
+        if let Some(review) = review {
+            self.host.unsent(review);
+        }
+        true
     }
 
     /// `id` is `overdue_ms` past its deadline. It ends unless an answer to
-    /// it is being recorded (`Held`: come back in [`HOLD_POLL`]).
+    /// it is being recorded or reviewed (`Held`: come back in [`HOLD_POLL`]).
     pub fn time_out(&self, id: QuestionId, overdue_ms: u64) -> ask::Expiry<()> {
         let mut state = self.state();
         match state.slot.expire(id, overdue_ms) {
             ask::Expiry::Gone => ask::Expiry::Gone,
             ask::Expiry::Held => ask::Expiry::Held,
             // Dropping the reply is fine: the caller is the one timing out.
-            ask::Expiry::Expired(_) => {
+            ask::Expiry::Expired(waiting) => {
                 state.limiter.ended(Ending::TimedOut, self.now_ms());
-                self.host.show(None);
+                self.ended();
+                drop(state);
+                // Losing access discards a draft, noticed yet or not.
+                let review = waiting.review.filter(|_| self.allowed(waiting.owner));
+                if let Some(review) = review {
+                    self.host.unsent(review);
+                }
                 ask::Expiry::Expired(())
             }
         }
@@ -318,30 +431,43 @@ impl Desk {
     /// The user dismissed whichever question is waiting. The second
     /// dismissal in a row switches asking off for the session and says so.
     pub fn dismiss(&self) -> bool {
-        self.finish(Outcome::Dismissed, Ending::Dismissed)
+        self.finish(None, Outcome::Dismissed, Ending::Dismissed)
     }
 
     /// The setting was turned off (or the app is quitting). Whatever the
     /// limiter remembered goes with it: switching the setting off and on is
     /// how the user allows questions again.
     pub fn close(&self) -> bool {
-        let ended = self.finish(Outcome::TurnedOff, Ending::Withdrawn);
+        let ended = self.finish(None, Outcome::TurnedOff, Ending::Withdrawn);
         self.state().limiter.reset();
         ended
     }
 
-    fn finish(&self, outcome: Outcome, ending: Ending) -> bool {
+    fn finish(&self, expected: Option<QuestionId>, outcome: Outcome, ending: Ending) -> bool {
         let mut state = self.state();
+        if expected.is_some() && state.slot.pending() != expected {
+            return false;
+        }
+        self.finish_locked(&mut state, Some(outcome), ending)
+    }
+
+    fn finish_locked(&self, state: &mut Asked, outcome: Option<Outcome>, ending: Ending) -> bool {
         let Some(waiting) = state.slot.take_any() else {
             return false;
         };
         let muted = state.limiter.ended(ending, self.now_ms());
-        self.host.show(None);
+        self.ended();
         if muted {
             self.host.notice(ask::MUTED_NOTICE);
         }
-        let _ = waiting.reply.send(outcome);
-        true
+        let Some(outcome) = outcome else {
+            return true;
+        };
+        if matches!(outcome, Outcome::Answered(_)) && !self.allowed(waiting.owner) {
+            let _ = waiting.reply.send(Outcome::TurnedOff);
+            return false;
+        }
+        waiting.reply.send(outcome).is_ok()
     }
 }
 
@@ -483,7 +609,7 @@ async fn handle_ask(State(shared): State<Arc<Shared>>, headers: HeaderMap, body:
             "Keebye only answers on its own loopback address.",
         );
     }
-    if !transcribe_request::authorized(header_str(&headers, header::AUTHORIZATION), &shared.token) {
+    if !local_ipc::authorized(header_str(&headers, header::AUTHORIZATION), &shared.token) {
         return refuse(
             StatusCode::UNAUTHORIZED,
             "Keebye did not recognise this token.",
@@ -527,7 +653,7 @@ async fn handle_ask(State(shared): State<Arc<Shared>>, headers: HeaderMap, body:
                     // The answer landed in the same instant: it has already
                     // left the desk and is in the channel, and it wins.
                     ask::Expiry::Gone => break answer.await.ok(),
-                    // The answer is being spoken right now. Wait for it.
+                    // The answer is being spoken or checked right now. Wait for it.
                     ask::Expiry::Held => patience = HOLD_POLL,
                 }
             }
@@ -647,7 +773,7 @@ pub fn start(token: String, desk: Arc<Desk>) -> io::Result<Server> {
     })
 }
 
-/// `<base>/com.keebye.app/integrations/ask.json`, unless `overridden`.
+/// The bridge and listener must resolve the same profile.
 pub fn discovery_path_from(
     overridden: Option<std::ffi::OsString>,
     base: Option<PathBuf>,
@@ -656,7 +782,7 @@ pub fn discovery_path_from(
         Some(path) => Some(path.into()),
         None => Some(
             base?
-                .join(APP_DIR)
+                .join(crate::settings::data_dir_name())
                 .join("integrations")
                 .join(DISCOVERY_FILE),
         ),
@@ -685,6 +811,15 @@ impl Endpoint {
             // Unreachable: `parse_discovery` only lets `/ask` URLs through.
             None => self.url.clone(),
         }
+    }
+
+    /// Whether anyone listens there. After a crash the file stays behind.
+    fn listens(&self) -> bool {
+        const PATIENCE: Duration = Duration::from_millis(200);
+        let address = self.url.strip_prefix("http://");
+        address
+            .and_then(|rest| rest.strip_suffix("/ask")?.parse().ok())
+            .is_some_and(|address| TcpStream::connect_timeout(&address, PATIENCE).is_ok())
     }
 
     /// Whether `reply` to a `/hello` carrying `nonce` could only have come
@@ -759,23 +894,30 @@ impl Service {
 
     /// Start (or keep) the listener and rewrite the discovery file when
     /// `enabled`; otherwise stop it, remove the file and end a waiting
-    /// question.
+    /// question. The file of another running copy of Keebye stays.
     pub fn sync(&self, enabled: bool) {
+        if let Some(path) = discovery_path() {
+            self.sync_at(&path, enabled);
+        }
+    }
+
+    fn sync_at(&self, path: &Path, enabled: bool) {
         let mut server = self.server.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(path) = discovery_path() else {
-            return;
-        };
         if !enabled {
-            *server = None;
+            let own = server.take().map(|server| server.token().to_owned());
             self.desk.close();
-            if let Err(e) = transcriber::remove_discovery(&path) {
+            let others = |file: Endpoint| own.as_ref() != Some(&file.token) && file.listens();
+            if read_discovery(path).is_some_and(others) {
+                return;
+            }
+            if let Err(e) = local_ipc::remove_discovery(path) {
                 eprintln!("keebye: could not remove the ask-by-voice file: {e}");
             }
             return;
         }
         if server.is_none() {
             let started =
-                transcriber::new_token().and_then(|token| start(token, Arc::clone(&self.desk)));
+                local_ipc::new_token().and_then(|token| start(token, Arc::clone(&self.desk)));
             match started {
                 Ok(s) => *server = Some(s),
                 Err(e) => {
@@ -785,7 +927,7 @@ impl Service {
             }
         }
         if let Some(s) = server.as_ref() {
-            if let Err(e) = transcriber::write_discovery(&path, &s.url(), s.token()) {
+            if let Err(e) = local_ipc::write_discovery(path, &s.url(), s.token()) {
                 eprintln!("keebye: could not write the ask-by-voice file: {e}");
             }
         }
@@ -796,18 +938,20 @@ impl Service {
 // The app's host: settings, secure input, the pill
 // ---------------------------------------------------------------------------
 
-/// Pill window height while a question is showing, in logical points. It
-/// grows by the same amount above and below, so the pill itself (centered in
-/// the window) stays where it was and the question sits in the space above
-/// it. The width is not changed: the window is already as wide as the pill
-/// may get, and the card (440 points) fits inside it.
-const ASKING_HEIGHT: f64 = 236.0;
-/// The question card as `pill.css` lays it out (`.ask`), in logical points:
-/// its width, how far its bottom edge sits above the window's centre, and
-/// the tallest it gets (the hint, three lines of text, its padding).
-const CARD_WIDTH: f64 = 440.0;
-const CARD_ABOVE_CENTRE: f64 = 24.0;
-const CARD_MAX_HEIGHT: f64 = 92.0;
+/// Pill window height while a question is showing, in logical points: room
+/// for the longest question in full-width letters. It grows by the same
+/// amount above and below, so the pill itself (centered in the window) stays
+/// where it was and the question sits in the space above it. The width is not
+/// changed: the window is already as wide as the pill may get, and the card
+/// (440 points) fits inside it.
+const ASKING_HEIGHT: f64 = 640.0;
+/// A rectangle in the pill window: its left, top, right and bottom edges as
+/// parts of the window's width and height.
+type Area = [f64; 4];
+/// Everywhere the question card may be.
+const ABOVE_PILL: Area = [0.0, 0.0, 1.0, 0.5];
+/// Where the pill painted the card of the question that is showing.
+static CARD: Mutex<Area> = Mutex::new(ABOVE_PILL);
 /// How often the cursor is read while a question shows.
 const HIT_POLL: Duration = Duration::from_millis(50);
 
@@ -821,6 +965,14 @@ static ASKING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// thread to put the window back, so their changes cannot interleave.
 static HIT_TEST: Mutex<()> = Mutex::new(());
 
+/// How tall the pill window gets while a question shows, in physical pixels.
+/// On a short screen it ends at the top edge, `above` the pill's centre, and
+/// the card scrolls.
+fn asking_height(scale: f64, above: Option<f64>) -> u32 {
+    let wanted = ASKING_HEIGHT * scale;
+    above.map_or(wanted, |above| wanted.min(2.0 * above)) as u32
+}
+
 /// The size of the pill window while a question shows, in physical pixels:
 /// `rest` grown to `asking`, never shrunk in either direction.
 fn asking_size(rest: (u32, u32), asking: (u32, u32)) -> (u32, u32) {
@@ -829,21 +981,19 @@ fn asking_size(rest: (u32, u32), asking: (u32, u32)) -> (u32, u32) {
 
 /// Whether the cursor is over the question card. `window` is the enlarged
 /// pill window's origin and size and `cursor` the pointer, all in physical
-/// pixels on the same screen coordinates; `scale` converts the card's
-/// logical-point layout.
-fn over_card(cursor: (f64, f64), window: ((f64, f64), (f64, f64)), scale: f64) -> bool {
+/// pixels on the same screen coordinates.
+fn over_card(cursor: (f64, f64), window: ((f64, f64), (f64, f64)), card: Area) -> bool {
     let ((x, y), (width, height)) = window;
-    let (centre_x, centre_y) = (x + width / 2.0, y + height / 2.0);
-    let half = CARD_WIDTH.min(width / scale) * scale / 2.0;
-    let bottom = centre_y - CARD_ABOVE_CENTRE * scale;
-    let top = bottom - CARD_MAX_HEIGHT * scale;
-    (centre_x - half..=centre_x + half).contains(&cursor.0)
-        && (top.max(y)..=bottom).contains(&cursor.1)
+    let [left, top, right, bottom] = card;
+    (x + left * width..=x + right * width).contains(&cursor.0)
+        && (y + top * height..=y + bottom * height).contains(&cursor.1)
 }
 
 #[derive(Clone, Serialize)]
-struct QuestionPayload {
-    question: Option<String>,
+pub struct QuestionCard {
+    id: u64,
+    question: String,
+    review: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -865,11 +1015,11 @@ impl Host for AppHost {
             .agents_can_ask
     }
 
-    fn pro(&self) -> bool {
+    fn question_epoch(&self) -> Option<u64> {
         use tauri::Manager;
         self.app
-            .try_state::<crate::auth::AuthState>()
-            .is_some_and(|auth| auth.capabilities().agent_tools)
+            .try_state::<crate::auth::AuthState>()?
+            .question_epoch()
     }
 
     fn secure_input(&self) -> bool {
@@ -878,19 +1028,44 @@ impl Host for AppHost {
 
     fn show(&self, question: Option<&str>) {
         use tauri::Emitter;
-        let _ = self.app.emit(
-            QUESTION_EVENT,
-            QuestionPayload {
-                question: question.map(str::to_string),
-            },
-        );
+        // Notify the pill only. The text and ID are fetched together via
+        // ask_pending, which also authenticates the requesting window.
+        let _ = self.app.emit_to(crate::windows::PILL, QUESTION_EVENT, ());
         // Posted, never waited on: this runs with the desk locked, and the
         // main thread may be inside a command that wants the desk.
         let app = self.app.clone();
         let asking = question.is_some();
+        if !asking {
+            let _ = self
+                .app
+                .emit_to(crate::windows::SETTINGS, review::EVENT, ());
+        }
         let _ = self
             .app
             .run_on_main_thread(move || set_pill_asking(&app, asking));
+    }
+
+    fn takes_dictation(&self, takes: bool) {
+        use tauri::Emitter;
+        let _ = self.app.emit(PENDING_EVENT, takes);
+    }
+
+    fn review_changed(&self, open: bool) {
+        use tauri::Emitter;
+        let _ = self.app.emit_to(crate::windows::PILL, QUESTION_EVENT, ());
+        let _ = self
+            .app
+            .emit_to(crate::windows::SETTINGS, review::EVENT, ());
+        if open {
+            crate::windows::show_settings_deferred(&self.app);
+        }
+    }
+
+    fn unsent(&self, review: review::Review) {
+        use tauri::Manager;
+        if let Some(state) = self.app.try_state::<crate::app_state::AppState>() {
+            self.notice(state.keep_unsent(review));
+        }
     }
 
     fn notice(&self, message: &str) {
@@ -930,7 +1105,7 @@ fn watch_card(app: tauri::AppHandle, shown: u64) {
                             (position.x as f64, position.y as f64),
                             (size.width as f64, size.height as f64),
                         ),
-                        window.scale_factor().unwrap_or(1.0),
+                        *CARD.lock().unwrap_or_else(|p| p.into_inner()),
                     ),
                     // Cannot tell where the cursor is: take clicks, so the
                     // question can always be dismissed.
@@ -956,6 +1131,7 @@ fn watch_card(app: tauri::AppHandle, shown: u64) {
 fn set_pill_asking(app: &tauri::AppHandle, asking: bool) {
     use std::sync::atomic::Ordering;
     use tauri::Manager;
+    crate::tray::set_question_pending(app, asking);
     let Some(window) = app.get_webview_window(crate::windows::PILL) else {
         return;
     };
@@ -970,9 +1146,11 @@ fn set_pill_asking(app: &tauri::AppHandle, asking: bool) {
         let Some((position, size)) = *at_rest else {
             return;
         };
-        let scale = window.scale_factor().unwrap_or(1.0);
-        let wanted = tauri::LogicalSize::new(0.0, ASKING_HEIGHT).to_physical::<u32>(scale);
-        let (width, height) = asking_size((size.width, size.height), (0, wanted.height));
+        let above = window.current_monitor().ok().flatten().map(|screen| {
+            f64::from(position.y - screen.position().y) + f64::from(size.height) / 2.0
+        });
+        let wanted = asking_height(window.scale_factor().unwrap_or(1.0), above);
+        let (width, height) = asking_size((size.width, size.height), (0, wanted));
         let dx = (width as i32 - size.width as i32) / 2;
         let dy = (height as i32 - size.height as i32) / 2;
         let _ = window.set_size(tauri::PhysicalSize::new(width, height));
@@ -981,6 +1159,7 @@ fn set_pill_asking(app: &tauri::AppHandle, asking: bool) {
             position.y - dy,
         ));
         // Click-through everywhere but over the card, from here on.
+        *CARD.lock().unwrap_or_else(|p| p.into_inner()) = ABOVE_PILL;
         watch_card(app.clone(), ASKING.fetch_add(1, Ordering::SeqCst) + 1);
     } else {
         // Retires the hit-test thread before the window goes back.
@@ -1003,24 +1182,135 @@ const PILL_ONLY: &str = "Only the Keebye pill can read or dismiss an agent's que
 pub fn ask_pending(
     webview: tauri::Webview,
     state: tauri::State<'_, crate::app_state::AppState>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<QuestionCard>, String> {
     crate::windows::only_from(webview.label(), crate::windows::PILL, PILL_ONLY)?;
-    Ok(state.ask_desk().question())
+    Ok(state.ask_desk().card())
 }
 
-/// Dismiss the waiting question (the pill's dismiss button).
+/// The last [`PENDING_EVENT`], for a window that opens later. It tells nothing
+/// about the question itself, so any window may ask.
+#[tauri::command]
+pub fn question_pending(state: tauri::State<'_, crate::app_state::AppState>) -> bool {
+    state.ask_desk().takes_dictation()
+}
+
+/// Acknowledge a specific card only after the pill has room to paint it.
+/// A delivery failure or an old acknowledgment cannot enable routing.
+/// `card` is where in its window the pill painted it.
+#[tauri::command]
+pub fn ask_visibility(
+    webview: tauri::Webview,
+    state: tauri::State<'_, crate::app_state::AppState>,
+    id: u64,
+    visible: bool,
+    card: Option<Area>,
+) -> Result<Option<u64>, String> {
+    crate::windows::only_from(webview.label(), crate::windows::PILL, PILL_ONLY)?;
+    let shown = visible && webview.window().is_visible().unwrap_or(false);
+    let current = state.ask_desk().set_visible(QuestionId(id), shown);
+    if let (true, Some(card)) = (current, card) {
+        *CARD.lock().unwrap_or_else(|p| p.into_inner()) = card;
+    }
+    Ok((current && shown).then_some(ask::MIN_SHOWN_MS))
+}
+
+/// Dismissing an old card must not dismiss a new question in its place.
 #[tauri::command]
 pub fn ask_dismiss(
     webview: tauri::Webview,
     state: tauri::State<'_, crate::app_state::AppState>,
+    id: u64,
 ) -> Result<bool, String> {
     crate::windows::only_from(webview.label(), crate::windows::PILL, PILL_ONLY)?;
-    Ok(state.ask_desk().dismiss())
+    Ok(state
+        .ask_desk()
+        .finish(Some(QuestionId(id)), Outcome::Dismissed, Ending::Dismissed))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct QuietHost;
+    impl Host for QuietHost {
+        fn enabled(&self) -> bool {
+            true
+        }
+        fn question_epoch(&self) -> Option<u64> {
+            Some(1)
+        }
+        fn secure_input(&self) -> bool {
+            false
+        }
+        fn show(&self, _: Option<&str>) {}
+    }
+
+    #[test]
+    fn switching_off_leaves_the_file_of_another_running_copy() {
+        let folder = std::env::temp_dir().join(format!("keebye-ask-{}", uuid::Uuid::new_v4()));
+        let path = folder.join(DISCOVERY_FILE);
+        let (installed, copy) = (
+            Service::new(Arc::new(QuietHost)),
+            Service::new(Arc::new(QuietHost)),
+        );
+        let advertised = || read_discovery(&path).map(|file| file.token);
+        installed.sync_at(&path, true);
+        let own = advertised();
+        assert!(own.is_some());
+        // A copy that never listened, and one whose file was replaced.
+        copy.sync_at(&path, false);
+        assert_eq!(advertised(), own);
+        copy.sync_at(&path, true);
+        assert_ne!(advertised(), own);
+        installed.sync_at(&path, false);
+        assert!(advertised().is_some_and(|token| Some(token) != own));
+        copy.sync_at(&path, false);
+        assert!(!path.exists());
+        // Left by a crash: nobody listens there any more.
+        let gone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = gone.local_addr().unwrap().port();
+        drop(gone);
+        local_ipc::write_discovery(&path, &endpoint_url(port), "old").unwrap();
+        copy.sync_at(&path, false);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn answer_grace_starts_at_paint_and_ends_at_the_real_press() {
+        use keebye_core::{
+            ask::{route, Destination, MIN_SHOWN_MS},
+            gesture::Gesture,
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let clock = Arc::new(AtomicU64::new(0));
+        let now = clock.clone();
+        let desk = Desk::with_clock(Arc::new(QuietHost), move || now.load(Ordering::SeqCst));
+        let (id, _reply) = desk.ask("Which file?".into()).unwrap();
+        let destination = || route(Gesture::Dictate, desk.waiting(), desk.pressed_ms());
+        clock.store(60_000, Ordering::SeqCst);
+        desk.key_down();
+        assert_eq!(destination(), Destination::Paste);
+        assert_eq!(desk.card().unwrap().id, id.0);
+        assert!(!desk.set_visible(QuestionId(id.0 + 1), true));
+        assert_eq!(desk.waiting(), None);
+        clock.store(62_000, Ordering::SeqCst);
+        assert!(desk.set_visible(id, true));
+        clock.store(62_000 + MIN_SHOWN_MS, Ordering::SeqCst);
+        // Even a long worker delay cannot reroute the earlier key-down.
+        assert_eq!(destination(), Destination::Paste);
+        desk.key_down();
+        assert_eq!(destination(), Destination::Answer(id));
+        assert!(!desk.finish(
+            Some(QuestionId(id.0 + 1)),
+            Outcome::Dismissed,
+            Ending::Dismissed
+        ));
+        assert!(desk.set_visible(id, false));
+        assert_eq!(destination(), Destination::Paste);
+        assert!(desk.dismiss());
+        assert!(desk.card().is_none());
+    }
 
     #[test]
     fn a_question_never_makes_the_pill_window_narrower() {
@@ -1031,32 +1321,81 @@ mod tests {
         assert_eq!(asking_size(rest, (0, 472)), (1_120, 472));
         // Nor shorter, should the pill ever be taller than the question.
         assert_eq!(asking_size((1_120, 600), (0, 472)), (1_120, 600));
-        assert!(CARD_WIDTH <= crate::overlay::PILL_WIDTH);
+        assert!(css(".ask", "width")[0] <= crate::overlay::PILL_WIDTH);
+    }
+
+    #[test]
+    fn the_question_window_never_passes_the_top_of_a_short_screen() {
+        // The pill's centre is 118 points above the bottom of the screen.
+        assert_eq!(asking_height(1.0, Some(900.0 - 118.0)), 640);
+        assert_eq!(asking_height(2.0, Some(1_800.0 - 236.0)), 1_280);
+        assert_eq!(asking_height(3.0, Some(1_080.0 - 354.0)), 1_452);
+        assert_eq!(asking_height(1.0, None), 640);
+    }
+
+    /// The numbers in one declaration of `src/pill.css`, which draws the card.
+    fn css(selector: &str, property: &str) -> Vec<f64> {
+        let css = include_str!("../../src/pill.css");
+        let (_, rest) = css.split_once(&format!("\n{selector} {{")).expect(selector);
+        let (_, rest) = rest
+            .split_once(&format!("\n  {property}:"))
+            .expect(property);
+        rest[..rest.find(';').expect("a declaration")]
+            .split(|c: char| !c.is_ascii_digit() && c != '.')
+            .filter_map(|n| n.parse().ok())
+            .collect()
+    }
+
+    #[test]
+    fn the_longest_question_fits_the_window_in_the_widest_letters() {
+        let [top, right, bottom, left] = css(".ask", "padding")[..] else {
+            panic!("the padding of all four sides");
+        };
+        let (size, line) = (css(".ask", "font-size")[0], css(".ask", "line-height")[0]);
+        // A full-width letter, such as a Chinese one, is as wide as the font
+        // is tall. English takes about half as many lines.
+        let across = ((css(".ask", "width")[0] - left - right) / size).floor();
+        let lines = (ask::MAX_QUESTION_CHARS as f64 / across).ceil();
+        let hint = css(".ask-hint", "font-size")[0] * line + css(".ask-hint", "margin-bottom")[0];
+        let card = top + hint + lines * size * line + bottom;
+        // The card sits above the pill, in the upper half of the window.
+        let gap = css(".ask", "bottom")[1];
+        assert!(
+            gap + card <= ASKING_HEIGHT / 2.0,
+            "{lines} lines need {} points",
+            2.0 * (gap + card)
+        );
     }
 
     #[test]
     fn only_the_cards_own_rectangle_takes_clicks() {
-        // The enlarged window at 1x: 560 by 236 at (400, 600). Its centre is
-        // (680, 718); the card spans x 460..900 and y 602..694.
-        let window = ((400.0, 600.0), (560.0, 236.0));
-        let over = |x: f64, y: f64| over_card((x, y), window, 1.0);
-        assert!(over(680.0, 650.0), "the middle of the card");
-        assert!(over(895.0, 610.0), "its dismiss button, top right");
-        assert!(over(460.0, 694.0) && over(900.0, 602.0), "its corners");
+        // The enlarged window at 1x: 560 by 640 at (400, 400). Its centre is
+        // (680, 720); a short question's card spans x 460..900 and y 640..696.
+        let window = ((400.0, 400.0), (560.0, 640.0));
+        let card = [60.0 / 560.0, 240.0 / 640.0, 500.0 / 560.0, 296.0 / 640.0];
+        let over = |x: f64, y: f64| over_card((x, y), window, card);
+        assert!(over(680.0, 670.0), "the middle of the card");
+        assert!(over(895.0, 648.0), "its dismiss button, top right");
+        assert!(over(460.5, 695.5) && over(899.5, 640.5), "its corners");
         // The transparent rest of the window stays click-through.
-        assert!(!over(430.0, 650.0), "left of the card");
-        assert!(!over(930.0, 650.0), "right of the card");
-        assert!(!over(680.0, 718.0), "the pill itself");
+        assert!(!over(430.0, 670.0), "left of the card");
+        assert!(!over(930.0, 670.0), "right of the card");
+        assert!(!over(680.0, 720.0), "the pill itself");
         assert!(!over(680.0, 800.0), "below the pill");
-        assert!(!over(680.0, 601.0), "above the card");
+        assert!(!over(680.0, 638.0), "above the card");
         // And outside the window altogether.
         assert!(!over(100.0, 100.0));
 
         // At 2x the same layout, in pixels.
-        let window = ((800.0, 1_200.0), (1_120.0, 472.0));
-        assert!(over_card((1_360.0, 1_300.0), window, 2.0));
-        assert!(!over_card((1_360.0, 1_436.0), window, 2.0));
-        assert!(!over_card((850.0, 1_300.0), window, 2.0));
+        let window = ((800.0, 800.0), (1_120.0, 1_280.0));
+        assert!(over_card((1_360.0, 1_340.0), window, card));
+        assert!(!over_card((1_360.0, 1_440.0), window, card));
+        assert!(!over_card((850.0, 1_340.0), window, card));
+
+        // Until the pill has said where it painted the card, all it may cover.
+        let over = |x: f64, y: f64| over_card((x, y), window, ABOVE_PILL);
+        assert!(over(1_360.0, 820.0) && over(1_360.0, 1_390.0));
+        assert!(!over(1_360.0, 1_500.0), "the pill itself");
     }
 
     #[test]
@@ -1066,9 +1405,11 @@ mod tests {
                 None,
                 Some(PathBuf::from("/Users/me/Library/Application Support"))
             ),
-            Some(PathBuf::from(
-                "/Users/me/Library/Application Support/com.keebye.app/integrations/ask.json"
-            ))
+            Some(
+                PathBuf::from("/Users/me/Library/Application Support")
+                    .join(crate::settings::data_dir_name())
+                    .join("integrations/ask.json")
+            )
         );
         assert_eq!(
             discovery_path_from(Some("/tmp/probe/ask.json".into()), None),
@@ -1076,7 +1417,11 @@ mod tests {
         );
         assert_eq!(
             discovery_path_from(Some("".into()), Some(PathBuf::from("/base"))),
-            Some(PathBuf::from("/base/com.keebye.app/integrations/ask.json"))
+            Some(
+                PathBuf::from("/base")
+                    .join(crate::settings::data_dir_name())
+                    .join("integrations/ask.json")
+            )
         );
         assert_eq!(discovery_path_from(None, None), None);
     }

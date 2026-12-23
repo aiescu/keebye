@@ -26,5 +26,5 @@ if [[ $# -ne 0 ]]; then
   echo "Unexpected arguments." >&2
   exit 1
 fi
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.4}"
 npx tauri build --debug --bundles app --config "$config"

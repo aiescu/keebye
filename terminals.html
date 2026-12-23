@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/src/terminals.css" />
+    <link rel="stylesheet" href="/src/voice-line.css" />
+    <link rel="stylesheet" href="/src/stage.css" />
+    <title>Keebye Terminals</title>
+    <script type="module" src="/src/terminals.ts" defer></script>
+  </head>
+  <body data-unseen>
+    <div class="dashboard-shell">
+      <main class="terms">
+        <header id="term-bar" class="term-bar" data-tauri-drag-region>
+          <div class="bar-side" data-tauri-drag-region>
+          <div class="window-controls" role="group" aria-label="Window"><button type="button" id="window-close" class="window-dot close" aria-label="Close window" data-hover="Close this window. Your terminals keep running."><span class="glyph g-close" aria-hidden="true"></span></button><button type="button" id="window-minimize" class="window-dot minimize" aria-label="Minimize window" data-hover="Minimize this window"><span class="glyph g-remove" aria-hidden="true"></span></button><button type="button" id="window-maximize" class="window-dot maximize" aria-label="Maximize window" data-hover="Make this window fill the screen"><span class="glyph g-open-in-full" aria-hidden="true"></span></button></div>
+          <button type="button" id="term-back" class="term-back" aria-label="Back to Keebye" data-hover="Go back to the main window. Your terminals keep running."><span class="glyph g-arrow-back" aria-hidden="true"></span><span class="term-back-name">Keebye</span></button>
+          <h1 class="visually-hidden">Terminals</h1>
+          <p id="term-summary" class="term-summary" data-tauri-drag-region></p>
+          <button type="button" id="term-needs" class="term-needs" data-hover="Go to the terminal that waits for your answer" hidden></button>
+          </div>
+          <div id="voice-line" class="voice-line"></div>
+          <div class="bar-side end" data-tauri-drag-region>
+          <div id="term-layout" class="term-layout" role="radiogroup" aria-label="Terminals on screen" hidden></div>
+          <button type="button" id="send-open" class="term-action" aria-label="Send to several" aria-haspopup="dialog" data-hover="Send one prompt to several agents" hidden><span class="glyph g-send-several" aria-hidden="true"></span><span class="term-action-text">Send to several</span></button>
+          <button type="button" id="new-open" class="term-action primary" aria-label="New terminal" aria-haspopup="dialog" data-hover="Open Claude Code, Codex or a shell"><span class="glyph g-add" aria-hidden="true"></span><span class="term-action-text">New terminal</span></button>
+          </div>
+        </header>
+        <nav id="term-strip" class="term-strip" aria-label="Open terminals" hidden></nav>
+        <div id="term-grid" class="term-grid"></div>
+        <section id="term-empty" class="term-empty" aria-labelledby="empty-title" tabindex="-1" hidden>
+          <div class="empty-stage">
+            <div class="empty-start">
+              <div class="empty-main">
+                <h2 id="empty-title" class="display">Put your agents side by side</h2>
+                <p id="empty-text" class="empty-text"></p>
+                <div id="empty-choose" class="empty-go">
+                  <div class="empty-project"><label for="empty-project">Open in</label><select id="empty-project" data-hover="The folder the terminal starts in"></select><button type="button" id="empty-browse" class="quiet" data-hover="Choose another project folder">Browse…</button></div>
+                  <div id="empty-agents" class="empty-agents" role="group" aria-label="Open a terminal"></div>
+                </div>
+                <button type="button" id="empty-solve" class="empty-go empty-solve" hidden></button>
+              </div>
+              <button type="button" id="empty-more" class="quiet empty-more"></button>
+            </div>
+            <ul class="empty-notes" aria-label="What a terminal tells you">
+              <li class="empty-extra" aria-hidden="true"><div class="still" data-status="working" aria-hidden="true"><div class="still-head"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /><strong>app</strong><span class="term-chip" data-status="working">Working</span></div><p class="still-text">⏺ <b>Update</b>(login.ts)
+  <i class="red">- const until = now;</i>
+  <i class="green">+ const until = now + HOUR;</i>
+
+<i class="dim">✻ Running the tests…</i></p></div></li>
+              <li class="empty-extra" aria-hidden="true"><div class="still" data-status="finished" aria-hidden="true"><div class="still-head"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /><strong>docs</strong><span class="term-chip" data-status="finished">Finished</span></div><p class="still-text">• Every link in the guide works.
+  I replaced the dead ones and
+  changed nothing else.
+
+<i class="dim">› Ask Codex to do anything</i></p></div></li>
+              <li><div class="still" data-status="needs" aria-hidden="true"><div class="still-head"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /><strong>website</strong><span class="term-chip" data-status="needs">Needs you</span></div><p class="still-text">Do you want to edit <b>checkout.tsx</b>?
+<i class="blue">❯ 1. Yes</i>
+  2. Yes, allow all edits
+  3. No, tell Claude what to do</p></div><p>When an agent asks for permission, it waits. Keebye never answers for you.</p></li>
+              <li><div class="still" data-status="waiting" aria-hidden="true"><div class="still-head"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /><strong>api</strong><span class="term-chip" data-status="waiting" id="empty-waiting"></span></div><p class="still-text"><i class="red">■ You’ve hit your usage limit.</i>
+<i class="red">  Try again at <span id="empty-reset"></span>.</i>
+
+<i class="dim">› Ask Codex to do anything</i></p></div><p>In autonomous mode, an agent at its limit waits for the reset and then continues.</p></li>
+            </ul>
+          </div>
+        </section>
+      </main>
+
+      <div id="term-notice" class="term-notice" role="status" aria-live="polite" hidden><p id="term-notice-text"></p><button type="button" class="quiet" id="term-notice-close">Close</button></div>
+      <p id="term-announce" class="visually-hidden" role="status" aria-live="polite"></p>
+
+      <dialog id="new-dialog" class="term-dialog" aria-labelledby="new-title">
+        <form id="new-form" method="dialog" novalidate>
+          <header><h2 id="new-title">New terminal</h2><button type="button" class="icon-button" data-dismiss aria-label="Close" data-hover="Close without opening anything"><span class="glyph g-close" aria-hidden="true"></span></button></header>
+          <div class="term-dialog-body">
+            <p id="new-blocked" class="new-blocked" hidden></p>
+            <fieldset id="new-agents" class="new-agents new-choice">
+              <legend>Agent</legend>
+              <label><input type="radio" name="agent" value="claude" /><span class="new-card"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /><span><strong>Claude Code</strong><small></small></span></span></label>
+              <label><input type="radio" name="agent" value="codex" /><span class="new-card"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /><span><strong>Codex</strong><small></small></span></span></label>
+              <label><input type="radio" name="agent" value="shell" /><span class="new-card"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /><span><strong>Shell</strong><small></small></span></span></label>
+            </fieldset>
+            <div class="new-field">
+              <label for="new-project">Project</label>
+              <div class="new-project"><select id="new-project" data-hover="The folder the terminal starts in" aria-describedby="new-path"></select><button type="button" id="new-browse" data-hover="Choose another project folder">Browse…</button></div>
+              <p id="new-path" class="hint new-path"></p>
+            </div>
+            <fieldset class="new-access new-choice agent-only">
+              <legend>Access</legend>
+              <label><input type="radio" name="access" value="ask" /><span class="new-card"><strong>Asks first</strong><small>It asks before it changes a file or runs a command.</small></span></label>
+              <label><input type="radio" name="access" value="auto" /><span class="new-card"><strong>Works on its own</strong><small>It changes files and runs commands without asking, within its own safety rules.</small></span></label>
+            </fieldset>
+            <div class="new-field agent-only">
+              <label for="new-prompt">First prompt <span class="optional">optional</span></label>
+              <textarea id="new-prompt" dir="auto" rows="2" maxlength="16000" placeholder="Fix the failing login test and tell me what was wrong."></textarea>
+            </div>
+            <fieldset class="new-plan agent-only"><legend>Autonomous mode</legend><div id="new-plan"></div></fieldset>
+            <div class="new-count">
+              <label for="new-count">How many to open</label>
+              <div class="term-stepper"><button type="button" id="new-fewer" aria-label="One less" data-hover="Open one less"><span class="glyph g-remove" aria-hidden="true"></span></button><input id="new-count" type="number" min="1" max="9" value="1" inputmode="numeric" /><button type="button" id="new-another" aria-label="One more" data-hover="Open one more"><span class="glyph g-add" aria-hidden="true"></span></button></div>
+            </div>
+          </div>
+          <footer>
+            <p class="new-safety">A terminal can do anything you can do on this computer, including changing files outside the project.</p>
+            <p id="new-error" class="new-error" role="alert"></p>
+            <div class="term-dialog-actions"><button type="button" class="quiet" data-dismiss>Cancel</button><button type="submit" id="new-submit" class="primary">Open terminal</button></div>
+          </footer>
+        </form>
+      </dialog>
+
+      <dialog id="send-dialog" class="term-dialog" aria-labelledby="send-title">
+        <form id="send-form" method="dialog" novalidate>
+          <header><h2 id="send-title">Send to several</h2><button type="button" class="icon-button" data-dismiss aria-label="Close" data-hover="Close without sending"><span class="glyph g-close" aria-hidden="true"></span></button></header>
+          <div class="term-dialog-body">
+            <div class="new-field"><label for="send-text">Prompt</label><textarea id="send-text" dir="auto" rows="3" maxlength="16000" placeholder="Run the tests and fix what fails."></textarea></div>
+            <fieldset class="send-list"><legend>Agents</legend><div id="send-to"></div></fieldset>
+          </div>
+          <footer>
+            <p id="send-result" class="send-result" role="status" aria-live="polite"></p>
+            <div class="term-dialog-actions"><button type="button" class="quiet" data-dismiss>Cancel</button><button type="submit" id="send-submit" class="primary">Send</button></div>
+          </footer>
+        </form>
+      </dialog>
+
+      <dialog id="leave-dialog" class="term-dialog small" aria-labelledby="leave-title" aria-describedby="leave-text">
+        <form id="leave-form" method="dialog">
+          <header><h2 id="leave-title">Your terminals keep running</h2></header>
+          <div class="term-dialog-body"><p id="leave-text">Closing this window ends nothing. Choose Terminals in the Keebye menu to see them as you left them. Quitting Keebye ends them.</p></div>
+          <footer><div class="term-dialog-actions"><button type="button" class="quiet" data-dismiss>Stay here</button><button type="submit" class="primary" id="leave-submit">Close window</button></div></footer>
+        </form>
+      </dialog>
+
+      <dialog id="quit-dialog" class="term-dialog small" role="alertdialog" aria-labelledby="quit-title" aria-describedby="quit-text">
+        <form id="quit-form" method="dialog">
+          <header><h2 id="quit-title">Quit Keebye?</h2></header>
+          <div class="term-dialog-body"><p id="quit-text"></p></div>
+          <footer><div class="term-dialog-actions"><button type="button" id="quit-cancel" class="quiet" data-dismiss data-hover="Keep everything open">Cancel</button><button type="submit" class="primary" id="quit-submit" data-hover="End them and quit Keebye">Quit</button></div></footer>
+        </form>
+      </dialog>
+    </div>
+  </body>
+</html>

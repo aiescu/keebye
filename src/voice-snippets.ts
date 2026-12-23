@@ -1,3 +1,4 @@
+import { preventHeldSubmit } from "./activation";
 import type { Settings } from "./settings-types";
 
 type Snippet = [string, string];
@@ -20,6 +21,9 @@ export function validateSnippet(entries: Snippet[], draft: Snippet, replacing = 
   return null;
 }
 
+/** Already explained beside the form, so the page adds no message of its own. */
+export class FormError extends Error {}
+
 /** Draft fields live outside the saved list so unrelated saves and CAS failures
  * cannot discard them. Every mutation validates against the queue's fresh read. */
 export function createSnippetEditor(apply: (mutate: (settings: Settings) => void) => Promise<boolean>) {
@@ -31,6 +35,7 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
   const status = (message: string, error = false) => {
     el("snippet-status").textContent = message;
     el("snippet-status").dataset.tone = error ? "error" : "ok";
+    if (error) el("snippet-status").scrollIntoView?.({ block: "nearest" });
   };
   const controls = () => {
     (el("snippet-save") as HTMLButtonElement).disabled = busy;
@@ -56,7 +61,7 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
           const before = JSON.stringify(settings);
           mutate(settings);
           unchanged = JSON.stringify(settings) === before;
-        } catch (error) { detail = String(error instanceof Error ? error.message : error); throw error; }
+        } catch (error) { detail = String(error instanceof Error ? error.message : error); throw new FormError(detail); }
       });
       status(saved || unchanged ? "Saved" : detail, !(saved || unchanged));
       return saved || unchanged;
@@ -67,11 +72,12 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
     el("snippet-empty").hidden = entries.length > 0;
     entries.forEach(([phrase, text]) => {
       const row = document.createElement("li");
-      const heading = document.createElement("strong"); heading.textContent = phrase;
-      const preview = document.createElement("p"); preview.textContent = text;
+      const heading = document.createElement("strong"); heading.dir = "auto"; heading.textContent = phrase;
+      const preview = document.createElement("p"); preview.dir = "auto"; preview.textContent = text;
       const actions = document.createElement("div"); actions.className = "row";
       const edit = document.createElement("button"); edit.type = "button"; edit.textContent = "Edit";
       edit.setAttribute("aria-label", `Edit snippet ${phrase}`);
+      edit.dataset.hover = "Change this phrase or the text it inserts";
       edit.addEventListener("click", () => {
         if (busy) return;
         editing = [phrase, text]; trigger().value = phrase; expansion().value = text;
@@ -79,19 +85,27 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
       });
       const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Delete";
       remove.setAttribute("aria-label", `Delete snippet ${phrase}`);
-      remove.addEventListener("click", () => {
-        if (busy) return;
+      remove.dataset.hover = "Removes it. The phrase is then written as you say it.";
+      remove.addEventListener("click", event => {
+        // A double-click must not also delete the snippet that moves up.
+        if (busy || event.detail > 1) return;
         void save(settings => {
           const entries = settings.voice_snippets ?? [];
           entries.splice(locate(entries, [phrase, text]), 1);
           settings.voice_snippets = entries;
-        }).then(saved => { if (saved) { status("Snippet deleted"); trigger().focus(); } });
+        }).then(saved => {
+          if (!saved) return;
+          // Its draft stays as a new snippet: there is nothing left to save it over.
+          if (editing && editing[0] === phrase && editing[1] === text) { editing = null; controls(); }
+          status("Snippet deleted"); trigger().focus();
+        });
       });
       actions.append(edit, remove); row.append(heading, preview, actions); el("snippet-list").append(row);
     });
     controls();
   };
   const wire = () => {
+    preventHeldSubmit(trigger());
     el("snippet-form").addEventListener("submit", event => {
       event.preventDefault(); if (busy) return;
       const draft: Snippet = [trigger().value, expansion().value];

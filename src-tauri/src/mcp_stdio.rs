@@ -46,10 +46,12 @@
 //! longer than 500 characters. Only a request the bridge cannot read at all
 //! (no tool name, an unknown tool) is a JSON-RPC error.
 //!
-//! A call waits for a person, up to ten minutes. It runs on its own thread so
-//! the bridge keeps answering `ping`, and so `notifications/cancelled` (the
-//! user stopped the agent) or the end of stdin (the agent went away) can drop
-//! the connection to the app, which takes the question off the pill.
+//! A call waits for a person: up to ten minutes, and up to
+//! [`ask::HOLD_LIMIT_MS`] more while the answer is still being spoken or
+//! checked. It runs on its own thread so the bridge keeps answering `ping`,
+//! and so `notifications/cancelled` (the user stopped the agent) or the end of
+//! stdin (the agent went away) can drop the connection to the app, which takes
+//! the question off the pill.
 //!
 //! Before a question is sent, the listener named in the discovery file has
 //! to prove it is the app that wrote the file (`POST /hello`, see
@@ -724,8 +726,8 @@ async fn read_capped(mut response: reqwest::Response, max: usize) -> Option<Vec<
     Some(body)
 }
 
-/// How much longer than the question's own timeout the bridge waits for the
-/// app before giving up on the connection.
+/// How much longer than a question can last the bridge waits for the app
+/// before giving up on the connection.
 const GRACE: Duration = Duration::from_secs(15);
 
 /// [`Backend`] that reaches the running app through its discovery file.
@@ -735,7 +737,7 @@ impl AppBackend {
     /// Whether the listener at `endpoint` is the app that wrote the
     /// discovery file. Sends a random nonce and nothing else.
     async fn greeted(client: &reqwest::Client, endpoint: &crate::ask::Endpoint) -> bool {
-        let Ok(nonce) = crate::transcriber::new_token() else {
+        let Ok(nonce) = crate::local_ipc::new_token() else {
             return false;
         };
         let sent = client
@@ -760,11 +762,14 @@ impl AppBackend {
 
     async fn post(endpoint: crate::ask::Endpoint, question: &str, timeout_secs: u64) -> Outcome {
         const UNREADABLE: &str = "Keebye sent an answer that could not be read.";
+        // The app holds a question past its timeout while the answer is being
+        // spoken, and always ends it after that.
+        let lasts = Duration::from_secs(timeout_secs) + Duration::from_millis(ask::HOLD_LIMIT_MS);
         // Loopback only: no proxy, and a redirect is never followed.
         let client = match reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(timeout_secs) + GRACE)
+            .timeout(lasts + GRACE)
             .build()
         {
             Ok(client) => client,
@@ -838,6 +843,28 @@ impl Backend for AppBackend {
     }
 }
 
+/// Registration must start the same installation the user is configuring.
+/// Resolve on demand. No shell is started and no location is persisted.
+#[tauri::command]
+pub(crate) fn agent_tool_path(webview: tauri::Webview) -> Result<String, String> {
+    crate::windows::only_from(
+        webview.label(),
+        crate::windows::SETTINGS,
+        "Open Integrations in Keebye to find this installation.",
+    )?;
+    let path = std::env::current_exe().map_err(|_| "Could not locate Keebye. Reopen the app.")?;
+    tool_path(&path)
+}
+
+fn tool_path(path: &std::path::Path) -> Result<String, String> {
+    if path.is_absolute() && path.file_name().is_some() {
+        if let Some(text) = path.to_str().filter(|s| !s.contains(char::is_control)) {
+            return Ok(text.to_owned());
+        }
+    }
+    Err("This installation path cannot be used in a command.".into())
+}
+
 /// Run the stdio server when the process was started as `keebye mcp`.
 /// Returns the exit code, or `None` when this is an ordinary app launch.
 pub fn run_if_requested(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<i32> {
@@ -858,6 +885,21 @@ pub fn run_if_requested(mut args: impl Iterator<Item = std::ffi::OsString>) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registration_uses_the_absolute_path_of_this_installation() {
+        let path = std::env::current_exe().unwrap();
+        assert_eq!(tool_path(&path).unwrap(), path.to_str().unwrap());
+        let custom = path.with_file_name("În lucru – Lee's Keebye.exe");
+        assert_eq!(tool_path(&custom).unwrap(), custom.to_str().unwrap());
+        assert!(tool_path(&path.with_file_name("bad\npath")).is_err());
+        assert!(tool_path(std::path::Path::new("keebye")).is_err());
+        #[cfg(unix)]
+        {
+            use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+            assert!(tool_path(&path.with_file_name(OsStr::from_bytes(b"bad\xff"))).is_err());
+        }
+    }
 
     #[test]
     fn a_served_handshake_version_is_echoed_and_anything_else_gets_the_newest() {

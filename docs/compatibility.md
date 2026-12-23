@@ -1,38 +1,45 @@
-# Where Keebye works: terminals and coding agents
+# Terminals and coding agents
 
-Keebye's terminal mode, voice commands and AI Factory recognise the apps
-below. The lists are the ones detection uses
+For a desktop draft in ChatGPT or Claude, or a reviewed task in a local project, see [Factory](voice-tasks.md). Neither requires an open terminal.
+
+For ordinary dictation into an open terminal, Keebye looks up the apps below
 (`keebye_core::inject_plan::TERMINAL_APPS` and `keebye_core::devtext::AGENT_CLIS`),
 and the dashboard's "Works with" panel shows them through `supported_targets()`.
 
 ## Terminals
 
-| Terminal | Platform | Terminal mode | Voice commands |
+| Terminal | Platform | Terminal mode | Voice command detection |
 |---|---|---|---|
-| Terminal | macOS | Recognised; tested 25 Nov 2026 | Tested 25 Nov 2026 |
+| Terminal | macOS | Recognised | Recognised |
 | iTerm2 | macOS | Recognised | Recognised, not tested |
 | Warp | macOS | Recognised | Recognised, not tested |
 | WezTerm | macOS | Recognised | Recognised, not tested |
 | kitty | macOS | Recognised | Recognised, not tested |
 | Ghostty | macOS | Recognised | Recognised, not tested |
 | Alacritty | macOS | Recognised | Recognised, not tested |
-| Windows Terminal | Windows | Recognised | Not yet: reading the terminal is macOS-only |
+| Windows Terminal, Command Prompt, Windows PowerShell, PowerShell | Windows | Plain dictation with terminal paste handling | No |
 
-## Coding agents (detected by the process running in the terminal)
+On Windows, Keebye recognises the foreground executable for paste handling. It cannot infer the active shell project, process or agent. Choose a project in Factory to start a coding task.
 
-| Agent | Process | Spoken file names become `@paths` | Voice commands | AI Factory runs it |
+## Keebye's own terminals
+
+In a terminal that you opened in Keebye, on a Mac or on Windows, your words go straight to the program in the pane where you started speaking, without the clipboard and without pressing Return. If that pane no longer has the keyboard when the words are ready, nothing is typed and the words stay in History. On Windows, Keebye knows only what the pane was opened with: an agent you start inside a shell still counts as a shell, and a hidden password prompt cannot be noticed.
+
+## Coding agents in a Mac terminal
+
+| Agent | Process | Spoken file names become `@paths` | Voice commands | Can start from Factory on Mac or Windows |
 |---|---|---|---|---|
 | Claude Code | `claude` | Yes | Yes (tested with a stand-in process) | Yes (headless `claude -p`) |
-| Codex | `codex` | Yes | Yes | Yes (headless `codex exec`; tested with real runs) |
+| Codex | `codex` | Yes | Yes | Yes (headless `codex exec`) |
 | Gemini CLI | `gemini` | Yes | Yes | No |
 | opencode | `opencode` | Yes | Yes | No |
 | Aider | `aider` | Yes | Yes | No |
 | Amp | `amp` | Yes | Yes | No |
 | Droid | `droid` | Yes | Yes | No |
 
-## Voice commands (off by default: Integrations → Agent tools → "Voice commands in coding agents")
+## Optional voice commands
 
-A transcript that is only one of these words becomes a key press:
+Under **Integrations → Agent tools**, choose **Voice commands** to enable this feature. On Windows it works only in a terminal you open in Keebye. It starts off. A complete ordinary dictation containing only one of these words can become a key press. A saved snippet with the same trigger takes precedence. Translated text, Factory drafts and answers to agent questions cannot press these keys.
 
 | Said | Key | Where |
 |---|---|---|
@@ -42,7 +49,26 @@ A transcript that is only one of these words becomes a key press:
 | stop, cancel, interrupt | Escape | An agent only |
 
 Anything longer ("send it to Bob") is dictated as text. The password-field and
-secure-input checks run first, as for dictation.
+secure-input checks run first, as for dictation. If the recording had to wait
+for the microphone, for example after five idle minutes, the word is typed as
+text instead of pressing its key: delete it and say it again.
+
+For voice commands, keep one terminal session open in the app and leave the
+cursor in its main text area. Keebye checks the terminal app, focused control,
+terminal device and foreground process again before pressing a key. It checks
+the identity of the control without reading its contents. Both key events go
+to the original application process.
+
+If several tabs, windows or panes provide separate terminal devices, Keebye
+can still use the most recently typed session for formatting hints. That
+hint alone cannot identify the recipient of a key. A recognised command
+is refused if the session is ambiguous, focus changes or the terminal
+doesn't expose a text area through Accessibility. If Keebye couldn't identify
+a terminal when recording began, words are ordinary dictation.
+
+The same process can display a different prompt while you speak. Check the
+highlighted choice before saying “approve”. Use the keyboard if the agent
+is still changing its prompt.
 
 ## What was tested on 25 Nov 2026 (macOS, Terminal)
 
@@ -51,11 +77,12 @@ secure-input checks run first, as for dictation.
   Escape, "Send" pressed Return, and "send it to bob" pressed nothing. The
   process received exactly `0d 1b 0d`.
 - At a zsh prompt, "send" maps to Return and "approve" to nothing.
-- AI Factory with a real Codex run: the task ended on a question and waited
+- A previous task runner test with a real Codex session ended on a question and waited
   as "Needs you", the spoken alert played, and "tell demo repo, yes, apply it"
   was routed to the same task. Codex applied the fix and verified it, and the
   task ended Done with a second alert.
 
-Not yet tested: the other terminals, real Claude Code and Codex approval
-prompts (Return is assumed to accept the highlighted "Yes", and Escape to
-decline), and everything on Windows.
+These results predate the checks for a single terminal session and stable
+focus. The current checks have automated tests with simulated processes,
+controls and keystrokes. For native Windows tests and their limits, see
+the [Windows build guide](WINDOWS.md).

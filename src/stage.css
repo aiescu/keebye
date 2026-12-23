@@ -1,0 +1,28 @@
+/* One window takes the place of the other: see stage.ts. For a moment both show
+   the plain ground of the dashboard in its frame, and nothing else. */
+
+/* --- The dashboard goes --------------------------------------------------------- */
+body[data-away] .dashboard-shell > * { opacity: 0; transition: opacity 120ms ease-out; }
+body[data-away="now"] .dashboard-shell > * { transition: none; }
+
+/* --- The terminals come and go -------------------------------------------------- */
+/* Nothing is drawn until the page opens. It keeps its size and the keyboard, and comes by itself if no script does it. */
+body[data-unseen] .dashboard-shell { opacity: 0; animation: seen 0s 3s forwards; }
+@keyframes seen { to { opacity: 1; } }
+/* Over the border of the shell too, so that its places are those of the window. */
+.stage-cover { position: absolute; inset: -1px; z-index: 50; background: linear-gradient(var(--hairline), var(--hairline)) var(--bg); }
+.stage-cover > div { position: absolute; inset: 0; background: var(--bg); }
+/* There are no gradients in forced colors. */
+@media (forced-colors: active) { .stage-cover { background: CanvasText; } }
+
+/* What a control says belongs to a window that stands still. */
+body:is([data-away], [data-stage]) #hover-text { visibility: hidden; }
+
+/* --- The way back, beside the window's dots ------------------------------------- */
+button.term-back { flex: none; display: flex; align-items: center; gap: 5px; min-height: 28px; margin-left: 4px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; }
+button.term-back:hover:not(:disabled) { border: 0; background: var(--hover); color: var(--ink); }
+.term-back .glyph { width: 16px; height: 16px; }
+@media (max-width: 559px) {
+  button.term-back { justify-content: center; width: 28px; padding: 0; }
+  .term-back-name { display: none; }
+}
