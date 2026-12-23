@@ -7,3 +7,9 @@ resolver = "2"
 # Keep the application's own checks on and link one runtime on Windows.
 [profile.dev.package.llama-cpp-sys-2]
 debug-assertions = false
+
+# Cargo strips a release build by default. With Xcode 27 and our macOS target the
+# result can be a library macOS 27 refuses to load ("mis-aligned LINKEDIT string
+# pool"), which stops the build at its first macro crate.
+[profile.release]
+strip = "none"
