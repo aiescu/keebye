@@ -17,6 +17,7 @@ use keebye_core::delivery;
 use keebye_core::owner::Account;
 use keebye_core::run_limits::{Limits, Work};
 use keebye_core::run_record::{Next, Record};
+use keebye_core::run_state::Report;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Listener, Manager};
 
@@ -266,6 +267,7 @@ impl Terminals {
         self.set_viewer(self.accounts.who());
         for live in self.all() {
             live.look_next();
+            live.tell_next();
         }
         self.page.changed();
     }
@@ -385,6 +387,7 @@ impl Terminals {
         self.focused().take_if(|focused| focused == id);
         live.forget();
         std::thread::spawn(move || live.stop());
+        self.page.gone(id);
         self.page.changed();
         Ok(())
     }
@@ -434,10 +437,20 @@ impl Terminals {
     /// is due.
     fn look(&self, now: &Moment) -> Option<Instant> {
         self.follow_account();
+        let viewer = self.viewer();
         let look = |live: Arc<Live>| {
             // A panic would end the clock, and autonomous mode in every
             // terminal with it.
-            catch_unwind(AssertUnwindSafe(|| live.look(now)))
+            let next = AssertUnwindSafe(|| {
+                let look = live.look(now);
+                let tell = live.tell(now, viewer.as_ref());
+                if self.find(&live.id).is_err() {
+                    // Closed while its report was on its way.
+                    self.page.gone(&live.id);
+                }
+                look.into_iter().chain(tell).min()
+            });
+            catch_unwind(next)
                 .unwrap_or_else(|_| Some(live.look_later(now.instant + AFTER_A_PANIC)))
         };
         self.all().into_iter().filter_map(look).min()
@@ -491,6 +504,14 @@ impl Page for TerminalsWindow {
 
     fn forget(&self, owner: &Account, id: &str) {
         factory_runs::recorder(&self.0).forget(owner, id);
+    }
+
+    fn stands(&self, report: Report) {
+        crate::notices::report(&self.0, report);
+    }
+
+    fn gone(&self, id: &str) {
+        crate::notices::gone(&self.0, id);
     }
 }
 
@@ -551,6 +572,16 @@ fn terminals(app: &AppHandle) -> &'static Arc<Terminals> {
         });
         terminals
     })
+}
+
+/// Whoever keeps how the terminals stand has forgotten it.
+pub(crate) fn tell_again() {
+    if let Some(terminals) = TERMINALS.get() {
+        for live in terminals.all() {
+            live.tell_next();
+        }
+        terminals.clock.wake();
+    }
 }
 
 /// Keebye quits: every program ends with it.

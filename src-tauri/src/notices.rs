@@ -100,16 +100,35 @@ impl Notices {
 }
 
 impl Desk {
-    /// Takes how one run stands. Runs while the desk is locked, so that the
-    /// pages hear two changes in their order.
-    fn take(&mut self, app: &AppHandle, report: Report, now: u64) {
+    /// Forgets everything when the session is another one. Returns whether it
+    /// was.
+    fn follow(&mut self, owner: Option<u64>) -> bool {
+        let other = self.owner != owner;
+        if other {
+            self.owner = owner;
+            self.board = Board::default();
+            self.queue.clear();
+            self.target = None;
+        }
+        other
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.board.remove(id);
+        self.queue.remove(id);
+    }
+
+    /// Takes how one run stands and returns whether that is new. Runs while the
+    /// desk is locked, so that the pages hear two changes in their order.
+    fn take(&mut self, app: &AppHandle, report: Report, now: u64) -> bool {
         let Some(told) = self.board.take(report, now) else {
-            return;
+            return false;
         };
         for window in [TERMINALS, SETTINGS] {
             let _ = app.emit_to(window, STATE, &told);
         }
         self.queue.news(told, now);
+        true
     }
 }
 
@@ -143,7 +162,7 @@ fn run(app: &AppHandle) {
     let mut in_front = false;
     loop {
         // All of this may wait for others, so it comes before the lock.
-        read_tasks(app, &notices);
+        read_tasks(app);
         let held = held(app);
         let came = !std::mem::replace(&mut in_front, factory_in_front(app)) && in_front;
         let focused = crate::factory_terminals::focused_id(app);
@@ -227,38 +246,66 @@ fn wait(
     }
 }
 
+/// Changes something for the session of this moment.
+fn on_desk<T>(app: &AppHandle, change: impl FnOnce(&mut Desk, u64) -> T) -> Option<T> {
+    let notices = app.try_state::<Notices>()?;
+    let owner = session(app);
+    let now = notices.now();
+    let mut desk = notices.desk();
+    let forgot = desk.follow(owner);
+    let done = change(&mut desk, now);
+    drop(desk);
+    if forgot {
+        crate::factory_terminals::tell_again();
+    }
+    Some(done)
+}
+
+/// How a terminal stands, which may be the same as before.
+pub(crate) fn report(app: &AppHandle, report: Report) {
+    if on_desk(app, |desk, now| desk.take(app, report, now)) == Some(true) {
+        look(app);
+    }
+}
+
+/// A terminal is no longer on the list.
+pub(crate) fn gone(app: &AppHandle, id: &str) {
+    on_desk(app, |desk, _| desk.forget(id));
+    look(app);
+}
+
+/// Something is different. The thread looks at once.
+pub(crate) fn look(app: &AppHandle) {
+    if let Some(notices) = app.try_state::<Notices>() {
+        notices.wake();
+    }
+}
+
 /// The session now. Nothing of an earlier one is told any more.
 fn session(app: &AppHandle) -> Option<u64> {
     app.try_state::<crate::auth::AuthState>()?.session_epoch()
 }
 
-fn read_tasks(app: &AppHandle, notices: &Notices) {
+fn read_tasks(app: &AppHandle) {
     let owner = session(app);
     let tasks = crate::factory_tasks::work_scope(app)
         .map(local_agents::reports)
         .unwrap_or_default();
-    // Another person signed in while the tasks were read. That woke this thread
-    // again, so the next turn reads theirs.
-    if session(app) != owner {
-        return;
-    }
-    let now = notices.now();
-    let mut desk = notices.desk();
-    if desk.owner != owner {
-        desk.owner = owner;
-        desk.board = Board::default();
-        desk.queue.clear();
-        desk.target = None;
-    }
-    for known in desk.board.all() {
-        if known.kind == RunKind::Task && !tasks.iter().any(|task| task.id == known.id) {
-            desk.board.remove(&known.id);
-            desk.queue.remove(&known.id);
+    on_desk(app, |desk, now| {
+        // Another person signed in while the tasks were read. That woke this
+        // thread again, so the next turn reads theirs.
+        if desk.owner != owner {
+            return;
         }
-    }
-    for task in tasks {
-        desk.take(app, task, now);
-    }
+        for known in desk.board.all() {
+            if known.kind == RunKind::Task && !tasks.iter().any(|task| task.id == known.id) {
+                desk.forget(&known.id);
+            }
+        }
+        for task in tasks {
+            desk.take(app, task, now);
+        }
+    });
 }
 
 /// How everything stands, for a page that opens later than [`STATE`] was sent.

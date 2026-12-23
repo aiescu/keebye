@@ -13,6 +13,7 @@ use keebye_core::delivery::{Delivery, Outcome};
 use keebye_core::owner::{may_read, Account, Standing};
 use keebye_core::run_limits::{self, Work};
 use keebye_core::run_record::{codex_farewell, Record};
+use keebye_core::run_state::{self, Report, RunKind};
 use keebye_core::screen::Screen;
 use keebye_core::task_limit::stays_awake;
 use portable_pty::PtySize;
@@ -57,6 +58,10 @@ pub(super) trait Page: Send + Sync + 'static {
     fn remember(&self, owner: &Account, record: Record);
     /// The person closed that run.
     fn forget(&self, owner: &Account, id: &str);
+    /// How a terminal stands now, which may be the same as before.
+    fn stands(&self, report: Report);
+    /// It is closed, or belongs to somebody else than who is signed in.
+    fn gone(&self, id: &str);
 }
 
 /// The account behind the terminals. Both can wait for a question of the
@@ -150,6 +155,11 @@ struct State {
     last_said: Option<Instant>,
     /// When to look at the screen next. `None` while nothing happens.
     look_at: Option<Instant>,
+    /// Follows how the agent stands since the latest start.
+    watch: run_state::Watch,
+    started: Instant,
+    /// When to tell that next. `None` while it cannot have changed.
+    tell_at: Option<Instant>,
 }
 
 /// Something on its way into the terminal.
@@ -169,6 +179,14 @@ enum What {
     Said(String),
     /// What autonomous mode did, and when. `again` for the prompt of the plan.
     Own { act: Act, again: bool, at: Instant },
+}
+
+fn name(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "Claude Code",
+        Agent::Codex => "Codex",
+        Agent::Shell => "Shell",
+    }
 }
 
 fn unix_ms() -> i64 {
@@ -213,6 +231,9 @@ impl State {
             last_output: Instant::now(),
             last_said: None,
             look_at: None,
+            watch: run_state::Watch::default(),
+            started: Instant::now(),
+            tell_at: None,
         }
     }
 
@@ -240,6 +261,9 @@ impl State {
         self.first = first.map(FirstPrompt::new);
         self.last_output = Instant::now();
         self.look_at = None;
+        self.watch = run_state::Watch::default();
+        self.started = self.last_output;
+        self.tell_at = Some(self.started);
         // After a restart, waiting for a limit stays switched on for the person
         // who wanted it. A prompt is not repeated in a conversation that never
         // had it.
@@ -258,6 +282,11 @@ impl State {
         self.autonomy = autonomy;
         self.owner = Some(owner);
         old
+    }
+
+    /// `at` on the clock of [`run_state`], which starts with the program.
+    fn ms(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.started).as_millis() as u64
     }
 
     /// The program, while it runs.
@@ -1078,6 +1107,7 @@ impl Live {
     fn told(&self, id: u64, outcome: Outcome) {
         let mut state = self.state();
         state.told(id, outcome);
+        state.tell_at = Some(Instant::now());
         self.remember(&mut state);
         drop(state);
         self.clock.wake();
@@ -1159,6 +1189,8 @@ impl Live {
         let answers = !has_line(agent, &state.screen.text())
             && (blocked || state.asks(agent, &Moment::now()));
         program.write(keys.clone().into_bytes())?;
+        let now = state.ms(Instant::now());
+        state.watch.typed(now);
         if answers {
             state.typing.pressed();
         } else {
@@ -1326,6 +1358,58 @@ impl Live {
         state.look_at = state.running.then(Instant::now);
     }
 
+    /// Whatever was told, how it stands is told again.
+    pub fn tell_next(&self) {
+        self.state().tell_at = Some(Instant::now());
+    }
+
+    /// Tells the page how it stands, if that can have changed. Returns when to
+    /// ask again although nothing happens.
+    pub fn tell(&self, now: &Moment, viewer: Option<&Account>) -> Option<Instant> {
+        let mut state = self.state();
+        let at = state.tell_at?;
+        if at > now.instant {
+            return Some(at);
+        }
+        if !may_read(state.owner.as_ref(), viewer) {
+            state.tell_at = None;
+            drop(state);
+            self.page.gone(&self.id);
+            return None;
+        }
+        let (ms, last_output) = (state.ms(now.instant), state.ms(state.last_output));
+        let (phase, screen) = (state.phase(), state.screen.text());
+        let look = run_state::Look {
+            agent: self.about.agent,
+            running: state.running,
+            phase: &phase,
+            screen: &screen,
+            unsent: state.drafts_of(viewer).next().is_some(),
+            now: ms,
+            last_output,
+            unix: now.unix,
+            utc_offset: now.utc_offset,
+        };
+        let standing = state.watch.look(&look);
+        let report = Report {
+            id: self.id.clone(),
+            kind: RunKind::Terminal,
+            name: name(self.about.agent).into(),
+            project: self.about.project_name.clone(),
+            crew: None,
+            state: standing.state,
+            line: run_state::line(&standing, &look, &state.title),
+            since_ms: unix_ms(),
+            why: standing.why,
+        };
+        let again = state.watch.look_again(ms);
+        state.tell_at = again.map(|ms| now.instant + Duration::from_millis(ms));
+        let next = state.tell_at;
+        drop(state);
+        self.page.stands(report);
+        next
+    }
+
     /// Looks at the screen if it is time, and does what autonomous mode asks
     /// for. Returns when to look again.
     pub fn look(self: &Arc<Self>, now: &Moment) -> Option<Instant> {
@@ -1385,6 +1469,9 @@ impl Live {
         let idle = settled && !waits && !too_early && (!watched || stopped);
         state.look_at = (!idle).then(|| now.instant + LOOK_EVERY);
         let next = state.look_at;
+        if changed || !idle {
+            state.tell_at = Some(now.instant);
+        }
         self.remember(&mut state);
         drop(state);
         if changed {
@@ -1395,7 +1482,8 @@ impl Live {
 
     /// Leaves the screen alone until then, whoever wakes the clock.
     pub fn look_later(&self, at: Instant) -> Instant {
-        self.state().look_at = Some(at);
+        let mut state = self.state();
+        (state.look_at, state.tell_at) = (Some(at), Some(at));
         at
     }
 
@@ -1430,13 +1518,14 @@ impl Live {
         state.title = title;
         state.bracketed = state.screen.bracketed_paste();
         let observed = self.about.agent != Agent::Shell || state.first.is_some();
+        state.tell_at = Some(state.last_output);
         let wake = observed && state.look_at.is_none();
         if wake {
             state.look_at = Some(state.last_output + LOOK_EVERY);
         }
         drop(state);
         self.page.output(&self.id, seq, text);
-        if wake {
+        if wake || changed {
             self.clock.wake();
         }
         if changed {
@@ -1455,6 +1544,7 @@ impl Live {
         state.give_up();
         state.stop_check();
         state.look_at = None;
+        state.tell_at = Some(Instant::now());
         let before = state.autonomy.phase().clone();
         state.autonomy.closed();
         state.note_phase(&before);

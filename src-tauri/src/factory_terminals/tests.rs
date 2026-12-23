@@ -5,6 +5,7 @@ use crate::factory_runs::instructions::Paper;
 use keebye_core::autonomy::{Repeat, Stop, CONTINUE};
 use keebye_core::delivery::Delivery;
 use keebye_core::owner::Account;
+use keebye_core::run_state::{RunKind, RunState, Why};
 use portable_pty::CommandBuilder;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Condvar;
@@ -23,6 +24,10 @@ struct Notes {
     /// Runs as they were written down, and those that were forgotten.
     runs: Mutex<Vec<(Account, Record)>>,
     forgotten: Mutex<Vec<String>>,
+    /// How each terminal stood, one after the other.
+    stood: Mutex<Vec<Report>>,
+    /// Happens once, while the next report is on its way.
+    meanwhile: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     news: Condvar,
 }
 
@@ -45,6 +50,18 @@ impl Page for Notes {
 
     fn forget(&self, _: &Account, id: &str) {
         self.forgotten.lock().unwrap().push(id.into());
+    }
+
+    fn stands(&self, report: Report) {
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        if let Some(run) = meanwhile {
+            run();
+        }
+        self.stood.lock().unwrap().push(report);
+    }
+
+    fn gone(&self, id: &str) {
+        self.stood.lock().unwrap().retain(|report| report.id != id);
     }
 }
 
@@ -2536,4 +2553,81 @@ while (sysread(STDIN, $key, 4096)) {{
     desk.until_text(&id, "drawn.");
     desk.pass_hours(MIDNIGHT + 60);
     assert!(!desk.text(&id).contains("SENT["));
+}
+
+/// Works for two seconds like Claude Code, then ends its answer with a
+/// question.
+const WORKS_AND_ASKS: &str = r#"stty raw -echo; exec perl -e '$|=1;
+sub page { print "\e[2J\e[H❯ Fix the login\r\n\r\n$_[0]\r\n\r\n────\r\n❯ \r\n────\e[6;3H" }
+for (1..10) { page("✻ Working… ($_ s · esc to interrupt)"); select(undef, undef, undef, 0.2) }
+page("● Two files changed. Should I run the tests?");
+sleep 600'"#;
+
+#[test]
+fn a_terminal_tells_its_own_person_how_the_agent_stands() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Claude, WORKS_AND_ASKS, None).unwrap();
+    desk.until("question", &id, |desk| {
+        desk.look(Duration::ZERO);
+        desk.text(&id).contains("Should I")
+    });
+    let stood = |desk: &Desk| {
+        let stood = desk.notes.stood.lock().unwrap();
+        stood
+            .last()
+            .map(|report| (report.state, report.why, report.line.clone()))
+    };
+    let worked = |report: &Report| report.state == RunState::Working;
+    assert!(desk.notes.stood.lock().unwrap().iter().any(worked));
+    // A pause is not the end yet.
+    desk.look(Duration::from_secs(5));
+    assert_eq!(stood(&desk).unwrap().0, RunState::Working);
+    let again = desk.look(Duration::from_secs(9)).expect("it can still end");
+    assert!(again <= Instant::now() + Duration::from_secs(12));
+    desk.look(Duration::from_secs(13));
+    let asks = Some((
+        RunState::NeedsYou,
+        Some(Why::Question),
+        Some("Should I run the tests?".to_owned()),
+    ));
+    assert_eq!(stood(&desk), asks);
+    {
+        let stood = desk.notes.stood.lock().unwrap();
+        let last = stood.last().unwrap();
+        assert_eq!((&*last.name, &*last.project), ("Claude Code", "somewhere"));
+        assert_eq!((&last.id, last.kind), (&id, RunKind::Terminal));
+    }
+
+    // Nobody else hears of it, and its person does again.
+    desk.sign_in(Some(ben()));
+    desk.look(Duration::from_secs(14));
+    assert_eq!(stood(&desk), None);
+    desk.sign_in(Some(ana()));
+    desk.look(Duration::from_secs(15));
+    assert_eq!(stood(&desk), asks);
+    desk.terminals.close(&id).unwrap();
+    assert_eq!(stood(&desk), None);
+}
+
+#[test]
+fn a_program_that_ended_rests() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Claude, "echo bye", None).unwrap();
+    desk.until_ended(&id);
+    desk.look(Duration::ZERO);
+    let stood = desk.notes.stood.lock().unwrap();
+    assert_eq!(stood.last().unwrap().state, RunState::Resting);
+}
+
+#[test]
+fn a_terminal_that_closes_while_its_report_is_on_its_way_is_gone() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Shell, ECHO, None).unwrap();
+    let (all, own) = (Arc::downgrade(&desk.terminals), id.clone());
+    *desk.notes.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        all.upgrade().unwrap().close(&own).unwrap();
+    }));
+    desk.look(Duration::ZERO);
+    assert!(desk.terminals.find(&id).is_err());
+    assert!(desk.notes.stood.lock().unwrap().is_empty());
 }
