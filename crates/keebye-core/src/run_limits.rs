@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::screen::Screen;
+
 pub const MOST_HOURS: u32 = 72;
 pub const MOST_ROUNDS: u32 = 50;
 /// Without a number of rounds from the person.
@@ -14,6 +16,10 @@ const USUAL_ROUNDS: u32 = 10;
 const MOST_FAILURES: u32 = 3;
 const MOST_COMMAND_CHARS: usize = 300;
 const HOUR: i64 = 3600;
+/// What the agent gets of a failed check: its last lines, and no more bytes.
+const TAIL_LINES: u16 = 40;
+const TAIL_COLUMNS: u16 = 200;
+const TAIL_BYTES: usize = 2000;
 
 /// What the person set for one run.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -225,6 +231,28 @@ impl Work {
     }
 }
 
+/// The end of what a check printed, as a terminal would show it: without
+/// colors, and with only the last state of a progress line.
+pub fn tail(output: &str) -> String {
+    let mut screen = Screen::new(TAIL_COLUMNS, TAIL_LINES);
+    // Only a terminal goes back to the left at every new line.
+    screen.feed(&output.replace("\r\n", "\n").replace('\n', "\r\n"));
+    let text = screen.text();
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let text = lines.join("\n");
+    let text = text.trim_matches('\n');
+    let mut start = text.len().saturating_sub(TAIL_BYTES);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let cut = &text[start..];
+    let whole = match cut.split_once('\n') {
+        Some((_, rest)) if start > 0 => rest,
+        _ => cut,
+    };
+    whole.trim_matches('\n').to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +430,22 @@ mod tests {
             work.sent();
         }
         assert_eq!(work.round(NOW, true), After::Stop(End::RoundsDone));
+    }
+
+    #[test]
+    fn the_end_of_an_output_is_short_and_plain() {
+        assert_eq!(tail(""), "");
+        assert_eq!(tail("\n\n  ok\n\n"), "  ok");
+        let colors = "\x1b[31mFAIL\x1b[0m a.test.ts\r\n 10%\r 100%\nbye\x07\n";
+        assert_eq!(tail(colors), "FAIL a.test.ts\n 100%\nbye");
+        let many: String = (1..=500).map(|n| format!("line {n}\n")).collect();
+        let kept = tail(&many);
+        assert!(kept.starts_with("line 46") && kept.ends_with("line 500"));
+        assert!(kept.lines().count() <= usize::from(TAIL_LINES));
+        // Whole lines, also when each is long and not in English.
+        let long = format!("{}\n", "ă".repeat(150)).repeat(30);
+        let kept = tail(&long);
+        assert!(kept.len() <= TAIL_BYTES);
+        assert!(kept.lines().all(|line| line.chars().count() == 150));
     }
 }
