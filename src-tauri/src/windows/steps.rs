@@ -172,7 +172,11 @@ impl Stage {
     /// `None` to be there at once.
     pub fn entrance(&mut self) -> Option<bool> {
         let waits = self.phase == Phase::Entering { shown: false };
-        waits.then(|| !std::mem::replace(&mut self.nova_seen, true))
+        waits.then(|| {
+            // Its time begins now and not when the window was made.
+            self.turn = self.turn.wrapping_add(1);
+            !std::mem::replace(&mut self.nova_seen, true)
+        })
     }
 
     /// The page has drawn its first state.
@@ -608,6 +612,20 @@ mod tests {
         stage.terminals_gone();
         stage.open(true);
         assert_eq!(stage.late(first), NOTHING);
+    }
+
+    #[test]
+    fn a_page_that_took_long_to_start_has_its_full_time_from_then_on() {
+        let mut stage = Stage::default();
+        stage.open(true);
+        let pressed = stage.turn();
+        stage.entrance();
+        assert_eq!(stage.late(pressed), NOTHING);
+        assert_eq!(stage.patience(), Some(PATIENCE));
+        assert_eq!(
+            stage.late(stage.turn()),
+            [ShowTerminals, Shadow, HideDashboard]
+        );
     }
 
     #[test]
