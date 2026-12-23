@@ -1,6 +1,6 @@
 # Give a task to the assistant you already use
 
-Factory is built into Keebye. Use your Keebye sign-in and the chat app or coding tool you already have. Your ordinary dictation key still types at the cursor. The second shortcut drafts in a chat app, or gives a task to the **Factory**, the window for your agents.
+Your ordinary dictation key types at the cursor. Keebye has a second shortcut, which drafts in a chat app or gives a task to the **Factory**, the window for your agents and for tasks in the background. It works with the chat app or coding tool you already have.
 
 | Destination | When you finish speaking | What you decide |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Press **Esc** during recording to cancel.
 | Mac | Right Command | Hold Right Option, then press Right Command |
 | Windows | Right Ctrl | Hold Right Shift, then press Right Ctrl |
 
-A new Windows installation starts with Right Windows for ordinary dictation. The preset changes it to Right Ctrl. If a different voice app uses the same keys, choose another combination under **Settings**. Pressing a modifier midway through a recording cannot turn that recording into a task.
+A new installation already starts with the key for ordinary dictation in this table. If a different voice app uses the same keys, choose another combination under **Settings**. Pressing a modifier midway through a recording cannot turn that recording into a task.
 
 ## Draft a message
 
@@ -39,7 +39,7 @@ Keebye keeps up to eight unsent drafts in memory for 15 minutes. Turning the sec
 1. Sign in to your existing Claude Code or Codex CLI. Its provider, usage limits and charges still apply.
 2. Open the **Factory** from the sidebar or the tray. Which agent works is set under **Settings → Run tasks on**. **Automatic** prefers Claude Code when both are available. You can choose a specific agent or address one by name at the start of the task. If you ask for a missing agent, Keebye asks you to resolve that choice.
 3. Dictate a task or type it and select **Draft task**. For a first run, try “Review the changes to the sign-in form and tell me which cases need tests.” You have room for 4,000 characters.
-4. Check the project **path**. Choose **Browse…** to select a local Git checkout or linked worktree. A folder selected this way is available for this session. If the folder or its Git metadata is replaced, choose it again. If you use the Factory shortcut from a Keebye terminal, its folder is the suggested project when it is a Git checkout.
+4. Check the project **path**. Choose **Browse…** to select a local Git checkout or linked worktree. A folder selected this way is available for this session. If the folder or its Git metadata is replaced, choose it again. If you use the second shortcut in a Keebye terminal, its folder is the suggested project when it is a Git checkout.
 5. Check the access level before you start. Keebye guesses it from your words and is sometimes wrong. “Can you fix the login test?” is **Edits files** and permits local changes. “Can you explain the login test?” is **Only reads** and asks the agent to inspect the project. So does any other task that does not clearly ask for a change in English, or that rules changes out. Clear **Limit to reading** to allow local changes, or select it to narrow a proposed edit to a review. Some changes need a second confirmation. Keebye does not offer a permission to publish, push or create a pull request.
 6. Choose whether to add a review. For an editable task that can run local checks, you can also allow repairs. Select **Start task**. The task gets a pane of its own, where you can follow its activity, answer a question and stop it. The list at the left shows what every task needs, and a small card beside the pill says [when it needs you](terminals.md#when-an-agent-needs-you). Closing the pane leaves the task running. The pane keeps the agent’s whole final message, up to 64 KB, and a long one scrolls. Stopping cannot undo edits the agent already made.
 
