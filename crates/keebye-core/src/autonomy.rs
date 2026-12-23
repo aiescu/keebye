@@ -254,6 +254,8 @@ pub struct Autonomy {
     follow: Option<Follow>,
     /// The check passed, and nothing was sent since.
     checked: bool,
+    /// At the last look the agent worked.
+    working: bool,
 }
 
 impl Autonomy {
@@ -294,6 +296,7 @@ impl Autonomy {
             checking: false,
             follow: None,
             checked: false,
+            working: false,
         };
         autonomy.set_plan(plan);
         autonomy
@@ -379,6 +382,11 @@ impl Autonomy {
         } else {
             self.finished.then_some(Verdict::Finished)
         }
+    }
+
+    /// Whether the agent worked at the last look.
+    pub fn working(&self) -> bool {
+        self.working
     }
 
     /// The check has ended. `repair` is what the agent gets to hear when it
@@ -516,6 +524,7 @@ impl Autonomy {
             ..*seen
         };
         let view = View::read(self.agent, seen);
+        self.working = view.working;
         self.follow_person(seen);
         self.follow_work(seen, &view);
         self.unanswered = view.question || self.asks || view.interrupted;
@@ -4721,6 +4730,7 @@ mod tests {
         let mut terminal = Terminal::within(Plan::default(), limits(None, None, true));
         assert_eq!(terminal.autonomy.verdict(), None);
         terminal.person("fix the login", 60);
+        assert!(terminal.autonomy.working());
         terminal.answer();
         assert_eq!(terminal.next_act(), (10, Act::Check));
         assert_eq!(terminal.autonomy.verdict(), Some(Verdict::Finished));
