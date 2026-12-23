@@ -104,6 +104,76 @@ impl Record {
         self.journal.drain(..extra);
         self
     }
+
+    /// What "Continue" does with this run.
+    pub fn next(&self, here: Here) -> Next {
+        let agent = match self.agent {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+            Agent::Shell => {
+                return Next::Blocked("A shell cannot go on after it was closed.".into())
+            }
+        };
+        if !here.folder {
+            return Next::Blocked(format!(
+                "The folder {} is not where it was. Put it back, or remove this run.",
+                self.project_name
+            ));
+        }
+        if !here.program {
+            return Next::Blocked(format!(
+                "{agent} is not installed or Keebye cannot find it."
+            ));
+        }
+        match self.conversation.as_deref().filter(|id| is_id(id)) {
+            Some(id) if self.began => Next::Resume(id.to_owned()),
+            Some(_) => Next::Fresh(
+                "Nothing was sent in this conversation yet. It opens a new one in the same folder."
+                    .into(),
+            ),
+            None => Next::Fresh(format!(
+                "Keebye does not know this {agent} conversation. It opens a new one in the same folder."
+            )),
+        }
+    }
+
+    /// Whether the agent is told to go on once its conversation is open again.
+    /// Only work that was cut short does. Whoever had finished, asked or rested
+    /// waits for the person.
+    pub fn goes_on(&self) -> bool {
+        matches!(self.state, State::Working | State::Waiting)
+    }
+}
+
+/// What is there on this computer right now.
+#[derive(Clone, Copy, Debug)]
+pub struct Here {
+    pub folder: bool,
+    pub program: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// The same conversation, by its ID.
+    Resume(String),
+    /// A new conversation in the same folder, and why.
+    Fresh(String),
+    Blocked(String),
+}
+
+/// Whether this is a conversation's ID. Both programs also take names and
+/// other words in its place.
+pub fn is_id(id: &str) -> bool {
+    let dashes = [8, 13, 18, 23];
+    id.len() == 36
+        && id.bytes().enumerate().all(|(at, byte)| {
+            if dashes.contains(&at) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+        && id.bytes().any(|byte| !matches!(byte, b'0' | b'-'))
 }
 
 #[cfg(test)]
@@ -112,6 +182,10 @@ mod tests {
     use crate::autonomy::Repeat;
 
     const ID: &str = "019fe8f3-e859-7f6d-90fd-b72a079d5050";
+    const READY: Here = Here {
+        folder: true,
+        program: true,
+    };
 
     fn record() -> Record {
         Record {
@@ -132,6 +206,95 @@ mod tests {
             journal: Vec::new(),
             opened_at: 1,
             last_at: 2,
+        }
+    }
+
+    #[test]
+    fn a_known_conversation_goes_on_and_an_unknown_one_says_so() {
+        assert_eq!(record().next(READY), Next::Resume(ID.into()));
+        let codex = Record {
+            agent: Agent::Codex,
+            ..record()
+        };
+        assert_eq!(codex.next(READY), Next::Resume(ID.into()));
+        let unknown = Record {
+            conversation: None,
+            ..codex
+        };
+        let Next::Fresh(why) = unknown.next(READY) else {
+            panic!("resumed without an ID");
+        };
+        assert!(why.contains("does not know this Codex conversation"));
+        assert!(why.contains("a new one in the same folder"));
+        // Claude Code would refuse to open an empty conversation.
+        let empty = Record {
+            began: false,
+            ..record()
+        };
+        assert!(matches!(empty.next(READY), Next::Fresh(_)));
+    }
+
+    #[test]
+    fn a_missing_folder_or_program_blocks_before_anything_opens() {
+        let blocked = |record: Record, here| match record.next(here) {
+            Next::Blocked(why) => why,
+            other => panic!("{other:?}"),
+        };
+        let gone = Here {
+            folder: false,
+            ..READY
+        };
+        assert!(blocked(record(), gone).contains("folder site is not where it was"));
+        let removed = Here {
+            program: false,
+            ..READY
+        };
+        assert!(blocked(record(), removed).starts_with("Claude Code is not installed"));
+        let shell = Record {
+            agent: Agent::Shell,
+            ..record()
+        };
+        blocked(shell, READY);
+    }
+
+    #[test]
+    fn only_interrupted_work_is_told_to_go_on() {
+        use State::*;
+        for (state, goes_on) in [
+            (Working, true),
+            (Waiting, true),
+            (NeedsYou, false),
+            (Finished, false),
+            (Checked, false),
+            (Resting, false),
+            (Stopped, false),
+            (Ended, false),
+        ] {
+            let record = Record { state, ..record() };
+            assert_eq!(record.goes_on(), goes_on, "{state:?}");
+        }
+    }
+
+    /// Both programs would take a name or an option in its place.
+    #[test]
+    fn only_a_whole_id_names_a_conversation() {
+        assert!(is_id(ID));
+        for bad in [
+            "",
+            "--last",
+            "my-feature",
+            "019fe8f3e8597f6d90fdb72a079d5050",
+            "00000000-0000-0000-0000-000000000000",
+            "019fe8f3-e859-7f6d-90fd-b72a079d505",
+            "019fe8f3-e859-7f6d-90fd-b72a079d505g",
+            "019fe8f3-e859-7f6d-90fd-b72a079d50500",
+        ] {
+            assert!(!is_id(bad), "{bad}");
+            let record = Record {
+                conversation: Some(bad.into()),
+                ..record()
+            };
+            assert!(matches!(record.next(READY), Next::Fresh(_)), "{bad}");
         }
     }
 
