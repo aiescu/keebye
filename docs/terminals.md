@@ -57,4 +57,4 @@ A waiting terminal offers **Continue with Codex** or **Continue with Claude Code
 
 ## Privacy
 
-Keebye reads the text of its own terminals to notice a limit, a question or the end of the work. That text stays in memory on this computer and is gone when the terminal closes. Keebye never reads an agent's sign-in or keys. A first prompt is handed to the agent as it starts, so other programs on this computer can see it in the list of running programs. What you send to an agent goes to its provider, as in any other terminal.
+Keebye reads the text of its own terminals to notice a limit, a question or the end of the work. That text stays in memory on this computer and is gone when the terminal closes. Keebye never reads an agent's sign-in or keys. A first prompt of several words is handed to the agent on its command line as it starts, so other programs on this computer can read it in the list of running programs as long as the agent runs. A single word, or a prompt longer than 16 KB, is typed into the terminal instead. What you send to an agent goes to its provider, as in any other terminal.
