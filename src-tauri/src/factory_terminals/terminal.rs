@@ -473,10 +473,9 @@ impl State {
             .is_some_and(|planner| planner.is(&owner))
         {
             plan = self.autonomy.plan().clone();
-            // Those that were sent do not come again.
-            let sent = self.autonomy.repeats();
+            let gone = self.autonomy.repeats_gone();
             plan.repeat = plan.repeat.and_then(|mut repeat| {
-                repeat.times = repeat.times.saturating_sub(sent);
+                repeat.times = repeat.times.saturating_sub(gone);
                 (repeat.times > 0).then_some(repeat)
             });
             work = self.autonomy.work();

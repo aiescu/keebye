@@ -447,6 +447,11 @@ impl Autonomy {
         self.repeats
     }
 
+    /// Those, and the ones that may have arrived. They do not come again.
+    pub fn repeats_gone(&self) -> u32 {
+        self.repeats + self.unsure
+    }
+
     /// The person does not want to wait for the reset any longer: the next
     /// looks close the menu of the limit and continue. `false` when nothing
     /// waits.
@@ -905,8 +910,7 @@ impl Autonomy {
 
     fn repeats_left(&self) -> bool {
         let repeat = self.plan.repeat.as_ref();
-        let gone = self.repeats + self.unsure;
-        repeat.is_some_and(|repeat| gone < repeat.times.min(MOST_REPEATS))
+        repeat.is_some_and(|repeat| self.repeats_gone() < repeat.times.min(MOST_REPEATS))
     }
 
     /// Whether something of the plan follows once the agent has finished.
@@ -3929,6 +3933,7 @@ mod tests {
             terminal.outcome = outcome;
             assert_eq!(terminal.next_act().1, say("Check it again."));
             assert_eq!(terminal.autonomy.repeats(), 0);
+            assert_eq!(terminal.autonomy.repeats_gone(), 2 - left);
             assert_eq!(terminal.autonomy.sent(), 0);
             terminal.outcome = Outcome::Written;
             terminal.pass(DAY);
