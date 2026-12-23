@@ -1,8 +1,9 @@
 //! What setup needs from the system before the first dictation: a level that
-//! proves the microphone.
+//! proves the microphone, and the System Settings pages where each access is
+//! given.
 //!
-//! It belongs to the setup window alone and ends when that window loses the
-//! focus, closes, or moves on. The check keeps loudness only.
+//! All of it belongs to the setup window alone. The check ends when that
+//! window loses the focus, closes, or moves on, and keeps loudness only.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -166,9 +167,61 @@ fn pause(length: Duration, over: &dyn Fn() -> bool) {
     }
 }
 
+// --- The pages of System Settings -------------------------------------------
+
+/// Where a page of the system's settings is, and what to say if it does not
+/// open. `None` for a page setup never sends anyone to.
+fn system_page(page: &str, windows: bool) -> Option<(&'static str, &'static str)> {
+    Some(match (page, windows) {
+        ("microphone", false) => (
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+            "Open System Settings, then Privacy & Security, then Microphone.",
+        ),
+        ("microphone", true) => (
+            "ms-settings:privacy-microphone",
+            "Open Windows Settings and search for Microphone privacy settings.",
+        ),
+        ("sound", false) => (
+            "x-apple.systempreferences:com.apple.Sound-Settings.extension?input",
+            "Open System Settings, then Sound, then Input.",
+        ),
+        ("sound", true) => (
+            "ms-settings:sound",
+            "Open Windows Settings, then System, then Sound.",
+        ),
+        _ => return None,
+    })
+}
+
+/// Open the system's page for the microphone permission or for choosing a
+/// microphone, after a press on its button.
+#[tauri::command]
+pub fn open_system_page(window: WebviewWindow, page: String) -> Result<(), String> {
+    admit(&window)?;
+    let (url, by_hand) = system_page(&page, cfg!(windows)).ok_or("Unknown settings page")?;
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| by_hand.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_settings_page_has_an_address_and_a_way_by_hand() {
+        for windows in [false, true] {
+            for page in ["microphone", "sound"] {
+                let (url, by_hand) = system_page(page, windows).unwrap();
+                let scheme = if windows {
+                    "ms-settings:"
+                } else {
+                    "x-apple.systempreferences:"
+                };
+                assert!(url.starts_with(scheme), "{url}");
+                assert!(by_hand.starts_with("Open "), "{by_hand}");
+            }
+        }
+        assert_eq!(system_page("https://example.com", false), None);
+    }
 
     #[test]
     fn a_missing_microphone_is_told_from_one_that_is_still_opening() {
