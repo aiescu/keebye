@@ -1,9 +1,9 @@
 // What all figures are made of: smooth vinyl with soft light from the upper
 // left, and the last warm light of the evening low on the right.
 //
-// No filter anywhere. WebKit needs about 12 ms for every blur, and five figures
-// would ask for hundreds. What looks soft is a stack of wide, faint strokes
-// along the edge of a part, inside its own outline.
+// No filter anywhere: WebKit paints a page with hundreds of blurs so slowly
+// that it stays half empty for seconds. What looks soft is a stack of faint
+// strokes along the edge of a part, inside its own outline.
 
 /** Light, own colour, shadow. */
 type Tone = readonly [string, string, string];
@@ -45,7 +45,7 @@ export interface Vinyl {
   shine(x: number, y: number, r: number): string;
   /** The side of the round base. */
   side(outline: string): string;
-  /** The same as a flat shape, for the small drawings. */
+  /** A part with one gradient and no edges, for the small drawings. */
   flat(outline: string, tone: keyof typeof TONES): string;
   /** The shadow of the base on the shelf. */
   ground(x: number, y: number, rx: number, ry: number): string;
@@ -100,6 +100,8 @@ export function draw(size: number, paint: (vinyl: Vinyl) => string): string {
       return `<clipPath id="${clip}"><path d="${outline}"/></clipPath><path class="fig-line" d="${outline}" fill="${tone(name, TONES[name])}"/><g class="fig-soft" fill="none" clip-path="url(#${clip})">` +
         fade(outline, across(name + "-shade", [[.3, dark, 0], [.62, dark, .55], [1, dark, 1]]), 19 * deep, 3.2, .58 * shade) +
         fade(outline, across(name + "-light", [[0, bright, 1], [.45, bright, .3], [.6, bright, 0]]), 9 * deep, 2.4, .55 * light) +
+        // White on a bright page needs an edge of its own.
+        (name === "moon" ? fade(outline, dark, 2.2, 1, .5) : "") +
         fade(outline, ink("warm", "linear", `x1=".1" y1=".3" x2=".95" y2=".78"`, [[.6, WARM, 0], [1, WARM, 1]]), 5.5 * deep, 1.8, .62 * warm) + "</g>";
     },
     lamp: (outline, states = Object.keys(LIGHTS) as State[]) => `<path class="fig-line" d="${outline}" fill="${tone("glass", TONES.glass)}"/>` +
