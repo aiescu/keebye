@@ -95,6 +95,9 @@ test("the start screen has the keyboard when it opens, and its first stop is the
   await start();
   expect(document.activeElement).toBe($("#term-empty"));
   expect($("#term-empty").tabIndex).toBe(-1);
+  // The two pictures say nothing to a screen reader, so they are no entries of the list either.
+  expect(all(".empty-notes > li:not([aria-hidden])").every(note => note.textContent!.trim())).toBe(true);
+  expect(all(".empty-notes > li:not([aria-hidden])").length).toBe(2);
 });
 
 test("another agent and another project are one click each, and are offered first the next time", async () => {
