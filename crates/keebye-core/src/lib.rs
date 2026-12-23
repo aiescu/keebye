@@ -3,6 +3,7 @@ pub mod ask;
 pub mod autonomy;
 pub mod cleanup;
 pub mod custom_hotkey;
+pub mod delivery;
 pub mod devtext;
 pub mod dictionary;
 pub mod fidelity;
