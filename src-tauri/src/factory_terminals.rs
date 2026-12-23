@@ -6,16 +6,16 @@
 //! Every `terminals_*` command answers that window alone.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use keebye_core::autonomy::{Agent, Phase, Plan};
+use keebye_core::autonomy::{Agent, Phase, Plan, CONTINUE};
 use keebye_core::crew::CrewId;
 use keebye_core::delivery;
 use keebye_core::owner::Account;
-use keebye_core::run_record::Record;
+use keebye_core::run_record::{Next, Record};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Listener, Manager};
 
@@ -50,6 +50,7 @@ const WRONG_WINDOW: &str = "Terminals can only be used from their own window";
 const NEED_PRO: &str = "Terminals need Keebye Pro.";
 const SIGNED_OUT: &str = "Sign in to open a terminal. Terminals are part of Keebye Pro.";
 const GONE: &str = "This terminal is already closed.";
+const OPEN_ALREADY: &str = "This run is already open.";
 const NO_PROJECT: &str = "Choose a project folder for this agent.";
 const ONLY_AGENTS: &str = "Autonomous mode works with Claude Code and Codex.";
 const EMPTY_PROMPT: &str = "Write a prompt first.";
@@ -168,15 +169,27 @@ struct List {
     open: Vec<Arc<Live>>,
     /// Programs that are starting and not in `open` yet.
     opening: usize,
+    /// Runs of an earlier Keebye among them.
+    again: Vec<String>,
     quitting: bool,
 }
 
-/// A place among the [`MAX_TERMINALS`], given back when the start fails.
-struct Seat<'a>(&'a Terminals);
+impl List {
+    /// Of the terminals that are open or opening again.
+    fn ids(&self) -> impl Iterator<Item = &String> {
+        self.open.iter().map(|live| &live.id).chain(&self.again)
+    }
+}
+
+/// A place among the [`MAX_TERMINALS`], given back when the start fails. With
+/// the ID of a run that opens again, so that nobody opens it twice.
+struct Seat<'a>(&'a Terminals, Option<String>);
 
 impl Drop for Seat<'_> {
     fn drop(&mut self) {
-        self.0.list().opening -= 1;
+        let mut list = self.0.list();
+        list.opening -= 1;
+        list.again.retain(|id| self.1.as_ref() != Some(id));
     }
 }
 
@@ -269,15 +282,19 @@ impl Terminals {
         found.cloned().ok_or_else(|| GONE.into())
     }
 
-    fn seat(&self) -> Result<Seat<'_>, String> {
+    fn seat(&self, run: Option<&str>) -> Result<Seat<'_>, String> {
         let mut list = self.list();
+        if run.is_some_and(|run| list.ids().any(|id| id == run)) {
+            return Err(OPEN_ALREADY.into());
+        }
         if list.open.len() + list.opening >= MAX_TERMINALS {
             return Err(format!(
                 "{MAX_TERMINALS} terminals are open. Close one of them first."
             ));
         }
         list.opening += 1;
-        Ok(Seat(self))
+        list.again.extend(run.map(Into::into));
+        Ok(Seat(self, run.map(Into::into)))
     }
 
     /// Blocks until the program runs.
@@ -289,11 +306,40 @@ impl Terminals {
         size: portable_pty::PtySize,
         owner: Account,
     ) -> Result<Terminal, String> {
-        let seat = self.seat()?;
+        let seat = self.seat(None)?;
         let (page, accounts) = (self.page.clone(), self.accounts.clone());
         let live = Live::new(about, prepare, page, accounts, self.clock.clone());
         let live = Arc::new(live);
         live.start(size, prompt, owner.clone())?;
+        self.add(live, seat, &owner)
+    }
+
+    /// Opens a run of an earlier Keebye again. `same` in its conversation, where
+    /// work that was cut short goes on at once.
+    fn go_on(
+        &self,
+        run: Record,
+        name: Option<String>,
+        same: bool,
+        prepare: Prepare,
+        size: portable_pty::PtySize,
+        owner: Account,
+    ) -> Result<Terminal, String> {
+        let seat = self.seat(Some(&run.id))?;
+        let prompt = (same && run.goes_on()).then_some(CONTINUE);
+        let mut plan = run.plan.clone();
+        // A prompt is not repeated in a conversation that never had it.
+        plan.repeat.take_if(|_| !same);
+        let (page, accounts) = (self.page.clone(), self.accounts.clone());
+        let live = Live::again(run, name, prepare, page, accounts, self.clock.clone());
+        let live = Arc::new(live);
+        live.start(size, prompt, owner.clone())?;
+        live.set_plan(plan, Some(&owner));
+        self.add(live, seat, &owner)
+    }
+
+    /// Puts a terminal that has started on the list.
+    fn add(&self, live: Arc<Live>, seat: Seat<'_>, owner: &Account) -> Result<Terminal, String> {
         let mut list = self.list();
         if list.quitting {
             drop(list);
@@ -306,7 +352,7 @@ impl Terminals {
         // It may have asked to be looked at before the clock could find it.
         self.clock.wake();
         self.page.changed();
-        Ok(live.view(Some(&owner)))
+        Ok(live.view(Some(owner)))
     }
 
     /// Takes the terminal off the list at once and ends its program meanwhile.
@@ -504,7 +550,10 @@ fn admit_work(app: &AppHandle, webview: &tauri::Webview) -> Result<Scope, String
 
 /// The same, and whose work it will be. Asked first, so that a change in
 /// between is noticed before anything starts.
-fn admit_owner(app: &AppHandle, webview: &tauri::Webview) -> Result<(Account, Scope), String> {
+pub(crate) fn admit_owner(
+    app: &AppHandle,
+    webview: &tauri::Webview,
+) -> Result<(Account, Scope), String> {
     admit(webview)?;
     let owner = SignedIn(app.clone()).who();
     let scope = admit_work(app, webview)?;
@@ -597,6 +646,39 @@ pub async fn terminals_open(
         let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));
         let size = pty::size(request.cols, request.rows);
         terminals.open(about, prepare, request.prompt.as_deref(), size, owner)
+    })
+    .await
+}
+
+/// Opens a run of an earlier Keebye again, the way [`Record::next`] says.
+pub(crate) async fn go_on(
+    app: AppHandle,
+    mut run: Record,
+    cols: u16,
+    rows: u16,
+    owner: Account,
+) -> Result<Terminal, String> {
+    let terminals = terminals(&app).clone();
+    away(move || {
+        let conversation = match run.next(factory_runs::here(&run)) {
+            Next::Resume(id) => Some(id),
+            Next::Fresh(_) => None,
+            Next::Blocked(why) => return Err(why),
+        };
+        if let Some(id) = run.crew {
+            run.access = factory_runs::access(id, run.agent, run.access)?;
+        }
+        let same = conversation.is_some();
+        let launch = Launch {
+            agent: run.agent,
+            access: run.access,
+            place: Place::Project(picker::reopen(Path::new(&run.project))?),
+            instructions: run.crew.map(|id| factory_runs::text(&app, id)),
+            resume: Mutex::new(conversation),
+        };
+        let name = run.crew.map(|id| factory_runs::name(&app, id));
+        let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));
+        terminals.go_on(run, name, same, prepare, pty::size(cols, rows), owner)
     })
     .await
 }
@@ -832,11 +914,12 @@ pub(crate) fn hides_input(id: &str) -> bool {
     terminal.is_some_and(|live| live.hides_input())
 }
 
-/// The terminals that are open, also those whose program has ended.
+/// The terminals that are open or opening again, also those whose program has
+/// ended.
 pub(crate) fn open_ids() -> Vec<String> {
-    let all = TERMINALS.get().map(|terminals| terminals.all());
-    let ids = all.into_iter().flatten().map(|live| live.id.clone());
-    ids.collect()
+    let all = TERMINALS.get();
+    all.map(|all| all.list().ids().cloned().collect())
+        .unwrap_or_default()
 }
 
 pub(crate) fn any_running() -> bool {

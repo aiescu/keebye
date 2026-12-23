@@ -31,10 +31,21 @@ impl Run {
         }
     }
 
+    /// A run of an earlier Keebye.
+    pub fn earlier(run: &Record) -> Self {
+        Self {
+            conversation: run.conversation.clone(),
+            began: run.began,
+            prompt: run.prompt.clone(),
+            ..Self::new(run.opened_at)
+        }
+    }
+
     /// The agent starts, in this conversation if Keebye knows it.
     pub fn begin(&mut self, conversation: Option<String>) {
+        // The same one goes on with everything that was said in it.
+        self.began &= conversation.is_some() && conversation == self.conversation;
         self.conversation = conversation;
-        self.began = false;
         self.worked = false;
     }
 

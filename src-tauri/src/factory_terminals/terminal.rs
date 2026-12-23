@@ -753,6 +753,34 @@ impl Live {
         }
     }
 
+    /// The terminal of a run that was open when Keebye closed. It does not run
+    /// yet.
+    pub fn again(
+        run: Record,
+        name: Option<String>,
+        prepare: Prepare,
+        page: Arc<dyn Page>,
+        accounts: Arc<dyn Accounts>,
+        clock: Arc<Clock>,
+    ) -> Self {
+        let kept = Run::earlier(&run);
+        let about = About {
+            agent: run.agent,
+            access: run.access,
+            crew: run.crew,
+            name,
+            project: run.project,
+            project_name: run.project_name,
+        };
+        let mut live = Self::new(about, prepare, page, accounts, clock);
+        live.id = run.id;
+        let state = live.state.get_mut().unwrap_or_else(|p| p.into_inner());
+        state.kept = kept;
+        state.log = run.journal.into();
+        state.note(Event::Resumed, None);
+        live
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -786,7 +814,9 @@ impl Live {
             let old = state.begin(self.about.agent, size, ready.paste, owner.clone());
             state.paper = ready.paper;
             state.kept.begin(ready.conversation);
-            if let Some(prompt) = prompt.map(keys::prompt).filter(|text| !text.is_empty()) {
+            // "Continue" is nothing another agent could go on with.
+            let own = |text: &String| !text.is_empty() && text != CONTINUE;
+            if let Some(prompt) = prompt.map(keys::prompt).filter(own) {
                 state.kept.prompt.get_or_insert(prompt.clone());
                 state.prompt = Some((prompt, Some(owner.clone())));
             }

@@ -20,6 +20,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::db::{Db, OwnCrew};
+use crate::factory_terminals::Terminal;
 use crate::local_agents::picker;
 use recorder::{Recorder, Surroundings};
 
@@ -239,12 +240,17 @@ pub(crate) fn here(record: &Record) -> Here {
 }
 
 /// The runs of the signed-in account.
-pub(crate) fn runs(app: &AppHandle) -> Result<(String, Arc<Db>, Vec<Record>), String> {
+fn runs(app: &AppHandle) -> Result<(String, Arc<Db>, Vec<Record>), String> {
     let account = account(app).ok_or(SIGNED_OUT)?;
+    let (db, runs) = runs_of(app, &account)?;
+    Ok((account, db, runs))
+}
+
+fn runs_of(app: &AppHandle, account: &str) -> Result<(Arc<Db>, Vec<Record>), String> {
     let db = db(app).ok_or(NO_STORE)?;
     recorder(app).settle();
-    let runs = db.runs(&account).map_err(|_| NO_STORE)?;
-    Ok((account, db, runs))
+    let runs = db.runs(account).map_err(|_| NO_STORE)?;
+    Ok((db, runs))
 }
 
 /// The runs that are not open as a terminal.
@@ -299,6 +305,21 @@ pub async fn runs_open(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Op
     tauri::async_runtime::spawn_blocking(look)
         .await
         .map_err(|_| NO_STORE.into())
+}
+
+/// Opens a run again because the person pressed "Continue". It keeps its ID.
+#[tauri::command]
+pub async fn runs_continue(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<Terminal, String> {
+    let (owner, _) = crate::factory_terminals::admit_owner(&app, &webview)?;
+    let (_, runs) = runs_of(&app, owner.person())?;
+    let run = runs.into_iter().find(|run| run.id == id).ok_or(GONE)?;
+    crate::factory_terminals::go_on(app, run, cols, rows, owner).await
 }
 
 /// Forgets one run. The conversation stays in the agent's own files.
