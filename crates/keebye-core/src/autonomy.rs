@@ -256,6 +256,8 @@ pub struct Autonomy {
     checked: bool,
     /// At the last look the agent worked.
     working: bool,
+    /// At the last look the agent had begun another conversation.
+    cleared: bool,
 }
 
 impl Autonomy {
@@ -297,6 +299,7 @@ impl Autonomy {
             follow: None,
             checked: false,
             working: false,
+            cleared: false,
         };
         autonomy.set_plan(plan);
         autonomy
@@ -387,6 +390,11 @@ impl Autonomy {
     /// Whether the agent worked at the last look.
     pub fn working(&self) -> bool {
         self.working
+    }
+
+    /// Whether the agent has begun another conversation, or has not begun any.
+    pub fn cleared(&self) -> bool {
+        self.cleared
     }
 
     /// The check has ended. `repair` is what the agent gets to hear when it
@@ -525,6 +533,7 @@ impl Autonomy {
         };
         let view = View::read(self.agent, seen);
         self.working = view.working;
+        self.cleared = view.cleared;
         self.follow_person(seen);
         self.follow_work(seen, &view);
         self.unanswered = view.question || self.asks || view.interrupted;
@@ -4184,8 +4193,10 @@ mod tests {
             assert_eq!(acts(&mut autonomy, &limited, NOW + 62, 60), []);
             assert_eq!(autonomy.phase(), &Phase::Waiting { until });
 
+            assert!(!autonomy.cleared());
             assert_eq!(acts(&mut autonomy, &fresh, NOW + 122, 6 * HOUR), []);
             assert_eq!(autonomy.phase(), &Phase::Watching);
+            assert!(autonomy.cleared());
         }
     }
 
