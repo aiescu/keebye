@@ -1,6 +1,7 @@
 import { preventHeldActivation, write } from "./activation";
 import { afterPress, released } from "./press";
-import { canaryLabel, isCanary } from "./canary";
+import { isCanary } from "./canary";
+import { ENGINE_NAMES } from "./engine-names";
 import { correctionButton, syncCorrectionSession } from "./correction";
 import { appIcon, appLabel, destinationIcon, glyph } from "./app-icons";
 import { isPro } from "./pro";
@@ -46,16 +47,16 @@ function speechRoute() {
   if (model !== saved.engine && !fallback) return;
   if (isCanary(model)) {
     if (!speechAccess?.canary || !saved.language) return;
-    if (!saved.translate) return { label: saved.language.name + " dictation", detail: canaryLabel(model) + " · On device", focus: "stt-language" };
+    if (!saved.translate) return { label: saved.language.name + " dictation", detail: ENGINE_NAMES[model] + " · On device", focus: "stt-language" };
     if (saved.language.code === "en") return;
-    return { label: saved.language.name + " → English", detail: "Translation on · " + canaryLabel(model), focus: "translate-english" };
+    return { label: saved.language.name + " → English", detail: "Translation on · " + ENGINE_NAMES[model], focus: "translate-english" };
   }
   if (saved.translate) return;
   if (model === "native" && !isWindows()) return { label: "System language", detail: "Apple Speech · On device" };
   if (model === "cloud" && speechAccess?.cloud) return { label: "Cloud dictation", detail: "Sends audio to Keebye" };
-  const build = model === "parakeet_int8" ? "Standard"
-    : model === "parakeet_int8_202612" ? "Dec 2026" : model === "parakeet_fp32" ? "Max" : null;
-  if (build) return { label: "Auto-detect language", detail: "Parakeet " + build + " · On device" };
+  if (model === "parakeet_int8" || model === "parakeet_int8_202612" || model === "parakeet_fp32") {
+    return { label: "Auto-detect language", detail: ENGINE_NAMES[model] + " · On device" };
+  }
 }
 
 function renderSpeechRoute(): void {

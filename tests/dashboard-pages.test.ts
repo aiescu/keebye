@@ -172,7 +172,7 @@ test("the brand block and the small window title are gone; the traffic lights st
 });
 
 test.each([
-  ["canary", "Canary"], ["canary_202612", "Canary · Dec 2026"],
+  ["canary", "Canary Multilingual"], ["canary_202612", "Canary · Dec 2026"],
 ])("Home shows the saved %s languages and focuses translation without changing it", async (engine, name) => {
   Object.assign(backend, { stt_engine: engine, stt_language: "RO_ro", translate_to_english: true, languages: ["en", "de"] });
   replies.auth_get_state = () => auth("pro", PRO);
@@ -202,7 +202,7 @@ test.each([
 
 test.each([
   ["parakeet_int8", "Parakeet Standard"],
-  ["parakeet_int8_202612", "Parakeet Dec 2026"],
+  ["parakeet_int8_202612", "Parakeet · Dec 2026"],
   ["parakeet_fp32", "Parakeet Max"],
 ])("Home identifies automatic language detection for %s without using the old Canary pin", async (engine, name) => {
   Object.assign(backend, { stt_engine: engine, stt_language: "ro", languages: ["de"] });
