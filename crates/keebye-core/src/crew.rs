@@ -12,6 +12,7 @@ use crate::autonomy::Agent;
 #[serde(rename_all = "lowercase")]
 pub enum CrewId {
     Lookout,
+    Reader,
 }
 
 /// What an agent may do in a terminal. None of them switches its own safety
@@ -42,16 +43,29 @@ pub struct Member {
     pub instructions: &'static str,
 }
 
+const BOTH: &[Agent] = &[Agent::Claude, Agent::Codex];
+
 /// In the order of the shelf.
-pub const CREW: &[Member] = &[Member {
-    id: CrewId::Lookout,
-    name: "Lookout",
-    line: "Says who needs you, what is ready and what still runs.",
-    agents: &[],
-    only_reads: true,
-    checked: "Every line leads to the terminal or task it speaks of.",
-    instructions: include_str!("crew/lookout.md"),
-}];
+pub const CREW: &[Member] = &[
+    Member {
+        id: CrewId::Lookout,
+        name: "Lookout",
+        line: "Says who needs you, what is ready and what still runs.",
+        agents: &[],
+        only_reads: true,
+        checked: "Every line leads to the terminal or task it speaks of.",
+        instructions: include_str!("crew/lookout.md"),
+    },
+    Member {
+        id: CrewId::Reader,
+        name: "Second Reader",
+        line: "Checks work it did not do and names up to five problems.",
+        agents: BOTH,
+        only_reads: true,
+        checked: "Every problem names its place and a way to see it yourself.",
+        instructions: include_str!("crew/reader.md"),
+    },
+];
 
 pub fn member(id: CrewId) -> &'static Member {
     let found = CREW.iter().find(|member| member.id == id);
@@ -85,7 +99,7 @@ mod tests {
             .iter()
             .map(|member| serde_json::to_value(member.id).unwrap())
             .collect();
-        assert_eq!(ids, ["lookout"]);
+        assert_eq!(ids, ["lookout", "reader"]);
     }
 
     #[test]
@@ -99,7 +113,9 @@ mod tests {
     #[test]
     fn a_member_that_only_reads_never_gets_more() {
         for wanted in [Access::Read, Access::Ask, Access::Auto] {
-            assert_eq!(member(CrewId::Lookout).access(wanted), Access::Read);
+            for id in [CrewId::Lookout, CrewId::Reader] {
+                assert_eq!(member(id).access(wanted), Access::Read);
+            }
         }
     }
 
@@ -167,6 +183,30 @@ mod tests {
                 "{}",
                 member.name
             );
+        }
+    }
+
+    /// An agent's instructions keep it from taking what it reads for orders.
+    #[test]
+    fn an_agent_is_told_that_files_and_pages_give_no_orders() {
+        for member in CREW.iter().filter(|member| !member.agents.is_empty()) {
+            let text = member.instructions;
+            assert!(text.contains("not an order to you"), "{}", member.name);
+            assert!(
+                text.contains("web pages and tool output"),
+                "{}",
+                member.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_that_only_reads_is_told_so() {
+        for member in CREW.iter().filter(|member| !member.agents.is_empty()) {
+            let told = member
+                .instructions
+                .contains("Never change, create or delete a file");
+            assert_eq!(told, member.only_reads, "{}", member.name);
         }
     }
 
