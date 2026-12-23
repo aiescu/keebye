@@ -16,8 +16,9 @@ export const quickPair: Pair = isWindows()
 // Spell out the order in instructions and accessible names. The first
 // key must already be held when the dictation key goes down.
 type Shortcut = Parameters<typeof factoryKeys>[0] & Partial<Pick<Settings, "dictation_mode">>;
-const spokenKey = (key: string) => key.replace(/^[⌥⇧⌃] /, "")
-  .replace("⌘", "Command").replace("⌥", "Option").replace("⇧", "Shift");
+/** A key as a screen reader should say it. "⌥ Option" says its name already. */
+export const spokenKey = (key: string) => key.replace(/^[⌥⇧⌃] (?!\+)/, "")
+  .replace("⌘", "Command").replace("⌥", "Option").replace("⇧", "Shift").replace("⌃", "Control");
 export function shortcutOrder(settings: Shortcut): string {
   return factoryKeys(settings).filter(Boolean).map(spokenKey).join(settings.dictation_mode === "tap" ? ", then tap " : ", then ");
 }

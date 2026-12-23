@@ -8,7 +8,7 @@ import { altGrHint, conflictingKeys, destinations, isDestination, reservedForAlt
 import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
 import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
-import { HOME_REASONS, modelProblem, UNKNOWN, type Availability, type SpeechModel } from "./dictation-words";
+import { HOME_REASONS, modelProblem, SECURE_INPUT_HINT, UNKNOWN, type Availability, type SpeechModel } from "./dictation-words";
 import { historyProblem } from "./history-problem";
 import { copyShortcut, copyText, firstWords } from "./copy";
 import { countChange, glide, prefersMotion, TRAVEL } from "./motion";
@@ -281,7 +281,7 @@ async function refreshReadiness(): Promise<void> {
     setHover("home-status", {
       ready: "Sign-in, permissions, shortcut and speech model are all in order",
       disabled: "Dictation was switched off in the Keebye menu",
-      secure_input: "An app is taking protected input, such as a password, so Keebye does not listen",
+      secure_input: SECURE_INPUT_HINT,
     }[reason]);
     setHover("home-status-action", {
       ready: "Pick a different dictation key in Settings", busy: "Pick a different dictation key in Settings",
