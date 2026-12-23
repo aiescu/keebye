@@ -1392,7 +1392,8 @@ export function createTasks(apply: Apply) {
     el("tab-factory").dataset.hover = tasksNow(turnedOn() && jobs || []);
     if (waiting) return; // The placeholder rows from the page stay until the first answer.
 
-    const key = JSON.stringify([turnedOn(), jobs, jobsError, [...confirming], [...working], [...rowErrors], [...opened], activityMissing]);
+    const key = JSON.stringify([turnedOn(), jobs, jobsError, [...confirming], [...working], [...rowErrors], [...opened], activityMissing,
+      jobs?.map(job => job.limit?.resets_at && resetNote(job.limit.resets_at))]);
     if (!force && key === renderedJobs) { tellTimes(); kickActivity(); return; }
     renderedJobs = key;
     list.setAttribute("aria-busy", "false");

@@ -1014,6 +1014,9 @@ test("a task that stopped at the usage limit says when it resets and continues o
   expect(summary("past")).toBe("Codex reached its usage limit. The limit has reset.");
   expect(summary("unknown")).toBe("Codex reached its usage limit.");
   expect(part("other", "continue")).toBeNull();
+  // The words change with the time, although the tasks have not.
+  vi.setSystemTime(new Date(2026, 11, 23, 4)); window.dispatchEvent(new Event("focus")); await settle();
+  expect(summary("soon")).toBe("Codex reached its usage limit. The limit has reset.");
   replies.tasks_respond = () => job("soon", "running");
   replies.tasks_list = () => [job("soon", "running")];
   part("soon", "continue").focus(); part("soon", "continue").click(); await settle();
