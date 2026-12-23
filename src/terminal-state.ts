@@ -10,6 +10,9 @@ export type Stop = "repeatsDone" | "tooManyLimits" | "agentClosed" | "accountPro
 export type Phase = { state: "off" | "watching" | "needsYou" } | { state: "waiting"; until: number | null } | { state: "stopped"; reason: Stop };
 export interface LogEntry { at: number; what: "limit" | "continued" | "repeated" | "notSent" | "uncertain" | "needsYou" | "finished" | "stopped"; until: number | null }
 
+/** A prompt that is not settled. `id` is 0 while it is still on its way. */
+export interface Draft { id: number; state: "waiting" | "queued" | "uncertain" | "unsent"; text: string }
+
 /** One terminal, as `terminals_list` answers (src-tauri/src/factory_terminals.rs). */
 export interface Terminal {
   id: string;
@@ -26,6 +29,7 @@ export interface Terminal {
   repeats: number;
   /** The last prompt Keebye was given for this terminal, or sent to it. */
   prompt: string | null;
+  draft: Draft | null;
   log: LogEntry[];
 }
 
@@ -144,6 +148,19 @@ export function planHint(plan: Plan, repeats = 0): string {
   if (!planned(plan)) return "Autonomous mode is off. Click to let the agent keep going by itself.";
   const parts = [plan.keepGoing ? "continues after a usage limit" : "", plan.repeat ? "sends the prompt again" + (repeats ? ` (${repeats} of ${plan.repeat.times})` : "") : ""];
   return "Autonomous mode is on: " + parts.filter(Boolean).join(", ") + ".";
+}
+
+/** Keebye has given up on this prompt, and the person decides about it. */
+export const unsettled = (draft: Draft | null): draft is Draft => draft?.state === "unsent" || draft?.state === "uncertain";
+
+/** How a prompt stands. Nobody can see whether an agent has read it, so this never says so. */
+export function draftWords(draft: Draft, running: boolean): { title: string; text: string } {
+  switch (draft.state) {
+    case "waiting": return { title: "Prompt not sent yet", text: "Keebye sends it once, as soon as the terminal can take it." };
+    case "queued": return { title: "Prompt on its way", text: "The terminal has not taken it yet. It goes in once, as soon as the program reads again." };
+    case "unsent": return { title: "Prompt not sent", text: "It did not reach the terminal, and Keebye does not send it again by itself." + (running ? "" : " Start the terminal again to send it.") };
+    case "uncertain": return { title: "Not sure the prompt arrived", text: "The terminal may have taken it, or a part of it. Look at the terminal first, so that nothing is sent twice." + (running ? "" : " Start the terminal again to send it.") };
+  }
 }
 
 /** What a pane's chip means. */

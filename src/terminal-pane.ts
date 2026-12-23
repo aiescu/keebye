@@ -2,9 +2,11 @@
 // the pane asks or says about it.
 
 import { appIcon, terminalIcon } from "./app-icons";
+import { preventHeldActivation } from "./activation";
 import { calls, type Size } from "./terminal-calls";
+import { openDraftPanel, type DraftPanel } from "./terminal-draft";
 import { describe, hover, iconButton, keys, make, textButton, write } from "./terminal-dom";
-import { Activity, AGENTS, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, type Agent, type Status, type Terminal } from "./terminal-state";
+import { Activity, AGENTS, draftWords, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, unsettled, type Agent, type Draft, type Status, type Terminal } from "./terminal-state";
 import { inTurn, OutputOrder, TerminalView } from "./terminal-view";
 import type { Place } from "./terminal-layout";
 
@@ -24,6 +26,9 @@ export interface PaneOwner {
   failed(error: unknown): void;
 }
 
+/** A prompt usually waits a few seconds until its program is ready. Longer than this is worth a word. */
+const WAITS_LONG = 12_000;
+
 export interface Look { fontSize: number; screenReader: boolean }
 
 export const agentIcon = (agent: Agent): HTMLImageElement =>
@@ -37,6 +42,7 @@ export class Pane {
   readonly body = make("div", "pane-body");
   readonly view: TerminalView;
   readonly order: OutputOrder;
+  readonly draftButton = textButton("Review draft", "pane-draft");
   readonly planButton = iconButton("loop", "Autonomous mode");
   readonly enlargeButton = iconButton("open-in-full", "Enlarge");
   readonly moreButton = iconButton("more", "More", "Open another like this, or have the output read to a screen reader");
@@ -49,6 +55,10 @@ export class Pane {
   work = "";
   /** From here on nothing that fails for this terminal is worth a sentence. */
   closing = false;
+  private draftPanel: DraftPanel | null = null;
+  /** The words of a draft as the person has changed them. */
+  private edited: { draft: number; text: string } | null = null;
+  private waitsSince: number | null = null;
   private asking: HTMLElement | null = null;
   private ended: HTMLElement | null = null;
   private readonly input = inTurn<string>(data => this.call(id => calls.input(id, data)).catch(error => { if (this.terminal?.running) this.failed(error); }), (a, b) => a + b);
@@ -82,6 +92,9 @@ export class Pane {
     const names = make("div", "pane-names");
     names.append(this.name, this.title);
     const buttons = make("div", "pane-buttons");
+    this.draftButton.setAttribute("aria-haspopup", "dialog");
+    this.draftButton.setAttribute("aria-expanded", "false");
+    this.draftButton.onclick = () => this.review();
     if (this.agent !== "shell") buttons.append(this.planButton);
     buttons.append(this.enlargeButton, this.moreButton, this.closeButton);
     head.append(agentIcon(this.agent), names, this.chip, buttons);
@@ -89,6 +102,8 @@ export class Pane {
     this.enlargeButton.onclick = () => this.owner.enlarge(this);
     this.moreButton.onclick = () => this.owner.openMenu(this, this.moreButton);
     this.closeButton.onclick = () => this.askToClose();
+    // The keyboard comes here from a panel that has just closed under a key.
+    head.addEventListener("keydown", preventHeldActivation);
     // A press on the bar goes to the terminal, as in every terminal app. The chip leads to what it talks about.
     head.addEventListener("mousedown", event => { if (!(event.target as Element).closest("button")) event.preventDefault(); });
     head.addEventListener("click", event => {
@@ -166,9 +181,45 @@ export class Pane {
       this.planButton.toggleAttribute("data-on", on);
       describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), planHint(terminal.plan, terminal.repeats));
     }
-    const label2 = [AGENTS[this.agent] + " in " + this.name.textContent, label].filter(Boolean).join(", ");
+    this.showDraft(now);
+    const unsent = this.draft && draftWords(this.draft, true).title;
+    const label2 = [AGENTS[this.agent] + " in " + this.name.textContent, label, unsent].filter(Boolean).join(", ");
     if (this.root.getAttribute("aria-label") !== label2) this.root.setAttribute("aria-label", label2);
     this.showEnded(this.status === "ended");
+  }
+
+  /** The prompt that waits for a decision of the person. */
+  get draft(): Draft | null {
+    const draft = this.terminal?.draft ?? null;
+    return unsettled(draft) ? draft : null;
+  }
+
+  private showDraft(now: number): void {
+    const draft = this.terminal?.draft ?? null, open = this.draftPanel;
+    this.waitsSince = draft && !this.draft ? this.waitsSince ?? now : null;
+    const on = !!draft && (!!this.draft || now - this.waitsSince! >= WAITS_LONG);
+    if (this.edited && this.edited.draft !== draft?.id) this.edited = null;
+    if (draft) describe(this.draftButton, "Review draft", draftWords(draft, this.terminal!.running).title + ". Click to read it.");
+    if (open && open.draft === draft?.id) return open.update();
+    // Not into the terminal: a Return meant for the panel would send what stands there.
+    const held = this.draftButton === document.activeElement || !!open?.root.contains(document.activeElement);
+    open?.close();
+    // First in the header, where F6 goes.
+    if (on && !this.draftButton.isConnected) this.root.querySelector(".pane-buttons")!.prepend(this.draftButton);
+    if (!on) this.draftButton.remove();
+    if (held && !on) this.focusHeader();
+  }
+
+  private review(): void {
+    const draft = this.terminal?.draft;
+    if (this.draftPanel) return this.draftPanel.close();
+    if (!draft) return;
+    this.draftPanel = openDraftPanel(this, draft, {
+      edited: this.edited?.text ?? draft.text,
+      edit: text => { this.edited = { draft: draft.id, text }; },
+      settled: (terminal, pressed) => { this.update(terminal); if (pressed) this.focus(); },
+      closed: () => { this.draftPanel = null; },
+    });
   }
 
   focus(): void {
@@ -179,17 +230,19 @@ export class Pane {
   /** The first control of the header, where F6 goes. */
   focusHeader(): void { this.root.querySelector<HTMLElement>(".pane-buttons button")!.focus(); }
 
-  /** A running program is ended only after a second, differently worded click. */
+  /** A running program is ended only after a second, differently worded click. So is a draft given up. */
   askToClose(): void {
-    if (!this.terminal?.running) return this.owner.close(this);
+    const running = !!this.terminal?.running;
+    if (!running && !this.draft) return this.owner.close(this);
     if (this.asking) return this.asking.querySelector("button")!.focus();
     const box = this.asking = make("div", "pane-ask");
     box.setAttribute("role", "alertdialog");
-    const text = make("p", "", this.agent === "shell" ? "End this shell and everything that runs in it?"
-      : `End ${AGENTS[this.agent]} in ${placeName(this.terminal)}?` + (this.status === "working" ? " It is still working." : ""));
-    text.id = "ask-" + this.terminal.id;
+    const question = !running ? "Remove this terminal?" : this.agent === "shell" ? "End this shell and everything that runs in it?"
+      : `End ${AGENTS[this.agent]} in ${placeName(this.terminal!)}?` + (this.status === "working" ? " It is still working." : "");
+    const text = make("p", "", question + (this.draft ? " The prompt that was not sent goes with it." : ""));
+    text.id = "ask-" + this.terminal!.id;
     box.setAttribute("aria-labelledby", text.id);
-    const keep = textButton("Keep it", "pill-button"), end = textButton("End terminal", "pill-button danger");
+    const keep = textButton("Keep it", "pill-button"), end = textButton(running ? "End terminal" : "Remove both", "pill-button danger");
     const settle = () => { box.remove(); this.asking = null; };
     keep.onclick = () => { settle(); this.focus(); };
     // The keyboard waits in the terminal, so the next one gets it once this one is gone.
@@ -211,13 +264,14 @@ export class Pane {
     const again = textButton("Start again", "pill-button"), remove = textButton("Remove");
     hover(again, "Start the same program in the same folder");
     again.onclick = () => this.owner.restart(this);
-    remove.onclick = () => this.owner.close(this);
+    remove.onclick = () => this.askToClose();
     bar.append(make("p", "", AGENTS[this.agent] + " has ended" + (code ? ` with code ${code}.` : ".")), again, remove);
     this.root.append(bar);
   }
 
   dispose(): void {
     this.closing = true;
+    this.draftPanel?.close();
     this.view.dispose();
     this.root.remove();
   }

@@ -35,7 +35,7 @@ export class FakeTerminals {
     const id = "t" + this.next++;
     const terminal: Terminal = {
       id, agent: "claude", title: "", project: this.projects[0]?.detail ?? "", projectName: this.projects[0]?.name ?? "", access: "ask",
-      running: true, exitCode: null, plan: NO_PLAN, phase: { state: "off" }, repeats: 0, prompt: null, log: [], ...more,
+      running: true, exitCode: null, plan: NO_PLAN, phase: { state: "off" }, repeats: 0, prompt: null, draft: null, log: [], ...more,
     };
     this.terminals.push(terminal);
     this.kept.set(id, { seq: screen ? 1 : 0, data: screen });
@@ -55,6 +55,7 @@ export class FakeTerminals {
       case "terminals_attach": return answer(this.kept.get(this.get(args.id).id)!);
       case "terminals_plan": return answer(this.plan(args.id, args.plan));
       case "terminals_send": return this.send(args.ids, args.text);
+      case "terminals_draft": return answer(this.draft(args.id, args.draft, args.text));
       case "terminals_restart": {
         const terminal = this.get(args.id);
         Object.assign(terminal, { running: true, exitCode: null, phase: { state: "off" } });
@@ -91,6 +92,16 @@ export class FakeTerminals {
     const sent = ids.filter(able);
     for (const id of sent) this.get(id).prompt = text;
     return { sent, skipped: ids.filter(id => !able(id)) };
+  }
+
+  /** A draft is sent as the person has it now, or discarded. */
+  private draft(id: string, draft: number, text: string | null): Terminal {
+    const terminal = this.get(id);
+    if (terminal.draft?.id !== draft) throw "This prompt is not waiting any more.";
+    if (text !== null && this.send([id], text).skipped.length) throw terminal.running ? "The terminal cannot take a prompt right now." : "This terminal has ended. Start it again first.";
+    terminal.draft = null;
+    this.changed();
+    return terminal;
   }
 
   private plan(id: string, plan: Plan): Terminal {

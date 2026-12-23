@@ -14,6 +14,17 @@ With nothing open, one click on Claude Code, Codex or a shell starts it in the p
 
 Click a terminal and dictate with your ordinary key: the words go into that terminal. The line at the top says which key to hold and where your words go, or why you cannot dictate right now. You press Enter yourself, or say so when **Voice commands** are on. To give several agents the same prompt, choose **Send to several** and pick who receives it.
 
+## A prompt that did not arrive
+
+A prompt you send through Keebye goes in once. If the terminal does not take it, or Keebye cannot tell whether it did, the terminal shows **Review draft**, also after its program has ended. There you can read the prompt, change it, and send or discard it. With the keyboard, F6 leads there.
+
+- **Prompt not sent** means that nothing reached the terminal.
+- **Not sure the prompt arrived** means that the program may have taken the prompt or a part of it. It can also stand in the input line without having been sent. Look at the terminal first.
+
+Keebye cannot see whether an agent has read a prompt, so it never says so. It does not send one a second time by itself, and starting a terminal again does not send it either. A draft stays in memory on this computer until you send it, discard it, close the terminal or quit Keebye.
+
+A prompt belongs to the account you were signed in with. If you sign out or someone else signs in before it has gone in, it is not sent. Only you see it again once you are back, and you decide. The usual renewal of your sign-in changes nothing. Without Pro, a first prompt that still waits for its agent goes in once Pro is back.
+
 ## Autonomous mode
 
 Autonomous mode is a switch for each agent terminal. It is off until you turn it on.

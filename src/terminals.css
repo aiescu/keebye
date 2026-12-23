@@ -94,11 +94,13 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 .pane-buttons .icon-button { width: 26px; height: 26px; min-height: 26px; margin: 0; }
 .pane-buttons .glyph { width: 15px; height: 15px; }
 /* Nine rows of buttons are quiet until their pane is the one in use. */
-.pane:not([data-current], :hover, :focus-within) .pane-buttons button:not([data-on], [aria-expanded="true"]) { color: color-mix(in srgb, var(--faint) 76%, var(--term-bg)); }
+.pane:not([data-current], :hover, :focus-within) .pane-buttons button:not([data-on], [aria-expanded="true"], .pane-draft) { color: color-mix(in srgb, var(--faint) 76%, var(--term-bg)); }
 .pane-buttons [data-on] { color: var(--accent); background: var(--accent-soft); }
 .pane-buttons [data-on]:hover:not(:disabled) { color: var(--accent); }
 .pane-buttons [aria-expanded="true"] { background: var(--hover); color: var(--ink); }
 .pane-buttons button:focus-visible { outline-offset: -2px; }
+.pane .pane-buttons button.pane-draft { align-self: center; min-height: 20px; margin: 0 6px 0 0; padding: 0 9px; border: 0; border-radius: 999px; background: var(--amber); color: var(--amber-ink); font-size: 12px; font-weight: 650; line-height: 1; white-space: nowrap; }
+.pane .pane-buttons button.pane-draft:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* A dot and a word. Only the one that needs a person is filled. */
 .term-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 20px; color: var(--muted); font-size: 12px; font-weight: 550; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -129,6 +131,8 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 @container (max-width: 380px) {
   .pane-title { display: none; }
   .pane-names strong { flex: 1; }
+  /* The button says more than the state next to it, and there is room for one of the two. */
+  .pane-head:has(.pane-draft) .term-chip { display: none; }
 }
 @container (max-width: 300px) { .pane-buttons .icon-button { width: 23px; } }
 
@@ -322,6 +326,10 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .plan-log li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 3px 0; font-size: 12.5px; line-height: 1.45; }
 .plan-log time { color: var(--muted); white-space: nowrap; }
 
+.draft-words { margin: 0 0 12px; font-size: 13px; line-height: 1.45; }
+.draft-panel textarea { width: 100%; min-height: 0; max-height: 40vh; padding: 8px 10px; font-size: 13.5px; line-height: 1.45; resize: vertical; }
+.draft-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.draft-buttons .primary { min-height: 30px; padding: 3px 16px; font-size: 12.5px; }
 .pane-menu { width: 268px; padding: 5px; }
 button.menu-item { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 32px; padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; font-size: 13px; font-weight: 500; text-align: left; }
 button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 0; background: var(--hover); }
@@ -370,7 +378,7 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .pane::after { border-width: 3px; }
   .term-dot, .term-chip::before, .layout-picture i { background: CanvasText; }
   .term-dot:is([data-status="ready"], [data-status="ended"], [data-status="starting"]) { background: Canvas; }
-  .term-chip[data-status="needs"], button.term-needs { border: 1px solid; }
+  .term-chip[data-status="needs"], button.term-needs, .pane .pane-buttons button.pane-draft { border: 1px solid; }
   .term-chip[data-status="waiting"]::before, .term-dot[data-status="waiting"] { border: 2px solid; background: Canvas; }
   .layout-choice[aria-checked="true"] { outline: 2px solid Highlight; }
   .layout-choice[aria-checked="true"] i { background: Highlight; }

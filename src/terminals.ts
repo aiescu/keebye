@@ -236,7 +236,7 @@ el("term-layout").addEventListener("keydown", event => {
 // --- The bar -----------------------------------------------------------------
 
 const statuses = (): Status[] => panes.filter(p => p.agent !== "shell" || p.status === "ended").map(p => p.status).filter((s): s is Status => s !== "starting");
-const needy = () => panes.filter(pane => pane.status === "needs");
+const needy = () => panes.filter(pane => pane.status === "needs" || pane.draft);
 
 function drawBar(): void {
   const waiting = needy(), button = el<HTMLButtonElement>("term-needs");
@@ -483,15 +483,15 @@ async function loadOffer(): Promise<void> {
   sheet.refresh();
 }
 
-const said = new Map<Pane, string>();
+const said = new Map<Pane, { status: string; draft: number }>();
 /** Once a second: times, chips and the words above. Everything writes only what changed. */
 function tick(): void {
   const now = Date.now();
   for (const pane of panes) {
     pane.refresh(now);
-    const status = pane.status, last = said.get(pane);
-    said.set(pane, status);
-    if (last && last !== status && ["needs", "ended", "finished"].includes(status)) write(el("term-announce"), pane.root.getAttribute("aria-label")!);
+    const status = pane.status, draft = pane.draft?.id ?? 0, last = said.get(pane);
+    said.set(pane, { status, draft });
+    if (last && (last.status !== status && ["needs", "ended", "finished"].includes(status) || draft && last.draft !== draft)) write(el("term-announce"), pane.root.getAttribute("aria-label")!);
   }
   for (const pane of said.keys()) if (!panes.includes(pane)) said.delete(pane);
   if (!el("term-strip").hidden) drawStrip(true);

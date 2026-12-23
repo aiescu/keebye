@@ -377,6 +377,152 @@ test("the header says who needs a person, and the bar leads there", async () => 
   expect($("#term-needs").hidden).toBe(true);
 });
 
+const DRAFT = { id: 7, state: "unsent", text: "Fix the secret plan" } as const;
+const review = (i = 0) => button(panes()[i], "Review draft");
+
+test("a prompt that was not sent is announced without its words, and the keyboard reaches it", async () => {
+  // A shell has no chip that could say so.
+  app.add({ agent: "shell", projectName: "website" });
+  await start();
+  expect(review()).toBeUndefined();
+  app.get("t1").draft = { ...DRAFT };
+  app.changed();
+  await settle();
+  expect(chip()).toBe("");
+  expect($("#term-announce").textContent).toBe("Shell in website, Prompt not sent");
+  expect($("#term-needs").textContent).toBe("1 needs you");
+  expect(document.body.textContent).not.toContain("secret");
+  await press("F6");
+  expect(document.activeElement).toBe(review());
+  await click(review());
+  const panel = $(".draft-panel"), text = panel.querySelector("textarea")!;
+  expect(panel.getAttribute("role")).toBe("dialog");
+  expect(document.activeElement).toBe(text);
+  expect(text.value).toBe(DRAFT.text);
+  // Escape leads back to the button, and nothing was sent.
+  await press("Escape");
+  expect($(".draft-panel")).toBeNull();
+  expect(document.activeElement).toBe(review());
+  expect(calls("terminals_draft")).toEqual([]);
+});
+
+test("a draft is sent once, with the words the person changed", async () => {
+  app.add({ draft: { ...DRAFT } });
+  await start();
+  await click(review());
+  await type(".draft-panel textarea", "Fix it all");
+  // Looking at the terminal in between does not lose them.
+  await press("Escape");
+  await click(review());
+  expect($<HTMLTextAreaElement>(".draft-panel textarea").value).toBe("Fix it all");
+  const send = button($(".draft-panel"), "Send"), pressed = () => send.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  pressed();
+  pressed();
+  await settle(50);
+  expect(calls("terminals_draft")).toEqual([{ id: "t1", draft: 7, text: "Fix it all" }]);
+  expect($(".draft-panel")).toBeNull();
+  expect(review()).toBeUndefined();
+  expect(document.activeElement).toBe(made[0].area);
+  expect($("#term-needs").hidden).toBe(true);
+});
+
+test("a held Return neither sends a draft twice nor reaches the terminal", async () => {
+  app.add({ draft: { ...DRAFT } });
+  await start();
+  await click(review());
+  const send = button($(".draft-panel"), "Send");
+  send.focus();
+  expect(await press("Enter", { repeat: true })).toBe(true);
+  expect(calls("terminals_draft")).toEqual([]);
+});
+
+test("a prompt that may have arrived asks to look first, and can be discarded", async () => {
+  app.add({ draft: { ...DRAFT, state: "uncertain" } });
+  await start();
+  app.output("t1", "x");
+  await click(review());
+  expect($(".draft-panel h2").textContent).toBe("Not sure the prompt arrived");
+  expect($(".draft-panel").textContent).toContain("Look at the terminal first");
+  await click(button($(".draft-panel"), "Discard"));
+  expect(calls("terminals_draft")).toEqual([{ id: "t1", draft: 7, text: null }]);
+  expect(review()).toBeUndefined();
+});
+
+test("a draft the terminal cannot take stays, with the reason", async () => {
+  app.add({ draft: { ...DRAFT } });
+  app.refuse = { terminals_draft: "The terminal cannot take a prompt right now." };
+  await start();
+  await click(review());
+  await click(button($(".draft-panel"), "Send"));
+  expect($(".draft-panel [role=status]").textContent).toBe("The terminal cannot take a prompt right now.");
+  expect($<HTMLTextAreaElement>(".draft-panel textarea").value).toBe(DRAFT.text);
+  expect(review()).toBeDefined();
+});
+
+test("an ended terminal keeps its draft through a restart, and only the person sends it", async () => {
+  app.add({ running: false, exitCode: 1, draft: { ...DRAFT } });
+  await start();
+  await press("F6");
+  expect(document.activeElement).toBe(review());
+  await click(review());
+  expect(button($(".draft-panel"), "Send")).toHaveProperty("disabled", true);
+  expect($(".draft-panel").textContent).toContain("Start the terminal again");
+  await press("Escape");
+  await click(button($(".pane-ended"), "Start again"));
+  await settle(5000);
+  expect(calls("terminals_restart")).toHaveLength(1);
+  expect(calls("terminals_draft")).toEqual([]);
+  expect(calls("terminals_send")).toEqual([]);
+  expect(calls("terminals_input")).toEqual([]);
+  expect(review()).toBeDefined();
+  await click(review());
+  await click(button($(".draft-panel"), "Send"));
+  expect(calls("terminals_draft")).toEqual([{ id: "t1", draft: 7, text: DRAFT.text }]);
+});
+
+test("removing an ended terminal with a draft asks first", async () => {
+  app.add({ running: false, exitCode: 0, draft: { ...DRAFT } });
+  await start();
+  await click(button($(".pane-ended"), "Remove"));
+  expect(calls("terminals_close")).toEqual([]);
+  expect($(".pane-ask").textContent).toContain("prompt that was not sent");
+  await click(button($(".pane-ask"), "Keep it"));
+  expect($(".pane-ask")).toBeNull();
+  await click(button($(".pane-ended"), "Remove"));
+  await click(button($(".pane-ask"), "Remove both"));
+  expect(calls("terminals_close")).toEqual([{ id: "t1" }]);
+});
+
+test("a prompt that waits for its terminal shows up only when that takes long", async () => {
+  app.add({ draft: { id: 0, state: "waiting", text: "update" } });
+  await start();
+  await settle(5000);
+  expect(review()).toBeUndefined();
+  await settle(10_000);
+  expect(review()).toBeDefined();
+  expect($("#term-needs").hidden).toBe(true);
+  await click(review());
+  // Keebye still sends it, so there is nothing to press.
+  expect($(".draft-panel").querySelectorAll("button")).toHaveLength(0);
+  expect($<HTMLTextAreaElement>(".draft-panel textarea").readOnly).toBe(true);
+  app.get("t1").draft = null;
+  app.changed();
+  await settle(50);
+  expect($(".draft-panel")).toBeNull();
+});
+
+test("a draft that belongs to another account leaves the page with everything written there", async () => {
+  app.add({ draft: { ...DRAFT } });
+  await start();
+  await click(review());
+  await type(".draft-panel textarea", "Fix the secret plan now");
+  app.get("t1").draft = null;
+  app.changed();
+  await settle(50);
+  expect(document.body.innerHTML).not.toContain("secret");
+  expect($(".draft-panel")).toBeNull();
+});
+
 test("the keyboard stays in the bar when the last one that needed a person goes on", async () => {
   app.add();
   app.add();

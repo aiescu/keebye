@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { gridFor, layoutChoices, neighbour, roomFor, visibleRange } from "../src/terminal-layout";
-import { Activity, NO_PLAN, clock, handover, logWords, plainTitle, planHint, planWords, refusal, statusLabel, STATUS_HINT, statusOf, stopWords, summary, type Phase, type Terminal } from "../src/terminal-state";
+import { Activity, NO_PLAN, clock, draftWords, handover, logWords, plainTitle, planHint, planWords, refusal, statusLabel, STATUS_HINT, statusOf, stopWords, summary, unsettled, type Draft, type Phase, type Terminal } from "../src/terminal-state";
 
 const now = new Date(2026, 11, 22, 23, 30).getTime();
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
 const terminal = (phase: Phase = { state: "off" }, more: Partial<Terminal> = {}): Terminal => ({
   id: "a", agent: "claude", title: "", project: "/work/app", projectName: "app", access: "ask", running: true, exitCode: null,
-  plan: NO_PLAN, phase, repeats: 0, prompt: null, log: [], ...more,
+  plan: NO_PLAN, phase, repeats: 0, prompt: null, draft: null, log: [], ...more,
 });
 const label = (t: Terminal, activity = new Activity()) => statusLabel(t, statusOf(t, activity, now), now);
 /** An agent that printed every 100 ms for a while, until `quiet` ms ago. */
@@ -121,6 +121,21 @@ test("autonomous mode is described by what it will do", () => {
   expect(planWords({ keepGoing: false, repeat })).not.toContain("so far");
   expect(planWords({ keepGoing: false, repeat }, 2)).toContain("3 times at most. Sent 2 of 3 so far.");
   expect(planHint({ keepGoing: true, repeat }, 2)).toBe("Autonomous mode is on: continues after a usage limit, sends the prompt again (2 of 3).");
+});
+
+test("a prompt that did not arrive has words for each way it can stand", () => {
+  const draft = (state: Draft["state"], id = 1): Draft => ({ id, state, text: "secret plan" });
+  expect(unsettled(draft("unsent"))).toBe(true);
+  expect(unsettled(draft("uncertain"))).toBe(true);
+  for (const other of [draft("waiting", 0), draft("queued", 0), null]) expect(unsettled(other)).toBe(false);
+  const words = (["waiting", "queued", "unsent", "uncertain"] as const).map(state => draftWords(draft(state), true));
+  // Nobody can see whether an agent has read it, so nothing says so, and the draft is not read aloud.
+  for (const { title, text } of words) expect(title + text).not.toMatch(/secret|received|understood|!/);
+  expect(words[2].title).toBe("Prompt not sent");
+  expect(words[3].title).toBe("Not sure the prompt arrived");
+  expect(words[3].text).toContain("Look at the terminal first");
+  expect(draftWords(draft("unsent"), false).text).toContain("Start the terminal again");
+  for (const { title } of words) expect(title.length).toBeLessThanOrEqual(90);
 });
 
 test("every entry of the record has a sentence", () => {

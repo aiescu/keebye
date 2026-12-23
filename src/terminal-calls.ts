@@ -19,6 +19,8 @@ export const calls = {
   input: (id: string, data: string) => invoke<void>("terminals_input", { id, data }),
   resize: (id: string, size: Size) => invoke<void>("terminals_resize", { id, ...size }),
   send: (ids: string[], text: string) => invoke<{ sent: string[]; skipped: string[] }>("terminals_send", { ids, text }),
+  /** Sends a prompt that did not arrive, or discards it without `text`. */
+  draft: (id: string, draft: number, text: string | null) => invoke<Terminal>("terminals_draft", { id, draft, text }),
   plan: (id: string, plan: Plan) => invoke<Terminal>("terminals_plan", { id, plan }),
   restart: (id: string, size: Size) => invoke<Terminal>("terminals_restart", { id, ...size }),
   plans: () => invoke<void>("auth_open_site", { path: "/#pricing" }),
