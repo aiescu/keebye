@@ -291,7 +291,7 @@ function renderAccount(auth: AuthState): void {
   document.getElementById("account-storage-error")!.hidden = !auth.storage_error;
   if (auth.storage_error) {
     console.error("Account storage failed", auth.storage_error);
-    document.getElementById("account-storage-message")!.textContent = "Keebye could not access secure sign-in storage. Your sign-in may not be retained correctly after restarting. You can sign out, then sign in again to retry.";
+    document.getElementById("account-storage-message")!.textContent = "Keebye could not use the protected storage of this computer. You may have to sign in again after a restart. Signing out and in again can fix it.";
     write(document.getElementById("storage-sign-out")!, "Sign out");
     if (shownStorageError !== auth.storage_error) document.querySelector<HTMLButtonElement>(".sidebar-account")?.click();
   }

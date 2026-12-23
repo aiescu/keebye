@@ -1102,7 +1102,7 @@ test("speech progress uses authoritative query percentage", async () => {
 test("secure-storage failures remain visible after logout and expose retry", async () => {
   (events['auth-state-changed'] as Function)({payload:{authenticated:false,user:null,entitlement:null,storage_error:'keychain clear failed'}});
   expect(el('#account-storage-error').hidden).toBe(false);
-  expect(el('#account-storage-message').textContent).toContain('could not access secure sign-in storage');
+  expect(el('#account-storage-message').textContent).toContain('could not use the protected storage of this computer');
   expect(el('#storage-sign-out').textContent).toBe('Sign out');
   ipc.invoke.mockResolvedValueOnce(undefined);
   el('#storage-sign-out').click();await settle();
@@ -1111,8 +1111,8 @@ test("secure-storage failures remain visible after logout and expose retry", asy
 });
 test("secure-storage save failure does not falsely claim persistent sign-in", () => {
   (events['auth-state-changed'] as Function)({payload:{authenticated:true,user:null,entitlement:null,storage_error:'keychain write failed'}});
-  expect(el('#account-storage-message').textContent).toContain('could not access secure sign-in storage');
-  expect(el('#account-storage-message').textContent).toContain('may not be retained correctly');
+  expect(el('#account-storage-message').textContent).toContain('could not use the protected storage of this computer');
+  expect(el('#account-storage-message').textContent).toContain('may have to sign in again after a restart');
 });
 
 test("storage failures reveal Account without labeling an unknown operation", () => {
