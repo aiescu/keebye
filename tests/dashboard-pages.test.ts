@@ -917,6 +917,34 @@ test("a free account can draft for either desktop app without a coding runtime o
   expect(el("desktop-prompt").value).toBe("");
 });
 
+test("the dashboard says whether it holds unsent work each time it goes for the terminals", async () => {
+  backend.factory_destination = "chatgpt";
+  await boot();
+  const goes = async () => {
+    events["dashboard-content"]({ payload: false });
+    await settle();
+    return calls("dashboard_unsent").at(-1);
+  };
+  expect(await goes()).toEqual({ unsent: false });
+  writeDraft("Summarize the release.");
+  expect(await goes()).toEqual({ unsent: true });
+  // Written for the other app, and out of sight now.
+  chooseDestination("claude"); await settle();
+  expect(el("desktop-prompt").value).toBe("");
+  expect(await goes()).toEqual({ unsent: true });
+  chooseDestination("chatgpt"); await settle();
+  writeDraft("");
+  expect(await goes()).toEqual({ unsent: false });
+  chooseDestination("tasks"); await settle();
+  el("task-input").value = "Fix the login test.";
+  expect(await goes()).toEqual({ unsent: true });
+  el("task-input").value = "";
+  expect(await goes()).toEqual({ unsent: false });
+  replies.factory_drafts = () => [{ id: "draft1", destination: "chatgpt", reason: "ChatGPT was not open.", text: "Hello" }];
+  events["factory-draft-ready"]({ payload: null }); await settle();
+  expect(await goes()).toEqual({ unsent: true });
+});
+
 test("the person's own words run in their own direction on Home, in the dictionary, a snippet and an unsent draft", async () => {
   Object.assign(backend, { factory_destination: "chatgpt", dictionary: [["שלום!", "שלום, עולם!"]], voice_snippets: [["החתימה שלי", "תודה, מאיה!"]] });
   replies.history_list = () => [{ id: 1, text: "שלום מאיה, אפשר להיפגש מחר?", created_at: Date.now(), target_bundle: null }];

@@ -190,6 +190,7 @@ pub fn run() {
             windows::stage::terminals_leave,
             windows::stage::terminals_left,
             windows::stage::dashboard_ready,
+            windows::stage::dashboard_unsent,
             app_state::dictation_availability,
             app_state::resume_dictation,
             app_state::pipeline_snapshot,

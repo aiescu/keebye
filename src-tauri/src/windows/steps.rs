@@ -57,6 +57,8 @@ pub(crate) struct Stage {
     /// The terminals are there instead of the dashboard, which is hidden or
     /// will be in a moment.
     instead: bool,
+    /// That dashboard holds work that the person has not sent yet.
+    unsent: bool,
     /// Counts the movements, so that a timer of an earlier one does nothing.
     turn: u32,
     /// The supernova has been seen since Keebye was started.
@@ -69,6 +71,7 @@ impl Stage {
         Self {
             phase: Phase::Closed,
             instead: false,
+            unsent: false,
             turn: 0,
             nova_seen: false,
             again: None,
@@ -254,6 +257,11 @@ impl Stage {
         self.instead = false;
     }
 
+    /// The dashboard says this each time it goes for the terminals.
+    pub fn dashboard_unsent(&mut self, unsent: bool) {
+        self.unsent = unsent;
+    }
+
     /// The dashboard was closed.
     pub fn dashboard_gone(&mut self) {
         self.instead = false;
@@ -273,7 +281,14 @@ impl Stage {
                 }
                 steps
             }
-            (Phase::Entering { .. } | Phase::Open, _) if instead => vec![Step::CloseDashboard],
+            (Phase::Entering { .. } | Phase::Open, _) if instead => {
+                // Closing it would throw that work away.
+                vec![if self.unsent {
+                    Step::ShowDashboard
+                } else {
+                    Step::CloseDashboard
+                }]
+            }
             (Phase::Leaving, _) => vec![Step::ShowDashboard],
             _ => vec![],
         }
@@ -391,6 +406,28 @@ mod tests {
         let mut stage = open();
         stage.leave(false);
         assert_eq!(stage.terminals_gone(), [ShowDashboard]);
+    }
+
+    #[test]
+    fn a_dashboard_with_unsent_work_comes_back_when_the_terminals_are_closed() {
+        let mut stage = open();
+        stage.dashboard_unsent(true);
+        assert_eq!(stage.terminals_gone(), [ShowDashboard]);
+        assert!(!stage.is_instead());
+        // Also while they are still opening.
+        let mut stage = Stage::default();
+        stage.open(true);
+        stage.dashboard_unsent(true);
+        assert_eq!(stage.terminals_gone(), [ShowDashboard]);
+        // The work was sent before it went the next time.
+        stage.open(true);
+        stage.dashboard_unsent(false);
+        assert_eq!(stage.terminals_gone(), [CloseDashboard]);
+        // One that something else has shown is there already.
+        let mut stage = open();
+        stage.dashboard_unsent(true);
+        stage.dashboard_shown();
+        assert_eq!(stage.terminals_gone(), NOTHING);
     }
 
     #[test]
@@ -572,13 +609,14 @@ mod tests {
         PageLeft,
         DashboardReady,
         Draft,
+        Unsent,
         PersonClosesTerminals,
         PersonClosesDashboard,
         Destroyed,
         Late,
     }
     use Event::*;
-    const EVENTS: [Event; 14] = [
+    const EVENTS: [Event; 15] = [
         Press,
         Tray,
         Quit,
@@ -589,6 +627,7 @@ mod tests {
         PageLeft,
         DashboardReady,
         Draft,
+        Unsent,
         PersonClosesTerminals,
         PersonClosesDashboard,
         Destroyed,
@@ -681,6 +720,10 @@ mod tests {
                 Draft => {
                     (self.dashboard, self.content) = (Window::Shown, true);
                     self.stage.dashboard_shown();
+                    vec![]
+                }
+                Unsent if self.dashboard != Window::None => {
+                    self.stage.dashboard_unsent(true);
                     vec![]
                 }
                 PersonClosesTerminals if self.terminals == Window::Shown => self.destroyed(),

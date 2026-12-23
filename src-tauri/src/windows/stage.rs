@@ -127,8 +127,9 @@ fn take(app: &AppHandle, step: Step) -> tauri::Result<()> {
             }
             win.destroy()
         }
-        (Step::ShowDashboard, _, Some(win)) => {
-            still(&win, true);
+        (Step::ShowDashboard, terminals, Some(win)) => {
+            // Without the terminals it does not take the place of a window.
+            still(&win, terminals.is_some());
             content(app, true);
             bring_forward(&win)
         }
@@ -525,6 +526,15 @@ pub async fn dashboard_ready(app: AppHandle, webview: tauri::Webview) -> Result<
     })
     .await?
     .map_err(|e| e.to_string())
+}
+
+/// The dashboard goes for the terminals. `unsent`: it holds work that the
+/// person has not sent yet, so it comes back when their window is closed.
+#[tauri::command]
+pub fn dashboard_unsent(webview: tauri::Webview, unsent: bool) -> Result<(), String> {
+    from_dashboard(webview.label())?;
+    shared().stage.dashboard_unsent(unsent);
+    Ok(())
 }
 
 #[cfg(test)]

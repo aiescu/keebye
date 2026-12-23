@@ -276,6 +276,10 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     offNote = null;
   }
 
+  // What `typed` has for the chosen app is older than the field.
+  const unsent = (): boolean => !!drafts.length || sending || !!prompt().value.trim()
+    || [...typed].some(([to, text]) => to !== mode() && text.trim()) || hasWork();
+
   // Turning off Factory also terminates runs. Require an explicit action
   // if any pending work or private drafts would be lost.
   function confirmOff(toggle: HTMLInputElement): void {
@@ -314,7 +318,7 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     for (const id of switches) input(id).addEventListener("change", () => {
       const on = input(id).checked;
       if (input(id).disabled || (on && !isDestination(mode()))) return;
-      if (!on && (drafts.length || sending || prompt().value.trim() || [...typed.values()].some(t => t.trim()) || hasWork())) {
+      if (!on && unsent()) {
         confirmOff(input(id));
         return;
       }
@@ -341,6 +345,10 @@ export function createFactory(apply: Apply, hasWork: () => boolean) {
     for (const option of Array.from(modifier.options)) {
       option.textContent = factoryKeys({ hotkey: "RightCmd", factory_modifier: option.value as Settings["factory_modifier"] })[0];
     }
+    // The terminals take the place of this window. When theirs is closed, the app brings this one back if it holds work.
+    void listen<boolean>("dashboard-content", ({ payload }) => {
+      if (!payload) void invoke("dashboard_unsent", { unsent: unsent() }).catch(() => {});
+    }).catch(() => {});
     void listen("factory-draft-ready", () => void recover(true)).then(() => {
       if (owner) void recover(true);
     }).catch(() => {});
