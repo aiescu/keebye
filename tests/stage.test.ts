@@ -175,6 +175,10 @@ test("the first picture is empty before any script runs, and without one it does
   expect(css).toContain("@keyframes seen { to { opacity: 1; } }");
 });
 
+test("the ground keeps its line around it in forced colors, which have no gradients", () => {
+  expect(readFileSync("src/stage.css", "utf8")).toContain("@media (forced-colors: active) { .stage-cover { background: CanvasText; } }");
+});
+
 test("without its star the page opens all the same", async () => {
   app.answers.terminals_entrance = { from: FROM, nova: true };
   app.burst.breaks = true;

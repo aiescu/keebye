@@ -12,6 +12,8 @@ body[data-unseen] .dashboard-shell { opacity: 0; animation: seen 0s 3s forwards;
 /* Over the border of the shell too, so that its places are those of the window. */
 .stage-cover { position: absolute; inset: -1px; z-index: 50; pointer-events: none; background: linear-gradient(var(--hairline), var(--hairline)) var(--bg); }
 .stage-cover > div { position: absolute; inset: 0; background: var(--bg); }
+/* There are no gradients in forced colors. */
+@media (forced-colors: active) { .stage-cover { background: CanvasText; } }
 
 /* What a control says belongs to a window that stands still. */
 body:is([data-away], [data-stage]) #hover-text { visibility: hidden; }
