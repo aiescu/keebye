@@ -353,7 +353,9 @@ fn check_mac_capture_grants(
     }
     gate.suspend();
     if !grants.accessibility {
-        anyhow::bail!("Accessibility permission was revoked — reopen System Settings");
+        anyhow::bail!(
+            "Accessibility permission was revoked. Allow Keebye again in System Settings."
+        );
     }
     anyhow::bail!("Allow microphone access for Keebye in System Settings.");
 }
@@ -400,7 +402,7 @@ impl AppRecorder {
         #[cfg(not(target_os = "macos"))]
         anyhow::ensure!(
             ax_trusted(),
-            "Accessibility permission was revoked — reopen System Settings"
+            "Accessibility permission was revoked. Allow Keebye again in System Settings."
         );
         #[cfg(target_os = "windows")]
         if !windows_microphone::available() {
@@ -629,8 +631,7 @@ impl AppStt {
     #[cfg(not(target_os = "macos"))]
     fn transcribe_native(&mut self, _samples: &[i16]) -> anyhow::Result<String> {
         Err(anyhow::anyhow!(
-            "Native speech is macOS-only for now — Windows Speech support is coming. \
-             Pick a Parakeet option for now."
+            "Apple Speech needs macOS. Choose Parakeet in Settings → Speech."
         ))
     }
 }
@@ -1266,7 +1267,7 @@ impl Answerer for AppAnswerer {
     ) -> Result<String, String> {
         match plan_injection(&focus::focus_info(), text) {
             InjectPlan::Skip => {
-                return Err("Nothing heard — the question is still waiting".to_string())
+                return Err("Nothing heard. The question is still waiting.".to_string())
             }
             InjectPlan::Refuse { reason } => return Err(format!("Not answered: {reason}")),
             InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
