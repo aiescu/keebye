@@ -28,6 +28,8 @@ const AFTER_HOLD: u64 = 1_000;
 const READY_MS: u64 = 8_000;
 /// How long the card says that it will be quiet now.
 const QUIET_MS: u64 = 4_000;
+/// A question that is gone for less than this was only drawn again.
+const REDRAWN: u64 = 3_000;
 
 /// Which notices the person wants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +116,16 @@ struct Open {
     left: Option<u64>,
 }
 
+/// Something the person has been told.
+#[derive(Debug)]
+struct Told {
+    id: String,
+    state: RunState,
+    line: Option<String>,
+    /// When it was no longer so.
+    gone: Option<u64>,
+}
+
 #[derive(Debug, Default)]
 pub struct Queue {
     /// What the person has not been told yet, the oldest first.
@@ -127,6 +139,7 @@ pub struct Queue {
     limiter: Limiter,
     level: Level,
     questions: bool,
+    told: Vec<Told>,
 }
 
 fn kind(state: RunState) -> Option<Kind> {
@@ -159,7 +172,10 @@ fn says(report: &Report) -> &'static str {
 
 impl Queue {
     /// Something stands differently now.
-    pub fn news(&mut self, report: Report) {
+    pub fn news(&mut self, report: Report, now: u64) {
+        if self.knows(&report, now) {
+            return;
+        }
         let known = self.news.iter().position(|news| news.id == report.id);
         let kept = known.is_some_and(|at| self.news[at].state == report.state);
         match (known, kind(report.state)) {
@@ -185,6 +201,7 @@ impl Queue {
     /// It was closed.
     pub fn remove(&mut self, id: &str) {
         self.news.retain(|news| news.id != id);
+        self.told.retain(|told| told.id != id);
         self.settle();
     }
 
@@ -219,9 +236,39 @@ impl Queue {
         self.questions = on;
     }
 
+    /// Whether the person was told this and it is still the same. An agent that
+    /// draws its question again does not ask a second time.
+    fn knows(&mut self, report: &Report, now: u64) -> bool {
+        let Some(at) = self.told.iter().position(|told| told.id == report.id) else {
+            return false;
+        };
+        let told = &mut self.told[at];
+        if (told.state, &told.line) != (report.state, &report.line) {
+            told.gone.get_or_insert(now);
+            return false;
+        }
+        let gone = told.gone.take();
+        let same = gone.is_none_or(|gone| now.saturating_sub(gone) < REDRAWN);
+        if !same {
+            self.told.remove(at);
+        }
+        same
+    }
+
     /// Takes off the list what the person knows now.
     fn tell(&mut self, known: impl Fn(&Report) -> bool) {
-        self.news.retain(|news| !known(news));
+        let (told, news) = std::mem::take(&mut self.news).into_iter().partition(known);
+        self.news = news;
+        let told: Vec<Report> = told;
+        for report in told {
+            self.told.retain(|told| told.id != report.id);
+            self.told.push(Told {
+                id: report.id,
+                state: report.state,
+                line: report.line,
+                gone: None,
+            });
+        }
         self.settle();
     }
 
@@ -435,7 +482,7 @@ mod tests {
 
     impl Desk {
         fn news(&mut self, report: Report) {
-            self.queue.news(report);
+            self.queue.news(report, self.now);
         }
 
         /// Looks at once, and then whenever the queue asks for it, for so long.
@@ -785,5 +832,40 @@ mod tests {
         desk.news(asks("a"));
         let new = desk.after(0).unwrap();
         assert!(new.id > old.id && new.question.is_some());
+    }
+
+    #[test]
+    fn a_question_that_is_drawn_again_is_the_same_one() {
+        let mut desk = Desk::default();
+        desk.news(asks("a"));
+        let open = desk.after(0).unwrap();
+        desk.queue.later(open.id, desk.now);
+        desk.after(60);
+        desk.news(working("a"));
+        desk.after(1);
+        desk.news(asks("a"));
+        assert_eq!(desk.after(60), None);
+        // It worked in between, so this one is new, though the words are not.
+        desk.news(working("a"));
+        desk.after(20);
+        desk.news(asks("a"));
+        assert!(desk.after(0).is_some());
+    }
+
+    #[test]
+    fn another_question_is_news_at_once() {
+        let mut desk = Desk {
+            focused: Some("a"),
+            ..Desk::default()
+        };
+        desk.news(asks("a"));
+        desk.after(1);
+        desk.focused = None;
+        let other = Report {
+            line: Some("And the other one?".into()),
+            ..asks("a")
+        };
+        desk.news(other);
+        assert!(desk.after(0).is_some());
     }
 }
