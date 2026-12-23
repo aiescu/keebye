@@ -8,6 +8,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { targetIcon } from "./app-icons";
 import { wireHover } from "./hover";
 
 interface Run { id: string; name: string; project: string; crew: string | null }
@@ -19,7 +20,7 @@ interface Card {
   more: number;
   question: string | null;
 }
-interface View { card: Card | null }
+interface View { card: Card | null; figures: boolean }
 
 const root = document.getElementById("notice") as HTMLElement;
 const status = document.getElementById("notice-status") as HTMLElement;
@@ -54,7 +55,16 @@ function button(name: string, words: string, hover: string, command: string, arg
 
 const later = () => button("later", "Later", "Put this away. Keebye stays quiet for half a minute.", "notice_later", {});
 
-function single(card: Card): Node[] {
+/** Who it is about, as a picture. Its name always stands beside it. */
+function stage(run: Run): HTMLElement {
+  const node = document.createElement("span");
+  node.className = "stage";
+  node.setAttribute("aria-hidden", "true");
+  node.append(targetIcon(run.name, "agent"));
+  return node;
+}
+
+function single(card: Card, figures: boolean): Node[] {
   const [run] = card.runs;
   const words = document.createElement("div");
   words.className = "words";
@@ -63,10 +73,10 @@ function single(card: Card): Node[] {
   words.append(text("p", "project", run.project));
   if (card.question) words.append(text("p", "question", card.question));
   const open = button("open", "Open", "Go to it in the Factory.", "notice_open", { run: run.id });
-  return [words, later(), open];
+  return [...(figures ? [stage(run)] : []), words, later(), open];
 }
 
-function several(card: Card): Node[] {
+function several(card: Card, figures: boolean): Node[] {
   const head = document.createElement("div");
   head.className = "head";
   head.append(text("p", "title", card.title), later());
@@ -74,7 +84,7 @@ function several(card: Card): Node[] {
   for (const run of card.runs) {
     const row = button("run", "", "Go to it in the Factory.", "notice_open", { run: run.id });
     row.setAttribute("aria-label", `Open ${run.name}, ${run.project}`);
-    row.append(text("span", "name", run.name), text("span", "project", run.project), text("span", "go", "Open"));
+    row.append(...(figures ? [stage(run)] : []), text("span", "name", run.name), text("span", "project", run.project), text("span", "go", "Open"));
     const item = document.createElement("li");
     item.append(row);
     list.append(item);
@@ -82,7 +92,7 @@ function several(card: Card): Node[] {
   return [head, list, ...(card.more > 0 ? [text("p", "more", `and ${card.more} more in the Factory`)] : [])];
 }
 
-function draw({ card }: View): void {
+function draw({ card, figures }: View): void {
   pressed = false;
   root.hidden = !card;
   if (!card) {
@@ -94,7 +104,7 @@ function draw({ card }: View): void {
   const many = card.runs.length > 1;
   root.dataset.kind = card.kind;
   root.classList.toggle("several", many);
-  root.replaceChildren(...(many ? several : single)(card));
+  root.replaceChildren(...(many ? several : single)(card, figures));
   if (shown !== card.id) {
     // Another card arrives. One that only changed stays where it is.
     root.classList.remove("arrives");

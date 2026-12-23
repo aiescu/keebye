@@ -130,6 +130,15 @@ test('an answer that comes late does not bring back an older card', async () => 
   expect(root().querySelector('.title')!.textContent).toBe('Codex is ready');
 });
 
+test('a plain terminal shows the mark of its agent, the mini form shows none', async () => {
+  await show(card());
+  expect(root().querySelector<HTMLImageElement>('.stage img')!.src).toContain('/icons/apps/claude-code.png');
+  await show(card(), false);
+  expect(root().querySelector('.stage')).toBeNull();
+  expect(root().querySelector('.title')).not.toBeNull();
+  expect(buttons()).toHaveLength(2);
+});
+
 test('the last word before a silence has nothing to press', async () => {
   await show(card({ kind: 'quiet', title: 'Quiet until you open the Factory', runs: [] }));
   expect(root().textContent).toBe('Quiet until you open the Factory');
