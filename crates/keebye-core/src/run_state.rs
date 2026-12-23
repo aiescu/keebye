@@ -10,7 +10,7 @@
 
 use serde::Serialize;
 
-use crate::autonomy::{Agent, Phase, Seen, Signs, Stop};
+use crate::autonomy::{open_question, Agent, Phase, Seen, Signs, Stop};
 
 /// In the order of the Factory's list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -271,6 +271,56 @@ impl Watch {
         } else {
             RunState::Ready.into()
         }
+    }
+}
+
+/// Seconds of a day.
+const DAY: i64 = 86_400;
+/// A time further ahead than this needs its day.
+const FAR: i64 = 18 * 3_600;
+
+/// "Continues at 15:45", with the day in front when it is neither today nor
+/// within the next 18 hours. `unix` is now, both in Unix seconds.
+pub fn continues(until: Option<i64>, unix: i64, utc_offset: i32) -> String {
+    let Some(until) = until else {
+        return "Waits for its limit to reset".into();
+    };
+    let local = |at: i64| at + i64::from(utc_offset);
+    let (day, second) = (local(until).div_euclid(DAY), local(until).rem_euclid(DAY));
+    let time = format!("{:02}:{:02}", second / 3_600, second % 3_600 / 60);
+    if day == local(unix).div_euclid(DAY) || (0..FAR).contains(&(until - unix)) {
+        return format!("Continues at {time}");
+    }
+    // 1 January 1970 was a Thursday.
+    let days = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    format!("Continues {} at {time}", days[day.rem_euclid(7) as usize])
+}
+
+/// "No news for 4 minutes"
+fn no_news(silent_ms: u64) -> String {
+    let (count, unit) = match silent_ms {
+        ..HOUR => (silent_ms / MINUTE, "minute"),
+        HOUR.. => (silent_ms / HOUR, "hour"),
+    };
+    let more = if count == 1 { "" } else { "s" };
+    format!("No news for {count} {unit}{more}")
+}
+
+/// What Keebye says about a limit that nothing waits for.
+const LIMIT: &str = "Stopped at its usage limit";
+
+/// The one useful sentence under a terminal's name. `title` is what the program
+/// calls its work, or "".
+pub fn line(standing: &Standing, look: &Look, title: &str) -> Option<String> {
+    match (standing.state, standing.silent_ms) {
+        (RunState::NeedsYou, _) => match standing.why {
+            Some(Why::Question) => open_question(look.agent, look.screen),
+            Some(Why::Limit) => Some(LIMIT.into()),
+            _ => None,
+        },
+        (RunState::Waiting, _) => Some(continues(standing.until, look.unix, look.utc_offset)),
+        (RunState::Working, Some(silent)) => Some(no_news(silent)),
+        _ => Some(title.trim().to_owned()).filter(|title| !title.is_empty()),
     }
 }
 
@@ -555,5 +605,63 @@ mod tests {
         assert_eq!(terminal.watch.look_again(terminal.now), Some(MINUTE));
         terminal.rests(3_600);
         assert_eq!(terminal.watch.look_again(terminal.now), Some(56 * MINUTE));
+    }
+
+    /// 22 December 2026, a Tuesday, 14:00 two hours east of Greenwich.
+    const TUESDAY: i64 = 1_797_940_800;
+
+    #[test]
+    fn a_wait_names_the_time_and_the_day_once_it_is_not_tonight() {
+        let words = |hours: i64| continues(Some(TUESDAY + hours * 3_600 + 2_700), TUESDAY, 7_200);
+        assert_eq!(words(1), "Continues at 15:45");
+        assert_eq!(words(13), "Continues at 03:45");
+        assert_eq!(words(19), "Continues Wed at 09:45");
+        assert_eq!(words(24 * 6), "Continues Mon at 14:45");
+        assert_eq!(continues(None, TUESDAY, 0), "Waits for its limit to reset");
+    }
+
+    #[test]
+    fn a_silence_is_counted_in_minutes_and_then_in_hours() {
+        assert_eq!(no_news(NO_NEWS), "No news for 4 minutes");
+        assert_eq!(no_news(HOUR - 1), "No news for 59 minutes");
+        assert_eq!(no_news(HOUR), "No news for 1 hour");
+        assert_eq!(no_news(2 * HOUR), "No news for 2 hours");
+    }
+
+    impl Terminal {
+        fn line(&mut self) -> Option<String> {
+            let standing = self.look();
+            let look = Look {
+                agent: self.agent,
+                running: self.running,
+                phase: &self.phase,
+                screen: &self.screen,
+                now: self.now,
+                last_output: self.last_output,
+                unix: TUESDAY,
+                utc_offset: 7_200,
+            };
+            line(&standing, &look, " Fix the login ")
+        }
+    }
+
+    #[test]
+    fn a_terminal_says_one_useful_sentence() {
+        let mut terminal = Terminal::new();
+        terminal.works(5);
+        assert_eq!(terminal.line().as_deref(), Some("Fix the login"));
+        terminal.rests(240);
+        assert_eq!(terminal.line().as_deref(), Some("No news for 4 minutes"));
+        let mut terminal = Terminal::after_work("● Two files changed. Should I run the tests?");
+        terminal.rests(10);
+        assert_eq!(terminal.line().as_deref(), Some("Should I run the tests?"));
+        terminal.phase = Phase::Waiting {
+            until: Some(TUESDAY + 60),
+        };
+        assert_eq!(terminal.line().as_deref(), Some("Continues at 14:01"));
+        let mut terminal =
+            Terminal::after_work("● Reading\n  ⎿  You've hit your limit · resets 3pm");
+        terminal.rests(10);
+        assert_eq!(terminal.line().as_deref(), Some(LIMIT));
     }
 }
