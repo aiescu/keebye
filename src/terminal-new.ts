@@ -2,8 +2,10 @@
 // background, what, and how long it may go on. It remembers the last choices.
 
 import { deliberateReturn, preventHeldActivation } from "./activation";
+import { doers, type Member } from "./crew";
+import { figure, type FigureId } from "./figures";
 import { calls, type Agents, type Project } from "./terminal-calls";
-import { el, showDialog, wireDialog, write } from "./terminal-dom";
+import { describe, el, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { MOST } from "./terminal-layout";
 import { PlanFields } from "./terminal-plan";
 import { AGENTS, NO_PLAN, type Access, type Agent, type Plan } from "./terminal-state";
@@ -11,7 +13,7 @@ import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 
 /** What to open. `project` is the id of a listed project, or "" for the home folder of a shell. */
-export interface Wish { agent: Agent; project: string; projectName: string; access: Access; prompt: string; plan: Plan }
+export interface Wish { agent: Agent; crew?: FigureId; project: string; projectName: string; access: Access | "read"; prompt: string; plan: Plan }
 
 interface Last { agent: Agent; folder: string; access: Access; keepGoing: boolean; repeats: number; background: boolean }
 const LAST = "keebye.terminals.last";
@@ -38,8 +40,8 @@ function saveLast(last: Last): void {
 /** Remember what was picked on the start screen. What an agent may do is only chosen in the sheet. */
 export const remember = (picked: Partial<Pick<Last, "agent" | "folder">>): void => saveLast({ ...readLast(), ...picked });
 
-/** What this computer has: agents, projects, and why nothing may open. */
-export interface Offer { agents: Agents; projects: Project[] }
+/** What this computer has: agents, projects, the crew, and why nothing may open. */
+export interface Offer { agents: Agents; projects: Project[]; crew: Member[] }
 
 export const installed = (offer: Offer, agent: Agent): boolean => agent === "shell" || offer.agents[agent];
 
@@ -60,8 +62,8 @@ export function projectOptions(projects: Project[]): HTMLOptionElement[] {
 export interface Preset { agent: Agent; folder: string; access: Access; prompt: string }
 
 export interface NewSheet {
-  /** `opened` runs once the terminals from this showing of the sheet are open. */
-  show(preset?: Preset, opened?: () => void): void;
+  /** `opened` runs once the terminals from this showing of the sheet are open. `crew`: who should do it. */
+  show(preset?: Preset, opened?: () => void, crew?: FigureId): void;
   refresh(): void;
 }
 
@@ -78,14 +80,15 @@ export interface NewOwner {
 }
 
 const TERMINAL = "A terminal can do anything you can do on this computer, including changing files outside the project.";
+const EXAMPLE = "Fix the failing login test and tell me what was wrong.";
 const TASK = "Nothing runs until you have checked the task and pressed Start.";
 
 export function wireNewSheet(owner: NewOwner): NewSheet {
   const { offer, room, open } = owner;
   const dialog = el<HTMLDialogElement>("new-dialog"), form = el<HTMLFormElement>("new-form");
-  const project = el<HTMLSelectElement>("new-project"), prompt = el<HTMLTextAreaElement>("new-prompt");
+  const project = el<HTMLSelectElement>("new-project"), prompt = el<HTMLTextAreaElement>("new-prompt"), doer = el<HTMLSelectElement>("new-doer");
   const count = el<HTMLInputElement>("new-count"), submit = el<HTMLButtonElement>("new-submit");
-  const browse = el<HTMLButtonElement>("new-browse");
+  const browse = el<HTMLButtonElement>("new-browse"), crewBox = el("new-crew");
   const plan = new PlanFields(() => refresh(), () => prompt.value);
   el("new-plan").append(plan.root);
   const inputs = (name: string) => [...form.querySelectorAll<HTMLInputElement>(`input[name="${name}"]`)];
@@ -93,11 +96,40 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
   const pick = (name: string, value: string) => { for (const input of inputs(name)) input.checked = input.value === value; };
   let busy = false;
 
-  const agent = () => (picked("agent") ?? "shell") as Agent;
-  const access = () => (picked("access") ?? "ask") as Access;
-  const background = () => agent() !== "shell" && owner.tasks() && picked("how") === "background";
+  const member = () => offer().crew.find(one => one.id === picked("agent"));
+  const agent = () => (member() ? doer.value : picked("agent") ?? "shell") as Agent;
+  const access = () => (member()?.onlyReads ? "read" : picked("access") ?? "ask") as Wish["access"];
+  const background = () => !member() && agent() !== "shell" && owner.tasks() && picked("how") === "background";
   const chosen = () => offer().projects.find(p => p.id === project.value);
-  const many = () => Math.min(room(), Math.max(1, Math.round(Number(count.value)) || 1));
+  const many = () => member() ? 1 : Math.min(room(), Math.max(1, Math.round(Number(count.value)) || 1));
+
+  /** The members of the crew that can start, in front of the agents. */
+  function fillCrew(): void {
+    const ready = offer().crew.filter(one => doers(one, offer().agents).length), now = JSON.stringify(ready);
+    if (crewBox.dataset.drawn === now) return;
+    const before = picked("agent");
+    crewBox.dataset.drawn = now;
+    crewBox.hidden = !ready.length;
+    crewBox.replaceChildren(...ready.map(one => {
+      const label = make("label"), input = make("input"), card = make("span", "new-card"), picture = figure(one.id, "resting", "shelf");
+      Object.assign(input, { type: "radio", name: "agent", value: one.id, checked: one.id === before });
+      picture.setAttribute("aria-hidden", "true");
+      card.append(picture, make("strong", "", one.name));
+      describe(input, one.name);
+      label.dataset.hover = one.job;
+      label.append(input, card);
+      return label;
+    }));
+    if (!picked("agent")) pick("agent", usual(offer()).agent);
+  }
+
+  function fillDoers(): void {
+    const one = member();
+    if (!one) return;
+    const able = doers(one, offer().agents), value = able.find(name => name === (doer.value || readLast().agent)) ?? able[0];
+    doer.replaceChildren(...able.map(name => new Option(AGENTS[name], name)));
+    doer.value = value ?? "";
+  }
 
   /** With `value` null the person has to choose, because the folder in question is not in the list. */
   function fillProjects(value: string | null): void {
@@ -110,23 +142,30 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
   }
 
   function refresh(): void {
-    const { agents } = offer(), shell = agent() === "shell", left = room(), task = background();
+    fillCrew();
+    fillDoers();
+    const { agents } = offer(), shell = agent() === "shell", left = room(), one = member(), task = background();
     for (const input of inputs("agent")) {
+      if (crewBox.contains(input)) { input.disabled = busy; continue; }
       const here = installed(offer(), input.value as Agent);
       input.disabled = busy || !here;
       write(input.parentElement!.querySelector("small")!, here ? "" : "Not installed");
     }
-    el("new-how").hidden = shell || !owner.tasks();
+    el("new-how").hidden = shell || !!one || !owner.tasks();
     write(el("new-how-hint"), task ? "You read its steps and its answer." : "You see its screen and can type.");
-    el("new-access").hidden = shell || task;
+    el("new-with").hidden = !one;
+    if (one) write(el("new-reads"), `${one.job}. ${one.onlyReads ? "Only reads" : "Edits files"}.`);
+    el("new-access").hidden = shell || task || !!one?.onlyReads;
     el("new-task-access").hidden = !task;
     el("new-what").hidden = shell;
     prompt.maxLength = task ? 4000 : 16000;
-    write(el("new-prompt-label"), task ? "What should get done?" : "First prompt");
+    write(el("new-prompt-label"), task || one ? "What should get done?" : "First prompt");
+    prompt.placeholder = one?.example ?? EXAMPLE;
     el("new-optional").hidden = task;
     el("new-autonomous").hidden = shell || task;
-    el("new-many").hidden = task;
+    el("new-many").hidden = task || !!one;
     write(el("new-safety"), task ? TASK : TERMINAL);
+    el("new-safety").hidden = !!one?.onlyReads;
     write(el("new-path"), chosen()?.detail ?? (shell ? "Your home folder" : "An agent needs a project folder."));
     plan.sync();
     count.max = String(left);
@@ -134,7 +173,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
     el<HTMLButtonElement>("new-fewer").disabled = busy || many() <= 1;
     el<HTMLButtonElement>("new-another").disabled = busy || many() >= left;
     const n = many();
-    write(submit, busy ? "Opening…" : task ? "Draft task" : n === 1 ? "Open terminal" : `Open ${n} terminals`);
+    write(submit, busy ? "Opening…" : task ? "Draft task" : one ? `Start ${one.name}` : n === 1 ? "Open terminal" : `Open ${n} terminals`);
     const blocked = agents.blocked ?? (left < 1 && !task ? `${MOST} terminals are open, which is the most at once. Close one first.` : "");
     write(el("new-blocked"), blocked);
     el("new-blocked").hidden = !blocked;
@@ -164,9 +203,9 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
       if (problem) return write(el("new-error"), problem);
       saveLast({ ...last, agent: by, folder, background: true });
     } else {
-      const shell = agent() === "shell";
+      const shell = agent() === "shell", one = member();
       const wish: Wish = {
-        agent: agent(), project: project.value, projectName: chosen()?.name ?? "", access: shell ? "ask" : access(),
+        agent: agent(), ...(one && { crew: one.id }), project: project.value, projectName: chosen()?.name ?? "", access: shell ? "ask" : access(),
         prompt: shell ? "" : words, plan: shell ? NO_PLAN : plan.read(),
       };
       const n = many();
@@ -177,8 +216,9 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
       refresh();
       if (problem) return write(el("new-error"), problem);
       whenOpened?.();
-      saveLast(shell ? { ...last, agent: "shell", folder: folder || last.folder }
-        : { agent: wish.agent, folder, access: wish.access, keepGoing: wish.plan.keepGoing, repeats: plan.repeats, background: false });
+      // A member of the crew is asked for one job. The next sheet starts with the usual agent.
+      saveLast(one ? { ...last, folder } : shell ? { ...last, agent: "shell", folder: folder || last.folder }
+        : { agent: wish.agent, folder, access: wish.access as Access, keepGoing: wish.plan.keepGoing, repeats: plan.repeats, background: false });
     }
     prompt.value = "";
     dialog.close();
@@ -188,7 +228,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
   form.addEventListener("submit", event => { event.preventDefault(); void start(); });
   submit.addEventListener("keydown", preventHeldActivation);
   form.addEventListener("change", event => {
-    if ((event.target as HTMLInputElement).name === "agent") fillProjects(project.value || (offer().projects.length ? "" : null));
+    if ((event.target as HTMLInputElement).name === "agent") { fillDoers(); fillProjects(project.value || (offer().projects.length ? "" : null)); }
     refresh();
   });
   prompt.addEventListener("input", refresh);
@@ -203,16 +243,18 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
 
   return {
     refresh: () => { if (dialog.open) { fillProjects(project.value || null); refresh(); } },
-    show(preset, opened) {
+    show(preset, opened, crew) {
       whenOpened = opened;
       const last = readLast(), first = usual(offer());
-      pick("agent", preset?.agent ?? first.agent);
+      fillCrew();
+      pick("agent", crew ?? preset?.agent ?? first.agent);
       // Only a member of the crew just reads.
       pick("access", preset ? preset.access === "auto" ? "auto" : "ask" : last.access);
-      pick("how", (last.background || room() < 1) && !preset ? "background" : "terminal");
+      pick("how", (last.background || room() < 1) && !preset && !crew ? "background" : "terminal");
       pick("task-access", "read");
+      fillDoers();
       if (preset) fillProjects(offer().projects.find(p => p.detail === preset.folder)?.id ?? null);
-      else fillProjects(first.agent === "shell" && !last.folder ? "" : first.project?.id ?? "");
+      else fillProjects(first.agent === "shell" && !last.folder && !crew ? "" : first.project?.id ?? "");
       if (preset) prompt.value = preset.prompt;
       plan.write({ ...NO_PLAN, keepGoing: last.keepGoing }, preset ? 0 : last.repeats);
       count.value = "1";

@@ -13,6 +13,7 @@ import { installed, wireNewSheet, type Offer, type Wish } from "./terminal-new";
 import { Pane, type PaneOwner } from "./terminal-pane";
 import { openPlanPanel, type PlanPanel } from "./terminal-plan";
 import { wireQuitDialog } from "./terminal-quit";
+import { crewFrom } from "./crew";
 import { wireSendSheet } from "./terminal-send";
 import { AGENTS, handover, NO_PLAN, placeName, planned, type Agent, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
@@ -61,7 +62,7 @@ let offer: Offer | null = null;
 let plan: { pane: Pane; panel: PlanPanel } | null = null;
 let closeMenu: (() => void) | null = null;
 const nobody: Agents = { claude: false, codex: false, blocked: null };
-const offered = (): Offer => offer ?? { agents: nobody, projects: [] };
+const offered = (): Offer => offer ?? { agents: nobody, projects: [], crew: crewFrom(null) };
 /** A phone-sized window shows one terminal whatever was chosen. */
 const room = () => roomFor(window.innerWidth - besides(window.innerWidth), window.innerHeight);
 const atOnce = () => Math.min(shown || MOST, room());
@@ -145,7 +146,7 @@ function layout(): void {
   drawBar();
 }
 
-const NEW_HINT = `A terminal or a task in the background (${keys("T")})`;
+const NEW_HINT = `A terminal, a task or help from the crew (${keys("T")})`;
 const spare = make("button", "pane-spare");
 spare.type = "button";
 spare.append(symbol("add"), make("span", "", "New"));
@@ -396,7 +397,7 @@ async function open(wish: Wish, count: number): Promise<string> {
       if (gone()) { done++; continue; }
       // A pane on another page has no size yet. It takes the one beside it.
       const size = (pane.root.hidden && made.find(one => !one.root.hidden) || pane).view.size;
-      const terminal = await calls.open({ agent: wish.agent, project: wish.project, access: wish.access, ...(wish.prompt ? { prompt: wish.prompt } : {}), ...size });
+      const terminal = await calls.open({ agent: wish.agent, project: wish.project, access: wish.access, ...(wish.prompt ? { prompt: wish.prompt } : {}), ...(wish.crew ? { crew: wish.crew } : {}), ...size });
       // Someone closed it while it was starting.
       if (gone()) { await calls.close(terminal.id); done++; continue; }
       pane.view.started(size);
@@ -487,7 +488,7 @@ function openMenu(pane: Pane, anchor: HTMLElement): void {
   const again = add("Open another like this", () => {
     const project = offered().projects.find(p => p.detail === terminal.project);
     if (terminal.project && !project) return sheet.show({ agent: terminal.agent, folder: terminal.project, access: terminal.access, prompt: "" });
-    void openOne({ agent: terminal.agent, project: project?.id ?? "", projectName: terminal.projectName, access: terminal.access, prompt: "", plan: NO_PLAN });
+    void openOne({ agent: terminal.agent, project: project?.id ?? "", projectName: terminal.projectName, access: terminal.access, prompt: "", plan: NO_PLAN, ...(terminal.crew ? { crew: terminal.crew } : {}) });
   });
   hover(again, "Same agent, project and access");
   (again as HTMLButtonElement).disabled = panes.length >= MOST;
@@ -565,12 +566,13 @@ function take(list: Terminal[]): void {
 function restoreLooks(): void { [shown = 0, before = 0] = lastLooks.map(n => Number(n) < tiles().length ? Number(n) : 0); }
 
 async function loadOffer(): Promise<void> {
-  const [agents, projects] = await Promise.all([
+  const [agents, projects, crew] = await Promise.all([
     calls.agents().catch(error => ({ ...nobody, blocked: uiError(error) })),
     calls.projects().catch(() => offered().projects),
+    calls.crew().catch(() => null),
     empty.loadKey(),
   ]);
-  offer = { agents, projects };
+  offer = { agents, projects, crew: crewFrom(crew) };
   drawBar();
   sheet.refresh();
 }

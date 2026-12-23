@@ -4,6 +4,7 @@
 import { appIcon, terminalIcon } from "./app-icons";
 import { preventHeldActivation } from "./activation";
 import { calls, type Size } from "./terminal-calls";
+import type { Crewed } from "./room-state";
 import { openDraftPanel, type DraftPanel } from "./terminal-draft";
 import { describe, hover, iconButton, keys, make, textButton, write } from "./terminal-dom";
 import { Activity, AGENTS, draftWords, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, unsettled, type Agent, type Draft, type Status, type Terminal } from "./terminal-state";
@@ -36,7 +37,7 @@ export const agentIcon = (agent: Agent): HTMLImageElement =>
 
 export class Pane {
   /** Null until the program has started. */
-  terminal: Terminal | null = null;
+  terminal: Terminal & Crewed | null = null;
   status: Status | "starting" = "starting";
   readonly root = make("section", "pane");
   readonly body = make("div", "pane-body");

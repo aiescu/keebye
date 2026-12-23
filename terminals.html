@@ -24,7 +24,7 @@
           <div class="bar-side end" data-tauri-drag-region>
           <div id="term-layout" class="term-layout" role="radiogroup" aria-label="Panes on screen" hidden></div>
           <button type="button" id="send-open" class="term-action" aria-label="Send to several" aria-haspopup="dialog" data-hover="Send one prompt to several agents" hidden><span class="glyph g-send-several" aria-hidden="true"></span><span class="term-action-text">Send to several</span></button>
-          <button type="button" id="new-open" class="term-action primary" aria-label="New" aria-haspopup="dialog" data-hover="A terminal or a task in the background"><span class="glyph g-add" aria-hidden="true"></span><span class="term-action-text">New</span></button>
+          <button type="button" id="new-open" class="term-action primary" aria-label="New" aria-haspopup="dialog" data-hover="A terminal, a task or help from the crew"><span class="glyph g-add" aria-hidden="true"></span><span class="term-action-text">New</span></button>
           </div>
         </header>
         <div class="room">
@@ -149,7 +149,8 @@
           <div class="term-dialog-body">
             <p id="new-blocked" class="new-blocked" hidden></p>
             <fieldset id="new-agents" class="new-agents new-choice">
-              <legend>Agent</legend>
+              <legend>Who</legend>
+              <div id="new-crew" class="new-crew" hidden></div>
               <label><input type="radio" name="agent" value="claude" /><span class="new-card"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /><span><strong>Claude Code</strong><small></small></span></span></label>
               <label><input type="radio" name="agent" value="codex" /><span class="new-card"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /><span><strong>Codex</strong><small></small></span></span></label>
               <label><input type="radio" name="agent" value="shell" /><span class="new-card"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /><span><strong>Shell</strong><small></small></span></span></label>
@@ -168,6 +169,11 @@
               </div>
               <p id="new-how-hint" class="hint"></p>
             </fieldset>
+            <div id="new-with" class="new-field" hidden>
+              <label for="new-doer">Works with</label>
+              <select id="new-doer" data-hover="The agent that does it, with your own sign-in and limits"></select>
+              <p id="new-reads" class="hint"></p>
+            </div>
             </div>
             <fieldset id="new-access" class="new-access new-choice">
               <legend>Access</legend>
@@ -181,7 +187,7 @@
             </fieldset>
             <div id="new-what" class="new-field">
               <label for="new-prompt"><span id="new-prompt-label">First prompt</span> <span id="new-optional" class="optional">optional</span></label>
-              <textarea id="new-prompt" dir="auto" rows="2" maxlength="16000" placeholder="Fix the failing login test and tell me what was wrong."></textarea>
+              <textarea id="new-prompt" dir="auto" rows="2" maxlength="16000"></textarea>
             </div>
             <fieldset id="new-autonomous" class="new-plan"><legend>Autonomous mode</legend><div id="new-plan"></div></fieldset>
             <div id="new-many" class="new-count">
