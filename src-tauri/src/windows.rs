@@ -204,7 +204,7 @@ pub fn show_history(app: &AppHandle) -> tauri::Result<()> {
         &Page {
             label: HISTORY,
             url: "history.html",
-            title: "Keebye — Dictation History",
+            title: "Keebye Dictation History",
             size: (900.0, 720.0),
         },
     )
