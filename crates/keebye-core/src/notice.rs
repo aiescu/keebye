@@ -30,6 +30,8 @@ const READY_MS: u64 = 8_000;
 const QUIET_MS: u64 = 4_000;
 /// A question that is gone for less than this was only drawn again.
 const REDRAWN: u64 = 3_000;
+/// Between two tones.
+const TONE_EVERY: u64 = 30_000;
 
 /// Which notices the person wants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +74,8 @@ pub struct Card {
     pub more: usize,
     /// The agent's question, if the person allowed it on the card.
     pub question: Option<String>,
+    /// It comes with a soft tone, once.
+    pub tone: bool,
 }
 
 /// What goes on around the card.
@@ -114,6 +118,7 @@ struct Open {
     /// How long it still stays, unless something needs the person. `None` is
     /// its whole time, from the next look on.
     left: Option<u64>,
+    tone: bool,
 }
 
 /// Something the person has been told.
@@ -140,6 +145,8 @@ pub struct Queue {
     level: Level,
     questions: bool,
     told: Vec<Told>,
+    sound: bool,
+    last_tone: Option<u64>,
 }
 
 fn kind(state: RunState) -> Option<Kind> {
@@ -211,6 +218,7 @@ impl Queue {
             cards: self.cards,
             level: self.level,
             questions: self.questions,
+            sound: self.sound,
             ..Self::default()
         };
         *self = fresh;
@@ -234,6 +242,10 @@ impl Queue {
     /// Whether an agent's question may stand on the card.
     pub fn show_questions(&mut self, on: bool) {
         self.questions = on;
+    }
+
+    pub fn set_sound(&mut self, on: bool) {
+        self.sound = on;
     }
 
     /// Whether the person was told this and it is still the same. An agent that
@@ -337,11 +349,19 @@ impl Queue {
 
     fn show(&mut self, kind: Kind, now: u64) {
         self.limiter.shown(now);
+        let quiet = self
+            .last_tone
+            .is_none_or(|at| now.saturating_sub(at) >= TONE_EVERY);
+        let tone = kind == Kind::NeedsYou && quiet;
+        if tone {
+            self.last_tone = Some(now);
+        }
         self.cards += 1;
         self.open = Some(Open {
             id: self.cards,
             kind,
             left: Some(READY_MS),
+            tone,
         });
     }
 
@@ -362,6 +382,7 @@ impl Queue {
                 id: self.cards,
                 kind: Kind::Quiet,
                 left: None,
+                tone: false,
             });
         }
     }
@@ -399,6 +420,7 @@ impl Queue {
                 runs: Vec::new(),
                 more: 0,
                 question: None,
+                tone: false,
             });
         }
         let news = self.news.iter();
@@ -427,6 +449,7 @@ impl Queue {
             runs: all.iter().take(NAMED).map(named).collect(),
             more: all.len().saturating_sub(NAMED),
             question,
+            tone: open.tone && self.sound,
         })
     }
 }
@@ -867,5 +890,22 @@ mod tests {
         };
         desk.news(other);
         assert!(desk.after(0).is_some());
+    }
+
+    #[test]
+    fn a_tone_comes_only_with_what_needs_the_person_and_not_in_a_row() {
+        let mut desk = Desk::default();
+        desk.news(asks("a"));
+        assert!(!desk.after(0).unwrap().tone, "off at first");
+        let mut desk = Desk::default();
+        desk.queue.set_sound(true);
+        desk.news(ready("a"));
+        assert!(!desk.after(0).unwrap().tone);
+        for (id, seconds, tone) in [("b", 0, true), ("c", 10, false), ("d", 20, true)] {
+            desk.after(seconds);
+            desk.news(asks(id));
+            assert_eq!(desk.after(0).unwrap().tone, tone, "{id}");
+            desk.news(working(id));
+        }
     }
 }
