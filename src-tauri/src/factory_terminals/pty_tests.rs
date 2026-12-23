@@ -261,19 +261,24 @@ fn a_character_printed_in_two_halves_is_shown_whole() {
 
 #[test]
 fn a_return_is_not_part_of_the_text_before_it() {
-    // `dd` shows what a single read returns.
-    let (pty, notes) =
-        run("stty raw -echo; printf ready:; dd bs=100 count=1 2>/dev/null; printf :; dd bs=100 count=1 2>/dev/null | od -An -c");
-    notes.until_text("ready:");
-    let (message, _told) = message("hello", true);
-    pty.send(message).unwrap();
-    notes.until_end();
-    assert!(
-        notes.text().starts_with("ready:hello:"),
-        "{:?}",
-        notes.text()
+    // Measured where it is written: a busy computer may read both at once.
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let seen = writes.clone();
+    let (input, _) = in_memory(move |bytes| {
+        lock(&seen).push((bytes.to_vec(), Instant::now()));
+        Ok(bytes.len())
+    });
+    let outcome = input.send("hello", true);
+    assert_eq!(outcome.recv_timeout(PATIENCE), Ok(Outcome::Written));
+    let writes = lock(&writes);
+    let [(text, first), (key, second)] = writes.as_slice() else {
+        panic!("{writes:?}");
+    };
+    assert_eq!(
+        (text.as_slice(), key.as_slice()),
+        (&b"hello"[..], &b"\r"[..])
     );
-    assert!(notes.text().contains("\\r"));
+    assert!(second.duration_since(*first) >= BEFORE_RETURN);
 }
 
 #[test]
