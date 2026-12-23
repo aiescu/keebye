@@ -2378,7 +2378,7 @@ fn speech_engine(
     }
     if settings.translate_to_english && !kind.is_canary() {
         return Err(
-            "English translation needs Canary access. Turn off translation or check your plan.",
+            "English translation needs Pro. Turn off Translate into English in Settings → Speech.",
         );
     }
     if kind.is_canary() {
@@ -4048,6 +4048,48 @@ mod premerge_state_tests {
         plain.stt_engine = "parakeet_int8".into();
         plain.prepare_speech_change(&saved).unwrap();
         assert!(validate_premium_change(&saved, &plain, Capabilities::default()).is_ok());
+    }
+
+    #[test]
+    fn a_free_account_can_turn_a_saved_translation_off_and_dictate() {
+        let free = Capabilities::default();
+        let admission = Admission::default();
+        admission.release();
+        for engine in ["canary", "canary_202612"] {
+            // The second language was never one that Canary knows.
+            for language in ["ro", "ja"] {
+                let saved = Settings {
+                    stt_engine: engine.into(),
+                    stt_language: language.into(),
+                    translate_to_english: true,
+                    ..Settings::default()
+                };
+                let refusal = speech_engine(&saved, free).unwrap_err();
+                assert!(refusal.contains("Settings → Speech"), "{refusal}");
+                assert!(refusal.contains("Translate into English"), "{refusal}");
+                let plain = Settings {
+                    translate_to_english: false,
+                    ..saved.clone()
+                };
+                let mut current = saved.clone();
+                persist_settings_update(&mut current, &plain, None, free, &admission, |_| Ok(()))
+                    .unwrap();
+                assert_eq!(current, plain);
+                assert_eq!(
+                    speech_engine(&current, free),
+                    Ok(SttEngineKind::Parakeet(Precision::Int8))
+                );
+                assert!(persist_settings_update(
+                    &mut current,
+                    &saved,
+                    None,
+                    free,
+                    &admission,
+                    |_| { panic!("translation needs Pro") }
+                )
+                .is_err());
+            }
+        }
     }
 
     #[test]

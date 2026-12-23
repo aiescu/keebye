@@ -773,19 +773,58 @@ it.each(["canary", "canary_202612"])("a late downgrade pauses %s translation and
   expect(el("stt-engine").value).toBe(engine);
   expect(el("engine-download").hidden).toBe(true);
   expect(el("stt-language").disabled).toBe(true);
-  expect(el("translate-english").disabled).toBe(true);
-  expect(el("translate-english").checked).toBe(false);
+  expect(el("translate-english").disabled).toBe(false);
+  expect(el("translate-english").checked).toBe(true);
   expect(el("canary-mode").textContent).toContain("Paused");
   expect(el("engine-hint").textContent).toContain("Translation is paused");
   expect(el("languages-hint").textContent).toContain("Canary");
   expect(el("engine-hint").textContent).toContain("choose Parakeet");
   expect(el("engine-hint").textContent).not.toContain("Dictation uses");
-  await change("stt-language", "en"); await change("translate-english", false);
+  await change("stt-language", "en");
   expect(calls("set_settings")).toHaveLength(0);
   expect(backend.translate_to_english).toBe(true);
   events["auth-state-changed"]({ payload: account(true) }); await settle();
   expect(el("translate-english").checked).toBe(true);
   expect(el("translate-english").disabled).toBe(false);
+});
+
+it.each(["canary", december])("a saved translation can be turned off without Pro, but not on again, in %s", async engine => {
+  Object.assign(backend, { stt_engine: engine, translate_to_english: true });
+  replies.auth_get_state = () => account(false);
+  replies.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
+  await boot();
+  const translate = el("translate-english");
+  expect(translate.checked).toBe(true);
+  expect(translate.disabled).toBe(false);
+  expect(el("translate-hint").textContent).toContain("Turn this off");
+  expect(el("engine-hint").textContent).toContain("Turn off Translate into English");
+  const old = structuredClone(backend);
+  el("tab-settings").click(); await settle();
+  translate.focus();
+  translate.click(); await settle();
+  // Another spoken language would need Pro, so nothing else may change.
+  expect(calls("set_settings").map(([, args]) => args)).toEqual([
+    { expected: old, new: { ...old, translate_to_english: false } },
+  ]);
+  expect(translate.checked).toBe(false);
+  expect(translate.disabled).toBe(true);
+  expect(document.activeElement).toBe(el("stt-engine"));
+  expect(el("engine-hint").textContent).toContain("Dictation uses Parakeet Standard");
+  await change("translate-english", true);
+  expect(calls("set_settings")).toHaveLength(1);
+  expect(translate.checked).toBe(false);
+});
+
+it("keeps the keyboard on a saved translation when Pro ends while Settings is open", async () => {
+  backend.translate_to_english = true;
+  await boot();
+  el("tab-settings").click(); await settle();
+  el("translate-english").focus();
+  events["auth-state-changed"]({ payload: account(false) }); await settle();
+  expect(document.activeElement).toBe(el("translate-english"));
+  expect(el("translate-english").checked).toBe(true);
+  await change("translate-english", false);
+  expect(backend.translate_to_english).toBe(false);
 });
 
 it("describes the Standard fallback only when no translation was requested", async () => {

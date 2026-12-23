@@ -32,8 +32,8 @@ while dictating in English keeps translation off. Both choices keep
 your current Canary version.
 
 If access lapses during translation, the preference stays saved and dictation
-pauses. Restore access or choose Parakeet in **Settings → Speech** for ordinary
-dictation. Check numbers, names and dates before sending a translation.
+pauses. Restore access, or turn off **Translate into English** or choose
+Parakeet in **Settings → Speech** for ordinary dictation. Check numbers, names and dates before sending a translation.
 Translated text skips commands, snippets and automatic rewrites. If the
 recorder reports lost audio, Keebye withholds the translation and asks
 you to repeat it. A dropped word can reverse an instruction.

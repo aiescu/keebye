@@ -472,6 +472,11 @@ impl Settings {
             return Err("Choose Parakeet or Canary on Windows.".into());
         }
         let enabling = self.translate_to_english && !old.translate_to_english;
+        // Turning translation off asks nothing about the spoken language.
+        let disabling = old.translate_to_english
+            && !self.translate_to_english
+            && self.stt_engine == old.stt_engine
+            && self.stt_language == old.stt_language;
         self.normalize_stored_speech();
         if enabling && !self.translate_to_english {
             return Err(
@@ -479,7 +484,7 @@ impl Settings {
             );
         }
         if SttEngineKind::parse(&self.stt_engine).is_canary() {
-            if crate::stt::canary::source_language(&self.stt_language).is_none() {
+            if !disabling && crate::stt::canary::source_language(&self.stt_language).is_none() {
                 return Err("Choose a supported spoken language for Canary.".into());
             }
             if SttEngineKind::parse(&old.stt_engine).is_canary() {

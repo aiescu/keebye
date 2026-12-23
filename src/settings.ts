@@ -1036,7 +1036,11 @@ function renderCanaryControls(): void {
     choosingCanarySource = undefined;
   }
   const hide = !isCanary(pending.stt_engine) && !choosingCanarySource;
-  if ((hide || !allowed) && panel.contains(document.activeElement)) {
+  // Without Pro, a saved translation keeps dictation paused. It can still be
+  // turned off, but not on.
+  const paused = !hide && !allowed && pending.translate_to_english;
+  const active = document.activeElement;
+  if ((hide || !allowed) && panel.contains(active) && !(paused && active === translate)) {
     document.getElementById("stt-engine")!.focus();
   }
   panel.hidden = hide;
@@ -1045,8 +1049,8 @@ function renderCanaryControls(): void {
   document.getElementById("languages-hint")!.textContent = languageProfileHint();
   language.value = source?.code ?? "";
   language.disabled = panel.hidden || !allowed || savingSpeech || loadFailed;
-  translate.disabled = language.disabled || !canTranslate(pending);
-  translate.checked = allowed && canTranslate(pending) && pending.translate_to_english;
+  translate.disabled = paused ? savingSpeech || loadFailed : language.disabled || !canTranslate(pending);
+  translate.checked = paused || allowed && canTranslate(pending) && pending.translate_to_english;
   if (panel.hidden) return;
   const output = !allowed ? "—" : translate.checked ? "English" : source?.name ?? "—";
   panel.dataset.mode = !allowed ? "paused" : !source ? "choose" : translate.checked ? "translate" : "dictate";
@@ -1061,8 +1065,9 @@ function renderCanaryControls(): void {
       : "Choose the language you’ll speak to switch to Canary."
     : !source ? "Pick a supported language to resume dictation."
     : "Canary listens for one language at a time.";
-  document.getElementById("translate-hint")!.textContent = !allowed
-    ? "Your Canary preferences are saved. Translation requires Pro access."
+  document.getElementById("translate-hint")!.textContent = paused
+    ? "Translation requires Pro access. Turn this off to dictate without it."
+    : !allowed ? "Your Canary preferences are saved. Translation requires Pro access."
     : !source || source.code === "en" ? "Choose a non-English spoken language to translate."
     : translate.checked ? `Speak in ${source.name}. Keebye types in English.`
     : `Keebye types in ${source.name}. Turn this on for English text.`;
@@ -1199,7 +1204,7 @@ async function renderEngineModelState(): Promise<void> {
     speechHint.textContent = accountSignedIn === false
       ? "Sign in with Pro to use Canary. Your language preferences are saved."
       : pending.translate_to_english
-      ? "Translation is paused. Check Pro access in Account or choose Parakeet to dictate without translation."
+      ? "Translation is paused. Turn off Translate into English or choose Parakeet to dictate, or check Pro access in Account."
       : fallbackHint;
     setSpeechActions("hidden");
     return;
@@ -1522,11 +1527,11 @@ function wireSttEngine(): void {
     });
   });
   translate.addEventListener("change", () => {
-    if (translate.disabled || !canTranslate(pending)) { renderCanaryControls(); return; }
     const value = translate.checked;
+    if (translate.disabled || (value && !canTranslate(pending))) { renderCanaryControls(); return; }
     saveSpeech(s => {
-      if (!canUseCanary()) throw new Error("Canary requires Pro.");
-      selectSpeechEngine(s, s.stt_engine);
+      if (canUseCanary()) selectSpeechEngine(s, s.stt_engine);
+      else if (value) throw new Error("Canary requires Pro.");
       s.translate_to_english = value;
     });
   });
