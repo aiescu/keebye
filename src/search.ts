@@ -24,6 +24,7 @@ function entries(): Entry[] {
   }
   const keys = isWindows() ? "right shift right ctrl" : "right option right command";
   list.push({ title: "Factory shortcut", text: keys, page: "factory", pageLabel: "Factory", target: document.getElementById("draft-quick")! });
+  list.push({ title: "Your plan", text: "account billing payment price upgrade pro free", page: "account", pageLabel: "Account", target: document.getElementById("account-pass")! });
   let counter = 0;
   for (const row of document.querySelectorAll<HTMLElement>(".set-row, .int-row, .group")) {
     const panel = row.closest<HTMLElement>("[role='tabpanel']");

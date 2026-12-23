@@ -642,8 +642,10 @@ test.each(["free", "pro"] as const)("Windows offers the terminal switches for Ke
   expect(backend).toMatchObject({ agents_can_ask: true, terminal_mode: true, voice_commands: true, recognition_hints: false });
 });
 
-test("permissions and app updates are found by name, on the Settings page", async () => {
+test("the plan is found on Account, permissions and app updates on Settings", async () => {
   await boot();
+  findSetting("billing"); await settle();
+  expect(el("panel-account").hidden).toBe(false); expect(el("account-pass").contains(document.activeElement)).toBe(true);
   for (const [query, group] of [["Accessibility", "permissions-title"], ["Permissions", "permissions-title"], ["App updates", "updates-title"]]) {
     el("tab-home").click();
     findSetting(query); await settle();
