@@ -261,6 +261,9 @@ pub struct Settings {
     /// `"everything"`. Applies without a restart.
     #[serde(default)]
     pub notices: Level,
+    /// A notice comes with the figure or the mark of its agent. Default on.
+    #[serde(default = "default_true")]
+    pub notice_figures: bool,
     /// A dictation that is only "send", "approve", "deny", "stop" (or a
     /// synonym) into a terminal running a coding agent presses Return or
     /// Escape instead of typing the word; at a shell prompt only the "send"
@@ -417,6 +420,7 @@ impl Default for Settings {
             task_keep_going: false,
             task_voice_alerts: true,
             notices: Level::Everything,
+            notice_figures: true,
             voice_commands: false,
             languages: Vec::new(),
             use_cases: Vec::new(),
@@ -1178,6 +1182,14 @@ mod tests {
             assert_eq!(s.notices, Level::Everything);
             assert_eq!(s.hotkey, "RightCmd");
         }
+    }
+
+    #[test]
+    fn an_older_settings_file_gets_the_usual_notices() {
+        let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
+        let s = parse_or_default(base.as_bytes());
+        assert!(s.notice_figures);
+        assert!(s.onboarding_done, "the rest is kept");
     }
 
     #[test]

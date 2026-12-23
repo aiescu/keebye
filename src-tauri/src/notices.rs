@@ -51,6 +51,7 @@ struct Desk {
     drawn: Option<(u64, Area)>,
     /// What "Open" leads to, until the page there has taken it.
     target: Option<(RunKind, String)>,
+    figures: bool,
     /// The session that all of it belongs to.
     owner: Option<u64>,
     /// Something has happened since the last turn.
@@ -92,7 +93,7 @@ impl Notices {
 
     /// What stands on the card now, and when to look again. `came`: the person
     /// has just come to the Factory. Also says the next line, if it is time.
-    fn look(&self, came: bool, around: &Around) -> (Option<Card>, Option<Instant>) {
+    fn look(&self, came: bool, around: &Around) -> (View, Option<Instant>) {
         let mut desk = self.desk();
         if came {
             desk.queue.came();
@@ -102,7 +103,7 @@ impl Notices {
         let line = desk.voice.look(now, around.held, crate::speak::start);
         let again = card.into_iter().chain(line).min();
         let again = again.map(|at| self.started + Duration::from_millis(at));
-        (desk.queue.card(), again)
+        (desk.view(), again)
     }
 }
 
@@ -110,6 +111,7 @@ impl Desk {
     /// What the person chose in Settings.
     fn obey(&mut self, settings: &Settings) {
         self.queue.set_level(settings.notices);
+        self.figures = settings.notice_figures;
     }
 
     /// Forgets everything when the session is another one. Returns whether it
@@ -124,6 +126,13 @@ impl Desk {
             self.target = None;
         }
         other
+    }
+
+    fn view(&self) -> View {
+        View {
+            card: self.queue.card(),
+            figures: self.figures,
+        }
     }
 
     fn forget(&mut self, id: &str) {
@@ -170,7 +179,7 @@ pub fn start(app: &AppHandle) {
 
 fn run(app: &AppHandle) {
     let notices = app.state::<Notices>();
-    let mut shown: Option<Card> = None;
+    let mut shown = View::default();
     let mut pointed = false;
     let mut in_front = false;
     loop {
@@ -187,26 +196,22 @@ fn run(app: &AppHandle) {
             focused: focused.as_deref(),
             pointed,
         };
-        let (card, again) = notices.look(came, &around);
+        let (view, again) = notices.look(came, &around);
         // The app says that it writes no more a moment before that is so.
         let again = again
             .into_iter()
             .chain(held.then(|| Instant::now() + HELD))
             .min();
-        if card != shown {
-            let another = id(&card) != id(&shown);
+        if view != shown {
+            let another = view.id() != shown.id();
             if another && std::mem::take(&mut pointed) {
                 window::take_clicks(app, false);
             }
-            present(app, card.is_some() && another);
-            shown = card;
+            present(app, view.card.is_some() && another);
+            shown = view;
         }
-        pointed = wait(app, &notices, id(&shown), again, pointed);
+        pointed = wait(app, &notices, shown.id(), again, pointed);
     }
-}
-
-fn id(card: &Option<Card>) -> Option<u64> {
-    card.as_ref().map(|card| card.id)
 }
 
 /// Keebye records or writes, or a question by voice is open.
@@ -345,11 +350,17 @@ pub fn factory_states(
 }
 
 /// What the page of the card draws.
-#[derive(Serialize)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 pub struct View {
     card: Option<Card>,
     /// With the figure or the mark of the agent.
     figures: bool,
+}
+
+impl View {
+    fn id(&self) -> Option<u64> {
+        self.card.as_ref().map(|card| card.id)
+    }
 }
 
 #[tauri::command]
@@ -358,10 +369,7 @@ pub fn notice_card(
     webview: tauri::Webview,
 ) -> Result<View, String> {
     only_from(webview.label(), NOTICE, CARD_ONLY)?;
-    Ok(View {
-        card: notices.desk().queue.card(),
-        figures: true,
-    })
+    Ok(notices.desk().view())
 }
 
 /// The page has drawn this card. `area` is where, as parts of the window.

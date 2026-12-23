@@ -99,6 +99,8 @@ export interface Settings {
   /** Which cards beside the pill say how the agents stand. Default
    * `"everything"`. Optional: older settings files predate it. */
   notices?: "everything" | "needs_me" | "off";
+  /** A notice comes with the figure or the mark of its agent. Default on. Optional: older settings files predate it. */
+  notice_figures?: boolean;
   /** Preselect a single follow-up review in new coding drafts, off by default. */
   task_review_by_default?: boolean;
   /** Preselect waiting for the reset at the usage limit in new coding drafts,

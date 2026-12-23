@@ -101,6 +101,7 @@ const DEFAULT_SETTINGS: Settings = {
   task_keep_going: false,
   task_voice_alerts: true,
   notices: "everything",
+  notice_figures: true,
   voice_commands: false,
 };
 
@@ -1643,6 +1644,7 @@ const OPTIONAL_SWITCHES = [
   ["mic-idle-release", "mic_idle_release", true],
   ["task-review-default", "task_review_by_default", false],
   ["task-voice-alerts", "task_voice_alerts", true],
+  ["notice-figures", "notice_figures", true],
   ["voice-commands", "voice_commands", false],
 ] as const;
 
