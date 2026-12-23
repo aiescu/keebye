@@ -877,6 +877,17 @@ test("at the limit the panel shows the time, continues now, or hands over to the
   expect($<HTMLTextAreaElement>("#new-prompt").value).toMatch(/^Fix the parser\.\n\nAnother agent worked on this/);
 });
 
+test("the work of an agent that only reads is handed over with the access that asks first", async () => {
+  const until = new Date(2026, 11, 23, 3, 45).getTime() / 1000;
+  app.add({ prompt: "Read the parser.", access: "read", project: "/Users/ada/work/website" });
+  await start();
+  app.phase("t1", { state: "waiting", until }, { at: Date.now(), what: "limit", until });
+  await settle();
+  await click(panes()[0].querySelector<HTMLElement>(".term-chip")!);
+  await click(button($(".plan-panel"), "Continue with Codex"));
+  expect($<HTMLInputElement>('input[name="access"]:checked')?.value).toBe("ask");
+});
+
 test("once the other agent has taken over, the one that waited does not go on with the same work", async () => {
   app.add({ prompt: "Fix the parser.", projectName: "website", project: "/Users/ada/work/website", plan: { keepGoing: true, repeat: null } });
   await start();

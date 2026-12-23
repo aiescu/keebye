@@ -169,7 +169,8 @@ export function wireNewSheet(offer: () => Offer, room: () => number, open: (wish
     show(preset, opened) {
       whenOpened = opened;
       const last = readLast(), first = usual(offer());
-      const start = preset?.agent ?? first.agent, may = preset?.access ?? last.access;
+      // Only a member of the crew just reads, and this sheet starts none.
+      const start = preset?.agent ?? first.agent, may = preset ? preset.access === "auto" ? "auto" : "ask" : last.access;
       for (const input of agentInputs) input.checked = input.value === start;
       for (const input of accessInputs) input.checked = input.value === may;
       if (preset) fillProjects(offer().projects.find(p => p.detail === preset.folder)?.id ?? null);

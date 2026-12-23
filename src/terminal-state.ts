@@ -2,13 +2,13 @@
 // the clock go in, words come out.
 
 export type Agent = "claude" | "codex" | "shell";
-export type Access = "ask" | "auto";
+export type Access = "read" | "ask" | "auto";
 export interface Plan { keepGoing: boolean; repeat: { prompt: string; times: number } | null }
 /** Why autonomous mode ended by itself. */
-export type Stop = "repeatsDone" | "tooManyLimits" | "agentClosed" | "accountProblem" | "notSent";
+export type Stop = "repeatsDone" | "tooManyLimits" | "agentClosed" | "accountProblem" | "notSent" | "timeUp" | "roundsDone" | "checkFailed";
 /** `until` is in Unix seconds, every other time in milliseconds. */
 export type Phase = { state: "off" | "watching" | "needsYou" } | { state: "waiting"; until: number | null } | { state: "stopped"; reason: Stop };
-export interface LogEntry { at: number; what: "limit" | "continued" | "repeated" | "notSent" | "uncertain" | "needsYou" | "finished" | "stopped"; until: number | null }
+export interface LogEntry { at: number; what: "resumed" | "limit" | "continued" | "repeated" | "notSent" | "uncertain" | "needsYou" | "finished" | "checkPassed" | "checkFailed" | "repair" | "timeUp" | "stopped"; until: number | null }
 
 /** A prompt that is not settled. `id` is 0 while it is still on its way. */
 export interface Draft { id: number; state: "waiting" | "queued" | "uncertain" | "unsent"; text: string }
@@ -95,6 +95,9 @@ export function stopWords(phase: Phase): string {
   if (phase.reason === "tooManyLimits") return "The agent reached its limit several times without finishing anything, so Keebye stopped continuing.";
   if (phase.reason === "accountProblem") return "The account has reached a spending limit. Waiting does not help. Check the account, then continue.";
   if (phase.reason === "notSent") return "Keebye could not send the next prompt, or cannot tell whether it arrived. Look at the terminal first, then continue.";
+  if (phase.reason === "timeUp") return "The hours you set are over, so Keebye sends nothing more.";
+  if (phase.reason === "roundsDone") return "Keebye has sent as many prompts as you allowed.";
+  if (phase.reason === "checkFailed") return "Your check failed three times in a row, or it could not run. Look at the terminal first, then continue.";
   return "";
 }
 
@@ -185,6 +188,11 @@ export function logWords(entry: LogEntry, now: number): string {
     case "uncertain": return "Not sure the next prompt arrived. It was not sent a second time.";
     case "needsYou": return "Waited for you: a question, or a text that was not sent.";
     case "finished": return "The agent finished.";
+    case "checkPassed": return "Your check passed.";
+    case "checkFailed": return "Your check failed.";
+    case "repair": return "Told the agent that the check failed.";
+    case "timeUp": return "The hours you set are over.";
+    case "resumed": return "Opened again after Keebye was closed.";
     case "stopped": return "Autonomous mode stopped.";
   }
 }
