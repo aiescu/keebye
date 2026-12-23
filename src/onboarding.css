@@ -50,7 +50,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 @keyframes ob-step-in { from { opacity: 0; transform: translate3d(var(--from), 0, 0); } }
 @keyframes ob-word-in { from { opacity: 0; transform: translateY(8px); } }
 @media (prefers-reduced-motion: no-preference) {
-  .ob-sound path { animation: ob-signal .85s ease-in-out var(--beat, 0s) 4; }
+  #ob-sky:not(.is-live) .ob-sound path { animation: ob-signal .85s ease-in-out var(--beat, 0s) 4; }
   .ob-voice { animation: ob-trace .56s var(--ease-out) backwards; }
   .ob-print { animation: ob-trace .8s var(--ease-out) .38s backwards; }
   .tailored .ob-voice, .tailored .ob-print { animation-name: ob-word-in; }

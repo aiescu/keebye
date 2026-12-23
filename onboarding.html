@@ -71,17 +71,17 @@
         <section class="ob-step" data-step="microphone" aria-labelledby="t-microphone" hidden>
           <h1 id="t-microphone" tabindex="-1">Let Keebye hear you</h1>
           <p class="ob-lede"><span id="perm-intro">On-device dictation keeps your audio on this computer.</span><span id="perm-cloud" hidden> Cloud dictation sends audio online.</span></p>
-          <ul class="ob-card ob-rows">
-            <li class="ob-row" id="perm-mic">
-              <span class="ob-icon" aria-hidden="true">
-                <span class="glyph g-mic" aria-hidden="true"></span>
-              </span>
-              <span class="ob-row-text"><strong>Microphone</strong><span id="perm-mic-info">Local dictation can include up to half a second of audio before you press the key.</span></span>
-              <button type="button" class="ob-enable" id="perm-mic-btn" aria-label="Enable microphone access" aria-describedby="perm-mic-info" data-hover="Asks your computer to let Keebye hear you" data-hover-windows="Opens the microphone page of Windows Settings">Enable</button>
-              <span class="ob-pill" id="perm-mic-ok" hidden>Enabled ✓</span>
-            </li>
-          </ul>
+          <div class="ob-card ob-row" id="perm-mic">
+            <span class="ob-icon" aria-hidden="true">
+              <span class="glyph g-mic" aria-hidden="true"></span>
+            </span>
+            <span class="ob-row-text"><strong id="mic-name">Microphone</strong><span id="perm-mic-info" role="status">Keebye listens while you dictate.</span></span>
+            <button type="button" class="ob-enable" id="perm-mic-btn" aria-describedby="perm-mic-info" data-hover="Asks your computer to let Keebye hear you" data-hover-windows="Opens the microphone page of Windows Settings">Allow microphone</button>
+            <button type="button" id="mic-sound" data-hover="Opens the page where you choose a microphone and its level" hidden>Sound settings</button>
+            <span class="ob-pill" id="perm-mic-ok" hidden>Allowed</span>
+          </div>
           <p class="ob-fine" id="perm-windows" hidden>In Windows Settings, turn on microphone access and allow desktop apps to use it.</p>
+          <p class="ob-fine" id="mic-note"></p>
         </section>
 
         <!-- 3. Typing, only on a Mac -->

@@ -34,6 +34,7 @@ import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, 
 import type { CustomHotkey, Settings } from "./settings-types";
 import { checkPermissions } from "./permissions";
 import { uiError } from "./ui-error";
+import { loudness } from "./dictation-words";
 
 // A saved step number outlives a version, so the steps keep their places.
 const STEPS = ["languages", "microphone", "typing", "shortcut", "setup", "download", "try", "done"] as const;
@@ -227,7 +228,10 @@ function wireNav(): void {
   }
   window.addEventListener("focus", () => {
     if (!nextBtn.isConnected) return;
-    if (asking()) void pollPermissions();
+    if (asking()) {
+      if (micAsked) micAsked = "refused";
+      void pollPermissions();
+    }
     else if (STEPS[step] === "shortcut") void checkShortcut();
     else if (STEPS[step] === "setup" && !savingSetup) setupLook = loadSetup("model-status", undefined, setup !== null && !checkingSetup);
     else if (STEPS[step] === "download" && downloadAuth && !restoring) void planFromStatus(true, downloadAuth);
@@ -280,6 +284,8 @@ let checked = false;
 /** Whether the page showed its permission as given. */
 let showedAllowed = false;
 let insertion: string | undefined;
+/** What the question for the microphone came to. macOS asks only once. */
+let micAsked: "asked" | "refused" | undefined;
 let micHint = "";
 let axHint = "";
 let permissionApp = "Keebye";
@@ -345,11 +351,12 @@ function renderPermissions(): void {
   for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
     const button = $<HTMLButtonElement>(`perm-${name}-btn`);
     if (ok && document.activeElement === button) advanceFocus = true;
-    button.hidden = ok || (name === "ax" && isWindows());
+    button.hidden = ok;
     $(`perm-${name}-ok`).hidden = !ok;
   }
   $("perm-help").hidden = isWindows() || axOk;
   $("perm-windows").hidden = !isWindows() || micOk || permissionCheckFailed;
+  renderMicrophone();
   if (!asking()) return;
   const hint = permissionCheckFailed ? "Couldn’t check permissions. Keebye will try again automatically."
     : repairError || (step === MICROPHONE ? micHint : axHint);
@@ -371,7 +378,7 @@ async function pollPermissions(): Promise<void> {
     micOk = status.microphone;
     axOk = isWindows() || (status.accessibility && insertion !== "blocked");
     permissionCheckFailed = false;
-    if (micOk) micHint = "";
+    if (micOk) { micHint = ""; micAsked = undefined; }
     if (axOk) axHint = "";
   } catch (e) {
     if (generation !== permissionGeneration) return;
@@ -388,6 +395,92 @@ async function pollPermissions(): Promise<void> {
     if (step === MICROPHONE && micOk && !axOk) { show(TYPING); return; }
   }
   renderPermissions();
+  void listenToMicrophone();
+}
+
+// --- The microphone, heard ---
+
+interface MicReading { name: string | null; level: number; state: string }
+/** The last reading of the check that runs, if one does. */
+let reading: MicReading | undefined;
+let listening = false;
+
+const MIC_STATES: Record<string, string> = {
+  connecting: "Opening the microphone…",
+  listening: "Say something, for example good morning.",
+  heard: "Keebye hears you.",
+  quiet: "Your voice arrives very quietly. Come closer or raise the input level.",
+  silent: "No sound arrives. The microphone may be muted, or another one is selected.",
+  none: "No microphone is connected. Connect one or choose one in the sound settings.",
+};
+/** For what the sound settings can help with. */
+const micFault = () => ["quiet", "silent", "none"].includes(reading?.state ?? "");
+
+function renderMicrophone(): void {
+  write($("mic-name"), (micOk && reading?.name) || "Microphone");
+  write($("perm-mic-info"), micOk ? MIC_STATES[reading?.state ?? ""] ?? "Keebye listens while you dictate."
+    : isWindows() || !micAsked ? "Keebye listens while you dictate."
+    : micAsked === "asked" ? `Choose Allow in the window macOS shows. If there is none, turn on ${permissionApp} in System Settings.`
+    : `macOS keeps the microphone closed. Turn on ${permissionApp} under Privacy & Security, Microphone. If macOS wants to reopen Keebye, let it. You come back to this page.`);
+  if (!isWindows()) write($("perm-mic-btn"), micAsked ? "Open System Settings" : "Allow microphone");
+  $("mic-sound").hidden = !micOk || !micFault();
+  $("perm-mic-ok").hidden = !micOk || micFault();
+  write($("perm-mic-ok"), reading?.state === "heard" ? "Works" : isWindows() && !reading ? "On first use" : "Allowed");
+}
+
+/** The drawn voice line follows the real voice while the page listens. */
+const drawnBars = [...document.querySelectorAll<SVGPathElement>("#ob-sky .ob-sound path")]
+  .map(bar => ({ bar, shape: bar.getAttribute("d")!, x: /^M([\d.]+)/.exec(bar.getAttribute("d")!)![1] }));
+let voice: number[] = [];
+function drawVoice(level?: number): void {
+  if (level === undefined || !prefersMotion()) {
+    voice = [];
+    drawnBars.forEach(({ bar, shape }) => bar.setAttribute("d", shape));
+  } else {
+    voice = [...voice, loudness(level)].slice(-drawnBars.length);
+    drawnBars.forEach(({ bar, x }, i) => {
+      const height = 3 + 29 * (voice[i - drawnBars.length + voice.length] ?? 0);
+      bar.setAttribute("d", `M${x} ${(103 - height / 2).toFixed(1)}v${height.toFixed(1)}`);
+    });
+  }
+  $("ob-sky").classList.toggle("is-live", voice.length > 0);
+}
+
+/** Listen while the page shows and the window has the focus: the app lets go
+ * of the microphone by itself when the window loses it. */
+async function listenToMicrophone(): Promise<void> {
+  if (listening || step !== MICROPHONE || !micOk || !document.hasFocus()) return;
+  listening = true;
+  try { await invoke("microphone_check", { on: true }); }
+  catch (e) {
+    console.warn("keebye onboarding: microphone check unavailable", e);
+    listening = false;
+  }
+}
+function stopListening(tell: boolean): void {
+  if (tell && listening) void quiet("microphone_check", null, { on: false });
+  listening = false;
+  reading = undefined;
+  drawVoice();
+}
+
+function wireMicrophone(): void {
+  $("mic-note").textContent = "To catch your first word, Keebye also keeps up to half a second before you press the key. "
+    + (isWindows() ? "Windows shows a microphone near the clock" : "macOS shows an orange dot") + " while the microphone is open. "
+    + (current?.mic_idle_release === false ? "It stays open while Keebye runs, as you chose in Settings." : "Keebye closes it after five minutes without a dictation.");
+  $("mic-sound").addEventListener("click", () => openPage("sound"));
+  window.addEventListener("blur", () => { stopListening(false); if (step === MICROPHONE) renderPermissions(); });
+  void listen<MicReading>("microphone-check", ({ payload }) => {
+    if (!listening || step !== MICROPHONE) return;
+    reading = payload;
+    drawVoice(payload.level);
+    renderMicrophone();
+  }).catch(() => { /* The page also works without a level. */ });
+}
+
+async function openPage(page: "microphone" | "sound"): Promise<void> {
+  try { await invoke("open_system_page", { page }); note(""); }
+  catch (e) { note(uiError(e)); }
 }
 
 function wirePermissions(): void {
@@ -399,8 +492,9 @@ function wirePermissions(): void {
       renderPermissions();
       startPermissionPolling();
       if (!allowed()) void pollPermissions();
+      else void listenToMicrophone();
     },
-    leave: () => { ++permissionGeneration; stopPermissionPolling(); seeking = false; },
+    leave: () => { ++permissionGeneration; stopPermissionPolling(); seeking = false; stopListening(true); },
     next: async () => {
       if (closesRepair()) {
         finishing = true;
@@ -426,14 +520,15 @@ function wirePermissions(): void {
   const mic = $("perm-mic-btn");
   mic.addEventListener("click", async () => {
     if (mic.hidden || mic.hasAttribute("aria-busy")) return;
+    // macOS shows its question only once. After that the switch is in Settings.
+    if (micAsked) { void openPage("microphone"); return; }
     mic.setAttribute("aria-busy", "true");
-    // macOS may resolve without granting access after an earlier denial.
-    let hint = isWindows() ? "" : `Allow ${permissionApp} in System Settings → Privacy & Security → Microphone.`;
+    micHint = "";
     try { await invoke("request_microphone"); }
-    catch { if (isWindows()) hint = "Search Windows Settings for microphone privacy."; }
+    catch { if (isWindows()) micHint = "Search Windows Settings for microphone privacy."; }
     finally { mic.removeAttribute("aria-busy"); }
     if (step !== MICROPHONE) return;
-    micHint = hint;
+    if (!isWindows()) micAsked = "asked";
     await pollPermissions();
   });
   if (isWindows()) return;
@@ -2186,7 +2281,6 @@ async function boot(): Promise<void> {
   catch (e) { console.warn("keebye onboarding: settings unavailable, using defaults", e); }
   // Windows handles microphone access on use.
   if (isWindows()) {
-    $("perm-mic-ok").textContent = "On first use";
     $("perm-mic-btn").textContent = "Open settings";
     $("perm-mic-btn").setAttribute("aria-label", "Open settings for microphone access");
     $("perm-mic-btn").setAttribute("aria-describedby", "perm-mic-info perm-windows");
@@ -2198,6 +2292,7 @@ async function boot(): Promise<void> {
   document.querySelectorAll<HTMLElement>(".ob-step h1").forEach(splitWords);
   wireNav();
   wirePermissions();
+  wireMicrophone();
   await wireLanguages();
   wireShortcut();
   wireTry();

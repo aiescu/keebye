@@ -120,7 +120,7 @@ describe("step navigation", () => {
     await bootAt("microphone");
     expect($("#perm-cloud").hidden).toBe(true);
     expect($("#perm-mic-btn").getAttribute("aria-describedby")).toBe("perm-mic-info");
-    expect($("#perm-mic-info").textContent).toContain("before you press the key");
+    expect($("#perm-mic-info").textContent).toBe("Keebye listens while you dictate.");
     perms.microphone = true;
     vi.advanceTimersByTime(1600); await settle();
     await clickNext();
@@ -487,23 +487,41 @@ describe("permissions polling", () => {
     expect(next().textContent).toBe("Continue");
   });
 
-  it.each(["denied", "blocked"])("explains how to restore a %s microphone and clears the hint on grant", async outcome => {
+  it.each(["denied", "blocked"])("explains beside the button how to restore a %s microphone, and forgets it on grant", async outcome => {
     perms = { microphone: false, accessibility: true };
     backend.onboarding_step = STEP.microphone;
     overrides.request_microphone = () => { if (outcome === "denied") throw "Request denied"; };
+    overrides.open_system_page = () => undefined;
     await boot();
+    expect($("#perm-mic-btn").textContent).toBe("Allow microphone");
     $("#perm-mic-btn").focus();
     $("#perm-mic-btn").click(); await settle();
     expect(next().textContent).toBe("Skip for now");
-    expect($("#ob-note").textContent).toMatch(/System Settings.*Microphone/);
-    vi.advanceTimersByTime(1600); await settle();
-    expect($("#ob-note").textContent).toContain("Microphone");
+    // macOS shows its question once. Whoever refused it before sees nothing.
+    expect($("#perm-mic-info").textContent).toBe("Choose Allow in the window macOS shows. If there is none, turn on Keebye in System Settings.");
+    expect($("#ob-note").textContent).toBe("");
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect($("#perm-mic-info").textContent).toBe("macOS keeps the microphone closed. Turn on Keebye under Privacy & Security, Microphone. If macOS wants to reopen Keebye, let it. You come back to this page.");
+    expect($("#perm-mic-btn").textContent).toBe("Open System Settings");
+    $("#perm-mic-btn").click(); await settle();
     expect(calls.filter(command => command === "request_microphone")).toHaveLength(1);
+    expect(ipc.invoke).toHaveBeenCalledWith("open_system_page", { page: "microphone" });
     perms.microphone = true;
     window.dispatchEvent(new Event("focus")); await settle();
-    expect($("#ob-note").textContent).toBe("");
+    expect($("#perm-mic-info").textContent).not.toContain("System Settings");
     expect(next().textContent).toBe("Continue");
     expect(document.activeElement).toBe(next());
+  });
+
+  it("says how to open the microphone page by hand when it does not open", async () => {
+    perms = { microphone: false, accessibility: true };
+    backend.onboarding_step = STEP.microphone;
+    overrides.request_microphone = () => undefined;
+    overrides.open_system_page = () => { throw "Open System Settings, then Privacy & Security, then Microphone."; };
+    await boot();
+    $("#perm-mic-btn").click(); await settle();
+    $("#perm-mic-btn").click(); await settle();
+    expect($("#ob-note").textContent).toBe("Open System Settings, then Privacy & Security, then Microphone.");
   });
 
   it("discards old Enabled badges as soon as review begins and retries a failed check", async () => {
@@ -592,6 +610,97 @@ describe("permissions polling", () => {
     vi.advanceTimersByTime(1600); await settle();
     expect(polls()).toBeGreaterThan(after);
     expect(next().textContent).toBe("Skip for now");
+  });
+});
+
+describe("the microphone", () => {
+  type Reading = { name: string | null; level: number; state: string };
+  const hear = (reading: Reading) => events["microphone-check"]({ payload: reading });
+  const info = () => $("#perm-mic-info").textContent;
+  const checks = () => ipc.invoke.mock.calls.filter(([name]) => name === "microphone_check").map(([, args]) => args.on);
+  beforeEach(() => {
+    perms = { microphone: true, accessibility: true };
+    overrides.microphone_check = () => undefined;
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("shows the selected microphone and says when it hears a voice", async () => {
+    await bootAt("microphone");
+    expect(checks()).toEqual([true]);
+    hear({ name: "Studio Display Microphone", level: 0, state: "connecting" });
+    expect($("#mic-name").textContent).toBe("Studio Display Microphone");
+    expect(info()).toBe("Opening the microphone…");
+    hear({ name: "Studio Display Microphone", level: 0.001, state: "listening" });
+    expect(info()).toBe("Say something, for example good morning.");
+    hear({ name: "Studio Display Microphone", level: 0.05, state: "heard" });
+    expect(info()).toBe("Keebye hears you.");
+    expect($("#perm-mic-ok").textContent).toBe("Works");
+    expect($("#mic-sound").hidden).toBe(true);
+    await clickNext();
+    expect(checks()).toEqual([true, false]);
+  });
+
+  it.each([
+    ["quiet", "Your voice arrives very quietly. Come closer or raise the input level."],
+    ["silent", "No sound arrives. The microphone may be muted, or another one is selected."],
+    ["none", "No microphone is connected. Connect one or choose one in the sound settings."],
+  ])("names one way out for a microphone that is %s, without holding anyone back", async (state, text) => {
+    overrides.open_system_page = () => undefined;
+    await bootAt("microphone");
+    hear({ name: state === "none" ? null : "USB Audio", level: 0, state });
+    expect(info()).toBe(text);
+    expect($("#mic-name").textContent).toBe(state === "none" ? "Microphone" : "USB Audio");
+    expect($("#perm-mic-ok").hidden).toBe(true);
+    expect($("#mic-sound").hidden).toBe(false);
+    $("#mic-sound").click(); await settle();
+    expect(ipc.invoke).toHaveBeenCalledWith("open_system_page", { page: "sound" });
+    expect(next().disabled).toBe(false);
+    expect(next().textContent).toBe("Continue");
+  });
+
+  it("listens again when the user comes back from the sound settings", async () => {
+    await bootAt("microphone");
+    window.dispatchEvent(new Event("blur"));
+    // The app ends the check with the focus. A late reading changes nothing.
+    hear({ name: "USB Audio", level: 0.1, state: "heard" });
+    expect(info()).not.toBe("Keebye hears you.");
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect(checks()).toEqual([true, true]);
+  });
+
+  it("does not open a microphone before it is allowed, or on another step", async () => {
+    perms.microphone = false;
+    await bootAt("microphone");
+    expect(checks()).toEqual([]);
+    perms.microphone = true;
+    vi.advanceTimersByTime(1600); await settle();
+    expect(checks()).toEqual([true]);
+    await clickNext();
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect(checks()).toEqual([true, false]);
+  });
+
+  it("draws the voice in the line above, and keeps it still for reduced motion", async () => {
+    for (const reduce of [false, true]) {
+      vi.resetModules();
+      document.documentElement.innerHTML = html;
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("no-preference") ? !reduce : reduce, addEventListener() {}, removeEventListener() {} }));
+      await bootAt("microphone");
+      const last = () => [...document.querySelectorAll("#ob-sky .ob-sound path")].at(-1)!.getAttribute("d");
+      const drawn = last();
+      hear({ name: "USB Audio", level: 0.2, state: "heard" });
+      expect(last() === drawn).toBe(reduce);
+      await clickNext();
+      expect(last()).toBe(drawn);
+    }
+  });
+
+  it("explains the half second before the key and when the microphone closes", async () => {
+    await bootAt("microphone");
+    expect($("#mic-note").textContent).toContain("half a second before you press the key");
+    expect($("#mic-note").textContent).toContain("orange dot");
+    expect($("#mic-note").textContent).toContain("five minutes");
   });
 });
 
@@ -1373,7 +1482,7 @@ describe("platform shortcuts and setup", () => {
     expect(action.textContent).toBe("Open settings");
     expect(action.getAttribute("aria-label")).toMatch(/open settings.*microphone/i);
     expect(action.getAttribute("aria-describedby")).toBe("perm-mic-info perm-windows");
-    expect($("#perm-mic-info").textContent).toContain("half a second");
+    expect($("#mic-note").textContent).toContain("half a second");
     expect($("#perm-windows").hidden).toBe(false);
     expect($("#perm-windows").textContent).toMatch(/desktop apps/i);
     action.focus(); action.click(); await settle();
