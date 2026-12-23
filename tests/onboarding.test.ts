@@ -89,7 +89,7 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 /** Where a step is saved. The numbers outlive a version, so they stay fixed. */
-const STEP = { languages: 0, permissions: 1, use: 2, shortcut: 3, setup: 4, download: 5, try: 6, done: 7 };
+const STEP = { languages: 0, permissions: 1, shortcut: 3, setup: 4, download: 5, try: 6, done: 7 };
 async function bootAt(step: keyof typeof STEP) {
   backend.onboarding_step = STEP[step];
   await boot();
@@ -102,10 +102,10 @@ async function grantAndContinue() {
 }
 
 describe("step navigation", () => {
-  it("starts on the languages with eight progress dots and no Back", async () => {
+  it("starts on the languages with seven progress dots and no Back", async () => {
     await boot();
     expect(visibleStep()).toBe("languages");
-    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(8);
+    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(7);
     expect($("#ob-dots li:nth-child(1)").getAttribute("aria-current")).toBe("step");
     expect($("#ob-back").hidden).toBe(true);
     // No permission is needed to answer the first question.
@@ -175,10 +175,10 @@ describe("step navigation", () => {
   it("explains the current step, keeps illustrative words decorative and resets the scrolling stage", async () => {
     await boot();
     expect($("#ob-sky").getAttribute("aria-hidden")).toBe("true");
-    expect($("#ob-progress").textContent).toMatch(/Languages.*1 of 8/);
+    expect($("#ob-progress").textContent).toMatch(/Languages.*1 of 7/);
     $("#ob-stage").scrollTop = 265;
     await clickNext();
-    expect($("#ob-progress").textContent).toMatch(/Permissions.*2 of 8/);
+    expect($("#ob-progress").textContent).toMatch(/Permissions.*2 of 7/);
     expect($("#ob-stage").scrollTop).toBe(0);
     expect(document.activeElement).toBe($("#t-permissions"));
     $("#ob-stage").scrollTop = 89;
@@ -211,13 +211,11 @@ describe("step navigation", () => {
     expect(stage.classList.contains("is-scrolled")).toBe(false);
   });
 
-  it("personalizes only the decorative example from saved choices, keeping free text private", async () => {
+  it("shows the example in the user's language once a key is chosen, keeping free text private", async () => {
     perms = { microphone: true, accessibility: true };
-    backend.onboarding_step = 2;
-    backend.languages = ["ro"];
-    await boot();
-    $('#use-list input[value="agents"]').click();
-    $<HTMLInputElement>("#use-other").value = "private project 204";
+    Object.assign(backend, { languages: ["ro"], use_cases: ["agents", "other:private project 204"] });
+    await bootAt("permissions");
+    expect($("#ob-sky").textContent).not.toContain("testele");
     await clickNext();
     expect($("#ob-said-text").textContent).toBe("rulează testele");
     expect($("#ob-typed-text").textContent).toBe("Rulează testele.");
@@ -280,13 +278,25 @@ describe("resume", () => {
     backend.onboarding_step = 3; perms = { microphone: true, accessibility: true };
     await boot();
     expect(visibleStep()).toBe("shortcut");
-    expect($("#ob-dots li:nth-child(4)").getAttribute("aria-current")).toBe("step");
+    expect($("#ob-dots li:nth-child(3)").getAttribute("aria-current")).toBe("step");
   });
 
   it("falls back to the step kept locally when settings do not carry it", async () => {
-    localStorage.setItem("keebye.onboarding_step", "2"); perms = { microphone: true, accessibility: true };
+    localStorage.setItem("keebye.onboarding_step", "3"); perms = { microphone: true, accessibility: true };
     await boot();
-    expect(visibleStep()).toBe("use");
+    expect(visibleStep()).toBe("shortcut");
+  });
+
+  it("goes on with the next step when the saved one is no longer asked", async () => {
+    // Step 2 asked what Keebye would be used for.
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 2; backend.use_cases = ["write"];
+    await boot();
+    expect(visibleStep()).toBe("shortcut");
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("permissions");
+    await clickNext();
+    expect(visibleStep()).toBe("shortcut");
+    expect(backend.use_cases).toEqual(["write"]);
   });
 
   it("returns to permissions when a resumed step finds them missing", async () => {
@@ -508,7 +518,7 @@ describe("permissions polling", () => {
   });
 
   it("checks again when the user comes back to a permission that is missing", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = STEP.use;
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = STEP.shortcut;
     await boot();
     perms = { microphone: true, accessibility: false };
     const before = polls();
@@ -529,7 +539,7 @@ describe("permissions polling", () => {
   });
 });
 
-describe("languages and use cases", () => {
+describe("languages", () => {
   async function profile(step: number) {
     perms = { microphone: true, accessibility: true };
     backend.onboarding_step = step;
@@ -692,29 +702,6 @@ describe("languages and use cases", () => {
     expect(visibleStep()).toBe("permissions");
   });
 
-  it("retains a custom use and unshown preferences saved elsewhere when choosing a new use", async () => {
-    backend.use_cases = ["write", "other:Résumé"];
-    await profile(STEP.use);
-    expect($<HTMLInputElement>("#use-other").value).toBe("Résumé");
-    $('#use-list input[value="agents"]').click();
-    backend.use_cases.push("legacy-custom");
-    backend.history_enabled = false;
-    await clickNext();
-    expect(backend.use_cases).toEqual(["write", "agents", "other:Résumé", "legacy-custom"]);
-    expect(backend.history_enabled).toBe(false);
-    expect(backend.factory_target).toBe(false);
-    expect(backend.onboarding_step).toBe(3);
-  });
-
-  it("shows a dictionary count on resume without replaying personal spellings", async () => {
-    backend.dictionary = [["dana", "Dana Smith"]];
-    await profile(STEP.use);
-    expect($("#spell-count").textContent).toBe("1 saved");
-    expect($<HTMLDetailsElement>("#spell").open).toBe(false);
-    expect(document.body.textContent).not.toContain("Dana Smith");
-    expect(calls).not.toContain("preview_correction");
-  });
-
   it("does not overwrite a newer language setting if the user left it untouched", async () => {
     backend.languages = ["ro"];
     await profile(STEP.languages);
@@ -724,17 +711,17 @@ describe("languages and use cases", () => {
     expect(visibleStep()).toBe("permissions");
   });
 
-  it("offers an explicit way to skip a failed optional profile edit", async () => {
-    await profile(STEP.use);
+  it("offers an explicit way to go on when the languages cannot be saved", async () => {
+    await profile(STEP.languages);
     overrides.set_settings = () => { throw "Cannot save"; };
-    $('#use-list input[value="terminal"]').click();
+    $('#lang-list input[value="ro"]').click();
     await clickNext();
-    expect(visibleStep()).toBe("use");
+    expect(visibleStep()).toBe("languages");
     expect($("#ob-discard").hidden).toBe(false);
     $("#ob-discard").click(); await settle();
-    expect(visibleStep()).toBe("shortcut");
+    expect(visibleStep()).toBe("permissions");
     expect($("#ob-discard").hidden).toBe(true);
-    expect(backend.use_cases).toBeUndefined();
+    expect(backend.languages).toBeUndefined();
   });
 
   it("lists English and Romanian first, filters by search and saves ISO codes", async () => {
@@ -768,164 +755,6 @@ describe("languages and use cases", () => {
     await boot();
     $<HTMLInputElement>('#lang-list input[value="en"]').click(); await settle();
     expect(next().disabled).toBe(true);
-  });
-
-  it("saves the chosen use cases with free text and keeps unavailable cards hidden and disabled", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 2;
-    await boot();
-    for (const id of ["meetings", "transcribe"]) {
-      const field = $<HTMLInputElement>(`#use-list input[value="${id}"]`);
-      expect(field.disabled).toBe(true);
-      expect(field.closest("li")?.hidden).toBe(true);
-    }
-    expect($<HTMLInputElement>('#use-list input[value="write"]').closest("li")?.hidden).toBe(false);
-    $<HTMLInputElement>('#use-list input[value="write"]').click();
-    $<HTMLInputElement>('#use-list input[value="terminal"]').click();
-    $<HTMLInputElement>("#use-other").value = "Emails to my team";
-    await clickNext();
-    expect(writes.find(write => write.use_cases)?.use_cases).toEqual(["write", "terminal", "other:Emails to my team"]);
-    expect(visibleStep()).toBe("shortcut");
-  });
-});
-
-describe("optional onboarding spelling", () => {
-  const save = () => $<HTMLButtonElement>("#spell-save");
-  const input = (part: "heard" | "written" | "example", value: string) => {
-    const field = $<HTMLInputElement>("#spell-" + part);
-    field.value = value;
-    field.dispatchEvent(new Event("input"));
-  };
-  const preview = async () => { vi.advanceTimersByTime(150); await settle(); };
-  beforeEach(async () => {
-    backend.onboarding_step = 2;
-    perms = { microphone: true, accessibility: true };
-    overrides.preview_correction = () => ["", ""];
-    await boot();
-    $<HTMLDetailsElement>("#spell").open = true;
-  });
-
-  it("requires a preview and an explicit save, leaving the clipboard and model alone", async () => {
-    input("heard", " key by ");
-    input("written", "Keebye");
-    expect(save().disabled).toBe(true);
-    expect(calls).not.toContain("preview_correction");
-    await preview();
-    expect(ipc.invoke).toHaveBeenCalledWith("preview_correction", { text: "key by", heard: "key by", written: "Keebye" });
-    expect(save().disabled).toBe(false);
-    expect($("#spell-preview").textContent).toMatch(/key by.*Keebye/);
-    $("#spell-written").dispatchEvent(new KeyboardEvent("keydown", { code: "Enter" }));
-    await clickNext();
-    expect(visibleStep()).toBe("shortcut");
-    expect(backend.dictionary).toEqual([]);
-    expect(calls).not.toContain("copy_to_clipboard");
-    expect(calls).not.toContain("start_effective_model_download");
-  });
-
-  it("highlights each native match as literal text and saves just the spelling pair", async () => {
-    expect($("#spell-count").textContent).toBe("Optional");
-    expect($("#spell-example-row").hidden).toBe(true);
-    input("heard", "key by"); input("written", "<Keebye>");
-    expect($("#spell-example-row").hidden).toBe(false);
-    expect($("#spell-count").textContent).toBe("Unsaved");
-    const text = "În <b>text</b> key by, apoi KEY BY.";
-    input("example", text);
-    overrides.preview_correction = () => ["În <b>text</b> ", ", apoi ", "."];
-    await preview();
-    expect(calls.filter(c => c === "preview_correction")).toHaveLength(1);
-    expect(ipc.invoke).toHaveBeenCalledWith("preview_correction", { text, heard: "key by", written: "<Keebye>" });
-    expect($("#spell-preview bdi").textContent).toBe("În <b>text</b> <Keebye>, apoi <Keebye>.");
-    expect($("#spell-preview").querySelectorAll("mark")).toHaveLength(2);
-    expect($("#spell-preview").querySelector("b, keebye")).toBeNull();
-    save().click(); await settle();
-    expect($("#spell-count").textContent).toBe("1 saved");
-    expect(backend.dictionary).toEqual([["key by", "<Keebye>"]]);
-    expect($<HTMLInputElement>("#spell-example").value).toBe("");
-    expect(JSON.stringify(writes)).not.toContain("apoi");
-    expect($("#ob-sky").textContent).not.toContain("apoi");
-  });
-
-  it("waits for composition, explains unmatched sentences, and resumes with the pair intact", async () => {
-    input("heard", "key by");
-    const written = $<HTMLInputElement>("#spell-written");
-    written.value = "Keebye";
-    written.dispatchEvent(new InputEvent("input", { isComposing: true }));
-    await preview();
-    expect(calls).not.toContain("preview_correction");
-    written.dispatchEvent(new Event("compositionend")); await preview();
-    expect(save().disabled).toBe(false);
-    overrides.preview_correction = () => { throw "Choose a whole word or phrase and a different spelling."; };
-    input("example", "A different name."); await preview();
-    expect(save().disabled).toBe(true);
-    expect($("#spell-preview").textContent).toContain("clear the example");
-    await clickNext(); $("#ob-back").click(); await settle();
-    expect(written.value).toBe("Keebye");
-    expect($<HTMLInputElement>("#spell-example").value).toBe("A different name.");
-    expect(backend.dictionary).toEqual([]);
-    overrides.preview_correction = () => ["", ""];
-    input("example", ""); await preview();
-    expect(save().disabled).toBe(false);
-    $("#spell-clear").click();
-    expect($("#spell-example-row").hidden).toBe(true);
-    expect($("#spell-count").textContent).toBe("Optional");
-  });
-
-  it("discards late results and keeps the new validation error visible", async () => {
-    let finish!: (value: string[]) => void;
-    overrides.preview_correction = () => new Promise(resolve => { finish = resolve; });
-    input("heard", "key by"); input("written", "Keebye"); await preview();
-    input("heard", "?");
-    overrides.preview_correction = () => { throw "Use a word or phrase without enclosing punctuation."; };
-    await preview();
-    finish(["", ""]); await settle();
-    expect(save().disabled).toBe(true);
-    expect($("#spell-preview").textContent).toMatch(/without enclosing punctuation/);
-    expect(writes).toHaveLength(0);
-    $("#spell-clear").click();
-    expect($<HTMLInputElement>("#spell-heard").value).toBe("");
-    expect($<HTMLInputElement>("#spell-written").value).toBe("");
-    expect($("#spell-preview").textContent).not.toMatch(/punctuation/);
-  });
-
-  it("saves against fresh settings, treats the preview as text and resets only on success", async () => {
-    input("heard", " key by ");
-    input("written", "<Keebye>");
-    await preview();
-    expect($("#spell-preview").querySelector("keebye")).toBeNull();
-    backend.dictionary.push(["github", "GitHub"]);
-    backend.history_enabled = false;
-    save().click(); save().click(); await settle();
-    expect(writes).toHaveLength(1);
-    expect(backend.dictionary).toEqual([["github", "GitHub"], ["key by", "<Keebye>"]]);
-    expect(backend.history_enabled).toBe(false);
-    expect($<HTMLInputElement>("#spell-heard").value).toBe("");
-    expect(save().disabled).toBe(true);
-    expect($("#spell-preview").textContent).toContain("Saved to Dictionary");
-    expect(next().disabled).toBe(false);
-  });
-
-  it("keeps a rejected duplicate editable and blocks navigation only while saving", async () => {
-    input("heard", "key by"); input("written", "Keebye"); await preview();
-    let fail!: (e: string) => void;
-    overrides.set_settings = () => new Promise((_res, reject) => { fail = reject; });
-    save().click(); await settle();
-    expect(next().disabled).toBe(true);
-    expect($<HTMLButtonElement>("#ob-back").disabled).toBe(true);
-    fail("This phrase already has a replacement. Edit it in Dictionary."); await settle();
-    expect($("#spell-preview").textContent).toMatch(/already has a replacement/);
-    expect($<HTMLInputElement>("#spell-written").value).toBe("Keebye");
-    expect(next().disabled).toBe(false);
-    expect(save().disabled).toBe(false);
-    expect(backend.dictionary).toEqual([]);
-  });
-
-  it("rechecks an autofilled value before allowing a save", async () => {
-    input("heard", "key by"); input("written", "Keebye"); await preview();
-    $<HTMLInputElement>("#spell-written").value = "Changed";
-    save().click(); await settle();
-    expect(writes).toHaveLength(0);
-    expect(save().disabled).toBe(true);
-    await preview();
-    expect($("#spell-preview").textContent).toContain("Changed");
   });
 });
 
@@ -3479,10 +3308,10 @@ describe("saving", () => {
 
   it("optional saves fail quietly and never block the next step", async () => {
     overrides.set_settings = () => { throw new Error("unknown field"); };
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
-    await boot();
+    perms = { microphone: true, accessibility: true };
+    await bootAt("permissions");
     await clickNext();
-    expect(visibleStep()).toBe("use");
+    expect(visibleStep()).toBe("shortcut");
     expect($("#ob-note").textContent).toBe("");
   });
 });

@@ -1,6 +1,6 @@
 // First-run onboarding: one focused step per screen.
 //
-//   languages → permissions → use cases → shortcut
+//   languages → permissions → shortcut
 //   → setup (machine + recommended models) → downloads → first dictation → done
 //
 // First run requires both permissions. Returning users can get back to
@@ -12,7 +12,6 @@
 // restart the app; on load the wizard resumes where the user left off.
 
 import { wireHover } from "./hover";
-import { appIcon, terminalIcon, glyph } from "./app-icons";
 import { altGrHint, conflictingKeys, draftGesture, isDestination, quickPair, reservedForAltGr } from "./factory-route";
 import { write } from "./activation";
 import { afterPress } from "./press";
@@ -22,23 +21,28 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chordFromEvent, factoryKeys, factoryShortcut, formatHotkey, isWindows } from "./custom-hotkey";
 import { hotkeyActive, hotkeyId, type HotkeyStatus } from "./hotkey-status";
 import {
-  LANGUAGES, MODIFIER_CODES, OTHER_PREFIX, PRESETS, USE_CASES,
+  LANGUAGES, MODIFIER_CODES, PRESETS,
   keycapsFor, matchesLanguage, practiceExample, practiceExamples, selectedLanguages, speechLanguage,
   type Keycap, type PracticeExample, type PresetHotkey,
 } from "./onboarding-data";
 import { isCanary } from "./canary";
 import { canTranslate, sameSpeechSelection, selectSpeechEngine } from "./speech-language";
-import { wireSpelling } from "./onboarding-spelling";
 import { prefersMotion, splitWords, wireThemeChange } from "./motion";
 import { createRateMeter, formatBytes, formatBytesPair, formatEta, formatSpeed, type RateMeter } from "./onboarding-progress";
 import type { CustomHotkey, Settings } from "./settings-types";
 import { checkPermissions } from "./permissions";
 import { uiError } from "./ui-error";
 
-const STEPS = ["languages", "permissions", "use", "shortcut", "setup", "download", "try", "done"] as const;
-type StepId = (typeof STEPS)[number];
+// A saved step number outlives a version: a step that is no longer asked
+// leaves its place empty, so that the ones after it keep theirs.
+const STEPS = ["languages", "permissions", "", "shortcut", "setup", "download", "try", "done"] as const;
+type StepId = Exclude<(typeof STEPS)[number], "">;
+/** The numbers of the steps a new user goes through, in order. */
+const PATH = STEPS.flatMap((id, i) => id ? [i] : []);
+const after = (index: number) => PATH.find(i => i > index) ?? PATH[PATH.length - 1];
+const before = (index: number) => PATH.filter(i => i < index).pop() ?? PATH[0];
 const STEP_NAMES: Record<StepId, string> = {
-  languages: "Languages", permissions: "Permissions", use: "Personalize", shortcut: "Shortcut",
+  languages: "Languages", permissions: "Permissions", shortcut: "Shortcut",
   setup: "Speech", download: "Downloads", try: "Practice", done: "Finish",
 };
 const PERMISSIONS = STEPS.indexOf("permissions");
@@ -102,6 +106,7 @@ function savedStep(settings: Settings | undefined): number {
   }
   return Number.isInteger(value) ? Math.min(Math.max(value, 0), STEPS.length - 1) : 0;
 }
+const idOf = (index: number) => STEPS[index] as StepId;
 
 // --- Navigation -------------------------------------------------------------
 
@@ -116,11 +121,12 @@ interface StepSpec {
 const specs: Partial<Record<StepId, StepSpec>> = {};
 
 function renderNav(): void {
-  const spec = specs[STEPS[step]] ?? {};
+  const spec = specs[idOf(step)] ?? {};
   write(nextBtn, spec.label?.() ?? "Continue");
   nextBtn.disabled = spec.ready ? !spec.ready() : false;
   backBtn.hidden = step === 0;
-  document.querySelectorAll<HTMLElement>("#ob-dots li").forEach((dot, i) => {
+  document.querySelectorAll<HTMLElement>("#ob-dots li").forEach((dot, place) => {
+    const i = PATH[place];
     dot.dataset.state = i < step ? "done" : i === step ? "current" : "upcoming";
     if (i === step) dot.setAttribute("aria-current", "step");
     else dot.removeAttribute("aria-current");
@@ -150,16 +156,16 @@ function showScrollHint(): void {
 }
 
 function show(index: number): void {
-  const to = Math.min(Math.max(index, 0), STEPS.length - 1);
+  const to = STEPS[index] ? index : after(index);
   // Which way the step slides in: CSS reads it from the stage.
   $("ob-stage").dataset.dir = to < step ? "back" : "forward";
-  if (to !== step) specs[STEPS[step]]?.leave?.();
+  if (to !== step) specs[idOf(step)]?.leave?.();
   step = to;
-  const id = STEPS[step];
-  $("ob-progress").textContent = repairOnly ? "Restore access" : `${STEP_NAMES[id]} · ${step + 1} of ${STEPS.length}`;
+  const id = idOf(step);
+  $("ob-progress").textContent = repairOnly ? "Restore access" : `${STEP_NAMES[id]} · ${PATH.indexOf(step) + 1} of ${PATH.length}`;
   $("ob-dots").hidden = repairOnly;
   $("ob-stage").scrollTop = 0;
-  showRibbon(step > STEPS.indexOf("use") ? practiceExample(current) : undefined);
+  showRibbon(step >= STEPS.indexOf("shortcut") ? practiceExample(current) : undefined);
   document.querySelectorAll<HTMLElement>(".ob-step").forEach(section => { section.hidden = section.dataset.step !== id; });
   note("");
   $("ob-discard").hidden = true;
@@ -210,7 +216,7 @@ function wireNav(): void {
   stage.addEventListener("focusin", event => {
     const target = event.target as HTMLElement;
     if (target.matches(":active:not(:focus-visible)")) return;
-    const option = target.closest<HTMLElement>(".ob-picked button, .ob-lang, .ob-use, .ob-spelling label, .ob-spell-actions button, #try-field");
+    const option = target.closest<HTMLElement>(".ob-picked button, .ob-lang, #try-field");
     // Native focus scrolling can stop inside the top fade. Respect the
     // stage's scroll padding, without moving the step's opening heading.
     if (option || (stage.scrollTop > 0 && target.tabIndex >= 0)) {
@@ -227,17 +233,17 @@ function wireNav(): void {
     const top = end ? -stage.scrollTop : Math.max(stage.clientHeight - 36, 1);
     stage.scrollBy({ top, behavior: prefersMotion() ? "smooth" : "auto" });
   });
-  $("ob-dots").innerHTML = STEPS.map((id, i) => `<li aria-label="Step ${i + 1} of ${STEPS.length}" data-hover="Step ${i + 1} of ${STEPS.length}: ${STEP_NAMES[id]}"></li>`).join("");
+  $("ob-dots").innerHTML = PATH.map((index, i) => `<li aria-label="Step ${i + 1} of ${PATH.length}" data-hover="Step ${i + 1} of ${PATH.length}: ${STEP_NAMES[idOf(index)]}"></li>`).join("");
   nextBtn.addEventListener("click", () => {
-    const spec = specs[STEPS[step]] ?? {};
+    const spec = specs[idOf(step)] ?? {};
     if (spec.ready && !spec.ready()) return;
     if (spec.next) void spec.next();
-    else go(step + 1);
+    else go(after(step));
   });
   $("ob-discard").addEventListener("click", () => {
-    if (!$("ob-discard").hidden && !profileBusy) go(step + 1);
+    if (!$("ob-discard").hidden && !profileBusy) go(after(step));
   });
-  backBtn.addEventListener("click", () => { if (step > 0) go(step - 1); });
+  backBtn.addEventListener("click", () => { if (step > 0) go(before(step)); });
 }
 
 // --- 2. Permissions ---------------------------------------------------------
@@ -264,7 +270,7 @@ function reviewPermissions(): void {
 }
 
 function returnLabel(target?: number): string {
-  if (target === undefined || target === PERMISSIONS + 1) return "Continue";
+  if (target === undefined || target === after(PERMISSIONS)) return "Continue";
   if (STEPS[target] === "try") return "Return to practice";
   return STEPS[target] === "done" ? "Finish setup" : "Resume setup";
 }
@@ -352,7 +358,7 @@ function wirePermissions(): void {
         }
         return;
       }
-      const target = permissionReturn ?? PERMISSIONS + 1;
+      const target = permissionReturn ?? after(PERMISSIONS);
       permissionReturn = undefined;
       go(target);
     },
@@ -405,19 +411,19 @@ function stopPermissionPolling(): void {
   permissionTimer = undefined;
 }
 
-// Commit a deliberate profile edit and the resume step together. An untouched
-// form only moves the wizard forward, so it cannot overwrite another window.
+// Commit a deliberate edit and the resume step together. An untouched list
+// only moves the wizard forward, so it cannot overwrite another window.
 let profileBusy = false;
 function lockProfile(busy: boolean): void {
   profileBusy = backBtn.disabled = busy;
-  $<HTMLFieldSetElement>(STEPS[step] + "-controls").disabled = busy;
+  $<HTMLFieldSetElement>("languages-controls").disabled = busy;
   renderNav();
 }
 
-function profileStep(field: "languages" | "use_cases", selected: () => string[], editable: (entry: string) => boolean): StepSpec {
+function languageStep(selected: () => string[]): StepSpec {
   let saved = JSON.stringify(selected());
   return {
-    ready: () => !profileBusy && (field !== "languages" || selected().length > 0),
+    ready: () => !profileBusy && selected().length > 0,
     next: async () => {
       const chosen = selected();
       const signature = JSON.stringify(chosen);
@@ -425,15 +431,15 @@ function profileStep(field: "languages" | "use_cases", selected: () => string[],
       // The native default is an empty language list. Accepting the visibly
       // selected English default should persist it, unless another window
       // already supplied a language. Older clients may lack the field.
-      if (!edited && (field !== "languages" || current?.languages?.length)) {
-        go(step + 1);
+      if (!edited && current?.languages?.length) {
+        go(after(step));
         return;
       }
-      const target = step + 1;
+      const target = after(step);
       $("ob-discard").hidden = true;
       lockProfile(true);
       const ok = await saveChange(s => {
-        if (edited || !s[field]?.length) s[field] = [...chosen, ...(s[field] ?? []).filter(entry => !editable(entry))];
+        if (edited || !s.languages?.length) s.languages = [...chosen, ...(s.languages ?? []).filter(entry => !speechLanguage(entry))];
         s.onboarding_step = target;
       }, { quiet: !edited });
       lockProfile(false);
@@ -553,46 +559,10 @@ function wireLanguages(): void {
     search.value = "";
     filter();
   });
-  specs.languages = profileStep("languages", () => [...languages].map(lang => lang.code),
-    entry => Boolean(speechLanguage(entry)));
+  specs.languages = languageStep(() => [...languages].map(lang => lang.code));
 }
 
-// --- 3. Use cases -----------------------------------------------------------
-
-function wireUseCases(): void {
-  const saved = current?.use_cases ?? [];
-  $("use-list").innerHTML = USE_CASES.map(use => `
-    <li${use.soon ? " hidden" : ""}><label class="ob-use">
-      <input type="checkbox" value="${use.id}" ${use.soon ? "disabled" : saved.includes(use.id) ? "checked" : ""} />
-      <span class="ob-use-art" aria-hidden="true"></span>
-      <span class="ob-use-title">${use.title}</span>
-      <span class="ob-use-body">${use.body}</span>
-    </label></li>`).join("");
-  for (const art of $("use-list").querySelectorAll(".ob-use-art")) {
-    const value = art.closest("label")?.querySelector("input")?.value;
-    if (value === "agents") art.append(appIcon("chatgpt"), appIcon("claude"));
-    if (value === "terminal") art.append(terminalIcon());
-    if (value === "write") art.append(isWindows() ? glyph("chat") : appIcon("messages"));
-  }
-  const other = saved.find(entry => entry.startsWith(OTHER_PREFIX));
-  if (other) $<HTMLInputElement>("use-other").value = other.slice(OTHER_PREFIX.length);
-  wireSpelling($("spell"), () => current?.dictionary?.length ?? 0, async pair => {
-    lockProfile(true);
-    let error: string | undefined;
-    try {
-      await saveChange(s => { s.dictionary.push(pair); }, { onError: message => { error = message; } });
-    } finally { lockProfile(false); }
-    return error;
-  });
-  specs.use = profileStep("use_cases", () => {
-    const chosen = [...document.querySelectorAll<HTMLInputElement>("#use-list input:checked")].map(input => input.value);
-    const text = $<HTMLInputElement>("use-other").value.trim();
-    if (text) chosen.push(OTHER_PREFIX + text);
-    return chosen;
-  }, entry => entry.startsWith(OTHER_PREFIX) || USE_CASES.some(use => !use.soon && use.id === entry));
-}
-
-// --- 4. Shortcut ------------------------------------------------------------
+// --- 3. Shortcut ------------------------------------------------------------
 
 interface ShortcutCapture {
   lease?: number;
@@ -1035,7 +1005,7 @@ function wireTry(): void {
   };
 }
 
-// --- 5. Setup ---------------------------------------------------------------
+// --- 4. Setup ---------------------------------------------------------------
 
 interface SystemProfile {
   chip: string;
@@ -1375,12 +1345,12 @@ function wireSetup(): void {
           ? [{ id: "cleanup" as const, model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: (need.cleanup ? "waiting" : "ready") as DownloadState }]
           : []),
       ], setup.account, current);
-      go(step + 1);
+      go(after(step));
     },
   };
 }
 
-// --- 6. Downloads -----------------------------------------------------------
+// --- 5. Downloads -----------------------------------------------------------
 
 // Only an explicit user action can move a missing model into the queue.
 type DownloadState = "missing" | "waiting" | "downloading" | "ready" | "error";
@@ -1953,7 +1923,7 @@ async function listenDownloads(): Promise<void> {
   } catch (e) { console.warn("keebye onboarding: download events unavailable", e); }
 }
 
-// --- 8. Done ----------------------------------------------------------------
+// --- 7. Done ----------------------------------------------------------------
 
 let finishing = false;
 
@@ -2013,7 +1983,6 @@ async function boot(): Promise<void> {
   wireNav();
   wirePermissions();
   wireLanguages();
-  wireUseCases();
   wireShortcut();
   wireTry();
   wireSetup();

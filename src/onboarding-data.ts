@@ -1,5 +1,5 @@
-// Static content for onboarding: the languages Keebye's engines speak, the use
-// cases, and how each push-to-talk key is drawn as a keycap.
+// Static content for onboarding: the languages Keebye's engines speak, what
+// to say in practice, and how each push-to-talk key is drawn as a keycap.
 
 import { isCanary } from "./canary";
 import { formatCustomHotkey, formatHotkey, isWindows } from "./custom-hotkey";
@@ -61,18 +61,6 @@ export function matchesLanguage(language: Language, query: string): boolean {
   const q = fold(query.trim());
   return !q || [language.name, language.native, language.code].some(field => fold(field).includes(q));
 }
-
-export interface UseCase { id: string; title: string; body: string; soon?: boolean }
-
-export const USE_CASES: UseCase[] = [
-  { id: "write", title: "Messages", body: "Write a quick reply or capture a thought." },
-  { id: "terminal", title: "Terminal", body: "Speak a prompt and review it before pressing Enter." },
-  { id: "agents", title: "Assistant tasks", body: "Use Factory to draft a task for ChatGPT or Claude." },
-  { id: "meetings", title: "Meeting notes", body: "Notes and a summary of your calls.", soon: true },
-  { id: "transcribe", title: "Transcribe files", body: "Turn recordings into text.", soon: true },
-];
-
-export const OTHER_PREFIX = "other:";
 
 // Keep examples local. A profile containing a private free-text answer never
 // needs to be interpolated into a prompt, or sent to a service to create one.

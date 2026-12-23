@@ -159,52 +159,6 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-lang-native { color: var(--muted); font-size: var(--fs-sm); margin-left: auto; overflow-wrap: anywhere; }
 .ob-empty { position: absolute; inset: 62px 0 auto; color: var(--muted); font-size: var(--fs-base); margin: 18px 12px; text-align: center; }
 
-/* Show only the available setup options. */
-.ob-uses { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; text-align: left; }
-.ob-use { position: relative; display: grid; align-content: start; gap: 6px; height: 100%; min-height: 108px; padding: 16px 16px 18px; border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--card); cursor: pointer; transition: border-color .15s, background-color .15s; }
-.ob-use:hover { border-color: var(--line); }
-.ob-use-art { display: flex; align-items: center; gap: 1px; height: 25px; margin: 0 0 4px -2px; color: var(--accent); }
-.ob-use-art .app-icon { width: 30px; height: 30px; }
-.ob-use-art .glyph { width: 25px; height: 25px; }
-@media (prefers-reduced-motion: no-preference) {
-  .ob-use:has(:checked) .ob-use-art { animation: ob-pop .38s var(--ease-spring) backwards; }
-  .ob-use { animation: ob-word-in var(--t-2) var(--ease-out) backwards; }
-}
-.ob-use input { position: absolute; top: 16px; right: 16px; width: 16px; height: 16px; }
-.ob-use:has(:checked) { border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
-.ob-use:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
-.ob-use input:focus-visible { outline: none; }
-.ob-use-title { font-weight: 650; font-size: 15px; }
-.ob-use-body { color: var(--muted); font-size: 13px; line-height: 1.5; }
-.ob-other { display: flex; align-items: center; gap: 14px; margin-top: 14px; text-align: left; }
-.ob-other span { color: var(--muted); font-size: var(--fs-base); white-space: nowrap; }
-.ob-other input { flex: 1; min-width: 0; min-height: 38px !important; border-radius: var(--radius) !important; font-size: 14px; }
-
-.ob-spelling { margin-top: 14px; padding: 0 15px; border: 1px solid var(--edge); border-radius: var(--radius); background: var(--card); text-align: left; }
-.ob-spelling summary { display: flex; align-items: center; padding: 12px 0; }
-.ob-spelling summary span { color: var(--faint); font-weight: 475; font-size: 13px; margin-left: auto; }
-.ob-spelling summary::after { color: var(--muted); }
-.ob-spelling .ob-fine { margin: -3px 0 10px; max-width: none; }
-.ob-spell-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 12px; }
-.ob-spelling label { font-size: 13px; font-weight: 550; min-width: 0; }
-.ob-spelling input { display: block; width: 100%; margin-top: 4px; font-size: 14px; font-weight: 400; }
-.ob-spell-example { display: block; margin-top: 10px; }
-.ob-spell-example span { margin-left: 4px; color: var(--muted); font-weight: 450; font-size: 12px; }
-.ob-spell-fields > span { color: var(--muted); line-height: 40px; font-size: 20px; }
-.ob-spell-actions { display: flex; gap: 14px; align-items: center; margin: 12px 0; font-size: 13px; }
-#spell-preview { color: var(--muted); margin: 0 auto 0 0; min-width: 0; max-height: 7em; overflow-y: auto; }
-#spell-preview bdi { color: var(--ink); }
-#spell-preview mark { color: var(--accent); font-weight: 625; border-radius: 4px; background: var(--accent-soft); }
-.ob-spell-actions:has(bdi) { flex-wrap: wrap; }
-.ob-spell-actions:has(bdi) #spell-clear { margin-left: auto; }
-@media (prefers-reduced-motion: no-preference) {
-  .ob-spell-example, #spell-preview mark { animation: ob-word-in .2s var(--ease-out) both; }
-}
-#spell-preview.failed { color: var(--error); }
-#spell-clear, #spell-save { flex-shrink: 0; }
-#spell-save { border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
-#spell-save:hover:not(:disabled) { border-color: var(--accent); }
-
 /* A sculpted key in a shallow tray. Long chords scale down as a group. */
 .ob-capture {
   display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;
@@ -414,14 +368,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-nav-start { gap: 6px; }
   .ob-dots { gap: 5px; }
   .ob-dots li { width: 7px; }
-  .ob-uses, .ob-lang-list { grid-template-columns: 1fr; }
-  .ob-use { padding: 10px 38px 10px 42px; gap: 1px; min-height: 0; }
-  .ob-use-art { position: absolute; left: 9px; top: 9px; width: 28px; height: 28px; margin: 0; }
-  .ob-use-art .app-icon, .ob-use-art .glyph { width: 24px; height: 24px; }
-  .ob-use-art:has(.app-icon + .app-icon) { align-items: flex-start; }
-  .ob-use-art .app-icon:not(:only-child) { width: 18px; height: 18px; }
-  .ob-use-art .app-icon + .app-icon { margin-left: -9px; align-self: flex-end; }
-  .ob-use input { right: 12px; top: 14px; }
+  .ob-lang-list { grid-template-columns: 1fr; }
   .ob-fine { max-width: 100%; }
   .ob-row { gap: 10px; padding: 12px; }
   .ob-chip { font-size: 12px; padding-inline: 8px; }
@@ -434,9 +381,6 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-keys:has(.ob-plus) .ob-glyph { font-size: 16px; }
   .ob-plus { font-size: 14px; }
   .ob-mac { padding: 10px 12px; }
-  .ob-spell-actions { flex-wrap: wrap; gap: 8px 14px; }
-  #spell-preview:not(:empty) { flex-basis: 100%; }
-  #spell-clear { margin-left: auto; }
 }
 @media (max-height: 620px), (max-width: 600px) {
   .ob-header { height: 66px; border-radius: 0 0 16px 16px; background: linear-gradient(#0b1c4755, #0b1c4755), var(--sky); }
@@ -475,18 +419,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   .ob-search input { min-height: 30px; font-size: 13px; }
   .ob-lang-list { margin-top: 5px; height: clamp(100px, 100vh - 310px, 185px); }
   #lang-hint { margin-top: 6px; }
-  .ob-uses { gap: 6px; }
-  .ob-use { padding-block: 5px; }
-  .ob-use-title { font-size: 13px; line-height: 1.25; }
-  .ob-use-body { font-size: 12px; line-height: 1.25; }
-  .ob-other { margin-top: 7px; }
-  .ob-other span, .ob-spelling summary { font-size: 13px; }
-  .ob-other input[type="text"] { min-height: 32px !important; padding-block: 5px; font-size: 13px; }
-  .ob-spelling { margin-top: 7px; }
-  .ob-spelling input[type="text"] { min-height: 34px; padding: 5px 10px; }
-  .ob-spell-fields > span { line-height: 34px; }
-  .ob-spell-actions { margin-block: 8px; }
-  .ob-spelling summary, .ob-factory summary { padding-block: 6px; }
+  .ob-factory summary { padding-block: 6px; }
   .ob-factory { padding-inline: 10px; scroll-margin-bottom: 8px; }
   .ob-factory summary > span, .ob-draft-controls { font-size: 12px; }
   .ob-draft-controls, .ob-draft-switch { gap: 7px; }
@@ -599,10 +532,6 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
     .ob-factory summary { padding-block: 7px; }
     .ob-stage { padding-block: 6px; }
   }
-}
-@media (min-width: 641px) and (max-height: 520px) {
-  .ob-use { padding-block: 11px 8px; }
-  .ob-use input { top: 14px; }
 }
 /* Windows contrast themes: see the end of settings.css. */
 @media (forced-colors: active) {

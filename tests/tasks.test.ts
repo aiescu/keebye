@@ -903,10 +903,11 @@ test("a task, the agent's words and your answer take their direction from their 
 });
 
 test("every field for your own words takes its direction from them", () => {
-  for (const page of ["settings.html", "onboarding.html"]) {
+  // Setup asks for no words of its own any more. Only its practice box is left.
+  for (const [page, least] of [["settings.html", 5], ["onboarding.html", 1]] as const) {
     const { body } = new DOMParser().parseFromString(readFileSync(page, "utf8"), "text/html");
     const fields = [...body.querySelectorAll<HTMLElement>("textarea, input:not([type], [readonly]), input[type=text]:not([readonly]), #task-question-text")];
-    expect(fields.length).toBeGreaterThan(4);
+    expect(fields.length).toBeGreaterThanOrEqual(least);
     expect(fields.filter(field => field.dir !== "auto").map(field => field.id)).toEqual([]);
   }
 });
