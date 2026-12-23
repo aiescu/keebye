@@ -1141,7 +1141,9 @@ fn rows_of(screen: &str) -> Vec<Row> {
         let mut chars = inside.chars();
         let first = chars.next().unwrap_or_default();
         let alone = chars.next().is_none_or(char::is_whitespace);
-        let pointer = alone && matches!(first, '>' | '❯' | '›' | '»');
+        // Further in, `»` ends a quote.
+        let codex = first == '»' && indent == 0;
+        let pointer = alone && (codex || matches!(first, '>' | '❯' | '›'));
         let mark = |c: char| c.is_whitespace() || "⎿└●⏺•■⚠✻✳✶✢✽·∙".contains(c);
         let text = if pointer {
             &inside[first.len_utf8()..]
@@ -3190,6 +3192,20 @@ mod tests {
         acts.filter(|(_, act)| *act != Act::Nothing).collect()
     }
 
+    /// Something is sent, and the screen moves for some seconds.
+    fn moves(autonomy: &mut Autonomy, screen: &str, from: i64, seconds: i64) {
+        for second in 0..seconds {
+            autonomy.observe(&Seen {
+                now: from + second,
+                utc_offset: EET,
+                screen,
+                quiet_ms: 90,
+                drafting: false,
+                sent: second == 0,
+            });
+        }
+    }
+
     #[test]
     fn codex_at_its_highest_effort_goes_on_as_well() {
         codex_goes_on(ultra);
@@ -3280,34 +3296,40 @@ mod tests {
         let done = ultra("› fix the login\n\n• Done.");
         let starting = ultra("• Booting MCP server: docs (1s • esc to interrupt)");
         let fresh = ultra("  Local  ⌃x b cycle");
-        // Something is sent, and the screen moves for some seconds.
-        let sends = |autonomy: &mut Autonomy, screen: &str, from: i64, seconds: i64| {
-            for second in 0..seconds {
-                autonomy.observe(&Seen {
-                    now: from + second,
-                    utc_offset: EET,
-                    screen,
-                    quiet_ms: 90,
-                    drafting: false,
-                    sent: second == 0,
-                });
-            }
-        };
         for asked_before in [true, false] {
             let mut autonomy = Autonomy::new(Agent::Codex, repeating(3));
             if asked_before {
-                sends(&mut autonomy, &working, NOW, 30);
+                moves(&mut autonomy, &working, NOW, 30);
                 acts(&mut autonomy, &done, NOW + 30, 5);
             }
-            sends(&mut autonomy, &starting, NOW + 35, 5);
+            moves(&mut autonomy, &starting, NOW + 35, 5);
             assert_eq!(acts(&mut autonomy, &fresh, NOW + 40, HOUR), []);
             assert_eq!(autonomy.phase(), &Phase::Watching);
             // The next prompt is repeated as usual.
             let next = NOW + 40 + HOUR;
-            sends(&mut autonomy, &working, next, 30);
+            moves(&mut autonomy, &working, next, 30);
             let sent = acts(&mut autonomy, &done, next + 30, 30);
             assert_eq!(sent, [(10, say("Check it again."))], "{asked_before}");
         }
+    }
+
+    fn claude_says(said: &str) -> String {
+        format!(
+            "❯ update it\n\n{said}\n\n────────────────\n❯\n────────────────\n  ? for shortcuts\n"
+        )
+    }
+
+    /// Like the input line of Codex, but it stands in a text.
+    #[test]
+    fn a_quote_is_no_prompt() {
+        let mut autonomy = Autonomy::new(Agent::Claude, repeating(1));
+        let working = claude_says("✻ Thinking… (esc to interrupt)");
+        moves(&mut autonomy, &working, NOW, 30);
+        let asks = claude_says(
+            "● Voulez-vous garder l'ancien texte ?\n  Je propose « Ouvrir une session\n  » pour le bouton.",
+        );
+        assert_eq!(acts(&mut autonomy, &asks, NOW + 30, 60), []);
+        assert_eq!(autonomy.phase(), &Phase::NeedsYou);
     }
 
     #[test]

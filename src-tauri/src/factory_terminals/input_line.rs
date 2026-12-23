@@ -64,7 +64,9 @@ fn last_pointer(agent: Agent, rows: &[&str]) -> Option<usize> {
 /// A row that starts like an input line. A sent prompt and the chosen option of
 /// a menu start the same way.
 fn after_pointer(row: &str) -> Option<&str> {
-    let text = content(row).strip_prefix(['>', '❯', '›', '»'])?;
+    // Further in, `»` ends a quote.
+    let codex = || row.strip_prefix('»');
+    let text = content(row).strip_prefix(['>', '❯', '›']).or_else(codex)?;
     (text.is_empty() || text.starts_with(char::is_whitespace)).then(|| text.trim())
 }
 
@@ -311,6 +313,11 @@ mod tests {
                 Agent::Codex,
                 "› fix it\n\n\n• Done.\n\n  Worked for 2s".to_owned(),
             ),
+            (
+                Agent::Codex,
+                "• Voici «\u{a0}Ouvrir\n  » pour le bouton.".to_owned(),
+            ),
+            (Agent::Claude, "● Voici «\u{a0}Ouvrir\n  »".to_owned()),
             (Agent::Claude, CLAUDE_TRUST.to_owned()),
             (Agent::Claude, above("❯ 1. Yes\n  2. No")),
             (Agent::Claude, above("❯ Yes\n  No")),
