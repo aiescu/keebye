@@ -81,7 +81,7 @@ export function createSnippetEditor(apply: (mutate: (settings: Settings) => void
       edit.addEventListener("click", () => {
         if (busy) return;
         editing = [phrase, text]; trigger().value = phrase; expansion().value = text;
-        controls(); status("Editing — changes are not saved yet."); trigger().focus();
+        controls(); status("Editing. Changes are not saved yet."); trigger().focus();
       });
       const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Delete";
       remove.setAttribute("aria-label", `Delete snippet ${phrase}`);

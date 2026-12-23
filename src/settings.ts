@@ -150,7 +150,7 @@ function flash(text: string, error = false): void {
 function apply(mutate: (s: Settings) => void): Promise<boolean> {
   if (loadFailed) {
     flash(
-      "Settings could not be loaded — reopen the window before changing anything.",
+      "Settings could not be loaded. Reopen the window before changing anything.",
       true,
     );
     renderAll();
@@ -994,7 +994,7 @@ function wirePerApp(): void {
     const bundle = await invoke<string | null>("current_frontmost_bundle");
     if (!bundle) {
       flash(
-        "No other app detected yet — use the target app briefly, then try again",
+        "No other app detected yet. Use the target app briefly, then try again.",
         true,
       );
       return;
@@ -1195,7 +1195,7 @@ async function renderEngineModelState(): Promise<void> {
     return;
   }
   if (engine === "native") {
-    speechHint.textContent = "Uses Apple Speech — nothing to download.";
+    speechHint.textContent = "Uses Apple Speech. Nothing to download.";
     setSpeechActions("hidden");
     return;
   }
