@@ -1,0 +1,195 @@
+//! The crew: helpers with a name that a run can start with.
+//!
+//! A member is data: what it is for, which agents can do its work, what it may
+//! touch, and a written method that its agent gets for this one run. It is
+//! prepared for one kind of work, no more than that.
+
+use serde::{Deserialize, Serialize};
+
+use crate::autonomy::Agent;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CrewId {
+    Lookout,
+}
+
+/// What an agent may do in a terminal. None of them switches its own safety
+/// rules off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Access {
+    /// It has no tools that edit files.
+    Read,
+    /// It asks before changes and commands, whatever its own settings say.
+    Ask,
+    /// It works on without asking, inside its own safety rules.
+    Auto,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Member {
+    pub id: CrewId,
+    pub name: &'static str,
+    /// What it is for, in one sentence.
+    pub line: &'static str,
+    /// The agents that can do its work. Without any, Keebye does it itself.
+    pub agents: &'static [Agent],
+    pub only_reads: bool,
+    /// What it means when its work counts as checked.
+    pub checked: &'static str,
+    /// How it works, in Markdown. The person can read the same text.
+    pub instructions: &'static str,
+}
+
+/// In the order of the shelf.
+pub const CREW: &[Member] = &[Member {
+    id: CrewId::Lookout,
+    name: "Lookout",
+    line: "Says who needs you, what is ready and what still runs.",
+    agents: &[],
+    only_reads: true,
+    checked: "Every line leads to the terminal or task it speaks of.",
+    instructions: include_str!("crew/lookout.md"),
+}];
+
+pub fn member(id: CrewId) -> &'static Member {
+    let found = CREW.iter().find(|member| member.id == id);
+    found.unwrap_or(&CREW[0])
+}
+
+impl Member {
+    /// The access a run gets when the person chose `wanted`. A member that only
+    /// reads never gets more.
+    pub fn access(&self, wanted: Access) -> Access {
+        if self.only_reads {
+            Access::Read
+        } else {
+            wanted
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_member_is_there_once_and_can_be_found() {
+        for member in CREW {
+            assert_eq!(super::member(member.id).name, member.name);
+            let same = CREW.iter().filter(|other| other.id == member.id).count();
+            assert_eq!(same, 1, "{}", member.name);
+        }
+        let ids: Vec<_> = CREW
+            .iter()
+            .map(|member| serde_json::to_value(member.id).unwrap())
+            .collect();
+        assert_eq!(ids, ["lookout"]);
+    }
+
+    #[test]
+    fn only_the_lookout_needs_no_agent_and_nobody_runs_in_a_shell() {
+        for member in CREW {
+            assert_eq!(member.agents.is_empty(), member.id == CrewId::Lookout);
+            assert!(!member.agents.contains(&Agent::Shell), "{}", member.name);
+        }
+    }
+
+    #[test]
+    fn a_member_that_only_reads_never_gets_more() {
+        for wanted in [Access::Read, Access::Ask, Access::Auto] {
+            assert_eq!(member(CrewId::Lookout).access(wanted), Access::Read);
+        }
+    }
+
+    /// The words on the shelf promise a kind of work, not a person or a talent.
+    #[test]
+    fn the_shelf_is_short_and_promises_no_expert() {
+        for member in CREW {
+            for text in [member.name, member.line, member.checked] {
+                assert!(text.chars().count() <= 64, "{text}");
+                assert_eq!(overstated(text), None, "{text}");
+                assert!(!text.contains(['!', '\u{2013}', '\u{2014}']), "{text}");
+            }
+            assert!(member.line.ends_with('.') && member.checked.ends_with('.'));
+        }
+    }
+
+    /// What an agent must leave to the person, whoever it works for.
+    #[test]
+    fn every_instruction_says_what_must_never_happen() {
+        for member in CREW {
+            let (_, never) = member.instructions.split_once("\n## Never\n").unwrap();
+            assert!(
+                !never.contains("\n## "),
+                "{}: not the last part",
+                member.name
+            );
+            let never = never.to_lowercase();
+            for word in [
+                "send", "publish", "push", "merge", "deploy", "pay", "delete", "test",
+            ] {
+                assert!(never.contains(word), "{}: {word}", member.name);
+            }
+        }
+    }
+
+    #[test]
+    fn every_instruction_is_a_method_with_a_check_and_fits_an_argument() {
+        for member in CREW {
+            let text = member.instructions;
+            assert!(text.starts_with(&format!("# {}\n", member.name)));
+            let part = |title: &str| text.find(title).unwrap_or(usize::MAX);
+            let order = [
+                part("\n## Method\n\n1. "),
+                part("\n## Check"),
+                part("\n## Never\n"),
+            ];
+            assert!(
+                order.is_sorted() && order[2] < text.len(),
+                "{}",
+                member.name
+            );
+            // Codex takes it on its command line, next to a first prompt.
+            assert!(text.len() < 4 * 1024, "{}: {}", member.name, text.len());
+            assert!(!text.contains('\0'), "{}", member.name);
+        }
+    }
+
+    #[test]
+    fn no_instruction_overstates_or_shouts() {
+        for member in CREW {
+            let text = member.instructions;
+            assert_eq!(overstated(text), None, "{}", member.name);
+            assert!(
+                !text.contains(['!', '\u{2013}', '\u{2014}']),
+                "{}",
+                member.name
+            );
+        }
+    }
+
+    fn overstated(text: &str) -> Option<&'static str> {
+        const WORDS: [&str; 16] = [
+            "expert",
+            "trained",
+            "employee",
+            "professional",
+            "world-class",
+            "senior",
+            "specialist",
+            "guarantee",
+            "perfect",
+            "flawless",
+            "bug-free",
+            "you are a ",
+            "you are an ",
+            "10x",
+            "while you sleep",
+            "approved by",
+        ];
+        let text = text.to_lowercase();
+        WORDS.into_iter().find(|word| text.contains(word))
+    }
+}
