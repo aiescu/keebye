@@ -176,6 +176,18 @@ pub fn is_id(id: &str) -> bool {
         && id.bytes().any(|byte| !matches!(byte, b'0' | b'-'))
 }
 
+/// The conversation that Codex names when it ends. It has no way to be told an
+/// ID at the start. Ask only once the program has ended: before that, the agent
+/// can write the same words itself.
+pub fn codex_farewell(screen: &str) -> Option<String> {
+    let mut lines = screen.lines().map(str::trim).rev();
+    lines.find_map(|line| {
+        let (_, rest) = line.rsplit_once("codex resume ")?;
+        let id = rest.split_whitespace().next()?.trim_end_matches('.');
+        is_id(id).then(|| id.to_owned())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,6 +307,21 @@ mod tests {
                 ..record()
             };
             assert!(matches!(record.next(READY), Next::Fresh(_)), "{bad}");
+        }
+    }
+
+    #[test]
+    fn codex_names_its_conversation_when_it_ends() {
+        let other = "123e4567-e89b-12d3-a456-426614174000";
+        for screen in [
+            format!("Token usage: total=2\nTo continue this session, run:\n  codex resume {ID}\n\n"),
+            format!("To continue this session, run codex resume {ID}\n"),
+            format!("codex resume {other}\nTo continue this session, run:\n  codex resume {ID}\nOr run codex resume --all and select my-thread."),
+        ] {
+            assert_eq!(codex_farewell(&screen).as_deref(), Some(ID), "{screen}");
+        }
+        for screen in ["", "codex resume --last", "codex resume my-thread", ID] {
+            assert_eq!(codex_farewell(screen), None, "{screen}");
         }
     }
 
