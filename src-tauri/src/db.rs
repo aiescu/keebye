@@ -1,4 +1,4 @@
-//! On-device SQLite store for dictation history.
+//! On-device SQLite store for the dictation history and the runs of the Factory.
 //!
 //! One bundled-SQLite connection behind a `Mutex`, WAL mode, schema versioned via
 //! `PRAGMA user_version`. Successful eligible sessions retain sample and word
@@ -17,11 +17,13 @@ use keebye_core::metrics::DictationMetrics;
 use keebye_core::search::folded;
 use rusqlite::Connection;
 
+mod runs;
+
 /// Retention window: rows older than this are pruned (30 days).
 const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Current schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// A recorded dictation (text only — never audio).
 #[derive(Debug, Clone, serde::Serialize)]
@@ -136,6 +138,7 @@ impl Db {
             keyed: key.is_some(),
         };
         db.prune()?;
+        db.prune_runs()?;
         tidy_log(&db.lock());
         Ok(db)
     }
@@ -480,6 +483,9 @@ fn migrate(conn: &Connection) -> Result<()> {
             conn.execute_batch("ALTER TABLE dictations ADD COLUMN spoken_word_count INTEGER;")?;
         }
     }
+    if version < 3 {
+        conn.execute_batch(runs::TABLES)?;
+    }
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -492,10 +498,10 @@ fn now_ms() -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn mem_db() -> Db {
+    pub(crate) fn mem_db() -> Db {
         let conn = Connection::open_in_memory().expect("open in-memory");
         migrate(&conn).expect("migrate");
         Db {
@@ -771,7 +777,7 @@ mod tests {
                 db.lock()
                     .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                     .unwrap(),
-                2
+                SCHEMA_VERSION
             );
             let mut row = sample("new words");
             row.metrics = Some(DictationMetrics {
@@ -803,7 +809,7 @@ mod tests {
                 db.lock()
                     .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                     .unwrap(),
-                2
+                SCHEMA_VERSION
             );
         }
         decrypt_in_place(&path, KEY).unwrap();
@@ -814,21 +820,21 @@ mod tests {
             db.lock()
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            2
+            SCHEMA_VERSION
         );
     }
 
     // --- Encryption (SQLCipher) ------------------------------------------
 
     /// A unique temp DB path per test (name-scoped dir), cleaned before use.
-    fn tmp_db(name: &str) -> PathBuf {
+    pub(super) fn tmp_db(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("keebye_db_test_{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("keebye.db")
     }
 
-    const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    pub(super) const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
     #[test]
     fn keyed_db_roundtrips_and_is_ciphertext_on_disk() {
@@ -854,12 +860,12 @@ mod tests {
         assert_eq!(db.search("transcript", 10).unwrap().len(), 1);
     }
 
-    const MARKER: &str = "blue heron at noon";
+    pub(super) const MARKER: &str = "blue heron at noon";
 
     /// Copies of the marker in the database and its write-ahead log, read as
     /// anyone with access to the folder could. The app never closes its
     /// connection, so neither does a test before it looks.
-    fn readable_copies(path: &Path) -> usize {
+    pub(super) fn readable_copies(path: &Path) -> usize {
         [path.to_path_buf(), sidecar(path, "-wal")]
             .iter()
             .filter_map(|file| std::fs::read(file).ok())
