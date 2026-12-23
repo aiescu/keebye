@@ -1,7 +1,7 @@
 // The app's side of the Terminals window, as src-tauri/src/factory_terminals.rs
 // answers it, without a single program. For tests and for pictures of the page.
 
-import type { Agents, AtWork, OpenRequest, Project } from "../src/terminal-calls";
+import type { Agents, AtWork, OpenRequest, OpenRun, Project } from "../src/terminal-calls";
 import type { CrewAnswer } from "../src/crew";
 import type { Draft, Job } from "../src/tasks";
 import { NO_PLAN, type LogEntry, type Phase, type Plan, type Terminal } from "../src/terminal-state";
@@ -18,6 +18,8 @@ export class FakeTerminals {
   picked: Project | null = null;
   /** Who can be asked for help. Null: this version of the app has nobody yet. */
   crew: CrewAnswer[] | null = null;
+  /** What was open when Keebye ended. Null: this version of the app keeps nothing. */
+  left: OpenRun[] | null = null;
   terminals: Terminal[] = [];
   /** Terminals in which the person has typed something and not sent it. */
   drafting = new Set<string>();
@@ -65,6 +67,10 @@ export class FakeTerminals {
       case "terminals_agents": return answer(this.agents);
       case "terminals_projects": return answer(this.projects);
       case "crew_list": if (this.crew) return answer(this.crew); break;
+      case "runs_open": if (this.left) return answer(this.left); break;
+      case "runs_continue": return answer(this.goOn(args.id));
+      case "runs_remove": this.left = this.left!.filter(run => run.id !== args.id); return this.changed();
+      case "runs_remove_all": this.left = []; return this.changed();
       case "terminals_choose_project": return answer(this.picked);
       case "terminals_open": return answer(this.open(args.request));
       case "terminals_attach": return answer(this.kept.get(this.get(args.id).id)!);
@@ -136,6 +142,14 @@ export class FakeTerminals {
     if (!project && (request.project || request.agent !== "shell")) throw "Choose a project first.";
     const terminal = this.add({ agent: request.agent, access: request.access as Terminal["access"], project: project?.detail ?? "", projectName: project?.name ?? "", prompt: request.prompt ?? null });
     if (request.crew) Object.assign(terminal, { crew: request.crew, name: this.crew!.find(one => one.id === request.crew)!.name });
+    this.changed();
+    return terminal;
+  }
+
+  private goOn(id: string): Terminal {
+    const run = this.left!.find(one => one.id === id)!, { agent, access, project, projectName, prompt } = run;
+    this.left = this.left!.filter(one => one !== run);
+    const terminal = this.add({ agent, access: access as Terminal["access"], project, projectName, prompt });
     this.changed();
     return terminal;
   }

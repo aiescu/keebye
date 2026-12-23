@@ -42,7 +42,8 @@ export interface News {
 
 const flat = (text: string): string => text.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
 const sentences = (text: string): string[] => flat(text).match(/[^.!?]+(?:[.!?]+(?=\s|$)|[.!?]+(?=\S)[^.!?]*)*[.!?]*/g)?.map(one => one.trim()) ?? [];
-const first = (text: string): string => sentences(text)[0] ?? "";
+export const firstSentence = (text: string): string => sentences(text)[0] ?? "";
+const first = firstSentence;
 /** What is asked, without the report in front of it. */
 const asked = (text: string): string => sentences(text).filter(one => one.endsWith("?")).pop() ?? first(text);
 

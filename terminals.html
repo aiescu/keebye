@@ -28,13 +28,14 @@
           </div>
         </header>
         <div class="room">
-          <aside id="runs" class="runs" aria-label="What goes on" hidden><nav id="runs-list" class="runs-scroll" aria-label="Terminals and tasks"></nav><div id="tasks-message" class="runs-message" hidden><p id="tasks-message-text" role="status"></p><button type="button" id="tasks-message-action" class="quiet">Try again</button></div><div id="shelf" class="shelf"><div id="shelf-row" class="shelf-row" role="group" aria-label="The crew"></div><p id="shelf-line"></p></div></aside>
+          <aside id="runs" class="runs" aria-label="What goes on" hidden><button type="button" id="open-runs" class="open-runs" data-hover="Shows what was open when Keebye ended" hidden><span class="run-mark"><span class="glyph g-schedule" aria-hidden="true"></span></span><span class="run-text"><span class="run-top"><span id="open-runs-title" class="run-name"></span></span><span class="run-line">Choose what goes on</span></span></button><nav id="runs-list" class="runs-scroll" aria-label="Terminals and tasks"></nav><div id="tasks-message" class="runs-message" hidden><p id="tasks-message-text" role="status"></p><button type="button" id="tasks-message-action" class="quiet">Try again</button></div><div id="shelf" class="shelf"><div id="shelf-row" class="shelf-row" role="group" aria-label="The crew"></div><p id="shelf-line"></p></div></aside>
           <div class="room-main">
         <div id="term-grid" class="term-grid"></div>
         <section id="term-empty" class="term-empty" aria-labelledby="empty-title" tabindex="-1" hidden>
           <div class="empty-stage">
             <h2 id="empty-title" class="display">Who should help you?</h2>
             <p id="empty-text" class="empty-text"></p>
+            <button type="button" id="empty-open" class="empty-open" data-hover="Shows what was open when Keebye ended" hidden></button>
             <div id="empty-crew" class="big-shelf" role="group" aria-label="The crew"></div>
             <div id="empty-choose" class="empty-choose">
               <div class="empty-project"><label for="empty-project">Open a terminal in</label><select id="empty-project" data-hover="The folder the terminal starts in"></select><button type="button" id="empty-browse" class="quiet" data-hover="Choose another project folder">Browse…</button></div>
@@ -191,6 +192,14 @@
             <p id="send-result" class="send-result" role="status" aria-live="polite"></p>
             <div class="term-dialog-actions"><button type="button" class="quiet" data-dismiss>Cancel</button><button type="submit" id="send-submit" class="primary">Send</button></div>
           </footer>
+        </form>
+      </dialog>
+
+      <dialog id="open-dialog" class="term-dialog" aria-labelledby="open-title" aria-describedby="open-about">
+        <form method="dialog" novalidate>
+          <header><h2 id="open-title"></h2><button type="button" class="icon-button" data-dismiss aria-label="Close" data-hover="Decide later"><span class="glyph g-close" aria-hidden="true"></span></button></header>
+          <div class="term-dialog-body"><p id="open-about">Nothing goes on until you press Continue.</p><ul id="open-list" class="open-list"></ul></div>
+          <footer><p id="open-problem" class="send-result" role="status" aria-live="polite"></p><div class="term-dialog-actions"><button type="button" id="open-clear" class="quiet" data-hover="Forgets all of them here. The agents keep their conversations.">Remove all</button><button type="button" class="quiet" data-dismiss>Later</button></div></footer>
         </form>
       </dialog>
 

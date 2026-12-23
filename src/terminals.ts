@@ -5,7 +5,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { calls, type Agents } from "./terminal-calls";
+import { calls, type Agents, type Size } from "./terminal-calls";
 import { describe, el, hover, keys, make, popover, showDialog, symbol, wireDialog, write } from "./terminal-dom";
 import { besides, gridFor, layoutChoices, MOST, neighbour, roomFor, visibleRange, type Direction, type Place } from "./terminal-layout";
 import { wireEmpty } from "./terminal-empty";
@@ -15,6 +15,7 @@ import { openPlanPanel, type PlanPanel } from "./terminal-plan";
 import { wireQuitDialog } from "./terminal-quit";
 import { crewFrom, doers, type Member } from "./crew";
 import { openReport, wireShelf } from "./shelf";
+import { wireOpenRuns } from "./open-runs";
 import { wireSendSheet } from "./terminal-send";
 import { AGENTS, handover, NO_PLAN, placeName, planned, type Agent, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
@@ -192,7 +193,7 @@ function drawList(): void {
     ...(draft ? [draft] : []),
     ...tasks.runs(now, news, seenBefore),
   ].map(run => { const at = order.indexOf(run.key); return at < 0 || at >= 9 ? run : { ...run, keys: keys(String(at + 1)) }; });
-  el("runs").hidden = el("list-open").hidden = !runs.length && el("tasks-message").hidden;
+  el("runs").hidden = el("list-open").hidden = !runs.length && el("tasks-message").hidden && el("open-runs").hidden;
   list.draw(runs, keyOf(current));
   for (const pane of panes) {
     const run = runs.find(one => one.key === keyOf(pane));
@@ -320,6 +321,12 @@ function drawEmpty(): void {
   el("term-empty").hidden = !on;
   el("term-grid").hidden = none;
   if (on) empty.draw();
+  // Beside panes, the runs that were open are the first row of the list. Without a pane they stand in the middle.
+  const were = left.title(), button = el("empty-open");
+  button.hidden = !were || !!offered().agents.blocked;
+  write(button, were);
+  write(el("open-runs-title"), were);
+  el("open-runs").hidden = !were || none;
 }
 
 async function openOne(wish: Wish): Promise<void> {
@@ -418,11 +425,13 @@ function announceTasks(): void {
 
 // --- Opening, starting again, closing ----------------------------------------
 
+const fresh = (wish: Wish) => (size: Size): Promise<Terminal> => calls.open({ agent: wish.agent, project: wish.project, access: wish.access, ...(wish.prompt ? { prompt: wish.prompt } : {}), ...(wish.crew ? { crew: wish.crew } : {}), ...size });
+
 /**
  * Open `count` terminals and answer with a sentence if that did not work. All
  * panes take their place first, so each program starts with its final size.
  */
-async function open(wish: Wish, count: number): Promise<string> {
+async function open(wish: Wish, count: number, begin = fresh(wish)): Promise<string> {
   opening++;
   const made = Array.from({ length: count }, () => addPane(wish.agent, wish.projectName || "Home folder"));
   current = made[0];
@@ -435,7 +444,7 @@ async function open(wish: Wish, count: number): Promise<string> {
       if (gone()) { done++; continue; }
       // A pane on another page has no size yet. It takes the one beside it.
       const size = (pane.root.hidden && made.find(one => !one.root.hidden) || pane).view.size;
-      const terminal = await calls.open({ agent: wish.agent, project: wish.project, access: wish.access, ...(wish.prompt ? { prompt: wish.prompt } : {}), ...(wish.crew ? { crew: wish.crew } : {}), ...size });
+      const terminal = await begin(size);
       // Someone closed it while it was starting.
       if (gone()) { await calls.close(terminal.id); done++; continue; }
       pane.view.started(size);
@@ -453,7 +462,7 @@ async function open(wish: Wish, count: number): Promise<string> {
   if (quiet) notice(quiet);
   layout();
   // The sheet gives the focus back to the button that opened it, so this waits until it has closed.
-  if (!problem) requestAnimationFrame(() => { if (made[0].root.isConnected) made[0].focus(); });
+  if (!problem) requestAnimationFrame(() => { if (made[0].root.isConnected && !document.querySelector("dialog[open]")) made[0].focus(); });
   void refreshList();
   return problem;
 }
@@ -737,7 +746,15 @@ const tasks = createTasks(mutate => save(mutate), {
   changed: tasksChanged,
 });
 tasks.wire();
-const save = wireAccount({ render: tasks.render, setAccount: tasks.setAccount, notice: text => notice(text) });
+let person: string | null = null;
+const save = wireAccount({
+  render: tasks.render, notice: text => notice(text),
+  setAccount(owner, coding) {
+    tasks.setAccount(owner, coding);
+    // Each account has its own. The app looks at every folder for the answer, so it is asked no more often than this.
+    if (owner !== person) { person = owner; void left.load(); }
+  },
+});
 const newTask = () => show(addTask(DRAFT));
 const sheet = wireNewSheet({
   offer: offered, room: () => MOST - panes.length, open, tasks: tasks.allowed,
@@ -748,6 +765,15 @@ const sheet = wireNewSheet({
   },
 });
 const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), task: newTask, tasks: tasks.allowed, back, notice: text => notice(text) });
+const left = wireOpenRuns({
+  full: () => offered().agents.blocked ?? (panes.length >= MOST ? `${MOST} terminals are open, which is the most at once.` : ""),
+  goOn: run => open({ agent: run.agent, project: "", projectName: run.projectName, access: run.access, prompt: "", plan: NO_PLAN }, 1, size => calls.goOn(run.id, size)),
+  changed: () => { drawBar(); drawList(); },
+  // What opened the dialog may be gone by now.
+  closed: () => requestAnimationFrame(() => {
+    if (document.activeElement?.closest("[hidden]") || document.activeElement === document.body) (current ?? el("term-empty")).focus();
+  }),
+});
 const sender = wireSendSheet(() => panes, text => notice(text, true));
 const voice = wireVoiceLine(el("voice-line"), () => typing?.terminal && panes.includes(typing) ? typing.terminal.running && AGENTS[typing.agent] : null, back);
 const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));

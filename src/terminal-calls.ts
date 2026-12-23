@@ -13,6 +13,25 @@ export interface Agents { claude: boolean; codex: boolean; blocked: string | nul
 export interface OpenRequest { agent: Agent; project: string; access: Access | "read"; prompt?: string; crew?: FigureId; cols: number; rows: number }
 /** What quitting Keebye would end. `waiting` terminals wait for a usage limit. */
 export interface AtWork { working: number; waiting: number; tasks: number }
+/** A run that was open when Keebye ended, as it was last seen. */
+export interface OpenRun {
+  id: string;
+  crew: FigureId | null;
+  name: string | null;
+  agent: "claude" | "codex";
+  access: Access | "read";
+  project: string;
+  projectName: string;
+  state: "working" | "waiting" | "needsYou" | "finished" | "checked" | "resting" | "stopped" | "ended";
+  openedAt: number;
+  lastAt: number;
+  prompt: string | null;
+  /** `fresh`: only a new conversation can be opened. `why` is the sentence for it, as for `blocked`. */
+  next: "resume" | "fresh" | "blocked";
+  why: string | null;
+  /** The agent is told to go on. Otherwise its conversation is only opened. */
+  goesOn: boolean;
+}
 export interface Size { cols: number; rows: number }
 
 export const calls = {
@@ -35,6 +54,10 @@ export const calls = {
   /** The terminal or task that the person opened from a notice, said once. */
   target: () => invoke<string | null>("notice_target"),
   crew: () => invoke<CrewAnswer[]>("crew_list"),
+  openRuns: () => invoke<OpenRun[]>("runs_open"),
+  goOn: (id: string, size: Size) => invoke<Terminal>("runs_continue", { id, ...size }),
+  forget: (id: string) => invoke<void>("runs_remove", { id }),
+  forgetAll: () => invoke<void>("runs_remove_all"),
   quitQuestion: () => invoke<AtWork | null>("terminals_quit_question"),
   quit: (quit: boolean) => invoke<void>("terminals_quit", { quit }),
 };
