@@ -540,15 +540,17 @@ test("the keyboard stays in the bar when the last one that needed a person goes 
   expect(document.activeElement).toBe(made[0].area);
 });
 
-test("output that goes on counts as work, and quiet after it as finished", async () => {
+test("the chip and the list follow what the app says, whatever the terminal prints", async () => {
   app.add();
   await start();
   for (let i = 0; i < 4; i++) { app.output("t1", "."); await settle(700); }
-  await settle(1000);
+  expect($("#list-open").dataset.hover).toBe("1 resting");
+  app.says("t1", "working"); await settle();
   expect(chip()).toBe("Working");
   expect($("#list-open").dataset.hover).toBe("1 working");
-  await settle(5000);
+  app.says("t1", "ready"); await settle(1000);
   expect(chip()).toBe("Finished");
+  expect($("#term-announce").textContent).toBe("Claude Code in keebye, Finished");
 });
 
 test("the bar counts shells among the open terminals", async () => {

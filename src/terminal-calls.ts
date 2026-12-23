@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { CrewAnswer } from "./crew";
 import type { FigureId } from "./figures";
+import type { News } from "./room-state";
 import type { Access, Agent, Limits, Plan, Terminal } from "./terminal-state";
 
 /** A folder the person may open a terminal in. `detail` is its full path. */
@@ -53,6 +54,8 @@ export const calls = {
   agents: () => invoke<Agents>("terminals_agents"),
   /** The terminal or task that the person opened from a notice, said once. */
   target: () => invoke<string | null>("notice_target"),
+  /** How everything stands now. After that the event `factory-state` tells each change. */
+  states: () => invoke<News[]>("factory_states"),
   crew: () => invoke<CrewAnswer[]>("crew_list"),
   openRuns: () => invoke<OpenRun[]>("runs_open"),
   goOn: (id: string, size: Size) => invoke<Terminal>("runs_continue", { id, ...size }),

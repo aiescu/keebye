@@ -3,7 +3,7 @@
 // go in, words come out.
 
 import type { FigureId, FigureState } from "./figures";
-import { AGENTS, clock, draftWords, placeName, plainTitle, stopWords, unsettled, type Agent, type Status, type Terminal } from "./terminal-state";
+import { AGENTS, clock, placeName, plainTitle, stopWords, type Agent, type Terminal } from "./terminal-state";
 import type { Job } from "./tasks";
 
 export type RunState = FigureState;
@@ -47,30 +47,23 @@ const first = firstSentence;
 /** What is asked, without the report in front of it. */
 const asked = (text: string): string => sentences(text).filter(one => one.endsWith("?")).pop() ?? first(text);
 
-/** The app knows better than the page. Its sentence, or the page's if it says the same state. */
-function told(run: Run, news: News | undefined): Run {
-  if (!news) return run;
-  return { ...run, state: news.state, crew: news.crew ?? run.crew, line: news.line ?? (news.state === run.state ? run.line : "") };
-}
+/** The app decides the state, and the page says it. While the two have not heard the same yet, the app's sentence fits its state. */
+const told = (run: Run, news: News | undefined): Run =>
+  !news || news.state === run.state ? run : { ...run, state: news.state, line: news.line ?? "" };
 
-export function terminalRun(terminal: Terminal, status: Status, now: number, news?: News): Run {
-  const { agent, phase, plan, crew, limits } = terminal, name = terminal.name || plainTitle(terminal.title) || AGENTS[agent];
-  const say = (state: RunState, line: string): Run =>
-    ({ key: "terminal:" + terminal.id, kind: "terminal", id: terminal.id, name, project: placeName(terminal), crew, agent, state, line });
-  // A prompt that did not arrive waits for the person, whatever else goes on there.
-  if (unsettled(terminal.draft)) return say("needs_you", draftWords(terminal.draft, terminal.running).title);
-  if (status === "ended") return say("resting", terminal.exitCode ? "Ended with an error" : "Ended");
-  if (agent === "shell") return say("resting", "Shell");
-  const until = phase.state === "waiting" ? phase.until : null;
-  const guess: Record<Exclude<Status, "ended">, () => Run> = {
-    needs: () => say("needs_you", "Waits for your answer"),
-    stopped: () => say("needs_you", terminal.problem ?? stopWords(phase)),
-    finished: () => say("ready", terminal.result === "checked" ? `Checked${limits?.check ? `: ${limits.check} passed` : ""}` : "Finished. Waits for your next prompt."),
-    working: () => say("working", terminal.checking ? "Keebye runs your check" : plan.repeat && terminal.repeats ? `Sent the prompt again, ${terminal.repeats} of ${plan.repeat.times}` : first(terminal.prompt ?? "")),
-    waiting: () => say("waiting", until === null ? "Continues after the reset" : "Continues at " + clock(until * 1000, now)),
-    ready: () => say("resting", "Waits for a prompt"),
+export function terminalRun(terminal: Terminal, now: number, news?: News): Run {
+  const { agent, phase, plan } = terminal, name = terminal.name || plainTitle(terminal.title) || AGENTS[agent], project = placeName(terminal);
+  const state = news?.state ?? "resting";
+  // The app may call the work by the title of the terminal, and the row says that already.
+  const line = news?.line && ![name, project, AGENTS[agent]].includes(plainTitle(news.line)) ? news.line : "";
+  const words: Record<RunState, () => string> = {
+    needs_you: () => terminal.problem || line || "Waits for your answer",
+    ready: () => stopWords(phase) || line || "Finished. Waits for your next prompt.",
+    working: () => line || (plan.repeat && terminal.repeats ? `Sent the prompt again, ${terminal.repeats} of ${plan.repeat.times}` : first(terminal.prompt ?? "")),
+    waiting: () => phase.state === "waiting" && phase.until !== null ? "Continues at " + clock(phase.until * 1000, now) : line || "Continues after the reset",
+    resting: () => !terminal.running ? terminal.exitCode ? "Ended with an error" : "Ended" : agent === "shell" ? "Shell" : news ? "Waits for a prompt" : "",
   };
-  return told(guess[status](), news);
+  return { key: "terminal:" + terminal.id, kind: "terminal", id: terminal.id, name, project, crew: terminal.crew, agent, state, line: words[state]() };
 }
 
 /** How many prompts Keebye sends when nobody has set a number. */
@@ -97,20 +90,27 @@ export interface JobView {
 /** What the person asked for. A task handed to the other agent ends with a note for it. */
 export const askedFor = (job: Pick<Job, "task">): string => job.task.split("\n\nAnother coding agent worked on this task")[0];
 
+const ended = ({ state, summary }: Job): string =>
+  state === "done" ? first(summary ?? "") || "Finished" : ("Did not finish. " + first(summary ?? "")).trim();
+
 export function jobRun(job: Job, { now, away = false, step = "", news }: JobView): Run {
   const say = (state: RunState, line: string): Run =>
     ({ key: "task:" + job.id, kind: "task", id: job.id, name: first(askedFor(job)) || job.label, project: job.project ?? "", crew: null, agent: job.agent ?? null, state, line });
-  const seen = (line: string): Run => say(away ? "resting" : "ready", line);
-  switch (job.state) {
-    case "needs_you": return told(say("needs_you", job.question ? asked(job.question) : "Approve the plan where the agent runs"), news);
-    case "done": return seen(first(job.summary ?? "") || "Finished");
-    case "failed": return job.limit ? say("needs_you", "Stopped at the usage limit. You can continue it.") : seen(("Did not finish. " + first(job.summary ?? "")).trim());
-    case "cancelled": return say("resting", "Stopped");
-    case "queued": return say("working", "Starts in a moment");
-    default: {
-      const at = job.limit?.retry_at ?? job.limit?.resets_at;
-      if (job.limit) return told(say("waiting", at ? "Continues at " + clock(Date.parse(at), now) : "Continues after the reset"), news);
-      return told(say("working", job.verification === "running" ? "Reviews its work" : step || (job.round && job.rounds ? `Round ${job.round} of ${job.rounds}` : first(job.summary ?? ""))), news);
+  // Looked at and put away. A question never goes away like that.
+  if (away && (job.state === "done" || job.state === "failed" && !job.limit)) return say("resting", ended(job));
+  return told(own(), news);
+
+  function own(): Run {
+    const at = job.limit?.retry_at ?? job.limit?.resets_at;
+    switch (job.state) {
+      case "needs_you": return say("needs_you", job.question ? asked(job.question) : "Approve the plan where the agent runs");
+      case "failed": return job.limit ? say("needs_you", "Stopped at the usage limit. You can continue it.") : say("ready", ended(job));
+      case "done": return say("ready", ended(job));
+      case "cancelled": return say("resting", "Stopped");
+      default:
+        if (job.limit) return say("waiting", at ? "Continues at " + clock(Date.parse(at), now) : "Continues after the reset");
+        if (job.state === "queued") return say("working", "Starts in a moment");
+        return say("working", job.verification === "running" ? "Reviews its work" : step || (job.round && job.rounds ? `Round ${job.round} of ${job.rounds}` : first(job.summary ?? "")));
     }
   }
 }

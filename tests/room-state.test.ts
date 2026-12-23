@@ -17,42 +17,52 @@ const run = (key: string, state: Run["state"], over: Partial<Run> = {}): Run => 
   key, kind: "terminal", id: key, name: key, project: "app", crew: null, agent: "claude", state, line: "", ...over,
 });
 
-test("a terminal is named by what it is about and stands under what it needs", () => {
-  expect(terminalRun(terminal(), "needs", NOW)).toMatchObject({
+const news = (state: Run["state"], line: string | null = null, over: Partial<News> = {}): News =>
+  ({ id: "t1", kind: "terminal", name: "Claude Code", project: "field-notes", crew: null, state, line, since_ms: 0, ...over });
+
+test("a terminal is named by what it is about and stands where the app says", () => {
+  expect(terminalRun(terminal(), NOW, news("needs_you", "Rebuild the index?"))).toMatchObject({
     key: "terminal:t1", kind: "terminal", name: "Search in the notes", project: "field-notes", agent: "claude", crew: null,
-    state: "needs_you", line: "Waits for your answer",
+    state: "needs_you", line: "Rebuild the index?",
   });
   // Before the program has a title of its own, its name has to do.
-  expect(terminalRun(terminal({ title: "" }), "ready", NOW)).toMatchObject({ name: "Claude Code", state: "resting", line: "Waits for a prompt" });
-  expect(terminalRun(terminal({ title: "Claude Code" }), "finished", NOW)).toMatchObject({ name: "Claude Code", state: "ready", line: "Finished. Waits for your next prompt." });
+  expect(terminalRun(terminal({ title: "" }), NOW, news("resting"))).toMatchObject({ name: "Claude Code", state: "resting", line: "Waits for a prompt" });
+  // Before the app has said anything, the page claims nothing.
+  expect(terminalRun(terminal(), NOW)).toMatchObject({ state: "resting", line: "" });
 });
 
-test("a prompt that did not arrive needs the person, in a shell and in an ended terminal too", () => {
-  const draft = { id: 1, state: "unsent", text: "Fix the login test" } as const;
-  expect(terminalRun(terminal({ draft }), "working", NOW)).toMatchObject({ state: "needs_you", line: "Prompt not sent" });
-  expect(terminalRun(terminal({ agent: "shell", draft }), "ready", NOW).state).toBe("needs_you");
-  expect(terminalRun(terminal({ running: false, draft: { ...draft, state: "uncertain" } }), "ended", NOW)).toMatchObject({ state: "needs_you", line: "Not sure the prompt arrived" });
-  // Keebye still sends this one by itself.
-  expect(terminalRun(terminal({ draft: { ...draft, state: "waiting" } }), "ready", NOW).state).toBe("resting");
-});
-
-test("each status of a terminal has one place in the list", () => {
-  const says = (over: Partial<Terminal>, status: Parameters<typeof terminalRun>[1]) => {
-    const { state, line } = terminalRun(terminal(over), status, NOW);
-    return [state, line];
+test("each state of a terminal has a sentence, also when the app has none", () => {
+  const says = (state: Run["state"], over: Partial<Terminal> = {}, line: string | null = null) => {
+    const row = terminalRun(terminal(over), NOW, news(state, line));
+    expect(row.state).toBe(state);
+    return row.line;
   };
-  expect(says({}, "working")).toEqual(["working", ""]);
-  expect(says({ prompt: "Fix the login test.\nThen run all." }, "working")).toEqual(["working", "Fix the login test."]);
-  expect(says({ plan: { keepGoing: false, repeat: { prompt: "Go on", times: 5 } }, repeats: 2, prompt: "Go on" }, "working")).toEqual(["working", "Sent the prompt again, 2 of 5"]);
-  expect(says({ phase: { state: "waiting", until: new Date(2026, 11, 23, 15, 45).getTime() / 1000 } }, "waiting")[0]).toBe("waiting");
-  expect(says({ phase: { state: "waiting", until: new Date(2026, 11, 23, 15, 45).getTime() / 1000 } }, "waiting")[1]).toMatch(/^Continues at 3:45\sPM$/);
-  expect(says({ phase: { state: "waiting", until: null } }, "waiting")).toEqual(["waiting", "Continues after the reset"]);
-  // Autonomous mode gave up. Nothing goes on until someone looks.
-  expect(says({ phase: { state: "stopped", reason: "accountProblem" } }, "stopped")[0]).toBe("needs_you");
-  expect(says({ phase: { state: "stopped", reason: "accountProblem" } }, "stopped")[1]).toMatch(/spending limit/);
-  expect(says({ running: false, exitCode: 0 }, "ended")).toEqual(["resting", "Ended"]);
-  expect(says({ running: false, exitCode: 2 }, "ended")).toEqual(["resting", "Ended with an error"]);
-  expect(says({ agent: "shell", title: "npm run dev" }, "working")).toEqual(["resting", "Shell"]);
+  expect(says("needs_you")).toBe("Waits for your answer");
+  expect(says("needs_you", { agent: "shell" }, "A prompt may not have arrived")).toBe("A prompt may not have arrived");
+  expect(says("working")).toBe("");
+  expect(says("working", { prompt: "Fix the login test.\nThen run all." })).toBe("Fix the login test.");
+  expect(says("working", { plan: { keepGoing: false, repeat: { prompt: "Go on", times: 5 } }, repeats: 2, prompt: "Go on" })).toBe("Sent the prompt again, 2 of 5");
+  expect(says("working", { prompt: "Fix the login test." }, "No news for 4 minutes")).toBe("No news for 4 minutes");
+  const until = new Date(2026, 11, 23, 15, 45).getTime() / 1000;
+  // In the way this computer writes a time.
+  expect(says("waiting", { phase: { state: "waiting", until } }, "Continues at 15:45")).toMatch(/^Continues at 3:45\sPM$/);
+  expect(says("waiting", { phase: { state: "waiting", until: null } })).toBe("Continues after the reset");
+  // The agent waits by itself, without autonomous mode.
+  expect(says("waiting", {}, "Continues at 15:45")).toBe("Continues at 15:45");
+  expect(says("ready")).toBe("Finished. Waits for your next prompt.");
+  expect(says("ready", {}, "Your check passed")).toBe("Your check passed");
+  expect(says("ready", { phase: { state: "stopped", reason: "timeUp" } })).toMatch(/^The hours you set are over/);
+  expect(says("resting", { running: false, exitCode: 0 })).toBe("Ended");
+  expect(says("resting", { running: false, exitCode: 2 })).toBe("Ended with an error");
+  expect(says("resting", { agent: "shell", title: "npm run dev" })).toBe("Shell");
+});
+
+test("a row does not say its name twice", () => {
+  const line = (over: Partial<Terminal>, said: string) => terminalRun(terminal(over), NOW, news("working", said)).line;
+  expect(line({}, "Search in the notes")).toBe("");
+  expect(line({ title: "field-notes", agent: "codex" }, "field-notes")).toBe("");
+  // Behind the name of one of the crew it says what the work is.
+  expect(line({ name: "Planner", crew: "planner" }, "Search in the notes")).toBe("Search in the notes");
 });
 
 test("a background task shows the question itself, its result or when it goes on", () => {
@@ -79,15 +89,14 @@ test("a background task shows the question itself, its result or when it goes on
   expect(says("needs_you", { question: "Which one?" }, true)[0]).toBe("needs_you");
 });
 
-test("what the app says about a run stands above the guess of the page", () => {
-  const news: News = { id: "t1", kind: "terminal", name: "Search", project: "field-notes", crew: "reader", state: "needs_you", line: "Rebuild the index?", since_ms: 0 };
-  expect(terminalRun(terminal(), "working", NOW, news)).toMatchObject({ state: "needs_you", line: "Rebuild the index?", crew: "reader" });
-  // Without a sentence of its own, the page's stays when it fits the state.
-  expect(terminalRun(terminal(), "needs", NOW, { ...news, line: null }).line).toBe("Waits for your answer");
-  expect(terminalRun(terminal(), "working", NOW, { ...news, line: null }).line).toBe("");
-  // A program that has ended is over, whatever was said before.
-  expect(terminalRun(terminal({ running: false }), "ended", NOW, news).state).toBe("resting");
-  expect(jobRun(job("running"), { now: NOW, news: { ...news, id: "j1", kind: "task", state: "working", line: "Reading 4 files" } })).toMatchObject({ state: "working", line: "Reading 4 files" });
+test("a background task stands where the app says too", () => {
+  const says = (state: Job["state"], told: News, away = false) => { const row = jobRun(job(state, { summary: "Two problems." }), { now: NOW, away, news: told }); return [row.state, row.line]; };
+  // The page has read more of it than its name.
+  expect(says("running", news("working", "Check the sign-in…"))).toEqual(["working", "Two problems."]);
+  // One of the two has not heard of the change yet.
+  expect(says("running", news("needs_you", "Which one?"))).toEqual(["needs_you", "Which one?"]);
+  expect(says("done", news("working"))).toEqual(["working", ""]);
+  expect(says("done", news("ready"), true)).toEqual(["resting", "Two problems."]);
 });
 
 test("the list has the states in one order and keeps each run where it came in", () => {
@@ -117,16 +126,12 @@ test("a figure stands as its most urgent run does, and the Lookout as the most u
   expect(crewStates([]).lookout).toBe("resting");
 });
 
-test("a terminal a member of the crew works in carries its name, and a check that passed is told apart from the end", () => {
+test("a terminal a member of the crew works in carries its name, and why a check could not run", () => {
   const crewed = { ...terminal(), crew: "reader", name: "Second Reader" } as const;
-  expect(terminalRun(crewed, "working", NOW)).toMatchObject({ crew: "reader", name: "Second Reader", state: "working" });
-  expect(terminalRun({ ...crewed, result: "finished" }, "finished", NOW).line).toBe("Finished. Waits for your next prompt.");
-  expect(terminalRun({ ...crewed, result: "checked", limits: { hours: null, rounds: null, check: "npm test", tellAgent: false } }, "finished", NOW)).toMatchObject({ state: "ready", line: "Checked: npm test passed" });
-  expect(terminalRun({ ...crewed, checking: true }, "working", NOW).line).toBe("Keebye runs your check");
-  // The check could not run: its reason says more than the end of autonomous mode.
+  expect(terminalRun(crewed, NOW, news("working", "Your check runs"))).toMatchObject({ crew: "reader", name: "Second Reader", state: "working", line: "Your check runs" });
   const stuck = { ...crewed, phase: { state: "stopped", reason: "checkFailed" }, problem: "Keebye did not find npm." } as const;
-  expect(terminalRun(stuck, "stopped", NOW)).toMatchObject({ state: "needs_you", line: "Keebye did not find npm." });
-  expect(terminalRun({ ...stuck, problem: null }, "stopped", NOW).line).toMatch(/^Your check failed three times/);
+  expect(terminalRun(stuck, NOW, news("needs_you", "Stopped at your check"))).toMatchObject({ state: "needs_you", line: "Keebye did not find npm." });
+  expect(terminalRun({ ...stuck, problem: null }, NOW, news("needs_you", "Stopped at your check")).line).toBe("Stopped at your check");
 });
 
 test("the Lookout says in three lines who needs you, what is ready and what still works", () => {

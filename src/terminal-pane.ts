@@ -8,7 +8,7 @@ import { figure, setFigure, type FigureId, type FigureState } from "./figures";
 import { limitWords } from "./room-state";
 import { openDraftPanel, type DraftPanel } from "./terminal-draft";
 import { describe, hover, iconButton, keys, make, textButton, write } from "./terminal-dom";
-import { Activity, AGENTS, draftWords, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, unsettled, type Agent, type Draft, type Status, type Terminal } from "./terminal-state";
+import { AGENTS, draftWords, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, unsettled, type Agent, type Draft, type Status, type Terminal } from "./terminal-state";
 import { inTurn, OutputOrder, TerminalView } from "./terminal-view";
 import type { Place } from "./terminal-layout";
 
@@ -26,6 +26,8 @@ export interface PaneOwner {
   /** A link was clicked without the key that opens it. */
   hintLink(): void;
   failed(error: unknown): void;
+  /** What the app says the agent is at, once it has said so. */
+  stands(id: string): FigureState | undefined;
 }
 
 /** A prompt usually waits a few seconds until its program is ready. Longer than this is worth a word. */
@@ -49,7 +51,6 @@ export class Pane {
   readonly planButton = iconButton("loop", "Autonomous mode");
   readonly enlargeButton = iconButton("open-in-full", "Enlarge");
   readonly moreButton = iconButton("more", "More", "Open another like this, or have the output read to a screen reader");
-  private activity = new Activity();
   private readonly name = make("strong");
   private readonly title = make("span", "pane-title");
   private readonly chip = make("span", "term-chip");
@@ -77,13 +78,13 @@ export class Pane {
     this.moreButton.setAttribute("aria-haspopup", "menu");
     this.view = new TerminalView(this.body, {
       ...look,
-      onInput: data => { this.activity.typed(Date.now()); this.input(data); },
+      onInput: data => this.input(data),
       onResize: size => this.resize(size),
       onLink: url => owner.openLink(url),
       onLinkPress: () => owner.hintLink(),
       onSkipped: () => void this.attach(false),
     });
-    this.order = new OutputOrder(data => { this.activity.output(Date.now()); this.view.write(data); }, () => void this.attach(false));
+    this.order = new OutputOrder(data => this.view.write(data), () => void this.attach(false));
     this.root.addEventListener("focusin", () => owner.entered(this));
     this.view.host.addEventListener("focusin", () => owner.keyboard(this, true));
     this.view.host.addEventListener("focusout", () => owner.keyboard(this, false));
@@ -131,7 +132,6 @@ export class Pane {
   /** The app's newest word about this terminal. */
   update(terminal: Terminal): void {
     const first = !this.terminal;
-    if (first) this.activity = new Activity(terminal.log[terminal.log.length - 1]?.what === "finished");
     this.terminal = terminal;
     // Someone clicked into the pane while its program was still starting.
     if (first && this.view.focused) this.owner.keyboard(this, true);
@@ -176,7 +176,7 @@ export class Pane {
   /** Update the words in the header. Runs every second, so it writes only what changed. */
   refresh(now = Date.now()): void {
     const { terminal } = this;
-    this.status = terminal ? statusOf(terminal, this.activity, now) : "starting";
+    this.status = terminal ? statusOf(terminal, this.owner.stands(terminal.id)) : "starting";
     this.root.dataset.status = this.status;
     this.chip.dataset.status = this.status;
     const label = terminal ? statusLabel(terminal, this.status as Status, now) : "Starting";

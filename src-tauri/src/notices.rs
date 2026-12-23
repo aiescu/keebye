@@ -340,15 +340,13 @@ fn read_tasks(app: &AppHandle) {
 }
 
 /// How everything stands, for a page that opens later than [`STATE`] was sent.
-#[tauri::command]
-pub fn factory_states(
-    notices: tauri::State<'_, Notices>,
-    webview: tauri::Webview,
-) -> Result<Vec<Report>, String> {
+#[tauri::command(async)]
+pub fn factory_states(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Report>, String> {
     if ![TERMINALS, SETTINGS].contains(&webview.label()) {
         return Err("Only the Factory can see how its work stands".into());
     }
-    Ok(notices.desk().board.all())
+    // For the session of this moment: another person may have just signed in.
+    Ok(on_desk(&app, |desk, _| desk.board.all()).unwrap_or_default())
 }
 
 /// What the page of the card draws.

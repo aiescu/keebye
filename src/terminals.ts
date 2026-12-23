@@ -94,6 +94,7 @@ const owner: PaneOwner = {
     hinted = true;
   },
   failed(error) { notice(uiError(error)); },
+  stands: id => news.get("terminal:" + id)?.state,
 };
 
 function addPane(agent: Agent, name: string): Pane {
@@ -107,6 +108,7 @@ function removePane(pane: Pane): void {
   if (!panes.includes(pane)) return;
   if (plan?.pane === pane) plan.panel.close();
   closeMenu?.();
+  news.delete(keyOf(pane) ?? "");
   removeTile(pane, () => { panes.splice(panes.indexOf(pane), 1); });
 }
 
@@ -183,13 +185,27 @@ function show(pane: Tile): void {
 /** The keyboard was on the last row, and nothing is left in the list. */
 const list = wireList(el("runs-list"), { open: run => { showList(false); openRun(run); }, lost: () => barStart().focus() });
 
-/** What the app says about runs, by the key of their row. Newer than what the page can guess. */
+/** How the app says each run stands, by the key of its row. The notices beside the pill say the same. */
 const news = new Map<string, News>();
+
+function hear(one: News): void {
+  news.set(`${one.kind}:${one.id}`, one);
+  panes.find(pane => pane.terminal?.id === one.id)?.refresh();
+}
+
+/** What was said before this page listened, or before this person came. */
+async function loadNews(): Promise<void> {
+  const who = person, all = await calls.states().catch(() => []);
+  await released();
+  if (who !== person) return;
+  for (const one of all) if (!news.has(`${one.kind}:${one.id}`)) hear(one);
+  tasksChanged();
+}
 
 function drawList(): void {
   const now = Date.now(), order = tiles().map(keyOf), draft = tasks.draftRun();
   runs = [
-    ...panes.flatMap(pane => pane.terminal && pane.status !== "starting" ? [terminalRun(pane.terminal, pane.status, now, news.get(keyOf(pane)!))] : []),
+    ...panes.flatMap(pane => pane.terminal && pane.status !== "starting" ? [terminalRun(pane.terminal, now, news.get(keyOf(pane)!))] : []),
     ...(draft ? [draft] : []),
     ...tasks.runs(now, news, seenBefore),
   ].map(run => { const at = order.indexOf(run.key); return at < 0 || at >= 9 ? run : { ...run, keys: keys(String(at + 1)) }; });
@@ -754,7 +770,11 @@ const save = wireAccount({
   setAccount(owner, coding) {
     tasks.setAccount(owner, coding);
     // Each account has its own. The app looks at every folder for the answer, so it is asked no more often than this.
-    if (owner !== person) { person = owner; void left.load(); }
+    if (owner === person) return;
+    person = owner;
+    news.clear();
+    void loadNews();
+    void left.load();
   },
 });
 const newTask = () => show(addTask(DRAFT));
@@ -812,7 +832,7 @@ async function start(): Promise<void> {
   await Promise.all([
     listen<Output>("terminal-output", ({ payload }) => panes.find(pane => pane.terminal?.id === payload.id)?.order.take(payload)),
     listen("terminals-changed", () => void refreshList()),
-    listen<News>("factory-state", ({ payload }) => { news.set(`${payload.kind}:${payload.id}`, payload); tasksChanged(); }),
+    listen<News>("factory-state", ({ payload }) => afterPress(() => { hear(payload); tasksChanged(); })),
     listen("terminals-quit", () => { stay(); void askToQuit(); }),
     listen("notice-open", () => void goToTarget()),
   ]).catch(() => notice("Keebye could not connect to the app. Reopen this window to retry."));
@@ -820,7 +840,7 @@ async function start(): Promise<void> {
   // The page before this one may have closed with the keyboard in a terminal.
   tellFocus(null);
   void enter(styled);
-  await Promise.all([refreshList(), loadOffer()]);
+  await Promise.all([refreshList(), loadOffer(), loadNews()]);
   // Someone who closed the window with a key was not told that the terminals go on.
   if (panes.some(pane => pane.terminal?.running) && !recall(TOLD)) {
     remember(TOLD, "yes");

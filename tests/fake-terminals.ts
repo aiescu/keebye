@@ -4,7 +4,8 @@
 import type { Agents, AtWork, OpenRequest, OpenRun, Project } from "../src/terminal-calls";
 import type { CrewAnswer } from "../src/crew";
 import type { Draft, Job } from "../src/tasks";
-import { NO_PLAN, type LogEntry, type Phase, type Plan, type Terminal } from "../src/terminal-state";
+import type { News, RunState } from "../src/room-state";
+import { AGENTS, NO_PLAN, unsettled, type LogEntry, type Phase, type Plan, type Terminal } from "../src/terminal-state";
 
 const KEPT = 256 * 1024;
 
@@ -98,6 +99,7 @@ export class FakeTerminals {
       case "terminals_entrance": return answer(this.entrance);
       case "terminals_leave": return answer(this.wayBack);
       case "terminals_show": case "terminals_settled": case "terminals_left": return;
+      case "factory_states": return this.terminals.map(terminal => this.stands(terminal));
       case "notice_target": { const target = this.target; this.target = null; return target; }
       case "terminals_quit_question": return answer(this.quitQuestion);
       case "terminals_quit": this.quitQuestion = null; return;
@@ -191,7 +193,24 @@ export class FakeTerminals {
     return found;
   }
 
-  changed(): void { this.emit("terminals-changed"); }
+  changed(): void {
+    this.emit("terminals-changed");
+    for (const terminal of this.terminals) this.emit("factory-state", this.stands(terminal));
+  }
+
+  /** What the app decides from the screen of a terminal. The page only hears of it. */
+  private said = new Map<string, [RunState, string | null]>();
+  stands({ id, agent, projectName: project, crew, name, running, phase, draft }: Terminal): News {
+    const [state, line] = this.said.get(id) ?? (unsettled(draft) ? ["needs_you", "A prompt may not have arrived"]
+      : [!running ? "resting" : phase.state === "needsYou" ? "needs_you" : phase.state === "waiting" ? "waiting" : "resting", null]);
+    return { id, kind: "terminal", name: name ?? AGENTS[agent], project, crew, state, line, since_ms: 0 };
+  }
+
+  /** From now on the terminal stands like this. */
+  says(id: string, state: RunState, line: string | null = null): void {
+    this.said.set(id, [state, line]);
+    this.emit("factory-state", this.stands(this.get(id)));
+  }
 
   // --- What programs and time do ---------------------------------------------
 

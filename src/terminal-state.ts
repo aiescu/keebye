@@ -1,7 +1,7 @@
 // What the Terminals window says about a terminal. Pure: the app's answer and
 // the clock go in, words come out.
 
-import type { FigureId } from "./figures";
+import type { FigureId, FigureState } from "./figures";
 
 export type Agent = "claude" | "codex" | "shell";
 export type Access = "read" | "ask" | "auto";
@@ -64,56 +64,16 @@ export const planned = (plan: Plan): boolean => plan.keepGoing || plan.repeat !=
 
 export const AGENTS: Record<Agent, string> = { claude: "Claude Code", codex: "Codex", shell: "Shell" };
 
-/** Output this soon after a key is its echo, not work. */
-const ECHO = 400;
-/** Output has to go on for this long to count as work. One redraw does not. */
-const WORK = 1500;
-/** Both agents move something on the screen every second while they work. */
-const QUIET = 4000;
+export type Status = "unknown" | "resting" | "working" | "finished" | "needs" | "waiting" | "stopped" | "ended";
 
-/**
- * Whether an agent works, told from when it prints. Only the words on the chip
- * depend on it. What autonomous mode does is decided in the app, from the
- * screen.
- */
-export class Activity {
-  private typedAt = -Infinity;
-  private since = 0;
-  private last = -Infinity;
-  private worked = false;
+/** Autonomous mode has ended because something went wrong, and a click on the chip says what. */
+const gaveUp = (phase: Phase): boolean => phase.state === "stopped" && ["tooManyLimits", "accountProblem", "notSent", "checkFailed"].includes(phase.reason);
 
-  constructor(finished = false) { this.worked = finished; }
-
-  output(now: number): void {
-    if (now - this.typedAt < ECHO) return;
-    if (now - this.last > QUIET) this.since = now;
-    this.last = now;
-    if (now - this.since >= WORK) this.worked = true;
-  }
-
-  typed(now: number): void {
-    this.typedAt = now;
-    // The person has seen the result and goes on.
-    if (this.at(now) === "finished") this.worked = false;
-  }
-
-  at(now: number): "ready" | "working" | "finished" {
-    // A program that only draws its screen again, after a click or a new size, has not gone back to work.
-    if (now - this.last < QUIET && this.last - this.since >= WORK) return "working";
-    return this.worked ? "finished" : "ready";
-  }
-}
-
-export type Status = "ready" | "working" | "finished" | "needs" | "waiting" | "stopped" | "ended";
-
-export function statusOf(terminal: Terminal, activity: Activity, now: number): Status {
+/** How a pane's chip stands. What the agent is at, the app decides: once for the list, the chip and the notices. */
+export function statusOf(terminal: Terminal, state: FigureState | undefined): Status {
   if (!terminal.running) return "ended";
-  if (terminal.phase.state === "needsYou") return "needs";
-  if (terminal.phase.state === "waiting") return "waiting";
-  // Keebye is at work there, not the agent.
-  if (terminal.checking) return "working";
-  const doing = activity.at(now);
-  return doing !== "working" && stopWords(terminal.phase) ? "stopped" : doing;
+  if (state === "needs_you") return gaveUp(terminal.phase) ? "stopped" : "needs";
+  return state === "ready" ? "finished" : state ?? "unknown";
 }
 
 /** Why autonomous mode gave up, or "" when it did not: a prompt sent as often as asked is no problem. */
@@ -144,7 +104,7 @@ export function statusLabel(terminal: Terminal, status: Status, now: number): st
     const until = terminal.phase.state === "waiting" ? terminal.phase.until : null;
     return until === null ? "Waiting for the reset" : "Waiting until " + clock(until * 1000, now);
   }
-  return { ready: "Ready", working: terminal.checking ? "Checking" : "Working", finished: terminal.result === "checked" ? "Checked" : "Finished", needs: "Needs you", stopped: "Stopped", ended: "Ended" }[status];
+  return { unknown: "", resting: "Ready", working: terminal.checking ? "Checking" : "Working", finished: terminal.result === "checked" ? "Checked" : "Finished", needs: "Needs you", stopped: "Stopped", ended: "Ended" }[status];
 }
 
 /** "1 needs you, 3 working": what is worth knowing before looking at the panes. */
@@ -196,7 +156,8 @@ export function draftWords(draft: Draft, running: boolean): { title: string; tex
 /** What a pane's chip means. */
 export const STATUS_HINT: Record<Status | "starting", string> = {
   starting: "The program is starting.",
-  ready: "The agent waits for a prompt.",
+  unknown: "",
+  resting: "The agent waits for a prompt.",
   working: "The agent is working.",
   finished: "The agent has finished and waits for your next prompt.",
   needs: "It waits for you. Answer its question, or send or delete what is in its input line.",

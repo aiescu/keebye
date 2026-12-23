@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { besides, gridFor, layoutChoices, neighbour, roomFor, visibleRange } from "../src/terminal-layout";
-import { Activity, NO_PLAN, clock, draftWords, handover, logWords, plainTitle, planHint, planWords, refusal, statusLabel, STATUS_HINT, statusOf, stopWords, summary, unsettled, type Draft, type Phase, type Terminal } from "../src/terminal-state";
+import { NO_PLAN, clock, draftWords, handover, logWords, plainTitle, planHint, planWords, refusal, statusLabel, STATUS_HINT, statusOf, stopWords, summary, unsettled, type Draft, type Phase, type Terminal } from "../src/terminal-state";
+import type { RunState } from "../src/room-state";
 
 const now = new Date(2026, 11, 22, 23, 30).getTime();
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
@@ -9,13 +10,7 @@ const terminal = (phase: Phase = { state: "off" }, more: Partial<Terminal> = {})
   plan: NO_PLAN, phase, repeats: 0, prompt: null, draft: null, log: [],
   crew: null, name: null, limits: null, endsAt: null, result: null, checking: false, problem: null, ...more,
 });
-const label = (t: Terminal, activity = new Activity()) => statusLabel(t, statusOf(t, activity, now), now);
-/** An agent that printed every 100 ms for a while, until `quiet` ms ago. */
-const worked = (quiet: number, length = 3000) => {
-  const activity = new Activity();
-  for (let t = now - quiet - length; t <= now - quiet; t += 100) activity.output(t);
-  return activity;
-};
+const label = (t: Terminal, state?: RunState) => statusLabel(t, statusOf(t, state), now);
 
 beforeEach(() => {
   const real = Intl.DateTimeFormat;
@@ -65,44 +60,34 @@ test("arrows find the pane beside the current one and stop at the edge", () => {
   expect(neighbour([], 0, "left")).toBe(0);
 });
 
-test("steady output is work, and silence after it is a finished task", () => {
-  expect(worked(100).at(now)).toBe("working");
-  expect(worked(5000).at(now)).toBe("finished");
-  expect(new Activity().at(now)).toBe("ready");
-});
-
-test("a single redraw and the echo of typing are not work", () => {
-  expect(worked(100, 300).at(now)).toBe("ready");
-  const typing = new Activity();
-  for (let t = now - 6000; t < now; t += 200) { typing.typed(t); typing.output(t + 20); }
-  expect(typing.at(now)).toBe("ready");
-});
-
-test("typing into a finished terminal takes the word away", () => {
-  const activity = worked(5000);
-  activity.typed(now);
-  expect(activity.at(now + 10)).toBe("ready");
-});
-
-test("the chip follows the app first and the output second", () => {
-  expect(label(terminal(), worked(100))).toBe("Working");
-  expect(label(terminal(), worked(9000))).toBe("Finished");
-  expect(label(terminal({ state: "needsYou" }), worked(100))).toBe("Needs you");
-  expect(label(terminal({ state: "stopped", reason: "tooManyLimits" }), worked(9000))).toBe("Stopped");
-  expect(label(terminal({ state: "stopped", reason: "tooManyLimits" }), worked(100))).toBe("Working");
-  expect(label(terminal({ state: "stopped", reason: "repeatsDone" }), worked(9000))).toBe("Finished");
-  expect(label(terminal({ state: "needsYou" }, { running: false, exitCode: 1 }))).toBe("Ended");
+test("the chip says what the app says about the agent, and why Keebye does not go on", () => {
+  expect(label(terminal(), "working")).toBe("Working");
+  expect(label(terminal(), "ready")).toBe("Finished");
+  expect(label(terminal(), "resting")).toBe("Ready");
+  expect(label(terminal(), "needs_you")).toBe("Needs you");
+  // It may work again although autonomous mode has given up.
+  const gaveUp = terminal({ state: "stopped", reason: "tooManyLimits" });
+  expect(label(gaveUp, "needs_you")).toBe("Stopped");
+  expect(label(gaveUp, "working")).toBe("Working");
+  // It did what it was asked to. A question after that is a question.
+  for (const reason of ["repeatsDone", "timeUp", "roundsDone"] as const) {
+    expect(label(terminal({ state: "stopped", reason }), "ready")).toBe("Finished");
+    expect(label(terminal({ state: "stopped", reason }), "needs_you")).toBe("Needs you");
+  }
+  expect(label(terminal({ state: "needsYou" }, { running: false, exitCode: 1 }), "needs_you")).toBe("Ended");
+  // Nothing is claimed before the app has said something.
+  expect(label(terminal())).toBe("");
 });
 
 test("a waiting chip names the time, and the day once it is not tonight", () => {
-  expect(plain(label(terminal({ state: "waiting", until: at(23, 3, 45) / 1000 })))).toBe("Waiting until 3:45 AM");
-  expect(plain(label(terminal({ state: "waiting", until: at(24, 9) / 1000 })))).toBe("Waiting until Thu 9:00 AM");
-  expect(label(terminal({ state: "waiting", until: null }))).toBe("Waiting for the reset");
+  expect(plain(label(terminal({ state: "waiting", until: at(23, 3, 45) / 1000 }), "waiting"))).toBe("Waiting until 3:45 AM");
+  expect(plain(label(terminal({ state: "waiting", until: at(24, 9) / 1000 }), "waiting"))).toBe("Waiting until Thu 9:00 AM");
+  expect(label(terminal({ state: "waiting", until: null }), "waiting")).toBe("Waiting for the reset");
   expect(plain(clock(at(21, 9), now))).toBe("Mon 9:00 AM");
 });
 
 test("a shell has a chip only once it has ended", () => {
-  expect(label(terminal({ state: "off" }, { agent: "shell" }), worked(100))).toBe("");
+  expect(label(terminal({ state: "off" }, { agent: "shell" }), "resting")).toBe("");
   expect(label(terminal({ state: "off" }, { agent: "shell", running: false }))).toBe("Ended");
 });
 
@@ -148,25 +133,16 @@ test("every entry of the record has a sentence", () => {
   expect(plain(logWords({ at: now, what: "limit", until: at(23, 3, 45) / 1000 }, now))).toBe("Reached the usage limit. It resets at 3:45 AM.");
 });
 
-test("a finished agent that draws its screen again is still finished", () => {
-  const activity = new Activity(true);
-  activity.output(now);
-  activity.output(now + 300);
-  expect(activity.at(now + 400)).toBe("finished");
-  for (let i = 0; i < 5; i++) activity.output(now + 1000 + i * 500);
-  expect(activity.at(now + 3200)).toBe("working");
-});
-
 test("every hover text is short enough to read in passing", () => {
   const repeat = { prompt: "x", times: 50 };
   for (const text of [...Object.values(STATUS_HINT), planHint(NO_PLAN), planHint({ keepGoing: true, repeat }, 49), planHint({ keepGoing: false, repeat })]) expect(text.length, text).toBeLessThanOrEqual(90);
 });
 
 test("finished is what the agent says, checked is what the person's own check says", () => {
-  expect(label(terminal(), worked(5000))).toBe("Finished");
-  expect(label(terminal(undefined, { result: "checked" }), worked(5000))).toBe("Checked");
+  expect(label(terminal(), "ready")).toBe("Finished");
+  expect(label(terminal(undefined, { result: "checked" }), "ready")).toBe("Checked");
   // While the check runs the agent is silent, and still nothing is done yet.
-  expect(label(terminal(undefined, { result: "finished", checking: true }), worked(5000))).toBe("Checking");
+  expect(label(terminal(undefined, { result: "finished", checking: true }), "working")).toBe("Checking");
 });
 
 test("a hand-over keeps the prompt and says where to look first", () => {
