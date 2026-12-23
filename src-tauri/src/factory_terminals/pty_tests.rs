@@ -80,12 +80,15 @@ fn run(code: &str) -> (Arc<Pty>, Arc<Notes>) {
     (pty, notes)
 }
 
+/// Lets bytes through, or fails like a terminal that is gone.
+type Spoil = Box<dyn FnMut(&[u8]) -> io::Result<usize> + Send>;
+
 /// A writer that takes the first `takes` writes and then no more. Whatever it
 /// took goes on to the terminal behind it, if there is one.
 pub(in crate::factory_terminals) struct Spoiled {
     behind: Box<dyn Write + Send>,
     /// Asked before each write.
-    takes: Box<dyn FnMut(&[u8]) -> io::Result<usize> + Send>,
+    takes: Spoil,
 }
 
 impl Write for Spoiled {
@@ -99,8 +102,6 @@ impl Write for Spoiled {
         self.behind.flush()
     }
 }
-
-type Spoil = Box<dyn FnMut(&[u8]) -> io::Result<usize> + Send>;
 
 thread_local! {
     static SPOIL: RefCell<Option<Spoil>> = const { RefCell::new(None) };
