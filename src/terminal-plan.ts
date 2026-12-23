@@ -34,6 +34,8 @@ export class PlanFields {
   private readonly more = make("div", "plan-more");
   private readonly times = make("input");
   private readonly prompt = make("textarea");
+  /** Something was typed that is not saved yet. */
+  edited = false;
 
   /** With `firstPrompt` the prompt to repeat is the terminal's first one, and there is no second field. */
   constructor(private readonly changed: () => void, private readonly firstPrompt?: () => string) {
@@ -59,24 +61,33 @@ export class PlanFields {
       this.more.append(which, this.prompt);
     }
     this.root.append(this.going.row, this.again.row, this.more);
-    this.root.addEventListener("change", () => { this.clamp(); this.sync(); this.changed(); });
+    // A repeat can start the moment it is saved, so half a prompt is not.
+    this.root.addEventListener("input", () => { this.edited = true; this.sync(); });
+    this.root.addEventListener("change", () => this.commit());
     this.sync();
   }
 
   /** The prompt Keebye would send again. */
   private text(): string { return (this.firstPrompt ? this.firstPrompt() : this.prompt.value).trim(); }
 
-  private clamp(): void {
+  private commit(): void {
     const n = Math.round(Number(this.times.value));
     this.times.value = String(Math.min(MOST_REPEATS, Math.max(1, n || 1)));
+    this.edited = false;
+    this.sync();
+    this.changed();
   }
 
-  /** Repeating needs a prompt to repeat. Say so where the switch is. */
+  /** A field that is taken off the page never says "change", and what was typed in it would be lost. */
+  leave(): void { if (this.edited) this.commit(); }
+
+  /** Repeating needs a prompt to repeat, and a finished one. Say so where the switch is. */
   sync(): void {
-    const missing = this.again.input.checked && !this.text();
+    const { missing } = this, writing = this.again.input.checked && this.edited && !this.firstPrompt;
     this.more.hidden = !this.again.input.checked;
-    write(this.again.hint, missing ? (this.firstPrompt ? "Write a first prompt to repeat it." : "Write the prompt to send.") : "Each time the agent has finished.");
-    this.again.hint.toggleAttribute("data-missing", missing);
+    write(this.again.hint, missing ? (this.firstPrompt ? "Write a first prompt to repeat it." : "Write the prompt to send.")
+      : writing ? "Starts when you close this panel." : "Each time the agent has finished.");
+    this.again.hint.toggleAttribute("data-missing", missing || writing);
   }
 
   get missing(): boolean { return this.again.input.checked && !this.text(); }
@@ -144,6 +155,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
   }
 
   async function save(): Promise<void> {
+    if (!pane.terminal) return;
     drawWords();
     // Nothing is saved that would silently leave the repeat out.
     if (fields.missing) return;
@@ -174,7 +186,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
     // Waiting does not help there, so no word of what would happen after a wait.
     words.hidden = !!stopped;
     // The last repeat was sent, and its switch goes off.
-    if (repeating && !terminal.plan.repeat) fields.write(terminal.plan);
+    if (repeating && !terminal.plan.repeat && !fields.edited) fields.write(terminal.plan);
     repeating = !!terminal.plan.repeat;
     if (!fields.missing) drawWords();
     heading.hidden = log.hidden = !terminal.log.length;
@@ -190,7 +202,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
   }
 
   update();
-  const close = popover(pane.planButton, panel, owner.closed);
+  const close = popover(pane.planButton, panel, () => { fields.leave(); owner.closed(); });
   fields.focus();
   return { update, close };
 }

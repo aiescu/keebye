@@ -462,6 +462,59 @@ test("autonomous mode is switched on in the pane and repeats the last prompt", a
   expect($(".plan-panel")).toBeNull();
 });
 
+test("a prompt still being written is kept when the panel closes, and never sent half", async () => {
+  app.add({ plan: { keepGoing: true, repeat: null } });
+  await start();
+  // What a key press does. The field says "change" only when it is left, and
+  // a field that is taken off the page never says it.
+  const write = async (text: string) => {
+    const field = $<HTMLTextAreaElement>(".plan-panel textarea");
+    field.focus();
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+  };
+  const open = () => click(panes()[0].querySelector<HTMLElement>('[aria-haspopup="dialog"]')!);
+  const hint = () => all(".plan-panel .plan-row .hint")[1].textContent;
+  const repeat = (prompt: string) => ({ id: "t1", plan: { keepGoing: true, repeat: { prompt, times: 3 } } });
+  await open();
+  await click(all(".plan-panel input[role=switch]")[1]);
+  expect(hint()).toBe("Write the prompt to send.");
+  await write("Look on");
+  expect(hint()).toBe("Starts when you close this panel.");
+  expect(calls("terminals_plan")).toEqual([]);
+  await write("Look once more.");
+  $(".pane-body, .xterm").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  await settle();
+  expect($(".plan-panel")).toBeNull();
+  expect(calls("terminals_plan")).toEqual([repeat("Look once more.")]);
+
+  await open();
+  expect(hint()).toBe("Each time the agent has finished.");
+  await write("Look twice.");
+  await press("Escape");
+  expect(calls("terminals_plan")).toEqual([repeat("Look once more."), repeat("Look twice.")]);
+  // Only what was changed is saved again: that would start the count anew.
+  await open();
+  await press("Escape");
+  expect(calls("terminals_plan")).toHaveLength(2);
+});
+
+test("the last repeat does not close the prompt that is being written", async () => {
+  const terminal = app.add({ plan: { keepGoing: true, repeat: { prompt: "Run the tests.", times: 3 } }, repeats: 2 });
+  await start();
+  await click(panes()[0].querySelector<HTMLElement>('[aria-haspopup="dialog"]')!);
+  const field = $<HTMLTextAreaElement>(".plan-panel textarea");
+  field.value = "Now the docs.";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  Object.assign(terminal, { plan: { keepGoing: true, repeat: null }, repeats: 3 });
+  app.phase("t1", { state: "watching" });
+  await settle();
+  expect(all<HTMLInputElement>(".plan-panel input[role=switch]")[1].checked).toBe(true);
+  await press("Escape");
+  expect(calls("terminals_plan")).toEqual([{ id: "t1", plan: { keepGoing: true, repeat: { prompt: "Now the docs.", times: 3 } } }]);
+});
+
 test("the panel counts the repeats, and the switch goes off after the last one", async () => {
   const terminal = app.add({ plan: { keepGoing: true, repeat: { prompt: "Run the tests.", times: 3 } }, repeats: 2 });
   await start();
