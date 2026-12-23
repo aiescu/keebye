@@ -566,10 +566,12 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     onView?.(id);
   };
   navigate = (page, focusId) => {
-    const index = tabs.findIndex(tab => tab.id === `tab-${page}`);
+    const target = focusId ? document.getElementById(focusId) : null;
+    // A control can have moved to another page since the link was written.
+    const home = target?.closest('[role="tabpanel"]')?.id;
+    const index = tabs.findIndex(tab => home ? tab.getAttribute("aria-controls") === home : tab.id === `tab-${page}`);
     if (index < 0) return false;
     select(index);
-    const target = focusId ? document.getElementById(focusId) : null;
     if (target) {
       target.scrollIntoView?.({ block: "center" });
       // A row's first control can be a hidden filter or a switch that needs Pro.

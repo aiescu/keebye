@@ -405,6 +405,14 @@ test('the window bar owns the collapse control and the profile is the only Accou
   el('tab-home').dispatchEvent(new KeyboardEvent('keydown', {key:'End'}));
   expect(document.activeElement?.id).toBe('tab-account'); expect(el('panel-account').hidden).toBe(false);
 });
+test('a link to a control opens the page the control is on now, even under the name of its old page', async () => {
+  const { openPage } = await boot();
+  expect(openPage('account', 'rerun-setup')).toBe(true);
+  expect(el('panel-settings').hidden).toBe(false); expect(el('panel-account').hidden).toBe(true);
+  expect(document.activeElement).toBe(el('rerun-setup'));
+  expect(openPage('account', 'no-such-control')).toBe(true);
+  expect(el('panel-account').hidden).toBe(false);
+});
 test('Dictionary contains both editors and all tabs target one visible page', async () => {
   await boot(); el('tab-dictionary').click();
   expect(el('context-title').textContent).toBe('Dictionary');
