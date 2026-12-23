@@ -152,8 +152,11 @@ const LINES = 3;
 /** The app works on it as far as it knows, but has heard nothing for minutes. */
 const silence = ({ state, line }: Run): string => state === "working" && /^No news for (.+)/.exec(line)?.[1] || "";
 
+/** It has ended without a result, and maybe why. */
+const failure = ({ state, line }: Run) => state === "ready" ? /^(?:It did|Did) not finish\.?\s*(.*)/.exec(line) : null;
+
 function tells(run: Run): string {
-  const { state, line } = run, silent = silence(run), failed = state === "ready" && /^(?:It did|Did) not finish\.?\s*(.*)/.exec(line);
+  const { state, line } = run, silent = silence(run), failed = failure(run);
   if (silent) return "has said nothing for " + silent;
   if (failed) return "did not finish" + (failed[1] && ": " + failed[1]);
   // "Continues at 3:45 PM" goes on after a name as it is.
@@ -167,7 +170,7 @@ export function report(runs: Run[]): Line[] {
   const all = sections(runs).filter(({ state }) => state !== "resting").flatMap(part => part.runs), rest = all.slice(LINES);
   if (!all.length) return [plain("Nothing needs you, and nothing is working.")];
   const called = ({ name, project }: Run) => name.replace(/\.$/, "") + (project && all.filter(run => run.name === name).length > 1 ? ` in ${project}` : "");
-  const lines = all.slice(0, LINES).map((run): Line => ({ state: silence(run) ? "resting" : run.state, who: called(run), says: tells(run), key: run.key }));
+  const lines = all.slice(0, LINES).map((run): Line => ({ state: silence(run) || failure(run) ? "resting" : run.state, who: called(run), says: tells(run), key: run.key }));
   if (!rest.length) return lines;
   const count = (one: string, many: string, ...states: RunState[]) => { const n = rest.filter(run => states.includes(run.state)).length; return n ? `${n} ${n === 1 ? one : many}` : ""; };
   const more = [count("needs you", "need you", "needs_you"), count("is ready", "are ready", "ready"), count("has not finished yet", "have not finished yet", "working", "waiting")];

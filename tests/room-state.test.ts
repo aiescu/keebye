@@ -158,6 +158,8 @@ test("the Lookout calls it neither work nor ready when that is not so", () => {
     .toEqual([{ state: "resting", who: "Import", says: "has said nothing for 4 minutes", key: "Import" }]);
   expect(lookout(run("Import", "ready", { line: "Did not finish. The tests did not pass." }), run("Docs", "ready", { line: "Did not finish." }), run("Notes", "ready", { line: "It did not finish" })))
     .toEqual(["Import did not finish: The tests did not pass.", "Docs did not finish", "Notes did not finish"]);
+  // Not in the green of a result.
+  expect(report([run("Docs", "ready", { line: "Did not finish." })])[0].state).toBe("resting");
   expect(lookout(run("Import", "waiting", { line: "Continues at 3:45 PM" }), run("Docs", "waiting", { line: "Waits for its limit to reset" }))).toEqual(["Import continues at 3:45 PM", "Docs waits for its limit to reset"]);
 });
 
