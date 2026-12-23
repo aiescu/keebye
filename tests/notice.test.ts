@@ -185,3 +185,56 @@ test('it arrives within 0.4 seconds, and stands still with reduced motion', () =
   expect(Number(ms)).toBeLessThanOrEqual(400);
   expect(css.replace(/@media \(prefers-reduced-motion: no-preference\) \{[^@]*/g, '')).not.toMatch(/\banimation:|\btransition:/);
 });
+
+/** Speakers that write down each tone. */
+function speakers() {
+  const heard: { start: number; stop: number; loudest: number; closed: boolean }[] = [];
+  vi.stubGlobal('AudioContext', class {
+    currentTime = 0;
+    destination = {};
+    tone = { start: -1, stop: -1, loudest: 0, closed: false };
+    constructor() { heard.push(this.tone); }
+    resume = async () => {};
+    close = async () => { this.tone.closed = true; };
+    createGain = () => {
+      const level = (value: number) => { this.tone.loudest = Math.max(this.tone.loudest, value); };
+      return { connect: (next: unknown) => next, gain: { setValueAtTime: level, linearRampToValueAtTime: level, exponentialRampToValueAtTime: level } };
+    };
+    createOscillator = () => ({
+      frequency: { value: 0 }, connect: (next: unknown) => next,
+      start: () => { this.tone.start = 0; }, stop: (at: number) => { this.tone.stop = at; },
+    });
+  });
+  return heard;
+}
+
+test('one short soft tone comes with a card that asks for it, and never again with the same card', async () => {
+  const heard = speakers();
+  await show(card({ tone: false }));
+  expect(heard).toEqual([]);
+  await show(card({ id: 2, tone: true }));
+  expect(heard).toHaveLength(1);
+  expect(heard[0].start).toBe(0);
+  expect(heard[0].stop).toBeLessThanOrEqual(0.6);
+  expect(heard[0].loudest).toBeLessThanOrEqual(0.1);
+  // One more agent on the same card, and the card after a dictation.
+  await show(card({ id: 2, tone: true, title: '2 agents need you', runs: [run('a'), run('b')] }));
+  await show(null);
+  await show(card({ id: 2, tone: true }));
+  expect(heard).toHaveLength(1);
+});
+
+test('the tone ends with its card, so that no recording hears it', async () => {
+  const heard = speakers();
+  await show(card({ tone: true }));
+  expect(heard[0].closed).toBe(false);
+  await show(null);
+  expect(heard[0].closed).toBe(true);
+});
+
+test('a computer without speakers still shows the card', async () => {
+  vi.stubGlobal('AudioContext', class { constructor() { throw new Error('no device'); } });
+  await show(card({ tone: true }));
+  expect(root().hidden).toBe(false);
+  expect(buttons().map(button => button.textContent)).toEqual(['Later', 'Open']);
+});

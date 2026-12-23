@@ -20,6 +20,7 @@ interface Card {
   runs: Run[];
   more: number;
   question: string | null;
+  tone: boolean;
 }
 interface View { card: Card | null; figures: boolean }
 
@@ -31,6 +32,9 @@ const status = document.getElementById("notice-status") as HTMLElement;
 /** The card that is drawn. */
 let shown: number | undefined;
 let generation = 0;
+/** The tone that sounds, and the last card that came with one. */
+let sound: AudioContext | undefined;
+let sounded: number | undefined;
 /** Pressed, and the app has not answered yet. */
 let pressed = false;
 
@@ -104,6 +108,32 @@ function several(card: Card, figures: boolean): Node[] {
   return [head, list, ...(card.more > 0 ? [text("p", "more", `and ${card.more} more in the Factory`)] : [])];
 }
 
+/** One short soft tone, made here. */
+function play(): void {
+  try {
+    const context = sound = new AudioContext();
+    const { currentTime: now, destination } = context;
+    const volume = context.createGain();
+    volume.gain.setValueAtTime(0, now);
+    volume.gain.linearRampToValueAtTime(0.06, now + 0.03);
+    volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+    const voice = context.createOscillator();
+    voice.frequency.value = 587;
+    voice.connect(volume).connect(destination);
+    voice.onended = () => { if (sound === context) hush(); };
+    voice.start();
+    voice.stop(now + 0.5);
+    void context.resume().catch(() => {});
+  } catch {
+    // Without speakers the card is all there is.
+  }
+}
+
+function hush(): void {
+  void sound?.close().catch(() => {});
+  sound = undefined;
+}
+
 function draw({ card, figures }: View): void {
   pressed = false;
   root.hidden = !card;
@@ -111,6 +141,7 @@ function draw({ card, figures }: View): void {
     shown = undefined;
     root.replaceChildren();
     status.textContent = "";
+    hush();
     return;
   }
   const many = card.runs.length > 1;
@@ -124,6 +155,11 @@ function draw({ card, figures }: View): void {
     root.classList.add("arrives");
   }
   shown = card.id;
+  // A card that comes back after a dictation has had its tone.
+  if (card.tone && sounded !== card.id) {
+    sounded = card.id;
+    play();
+  }
   const words = [card.title, ...(card.runs.length === 1 ? [card.runs[0].project] : [])].join(", ");
   if (status.textContent !== words) status.textContent = words;
   report(card.id);
