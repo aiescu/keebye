@@ -484,6 +484,12 @@ impl Board {
     pub fn all(&self) -> Vec<Report> {
         self.told.iter().map(|(told, _)| told.clone()).collect()
     }
+
+    /// How many need the person.
+    pub fn needing(&self) -> usize {
+        let needs = |(told, _): &&(Report, u64)| told.state == RunState::NeedsYou;
+        self.told.iter().filter(needs).count()
+    }
 }
 
 #[cfg(test)]
@@ -957,6 +963,31 @@ mod tests {
             since_ms: 0,
             why: None,
         }
+    }
+
+    #[test]
+    fn terminals_and_tasks_that_need_the_person_are_counted_together() {
+        let mut board = Board::default();
+        assert_eq!(board.needing(), 0);
+        let states = [
+            ("a", RunKind::Terminal, RunState::NeedsYou),
+            ("b", RunKind::Task, RunState::NeedsYou),
+            ("c", RunKind::Task, RunState::Ready),
+        ];
+        for (id, kind, state) in states {
+            let id = id.to_owned();
+            let one = Report {
+                id,
+                kind,
+                ..report(state, "")
+            };
+            board.take(one, 0);
+        }
+        assert_eq!(board.needing(), 2);
+        board.take(report(RunState::Working, ""), 1);
+        assert_eq!(board.needing(), 1);
+        board.remove("b");
+        assert_eq!(board.needing(), 0);
     }
 
     #[test]
