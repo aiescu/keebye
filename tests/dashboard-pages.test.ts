@@ -762,7 +762,7 @@ test("Speech shows what this Mac is and the engine it suits, and nothing without
   replies.system_profile = () => ({ chip: "Apple M3 Pro", memory_gb: 36, cores: 12, recommended: { engine: "parakeet_fp32", label: "Parakeet Max", size_mb: 2400, reason: "Plenty of memory for the most accurate model." } });
   await boot();
   expect(el("system-profile").hidden).toBe(false);
-  expect(el("system-profile").textContent).toBe("This Mac · Apple M3 Pro, 36 GB   /   Suggested model · Parakeet Max");
+  expect(el("system-profile").textContent).toBe("This Mac: Apple M3 Pro, 36 GB. Suggested model: Parakeet Max");
   vi.resetModules(); document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
   delete replies.system_profile;
   await boot();
@@ -801,7 +801,7 @@ test("translation keeps hardware information without suggesting a dictation-only
   const reads = calls("system_profile").length;
   Object.assign(backend, { stt_engine: "canary", translate_to_english: true });
   events["settings-changed"]({ payload: null }); await settle();
-  expect(el("system-profile").textContent).toBe("This Mac · M2, 16 GB");
+  expect(el("system-profile").textContent).toBe("This Mac: M2, 16 GB");
   expect(el("engine-build-hint").textContent).toBe("");
   expect(el("translate-english").checked).toBe(true);
   Object.assign(backend, { stt_engine: "parakeet_int8", translate_to_english: false });

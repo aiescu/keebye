@@ -1838,7 +1838,7 @@ function showSpeechAdvice(): void {
   // a translation would turn off the user's English output.
   const suggest = pending.stt_engine?.startsWith("parakeet_") && !choosingCanarySource;
   const { device, label } = speechAdvice;
-  const text = [device, suggest && label && `Suggested model · ${label}`].filter(Boolean).join("   /   ");
+  const text = [device, suggest && label && `Suggested model: ${label}`].filter(Boolean).join(". ");
   if (node.textContent !== text) node.textContent = text;
   node.hidden = !text;
 }
@@ -1860,7 +1860,7 @@ async function renderSystemProfile(): Promise<void> {
     const label = typeof recommended?.label === "string" ? recommended.label : "";
     const hardware = [chip !== "Unknown" && chip, memory_gb > 0 && `${memory_gb} GB`].filter(Boolean).join(", ");
     const device = isWindows() ? "PC" : "Mac";
-    speechAdvice = { device: hardware && `This ${device} · ${hardware}`, label };
+    speechAdvice = { device: hardware && `This ${device}: ${hardware}`, label };
     showSpeechAdvice();
   } catch {
     if (request === suggestionRequest) {
