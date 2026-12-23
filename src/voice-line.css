@@ -2,10 +2,8 @@
    (voice-line.ts). It is quiet as long as nobody speaks. Its width belongs to
    the size of the window, never to the state, so nothing beside it moves. */
 
-.voice-line { position: relative; order: 1; flex: 1 1 0; align-self: stretch; display: flex; align-items: center; min-width: 200px; container: voice / inline-size; }
+.voice-line { position: relative; align-self: stretch; display: flex; align-items: center; min-width: 0; container: voice / inline-size; }
 .voice-line:focus { outline: none; }
-/* The line takes the free room of the bar itself. */
-.term-bar:has(> .voice-line)::after { display: none; }
 
 /* --y is the color of the wave and the mark. --x keeps the line in the middle of the window (voice-line.ts). */
 .voice-capsule {
@@ -56,9 +54,7 @@ button.voice-fix:focus-visible { outline-offset: -2px; }
 
 /* --- Less room ------------------------------------------------------------------- */
 /* The steps go by the room the bar leaves, not by the window: with one terminal open there is
-   more of it than with three. The window only says how much the line may ask for. */
-@media (max-width: 899px) { .voice-line { min-width: 128px; } }
-@media (max-width: 560px) { .voice-line { min-width: 38px; } }
+   more of it than with three. The bar says how much the line may ask for (terminals.css). */
 
 /* What is said now is worth more than where it goes and than a wave without sound. */
 @container voice (max-width: 301px) {

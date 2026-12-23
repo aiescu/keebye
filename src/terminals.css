@@ -34,10 +34,9 @@
 .terms { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* The voice line stands in the middle of the window for as long as both sides leave it room. What goes first in a
    narrow window: the summary, the words of "Send to several", of "New terminal", of the voice line, and of the way back. */
-.term-bar { flex: none; display: grid; grid-template-columns: minmax(min-content, 1fr) auto minmax(min-content, 1fr); align-items: center; gap: 12px; height: 46px; padding: 0 8px 0 16px; user-select: none; -webkit-user-select: none; }
+.term-bar { flex: none; display: grid; grid-template-columns: minmax(min-content, 1fr) minmax(var(--voice, 200px), 340px) minmax(min-content, 1fr); align-items: center; gap: 12px; height: 46px; padding: 0 8px 0 16px; user-select: none; -webkit-user-select: none; }
 .bar-side { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.bar-side.end { grid-column: 3; justify-content: flex-end; }
-.voice-line { grid-column: 2; min-width: 0; }
+.bar-side.end { justify-content: flex-end; }
 .term-bar h1 { flex: none; margin: 0 0 0 10px; font: 650 13.5px/1 var(--font-text); letter-spacing: 0; }
 .term-back { flex: none; }
 /* No width of its own: it takes what is left and asks for nothing. */
@@ -339,10 +338,12 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
 }
 @media (max-width: 1099px) { .term-summary { display: none; } }
 @media (max-width: 959px) {
+  .term-bar { --voice: 128px; }
   button.term-action.primary { width: 34px; padding: 0; justify-content: center; }
   .term-action .term-action-text { display: none; }
 }
 @media (max-width: 560px) {
+  .term-bar { --voice: 38px; }
   .term-bar, .bar-side { gap: 6px; }
   .term-bar h1 { margin-left: 6px; }
   .term-dialog header { padding: 12px 10px 8px 16px; }
