@@ -183,16 +183,6 @@ const resetNote = (iso: string): string =>
 /** The task waits for its account's usage limit. Nothing runs meanwhile. */
 const waits = (job: Job): boolean => job.state === "running" && !!job.limit;
 
-/** What goes on in Factory, for its place in the sidebar. */
-function tasksNow(jobs: Job[]): string {
-  const count = (which: (job: Job) => boolean) => jobs.filter(which).length;
-  const work = count(job => (job.state === "queued" || job.state === "running") && !waits(job));
-  const need = count(job => job.state === "needs_you"), wait = count(waits);
-  const parts = [work && `${work} running`, need && `${need} ${need === 1 ? "needs" : "need"} you`,
-    wait && `${wait} ${wait === 1 ? "waits" : "wait"} for a usage limit`].filter(Boolean);
-  return parts.length ? "Coding tasks: " + parts.join(", ") + "." : "Turn speech into drafts and coding tasks";
-}
-
 function waitNote({ resets_at, retry_at }: NonNullable<Job["limit"]>): string {
   if (resets_at) return `Waiting for your limit to reset ${atReset(resets_at)}.`;
   return `Waiting for your limit to reset. The agent gave no time, so Keebye tries again${retry_at ? ` ${atReset(retry_at)}` : " later"}.`;
@@ -1386,13 +1376,6 @@ export function createTasks(apply: Apply) {
     const action = el<HTMLButtonElement>("tasks-message-action");
     showJobs();
     const waiting = granted && jobs === null && jobsError === null;
-    const needs = (jobs ?? []).filter(job => job.state === "needs_you").length;
-    const badge = el("tasks-badge");
-    badge.hidden = needs === 0 || !granted;
-    write(badge, String(needs));
-    badge.title = needs === 1 ? "1 task needs you" : `${needs} tasks need you`;
-    badge.setAttribute("aria-label", badge.title);
-    el("tab-factory").dataset.hover = tasksNow(granted && jobs || []);
     if (waiting) return; // The placeholder rows from the page stay until the first answer.
 
     const key = JSON.stringify([granted, jobs, jobsError, [...confirming], [...working], [...rowErrors], [...opened], activityMissing,
@@ -1494,8 +1477,6 @@ export function createTasks(apply: Apply) {
     activityMissing = false;
     el("tasks-list").replaceChildren();
     el("tasks-message").hidden = true;
-    el("tasks-badge").hidden = true;
-    el("tab-factory").dataset.hover = tasksNow([]);
     el<HTMLTextAreaElement>("task-input").value = "";
     editorOpen = false;
     editing = null;

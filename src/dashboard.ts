@@ -19,6 +19,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Settings } from "./settings-types";
+import type { Job } from "./tasks";
 
 const byId = (id: string) => document.getElementById(id)!;
 const COLLAPSE_KEY = "keebye.sidebar.collapsed";
@@ -89,13 +90,33 @@ function renderSpeechRoute(): void {
 
 interface TerminalsOverview { open: number; needsYou: number; waiting: number }
 
-/** What goes on in the terminals, for the buttons that open their window. */
-function terminalsNow({ open, needsYou, waiting }: TerminalsOverview): string {
-  if (!open) return "Opens the window for your terminals";
-  const parts = [open === 1 ? "1 terminal is open" : `${open} terminals are open`];
-  if (needsYou) parts.push(needsYou === 1 ? "1 needs you" : `${needsYou} need you`);
-  if (waiting) parts.push(waiting === 1 ? "1 waits for a usage limit" : `${waiting} wait for a usage limit`);
-  return parts.join(", ") + ".";
+let terminals: TerminalsOverview = { open: 0, needsYou: 0, waiting: 0 };
+let jobs: Pick<Job, "state" | "limit">[] = [];
+let jobsGeneration = 0;
+
+/** What goes on in the Factory, on the button that opens it. Terminals and tasks count alike. */
+function renderFactory(): void {
+  const count = (which: (job: (typeof jobs)[number]) => boolean) => jobs.filter(which).length;
+  const { open } = terminals, tasks = count(job => ["queued", "running", "needs_you"].includes(job.state));
+  const needs = terminals.needsYou + count(job => job.state === "needs_you");
+  const waiting = terminals.waiting + count(job => job.state === "running" && !!job.limit);
+  const badge = byId("factory-badge"), need = needs === 1 ? "1 needs you" : `${needs} need you`;
+  badge.hidden = !needs;
+  write(badge, String(needs));
+  badge.setAttribute("aria-label", need);
+  const parts = [open && (open === 1 ? "1 terminal is open" : `${open} terminals are open`),
+    tasks && (tasks === 1 ? "1 task is in the background" : `${tasks} tasks are in the background`),
+    needs && need, waiting && (waiting === 1 ? "1 waits for a usage limit" : `${waiting} wait for a usage limit`)].filter(Boolean);
+  setHover("open-factory", parts.length ? parts.join(", ") + "." : "Opens your agents, in terminals and in the background");
+}
+
+async function refreshJobs(): Promise<void> {
+  const generation = ++jobsGeneration;
+  // Signed out, or without an answer, nothing is known to wait.
+  const list = await invoke<typeof jobs>("tasks_list").catch(() => []);
+  if (generation !== jobsGeneration) return;
+  jobs = Array.isArray(list) ? list : [];
+  renderFactory();
 }
 
 export function renderHomeSettings(settings: Settings, failed: boolean): void {
@@ -594,14 +615,12 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
       event.preventDefault(); select(index); tabs[index].focus();
     });
   });
-  const openTerminals = [...document.querySelectorAll<HTMLButtonElement>("[data-open-terminals]")];
-  for (const button of openTerminals) {
-    button.addEventListener("click", () => { void giveWay().catch(() => reportError("Could not open the terminals. Try again.")); });
-  }
+  byId("open-factory").addEventListener("click", () => { void giveWay().catch(() => reportError("Could not open the Factory. Try again.")); });
   wireDashboardStage();
-  const sayTerminals = (now: TerminalsOverview) => { for (const button of openTerminals) button.dataset.hover = terminalsNow(now); };
+  const sayTerminals = (now?: TerminalsOverview) => { if (now) terminals = now; renderFactory(); };
   void listen<TerminalsOverview>("terminals-overview", event => sayTerminals(event.payload)).catch(() => {})
     .then(() => invoke<TerminalsOverview>("terminals_overview")).then(sayTerminals).catch(() => {});
+  void Promise.all(["tasks-changed", "auth-state-changed"].map(name => listen(name, () => void refreshJobs()).catch(() => {}))).then(refreshJobs);
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-navigate]")) {
     button.addEventListener("click", async event => {
       // Once Resume has worked, the same button opens Settings. A double click is still only for Resume.
@@ -689,5 +708,5 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   )).then(() => void refreshReadiness());
   void listen("history-updated", () => { void refreshHistory(); if (insightsOpen()) void refreshInsights(); }).catch(() => {}).then(() => { void refreshHistory(); });
   // Regaining focus reconciles events missed while the window was inactive.
-  window.addEventListener("focus", () => { void refreshHistory(); void refreshSavedSummary(); void refreshReadiness(); if (insightsOpen()) void refreshInsights(); });
+  window.addEventListener("focus", () => { void refreshJobs(); void refreshHistory(); void refreshSavedSummary(); void refreshReadiness(); if (insightsOpen()) void refreshInsights(); });
 }

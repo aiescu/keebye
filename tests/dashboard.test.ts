@@ -40,27 +40,44 @@ test('Home opens first, its hint about drafts navigates and keyboard Home return
   expect(document.activeElement?.id).toBe('tab-home');expect(el('context-title').textContent).toBe('Home');
   expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
 });
-test('the sidebar opens the terminals window, and a failure is said', async () => {
+test('the sidebar has one entry for the Factory, and a failure to open it is said', async () => {
   await boot();
-  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-open-terminals]')) button.click();
+  expect([...document.querySelectorAll('.sidebar button')].filter(button => /factory|terminals/i.test(button.textContent!)).map(button => button.id)).toEqual(['open-factory']);
+  el('open-factory').click();
   await settle();
   expect(ipc.invoke.mock.calls.filter(([command]) => command === 'open_terminals')).toHaveLength(1);
   ipc.invoke.mockRejectedValue('no window');
-  el('open-terminals').click();
+  el('open-factory').click();
   await settle();
-  expect(report).toHaveBeenCalledWith('Could not open the terminals. Try again.');
+  expect(report).toHaveBeenCalledWith('Could not open the Factory. Try again.');
 });
-test('the terminals entry says how many are open and what they wait for', async () => {
+test('the entry for the Factory counts terminals and tasks that need the person', async () => {
+  let tasks: unknown = [];
   const answer = ipc.invoke.getMockImplementation()!;
-  ipc.invoke.mockImplementation(async (cmd, args) => cmd === 'terminals_overview' ? { open: 1, needsYou: 0, waiting: 0 } : answer(cmd, args));
+  ipc.invoke.mockImplementation(async (cmd, args) => {
+    if (cmd === 'terminals_overview') return { open: 1, needsYou: 0, waiting: 0 };
+    if (cmd === 'tasks_list') { if (typeof tasks === 'string') throw tasks; return tasks; }
+    return answer(cmd, args);
+  });
+  // More than one part of the page listens for the account.
+  const heard: [string, (event: unknown) => void][] = [];
+  ipc.listen.mockImplementation(async (name, fn) => { heard.push([name, fn]); return () => {}; });
   await boot();
-  const says = () => [...document.querySelectorAll<HTMLElement>('[data-open-terminals]')].map(button => button.dataset.hover);
-  expect(says()).toEqual(['1 terminal is open.']);
-  const tell = (payload: unknown) => (events['terminals-overview'] as (event: unknown) => void)({ payload });
-  tell({ open: 4, needsYou: 1, waiting: 2 });
-  expect(says()).toEqual(['4 terminals are open, 1 needs you, 2 wait for a usage limit.']);
-  tell({ open: 0, needsYou: 0, waiting: 0 });
-  expect(says()).toEqual(['Opens the window for your terminals']);
+  const badge = el('factory-badge'), says = () => [badge.hidden ? '' : badge.textContent, el('open-factory').dataset.hover];
+  const tell = async (name: string, payload?: unknown) => { for (const [of, fn] of heard) if (of === name) fn({ payload }); await settle(); };
+  expect(says()).toEqual(['', '1 terminal is open.']);
+  await tell('terminals-overview', { open: 4, needsYou: 1, waiting: 2 });
+  expect(says()).toEqual(['1', '4 terminals are open, 1 needs you, 2 wait for a usage limit.']);
+  tasks = [{ state: 'needs_you' }, { state: 'running', limit: { resets_at: null, retry_at: null } }, { state: 'done' }];
+  await tell('tasks-changed');
+  expect(says()).toEqual(['2', '4 terminals are open, 2 tasks are in the background, 2 need you, 3 wait for a usage limit.']);
+  expect(badge.getAttribute('aria-label')).toBe('2 need you');
+  // Signed out, the tasks of the account are gone.
+  tasks = 'Sign in first.';
+  await tell('auth-state-changed', { authenticated: false });
+  expect(says()).toEqual(['1', '4 terminals are open, 1 needs you, 2 wait for a usage limit.']);
+  await tell('terminals-overview', { open: 0, needsYou: 0, waiting: 0 });
+  expect(says()).toEqual(['', 'Opens your agents, in terminals and in the background']);
 });
 test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
   await boot();el('sidebar-toggle').click();

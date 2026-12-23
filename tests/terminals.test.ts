@@ -968,7 +968,7 @@ test("closing the window tells once that the terminals go on", async () => {
   await click("#window-close");
   expect($<HTMLDialogElement>("#leave-dialog").open).toBe(true);
   // The main window goes too, so this names the way in that is always there.
-  expect($("#leave-text").textContent).toContain("Choose Terminals in the Keebye menu");
+  expect($("#leave-text").textContent).toContain("Choose Factory in the Keebye menu");
   expect(bridge.window.close).not.toHaveBeenCalled();
   await click("#leave-submit");
   expect(bridge.window.close).toHaveBeenCalledTimes(1);
@@ -1207,7 +1207,7 @@ test("the arrow leads back to the main window, and the terminals go on", async (
   expect(back.textContent).toBe("Keebye");
   expect($(".window-controls").nextElementSibling).toBe(back);
   // The page still has a name for those who do not see it.
-  expect($("h1").textContent).toBe("Terminals");
+  expect($("h1").textContent).toBe("Factory");
   await click(back);
   await settle(500);
   expect(calls("terminals_leave")).toHaveLength(1);
