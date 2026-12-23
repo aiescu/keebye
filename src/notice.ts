@@ -1,0 +1,112 @@
+// The small card beside the pill: an agent needs the person, or is ready.
+//
+// The app decides what stands here and when (crates/keebye-core/src/notice.rs).
+// This page only draws it. The window never takes the focus, and only the card
+// takes clicks, so the page tells the app where the card stands.
+//
+//   notice-changed : ask `notice_card` again
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { wireHover } from "./hover";
+
+interface Run { id: string; name: string; project: string; crew: string | null }
+interface Card {
+  id: number;
+  kind: "needs_you" | "ready" | "quiet";
+  title: string;
+  runs: Run[];
+}
+interface View { card: Card | null }
+
+const root = document.getElementById("notice") as HTMLElement;
+const status = document.getElementById("notice-status") as HTMLElement;
+
+/** The card that is drawn. */
+let shown: number | undefined;
+let generation = 0;
+/** Pressed, and the app has not answered yet. */
+let pressed = false;
+
+function text(tag: "p" | "span", name: string, words: string): HTMLElement {
+  const node = document.createElement(tag);
+  node.className = name;
+  node.dir = "auto";
+  node.textContent = words;
+  return node;
+}
+
+function button(name: string, words: string, hover: string, command: string, args: object): HTMLButtonElement {
+  const node = document.createElement("button");
+  node.type = "button";
+  node.className = name;
+  node.textContent = words;
+  node.dataset.hover = hover;
+  node.addEventListener("click", () => {
+    if (pressed) return;
+    pressed = true;
+    invoke(command, { card: shown, ...args }).catch(() => { pressed = false; });
+  });
+  return node;
+}
+
+const later = () => button("later", "Later", "Put this away. Keebye stays quiet for half a minute.", "notice_later", {});
+
+function single(card: Card): Node[] {
+  const [run] = card.runs;
+  const words = document.createElement("div");
+  words.className = "words";
+  words.append(text("p", "title", card.title));
+  if (!run) return [words];
+  words.append(text("p", "project", run.project));
+  const open = button("open", "Open", "Go to it in the Factory.", "notice_open", { run: run.id });
+  return [words, later(), open];
+}
+
+function draw({ card }: View): void {
+  pressed = false;
+  root.hidden = !card;
+  if (!card) {
+    shown = undefined;
+    root.replaceChildren();
+    status.textContent = "";
+    return;
+  }
+  root.dataset.kind = card.kind;
+  root.replaceChildren(...single(card));
+  if (shown !== card.id) {
+    // Another card arrives. One that only changed stays where it is.
+    root.classList.remove("arrives");
+    void root.offsetWidth;
+    root.classList.add("arrives");
+  }
+  shown = card.id;
+  const words = [card.title, ...(card.runs.length === 1 ? [card.runs[0].project] : [])].join(", ");
+  if (status.textContent !== words) status.textContent = words;
+  report(card.id);
+}
+
+/** Say where the card stands, as parts of the window, once it is drawn. */
+function report(card: number): void {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (shown !== card) return;
+    const { left, top, right, bottom } = root.getBoundingClientRect();
+    const area = [left / innerWidth, top / innerHeight, right / innerWidth, bottom / innerHeight];
+    void invoke("notice_area", { card, area }).catch(() => {});
+  }));
+}
+
+async function ask(): Promise<void> {
+  const mine = ++generation;
+  try {
+    const view = await invoke<View>("notice_card");
+    if (mine === generation) draw(view);
+  } catch {
+    // Without an answer the card stays as it is. The next change asks again.
+  }
+}
+
+wireHover();
+window.addEventListener("resize", () => { if (shown !== undefined) report(shown); });
+// Listen first, then ask for what is already there.
+void listen("notice-changed", ask).then(ask);
