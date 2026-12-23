@@ -1423,3 +1423,32 @@ fn a_line_emptied_by_words_does_not_hold_keebye_back() {
         assert!(sent[0].starts_with("Continue"), "{delete:?}: {sent:?}");
     }
 }
+
+/// [`PANE`] as both real agents are: a faint suggestion stands in the empty
+/// line. `keys` is what else it does with a key.
+fn suggesting(keys: &str) -> String {
+    let pane = PANE
+        .replace(
+            "push @rows, \"❯ \" . shift(@in);",
+            "$first = shift(@in); push @rows, \"❯ \" . ($first eq \"\" ? \"\\e[2mTry \\x22fix it\\x22\\e[22m\" : $first);",
+        )
+        .replace("    $sent = $key", &format!("    {keys}\n    $sent = $key"));
+    assert!(pane.contains("\\e[2mTry") && pane.contains(keys));
+    format!("export SAYS=\"● Done.\" NEXT=\"● Done.\"; {pane}")
+}
+
+#[test]
+fn a_text_that_reads_like_a_suggestion_is_a_draft() {
+    let takes_over = r#"if ($key eq "\t") { $text = "Try \x22fix it\x22"; draw(); next; }"#;
+    for keys in ["\t", "Try \"npm run build\""] {
+        let desk = Desk::new();
+        let id = desk.open_at_work(&suggesting(takes_over), Plan::default());
+        desk.key(&id, keys);
+        desk.look_at(MIDNIGHT + 30, 3);
+        assert!(!desk.live(&id).say("common"), "{keys:?}");
+        desk.live(&id).set_plan(repeating("again"));
+        let sent = desk.night(&id, MIDNIGHT + 60);
+        assert_eq!(sent, Vec::<String>::new(), "{keys:?}");
+        assert_eq!(desk.view(&id).phase, Phase::NeedsYou, "{keys:?}");
+    }
+}

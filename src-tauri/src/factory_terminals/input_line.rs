@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use keebye_core::autonomy::Agent;
+use keebye_core::screen::Screen;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Line {
@@ -86,10 +87,10 @@ pub(super) fn first_row(agent: Agent, screen: &str) -> Option<&str> {
     after_pointer(rows[input.rows.start]).filter(|text| !is_option(text))
 }
 
-/// What is in the input line. `bright` is the screen without its faint text:
-/// agents write their suggestions faintly.
-pub(super) fn line(agent: Agent, screen: &str, bright: &str) -> Line {
-    let rows = split(screen);
+/// What is in the input line. Agents write their suggestions faintly.
+pub(super) fn line(agent: Agent, screen: &Screen) -> Line {
+    let (text, bright) = (screen.text(), screen.bright_text());
+    let rows = split(&text);
     let Some(input) = find(agent, &rows) else {
         return Line::Unseen;
     };
@@ -97,8 +98,8 @@ pub(super) fn line(agent: Agent, screen: &str, bright: &str) -> Line {
     // Programs can be told to use no colours, and then nothing is faint.
     let known =
         first == "Ask Codex to do anything" || first.starts_with("Try \"") && first.ends_with('"');
-    let known = known && input.rows.len() == 1;
-    let written = split(bright)[input.rows]
+    let known = known && input.rows.len() == 1 && !screen.knows_faint();
+    let written = split(&bright)[input.rows]
         .iter()
         .enumerate()
         .any(|(at, row)| {
@@ -161,8 +162,6 @@ pub(super) mod drawn {
 
 #[cfg(test)]
 mod tests {
-    use keebye_core::screen::Screen;
-
     use super::drawn::*;
     use super::*;
 
@@ -194,7 +193,7 @@ mod tests {
     fn read(agent: Agent, output: &str) -> Line {
         let mut screen = Screen::new(44, 16);
         screen.feed(&output.replace('\n', "\r\n"));
-        line(agent, &screen.text(), &screen.bright_text())
+        line(agent, &screen)
     }
 
     const TRY: &str = "Try \"write a test for <filepath>\"";

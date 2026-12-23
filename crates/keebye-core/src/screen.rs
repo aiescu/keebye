@@ -198,6 +198,8 @@ pub struct Screen {
     /// Rows are counted from the top of the scrolling part.
     origin: bool,
     faint: bool,
+    /// The program has written faint text, so it uses that.
+    knows_faint: bool,
 }
 
 impl Screen {
@@ -219,7 +221,13 @@ impl Screen {
             insert: false,
             origin: false,
             faint: false,
+            knows_faint: false,
         }
+    }
+
+    /// Whether anything faint was written so far.
+    pub fn knows_faint(&self) -> bool {
+        self.knows_faint
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
@@ -492,7 +500,10 @@ impl Screen {
         while let Some(param) = params.next() {
             match param {
                 0 | 22 => self.faint = false,
-                2 => self.faint = true,
+                2 => {
+                    self.faint = true;
+                    self.knows_faint = true;
+                }
                 // The numbers of a colour follow.
                 38 | 48 | 58 => match params.as_slice().first() {
                     Some(5) => drop(params.nth(1)),

@@ -228,7 +228,7 @@ impl State {
     }
 
     fn line(&self, agent: Agent) -> Line {
-        line(agent, &self.screen.text(), &self.screen.bright_text())
+        line(agent, &self.screen)
     }
 
     /// Sees whether something of the person is in the input line. The keys alone
