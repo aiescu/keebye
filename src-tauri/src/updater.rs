@@ -106,13 +106,23 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateDto, String> {
             inner.pending = update;
         }
         Err(error) => {
-            inner.dto.status = "error";
+            inner.dto.status = failed_check(&error, cfg!(windows));
             inner.dto.error = Some(error.to_string());
         }
     }
     operation.completed = true;
     publish(&app, &inner.dto);
     Ok(inner.dto.clone())
+}
+
+/// The plugin looks for the platform before it compares the versions, and the
+/// feed may list no Windows build. Checking again does not help then.
+fn failed_check(error: &tauri_plugin_updater::Error, windows: bool) -> &'static str {
+    use tauri_plugin_updater::Error::{TargetNotFound, TargetsNotFound};
+    match error {
+        TargetNotFound(_) | TargetsNotFound(_) if windows => "by_hand",
+        _ => "error",
+    }
 }
 
 /// The Windows installer closes Keebye, and a coding task or a program in a
@@ -190,4 +200,25 @@ pub async fn install_update(app: AppHandle) -> Result<UpdateDto, String> {
     publish(&app, &inner.dto);
     // No automatic restart. Settings explains that the update applies on next launch.
     Ok(inner.dto.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri_plugin_updater::Error;
+
+    #[test]
+    fn a_feed_without_windows_is_no_error_there() {
+        let missing = [
+            Error::TargetNotFound("windows-x86_64".into()),
+            Error::TargetsNotFound(vec!["windows-x86_64-nsis".into(), "windows-x86_64".into()]),
+        ];
+        for error in &missing {
+            assert_eq!(failed_check(error, true), "by_hand");
+            assert_eq!(failed_check(error, false), "error");
+        }
+        for error in [Error::ReleaseNotFound, Error::Network("offline".into())] {
+            assert_eq!(failed_check(&error, true), "error");
+        }
+    }
 }

@@ -846,6 +846,23 @@ test("Windows says before and during an update that Keebye closes", () => {
     for (const status of ['available', 'installing']) expect(show(status)).toContain('Keebye closes');
   } finally { agent.mockRestore(); }
 });
+test("an update that has to be installed by hand leads to the download page", async () => {
+  const show = (status: string) =>
+    (events['update-status'] as Function)({payload: {status, version:null, body:null, error:'windows-x86_64 was not found'}});
+  show('error');
+  expect(el('#update-download').hidden).toBe(true);
+  show('by_hand');
+  expect(el('#update-state').textContent).toBe('Updates for Windows are installed by hand. Download the latest version from keebye.com.');
+  expect(el('#update-install').hidden).toBe(true);
+  expect(el('#update-check').disabled).toBe(false);
+  expect(el('#update-download').hidden).toBe(false);
+  ipc.invoke.mockResolvedValueOnce(undefined); el('#update-download').click(); await settle();
+  expect(ipc.invoke).toHaveBeenLastCalledWith('auth_open_site', { path: '/#download' });
+  ipc.invoke.mockRejectedValueOnce('no browser'); el('#update-download').click(); await settle();
+  expect(el('#status').textContent).toContain('Could not open the download page');
+  show('checking');
+  expect(el('#update-download').hidden).toBe(true);
+});
 test("bridge exceptions are actionable in account, permission and updater failures", async () => {
   const failure = new TypeError("Cannot read properties of undefined (reading 'transformCallback')");
   ipc.invoke.mockRejectedValue(failure);

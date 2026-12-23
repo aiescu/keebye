@@ -369,18 +369,20 @@ interface UpdateState { status: string; version: string | null; body: string | n
 function wireUpdates(): void {
   const check = document.getElementById("update-check") as HTMLButtonElement;
   const install = document.getElementById("update-install") as HTMLButtonElement;
+  const site = document.getElementById("update-download") as HTMLButtonElement;
   const status = document.getElementById("update-state")!;
   let generation = 0;
   const render = (value: UpdateState) => {
     if (value.status === "error") console.error("Keebye update failed", value.error);
     const windows = isWindows();
-    const labels: Record<string, string> = { preview: "Preview build. Install updates manually.", idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. ${windows ? "Keebye closes to install it and then opens again. Finish dictating first." : "Install when you have finished dictating."}`, up_to_date: "You're up to date.", installing: windows ? "Downloading the update. Keebye closes to install it." : "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", error: "Could not update Keebye. Check again to retry." };
+    const labels: Record<string, string> = { preview: "Preview build. Install updates manually.", idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. ${windows ? "Keebye closes to install it and then opens again. Finish dictating first." : "Install when you have finished dictating."}`, up_to_date: "You're up to date.", by_hand: "Updates for Windows are installed by hand. Download the latest version from keebye.com.", installing: windows ? "Downloading the update. Keebye closes to install it." : "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", error: "Could not update Keebye. Check again to retry." };
     status.textContent = labels[value.status] ?? "Update status unavailable.";
     document.getElementById("update-notes")!.textContent = value.body ?? "";
     const preview = value.status === "preview";
     check.hidden = preview;
     check.disabled = preview || value.status === "checking" || value.status === "installing";
     install.hidden = value.status !== "available"; install.disabled = preview;
+    site.hidden = value.status !== "by_hand";
   };
   const run = async (command: string) => {
     const request = ++generation; check.disabled = true; install.disabled = true;
@@ -389,6 +391,9 @@ function wireUpdates(): void {
   };
   check.addEventListener("click", () => void run("check_for_updates"));
   install.addEventListener("click", () => void run("install_update"));
+  site.addEventListener("click", () => {
+    void invoke("auth_open_site", { path: "/#download" }).catch(e => flash(`Could not open the download page: ${uiError(e)}`, true));
+  });
   void listen<UpdateState>("update-status", event => { ++generation; render(event.payload); }).then(() => run("update_status")).catch(e => { status.textContent = `Update status unavailable: ${uiError(e)}`; });
 }
 
