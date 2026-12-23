@@ -64,8 +64,9 @@ fn content(row: &str) -> &str {
     row.trim_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃'))
 }
 
+/// Agents draw from the left edge. A line in a text of the person is indented.
 fn is_line(row: &str) -> bool {
-    let row = row.trim_start().trim_start_matches(['╭', '╰', '┌', '└']);
+    let row = row.trim_start_matches(['╭', '╰', '┌', '└']);
     row.starts_with("──") || row.starts_with("━━")
 }
 
@@ -232,6 +233,7 @@ mod tests {
                 "this\n  > is quoted\n  here",
                 "1. the login\n  2. the logout",
                 "above\n────────\n  below",
+                "\n  ────────\n  below",
             ] {
                 let screen = screen.replace(suggestion, text);
                 assert_eq!(read(agent, &screen), Line::Written, "{text}");
