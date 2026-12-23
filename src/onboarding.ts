@@ -174,6 +174,7 @@ function show(index: number): void {
   note("");
   $("ob-discard").hidden = true;
   specs[id]?.enter?.();
+  renderModel(true);
   renderNav();
   const target = specs[id]?.focus?.() ?? document.querySelector<HTMLElement>(`[data-step="${id}"] h1`);
   target?.focus({ preventScroll: true });
@@ -474,6 +475,7 @@ function languageStep(selected: () => string[]): StepSpec {
       // already supplied a language. Older clients may lack the field.
       if (!edited && current?.languages?.length) {
         go(after(step));
+        void fetchModel();
         return;
       }
       const target = after(step);
@@ -492,6 +494,7 @@ function languageStep(selected: () => string[]): StepSpec {
       saved = signature;
       rememberStep(target);
       show(target);
+      void fetchModel();
     },
   };
 }
@@ -618,7 +621,10 @@ async function wireLanguages(): Promise<void> {
     search.value = "";
     filter();
   });
-  specs.languages = languageStep(() => [...languages].map(lang => lang.code));
+  specs.languages = {
+    ...languageStep(() => [...languages].map(lang => lang.code)),
+    enter: () => { announcement = announceModel(); },
+  };
 }
 
 // --- 4. Shortcut ------------------------------------------------------------
@@ -1473,14 +1479,20 @@ function planDownloads(list: Download[], account: string | undefined, settings?:
         go(STEPS.indexOf("setup"));
         return;
       }
-      item.state = "waiting"; item.message = undefined; item.meter = createRateMeter();
-      item.bytes = item.pct = item.total = undefined;
-      renderDownload(item);
-      if (!active) startNext();
+      again(item);
     });
     renderDownload(item);
   });
   startNext();
+}
+
+/** Only after a press on Download, Try again or Continue. */
+function again(item: Download): void {
+  if (item.state !== "missing" && item.state !== "error") return;
+  item.state = "waiting"; item.message = undefined; item.meter = createRateMeter();
+  item.bytes = item.pct = item.total = undefined;
+  renderDownload(item);
+  if (!active) startNext();
 }
 
 const row = (item: Download) => document.querySelector<HTMLElement>(`#dl-list [data-model="${item.id}"]`)!;
@@ -1638,6 +1650,7 @@ function updateDownloadGuide(): void {
 }
 
 function renderDownload(item: Download): void {
+  if (item.id === "dictation") renderModel();
   const el = row(item);
   if (!el) return;
   if (el.dataset.state !== item.state) updateDownloadGuide();
@@ -1753,6 +1766,116 @@ async function requestDownload(item: Download, isCurrent: () => boolean): Promis
   }
 }
 
+// --- The speech model beside the other steps ---
+
+const MODEL_KEY = "keebye.onboarding_model";
+/** Whether the user agreed to the download. macOS can restart Keebye for a
+ * permission in the middle of it. */
+function wanted(set?: boolean): boolean {
+  try {
+    if (set === true) localStorage.setItem(MODEL_KEY, "wanted");
+    else if (set === false) localStorage.removeItem(MODEL_KEY);
+    return localStorage.getItem(MODEL_KEY) === "wanted";
+  } catch { return false; }
+}
+
+const speechRow = () => downloads.find(item => item.id === "dictation");
+const engineOf = (status: ModelStatus) => knownEngine(status.model) ?? savedEngine() ?? "parakeet_int8";
+/** Whether this engine is a download that is not here yet. */
+const absent = (engine: string, status: ModelStatus) =>
+  status.status !== "ready" && !needsChoice(engine, speechIssue(status)) && ENGINES[engine].size_mb > 0;
+
+let announcement: Promise<boolean> = Promise.resolve(false);
+/** Say on the first step what Continue also does. Resolves to whether it
+ * downloads anything. */
+async function announceModel(): Promise<boolean> {
+  const status = await quiet<ModelStatus>("effective_model_status", {});
+  const engine = engineOf(status);
+  const size = ENGINES[engine].size_mb;
+  const here = "It runs on this computer, so your voice stays here.";
+  const missing = absent(engine, status);
+  $("lang-model").textContent = engine === "cloud" && status.status === "ready" ? "Dictation runs in the cloud, as you chose in Settings."
+    : !size || needsChoice(engine, speechIssue(status)) ? ""
+    : !missing ? "The speech model is already on this computer."
+    : status.status === "downloading" ? `The speech model is downloading. ${here}`
+    : `Continue also downloads the speech model, about ${formatBytes(Math.round(size / 10) * 10 * MB, gbDigits(engine))}. ${here}`;
+  return missing;
+}
+
+/** Continue on the first step: fetch the model while the user goes on, if
+ * the page said so. */
+async function fetchModel(): Promise<void> {
+  if (!await announcement) return;
+  const status = await quiet<ModelStatus>("effective_model_status", {});
+  const standard = "parakeet_int8";
+  // Nobody has chosen an engine yet. Another one can hear these languages
+  // better, but it must not be larger than the page said.
+  if (!current?.onboarding_done && current?.stt_engine === standard && status.status !== "downloading" && absent(standard, status)) {
+    const profile = await quiet<Partial<SystemProfile> | null>("system_profile", null);
+    const better = knownEngine(profile?.recommended?.engine);
+    if (better?.startsWith("parakeet_") && better !== standard && ENGINES[better].size_mb <= ENGINES[standard].size_mb) {
+      await saveChange(s => {
+        if (s.stt_engine !== standard) return false;
+        selectSpeechEngine(s, better);
+      }, { quiet: true });
+    }
+  }
+  wanted(true);
+  await planModel();
+}
+
+/** Put the speech model where every step shows it. It starts by itself only
+ * after the user agreed. */
+async function planModel(): Promise<void> {
+  const held = speechRow()?.state;
+  if (held === "waiting" || held === "downloading") return;
+  const status = await quiet<ModelStatus>("effective_model_status", {});
+  const engine = engineOf(status);
+  if (!absent(engine, status)) return;
+  planDownloads([{ id: "dictation", model: engine, title: "Dictation", name: downloadNames[engine], size: ENGINES[engine].size_mb * MB,
+    pct: status.pct, state: status.status === "downloading" ? "downloading" : wanted() ? "waiting" : "missing" }], undefined, current);
+  void catchUp();
+}
+
+/** The model as the steps beside Downloads show it. */
+function renderModel(entered = false): void {
+  const item = speechRow();
+  const strip = $("ob-model");
+  const beside = step === MICROPHONE || step === TYPING || STEPS[step] === "shortcut";
+  // Good news stays until the next step. It is not announced twice.
+  strip.hidden = !beside || !item || needsChoice(item.model, item.issue) || (item.state === "ready" && (entered || strip.hidden));
+  if (!item) return;
+  const total = item.total || item.size;
+  const pct = item.state === "ready" ? 100 : Math.round(item.pct ?? (total ? ((item.bytes ?? 0) / total) * 100 : 0));
+  const moving = item.state === "downloading" || item.state === "waiting";
+  document.querySelectorAll<HTMLElement>("[data-model-view]").forEach(view => {
+    const part = <T extends HTMLElement>(name: string) => view.querySelector<T>(`[data-part="${name}"]`)!;
+    view.dataset.state = item.state;
+    write(part("text"), item.state === "ready" ? "The speech model is ready."
+      : item.state === "missing" ? "The speech model is not on this computer yet."
+      : item.state === "error" ? item.message ?? "The speech model could not be downloaded."
+      : "Downloading the speech model");
+    write(part("amount"), moving ? [`${pct}%`, formatEta(item.meter?.secondsLeft(item.bytes ?? 0, total) ?? null)].filter(Boolean).join(", ") : "");
+    const act = part<HTMLButtonElement>("act");
+    if (act.contains(document.activeElement) && moving) nextBtn.focus();
+    act.hidden = moving || item.state === "ready";
+    write(act, item.state === "missing" ? `Download ${formatBytes(total, gbDigits(item.model))}` : "Try again");
+    const bar = view.querySelector<HTMLElement>(".dl-bar")!;
+    bar.hidden = !moving;
+    bar.setAttribute("aria-valuenow", String(pct));
+    bar.querySelector("span")!.style.width = `${pct}%`;
+  });
+}
+
+function wireModel(): void {
+  document.querySelectorAll<HTMLElement>('[data-model-view] [data-part="act"]').forEach(button => button.addEventListener("click", () => {
+    const item = speechRow();
+    if (!item) return;
+    wanted(true);
+    again(item);
+  }));
+}
+
 /** Other windows may already have started both downloads. Only an observed
  * or requested download can accept events. Legacy events have no model key. */
 function targetOf(payload: { model?: string }): Download | null {
@@ -1812,6 +1935,7 @@ function finishActive(state: "ready" | "error", payload: { model?: string; messa
   if (!payload.model) restoring?.set(item.model, { state, message: payload.message });
   item.revision = ++progressRevision;
   item.state = state; item.message = payload.message;
+  if (state === "ready" && item.id === "dictation") wanted(false);
   if (state === "ready" && setup) {
     if (item.id === "cleanup") setup.llmReady = true;
     else if (item.model === setup.dictModel) setup.dictReady = true;
@@ -2046,6 +2170,7 @@ async function boot(): Promise<void> {
   wireSetup();
   wireDownloads();
   wireDone();
+  wireModel();
   void listenDownloads();
   await pollPermissions();
   let start = savedStep(current);
@@ -2064,6 +2189,7 @@ async function boot(): Promise<void> {
     start = gap;
   }
   show(start);
+  if (step > 0 && step < STEPS.indexOf("setup") && !repairOnly) void planModel();
 }
 
 void boot();

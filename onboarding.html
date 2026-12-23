@@ -63,6 +63,7 @@
               <span class="ob-sr" id="lang-status" role="status"></span>
             </div>
             <p class="ob-fine" id="lang-hint" role="status"></p>
+            <p class="ob-fine" id="lang-model"></p>
           </fieldset>
         </section>
 
@@ -223,6 +224,11 @@
         </section>
       </main>
 
+      <div class="ob-model" id="ob-model" data-model-view hidden>
+        <p><span data-part="text" role="status"></span> <span class="tabular" data-part="amount"></span></p>
+        <button type="button" class="ob-link" data-part="act" hidden></button>
+        <div class="dl-bar" role="progressbar" aria-label="Speech model download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+      </div>
       <footer class="ob-nav">
         <div class="ob-nav-start">
           <button type="button" class="ob-back" id="ob-back" aria-label="Back" data-hover="Go to the step before. Your choices stay.">

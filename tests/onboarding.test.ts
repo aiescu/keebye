@@ -845,6 +845,110 @@ describe("languages", () => {
   });
 });
 
+describe("the speech model on the way", () => {
+  const strip = () => $("#ob-model");
+  const starts = () => calls.filter(name => name === "start_effective_model_download");
+
+  it("says on the first step what Continue downloads, and starts it while the user goes on", async () => {
+    await boot();
+    expect($("#lang-model").textContent).toBe("Continue also downloads the speech model, about 670 MB. It runs on this computer, so your voice stays here.");
+    expect(starts()).toHaveLength(0);
+    await clickNext();
+    expect(visibleStep()).toBe("microphone");
+    expect(starts()).toHaveLength(1);
+    expect(strip().hidden).toBe(false);
+    events["model-progress"]({ payload: { model: "parakeet_int8", pct: 45, bytes: 302 * MB, total: 671 * MB } });
+    expect(strip().textContent).toContain("Downloading the speech model");
+    expect(strip().textContent).toContain("45%");
+    expect(strip().querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow")).toBe("45");
+    // Back and Continue again never start a second one.
+    $("#ob-back").click(); await settle();
+    expect(strip().hidden).toBe(true);
+    await clickNext();
+    expect(starts()).toHaveLength(1);
+    expect(strip().textContent).toContain("45%");
+  });
+
+  it.each([
+    ["is there already", { status: "ready", model: "parakeet_int8" }, "The speech model is already on this computer."],
+    ["is on its way", { status: "downloading", model: "parakeet_int8", pct: 9 }, "The speech model is downloading. It runs on this computer, so your voice stays here."],
+    ["is the cloud", { status: "ready", model: "cloud" }, "Dictation runs in the cloud, as you chose in Settings."],
+  ])("downloads nothing when the model %s", async (_name, status, text) => {
+    overrides.effective_model_status = () => status;
+    await boot();
+    expect($("#lang-model").textContent).toBe(text);
+    await clickNext();
+    expect(visibleStep()).toBe("microphone");
+    expect(starts()).toHaveLength(0);
+    expect(strip().hidden).toBe(status.status !== "downloading");
+  });
+
+  it("takes the model that hears the chosen languages best, when it is no larger", async () => {
+    overrides.system_profile = () => ({ recommended: { engine: "parakeet_int8_202612", label: "Parakeet", size_mb: 660, reason: "" } });
+    let model: unknown;
+    overrides.start_effective_model_download = args => { model = args; };
+    overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: backend.stt_engine });
+    await boot();
+    await clickNext();
+    expect(backend.stt_engine).toBe("parakeet_int8_202612");
+    expect(model).toEqual({ model: "parakeet_int8_202612" });
+  });
+
+  it.each([
+    ["a larger one", "parakeet_fp32", {}],
+    ["an engine that someone chose", "parakeet_int8_202612", { stt_engine: "parakeet_fp32" }],
+    ["a setup that was finished before", "parakeet_int8_202612", { onboarding_done: true }],
+  ])("does not replace the model for %s", async (_name, engine, change) => {
+    Object.assign(backend, change);
+    const before = backend.stt_engine;
+    overrides.system_profile = () => ({ recommended: { engine, label: "Parakeet", size_mb: 660, reason: "" } });
+    await boot();
+    await clickNext();
+    expect(backend.stt_engine).toBe(before);
+  });
+
+  it("says what went wrong and tries again in place", async () => {
+    await boot();
+    await clickNext();
+    events["model-download-error"]({ payload: { model: "parakeet_int8", message: "You are offline." } }); await settle();
+    expect(strip().textContent).toContain("You are offline.");
+    const again = strip().querySelector("button")!;
+    expect(again.hidden).toBe(false);
+    expect(again.textContent).toBe("Try again");
+    again.click(); await settle();
+    expect(starts()).toHaveLength(2);
+    expect(again.hidden).toBe(true);
+    expect(strip().textContent).not.toContain("You are offline.");
+  });
+
+  it("says when it is ready, until the next step", async () => {
+    await boot();
+    await clickNext();
+    events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
+    expect(strip().hidden).toBe(false);
+    expect(strip().textContent).toContain("The speech model is ready.");
+    await clickNext();
+    expect(strip().hidden).toBe(true);
+  });
+
+  it("goes on with it after macOS restarted Keebye for a permission", async () => {
+    localStorage.setItem("keebye.onboarding_model", "wanted");
+    await bootAt("microphone");
+    expect(starts()).toHaveLength(1);
+    expect(strip().hidden).toBe(false);
+  });
+
+  it("offers it, and starts nothing, on a computer that never agreed", async () => {
+    await bootAt("microphone");
+    expect(starts()).toHaveLength(0);
+    const download = strip().querySelector("button")!;
+    expect(strip().textContent).toContain("The speech model is not on this computer yet.");
+    expect(download.textContent).toBe("Download 671 MB");
+    download.click(); await settle();
+    expect(starts()).toHaveLength(1);
+  });
+});
+
 describe("shortcut", () => {
   it("keeps keyboard focus below the scrolled setup edge after expanding drafts", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
