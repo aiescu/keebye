@@ -1,6 +1,7 @@
 //! Real programs in real terminals: small shell scripts, never an agent.
 use super::*;
 use crate::terminal::started;
+use std::cell::RefCell;
 use std::sync::Condvar;
 
 /// Generous: the test computer may be busy with other work.
@@ -81,7 +82,7 @@ fn run(code: &str) -> (Arc<Pty>, Arc<Notes>) {
 
 /// A writer that takes the first `takes` writes and then no more. Whatever it
 /// took goes on to the terminal behind it, if there is one.
-struct Spoiled {
+pub(in crate::factory_terminals) struct Spoiled {
     behind: Box<dyn Write + Send>,
     /// Asked before each write.
     takes: Box<dyn FnMut(&[u8]) -> io::Result<usize> + Send>,
@@ -99,7 +100,27 @@ impl Write for Spoiled {
     }
 }
 
-fn broken() -> io::Error {
+type Spoil = Box<dyn FnMut(&[u8]) -> io::Result<usize> + Send>;
+
+thread_local! {
+    static SPOIL: RefCell<Option<Spoil>> = const { RefCell::new(None) };
+}
+
+/// The next terminal this thread starts asks `takes` before each write.
+pub(in crate::factory_terminals) fn spoil_next(
+    takes: impl FnMut(&[u8]) -> io::Result<usize> + Send + 'static,
+) {
+    SPOIL.with(|spoil| *spoil.borrow_mut() = Some(Box::new(takes)));
+}
+
+pub(super) fn spoiled(behind: Box<dyn Write + Send>) -> Box<dyn Write + Send> {
+    match SPOIL.with(|spoil| spoil.borrow_mut().take()) {
+        Some(takes) => Box::new(Spoiled { behind, takes }),
+        None => behind,
+    }
+}
+
+pub(in crate::factory_terminals) fn broken() -> io::Error {
     io::ErrorKind::BrokenPipe.into()
 }
 

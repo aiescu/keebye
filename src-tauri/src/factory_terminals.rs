@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use keebye_core::autonomy::{Agent, Phase, Plan};
+use keebye_core::delivery;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -83,6 +84,15 @@ pub struct LogEntry {
     pub until: Option<i64>,
 }
 
+/// A prompt that has not arrived, or perhaps not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Draft {
+    /// 0 while it is still on its way.
+    pub id: u64,
+    pub state: delivery::Delivery,
+    pub text: String,
+}
+
 /// A terminal as the page shows it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +114,8 @@ pub struct Terminal {
     /// The person's latest prompt that went through Keebye, so that the page can
     /// offer to go on with it in another agent.
     pub prompt: Option<String>,
+    /// A prompt that waits, is on its way or needs a look of the person.
+    pub draft: Option<Draft>,
     /// Newest last.
     pub log: Vec<LogEntry>,
 }

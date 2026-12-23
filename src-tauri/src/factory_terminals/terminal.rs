@@ -8,17 +8,18 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop, CONTINUE};
+use keebye_core::delivery::{Delivery, Outcome};
 use keebye_core::screen::Screen;
 use keebye_core::task_limit::stays_awake;
 use portable_pty::PtySize;
 
 use super::clock::{Clock, Moment};
-use super::first_prompt::{FirstPrompt, Give, Look};
+use super::first_prompt::{End, FirstPrompt, Give, Look};
 use super::input_line::{first_row, has_line, line, Line};
 use super::keys::{self, Typing};
 use super::launch::Ready;
-use super::pty::{Pty, Watch, ENDED};
-use super::{Access, Attached, Event, LogEntry, Terminal};
+use super::pty::{Message, Pty, Watch, ENDED};
+use super::{Access, Attached, Draft, Event, LogEntry, Terminal};
 
 /// Between two looks at a screen.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -79,7 +80,15 @@ struct State {
     bracketed: bool,
     typing: Typing,
     /// A first prompt that waits until the program can take it.
-    unsent: Option<FirstPrompt>,
+    first: Option<FirstPrompt>,
+    /// What Keebye sent and has not heard of yet. Nothing else goes in
+    /// meanwhile.
+    sending: Option<Sending>,
+    /// Prompts that did not arrive, or perhaps not. They stay until the person
+    /// sends or discards them.
+    drafts: Vec<Draft>,
+    /// Counts what was sent and what was kept, to tell them apart.
+    count: u64,
     /// The person's latest prompt that went through Keebye.
     prompt: Option<String>,
     autonomy: Autonomy,
@@ -89,6 +98,19 @@ struct State {
     last_said: Option<Instant>,
     /// When to look at the screen next. `None` while nothing happens.
     look_at: Option<Instant>,
+}
+
+/// Something on its way into the terminal.
+struct Sending {
+    id: u64,
+    what: What,
+}
+
+enum What {
+    /// This part of the first prompt.
+    First(Give),
+    /// A prompt the person sent from the page.
+    Said(String),
 }
 
 /// Whether autonomous mode is on.
@@ -122,7 +144,10 @@ impl State {
             title: String::new(),
             bracketed: false,
             typing: Typing::default(),
-            unsent: None,
+            first: None,
+            sending: None,
+            drafts: Vec::new(),
+            count: 0,
             prompt: None,
             autonomy: Autonomy::new(agent, Plan::default()),
             log: VecDeque::new(),
@@ -133,7 +158,7 @@ impl State {
     }
 
     /// Returns the program before.
-    fn begin(&mut self, agent: Agent, size: PtySize, unsent: Option<String>) -> Option<Arc<Pty>> {
+    fn begin(&mut self, agent: Agent, size: PtySize, first: Option<String>) -> Option<Arc<Pty>> {
         self.run += 1;
         self.running = true;
         self.exit_code = None;
@@ -147,7 +172,7 @@ impl State {
         self.title.clear();
         self.bracketed = false;
         self.typing.clear();
-        self.unsent = unsent.map(FirstPrompt::new);
+        self.first = first.map(FirstPrompt::new);
         self.last_output = Instant::now();
         self.look_at = None;
         // After a restart, waiting for a limit stays switched on. A prompt is
@@ -230,6 +255,120 @@ impl State {
         }
     }
 
+    /// Puts something of Keebye's on its way. What becomes of it comes back to
+    /// [`State::told`], unless the terminal refuses it at once.
+    fn send(
+        &mut self,
+        live: &Arc<Live>,
+        what: What,
+        bytes: Vec<u8>,
+        then_return: bool,
+    ) -> Result<(), &'static str> {
+        let program = self.program()?.clone();
+        self.count += 1;
+        let id = self.count;
+        let live = Arc::downgrade(live);
+        let told = move |outcome| {
+            if let Some(live) = live.upgrade() {
+                live.told(id, outcome);
+            }
+        };
+        program.send(Message {
+            bytes,
+            then_return,
+            told: Box::new(told),
+        })?;
+        self.sending = Some(Sending { id, what });
+        Ok(())
+    }
+
+    /// Hears what became of something it sent.
+    fn told(&mut self, id: u64, outcome: Outcome) {
+        // The program can have ended before this came.
+        let Some(sending) = self.sending.take_if(|sending| sending.id == id) else {
+            return;
+        };
+        match sending.what {
+            What::First(give) => self.told_first(give, outcome),
+            What::Said(text) => {
+                // "Continue now" is nothing another agent could go on with.
+                if outcome == Outcome::Written && text != CONTINUE {
+                    self.prompt = Some(text.clone());
+                }
+                self.settle(text, Delivery::after(outcome, false));
+            }
+        }
+    }
+
+    fn told_first(&mut self, give: Give, outcome: Outcome) {
+        if give == Give::Paste && outcome == Outcome::Written {
+            // The Return follows once the agent shows the text.
+            return;
+        }
+        if let Some(first) = self.first.take() {
+            let in_line = give == Give::Return;
+            self.settle(first.text, Delivery::after(outcome, in_line));
+        }
+    }
+
+    /// The program ended. Whatever was still on its way will not arrive.
+    fn give_up(&mut self) {
+        let sending = self.sending.take();
+        if let Some(first) = self.first.take() {
+            let pasted = first.pasted();
+            let delivery = match sending {
+                Some(_) => Delivery::Queued,
+                None => Delivery::Waiting,
+            };
+            self.settle(first.text, delivery.given_up(pasted));
+        } else if let Some(Sending {
+            what: What::Said(text),
+            ..
+        }) = sending
+        {
+            self.settle(text, Delivery::Queued.given_up(false));
+        }
+    }
+
+    /// A prompt has come as far as it will by itself.
+    fn settle(&mut self, text: String, state: Delivery) {
+        if state == Delivery::Written {
+            self.typing.sent();
+        }
+        if state == Delivery::Uncertain {
+            // It may stand in the input line. The screen of an agent will tell.
+            self.typing.shown();
+            self.typing.pressed();
+        }
+        if state.needs_review() {
+            self.count += 1;
+            self.drafts.push(Draft {
+                id: self.count,
+                state,
+                text,
+            });
+        }
+    }
+
+    /// The prompt that is not settled, the newest one first.
+    fn draft(&self) -> Option<Draft> {
+        let on_its_way = |state, text: &str| Draft {
+            id: 0,
+            state,
+            text: text.to_owned(),
+        };
+        let known = self.drafts.last().cloned();
+        known.or_else(|| match (&self.first, &self.sending) {
+            (Some(first), None) => Some(on_its_way(Delivery::Waiting, &first.text)),
+            (Some(first), Some(_)) => Some(on_its_way(Delivery::Queued, &first.text)),
+            (None, Some(sending)) => match &sending.what {
+                What::Said(text) => Some(on_its_way(Delivery::Queued, text)),
+                What::First(_) => None,
+            },
+            (None, None) => None,
+        })
+    }
+
     fn line(&self, agent: Agent) -> Line {
         line(agent, &self.screen)
     }
@@ -243,7 +382,7 @@ impl State {
             // A text can also come back by itself. Where suggestions are faint,
             // a bright one is the person's, or the first prompt before Return.
             let tells = agent != Agent::Shell && self.screen.knows_faint();
-            if tells && self.unsent.is_none() {
+            if tells && self.first.is_none() && self.sending.is_none() {
                 match self.line(agent) {
                     // The chosen row of a menu looks the same.
                     Line::Written if self.asks(agent, &Moment::now()) => {}
@@ -314,12 +453,13 @@ impl State {
     }
 
     /// Gives a waiting first prompt to a program that is ready for it.
-    fn give_prompt(&mut self, agent: Agent, now: &Moment) {
-        if self.unsent.is_none() {
+    fn give_prompt(&mut self, live: &Arc<Live>, now: &Moment) {
+        if self.first.is_none() || self.sending.is_some() {
             return;
         }
+        let agent = live.about.agent;
         let asks = self.asks(agent, now);
-        let (Some(first), Some(program)) = (&mut self.unsent, &self.pty) else {
+        let Some(first) = &mut self.first else {
             return;
         };
         let give = first.look(
@@ -333,33 +473,41 @@ impl State {
                 drafting: self.typing.drafting(),
             },
         );
-        let pasted = || keys::paste(&first.text, self.bracketed);
-        let _ = match give {
-            Give::Nothing => Ok(()),
-            Give::Paste => program.write(pasted()),
-            Give::Return => program.write(b"\r".to_vec()),
-            Give::PasteAndReturn => program.write_and_return(pasted()),
+        let bytes = match give {
+            Give::Nothing => {
+                match first.end() {
+                    // The person has it in front of them and goes on with it.
+                    Some(End::Taken) => self.first = None,
+                    Some(End::Lost) => self.told_first(Give::Return, Outcome::Uncertain),
+                    Some(End::Sent) | None => {}
+                }
+                return;
+            }
+            Give::Paste | Give::PasteAndReturn => keys::paste(&first.text, self.bracketed),
+            Give::Return => b"\r".to_vec(),
         };
-        if matches!(give, Give::Return | Give::PasteAndReturn) {
-            self.typing.sent();
-        }
-        if first.done() {
-            self.unsent = None;
+        let then_return = give == Give::PasteAndReturn;
+        if self
+            .send(live, What::First(give), bytes, then_return)
+            .is_err()
+        {
+            self.told_first(give, Outcome::Unsent);
         }
     }
 
     /// The phase as the page shows it.
     fn phase(&self) -> Phase {
-        if self.unsent.as_ref().is_some_and(FirstPrompt::blocked) {
+        if self.first.as_ref().is_some_and(FirstPrompt::blocked) {
             return Phase::NeedsYou;
         }
         self.autonomy.phase().clone()
     }
 
     /// Everything a look can change for the page.
-    fn shown(&self) -> (Phase, u32, Option<LogEntry>) {
+    fn shown(&self) -> (Phase, u32, Option<LogEntry>, Option<Delivery>) {
         let news = self.log.back().cloned();
-        (self.phase(), self.autonomy.sent(), news)
+        let draft = self.draft().map(|draft| draft.state);
+        (self.phase(), self.autonomy.sent(), news, draft)
     }
 }
 
@@ -411,6 +559,7 @@ impl Live {
             Ok(pty) => pty,
             Err(problem) => {
                 state.running = false;
+                state.give_up();
                 state.autonomy.closed();
                 return Err(problem.into());
             }
@@ -448,9 +597,17 @@ impl Live {
         program.is_some_and(|program| self.about.agent != Agent::Shell || program.busy())
     }
 
+    /// A question is open, or a prompt did not arrive.
     pub fn needs_person(&self) -> bool {
         let state = self.state();
-        state.running && state.phase() == Phase::NeedsYou
+        !state.drafts.is_empty() || state.running && state.phase() == Phase::NeedsYou
+    }
+
+    /// Hears what became of something it sent, from the thread that writes.
+    fn told(&self, id: u64, outcome: Outcome) {
+        self.state().told(id, outcome);
+        self.clock.wake();
+        self.page.changed();
     }
 
     /// Everything the running program printed, or the last one that ran.
@@ -476,6 +633,7 @@ impl Live {
             phase: state.phase(),
             repeats: state.autonomy.repeats(),
             prompt: state.prompt.clone(),
+            draft: state.draft(),
             log: state.log.iter().cloned().collect(),
         }
     }
@@ -492,12 +650,13 @@ impl Live {
         let blocked = state.phase() == Phase::NeedsYou && !state.typing.drafting();
         let answers = !has_line(agent, &state.screen.text())
             && (blocked || state.asks(agent, &Moment::now()));
+        program.write(keys.clone().into_bytes())?;
         if answers {
             state.typing.pressed();
         } else {
             state.typing.keys(&keys);
         }
-        program.write(keys.into_bytes())
+        Ok(())
     }
 
     /// Puts a text into the program's input line and leaves it there.
@@ -509,7 +668,8 @@ impl Live {
 
     /// Sends a prompt for the person, but only into an input line. Return would
     /// answer an open question, and something half typed would go with it.
-    pub fn say(&self, text: &str) -> bool {
+    /// Says whether it is on its way.
+    pub fn say(self: &Arc<Self>, text: &str) -> bool {
         let mut state = self.state();
         let agent = self.about.agent;
         let now = Moment::now();
@@ -520,7 +680,8 @@ impl Live {
         let written = agent != Agent::Shell
             && state.typing.last_key().is_some()
             && state.line(agent) == Line::Written;
-        if state.unsent.is_some() || state.typing.drafting() || written {
+        let busy = state.first.is_some() || state.sending.is_some();
+        if busy || state.typing.drafting() || written {
             return false;
         }
         let prompt = keys::prompt(text);
@@ -536,17 +697,7 @@ impl Live {
             return goes_on;
         }
         let pasted = keys::paste(&prompt, state.bracketed);
-        let sent = state
-            .program()
-            .is_ok_and(|program| program.write_and_return(pasted).is_ok());
-        if sent {
-            // "Continue now" is nothing another agent could go on with.
-            if prompt != CONTINUE {
-                state.prompt = Some(prompt);
-            }
-            state.typing.sent();
-        }
-        sent
+        state.send(self, What::Said(prompt), pasted, true).is_ok()
     }
 
     /// Returns at once. [`Live::apply_size`] may block.
@@ -640,6 +791,12 @@ impl Live {
         false
     }
 
+    /// Nothing is on its way into the terminal.
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn is_idle(&self) -> bool {
+        self.state().sending.is_none()
+    }
+
     /// Lets a test look at a time of its own choice.
     #[cfg(all(test, target_os = "macos"))]
     pub fn look_next(&self) {
@@ -648,7 +805,7 @@ impl Live {
 
     /// Looks at the screen if it is time, and does what autonomous mode asks
     /// for. Returns when to look again.
-    pub fn look(&self, now: &Moment, permitted: &dyn Fn() -> bool) -> Option<Instant> {
+    pub fn look(self: &Arc<Self>, now: &Moment, permitted: &dyn Fn() -> bool) -> Option<Instant> {
         let mut state = self.state();
         let at = state.look_at.filter(|_| state.running)?;
         if at > now.instant {
@@ -670,11 +827,12 @@ impl Live {
         if self.about.agent != Agent::Shell && !paused {
             state.observe(now);
         }
-        state.give_prompt(self.about.agent, now);
+        state.give_prompt(self, now);
         let changed = state.shown() != before;
         let settled = now.instant.duration_since(state.last_output) >= SETTLED;
         let stopped = matches!(state.autonomy.phase(), Phase::Stopped { .. });
-        let waits = state.unsent.as_ref().is_some_and(FirstPrompt::look_again);
+        let waits =
+            state.sending.is_some() || state.first.as_ref().is_some_and(FirstPrompt::look_again);
         let idle = settled && !waits && !too_early && (!watched || stopped);
         state.look_at = (!idle).then(|| now.instant + LOOK_EVERY);
         let next = state.look_at;
@@ -718,7 +876,7 @@ impl Live {
         let changed = title != state.title;
         state.title = title;
         state.bracketed = state.screen.bracketed_paste();
-        let observed = self.about.agent != Agent::Shell || state.unsent.is_some();
+        let observed = self.about.agent != Agent::Shell || state.first.is_some();
         let wake = observed && state.look_at.is_none();
         if wake {
             state.look_at = Some(state.last_output + LOOK_EVERY);
@@ -740,7 +898,7 @@ impl Live {
         }
         state.running = false;
         state.exit_code = code;
-        state.unsent = None;
+        state.give_up();
         state.look_at = None;
         let before = state.autonomy.phase().clone();
         state.autonomy.closed();

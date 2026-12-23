@@ -22,7 +22,7 @@ const DRAWN: Duration = Duration::from_secs(10);
 /// A menu can take the text away, but this is not done for ever.
 const TRIES: u8 = 2;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Give {
     Nothing,
     /// Put the text in and leave it there.
@@ -50,7 +50,17 @@ enum Step {
     Waiting(Option<Instant>),
     /// With what the input line showed before.
     Pasted(Instant, String),
-    Done,
+    Done(End),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum End {
+    /// Return was given.
+    Sent,
+    /// The person went on with the text themselves.
+    Taken,
+    /// The text went in and never showed up as it was.
+    Lost,
 }
 
 #[derive(Debug)]
@@ -79,8 +89,17 @@ impl FirstPrompt {
         self.blocked
     }
 
-    pub fn done(&self) -> bool {
-        matches!(self.step, Step::Done)
+    /// How it ended, once nothing is left to do.
+    pub fn end(&self) -> Option<End> {
+        match self.step {
+            Step::Done(end) => Some(end),
+            Step::Waiting(_) | Step::Pasted(..) => None,
+        }
+    }
+
+    /// Whether its text went in and waits for its Return.
+    pub fn pasted(&self) -> bool {
+        matches!(self.step, Step::Pasted(..))
     }
 
     /// Whether to look again although nothing is printed.
@@ -88,7 +107,7 @@ impl FirstPrompt {
         match self.step {
             Step::Waiting(None) => !self.blocked,
             Step::Waiting(Some(_)) | Step::Pasted(..) => true,
-            Step::Done => false,
+            Step::Done(_) => false,
         }
     }
 
@@ -99,16 +118,16 @@ impl FirstPrompt {
             if !ready || look.drafting {
                 return Give::Nothing;
             }
-            self.step = Step::Done;
+            self.step = Step::Done(End::Sent);
             return Give::PasteAndReturn;
         }
         let open = look.marks_pastes && !look.asks;
         let line = first_row(agent, look.screen).filter(|_| open);
         self.blocked = line.is_none() && still >= NO_LINE && !look.screen.trim().is_empty();
         let (step, give) = match &self.step {
-            Step::Waiting(since) => self.wait(look, *since, line),
+            Step::Waiting(since) => self.wait(agent, look, *since, line),
             Step::Pasted(at, before) => self.send(agent, look, *at, before, line),
-            Step::Done => (Step::Done, Give::Nothing),
+            Step::Done(end) => (Step::Done(*end), Give::Nothing),
         };
         self.step = step;
         self.tries += u8::from(give == Give::Paste);
@@ -126,13 +145,23 @@ impl FirstPrompt {
         look.now.duration_since(since).max(look.quiet)
     }
 
-    fn wait(&self, look: &Look, since: Option<Instant>, line: Option<&str>) -> (Step, Give) {
+    fn wait(
+        &self,
+        agent: Agent,
+        look: &Look,
+        since: Option<Instant>,
+        line: Option<&str>,
+    ) -> (Step, Give) {
         let Some(line) = line.filter(|_| !look.drafting) else {
             return (Step::Waiting(None), Give::Nothing);
         };
         let since = since.unwrap_or(look.now);
         if look.now.duration_since(since) < STAYS {
             return (Step::Waiting(Some(since)), Give::Nothing);
+        }
+        // An agent can show the text again once its menu is answered.
+        if self.tries > 0 && shows(agent, look.screen, &self.text) {
+            return (Step::Done(End::Sent), Give::Return);
         }
         (Step::Pasted(look.now, line.to_owned()), Give::Paste)
     }
@@ -147,10 +176,10 @@ impl FirstPrompt {
     ) -> (Step, Give) {
         if look.drafting {
             // The person goes on with this line.
-            return (Step::Done, Give::Nothing);
+            return (Step::Done(End::Taken), Give::Nothing);
         }
         if !look.asks && shows(agent, look.screen, &self.text) {
-            return (Step::Done, Give::Return);
+            return (Step::Done(End::Sent), Give::Return);
         }
         let step = match line {
             // Something opened just then and took the text.
@@ -158,7 +187,7 @@ impl FirstPrompt {
             Some(line) if line == before && look.now.duration_since(at) < DRAWN => {
                 Step::Pasted(at, line.to_owned())
             }
-            _ => Step::Done,
+            _ => Step::Done(End::Lost),
         };
         (step, Give::Nothing)
     }
@@ -229,7 +258,7 @@ mod tests {
         desk.gives_nothing(CODEX, 3);
         let shown = CODEX.replace("Ask Codex to do anything", "update");
         assert_eq!(desk.look(&shown), Give::Return);
-        assert!(desk.prompt.done());
+        assert_eq!(desk.prompt.end(), Some(End::Sent));
 
         let long = "word ".repeat(9000);
         let mut desk = Desk::new(Agent::Claude, &long);
@@ -266,12 +295,23 @@ mod tests {
             let mut desk = Desk::new(Agent::Claude, text);
             desk.until_paste(CLAUDE);
             desk.gives_nothing(CLAUDE_TRUST, 1);
-            assert!(!desk.prompt.done());
+            assert_eq!(desk.prompt.end(), None);
             // The menu took the text, so it goes in again, but not for ever.
             desk.until_paste(CLAUDE);
             desk.gives_nothing(CLAUDE_TRUST, 1);
-            assert!(desk.prompt.done());
+            assert_eq!(desk.prompt.end(), Some(End::Lost));
         }
+    }
+
+    #[test]
+    fn a_text_that_comes_back_after_a_menu_is_not_put_in_again() {
+        let mut desk = Desk::new(Agent::Claude, "update");
+        desk.until_paste(CLAUDE);
+        desk.gives_nothing(CLAUDE_TRUST, 1);
+        let back = CLAUDE.replace("Try \"write a test for <filepath>\"", "update");
+        desk.gives_nothing(&back, 5);
+        assert_eq!(desk.look(&back), Give::Return);
+        assert_eq!(desk.prompt.end(), Some(End::Sent));
     }
 
     #[test]
@@ -279,11 +319,12 @@ mod tests {
         let mut desk = Desk::new(Agent::Claude, "update");
         desk.until_paste(CLAUDE);
         desk.gives_nothing(&CLAUDE.replace("Try", "something else"), 1);
-        assert!(desk.prompt.done());
+        assert_eq!(desk.prompt.end(), Some(End::Lost));
         let mut desk = Desk::new(Agent::Claude, "update");
         desk.until_paste(CLAUDE);
+        assert!(desk.prompt.pasted());
         desk.gives_nothing(CLAUDE, 60);
-        assert!(desk.prompt.done());
+        assert_eq!(desk.prompt.end(), Some(End::Lost));
     }
 
     #[test]
@@ -295,7 +336,7 @@ mod tests {
         assert_eq!(desk.until_paste(CODEX), 6);
         desk.drafting = true;
         desk.gives_nothing(CODEX, 1);
-        assert!(desk.prompt.done());
+        assert_eq!(desk.prompt.end(), Some(End::Taken));
     }
 
     #[test]

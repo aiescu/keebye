@@ -95,6 +95,8 @@ impl Pty {
         let pair = portable_pty::native_pty_system().openpty(size)?;
         let reader = pair.master.try_clone_reader()?;
         let writer = writer(pair.master.as_ref())?;
+        #[cfg(all(test, target_os = "macos"))]
+        let writer = tests::spoiled(writer);
         let mut child = pair.slave.spawn_command(command)?;
         // The program has its own handle. Ours would keep the terminal open.
         drop(pair.slave);
@@ -496,4 +498,4 @@ fn next(news: &Receiver<News>, due: Option<Instant>) -> Result<Option<News>, Rec
 
 #[cfg(all(test, target_os = "macos"))]
 #[path = "pty_tests.rs"]
-mod tests;
+pub(super) mod tests;

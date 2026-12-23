@@ -2,6 +2,7 @@
 //! stand in for shells and agents.
 use super::*;
 use keebye_core::autonomy::{Repeat, CONTINUE};
+use keebye_core::delivery::Delivery;
 use portable_pty::CommandBuilder;
 use std::sync::Condvar;
 use std::time::Duration;
@@ -106,8 +107,12 @@ impl Desk {
         }
     }
 
+    /// The program can answer before the writer has said that it is done.
     fn until_text(&self, id: &str, needle: &str) {
-        self.until(needle, id, |desk| desk.text(id).contains(needle));
+        self.until(needle, id, |desk| {
+            desk.text(id).contains(needle)
+                && desk.terminals.find(id).is_ok_and(|live| live.is_idle())
+        });
     }
 
     fn until_ended(&self, id: &str) {
@@ -390,6 +395,171 @@ fn a_first_prompt_waits_for_a_quiet_moment() {
     assert_eq!(desk.text(&id), "ready>hello there^M");
 }
 
+/// Refuses whatever `refuses` names in the next terminal. Returns everything
+/// that Keebye tried to write there.
+fn spoil(refuses: fn(&str) -> bool) -> Arc<Mutex<Vec<String>>> {
+    let tried = Arc::new(Mutex::new(Vec::new()));
+    let list = tried.clone();
+    pty::tests::spoil_next(move |bytes| {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let refused = refuses(&text);
+        list.lock().unwrap().push(text);
+        if refused {
+            Err(pty::tests::broken())
+        } else {
+            Ok(bytes.len())
+        }
+    });
+    tried
+}
+
+impl Desk {
+    /// Looks second after second, as the clock would.
+    fn look_until(&self, what: &str, id: &str, done: impl Fn(&Self) -> bool) {
+        for later in 1..60 {
+            if done(self) {
+                return;
+            }
+            self.look(Duration::from_secs(later));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("no {what}: {:?} {:?}", self.text(id), self.view(id));
+    }
+
+    /// The prompt that needs a look of the person.
+    fn draft(&self, id: &str) -> Option<(Delivery, String)> {
+        let draft = self.view(id).draft?;
+        draft
+            .state
+            .needs_review()
+            .then_some((draft.state, draft.text))
+    }
+}
+
+#[test]
+fn a_first_prompt_that_is_refused_is_kept_and_not_tried_again() {
+    let desk = Desk::new();
+    let tried = spoil(|text| text.contains("fix it"));
+    let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready>");
+    let waiting = desk.view(&id).draft.unwrap();
+    assert_eq!(waiting.state, Delivery::Waiting);
+    assert_eq!(desk.terminals.overview().needs_you, 0);
+    desk.look_until("draft", &id, |desk| desk.draft(&id).is_some());
+    let draft = Some((Delivery::Unsent, "fix it".to_owned()));
+    assert_eq!(desk.draft(&id), draft);
+    assert_eq!(desk.terminals.overview().needs_you, 1);
+    for later in 10..30 {
+        desk.look(Duration::from_secs(later));
+    }
+    assert_eq!(tried.lock().unwrap().len(), 1);
+    assert_eq!(desk.text(&id), "ready>");
+    assert_eq!(desk.draft(&id), draft);
+}
+
+#[test]
+fn a_first_prompt_whose_return_is_refused_stays_in_the_line() {
+    let desk = Desk::new();
+    let tried = spoil(|text| text == "\r");
+    let id = desk
+        .open(Agent::Claude, &suggesting(""), Some("update"))
+        .unwrap();
+    desk.until_text(&id, "drawn0.");
+    desk.look_until("draft", &id, |desk| desk.draft(&id).is_some());
+    // It stands there for the person, and nobody knows more than that.
+    let draft = Some((Delivery::Uncertain, "update".to_owned()));
+    assert_eq!(desk.draft(&id), draft);
+    assert!(desk.text(&id).contains("❯ update"));
+    for later in 60..90 {
+        desk.look(Duration::from_secs(later));
+    }
+    let pasted = "\x1b[200~update\x1b[201~".to_owned();
+    assert_eq!(*tried.lock().unwrap(), [pasted, "\r".to_owned()]);
+    assert!(!desk.live(&id).say("update"));
+    assert!(!desk.text(&id).contains("SENT["));
+}
+
+#[test]
+fn a_first_prompt_is_refused_by_a_program_that_reads_nothing() {
+    let desk = Desk::new();
+    let code = "stty raw -echo; echo ready; exec sleep 600";
+    let id = desk.open(Agent::Shell, code, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready");
+    let live = desk.live(&id);
+    while live.input("\r".repeat(1024 * 1024)).is_ok() {}
+    assert!(!live.say("something else"));
+    desk.look_until("draft", &id, |desk| desk.draft(&id).is_some());
+    // What was refused at once is still where the person wrote it.
+    let draft = Some((Delivery::Unsent, "fix it".to_owned()));
+    assert_eq!(desk.draft(&id), draft);
+    assert!(!live.say("something else"));
+    assert_eq!(desk.draft(&id), draft);
+}
+
+#[test]
+fn a_prompt_left_by_an_ended_program_is_sent_only_by_the_person() {
+    let seen = std::env::temp_dir().join(format!("keebye-again-{}", uuid::Uuid::new_v4()));
+    let desk = Desk::new();
+    // The first time it ends before it takes a prompt.
+    let code = format!(
+        "if [ -e '{0}' ]; then {INPUT_LINE}\nfi; touch '{0}'; echo up; read a; exit 3",
+        seen.display()
+    );
+    let id = desk.open(Agent::Codex, &code, Some("update")).unwrap();
+    desk.until_text(&id, "up");
+    desk.live(&id).input("\r".into()).unwrap();
+    desk.until_ended(&id);
+    let draft = Some((Delivery::Unsent, "update".to_owned()));
+    assert_eq!(desk.draft(&id), draft);
+    assert_eq!(desk.terminals.overview().needs_you, 1);
+
+    desk.live(&id).restart(pty::size(80, 24)).unwrap();
+    desk.until_text(&id, LINE_READY);
+    for later in 1..40 {
+        desk.look(Duration::from_secs(later));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!desk.text(&id).contains("update"));
+    assert_eq!(desk.draft(&id), draft);
+
+    assert!(desk.live(&id).say("update"));
+    desk.until_text(&id, "sent:update.");
+    for later in 40..60 {
+        desk.look(Duration::from_secs(later));
+    }
+    assert_eq!(desk.text(&id).matches("sent:").count(), 1);
+    std::fs::remove_file(seen).unwrap();
+}
+
+#[test]
+fn a_prompt_that_breaks_off_after_it_was_taken_is_never_called_sent() {
+    for (refuses, state) in [
+        (
+            (|text| text.contains("fix it")) as fn(&str) -> bool,
+            Delivery::Unsent,
+        ),
+        // Between the text and its Return.
+        (|text| text == "\r", Delivery::Uncertain),
+    ] {
+        let desk = Desk::new();
+        let tried = spoil(refuses);
+        let id = desk.open(Agent::Shell, ECHO, None).unwrap();
+        desk.until_text(&id, "ready>");
+        // The queue takes it, and only then does the writer fail.
+        let delivery = desk.terminals.send(std::slice::from_ref(&id), "fix it");
+        assert_eq!(delivery.sent, std::slice::from_ref(&id));
+        desk.until("draft", &id, |desk| desk.draft(&id).is_some());
+        assert_eq!(desk.draft(&id), Some((state, "fix it".to_owned())));
+        // Nothing to go on with, because the agent may never have had it.
+        assert_eq!(desk.view(&id).prompt, None);
+        let count = tried.lock().unwrap().len();
+        desk.look(Duration::from_secs(20));
+        assert!(!desk.live(&id).say("fix it"));
+        assert_eq!(tried.lock().unwrap().len(), count);
+        assert!(!desk.text(&id).contains("^M"));
+    }
+}
+
 #[test]
 fn nobody_looks_at_terminals_where_nothing_happens() {
     let desk = Desk::new();
@@ -657,6 +827,7 @@ fn the_page_reads_the_names_of_the_contract() {
         "phase",
         "repeats",
         "prompt",
+        "draft",
         "log",
     ];
     expected.sort_unstable();
@@ -700,6 +871,17 @@ impl Desk {
             utc_offset: 0,
         };
         self.terminals.look(&now, &|| true);
+        self.settle();
+    }
+
+    /// Lets the writer say what became of the last act. The looks of a test
+    /// are hours apart and follow each other at once.
+    fn settle(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let idle = |live: &Arc<Live>| live.is_idle();
+        while !self.terminals.all().iter().all(idle) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Looks as the clock would, while the agent works and then rests.
