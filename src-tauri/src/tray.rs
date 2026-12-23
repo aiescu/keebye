@@ -225,7 +225,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             let label = availability_label(reason);
             let _ = availability_item.set_text(format!("Dictation: {label}"));
             if let Some(tray) = status_app.tray_by_id("keebye-tray") {
-                let _ = tray.set_tooltip(Some(format!("Keebye — {label}")));
+                let _ = tray.set_tooltip(Some(format!("Keebye: {label}")));
             }
         }
     });
