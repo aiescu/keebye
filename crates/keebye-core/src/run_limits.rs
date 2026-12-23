@@ -4,7 +4,42 @@
 //! That an agent has finished and that its work was checked are two facts.
 //! Only a check that passed makes the second one.
 
+use serde::{Deserialize, Serialize};
+
+pub const MOST_HOURS: u32 = 72;
+pub const MOST_ROUNDS: u32 = 50;
 const MOST_COMMAND_CHARS: usize = 300;
+
+/// What the person set for one run.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Limits {
+    /// No new round begins after so many hours. A round that runs may end.
+    pub hours: Option<u32>,
+    /// How many prompts Keebye sends altogether, repeats and repairs.
+    pub rounds: Option<u32>,
+    /// One command that Keebye runs in the project folder.
+    pub check: Option<String>,
+    /// Whether the agent gets the last lines of a check that failed.
+    pub tell_agent: bool,
+}
+
+impl Limits {
+    /// The limits as Keebye applies them, or what is wrong with them.
+    pub fn valid(mut self) -> Result<Self, String> {
+        self.hours = self.hours.map(|hours| hours.clamp(1, MOST_HOURS));
+        self.rounds = self.rounds.map(|rounds| rounds.clamp(1, MOST_ROUNDS));
+        self.check = self
+            .check
+            .map(|check| check.trim().to_owned())
+            .filter(|check| !check.is_empty());
+        if let Some(check) = &self.check {
+            command(check)?;
+        }
+        self.tell_agent &= self.check.is_some();
+        Ok(self)
+    }
+}
 
 /// A program and its arguments. No shell reads them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +98,13 @@ pub fn command(text: &str) -> Result<Command, String> {
 mod tests {
     use super::*;
 
+    fn limits(check: Option<&str>) -> Limits {
+        Limits {
+            check: check.map(Into::into),
+            ..Limits::default()
+        }
+    }
+
     fn words(text: &str) -> Vec<String> {
         let command = command(text).unwrap();
         std::iter::once(command.program)
@@ -113,5 +155,30 @@ mod tests {
         assert_eq!(command("a 'b"), Err(OPEN_QUOTE.into()));
         assert_eq!(command("CI=1 npm test"), Err(SETTING_FIRST.into()));
         assert_eq!(command(&"a".repeat(301)), Err(TOO_LONG.into()));
+    }
+
+    #[test]
+    fn limits_are_kept_in_their_bounds() {
+        let wild = Limits {
+            hours: Some(0),
+            rounds: Some(900),
+            check: Some("  ".into()),
+            tell_agent: true,
+        };
+        let valid = wild.valid().unwrap();
+        assert_eq!(
+            valid,
+            Limits {
+                hours: Some(1),
+                rounds: Some(50),
+                ..Limits::default()
+            }
+        );
+        assert!(limits(Some("npm test | tee log")).valid().is_err());
+        let check = limits(Some(" npm test ")).valid().unwrap().check;
+        assert_eq!(check.as_deref(), Some("npm test"));
+        // The page may leave out what is not set.
+        let empty: Limits = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, Limits::default());
     }
 }
