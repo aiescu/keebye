@@ -3457,6 +3457,9 @@ fn try_spawn_tap(
         if let Some(state) = capture_app.try_state::<AppState>() {
             state.expire_hotkey_capture();
         }
+        if crate::first_run::lesson_claims(active) {
+            return true;
+        }
         let open = if cfg!(target_os = "windows") {
             armed_admission.gesture_claimed(active)
         } else {
@@ -3466,6 +3469,10 @@ fn try_spawn_tap(
             || (armed_dictation.load(Ordering::Relaxed) && armed_auth.load(Ordering::Relaxed)))
     };
     let on_cmd = move |cmd, held: Modifiers| {
+        // A press that setup only wants to see never becomes a recording.
+        if crate::first_run::lesson_took(&gate_app, cmd) {
+            return true;
+        }
         // Master gate (tray "Enable Dictation") plus the sign-in/entitlement
         // gate (signed in, composed in auth.rs). Re-checked
         // here because a flag can flip between the tap's arm check and this

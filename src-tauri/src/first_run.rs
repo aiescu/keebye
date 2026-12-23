@@ -1,15 +1,18 @@
 //! What setup needs from the system before the first dictation: a level that
-//! proves the microphone, and the System Settings pages where each access is
-//! given.
+//! proves the microphone, a key press that proves the shortcut, and the
+//! System Settings pages where each access is given.
 //!
-//! All of it belongs to the setup window alone. The check ends when that
-//! window loses the focus, closes, or moves on, and keeps loudness only.
+//! All of it belongs to the setup window alone and ends when that window
+//! loses the focus, closes, or moves on. The microphone check keeps loudness
+//! only. A press in the key lesson starts no recording.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use keebye_core::hotkey::Cmd;
+use keebye_core::key_lesson::{KeyLesson, Press};
 use keebye_core::mic_check::{Hearing, MicCheck};
 use keebye_core::ring::RingBuffer;
 use keebye_core::tail::MicGate;
@@ -24,6 +27,7 @@ const ONLY_SETUP: &str = "This is available only during setup.";
 /// The setup window lost the focus or closed.
 pub(crate) fn left(label: &str) {
     if label == ONBOARDING {
+        KEY_LESSON.end();
         end_check();
     }
 }
@@ -37,6 +41,39 @@ fn focused(window: &WebviewWindow) -> Result<(), String> {
         Ok(true) => Ok(()),
         _ => Err("Click the setup window first.".into()),
     }
+}
+
+// --- The key ----------------------------------------------------------------
+
+static KEY_LESSON: KeyLesson = KeyLesson::new();
+
+/// Whether the listener should hand its next key event to the lesson.
+pub(crate) fn lesson_claims(active: bool) -> bool {
+    KEY_LESSON.claims(active)
+}
+
+/// Whether `cmd` was a press in the lesson. Then dictation never hears of it.
+pub(crate) fn lesson_took(app: &AppHandle, cmd: Cmd) -> bool {
+    let Some(press) = KEY_LESSON.take(cmd) else {
+        return false;
+    };
+    let _ = app.emit_to(ONBOARDING, "key-lesson", press == Press::Began);
+    true
+}
+
+/// While on, the dictation key is only reported (`key-lesson`: whether it
+/// went down) and nothing is recorded.
+#[tauri::command]
+pub fn key_lesson(window: WebviewWindow, on: bool) -> Result<(), String> {
+    admit(&window)?;
+    if !on {
+        KEY_LESSON.end();
+        return Ok(());
+    }
+    focused(&window)?;
+    KEY_LESSON.begin();
+    // The window can lose the focus between the question and the lesson.
+    focused(&window).inspect_err(|_| KEY_LESSON.end())
 }
 
 // --- The microphone ---------------------------------------------------------
@@ -248,5 +285,14 @@ mod tests {
     #[test]
     fn a_check_that_is_already_over_opens_no_microphone() {
         check(&AtomicBool::new(true), &|_| panic!("nothing to tell"));
+    }
+
+    #[test]
+    fn only_leaving_the_setup_window_ends_its_lesson() {
+        KEY_LESSON.begin();
+        left("settings");
+        assert!(lesson_claims(false));
+        left(ONBOARDING);
+        assert!(!lesson_claims(false));
     }
 }

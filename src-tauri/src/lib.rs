@@ -210,6 +210,7 @@ pub fn run() {
             app_state::validate_custom_hotkey,
             app_state::hotkey_status,
             app_state::set_hotkey_capture,
+            first_run::key_lesson,
             first_run::microphone_check,
             first_run::open_system_page,
             #[cfg(target_os = "macos")]
