@@ -364,7 +364,15 @@ mod tests {
             .parse()
             .unwrap();
         // SAFETY: signal 0 only asks whether the process exists.
-        assert_ne!(unsafe { libc::kill(child, 0) }, 0);
+        let runs = || unsafe { libc::kill(child, 0) } == 0;
+        // The system may take a moment to clear away a process that has ended.
+        for _ in 0..200 {
+            if !runs() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!runs());
     }
 
     #[test]
