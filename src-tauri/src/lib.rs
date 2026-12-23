@@ -260,6 +260,7 @@ pub fn run() {
             factory_runs::crew_save,
             factory_runs::runs_open,
             factory_runs::runs_continue,
+            factory_runs::runs_limits,
             factory_runs::runs_remove,
             factory_runs::runs_remove_all,
             factory_terminals::terminals_list,

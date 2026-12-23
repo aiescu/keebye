@@ -37,6 +37,12 @@ Autonomous mode is a switch for each agent terminal. It is off until you turn it
 
 **Send the prompt again.** When the agent has finished, Keebye sends the same prompt again, as many more times as you pick (1 to 50). If it has already finished when you switch this on, it gets the prompt right away. After a command such as `/model`, which starts no work, that takes up to three minutes. The panel shows how many it has sent. After the last one this switch goes off, and **Keep going at the usage limit** stays as you set it.
 
+**Work until.** You can set how far an agent goes on by itself: a number of hours, a number of prompts that Keebye may send, and a check. Once the hours are over, or all prompts are sent, nothing new is sent. A round that is under way may end. Without a number of prompts it is 10. Hours count while Keebye is open. The limits belong to autonomous mode and go when you switch it off.
+
+The check is one command that you write, such as `npm test`. Keebye runs it itself in the project folder each time the agent has finished, for at most 10 minutes. **Finished** means that the agent says so. **Checked** means that your check passed afterwards. The next prompt of the plan is only sent after a check that passed. If the check fails, Keebye tells the agent to find the cause and repair it, with the last lines of the output only if you chose that. After three failures in a row it stops. It also stops when the check cannot run at all. A check that is running ends when you send something to the agent, sign out, close the terminal or quit.
+
+The check runs the project's own code with your rights and outside the agent's safety rules, so set one only in a project you trust. No shell reads it: signs such as `|`, `&&` or `$` are refused, and for several steps you name a script of your project. It runs with `CI=1`, so that test programs end instead of waiting for changes.
+
 Keebye never answers a menu or a permission prompt. It also does not send the prompt again when it sees that the agent's last words ask you something. The terminal shows **Needs you** and waits. Keebye recognizes most questions, not all. A friendly ending such as "Let me know what you think" does not count as one, unless the answer clearly offers a plan or a choice, or the agent says what it does after your reply. So for long runs, end your prompt with a sentence like "Do not ask me anything, decide yourself and write down what you chose." The terminal also waits when a text you have not sent stands in the input line, so that nothing is added to it. Once you send or delete that text, it goes on. Keebye also waits after you stop the agent with Escape. The list of what autonomous mode did, with the times, is in the same place as its switch.
 
 It stops by itself when:
@@ -45,6 +51,7 @@ It stops by itself when:
 - it has continued 20 times without finished work,
 - the agent reports a spending limit, because waiting does not help there,
 - a prompt of its own did not reach the terminal, or may not have reached it,
+- the hours or the prompts you set are used up, or your check failed three times in a row,
 - the program ends.
 
 It never sends such a prompt a second time by itself, because the agent may have received it. Once you get the agent to work again after a limit or such a prompt, it watches again.

@@ -323,6 +323,17 @@ pub async fn runs_continue(
     crate::factory_terminals::go_on(app, run, cols, rows, owner).await
 }
 
+/// Sets how far a run may go by itself, or takes its limits away.
+#[tauri::command]
+pub async fn runs_limits(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    limits: Option<Limits>,
+) -> Result<Terminal, String> {
+    crate::factory_terminals::limit(app, webview, id, limits).await
+}
+
 /// Forgets one run. The conversation stays in the agent's own files.
 #[tauri::command]
 pub async fn runs_remove(

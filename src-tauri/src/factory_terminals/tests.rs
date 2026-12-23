@@ -1412,6 +1412,48 @@ fn a_plan_from_the_page_is_checked() {
 }
 
 #[test]
+fn limits_from_the_page_are_checked() {
+    let folder = std::env::temp_dir();
+    let check = |command: &str| Limits {
+        check: Some(command.into()),
+        hours: Some(500),
+        ..Limits::default()
+    };
+    let work = within(Agent::Claude, check(" sh -c true "), &folder).unwrap();
+    assert_eq!(work.limits().check.as_deref(), Some("sh -c true"));
+    assert_eq!(work.limits().hours, Some(72));
+    let refused = |agent, command| within(agent, check(command), &folder).err();
+    assert_eq!(refused(Agent::Shell, "sh").as_deref(), Some(ONLY_AGENTS));
+    assert!(refused(Agent::Codex, "sh && sh").is_some());
+    assert!(refused(Agent::Codex, "./no-such-check").is_some());
+}
+
+/// The page of today leaves out what it does not know.
+#[test]
+fn a_request_to_open_can_name_a_member_a_plan_and_limits() {
+    let read = |more: serde_json::Value| {
+        let mut request = serde_json::json!({
+            "agent": "claude", "project": "p", "access": "ask", "cols": 80, "rows": 24
+        });
+        let more = more.as_object().unwrap().clone();
+        request.as_object_mut().unwrap().extend(more);
+        serde_json::from_value::<OpenRequest>(request).unwrap()
+    };
+    let plain = read(serde_json::json!({}));
+    assert!(plain.crew.is_none() && plain.plan.is_none() && plain.limits.is_none());
+    let full = read(serde_json::json!({
+        "crew": "reader",
+        "plan": { "keepGoing": true, "repeat": null },
+        "limits": { "hours": 4, "check": "npm test", "tellAgent": true }
+    }));
+    assert_eq!(full.crew, Some(CrewId::Reader));
+    assert_eq!(full.plan, Some(keep_going()));
+    let limits = full.limits.unwrap();
+    assert_eq!((limits.hours, limits.rounds), (Some(4), None));
+    assert!(limits.tell_agent);
+}
+
+#[test]
 fn the_page_reads_the_names_of_the_contract() {
     let desk = Desk::new();
     let id = desk.open(Agent::Claude, "exit 0", None).unwrap();

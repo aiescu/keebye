@@ -135,6 +135,8 @@ pub struct OpenRequest {
     pub project: String,
     pub access: Access,
     pub crew: Option<CrewId>,
+    pub plan: Option<Plan>,
+    pub limits: Option<Limits>,
     pub prompt: Option<String>,
     pub cols: u16,
     pub rows: u16,
@@ -615,6 +617,20 @@ fn checked(agent: Agent, mut plan: Plan) -> Result<Plan, String> {
     Ok(plan)
 }
 
+/// Limits the page may ask for, or what is wrong with them. Keebye has to find
+/// the program of the check in `folder` or where programs are. Looking for it
+/// can take a moment.
+fn within(agent: Agent, limits: Limits, folder: &Path) -> Result<Work, String> {
+    if agent == Agent::Shell {
+        return Err(ONLY_AGENTS.into());
+    }
+    let limits = limits.valid()?;
+    if let Some(check) = &limits.check {
+        factory_runs::check::try_out(check, folder)?;
+    }
+    Ok(Work::new(limits, Moment::now().unix))
+}
+
 /// Runs something that waits for Git or for a program, away from the window.
 async fn away<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -647,6 +663,7 @@ pub async fn terminals_open(
         Some(id) => factory_runs::access(id, request.agent, request.access)?,
         None => request.access,
     };
+    let plan = checked(request.agent, request.plan.unwrap_or_default())?;
     let terminals = terminals(&app).clone();
     away(move || {
         let launch = Launch {
@@ -664,9 +681,20 @@ pub async fn terminals_open(
             project: launch.place.dir().to_string_lossy().into_owned(),
             project_name: launch.place.name(),
         };
+        let limits = request.limits;
+        let work = limits.map(|limits| within(request.agent, limits, launch.place.dir()));
+        let work = work.transpose()?;
         let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));
         let size = pty::size(request.cols, request.rows);
-        terminals.open(about, prepare, request.prompt.as_deref(), size, owner)
+        let prompt = request.prompt.as_deref();
+        let opened = terminals.open(about, prepare, prompt, size, owner.clone())?;
+        if plan == Plan::default() && work.is_none() {
+            return Ok(opened);
+        }
+        let live = terminals.find(&opened.id)?;
+        live.set_plan(plan, Some(&owner));
+        live.set_limits(work, Some(&owner));
+        Ok(live.view(Some(&owner)))
     })
     .await
 }
@@ -807,6 +835,29 @@ pub fn terminals_plan(
     };
     live.set_plan(plan, planner.as_ref());
     Ok(live.view(terminals(&app).viewer().as_ref()))
+}
+
+/// How far autonomous mode may go in a terminal. Without `limits` it goes on as
+/// before they were set, which is always possible.
+pub(crate) async fn limit(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    limits: Option<Limits>,
+) -> Result<Terminal, String> {
+    admit(&webview)?;
+    let live = terminals(&app).find(&id)?;
+    let Some(limits) = limits else {
+        live.set_limits(None, None);
+        return Ok(live.view(terminals(&app).viewer().as_ref()));
+    };
+    let (owner, _) = admit_owner(&app, &webview)?;
+    away(move || {
+        let work = within(live.about.agent, limits, Path::new(&live.about.project))?;
+        live.set_limits(Some(work), Some(&owner));
+        Ok(live.view(Some(&owner)))
+    })
+    .await
 }
 
 #[tauri::command]
