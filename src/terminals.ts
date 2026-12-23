@@ -590,7 +590,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => requ
 const sheet = wireNewSheet(offered, () => MOST - panes.length, open);
 const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), back, notice: text => notice(text) });
 const sender = wireSendSheet(() => panes, text => notice(text, true));
-const voice = wireVoiceLine(el("voice-line"), () => typing && panes.includes(typing) && typing.terminal?.running ? AGENTS[typing.agent] : null, back);
+const voice = wireVoiceLine(el("voice-line"), () => typing?.terminal && panes.includes(typing) ? typing.terminal.running && AGENTS[typing.agent] : null, back);
 const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));
 el("new-open").onclick = () => { sheet.show(); void loadOffer(); };
 el("new-open").addEventListener("keydown", preventHeldActivation);

@@ -1031,7 +1031,7 @@ test("the line in the bar names the terminal that has the keyboard, and leads to
   app.terminals[1].running = false;
   bridge.listeners.get("terminals-changed")!({ payload: null });
   await settle(50);
-  expect(says()).toBe("Hold Fn to talk");
+  expect(says()).toBe("This terminal has ended");
   $("#new-open").focus();
   await settle(50);
   expect(says()).toBe("Hold Fn to talk");

@@ -24,7 +24,7 @@ let asked: string[];
 let handlers: Map<string, (event: { payload: unknown }) => void>;
 let unheard: Set<string>;
 let left: string[];
-let name: string | null;
+let name: string | false | null;
 let inFront: boolean;
 let line: { refresh(): void; dispose(): void };
 let fixed: ReturnType<typeof vi.fn>;
@@ -41,7 +41,7 @@ const wave = () => part(".voice-wave").getAttribute("style") ?? "";
 const bars = () => [...wave().matchAll(/--b\d: ?([\d.]+)/g)].map(([, height]) => Number(height));
 const settle = async (ms = 20) => { await vi.advanceTimersByTimeAsync(ms); await vi.advanceTimersByTimeAsync(20); };
 const send = (event: string, payload: unknown = undefined) => handlers.get(event)?.({ payload });
-const focus = (to: string | null) => { name = null; line.refresh(); name = to; line.refresh(); };
+const focus = (to: string | false | null) => { name = null; line.refresh(); name = to; line.refresh(); };
 const custom = (code: string, more = {}) => ({ code, ctrl: false, alt: false, shift: false, meta: false, ...more });
 const count = (command: string) => asked.filter(each => each === command).length;
 
@@ -164,6 +164,33 @@ test("while an agent waits for an answer, the line says that the words go there 
   record();
   await settle();
   expect(words()).toBe("Listening for Claude Code");
+});
+
+test("with the keyboard in a terminal that has ended it does not promise a place for the words", async () => {
+  name = false;
+  // Not what is in the way here.
+  app.dictation_availability = no("insertion");
+  await start();
+  expect([look(), words(), said()]).toEqual(["wait", "This terminal has ended", "This terminal has ended"]);
+  expect(hovers()).toBe("Start it again, or click another terminal to talk to that one");
+  expect(fix().hidden).toBe(true);
+  // The question of an agent is somewhere else.
+  send("question-pending", true);
+  await settle();
+  expect(words()).toBe("Hold Right ⌘ to answer an agent");
+  send("question-pending", false);
+  // It ends while one speaks. Those words do not go to the next one either.
+  focus("Codex");
+  await settle(1000);
+  record();
+  await settle();
+  expect(words()).toBe("Listening for Codex");
+  focus(false);
+  await settle();
+  expect(words()).toBe("Listening");
+  rest();
+  await settle();
+  expect(words()).toBe("This terminal has ended");
 });
 
 test("a key of one's own has the name Settings gives it, also on Windows", async () => {

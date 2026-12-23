@@ -16,6 +16,9 @@ import type { Settings } from "./settings-types";
 import { describe, hover, make, symbol, write } from "./terminal-dom";
 import { AGENTS } from "./terminal-state";
 
+/** The terminal that has the keyboard. False if its program has ended, and null if there is none. */
+export type Target = string | false | null;
+
 export interface VoiceLine {
   /** The keyboard has moved to another terminal, or out of all of them. */
   refresh(): void;
@@ -71,7 +74,7 @@ const called = (terminal: string) => terminal === AGENTS.shell ? "the shell" : t
 const keyName = (settings: NonNullable<Facts["settings"]>, armed: string) => armed === hotkeyId(settings) ? formatHotkey(settings) : physicalKey(armed);
 
 /** `terminal` has the keyboard now. `heard` is the one the words of this recording go to. */
-function viewOf({ availability, model, hotkey, settings, pipeline, question }: Facts, lost: boolean, terminal: string | null, heard: string | null): View {
+function viewOf({ availability, model, hotkey, settings, pipeline, question }: Facts, lost: boolean, terminal: Target, heard: string | null): View {
   // The line has room for one sentence. A second one is in the name of the button and in its hover text.
   const blocked = (text: string) => plain("blocked", text.split(". ")[0], "Click to solve this in the main window", { say: text });
   const state = pipeline?.state ?? "idle";
@@ -97,6 +100,7 @@ function viewOf({ availability, model, hotkey, settings, pipeline, question }: F
     return plain("wait", problem, "You can talk when the speech model is there", { rest: model.pct === undefined ? undefined : model.pct + "%" });
   }
   if (!hotkey.armed) return blocked(HOME_REASONS.shortcut);
+  if (terminal === false && !question) return plain("wait", "This terminal has ended", "Start it again, or click another terminal to talk to that one");
   const key = keyName(settings, hotkey.armed), tap = settings.dictation_mode === "tap";
   const goes = question ? "Your words answer the question of an agent."
     : `Your words go ${terminal ? "into " + called(terminal) : "where the cursor is"}.`;
@@ -107,10 +111,10 @@ function viewOf({ availability, model, hotkey, settings, pipeline, question }: F
 }
 
 /**
- * Fill `root` and keep it true. `target` names the terminal that has the
- * keyboard, or null. `onFix` leads to where a problem can be solved.
+ * Fill `root` and keep it true. `target` says where the keyboard is.
+ * `onFix` leads to where a problem can be solved.
  */
-export function wireVoiceLine(root: HTMLElement, target: () => string | null, onFix?: () => void): VoiceLine {
+export function wireVoiceLine(root: HTMLElement, target: () => Target, onFix?: () => void): VoiceLine {
   const facts: Facts = {};
   const failed = new Set<Fact>(), turns: Partial<Record<Fact, number>> = {};
   const heardEvents = new Map<string, () => void>();
@@ -119,7 +123,7 @@ export function wireVoiceLine(root: HTMLElement, target: () => string | null, on
   let gone = false, connected = false, connecting = false, frame = 0;
   let startedAt = 0, sampleAt = 0, askedForSample = false;
   let clock: ReturnType<typeof setTimeout> | undefined, busy: ReturnType<typeof setTimeout> | undefined, busyLong = false;
-  let terminal: string | null = null, movedAt = -Infinity, heard: string | null = null;
+  let terminal: Target = null, movedAt = -Infinity, heard: string | null = null;
 
   const { capsule, text, key, rest, to, time, sizeKey, wave, status, fix } = build(root);
   const later = (run: () => void, ms: number) => {
@@ -176,7 +180,7 @@ export function wireVoiceLine(root: HTMLElement, target: () => string | null, on
     // While the microphone opens, the app itself answers only that something is loading.
     if (!now && next.state === "loading" && before === "connecting") return;
     const begins = next.state === "connecting" || (next.state === "recording" && before !== "connecting" && (now || before !== "recording"));
-    if (begins) heard = now && performance.now() - movedAt > PRESS_MS ? terminal : null;
+    if (begins) heard = now && performance.now() - movedAt > PRESS_MS && terminal || null;
     if (next.state === "recording") {
       const known = Number.isFinite(next.elapsedMs), fresh = now || before !== "recording";
       if (known || fresh) startedAt = performance.now() - (known ? Math.max(0, next.elapsedMs!) : 0);
