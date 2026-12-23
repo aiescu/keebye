@@ -4,6 +4,7 @@
 import { appIcon, terminalIcon } from "./app-icons";
 import { preventHeldActivation } from "./activation";
 import { calls, type Size } from "./terminal-calls";
+import { figure, setFigure, type FigureId, type FigureState } from "./figures";
 import type { Crewed } from "./room-state";
 import { openDraftPanel, type DraftPanel } from "./terminal-draft";
 import { describe, hover, iconButton, keys, make, textButton, write } from "./terminal-dom";
@@ -43,6 +44,7 @@ export class Pane {
   readonly body = make("div", "pane-body");
   readonly view: TerminalView;
   readonly order: OutputOrder;
+  private readonly mark = make("span", "pane-mark");
   readonly draftButton = textButton("Review draft", "pane-draft");
   readonly planButton = iconButton("loop", "Autonomous mode");
   readonly enlargeButton = iconButton("open-in-full", "Enlarge");
@@ -98,7 +100,8 @@ export class Pane {
     this.draftButton.onclick = () => this.review();
     if (this.agent !== "shell") buttons.append(this.planButton);
     buttons.append(this.enlargeButton, this.moreButton, this.closeButton);
-    head.append(agentIcon(this.agent), names, this.chip, buttons);
+    this.mark.append(agentIcon(this.agent));
+    head.append(this.mark, names, this.chip, buttons);
     this.planButton.onclick = () => this.owner.openPlan(this, this.planButton);
     this.enlargeButton.onclick = () => this.owner.enlarge(this);
     this.moreButton.onclick = () => this.owner.openMenu(this, this.moreButton);
@@ -153,6 +156,16 @@ export class Pane {
     this.root.style.gridArea = `${place.row + 1} / ${place.col + 1} / span ${place.rows} / span ${place.cols}`;
   }
 
+  /** A member of the crew stands in front of its pane, as in the list. */
+  stand(crew: FigureId | null, state: FigureState): void {
+    if (!crew) return;
+    const there = this.mark.querySelector<HTMLElement>(".figure");
+    if (there?.dataset.figure === crew) return setFigure(there, state);
+    const picture = figure(crew, state, "row");
+    picture.setAttribute("aria-hidden", "true");
+    this.mark.replaceChildren(picture);
+  }
+
   setCurrent(on: boolean): void { this.root.toggleAttribute("data-current", on); }
 
   setEnlarged(on: boolean): void {
@@ -175,7 +188,7 @@ export class Pane {
       write(this.name, place);
       // Codex calls its terminal like the folder. The name of the agent says more than the same word twice.
       this.work = title === place || title === AGENTS[terminal.agent] ? "" : title;
-      write(this.title, this.work || AGENTS[terminal.agent]);
+      write(this.title, terminal.name || this.work || AGENTS[terminal.agent]);
       hover(this.name, terminal.project || "Your home folder");
       hover(this.title, this.title.textContent!);
       const on = planned(terminal.plan);

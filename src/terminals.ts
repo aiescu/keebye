@@ -194,6 +194,10 @@ function drawList(): void {
   ].map(run => { const at = order.indexOf(run.key); return at < 0 || at >= 9 ? run : { ...run, keys: keys(String(at + 1)) }; });
   el("runs").hidden = el("list-open").hidden = !runs.length && el("tasks-message").hidden;
   list.draw(runs, keyOf(current));
+  for (const pane of panes) {
+    const run = runs.find(one => one.key === keyOf(pane));
+    if (run) pane.stand(run.crew, run.state);
+  }
   drawShelf();
 }
 

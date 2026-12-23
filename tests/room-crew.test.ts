@@ -95,6 +95,17 @@ test("a figure shows how its own work stands, and the Lookout how all of it does
   expect(stands()).toEqual(["needs_you", "resting", "needs_you", "resting", "resting"]);
 });
 
+test("one of the crew stands in front of its pane, as in its row, with its name", async () => {
+  Object.assign(app.add({ title: "Weekly report" }), { crew: "planner", name: "Planner" });
+  await start();
+  app.phase("t1", { state: "needsYou" });
+  await settle(1000);
+  for (const place of [row("terminal:t1")!, $(".pane .pane-head")]) {
+    expect(place.querySelector<HTMLElement>(".figure")!.dataset).toMatchObject({ figure: "planner", state: "needs_you" });
+    expect(place.textContent).toContain("Planner");
+  }
+});
+
 test("pressing a figure asks what it should do, and starts nothing yet", async () => {
   app.crew = CREW;
   app.agents.claude = false;
