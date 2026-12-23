@@ -359,7 +359,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 #done-recover { margin-top: 0; }
 
 /* Done. */
-.ob-keys-done { margin-top: 12px; }
+.ob-keys-done { margin: 12px 0 14px; }
 
 /* Keyboard navigation stays in place. */
 /* The speech model on its way, beside the steps that do not need it yet. */

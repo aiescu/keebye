@@ -35,6 +35,7 @@ import type { CustomHotkey, Settings } from "./settings-types";
 import { checkPermissions } from "./permissions";
 import { uiError } from "./ui-error";
 import { loudness } from "./dictation-words";
+import { appName } from "./app-name";
 
 // A saved step number outlives a version, so the steps keep their places.
 const STEPS = ["languages", "microphone", "typing", "shortcut", "setup", "download", "try", "done"] as const;
@@ -48,7 +49,7 @@ const after = (index: number) => PATH.find(i => i > index) ?? PATH[PATH.length -
 const before = (index: number) => PATH.filter(i => i < index).pop() ?? PATH[0];
 const STEP_NAMES: Record<StepId, string> = {
   languages: "Languages", microphone: "Microphone", typing: "Typing", shortcut: "Key",
-  setup: "Speech", download: "Downloads", try: "Practice", done: "Finish",
+  setup: "Speech", download: "Downloads", try: "Practice", done: "Your app",
 };
 const MICROPHONE = STEPS.indexOf("microphone");
 const TYPING = STEPS.indexOf("typing");
@@ -1737,7 +1738,7 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
     : checking ? "Checking dictation…"
     : model.model === "cloud" && !ready ? model.message || CLOUD_UNAVAILABLE
     : busy ? "Your speech model is downloading. You can dictate when it’s ready."
-    : model.status === "error" ? "Open Settings → Speech to retry your download before dictating."
+    : model.status === "error" ? "Dictation needs a speech model on this computer. You can also get it later in Settings, under Speech."
     : "Keebye couldn’t check dictation. Check your model in Settings → Speech.";
   if (page === "try") {
     const engine = model.model ?? settings?.stt_engine;
@@ -1769,14 +1770,17 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
     return;
   }
   if (active === recover && recover.hidden) $("t-done").focus({ preventScroll: true });
-  $("t-done").textContent = ready ? "You’re set." : blocked === "busy" ? "Dictation in progress"
+  if (landedReady !== ready) { landedReady = ready; renderNav(); }
+  $("t-done").textContent = ready ? (landed ? "You’re set." : "Now in your own app") : blocked === "busy" ? "Dictation in progress"
     : shortcut ? "Shortcut unavailable" : blocked ? "Dictation paused" : checking ? "Checking dictation"
     : busy ? "Almost ready" : "Finish setup later";
-  $("done-keys").hidden = $("done-draft").hidden = !ready;
+  $("done-keys").hidden = $("done-status").hidden = !ready;
+  $("done-draft").hidden = !ready || !landed;
+  $("done-wait").hidden = !fetchable;
   if (ready) drawKeys("done-keys", keycapsFor(settings ?? hotkeyOf()));
-  const instructions = tap
-    ? `Tap ${key} in any app, speak, and tap it again. Keebye types where your cursor is.`
-    : `Hold ${key} in any app and speak. Let go, and Keebye types where your cursor is.`;
+  const name = keyName(settings ?? hotkeyOf());
+  const instructions = landed ? `${tap ? `Tap ${name}` : `Hold ${name}`} wherever you write, and speak.`
+    : `Open a note, a mail or a chat and click where you write. Then ${tap ? `tap ${name}, speak, and tap it again.` : `hold ${name} and speak.`}`;
   const polishFailed = downloads.some(item => item.id === "cleanup" && item.state === "error");
   $("done-how").textContent = ready
     ? instructions + (polishFailed ? " Standard cleanup is on. Retry local AI polish in Settings → Speech." : "")
@@ -2270,12 +2274,66 @@ async function listenDownloads(): Promise<void> {
 // --- 8. Done ----------------------------------------------------------------
 
 let finishing = false;
+/** The app that got the first words outside setup. Home reads it as well. */
+const FIRST_APP = "keebye.first_app";
+let landed = "";
+let landedReady = false;
+
+function renderLanding(trouble = ""): void {
+  const status = $("done-status");
+  status.toggleAttribute("data-trouble", Boolean(trouble));
+  status.toggleAttribute("data-waiting", !trouble && !landed);
+  status.textContent = trouble || (!landed ? "This page notices when your words arrive."
+    : landed === "another app" ? "Your words arrived." : `Your words arrived in ${landed}.`);
+}
+
+/** Watch for a dictation that ends in another app. The app reports each step
+ * of it to every window, with History on or off. */
+function wireLanding(): void {
+  let watching = false, inserting = false, trouble = "", app: Promise<string | null> = Promise.resolve(null);
+  void listen<{ state: string; destination?: string }>("pill-state", ({ payload }) => {
+    const state = payload?.state;
+    if (state === "recording") {
+      watching = STEPS[step] === "done" && !document.hasFocus() && (!payload.destination || payload.destination === "english");
+      inserting = false;
+      trouble = "";
+      if (watching) app = quiet<string | null>("current_frontmost_bundle", null);
+    } else if (!watching) return;
+    else if (state === "injecting") inserting = true;
+    else if (state === "idle") {
+      watching = false;
+      if (!inserting || trouble) return;
+      void app.then(bundle => {
+        landed = (bundle && appName(bundle)) || "another app";
+        try { localStorage.setItem(FIRST_APP, landed); } catch { /* Home looks into History too. */ }
+        renderLanding();
+        void showSpeechReadiness();
+        renderNav();
+      });
+    }
+  }).catch(() => { /* Open dashboard works without it. */ });
+  for (const name of ["session-error", "inject-refused", "inject-fallback"]) {
+    void listen<{ message?: string; reason?: string; rest?: boolean } | null>(name, ({ payload }) => {
+      if (!watching) return;
+      trouble = name === "inject-fallback"
+        ? `${payload?.rest ? "The rest of your words is" : "Your words are"} on the clipboard. Press ${isWindows() ? "Ctrl+V" : "⌘V"} where you write to paste ${payload?.rest ? "it" : "them"}.`
+        : payload?.message || payload?.reason || "Your words did not arrive. Try once more.";
+      renderLanding(trouble);
+    }).catch(() => { /* The pill shows the message too. */ });
+  }
+}
 
 function wireDone(): void {
+  wireLanding();
   specs.done = {
     label: () => "Open dashboard",
+    passes: () => landedReady && !landed,
     ready: () => !finishing,
-    enter: () => { void showSpeechReadiness(true); },
+    enter: () => {
+      renderLanding();
+      void showSpeechReadiness(true);
+      void planModel().then(() => showSpeechReadiness());
+    },
     next: async () => {
       if (finishing) return;
       backBtn.disabled = finishing = true; renderNav();

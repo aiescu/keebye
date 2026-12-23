@@ -59,7 +59,10 @@ beforeEach(() => {
   perms = { microphone: false, accessibility: false };
   ipc.close.mockResolvedValue(undefined);
   ipc.listen.mockImplementation(async (name: string, callback: (event: { payload: unknown }) => void) => {
-    events[name] = callback; return () => {};
+    // Like the app: everyone who listens hears of it.
+    const others = events[name];
+    events[name] = others ? event => { others(event); callback(event); } : callback;
+    return () => {};
   });
   ipc.invoke.mockImplementation(async (command: string, args?: { new?: Settings }) => {
     calls.push(command);
@@ -741,6 +744,7 @@ describe("the microphone", () => {
   it("draws the voice in the line above, and keeps it still for reduced motion", async () => {
     for (const reduce of [false, true]) {
       vi.resetModules();
+      events = {};
       document.documentElement.innerHTML = html;
       vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("no-preference") ? !reduce : reduce, addEventListener() {}, removeEventListener() {} }));
       await bootAt("microphone");
@@ -1491,6 +1495,85 @@ describe("shortcut admission", () => {
   });
 });
 
+describe("the first sentence in another app", () => {
+  const phase = (state: string, destination?: string) => events["pill-state"]({ payload: { state, destination } });
+  const status = () => $("#done-status").textContent;
+  let focused = true;
+  beforeEach(async () => {
+    localStorage.removeItem("keebye.first_app");
+    perms = { microphone: true, accessibility: true };
+    overrides.effective_model_status = () => ({ status: "ready", model: backend.stt_engine });
+    overrides.current_frontmost_bundle = () => "com.apple.Notes";
+    focused = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("asks for a sentence in an app of the user's own and notices that it landed", async () => {
+    await bootAt("done");
+    expect($("#t-done").textContent).toBe("Now in your own app");
+    expect($("#done-how").textContent).toBe("Open a note, a mail or a chat and click where you write. Then hold the right Command key and speak.");
+    expect(status()).toBe("This page notices when your words arrive.");
+    expect(next().textContent).toBe("Open dashboard");
+    expect(next().classList.contains("primary")).toBe(false);
+    focused = false;
+    phase("recording"); phase("transcribing"); phase("injecting"); await settle();
+    expect(status()).toBe("This page notices when your words arrive.");
+    phase("idle"); await settle();
+    expect($("#t-done").textContent).toBe("You’re set.");
+    expect(status()).toBe("Your words arrived in Notes.");
+    expect(next().classList.contains("primary")).toBe(true);
+    expect(localStorage.getItem("keebye.first_app")).toBe("Notes");
+    expect($("#done-draft").hidden).toBe(false);
+  });
+
+  it.each([
+    ["session-error", { message: "No sound from the microphone. Check that it is connected and not muted." }, "No sound from the microphone. Check that it is connected and not muted."],
+    ["inject-refused", { reason: "Could not insert text. Your words are in History." }, "Could not insert text. Your words are in History."],
+    ["inject-fallback", { rest: false }, "Your words are on the clipboard. Press ⌘V where you write to paste them."],
+  ])("does not call it done when the words did not arrive (%s)", async (name, payload, text) => {
+    await bootAt("done");
+    focused = false;
+    phase("recording"); phase("injecting"); await settle();
+    events[name]({ payload });
+    phase("idle"); await settle();
+    expect($("#t-done").textContent).toBe("Now in your own app");
+    expect(status()).toBe(text);
+    expect(localStorage.getItem("keebye.first_app")).toBeNull();
+    phase("recording"); phase("injecting"); phase("idle"); await settle();
+    expect(status()).toBe("Your words arrived in Notes.");
+  });
+
+  it("does not count a cancelled recording, a draft, or a sentence into Keebye itself", async () => {
+    await bootAt("done");
+    phase("recording"); phase("injecting"); phase("idle"); await settle();
+    focused = false;
+    phase("recording"); phase("transcribing"); phase("idle"); await settle();
+    phase("recording", "chatgpt"); phase("injecting"); phase("idle"); await settle();
+    expect($("#t-done").textContent).toBe("Now in your own app");
+    expect(localStorage.getItem("keebye.first_app")).toBeNull();
+  });
+
+  it("counts it without a name when the app is not known", async () => {
+    overrides.current_frontmost_bundle = () => null;
+    await bootAt("done");
+    focused = false;
+    phase("recording"); phase("injecting"); phase("idle"); await settle();
+    expect(status()).toBe("Your words arrived.");
+    expect(localStorage.getItem("keebye.first_app")).toBe("another app");
+  });
+
+  it("shows the download here too while the model is on its way", async () => {
+    overrides.effective_model_status = () => ({ status: "downloading", model: "parakeet_int8", pct: 20 });
+    await bootAt("done");
+    expect($("#t-done").textContent).toBe("Almost ready");
+    expect($("#done-wait").hidden).toBe(false);
+    expect($("#done-status").hidden).toBe(true);
+    events["model-progress"]({ payload: { model: "parakeet_int8", pct: 60, bytes: 403 * MB, total: 671 * MB } });
+    expect($("#done-wait").textContent).toContain("60%");
+  });
+});
+
 describe("drafts", () => {
   it("leaves the second pair of keys to Drafts, with one quiet line at the end", async () => {
     perms = { microphone: true, accessibility: true };
@@ -1869,12 +1952,12 @@ describe("first dictation", () => {
     expect($("#done-keys").hidden).toBe(true);
     overrides.effective_model_status = () => ({ status: "ready" });
     events["model-status"]({ payload: { status: "ready" } }); await settle();
-    expect($("#done-how").textContent).toMatch(/Hold/);
+    expect($("#done-how").textContent).toMatch(/hold/i);
     expect($("#done-keys").hidden).toBe(false);
     overrides.effective_model_status = () => { throw "offline"; };
     events["settings-changed"]({ payload: null }); await settle();
     expect($("#done-how").textContent).toContain("Settings");
-    expect($("#done-how").textContent).not.toMatch(/Hold/);
+    expect($("#done-how").textContent).not.toMatch(/hold/i);
   });
 
   it("a previously ready plan cannot mask an external model change or update the queue", async () => {
@@ -2692,7 +2775,7 @@ describe("setup and downloads", () => {
     events["model-download-done"]({ payload: { model: december } }); await settle();
     expect($("#try-model").hidden).toBe(true);
     await clickNext();
-    expect($("#done-how").textContent).toContain("Hold");
+    expect($("#done-how").textContent).toMatch(/hold/i);
     expect($("#done-how").textContent).not.toContain("downloading");
   });
 
@@ -2707,7 +2790,7 @@ describe("setup and downloads", () => {
     expect($("#try-model").hidden).toBe(true);
     await clickNext();
     expect($("#done-how").textContent).toContain("Standard cleanup");
-    expect($("#done-how").textContent).toContain("Hold");
+    expect($("#done-how").textContent).toMatch(/hold/i);
   });
 
   it("says that a PC cannot run local polish, downloads nothing and still finishes setup", async () => {
@@ -2736,7 +2819,7 @@ describe("setup and downloads", () => {
     overrides.effective_model_status = () => ({ status: "ready", model: december });
     events["model-download-done"]({ payload: { model: december } }); await settle();
     expect($("#done-how").textContent).not.toMatch(/downloading/i);
-    expect($("#done-how").textContent).toContain("Hold");
+    expect($("#done-how").textContent).toMatch(/hold/i);
   });
 
   it("resumes a ready December model without requesting another download", async () => {
@@ -3212,7 +3295,7 @@ describe("dictation availability during practice", () => {
     await clickNext();
     expect(visibleStep()).toBe("done");
     expect($("#done-keys").hidden).toBe(false);
-    expect($("#done-draft").hidden).toBe(false);
+    expect($("#done-status").hidden).toBe(false);
     expect($("#done-how").textContent).toContain("Fn");
     expect(calls).not.toContain("open_dashboard");
   });
@@ -3309,7 +3392,7 @@ describe("dictation availability during practice", () => {
     delete overrides.dictation_availability;
     window.dispatchEvent(new Event("focus")); await settle();
     expect($("#done-keys").hidden).toBe(false);
-    expect($("#done-how").textContent).toContain("Hold");
+    expect($("#done-how").textContent).toMatch(/hold/i);
     expect(calls).not.toContain("auth_get_state");
   });
 
