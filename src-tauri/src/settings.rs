@@ -225,7 +225,8 @@ pub struct Settings {
     /// and git branch. Default on.
     #[serde(default = "default_true")]
     pub recognition_hints: bool,
-    /// Enable the separate assistant gesture. Off by default.
+    /// The second shortcut, for drafts and spoken tasks. Off by default. It
+    /// decides only what that key pair does: coding tasks need no switch.
     #[serde(default)]
     pub factory_target: bool,
     /// Modifier that selects Send to Factory; one of
@@ -1135,6 +1136,31 @@ mod tests {
                     serde_json::to_value(restored).unwrap()["factory_destination"],
                     dest
                 );
+            }
+        }
+    }
+
+    /// The switch used to turn coding tasks on as well. A saved file keeps
+    /// what its key pair does; no combination turns the pair on by itself.
+    #[test]
+    fn a_saved_second_shortcut_keeps_its_state_and_destination() {
+        for on in [true, false] {
+            for (saved, dest) in [
+                ("tasks", FactoryDestination::Tasks),
+                ("chatgpt", FactoryDestination::ChatGpt),
+                ("claude", FactoryDestination::Claude),
+            ] {
+                let file = serde_json::json!({
+                    "hotkey": "Fn", "engine": "auto", "dictionary": [],
+                    "enhancement_default": true, "per_app_enhancement": {},
+                    "restore_clipboard": true, "onboarding_done": true,
+                    "factory_target": on, "factory_destination": saved,
+                    "factory_modifier": "RightOption", "task_agent": "codex",
+                });
+                let s = parse_or_default(&serde_json::to_vec(&file).unwrap());
+                assert_eq!((s.factory_target, s.factory_destination), (on, dest));
+                assert_eq!(s.factory_modifier_enum().is_some(), on);
+                assert_eq!((s.hotkey.as_str(), s.task_agent.as_str()), ("Fn", "codex"));
             }
         }
     }

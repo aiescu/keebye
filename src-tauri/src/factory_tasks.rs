@@ -16,45 +16,31 @@ const JOBS_LIMIT: usize = 20;
 const POLL_EVERY: Duration = Duration::from_secs(2);
 const DASHBOARD: &str = "settings";
 const WRONG_WINDOW: &str = "Tasks can only be worked from the Keebye dashboard";
-const TURNED_OFF: &str = "Turn on Factory in Keebye to start a coding task.";
 
 /// Whether a `tasks_*` command may run: only for the dashboard window
-/// (`caller` is the invoking webview's label), and, where `needs_tasks_on`,
-/// only while voice tasks are switched on. `Err` is the sentence the command
-/// rejects with.
-pub fn admit(caller: &str, tasks_on: bool, needs_tasks_on: bool) -> Result<(), String> {
-    crate::windows::only_from(caller, DASHBOARD, WRONG_WINDOW)?;
-    if needs_tasks_on && !tasks_on {
-        return Err(TURNED_OFF.to_string());
-    }
-    Ok(())
+/// (`caller` is the invoking webview's label). `Err` is the sentence the
+/// command rejects with. The switch for the second shortcut has no say here:
+/// it decides what a key pair does, never whether a task may run.
+pub fn admit(caller: &str) -> Result<(), String> {
+    crate::windows::only_from(caller, DASHBOARD, WRONG_WINDOW)
 }
 
 /// What a Free account is told when it tries to start or answer work.
 pub const TASKS_NEED_PRO: &str = "Coding tasks need Keebye Pro.";
 
 /// [`admit`] for the commands that start or answer work (`tasks_compose`,
-/// `tasks_start`, `tasks_respond`): voice tasks on, and a Pro account
-/// (`pro` is the `aiFactory` capability). A Free account is told about Pro
-/// first, because switching tasks on would not help it. Reading
-/// (`tasks_status`, `tasks_list`, …) stays open to Free accounts.
-pub fn admit_work(caller: &str, tasks_on: bool, pro: bool) -> Result<(), String> {
-    crate::windows::only_from(caller, DASHBOARD, WRONG_WINDOW)?;
-    if !pro {
-        return Err(TASKS_NEED_PRO.to_string());
-    }
-    admit(caller, tasks_on, true)
-}
-
-/// [`admit`] for a command invoked through `webview`.
-fn gate(app: &AppHandle, webview: &tauri::Webview, needs_tasks_on: bool) -> Result<(), String> {
-    admit(webview.label(), feature_on(app), needs_tasks_on)
+/// `tasks_start`, `tasks_respond`): a Pro account (`pro` is the `aiFactory`
+/// capability). Reading (`tasks_status`, `tasks_list`, …) stays open to Free
+/// accounts.
+pub fn admit_work(caller: &str, pro: bool) -> Result<(), String> {
+    admit(caller)?;
+    pro.then_some(()).ok_or_else(|| TASKS_NEED_PRO.to_string())
 }
 
 /// [`admit_work`] for a command invoked through `webview`.
 fn gate_work(app: &AppHandle, webview: &tauri::Webview) -> Result<local_agents::Scope, String> {
     let scope = work_scope(app);
-    admit_work(webview.label(), feature_on(app), scope.is_some()).map_err(|said| {
+    admit_work(webview.label(), scope.is_some()).map_err(|said| {
         if said == TASKS_NEED_PRO {
             need_pro(app).into()
         } else {
@@ -93,7 +79,7 @@ fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::
     let awake = Mutex::new(None);
     local_agents::Context {
         scope,
-        permitted: Box::new(move || feature_on(&access) && work_scope(&access) == Some(scope)),
+        permitted: Box::new(move || work_scope(&access) == Some(scope)),
         changed: Box::new(move || {
             let _ = events.emit("tasks-changed", ());
         }),
@@ -111,8 +97,8 @@ fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::
     }
 }
 
-/// Called on sign-out, feature disable and app exit. A new enabled period
-/// never inherits pending drafts, project history or agent conversations.
+/// Called on sign-out and app exit. The next account never inherits pending
+/// drafts, project history or agent conversations.
 pub fn revoke(app: &AppHandle) {
     local_agents::revoke();
     let _ = app.emit("tasks-changed", ());
@@ -237,12 +223,6 @@ fn task_agent(app: &AppHandle) -> String {
         .unwrap_or_else(|| "auto".to_string())
 }
 
-/// Whether the user has enabled the Factory shortcut.
-fn feature_on(app: &AppHandle) -> bool {
-    app.try_state::<crate::app_state::AppState>()
-        .is_some_and(|state| state.voice_tasks_on())
-}
-
 /// Store first, then notify. A newly opened webview also drains the queue after
 /// it registers its listener, so no timeout or broadcast of the task is needed.
 pub fn draft_from_gesture(
@@ -251,14 +231,11 @@ pub fn draft_from_gesture(
     voice: local_agents::VoiceDraft<'_>,
 ) -> Result<String, String> {
     let scope = work_scope(app).ok_or_else(|| need_pro(app))?;
-    if !feature_on(app) {
-        return Err(TURNED_OFF.into());
-    }
     let cwd = crate::factory_terminals::focused_pane(app)
         .map(|pane| pane.cwd)
         .or_else(crate::terminal::focused_cwd);
     compose_with_hint(text, cwd.as_deref(), &task_agent(app), scope, Some(voice))?;
-    if !feature_on(app) || work_scope(app) != Some(scope) {
+    if work_scope(app) != Some(scope) {
         return Err("The session changed. Dictate a new task.".into());
     }
     crate::windows::show_settings_deferred(app);
@@ -270,9 +247,6 @@ pub fn kick_poller(app: &AppHandle) {
     let Some(state) = app.try_state::<TasksState>() else {
         return;
     };
-    if !feature_on(app) {
-        return;
-    }
     {
         let mut poller = lock(&state.poller);
         poller.kicked = true;
@@ -300,7 +274,7 @@ fn poll(app: &AppHandle) {
 
     loop {
         lock(&state.poller).kicked = false;
-        let jobs = if let Some(scope) = work_scope(app).filter(|_| feature_on(app)) {
+        let jobs = if let Some(scope) = work_scope(app) {
             local_agents::revoke_superseded(scope);
             local_agents::jobs(scope)
         } else {
@@ -332,8 +306,8 @@ pub fn status() -> TasksStatus {
 }
 
 #[tauri::command]
-pub fn tasks_status(app: AppHandle, webview: tauri::Webview) -> Result<TasksStatus, String> {
-    gate(&app, &webview, false)?;
+pub fn tasks_status(webview: tauri::Webview) -> Result<TasksStatus, String> {
+    admit(webview.label())?;
     Ok(status())
 }
 
@@ -343,10 +317,9 @@ pub async fn tasks_projects(
     app: AppHandle,
     webview: tauri::Webview,
 ) -> Result<Vec<picker::ProjectOption>, String> {
-    gate(&app, &webview, true)?;
+    admit(webview.label())?;
     let scope = work_scope(&app);
     let choices = picker::list(scope, local_agents::projects());
-    gate(&app, &webview, true)?;
     if work_scope(&app) != scope {
         return Err("Your session changed. Refresh the projects list.".into());
     }
@@ -356,7 +329,7 @@ pub async fn tasks_projects(
 const SESSION_CHANGED: &str = "Your session changed. Choose the project again.";
 
 /// No file or path argument is accepted from a webview. A choice is only
-/// available in the enabled session that opened this dialog.
+/// available in the session that opened this dialog.
 #[tauri::command]
 pub async fn tasks_choose_project(
     app: AppHandle,
@@ -510,7 +483,7 @@ pub async fn tasks_start(
 /// Tasks started from Keebye, newest first.
 #[tauri::command]
 pub async fn tasks_list(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Job>, String> {
-    gate(&app, &webview, false)?;
+    admit(webview.label())?;
     let jobs = kept_jobs(signed_in(&app).map(local_agents::jobs).unwrap_or_default());
     if tasks::should_poll(&jobs) {
         kick_poller(&app);
@@ -547,7 +520,7 @@ pub async fn tasks_cancel(
     webview: tauri::Webview,
     job_id: String,
 ) -> Result<Job, String> {
-    gate(&app, &webview, false)?;
+    admit(webview.label())?;
     let job = local_agents::cancel(signed_in(&app).ok_or("Sign in to see this task.")?, &job_id)?;
     let _ = app.emit("tasks-changed", ());
     Ok(job)
@@ -562,7 +535,7 @@ pub fn tasks_activity(
     job_id: String,
     since: u32,
 ) -> Result<ActivityPage, String> {
-    gate(&app, &webview, true)?;
+    admit(webview.label())?;
     local_agents::activity(
         signed_in(&app).ok_or("Sign in to see this task.")?,
         &job_id,
@@ -571,11 +544,11 @@ pub fn tasks_activity(
 }
 
 /// Which coding agents are installed, the `task_agent` setting, and which
-/// agent a task that names none would run on now. Answers with voice tasks
-/// off too, so Settings can show the choice. The lookup never starts an agent.
+/// agent a task that names none would run on now. The lookup never starts an
+/// agent.
 #[tauri::command]
 pub async fn tasks_agents(app: AppHandle, webview: tauri::Webview) -> Result<AgentsInfo, String> {
-    gate(&app, &webview, false)?;
+    admit(webview.label())?;
     Ok(crate::local_agents::agents_info(&task_agent(&app)))
 }
 
@@ -595,7 +568,7 @@ mod tests {
 
     #[test]
     fn only_the_dashboard_may_work_tasks() {
-        assert_eq!(admit("settings", true, true), Ok(()));
+        assert_eq!(admit("settings"), Ok(()));
         // Every other window the app has, and one it does not.
         for caller in [
             "pill",
@@ -606,51 +579,24 @@ mod tests {
             "Settings",
             "settings2",
         ] {
-            assert_eq!(
-                admit(caller, true, true),
-                Err(WRONG_WINDOW.to_string()),
-                "{caller:?}"
-            );
-            // Not even the status read.
-            assert!(admit(caller, true, false).is_err(), "{caller:?}");
+            assert_eq!(admit(caller), Err(WRONG_WINDOW.to_string()), "{caller:?}");
         }
     }
 
     #[test]
-    fn with_voice_tasks_off_only_the_status_is_answered() {
-        // `tasks_status`: so the dashboard can say what is off.
-        assert_eq!(admit("settings", false, false), Ok(()));
-        // Everything else, `tasks_start` with `confirmed: true` included.
-        assert_eq!(admit("settings", false, true), Err(TURNED_OFF.to_string()));
-        assert!(TURNED_OFF.contains("Turn on Factory"));
-        // The wrong window is told that, not how to switch tasks on.
-        assert_eq!(admit("pill", false, true), Err(WRONG_WINDOW.to_string()));
-    }
-
-    #[test]
-    fn starting_or_answering_work_needs_pro() {
-        // compose / start / respond: Pro is told before the tasks switch.
-        assert_eq!(admit_work("settings", true, true), Ok(()));
+    fn starting_or_answering_work_needs_pro_and_nothing_else() {
+        // compose / start / respond. No shortcut has to be on for them.
+        assert_eq!(admit_work("settings", true), Ok(()));
         assert_eq!(
-            admit_work("settings", true, false),
+            admit_work("settings", false),
             Err(TASKS_NEED_PRO.to_string())
         );
-        assert_eq!(
-            admit_work("settings", false, false),
-            Err(TASKS_NEED_PRO.to_string())
-        );
-        assert_eq!(
-            admit_work("settings", false, true),
-            Err(TURNED_OFF.to_string())
-        );
-        assert_eq!(
-            admit_work("pill", true, true),
-            Err(WRONG_WINDOW.to_string())
-        );
+        // The wrong window is told that, not how to get Pro.
+        assert_eq!(admit_work("pill", true), Err(WRONG_WINDOW.to_string()));
+        assert_eq!(admit_work("pill", false), Err(WRONG_WINDOW.to_string()));
         assert!(TASKS_NEED_PRO.contains("Keebye Pro"));
         // Reading stays open to Free accounts.
-        assert_eq!(admit("settings", true, true), Ok(()));
-        assert_eq!(admit("settings", false, false), Ok(()));
+        assert_eq!(admit("settings"), Ok(()));
     }
 
     #[test]

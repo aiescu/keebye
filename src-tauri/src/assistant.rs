@@ -14,8 +14,9 @@ use crate::settings::FactoryDestination;
 use crate::{factory_tasks, focus, injector};
 
 const DASHBOARD: &str = "settings";
+const WRONG_WINDOW: &str = "Drafts can only be worked from the Keebye dashboard";
 const EXPIRED: &str = "Sign in again before opening a draft.";
-const CHANGED: &str = "Factory is off or its destination changed.";
+const CHANGED: &str = "The draft shortcut is off or its destination changed.";
 const DISMISSED: &str = "This draft expired or was dismissed. Copy your edits before leaving.";
 const KEPT_CLIPBOARD: &str = "Keebye cannot put back what you last copied, so nothing was pasted. Choose Copy, then paste the draft yourself. Or copy some plain text and try again.";
 const MAX_DRAFTS: usize = 8;
@@ -102,12 +103,17 @@ impl Drafts {
     }
 }
 
-/// Drop all account-bound drafts and stop any coding jobs before another
-/// account or another enabled period can reuse this window.
-pub(crate) fn reset(app: &AppHandle) {
+/// Drop all unsent drafts. Coding tasks are not touched.
+pub(crate) fn forget_drafts(app: &AppHandle) {
     if let Some(drafts) = app.try_state::<Drafts>() {
         drafts.clear();
     }
+}
+
+/// Drop all account-bound drafts and stop any coding jobs before another
+/// account can reuse this window.
+pub(crate) fn reset(app: &AppHandle) {
+    forget_drafts(app);
     factory_tasks::revoke(app);
 }
 
@@ -285,7 +291,7 @@ pub(crate) fn dispatch(
 }
 
 fn dashboard(app: &AppHandle, webview: &tauri::Webview) -> Result<u64, String> {
-    factory_tasks::admit(webview.label(), false, false)?;
+    crate::windows::only_from(webview.label(), DASHBOARD, WRONG_WINDOW)?;
     current_account(app).ok_or_else(|| EXPIRED.into())
 }
 

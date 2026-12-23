@@ -12,15 +12,13 @@ fn task_payloads_are_bounded_in_characters_and_cannot_be_empty() {
 }
 
 #[test]
-fn only_the_opted_in_dashboard_on_an_eligible_plan_may_start_a_job() {
+fn only_the_dashboard_on_an_eligible_plan_may_start_a_job() {
     for caller in ["settings", "onboarding", "history", "pill", "Settings", ""] {
-        for enabled in [true, false] {
-            for eligible in [true, false] {
-                assert_eq!(
-                    admit_work(caller, enabled, eligible).is_ok(),
-                    caller == "settings" && enabled && eligible
-                );
-            }
+        for eligible in [true, false] {
+            assert_eq!(
+                admit_work(caller, eligible).is_ok(),
+                caller == "settings" && eligible
+            );
         }
     }
 }

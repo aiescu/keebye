@@ -1194,7 +1194,7 @@ impl Dispatcher for AppDispatcher {
         }
         let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
         if !s.factory_target {
-            return Err("Factory is off. Nothing was sent.".into());
+            return Err("The draft shortcut is off. Nothing was sent.".into());
         }
         let destination = s.factory_destination;
         let translated = source.translated;
@@ -1685,13 +1685,6 @@ impl AppState {
         settings.factory_target && settings.factory_destination == destination
     }
 
-    pub(crate) fn voice_tasks_on(&self) -> bool {
-        self.settings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .factory_target
-    }
-
     /// The most a voice task may do without a second confirmation.
     /// Read by `factory_tasks::tasks_start`.
     pub(crate) fn task_autonomy_cap(&self) -> String {
@@ -1903,8 +1896,9 @@ pub fn set_settings(
         let prepare = should_prepare_model(&old, &guard, caps);
         (old, prepare)
     };
+    // The switch means only the second shortcut. Running tasks go on.
     if old.factory_target && !new.factory_target {
-        crate::assistant::reset(&app);
+        crate::assistant::forget_drafts(&app);
     }
     if old.agents_can_ask != new.agents_can_ask {
         state.ask.sync(new.agents_can_ask);
